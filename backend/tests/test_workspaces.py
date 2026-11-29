@@ -311,3 +311,79 @@ async def test_a_checkout_refused_again_raises_the_first_failure(
     assert len(asked) == 2
     assert "second failure" in str(raised.value.__cause__)
     assert "second failure" in caplog.text
+
+
+class _GithubHost(_RecordingHost):
+    """A box whose ``gh`` prints ``stdout``, or whose connection fails with ``error``."""
+
+    def __init__(self, *, stdout: str = "", error: Exception | None = None) -> None:
+        super().__init__()
+        self.stdout = stdout
+        self.error = error
+
+    async def exec(self, command: list[str], *, timeout: float) -> subprocess.CompletedProcess[str]:
+        if self.error:
+            raise self.error
+        return subprocess.CompletedProcess(command, 1, self.stdout, "gh: Not Found (HTTP 404)")
+
+
+async def _clone_refused_twice(monkeypatch: pytest.MonkeyPatch, host: _GithubHost) -> None:
+    _mint_tokens(monkeypatch)
+    await _connect()
+    _refuse_checkouts(monkeypatch, "remote: Repository not found.", "remote: Repository not found.")
+    _record_refreshes(monkeypatch)
+    workspace = RepoWorkspace(SimpleNamespace(repo="acme/widgets", ref=None))
+    workspace.host = host  # type: ignore[assignment]
+    await workspace.clone()
+
+
+async def test_a_checkout_github_cannot_find_twice_says_what_the_github_api_answered(
+    druks_db, monkeypatch: pytest.MonkeyPatch
+):
+    host = _GithubHost(
+        stdout="HTTP/2.0 404 Not Found\nContent-Type: application/json\n"
+        "X-Github-Request-Id: 20AD:3CF896:18C3CE\n"
+    )
+
+    with pytest.raises(ExecFailed) as raised:
+        await _clone_refused_twice(monkeypatch, host)
+
+    assert str(raised.value) == (
+        "git clone https://github.com/acme/widgets failed: remote: Repository not found.\n"
+        "GitHub's API answered 404 for repos/acme/widgets with the credential of the box."
+        " The request id is 20AD:3CF896:18C3CE."
+    )
+
+
+@pytest.mark.parametrize(
+    ("host", "warning"),
+    [
+        pytest.param(
+            _GithubHost(error=OSError("connection lost")),
+            "cannot ask GitHub about acme/widgets: connection lost",
+            id="the box does not answer",
+        ),
+        pytest.param(
+            _GithubHost(stdout=""),
+            "got no status and request id from GitHub about acme/widgets",
+            id="gh prints no answer of GitHub",
+        ),
+    ],
+)
+async def test_a_question_to_github_that_fails_keeps_the_checkout_failure(
+    druks_db,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    host: _GithubHost,
+    warning: str,
+):
+    with (
+        caplog.at_level("WARNING", logger="druks.workspaces"),
+        pytest.raises(ExecFailed) as raised,
+    ):
+        await _clone_refused_twice(monkeypatch, host)
+
+    assert str(raised.value) == (
+        "git clone https://github.com/acme/widgets failed: remote: Repository not found."
+    )
+    assert warning in caplog.text

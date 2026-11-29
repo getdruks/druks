@@ -1,9 +1,11 @@
 import functools
 import logging
+import re
 import subprocess
 from typing import TYPE_CHECKING, Any, ClassVar
 from urllib.parse import urlsplit
 
+import asyncssh
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.accounts.context import current_account_id
@@ -296,6 +298,41 @@ class RepoWorkspace(Workspace):
                     self.host_id,
                     retry_error,
                 )
+                if "Repository not found" in str(retry_error):
+                    # Git prints the same words when no valid credential reaches GitHub
+                    # and when the token does not cover the repository. The status of
+                    # GitHub's API tells the two apart: 401 or 404.
+                    try:
+                        answer = await self.host.exec(
+                            ["gh", "api", "--include", "--silent", f"repos/{repo}"], timeout=30.0
+                        )
+                    except (asyncssh.Error, OSError) as answer_error:
+                        logger.warning(
+                            "box %s cannot ask GitHub about %s: %s",
+                            self.host_id,
+                            repo,
+                            answer_error,
+                        )
+                    else:
+                        status = re.search(r"^HTTP/\S+ (\d{3})", answer.stdout)
+                        request = re.search(
+                            r"^x-github-request-id: (\S+)",
+                            answer.stdout,
+                            re.IGNORECASE | re.MULTILINE,
+                        )
+                        if status and request:
+                            raise ExecFailed(
+                                f"{error}\nGitHub's API answered {status[1]} for repos/{repo}"
+                                f" with the credential of the box. The request id is"
+                                f" {request[1]}.",
+                                exit_code=error.exit_code,
+                            ) from retry_error
+                        logger.warning(
+                            "box %s got no status and request id from GitHub about %s: %s",
+                            self.host_id,
+                            repo,
+                            answer.stderr.strip() or answer.stdout.strip(),
+                        )
                 raise error from retry_error
             logger.warning(
                 "checkout of %s on box %s succeeded with a new GitHub token", repo, self.host_id
