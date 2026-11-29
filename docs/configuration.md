@@ -56,7 +56,7 @@ settings. The installer reports a key that it already owns as a configuration
 gap, and it keeps the canonical value.
 
 On a remote shape, `[sandbox.<provider>]` accepts the variables that
-[Drukbox](https://github.com/czpython/drukbox) documents. Druks does not enumerate
+[Drukbox](https://github.com/getdruks/drukbox) documents. Druks does not enumerate
 providers. `docker` and `exe` select shape-specific first-write templates. Every
 other provider name selects the generic remote shape. Drukbox validates it.
 
@@ -1195,7 +1195,7 @@ Druks provisions a VM.
 | `sandbox.service_token` | Drukbox API token. A [secret](#secrets) |
 | `sandbox.timeout` | Control-plane request timeout. The default is 180 seconds |
 | `sandbox.image` | Optional provider image override |
-| `sandbox.registry_host`, `sandbox.registry_username`, `sandbox.registry_password` | Access to private sandbox images on one registry host, for example `ghcr.io`. Set the three together. The password is the secret [`REGISTRY_PASSWORD`](#secrets-of-an-installation). See [Drukbox](https://github.com/czpython/drukbox/blob/main/docs/deploy.md#private-image-registry) |
+| `sandbox.registry_host`, `sandbox.registry_username`, `sandbox.registry_password` | Access to private sandbox images on one registry host, for example `ghcr.io`. Set the three together. The password is the secret [`REGISTRY_PASSWORD`](#secrets-of-an-installation). See [Drukbox](https://github.com/getdruks/drukbox/blob/main/docs/deploy.md#private-image-registry) |
 | `sandbox.template_repository` | The repository path on that host where Drukbox publishes sandbox templates. The exe provider requires it |
 | `[sandbox.host_limits]` | Hosts per provider, one `<provider> = <count>` line each, for example `exe = 28`. A provider not named has no limit. At the limit Drukbox refuses a create, and the run waits for a slot in the phase `queued_for_vm`, up to one host lease |
 | `sandbox.proxy_url` | The secrets proxy, at the address that a sandbox dials. The docker shape sets `http://172.17.0.1:8880`. docker-sbx leaves it empty |

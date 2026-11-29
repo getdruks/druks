@@ -253,7 +253,7 @@ timeout = 180
 # Put drukbox environment in [sandbox.<provider>]. The table is passed through
 # to remote stacks verbatim; the local docker shape renders no provider table.
 # Put a provider secret in the secrets section of .env, not in this table.
-# Provider reference: https://github.com/czpython/drukbox (docs/deploy.md).
+# Provider reference: https://github.com/getdruks/drukbox (docs/deploy.md).
 
 # Hosts drukbox keeps per provider, for example exe = 28. A provider not named
 # has no limit. At the limit a run waits for a slot.

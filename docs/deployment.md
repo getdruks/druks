@@ -80,7 +80,7 @@ are missing. The output identifies each missing value. Edit `druks.toml`, and
 add each missing secret to the
 [secrets section](configuration.md#secrets-of-an-installation) of `.env`. For a
 generic remote shape, fill `[sandbox.<provider>]` from the Drukbox
-[configuration reference](https://github.com/czpython/drukbox).
+[configuration reference](https://github.com/getdruks/drukbox).
 The installer also creates `paths.harness_config_root`. Put optional CLI
 configuration in the harness directory under that root.
 
