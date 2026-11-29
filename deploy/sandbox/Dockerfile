@@ -21,8 +21,8 @@
 # Both targets are published by .github/workflows/publish-sandbox-image.yml.
 ARG BASE=docker-base
 
-FROM ghcr.io/czpython/drukbox/sandbox:latest@sha256:b0613967de7b80760469af9d1c62687ecb66dbcd97f413b50396c8063c662a15 AS docker-base
-FROM ghcr.io/czpython/drukbox/sbx-sandbox:latest@sha256:3d802a353230525c41544721273b13e7bf0ff7026ab033ce23b8e63859da0fff AS sbx-base
+FROM ghcr.io/getdruks/drukbox/sandbox:latest@sha256:c9ae8a63e104806087c71ba629e74a756a0032c25106da3f6f8cb60fbce4419f AS docker-base
+FROM ghcr.io/getdruks/drukbox/sbx-sandbox:latest@sha256:4b090213f6b1a1b52dcf85fd1ac5f2bd761f9a7a9fe2f1789008a68ba3376997 AS sbx-base
 
 FROM ${BASE} AS toolchain
 

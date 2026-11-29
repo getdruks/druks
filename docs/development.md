@@ -239,7 +239,7 @@ Drukbox on the host from its own checkout
 ```toml
 [sandbox]
 service_url = "http://127.0.0.1:8000"
-image = "ghcr.io/czpython/druks/sandbox:latest"
+image = "ghcr.io/getdruks/druks/sandbox:latest"
 ```
 
 The token is a secret. Set `DRUKS_SANDBOX_SERVICE_TOKEN=dev-token` in `.env`.
