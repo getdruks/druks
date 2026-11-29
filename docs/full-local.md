@@ -177,7 +177,7 @@ development Druks environment and invoke its documented trigger or
 ## Sandbox image
 
 `[sandbox].image` selects the image Drukbox starts. The shipped
-`ghcr.io/czpython/druks/sandbox:latest` image contains the non-root `druks`
+`ghcr.io/getdruks/druks/sandbox:latest` image contains the non-root `druks`
 user plus Git, GitHub CLI, Node, and the supported agent CLIs.
 
 If you change the sandbox, build the image from the repository:
