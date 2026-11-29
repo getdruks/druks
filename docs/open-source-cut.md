@@ -22,11 +22,11 @@ through Git history.
 
 ## Publish the tree
 
-1. Rename this private repository so that `czpython/druks` is available.
+1. Rename this private repository so that `getdruks/druks` is available.
 2. Archive the renamed repository after its final write.
 3. Export the reviewed commit without its `.git` directory.
 4. Initialize a new repository. Make one signed initial commit. Push it to a
-   new public `czpython/druks` repository.
+   new public `getdruks/druks` repository.
 5. Before you accept contributions, compare the public tree and source archive
    with the recorded private commit.
 
@@ -42,9 +42,9 @@ Actions artifacts, caches, environments, secrets, deploy keys, or webhooks.
 Unless a job publishes an artifact, keep the workflow token read-only.
 - Configure the project description, documentation URL, topics, issue features,
   and security policy.
-- Make `druks` and `druks-sandbox` public in GHCR. Package visibility and
-  repository visibility are separate. Make sure that anonymous users can pull
-  each image.
+- Make `druks`, `druks/sandbox`, and `druks/sandbox-sbx` public in GHCR.
+  Package visibility and repository visibility are separate. Make sure that
+  anonymous users can pull each image.
 - Publish the first signed version tag and GitHub release with
   [the release process](releasing.md).
 

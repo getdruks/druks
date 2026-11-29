@@ -234,7 +234,7 @@ suite needs no cleanup between runs. To start over, run
 Backend tests mock most provider boundaries. For a real local sandbox, run
 Drukbox on the host from its own checkout
 (`DOCKER_SSH_USERNAME=druks make dev` in
-[czpython/drukbox](https://github.com/czpython/drukbox)) and set:
+[getdruks/drukbox](https://github.com/getdruks/drukbox)) and set:
 
 ```toml
 [sandbox]

@@ -23,12 +23,12 @@ In the Mintlify dashboard, configure the Git source as:
 
 | Setting | Value |
 | --- | --- |
-| Organization | `czpython` |
+| Organization | `getdruks` |
 | Repository | `druks` |
 | Branch | `main` |
 | Documentation directory | `docs` |
 
-Install the Mintlify GitHub App for only `czpython/druks`. This permission gives
+Install the Mintlify GitHub App for only `getdruks/druks`. This permission gives
 Mintlify access for deployments and pull-request previews. A GitHub Actions
 workflow and a deploy token are not necessary.
 
