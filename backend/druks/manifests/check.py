@@ -13,7 +13,7 @@ import yaml
 from croniter import croniter
 from jinja2 import nodes
 
-from druks.registry import service_registry
+from druks.registry import event_fields, service_registry
 
 from . import schemas
 from .exceptions import ManifestError
@@ -118,7 +118,8 @@ def check_template(text, key, record, records, values):
 
 class Installation:
     """The manifests that one Druks holds together, and what a name in them can point
-    to: a Step file, a Workflow file, and a service with its secret fields."""
+    to: a Step file, a Workflow file, a service with its secret fields, and an event
+    with its fields."""
 
     def __init__(self, manifests: dict[Path, schemas.Manifest], lint: bool) -> None:
         self.manifests = manifests
@@ -141,6 +142,12 @@ class Installation:
             for manifest in manifests.values()
             if manifest.kind == "Service"
         } | self.python_services
+        # The events that Druks publishes, and the event of each Watcher file.
+        self.events = event_fields | {
+            manifest.emits.name: set(manifest.emits.fields)
+            for manifest in manifests.values()
+            if manifest.kind == "Watcher"
+        }
 
     def list_refusals(self) -> list[str]:
         """One line for each name that is taken, or that points to nothing."""
@@ -209,6 +216,26 @@ class Installation:
                 f"fields are: {', '.join(sorted(self.secret_fields[slug])) or 'none'}.",
             )
 
+    def check_events(self, on_event, key):
+        """Yield a refusal for each event that does not exist, and for each filter on
+        a field that its event does not have."""
+        for name, filters in on_event.items():
+            if name not in self.events:
+                yield (
+                    key,
+                    f"'{name}' names no event. Name an event that a webhook of Druks "
+                    "publishes, such as repo.pushed, or workflow.finished, or the event "
+                    "of a Watcher file.",
+                )
+                continue
+            for field in filters:
+                if field not in self.events[name]:
+                    yield (
+                        f"{key}.{name}",
+                        f"The event '{name}' has no field '{field}'. Its fields are: "
+                        f"{', '.join(sorted(self.events[name])) or 'none'}.",
+                    )
+
     def check_script(self, script, shell, key):
         """Yield a refusal when the script does not parse. With the lint, yield one for
         each finding of ruff or shellcheck in a script that parses. A script with no
@@ -256,6 +283,10 @@ class Installation:
         for number, record in enumerate(app.records):
             for index, field in enumerate(record.fields):
                 yield from self.check_type(field, f"records.{number}.fields.{index}", records)
+            if record.saves:
+                yield from self.check_events(
+                    record.saves.on_event, f"records.{number}.saves.onEvent"
+                )
         # Each workflow of the file, with the workflows that start it. A workflow
         # starts the workflows that listen to its record, and never itself that way.
         starters = {
@@ -394,6 +425,19 @@ class Installation:
                     f"'{name}' names no workflow. Name a Workflow file, or a workflow of "
                     "this file.",
                 )
+        yield from self.check_events(workflow.runs.on_event, f"{place}runs.onEvent")
+        if record:
+            keys = {field.name for field in record.fields if field.key}
+            for name in workflow.runs.on_event:
+                if name in self.events and not keys & self.events[name]:
+                    yield (
+                        f"{place}runs.onEvent.{name}",
+                        f"The event '{name}' has no field with the name of the key of "
+                        f"the record '{record.name}', so it finds no record to work "
+                        f"on. Its fields are: {', '.join(sorted(self.events[name])) or 'none'}. "
+                        "Name the key of the record like one of them, or remove the "
+                        "record from the workflow.",
+                    )
         try:
             graphlib.TopologicalSorter(starters).prepare()
         except graphlib.CycleError as error:
