@@ -1,4 +1,8 @@
 import graphlib
+import json
+import os
+import re
+import subprocess
 from itertools import pairwise
 from pathlib import Path
 from typing import Annotated
@@ -41,6 +45,11 @@ class UniqueKeyLoader(yaml.SafeLoader):
 
 # What Druks gives each run under ``workflow``, beside its inputs and its outputs.
 FACTS = {"started_at", "since"}
+
+# Each linter reads one script on stdin. It takes no configuration file, so a script
+# gets the same findings in each folder and on each machine.
+RUFF = ["ruff", "check", "--isolated", "--output-format", "json", "-"]
+SHELLCHECK = ["shellcheck", "--norc", "--shell", "bash", "--format", "json", "-"]
 
 
 def is_cron(text: str) -> bool:
@@ -111,8 +120,9 @@ class Installation:
     """The manifests that one Druks holds together, and what a name in them can point
     to: a Step file, a Workflow file, and a service with its secret fields."""
 
-    def __init__(self, manifests: dict[Path, schemas.Manifest]) -> None:
+    def __init__(self, manifests: dict[Path, schemas.Manifest], lint: bool) -> None:
         self.manifests = manifests
+        self.lint = lint
         self.steps = {
             manifest.name: manifest for manifest in manifests.values() if manifest.kind == "Step"
         }
@@ -198,6 +208,48 @@ class Installation:
                 f"'{field}' is not a secret field of the service '{slug}'. Its secret "
                 f"fields are: {', '.join(sorted(self.secret_fields[slug])) or 'none'}.",
             )
+
+    def check_script(self, script, shell, key):
+        """Yield a refusal when the script does not parse. With the lint, yield one for
+        each finding of ruff or shellcheck in a script that parses. A script with no
+        ``shell`` is bash."""
+        if shell == "python":
+            linter = RUFF
+            try:
+                compile(script, key, "exec")
+            except SyntaxError as error:
+                yield key, f"Line {error.lineno} is not Python: {error.msg}. Correct it."
+                return
+        else:
+            linter = SHELLCHECK
+            parsed = subprocess.run(
+                ["bash", "-n"],
+                input=script,
+                capture_output=True,
+                text=True,
+                env={**os.environ, "LC_ALL": "C"},
+            )
+            # bash also writes a warning about a script that parses. Only the exit
+            # code says that it does not.
+            if parsed.returncode:
+                line, reason = re.search(r"line (\d+): (.*)", parsed.stderr).groups()
+                yield key, f"Line {line} is not bash: {reason}. Correct it."
+                return
+        if self.lint:
+            tool = linter[0]
+            try:
+                linted = subprocess.run(linter, input=script, capture_output=True, text=True)
+            except FileNotFoundError as error:
+                raise ManifestError(
+                    f"{tool} is not installed, and 'druks check manifest' lints each "
+                    f"{shell or 'bash'} script with it. Install {tool}, or pass --no-lint."
+                ) from error
+            for finding in json.loads(linted.stdout):
+                if shell == "python":
+                    line, code = finding["location"]["row"], finding["code"]
+                else:
+                    line, code = finding["line"], f"SC{finding['code']}"
+                yield key, f"Line {line}: {tool} {code}: {finding['message']}"
 
     def check_app(self, app):
         records = {record.name: record for record in app.records}
@@ -387,6 +439,8 @@ class Installation:
                         )
             for secret in step.secrets:
                 yield from self.check_secret(secret, f"{key}.secrets", sign_ins)
+            if step.run:
+                yield from self.check_script(step.run, step.shell, f"{key}.run")
             given = self.list_answers(step, instructions)
             for index, output in enumerate(step.outputs):
                 outputs.append((f"{key}.outputs.{index}", output))
@@ -461,6 +515,8 @@ class Installation:
             yield from self.check_secret(secret, "secrets", sign_ins)
         if step.prompt:
             yield from check_template(step.prompt, "prompt", None, {}, values)
+        if step.run:
+            yield from self.check_script(step.run, step.shell, "run")
 
     def check_service(self, service):
         if service.name in self.python_services:
@@ -482,14 +538,18 @@ class Installation:
                 f"'{watcher.runs.on_schedule}' is not a cron. Write five fields, such as "
                 "'*/5 * * * *'.",
             )
+        yield from self.check_script(watcher.run, watcher.shell, "run")
 
 
-def check_manifests(paths: list[Path], installation: Path | None = None) -> None:
+def check_manifests(
+    paths: list[Path], installation: Path | None = None, lint: bool = False
+) -> None:
     """Check the given manifest files together with the files of ``installation``, as
     one installation. A given file replaces an installed file with the same file
     name. The check reads every file before it raises, so one ``ManifestError`` holds
-    every refusal of every file. It resolves the names only when each file has the
-    right shape."""
+    every refusal of every file. It resolves the names and parses the scripts only
+    when each file has the right shape. With ``lint``, a finding of ruff or shellcheck
+    in a script is a refusal too."""
     refusals = []
     installed = []
     if installation:
@@ -514,6 +574,6 @@ def check_manifests(paths: list[Path], installation: Path | None = None) -> None
                 key = ".".join(str(place) for place in refusal["loc"][1:])
                 refusals.append(": ".join(filter(None, [str(path), key, refusal["msg"]])))
     if not refusals:
-        refusals = Installation(manifests).list_refusals()
+        refusals = Installation(manifests, lint=lint).list_refusals()
     if refusals:
         raise ManifestError("\n".join(refusals))

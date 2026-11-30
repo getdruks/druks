@@ -1,3 +1,4 @@
+import shutil
 import sys
 
 import pytest
@@ -789,3 +790,92 @@ def test_the_command_prints_ok_for_each_file_and_exits_non_zero_on_a_refusal(
     with pytest.raises(SystemExit) as exited:
         cli.main()
     assert f"{good}: name: The name 'resend' is taken" in str(exited.value.code)
+
+
+def write_script(folder, script, shell):
+    """Write a Step file that holds ``script``."""
+    return write_manifest(
+        folder,
+        "wrangler-deploy-repo.yaml",
+        lambda manifest: manifest.update(run=script, shell=shell),
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "change", "key", "reason"),
+    [
+        (
+            "peer-tracker.yaml",
+            lambda manifest: step(manifest, "tabulate").update(run="rows = []\nprint(rows\n"),
+            "workflows.0.steps.1.run",
+            "Line 2 is not Python: '(' was never closed.",
+        ),
+        (
+            "wrangler-deploy-repo.yaml",
+            lambda manifest: manifest.update(run="cd site\nif true; then\n"),
+            "run",
+            "Line 3 is not bash: syntax error",
+        ),
+        (
+            "gmail-watch-inbox.yaml",
+            lambda manifest: manifest.update(run="echo '[]'\ndone\n"),
+            "run",
+            "Line 2 is not bash: syntax error",
+        ),
+    ],
+)
+def test_the_check_refuses_a_script_that_does_not_parse(tmp_path, name, change, key, reason):
+    paths = write_installation(tmp_path, name, change)
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests(paths)
+
+    # The words after the line are those of Python and of bash, and bash changes them.
+    (refusal,) = str(refused.value).splitlines()
+    assert refusal.startswith(f"{tmp_path / name}: {key}: {reason}")
+
+
+def test_the_check_accepts_a_script_that_bash_only_warns_about(tmp_path):
+    check_manifests([write_script(tmp_path, "cat <<EOF\nhello\n", "bash")])
+
+
+def test_only_the_command_refuses_a_script_that_parses_and_fails_the_lint(tmp_path, monkeypatch):
+    path = write_script(tmp_path, "import os\n\nprint('{}')\n", "python")
+
+    check_manifests([path])
+
+    monkeypatch.setattr(sys, "argv", ["druks", "check", "manifest", str(path)])
+    with pytest.raises(SystemExit) as exited:
+        cli.main()
+    assert f"{path}: run: Line 1: ruff F401: " in str(exited.value.code)
+
+    monkeypatch.setattr(sys, "argv", ["druks", "check", "manifest", str(path), "--no-lint"])
+    cli.main()
+
+
+@pytest.mark.skipif(not shutil.which("shellcheck"), reason="shellcheck is not installed")
+def test_the_command_refuses_a_bash_script_that_fails_the_lint(tmp_path, monkeypatch):
+    path = write_script(tmp_path, "echo $1\n", "bash")
+    monkeypatch.setattr(sys, "argv", ["druks", "check", "manifest", str(path)])
+
+    with pytest.raises(SystemExit) as exited:
+        cli.main()
+
+    assert f"{path}: run: Line 1: shellcheck SC2086: " in str(exited.value.code)
+
+
+def test_the_command_names_the_linter_that_is_not_installed(tmp_path, monkeypatch):
+    path = write_script(tmp_path, "echo hello\n", "bash")
+    # The folder holds bash, which parses the script, and no shellcheck.
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "bash").symlink_to(shutil.which("bash"))
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+    monkeypatch.setattr(sys, "argv", ["druks", "check", "manifest", str(path)])
+
+    with pytest.raises(SystemExit) as exited:
+        cli.main()
+
+    assert str(exited.value.code) == (
+        "druks check manifest:\nshellcheck is not installed, and 'druks check manifest' "
+        "lints each bash script with it. Install shellcheck, or pass --no-lint."
+    )
