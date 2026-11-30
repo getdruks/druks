@@ -2839,6 +2839,47 @@ It runs SQLAlchemy `create_all`. It builds the DBOS system tables through DBOS
 database migrations. It does not reset or drop a schema. It rolls back each test
 write through `druks_db`. `druks_redis` runs `FLUSHDB` on the test index.
 
+## Check a manifest file
+
+A manifest is one YAML file that declares an App, a Workflow, a Step, a Service
+or a Watcher. `druks check manifest` checks the shape of each file that it
+gets. It needs no database and no configured install. Druks does not load or
+run a manifest yet.
+
+```bash
+druks check manifest site-builder.yaml wrangler-deploy-repo.yaml
+```
+
+When the check refuses nothing, the command prints `ok` for each file.
+Otherwise it prints every refusal of every file and exits non-zero. A refusal
+names the file, the key when the refusal has one, and the reason:
+
+```text
+druks check manifest:
+site-builder.yaml: records.0.fields.1.name: A field cannot take the name 'status'. It is the state of the latest run of a record. Give the field another name.
+```
+
+The check decides only what one file can decide by itself:
+
+- `apiVersion` is `druks/v1`, and `kind` is `App`, `Workflow`, `Step`,
+  `Service` or `Watcher`.
+- Keys are camelCase. The check refuses a key that the format does not have,
+  and a key that one part of the file has twice.
+- The check converts no value. It refuses `key: "yes"`, because `key` takes
+  `true` or `false`.
+- A type is `text`, `markdown`, `number`, `boolean`, `time`, `slug`,
+  `repository` or a name. The check does not resolve the name.
+- No field of a record is named `status`. A record has at most one
+  `repository` field. A field of a record has no `optional`.
+- A step has exactly one of `run`, `instruction`, `person` and `uses`, or none
+  of them when each of its outputs has a `value`. `shell` needs `run`, and
+  `shows` needs `person`.
+- `label` on a workflow needs `onDemand`. `onRecordAdd` needs a workflow with a
+  `record`.
+- The `name` of a Step, Workflow or Watcher file is at least three lowercase
+  words with hyphens between them, such as `wrangler-deploy-repo`. The `name`
+  of a Service file is a slug, such as `resend`.
+
 ## Declare pages
 
 An app declares its screens in Python and ships no JavaScript. Pages are in
