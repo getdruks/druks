@@ -733,6 +733,90 @@ def test_the_check_accepts_a_many_field_that_loses_no_rows(tmp_path, change):
     check_manifests(write_installation(tmp_path, "peer-tracker.yaml", change))
 
 
+def name_a_field_like_the_owner(manifest):
+    list_features(manifest, key=True)
+    manifest["records"][2]["fields"].append({"name": "peer_id", "type": "text"})
+
+
+def list_features_twice(manifest):
+    list_features(manifest, key=True)
+    manifest["records"][1]["fields"].append({"name": "features", "type": "Feature", "many": True})
+
+
+@pytest.mark.parametrize(
+    ("change", "key", "reason"),
+    [
+        (
+            lambda manifest: manifest["records"].append(
+                {"name": "Actions", "fields": [{"name": "title", "type": "text"}]}
+            ),
+            "records.2.name",
+            "A record cannot take the name 'Actions'. Druks keeps that name for its own "
+            "routes of each app. Give the record another name.",
+        ),
+        (
+            lambda manifest: fields(manifest).append({"name": "created_at", "type": "time"}),
+            "records.0.fields.5.name",
+            "A field cannot take the name 'created_at'. Each record of Druks has an "
+            "attribute of that name. Give the field another name.",
+        ),
+        (
+            lambda manifest: fields(manifest).append(
+                {"name": "peers", "type": "Peer", "many": True}
+            ),
+            "records.0.fields.5",
+            "The field 'peers' lists the record 'Peer' that holds it. A row cannot belong "
+            "to a row of its own record. List another record.",
+        ),
+        (
+            lambda manifest: fields(manifest).append({"name": "subject_type", "type": "text"}),
+            "records.0.fields.5.name",
+            "A field cannot take the name 'subject_type'. Each record of Druks has an "
+            "attribute of that name. Give the field another name.",
+        ),
+        (
+            name_a_field_like_the_owner,
+            "records.2.fields.2.name",
+            "A field of 'Feature' cannot take the name 'peer_id'. The record 'Peer' lists "
+            "'Feature', and Druks keeps the row that holds each listed row under that "
+            "name. Give the field another name.",
+        ),
+        (
+            list_features_twice,
+            "records.1.fields.2",
+            "The field 'features' of 'Peer' also lists the record 'Feature'. A row "
+            "belongs to one row, so one 'many' field lists a record. Remove one of the "
+            "two fields.",
+        ),
+    ],
+)
+def test_the_check_refuses_a_name_or_a_list_that_no_table_can_hold(tmp_path, change, key, reason):
+    paths = write_installation(tmp_path, "peer-tracker.yaml", change)
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests(paths)
+
+    assert str(refused.value) == f"{tmp_path / 'peer-tracker.yaml'}: {key}: {reason}"
+
+
+def test_the_check_refuses_a_record_name_that_another_app_file_has_taken(tmp_path):
+    paths = write_installation(tmp_path)
+    rivals = tmp_path / "rivals.yaml"
+    rivals.write_text(
+        "apiVersion: druks/v1\nkind: App\nname: rivals\n"
+        "records:\n  - name: Peer\n    fields:\n      - name: title\n        type: text\n"
+    )
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests([*paths, rivals])
+
+    assert str(refused.value) == (
+        f"{rivals}: records.0.name: The record name 'Peer' is taken by a record of "
+        f"{tmp_path / 'peer-tracker.yaml'}. An installation has one record of each name, "
+        "because the name is the type of its runs. Give this record another name."
+    )
+
+
 def test_the_check_refuses_a_name_that_an_installed_file_has_taken(tmp_path):
     installation = tmp_path / "manifests"
     installation.mkdir()
