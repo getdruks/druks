@@ -469,6 +469,10 @@ class Settings(BaseSettings):
         return self.data_dir / "files"
 
     @property
+    def manifests_dir(self) -> Path:
+        return self.data_dir / "manifests"
+
+    @property
     def skills_dir(self) -> Path:
         # Operator-installed skills, pushed into every VM. ``DRUKS_SKILLS_DIR``
         # overrides the writable default under ``data_dir``.
