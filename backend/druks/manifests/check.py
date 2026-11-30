@@ -1,8 +1,13 @@
 from pathlib import Path
 from typing import Annotated
 
+import jinja2
 import pydantic
 import yaml
+from croniter import croniter
+from jinja2 import nodes
+
+from druks.registry import service_registry
 
 from . import schemas
 from .exceptions import ManifestError
@@ -32,13 +37,379 @@ class UniqueKeyLoader(yaml.SafeLoader):
         return super().construct_mapping(node, deep)
 
 
-def check_manifests(paths: list[Path]) -> None:
-    """Check the shape of each manifest file. The check reads every file before it
-    raises, so one ``ManifestError`` holds every refusal of every file."""
+# What Druks gives each run under ``workflow``, beside its inputs and its outputs.
+FACTS = {"started_at", "since"}
+
+
+def is_cron(text: str) -> bool:
+    # DBOS reads a sixth field as seconds at the start, croniter as seconds at the end.
+    return len(text.split()) == 5 and croniter.is_valid(text)
+
+
+def has_field(record: schemas.Record, path: list[str], records: dict[str, schemas.Record]) -> bool:
+    """Whether ``path`` names a field of ``record``, through fields typed with a record."""
+    for name in path:
+        # The path left the records. The check does not know what a plain value holds.
+        if not record:
+            return True
+        field = next((field for field in record.fields if field.name == name), None)
+        if not field:
+            return False
+        record = records.get(field.type)
+    return True
+
+
+def is_given(name, record, records, values) -> bool:
+    """Whether a name of ``needs`` or ``shows`` is a value of the run or a field of its record."""
+    path = name.split(".")
+    return path[0] in values or bool(record and has_field(record, path, records))
+
+
+def check_template(text, key, record, records, values):
+    """Yield a refusal for each ``workflow.<name>`` and ``record.<name>`` that the
+    template reads and nothing gives."""
+    try:
+        template = jinja2.Environment().parse(text)
+    except jinja2.TemplateSyntaxError as error:
+        reason = error.message.rstrip(".")
+        yield key, f"Line {error.lineno} is not a template: {reason}. Correct it."
+        return
+    reads = list(template.find_all(nodes.Getattr))
+    # ``record.product.profile`` holds ``record.product``. Only the whole read counts.
+    held = {id(read.node) for read in reads}
+    for read in reads:
+        if id(read) in held:
+            continue
+        path = []
+        root = ""
+        while not root:
+            match read:
+                case nodes.Getattr(node=read, attr=name):
+                    path.insert(0, name)
+                case nodes.Name(name=root):
+                    pass
+                case _:
+                    break
+        if root not in ("workflow", "record"):
+            continue
+        if root == "workflow":
+            given = path[0] in values
+        else:
+            given = record and has_field(record, path, records)
+        if not given:
+            yield (
+                key,
+                f"'{root}.{'.'.join(path)}' names a value that no input, field or "
+                "earlier output gives. Name an input or an earlier output as "
+                "workflow.<name>, and a field of the record as record.<name>.",
+            )
+
+
+class Installation:
+    """The manifests that one Druks holds together, and what a name in them can point
+    to: a Step file, a Workflow file, and a service with its secret fields."""
+
+    def __init__(self, manifests: dict[Path, schemas.Manifest]) -> None:
+        self.manifests = manifests
+        self.steps = {
+            manifest.name: manifest for manifest in manifests.values() if manifest.kind == "Step"
+        }
+        self.workflows = {
+            manifest.name for manifest in manifests.values() if manifest.kind == "Workflow"
+        }
+        self.python_services = {
+            service.slug: {name for name, field in vars(service.fields).items() if field.is_secret}
+            for service in service_registry.declared()
+        }
+        self.secret_fields = {
+            manifest.name: {secret.name for secret in manifest.secrets}
+            for manifest in manifests.values()
+            if manifest.kind == "Service"
+        } | self.python_services
+
+    def list_refusals(self) -> list[str]:
+        """One line for each name that is taken, or that points to nothing."""
+        refusals = []
+        holders = {}
+        for path, manifest in self.manifests.items():
+            found = []
+            holder = holders.setdefault(manifest.name, path)
+            if holder != path:
+                found.append(
+                    (
+                        "name",
+                        f"The name '{manifest.name}' is taken by {holder}. An installation "
+                        "has one part of each name. Give this one another name.",
+                    )
+                )
+            match manifest.kind:
+                case "App":
+                    found += self.check_app(manifest)
+                case "Workflow":
+                    found += self.check_workflow(
+                        manifest, "", None, {}, manifest.instructions, set()
+                    )
+                case "Step":
+                    found += self.check_step(manifest)
+                case "Service":
+                    found += self.check_service(manifest)
+                case "Watcher":
+                    found += self.check_watcher(manifest)
+            refusals += [f"{path}: {key}: {reason}" for key, reason in found]
+        # Two steps can use one instruction, and each use finds the same refusal.
+        return list(dict.fromkeys(refusals))
+
+    def check_type(self, entry, key, records):
+        if entry.type and entry.type not in {*schemas.TYPES, *records, *self.secret_fields}:
+            yield (
+                f"{key}.type",
+                f"'{entry.type}' names no type, no record of the app and no service. Use "
+                f"{', '.join(schemas.TYPES)}, or the name of a record or a service.",
+            )
+        # An input and an output can hold fields. A field of a record cannot.
+        for index, field in enumerate(getattr(entry, "fields", [])):
+            yield from self.check_type(field, f"{key}.fields.{index}", records)
+
+    def check_secret(self, secret, key, sign_ins):
+        slug, _, field = secret.partition(".")
+        if not field:
+            if secret not in sign_ins:
+                yield (
+                    key,
+                    f"'{secret}' names nothing that is typed with a service. Name a field "
+                    "of the record that is typed with a service, or such an input where "
+                    "there is no record, or a secret field of a service, such as "
+                    "cloudflare.api_token.",
+                )
+        elif slug not in self.secret_fields:
+            yield (
+                key,
+                f"'{secret}' names the service '{slug}', and no such service exists. Name "
+                "a service of Druks or a Service file.",
+            )
+        elif field not in self.secret_fields[slug]:
+            yield (
+                key,
+                f"'{field}' is not a secret field of the service '{slug}'. Its secret "
+                f"fields are: {', '.join(sorted(self.secret_fields[slug])) or 'none'}.",
+            )
+
+    def check_app(self, app):
+        records = {record.name: record for record in app.records}
+        for number, record in enumerate(app.records):
+            for index, field in enumerate(record.fields):
+                yield from self.check_type(field, f"records.{number}.fields.{index}", records)
+        siblings = {workflow.name for workflow in app.workflows}
+        add_forms = {}
+        for number, workflow in enumerate(app.workflows):
+            place = f"workflows.{number}."
+            record = records.get(workflow.record)
+            if workflow.record and not record:
+                yield (
+                    f"{place}record",
+                    f"'{workflow.record}' names no record of the app. Name one of its "
+                    "records, or add the record.",
+                )
+                continue
+            yield from self.check_workflow(
+                workflow, place, record, records, app.instructions, siblings
+            )
+            if workflow.runs.on_record_add:
+                types = {field.name: field.type for field in record.fields}
+                for index, entry in enumerate(workflow.inputs):
+                    # An input named like a field takes the type of the field.
+                    declared = types.get(entry.name, entry.type)
+                    if declared:
+                        first = add_forms.setdefault((record.name, entry.name), declared)
+                        if first != declared:
+                            yield (
+                                f"{place}inputs.{index}",
+                                f"The add form of '{record.name}' has the input "
+                                f"'{entry.name}' twice, with the types '{first}' and "
+                                f"'{declared}'. Give the input one type in each workflow "
+                                "that runs 'onRecordAdd'.",
+                            )
+
+    def check_workflow(self, workflow, place, record, records, instructions, siblings):
+        fields = {field.name: field for field in record.fields} if record else {}
+        sign_ins = {
+            entry.name
+            for entry in (record.fields if record else workflow.inputs)
+            if entry.type in self.secret_fields
+        }
+        numbered = {
+            instruction.name: (number, instruction)
+            for number, instruction in enumerate(instructions)
+        }
+        values = FACTS | {entry.name for entry in workflow.inputs}
+        outputs = [
+            (f"{place}outputs.{index}", output) for index, output in enumerate(workflow.outputs)
+        ]
+        typed = set(fields)
+
+        for index, entry in enumerate(workflow.inputs):
+            yield from self.check_type(entry, f"{place}inputs.{index}", records)
+        for name in workflow.runs.on_record_change:
+            if name not in records:
+                yield (
+                    f"{place}runs.onRecordChange",
+                    f"'{name}' names no record of the app. Name one of its records.",
+                )
+        for name in workflow.runs.on_workflow_finished:
+            if name not in self.workflows | siblings:
+                yield (
+                    f"{place}runs.onWorkflowFinished",
+                    f"'{name}' names no workflow. Name a Workflow file, or a workflow of "
+                    "this file.",
+                )
+        schedule = workflow.runs.on_schedule
+        if schedule and not (
+            is_cron(schedule) or (schedule in fields and fields[schedule].type == "time")
+        ):
+            yield (
+                f"{place}runs.onSchedule",
+                f"'{schedule}' is neither a cron nor a 'time' field of the record. Use a "
+                "cron of five fields, such as '0 9 * * *', or the name of a 'time' field.",
+            )
+        for name in workflow.needs:
+            if not is_given(name, record, records, values):
+                yield (
+                    f"{place}needs",
+                    f"'{name}' names a value that no input and no field gives. Name an "
+                    "input of the workflow or a field of its record.",
+                )
+
+        for number, step in enumerate(workflow.steps):
+            key = f"{place}steps.{number}"
+            for word in ("needs", "shows"):
+                for name in getattr(step, word):
+                    if not is_given(name, record, records, values):
+                        yield (
+                            f"{key}.{word}",
+                            f"'{name}' names a value that no input, field or earlier "
+                            "output gives. Name an input, a field of the record, or an "
+                            "output of an earlier step.",
+                        )
+            for secret in step.secrets:
+                yield from self.check_secret(secret, f"{key}.secrets", sign_ins)
+            given = list(step.outputs)
+            for index, output in enumerate(step.outputs):
+                outputs.append((f"{key}.outputs.{index}", output))
+                if output.value:
+                    yield from check_template(
+                        output.value, f"{key}.outputs.{index}.value", record, records, values
+                    )
+            if step.instruction in numbered:
+                index, instruction = numbered[step.instruction]
+                yield from check_template(
+                    instruction.prompt, f"instructions.{index}.prompt", record, records, values
+                )
+                outputs += [
+                    (f"instructions.{index}.outputs.{position}", output)
+                    for position, output in enumerate(instruction.outputs)
+                ]
+                given += instruction.outputs
+            elif step.instruction:
+                yield (
+                    f"{key}.instruction",
+                    f"'{step.instruction}' names no instruction of the file. Name one of "
+                    "its instructions, or add the instruction.",
+                )
+            if step.uses in self.steps:
+                given += self.steps[step.uses].outputs
+                typed |= {
+                    output.name
+                    for output in self.steps[step.uses].outputs
+                    if output.type or output.value
+                }
+            elif step.uses:
+                yield (
+                    f"{key}.uses",
+                    f"'{step.uses}' names no Step file. Add the Step file, or correct the name.",
+                )
+            values |= {output.name for output in given}
+            if step.person:
+                values.add("answers")
+
+        typed |= {output.name for _, output in outputs if output.type or output.value}
+        for key, output in outputs:
+            yield from self.check_type(output, key, records)
+            if not output.type and output.name not in typed:
+                yield (
+                    key,
+                    f"The output '{output.name}' has only a name, and no field of the "
+                    "record and no output of a step or an instruction has that name. "
+                    "Give the output a 'type'.",
+                )
+        for index, output in enumerate(workflow.outputs):
+            if output.value:
+                yield from check_template(
+                    output.value, f"{place}outputs.{index}.value", record, records, values
+                )
+        values |= set(fields) | {output.name for output in workflow.outputs}
+        for number, step in enumerate(workflow.steps):
+            if step.name in values:
+                yield (
+                    f"{place}steps.{number}.name",
+                    f"The step '{step.name}' has the name of a value of its workflow. "
+                    "'needs' names values, never steps. Give the step another name.",
+                )
+
+    def check_step(self, step):
+        values = FACTS | {entry.name for entry in step.inputs}
+        for index, entry in enumerate(step.inputs):
+            yield from self.check_type(entry, f"inputs.{index}", {})
+        for index, output in enumerate(step.outputs):
+            yield from self.check_type(output, f"outputs.{index}", {})
+            if output.value:
+                yield from check_template(output.value, f"outputs.{index}.value", None, {}, values)
+        sign_ins = {entry.name for entry in step.inputs if entry.type in self.secret_fields}
+        for secret in step.secrets:
+            yield from self.check_secret(secret, "secrets", sign_ins)
+        if step.prompt:
+            yield from check_template(step.prompt, "prompt", None, {}, values)
+
+    def check_service(self, service):
+        if service.name in self.python_services:
+            yield (
+                "name",
+                f"Druks has a service with the slug '{service.name}'. A Service file "
+                "cannot take it. Give the file another name.",
+            )
+
+    def check_watcher(self, watcher):
+        if watcher.watches not in self.secret_fields:
+            yield (
+                "watches",
+                f"'{watcher.watches}' names no service. Name a service of Druks or a Service file.",
+            )
+        if not is_cron(watcher.runs.on_schedule):
+            yield (
+                "runs.onSchedule",
+                f"'{watcher.runs.on_schedule}' is not a cron. Write five fields, such as "
+                "'*/5 * * * *'.",
+            )
+
+
+def check_manifests(paths: list[Path], installation: Path | None = None) -> None:
+    """Check the given manifest files together with the files of ``installation``, as
+    one installation. A given file replaces an installed file with the same file
+    name. The check reads every file before it raises, so one ``ManifestError`` holds
+    every refusal of every file. It resolves the names only when each file has the
+    right shape."""
     refusals = []
-    for path in paths:
+    installed = []
+    if installation:
+        if not installation.is_dir():
+            refusals.append(f"{installation}: The folder does not exist.")
+        given = {path.name for path in paths}
+        installed = [path for path in sorted(installation.glob("*.yaml")) if path.name not in given]
+    manifests = {}
+    for path in [*installed, *paths]:
         try:
-            MANIFEST.validate_python(yaml.load(path.read_text(), Loader=UniqueKeyLoader))
+            manifests[path] = MANIFEST.validate_python(
+                yaml.load(path.read_text(), Loader=UniqueKeyLoader)
+            )
         except OSError as error:
             refusals.append(f"{path}: {error.strerror}")
         except yaml.YAMLError as error:
@@ -49,5 +420,7 @@ def check_manifests(paths: list[Path]) -> None:
                 # not a key of the file.
                 key = ".".join(str(place) for place in refusal["loc"][1:])
                 refusals.append(": ".join(filter(None, [str(path), key, refusal["msg"]])))
+    if not refusals:
+        refusals = Installation(manifests).list_refusals()
     if refusals:
         raise ManifestError("\n".join(refusals))
