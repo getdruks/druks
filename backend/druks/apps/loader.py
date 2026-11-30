@@ -1,14 +1,21 @@
 import importlib
 import importlib.util
 import sys
+from datetime import datetime
+from decimal import Decimal
 from importlib.machinery import ModuleSpec
 from importlib.metadata import entry_points
 from typing import TYPE_CHECKING
 
+from sqlalchemy import ForeignKey, Numeric, UniqueConstraint
+from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.types import TypeDecorator
+
+from druks import models
 from druks.apps import App
+from druks.manifests import schemas
 from druks.manifests.check import check_manifests
 from druks.manifests.exceptions import ManifestError
-from druks.models import Base
 from druks.registry import app_registry, iter_apps
 from druks.settings import get_settings
 
@@ -22,6 +29,20 @@ if TYPE_CHECKING:
     from fastapi import FastAPI
 
 _GROUP = "druks.apps"
+
+
+class Number(TypeDecorator):
+    """The column of a ``number`` field. It gives a whole number as an int and each
+    other number as a float, so 12 stays 12 and 1.5 stays 1.5."""
+
+    impl = Numeric
+    cache_ok = True
+
+    def process_result_value(self, value: Decimal | None, dialect: object) -> int | float | None:
+        # Zero is a number of the column, so only None means that it is empty.
+        if value is None:
+            return value
+        return int(value) if value == value.to_integral_value() else float(value)
 
 
 def load_installed_apps() -> None:
@@ -73,9 +94,26 @@ def load_installed_apps() -> None:
                 f"package and no App file provides it. Remove [apps.{name}] and each file "
                 f"apps.{name}.*."
             )
+    subject_apps = {
+        workflow.subject.subject_type: app.name
+        for app in app_registry.all()
+        for workflow in app.workflows.all()
+        if workflow.subject
+    }
     for name, path in files.items():
         if name in disabled:
             continue
+        for number, record in enumerate(manifests[path].records):
+            subject_type = models.snake_name(record.name)
+            if subject_type in subject_apps:
+                # A run names its subject by the type alone, and the type of a
+                # record is its bare name.
+                raise ManifestError(
+                    f"{path}: records.{number}.name: The Python app "
+                    f"'{subject_apps[subject_type]}' has a subject of the type "
+                    f"'{subject_type}'. A record cannot take that name. Give the record "
+                    "another name."
+                )
         # The app has no Python code. Its package is only in memory, so Druks finds
         # no module and no folder under it.
         package = f"druks_manifest_{name}"
@@ -85,7 +123,9 @@ def load_installed_apps() -> None:
         described = manifests[path].model_dump(
             include={"name", "icon", "description"}, exclude_none=True
         )
-        app_registry.register(type(name, (App,), {**described, "package": package}))
+        app = type(name, (App,), {**described, "package": package})
+        app_registry.register(app)
+        declare_records(app, manifests[path])
     for name, table in tables.items():
         app = app_registry.get(name)
         fields = app.settings_model.model_fields if app and app.settings_model else {}
@@ -95,6 +135,75 @@ def load_installed_apps() -> None:
                     f"The file apps.{name}.{field} in DRUKS_SECRETS_DIR names no Secret "
                     "setting of an enabled app. Remove the file."
                 )
+
+
+def declare_records(app: type[App], manifest: schemas.App) -> None:
+    """Make one table class for each record of an App file, in the module
+    ``<package>.manifest``, which is only in memory. A record that a workflow of the
+    file works on is a ``StoredSubject``, and each other record is a ``Model``. Each
+    field is one column. A ``many`` field that lists a record is no column: the listed
+    record links to the row that holds it."""
+    name = f"{app.package}.manifest"
+    module = sys.modules[name] = importlib.util.module_from_spec(ModuleSpec(name, None))
+    records = {record.name for record in manifest.records}
+    subjects = {workflow.record for workflow in manifest.workflows}
+    owners = {
+        field.type: record.name
+        for record in manifest.records
+        for field in record.fields
+        if field.many and field.type in records
+    }
+    plain_types = {"number": float, "boolean": bool, "time": datetime}
+    for record in manifest.records:
+        annotations = {}
+        attributes = {}
+        constraints = []
+        if record.name not in subjects:
+            annotations["id"] = Mapped[int]
+            attributes["id"] = mapped_column(primary_key=True)
+        owner = owners.get(record.name)
+        if owner:
+            owner_link = f"{models.snake_name(owner)}_id"
+            annotations[owner_link] = Mapped[int]
+            attributes[owner_link] = mapped_column(
+                ForeignKey(f"{app.table_prefix}{models.snake_name(owner)}.id", ondelete="CASCADE")
+            )
+        for field in record.fields:
+            if field.many and field.type in records:
+                continue
+            column_type = []
+            python_type = plain_types.get(field.type, str)
+            if field.many:
+                python_type = list
+            elif field.type in records:
+                python_type = int
+                column_type = [
+                    ForeignKey(
+                        f"{app.table_prefix}{models.snake_name(field.type)}.id", ondelete="SET NULL"
+                    )
+                ]
+            elif field.type == "number":
+                column_type = [Number]
+            annotations[field.name] = (
+                Mapped[python_type] if field.key else Mapped[python_type | None]
+            )
+            # The key of a listed record is unique only among the rows of one owner row.
+            attributes[field.name] = mapped_column(*column_type, unique=field.key and not owner)
+            if field.key:
+                attributes["__str__"] = lambda self, key=field.name: str(getattr(self, key))
+                if owner:
+                    constraints.append(UniqueConstraint(owner_link, field.name))
+        model = type(
+            record.name,
+            (models.StoredSubject if record.name in subjects else models.Model,),
+            {
+                "__module__": name,
+                "__annotations__": annotations,
+                "__table_args__": tuple(constraints),
+                **attributes,
+            },
+        )
+        setattr(module, record.name, model)
 
 
 def load_app(name: str) -> type[App]:
@@ -193,7 +302,7 @@ def _tables_declared_in(package: str) -> set[str]:
     # it first: an app entry module pulls its own models in, and a sibling's.
     return {
         mapper.local_table.name
-        for mapper in Base.registry.mappers
+        for mapper in models.Base.registry.mappers
         if mapper.class_.__module__.startswith(f"{package}.") and mapper.local_table is not None
     }
 
