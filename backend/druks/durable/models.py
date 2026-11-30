@@ -155,7 +155,8 @@ class Run(Base):
 
     @property
     def app(self) -> str:
-        """The name of the app that declares this run's workflow."""
+        """The name of the app that declares this run's workflow. It is empty for the
+        workflow of a Workflow file."""
         return self.workflow.app
 
     def failure_message(self) -> str | None:

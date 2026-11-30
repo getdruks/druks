@@ -53,16 +53,15 @@ async def require_named_app_access(app: str, account: Account = Depends(current_
 async def require_run_access(
     request: Request, session: SessionDep, account: Account = Depends(current_account)
 ) -> None:
-    """The caller must be able to use the run's app. The route answers an unknown run."""
+    """The caller must be able to use the run's workflow. The route answers an unknown run."""
     run = await session.get(Run, request.path_params["run"])
     if run:
         workflow = run.workflow
         if not workflow:
             raise ObjectNotFound("run", {"id": run.id})
-        app = get_app(workflow.app)
-        if not await account.can_use_app(app):
+        if not await account.can_use_workflow(workflow):
             raise PermissionDenied(
-                f"{account.username} cannot use the app {app.name}. Ask an admin to add "
+                f"{account.username} cannot use the app {workflow.app}. Ask an admin to add "
                 f"{account.username} to a team that lists the app."
             )
 
@@ -70,17 +69,16 @@ async def require_run_access(
 async def require_call_access(
     request: Request, session: SessionDep, account: Account = Depends(current_account)
 ) -> None:
-    """The caller must be able to use the app of the call's run. The route answers an unknown
-    call."""
+    """The caller must be able to use the workflow of the call's run. The route answers an
+    unknown call."""
     call = await session.get(AgentCall, request.path_params["call"])
     if call:
         workflow = call.run.workflow
         if not workflow:
             raise ObjectNotFound("agent call", {"id": call.id})
-        app = get_app(workflow.app)
-        if not await account.can_use_app(app):
+        if not await account.can_use_workflow(workflow):
             raise PermissionDenied(
-                f"{account.username} cannot use the app {app.name}. Ask an admin to add "
+                f"{account.username} cannot use the app {workflow.app}. Ask an admin to add "
                 f"{account.username} to a team that lists the app."
             )
 
@@ -88,18 +86,17 @@ async def require_call_access(
 async def require_artifact_access(
     request: Request, session: SessionDep, account: Account = Depends(current_account)
 ) -> None:
-    """The caller must be able to use the app of the artifact's call. The route answers an
-    unknown artifact."""
+    """The caller must be able to use the workflow of the artifact's call. The route answers
+    an unknown artifact."""
     artifact = await session.get(Artifact, request.path_params["artifact_id"])
     if artifact:
         call = await AgentCall.get(session, artifact.agent_call_id)
         workflow = call.run.workflow
         if not workflow:
             raise ObjectNotFound("artifact", {"id": artifact.id})
-        app = get_app(workflow.app)
-        if not await account.can_use_app(app):
+        if not await account.can_use_workflow(workflow):
             raise PermissionDenied(
-                f"{account.username} cannot use the app {app.name}. Ask an admin to add "
+                f"{account.username} cannot use the app {workflow.app}. Ask an admin to add "
                 f"{account.username} to a team that lists the app."
             )
 
@@ -125,19 +122,18 @@ async def require_file_access(
 async def require_notification_access(
     request: Request, session: SessionDep, account: Account = Depends(current_account)
 ) -> None:
-    """The caller must be able to use the app of the notification's run. The route
+    """The caller must be able to use the workflow of the notification's run. The route
     answers an unknown notification. A notification with no run passes. When the app of
     the run is not installed, Druks answers as for an unknown notification."""
     notification = await session.get(Notification, request.path_params["notification_id"])
     if notification and notification.run_id:
         run = await session.get(Run, notification.run_id)
         workflow = run.workflow
-        app = app_registry.get(workflow.app) if workflow else None
-        if not app:
+        if not workflow or (workflow.app and workflow.app not in app_registry):
             raise ObjectNotFound("notification", {"id": notification.id})
-        if not await account.can_use_app(app):
+        if not await account.can_use_workflow(workflow):
             raise PermissionDenied(
-                f"{account.username} cannot use the app {app.name}. Ask an admin to add "
+                f"{account.username} cannot use the app {workflow.app}. Ask an admin to add "
                 f"{account.username} to a team that lists the app."
             )
 
@@ -145,16 +141,14 @@ async def require_notification_access(
 async def require_schedule_access(
     request: Request, account: Account = Depends(current_account)
 ) -> None:
-    """The caller must be able to use the app that declares the schedule. The route answers an
+    """The caller must be able to use the workflow of the schedule. The route answers an
     unknown kind."""
     workflow = get_workflow(request.path_params["kind"])
-    if workflow:
-        app = get_app(workflow.app)
-        if not await account.can_use_app(app):
-            raise PermissionDenied(
-                f"{account.username} cannot use the app {app.name}. Ask an admin to add "
-                f"{account.username} to a team that lists the app."
-            )
+    if workflow and not await account.can_use_workflow(workflow):
+        raise PermissionDenied(
+            f"{account.username} cannot use the app {workflow.app}. Ask an admin to add "
+            f"{account.username} to a team that lists the app."
+        )
 
 
 async def require_pairing_access(
