@@ -587,13 +587,14 @@ class Installation:
 
 def check_manifests(
     paths: list[Path], installation: Path | None = None, lint: bool = False
-) -> None:
+) -> dict[Path, schemas.Manifest]:
     """Check the given manifest files together with the files of ``installation``, as
-    one installation. A given file replaces an installed file with the same file
-    name. The check reads every file before it raises, so one ``ManifestError`` holds
-    every refusal of every file. It resolves the names and parses the scripts only
-    when each file has the right shape. With ``lint``, a finding of ruff or shellcheck
-    in a script is a refusal too."""
+    one installation, and return each file as the check read it. A given file
+    replaces an installed file with the same file name. The check reads every file
+    before it raises, so one ``ManifestError`` holds every refusal of every file. It
+    resolves the names and parses the scripts only when each file has the right
+    shape. With ``lint``, a finding of ruff or shellcheck in a script is a refusal
+    too."""
     refusals = []
     installed = []
     if installation:
@@ -621,3 +622,4 @@ def check_manifests(
         refusals = Installation(manifests, lint=lint).list_refusals()
     if refusals:
         raise ManifestError("\n".join(refusals))
+    return manifests
