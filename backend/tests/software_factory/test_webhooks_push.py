@@ -145,7 +145,7 @@ async def test_default_branch_push_drops_the_cached_file(tmp_path, monkeypatch, 
     async def _publish(name, **kwargs):
         announced_reads.append(await fetch_file(repo=repo, path=path))
 
-    monkeypatch.setattr("druks.core.webhooks.github.publish", _publish)
+    monkeypatch.setattr("druks.signals.publish", _publish)
 
     assert await fetch_file(repo=repo, path=path) == "old"
     remote["body"] = "new"
