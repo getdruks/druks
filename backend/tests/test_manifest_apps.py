@@ -1,5 +1,6 @@
 import sys
 import textwrap
+from datetime import UTC, datetime
 from importlib.metadata import EntryPoint
 
 import pytest
@@ -10,11 +11,19 @@ from druks.accounts.models import Account
 from druks.apps import loader
 from druks.manifests.exceptions import ManifestError
 from druks.models import Base
-from druks.registry import app_registry, event_fields, get_app, webhook_registry
+from druks.registry import (
+    app_registry,
+    event_fields,
+    get_app,
+    get_instruction,
+    get_workflow,
+    webhook_registry,
+)
 from druks.services import Service
 from druks.settings import Settings, configure_settings
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 from sqlalchemy import inspect
 from sqlalchemy.exc import IntegrityError
 
@@ -306,6 +315,138 @@ async def test_two_owner_rows_each_hold_a_listed_row_with_one_key(
 
     with pytest.raises(IntegrityError):
         await records.Feature.create(peer_id=druks.id, title="Sandboxes")
+
+
+WORK = """
+  - name: score_peer
+    record: Peer
+    steps:
+      - name: look
+        instruction: scout
+  - name: sweep
+    steps:
+      - name: collect
+        run: "true"
+instructions:
+  - name: scout
+    description: Reads the repository of a peer.
+    prompt: Read {{ record.repo }}.
+    outputs:
+      - name: stage
+      - name: score
+      - name: tags
+        optional: true
+      - name: active
+      - name: due
+      - name: features
+      - name: rank
+        type: number
+        minimum: 1
+        maximum: 5
+      - name: summary
+        type: text
+        maxLength: 20
+      - name: headline
+        type: text
+        value: "{{ record.repo }}"
+"""
+ANSWER = {
+    "stage": "known",
+    "score": 12,
+    "tags": None,
+    "active": True,
+    "due": datetime(2026, 12, 1, 9, 0, tzinfo=UTC),
+    "features": [{"title": "Boards"}],
+    "rank": 2.5,
+    "summary": "Ships fast.",
+}
+
+
+def test_each_instruction_and_each_workflow_of_an_app_file_is_in_the_registry(
+    manifests, declared_services
+):
+    (manifests / "work.yaml").write_text(APP_FILE.replace("peer_tracker", "work") + RECORDS + WORK)
+
+    class Gmail(Service):
+        pass
+
+    loader.load_installed_apps()
+
+    scout = get_instruction("work.scout")
+    assert (scout.prompt, scout.description) == (
+        "Read {{ record.repo }}.",
+        "Reads the repository of a peer.",
+    )
+    assert not (scout.include_plugins or scout.include_mcp)
+    assert {workflow.kind for workflow in get_app("work").workflows.all()} == {
+        "work.compare_peer",
+        "work.score_peer",
+        "work.sweep",
+    }
+    peer = sys.modules["druks_manifest_work.manifest"].Peer
+    assert get_workflow("work.score_peer").subject is peer
+    assert not get_workflow("work.sweep").subject
+    assert get_app("work").subjects() == [peer]
+
+
+def test_the_contract_of_an_instruction_refuses_an_answer_that_the_outputs_do_not_allow(
+    manifests, declared_services
+):
+    (manifests / "answers.yaml").write_text(
+        APP_FILE.replace("peer_tracker", "answers") + RECORDS + WORK
+    )
+
+    class Gmail(Service):
+        pass
+
+    loader.load_installed_apps()
+
+    contract = get_instruction("answers.scout").contract
+    assert contract.model_validate(ANSWER).model_dump() == ANSWER
+    wrong = {
+        "stage": "old",
+        "score": "high",
+        "tags": "one",
+        "active": "maybe",
+        "due": "soon",
+        "features": [{"name": "Boards"}],
+        "rank": 9,
+        "summary": "long " * 5,
+    }
+    with pytest.raises(ValidationError) as refused:
+        contract.model_validate(wrong | {"headline": "druks"})
+    assert {error["loc"][0] for error in refused.value.errors()} == {*wrong, "headline"}
+    # The agent reads the limits in the schema, so each one is a word of JSON Schema.
+    assert contract.model_json_schema()["properties"]["rank"]["anyOf"] == [
+        {"type": "integer", "minimum": 1, "maximum": 5},
+        {"type": "number", "minimum": 1, "maximum": 5},
+    ]
+
+
+def test_an_output_of_an_instruction_cannot_take_the_name_of_an_attribute_of_each_answer(
+    manifests,
+):
+    path = manifests / "answer-names.yaml"
+    path.write_text(
+        APP_FILE.replace("peer_tracker", "answer_names")
+        + textwrap.dedent("""
+            instructions:
+              - name: scout
+                prompt: Look.
+                outputs:
+                  - name: to_result
+                    type: text
+            """)
+    )
+
+    with pytest.raises(ManifestError) as refused:
+        loader.load_installed_apps()
+
+    assert str(refused.value) == (
+        f"{path}: instructions.0.outputs.0.name: An output of an instruction cannot take "
+        "the name 'to_result'. Each answer of an agent has an attribute of that name. "
+        "Give the output another name."
+    )
 
 
 def test_a_record_cannot_take_the_name_of_a_subject_of_an_installed_python_app(manifests):
