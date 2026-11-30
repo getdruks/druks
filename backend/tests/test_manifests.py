@@ -278,6 +278,12 @@ def fields(manifest):
             "a Workflow file has no record",
         ),
         (
+            "osv-scan-dependencies.yaml",
+            lambda manifest: manifest["steps"].append({"name": "approve", "person": True}),
+            "",
+            "a Workflow file has no record to show the question on",
+        ),
+        (
             "wrangler-deploy-repo.yaml",
             lambda manifest: manifest.update(prompt="Deploy the repository."),
             "",
