@@ -276,10 +276,13 @@ async def validate_in_app_answer(
     workflow = run.workflow
     if not workflow:
         raise ObjectNotFound("run", {"id": run.id})
-    app = get_app(workflow.app)
     # A person with no account is on no team.
-    if await Team.exists_for_app(session, app) and not (account and await account.can_use_app(app)):
-        reason = TEAM_ONLY_MESSAGE.format(app=app.name)
+    if (
+        workflow.app
+        and await Team.exists_for_app(session, get_app(workflow.app))
+        and not (account and await account.can_use_workflow(workflow))
+    ):
+        reason = TEAM_ONLY_MESSAGE.format(app=workflow.app)
         if run_link := run.get_link():
             reason += f" Open it in Druks: {run_link}"
         raise AnswerNotAllowedError(reason)
