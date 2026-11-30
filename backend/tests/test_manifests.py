@@ -471,6 +471,227 @@ def test_the_check_refuses_a_name_that_nothing_gives(tmp_path, name, change, key
     assert len(str(refused.value).splitlines()) == 1
 
 
+def listen(manifest, starts):
+    """Give the app one workflow for each name of ``starts``, on the record and with
+    the ``runs`` that the name maps to. A workflow with no record takes none."""
+    manifest["workflows"] = [
+        {"name": name, "record": record, "runs": how, "steps": [{"name": "work", "run": "true"}]}
+        for name, (record, how) in starts.items()
+    ]
+
+
+@pytest.mark.parametrize(
+    ("starts", "chain"),
+    [
+        (
+            {
+                "watch_peer": ("Peer", {"onRecordChange": ["Product"]}),
+                "watch_product": ("Product", {"onRecordChange": ["Peer"]}),
+            },
+            "'watch_peer' starts 'watch_product', 'watch_product' starts 'watch_peer'",
+        ),
+        (
+            {
+                "first": ("Peer", {"onWorkflowFinished": ["third"]}),
+                "second": ("Product", {"onRecordChange": ["Peer"]}),
+                "third": (None, {"onWorkflowFinished": ["second"]}),
+            },
+            "'first' starts 'second', 'second' starts 'third', 'third' starts 'first'",
+        ),
+        (
+            {"again": (None, {"onWorkflowFinished": ["again"]})},
+            "'again' starts 'again'",
+        ),
+    ],
+)
+def test_the_check_refuses_workflows_that_start_each_other(tmp_path, starts, chain):
+    paths = write_installation(
+        tmp_path, "peer-tracker.yaml", lambda manifest: listen(manifest, starts)
+    )
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests(paths)
+
+    assert str(refused.value) == (
+        f"{tmp_path / 'peer-tracker.yaml'}: workflows.0.runs: These workflows start each "
+        f"other with no end: {chain}. Remove one of these starts from 'onRecordChange' "
+        "or 'onWorkflowFinished'."
+    )
+
+
+def test_the_check_accepts_two_workflows_that_listen_to_their_own_record(tmp_path):
+    starts = {
+        "watch_peer": ("Peer", {"onRecordChange": ["Peer"]}),
+        "watch_product": ("Product", {"onRecordChange": ["Product", "Peer"]}),
+    }
+
+    check_manifests(
+        write_installation(tmp_path, "peer-tracker.yaml", lambda manifest: listen(manifest, starts))
+    )
+
+
+def test_the_check_refuses_workflow_files_that_start_each_other_across_the_installation(
+    tmp_path,
+):
+    installation = tmp_path / "manifests"
+    installation.mkdir()
+    write_manifest(
+        installation,
+        "osv-scan-dependencies.yaml",
+        lambda manifest: manifest["runs"].update(onWorkflowFinished=["osv-report-findings"]),
+    )
+    given = write_manifest(
+        tmp_path,
+        "osv-scan-dependencies.yaml",
+        lambda manifest: manifest.update(
+            name="osv-report-findings", runs={"onWorkflowFinished": ["osv-scan-dependencies"]}
+        ),
+    )
+    given = given.rename(tmp_path / "osv-report-findings.yaml")
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests([given], installation=installation)
+
+    (refusal,) = str(refused.value).splitlines()
+    assert (
+        "'osv-scan-dependencies' starts 'osv-report-findings', "
+        "'osv-report-findings' starts 'osv-scan-dependencies'"
+    ) in refusal
+
+
+def list_features(manifest, key=False, answer=True):
+    """Give Peer a ``many`` field that lists the record Feature. ``key`` gives Feature
+    a key, and ``answer`` gives a step of the workflow on Peer an output for the field."""
+    fields(manifest).append({"name": "features", "type": "Feature", "many": True})
+    manifest["records"].append(
+        {
+            "name": "Feature",
+            "fields": [
+                {"name": "title", "type": "text", "key": key},
+                {"name": "notes", "type": "text"},
+            ],
+        }
+    )
+    if answer:
+        step(manifest, "tabulate")["outputs"] = [{"name": "features"}]
+
+
+def add_features_by_hand(manifest):
+    list_features(manifest)
+    manifest["workflows"].append(
+        {"name": "note_feature", "record": "Feature", "steps": [{"name": "note", "run": "true"}]}
+    )
+
+
+def link_one_feature(manifest):
+    list_features(manifest)
+    fields(manifest).append({"name": "best", "type": "Feature"})
+
+
+def edit_a_feature(manifest):
+    list_features(manifest)
+    manifest["records"][2]["fields"][1].update(editable=True)
+
+
+def edit_a_feature_with_no_answer(manifest):
+    list_features(manifest, answer=False)
+    manifest["records"][2]["fields"][1].update(editable=True)
+
+
+def answer_from_the_instruction(manifest):
+    edit_a_feature_with_no_answer(manifest)
+    manifest["instructions"][0]["outputs"] = [{"name": "features"}]
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        (
+            add_features_by_hand,
+            "The record 'Feature' has no key, so an answer named 'features' replaces all "
+            "its rows. A workflow works on 'Feature', so a person adds rows that the "
+            "answer deletes. Give 'Feature' a field with 'key: true'.",
+        ),
+        (
+            link_one_feature,
+            "The record 'Feature' has no key, so an answer named 'features' replaces all "
+            "its rows. The field 'best' of 'Peer' links to one of these rows, and the "
+            "answer deletes it. Give 'Feature' a field with 'key: true'.",
+        ),
+        (
+            edit_a_feature,
+            "The record 'Feature' has no key, so an answer named 'features' replaces all "
+            "its rows. A person edits the field 'notes', and the answer deletes the edit. "
+            "Give 'Feature' a field with 'key: true'.",
+        ),
+        (
+            answer_from_the_instruction,
+            "The record 'Feature' has no key, so an answer named 'features' replaces all "
+            "its rows. A person edits the field 'notes', and the answer deletes the edit. "
+            "Give 'Feature' a field with 'key: true'.",
+        ),
+        (
+            lambda manifest: list_features(manifest, answer=False),
+            "Nothing writes the record 'Feature'. No workflow works on it, and no step of "
+            "a workflow on 'Peer' gives an output named 'features'. Add that output to a "
+            "step, or remove the field.",
+        ),
+    ],
+)
+def test_the_check_refuses_a_many_field_that_loses_rows(tmp_path, change, reason):
+    paths = write_installation(tmp_path, "peer-tracker.yaml", change)
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests(paths)
+
+    assert str(refused.value) == f"{tmp_path / 'peer-tracker.yaml'}: records.0.fields.5: {reason}"
+
+
+def test_an_output_of_a_step_file_is_an_answer_of_the_step_that_uses_it(tmp_path):
+    paths = write_installation(tmp_path, "peer-tracker.yaml", edit_a_feature_with_no_answer)
+    write_manifest(
+        tmp_path,
+        "wrangler-deploy-repo.yaml",
+        lambda manifest: manifest["outputs"].append({"name": "features"}),
+    )
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests(paths)
+
+    assert "A person edits the field 'notes', and the answer deletes the edit." in str(
+        refused.value
+    )
+
+
+def keep_the_rows_by_key(manifest):
+    list_features(manifest, key=True)
+    manifest["workflows"].append(
+        {"name": "note_feature", "record": "Feature", "steps": [{"name": "note", "run": "true"}]}
+    )
+    fields(manifest).append({"name": "best", "type": "Feature"})
+    manifest["records"][2]["fields"][1].update(editable=True)
+
+
+def add_features_only_by_hand(manifest):
+    list_features(manifest, answer=False)
+    manifest["workflows"].append(
+        {"name": "note_feature", "record": "Feature", "steps": [{"name": "note", "run": "true"}]}
+    )
+
+
+def save_features_from_an_event(manifest):
+    list_features(manifest, answer=False)
+    manifest["records"][2]["saves"] = {"onEvent": {"tracker.feature_found": {}}}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [list_features, keep_the_rows_by_key, add_features_only_by_hand, save_features_from_an_event],
+)
+def test_the_check_accepts_a_many_field_that_loses_no_rows(tmp_path, change):
+    check_manifests(write_installation(tmp_path, "peer-tracker.yaml", change))
+
+
 def test_the_check_refuses_a_name_that_an_installed_file_has_taken(tmp_path):
     installation = tmp_path / "manifests"
     installation.mkdir()
