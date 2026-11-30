@@ -1025,17 +1025,15 @@ button.druks-picker-trigger:disabled .druks-picker-trigger__indicator {
   box-sizing: border-box;
   inline-size: fit-content;
   max-inline-size: min(100%, 75ch);
-  padding: var(--druks-spacing-step-4);
-  border: var(--druks-size-border-width) solid var(--druks-color-border-default);
-  border-radius: var(--druks-radius-surface);
-  background: var(--druks-color-surface);
   color: var(--druks-color-text-secondary);
   line-height: var(--druks-typography-content-line-height);
   overflow-wrap: anywhere;
 }
 
 .druks-chat-message--user {
-  border-color: transparent;
+  padding: var(--druks-spacing-step-4);
+  border: var(--druks-size-border-width) solid transparent;
+  border-radius: var(--druks-radius-surface);
   background: var(--druks-color-selection-surface);
   color: var(--druks-color-text-primary);
 }
