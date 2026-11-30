@@ -8,7 +8,7 @@ from druks.api.dependencies import SessionDep
 from druks.secrets.exceptions import MissingSecretError
 
 from .exceptions import IdentityDenied
-from .models import SandboxIdentity
+from .models import IssuedSandboxSecret, SandboxIdentity
 
 logger = logging.getLogger(__name__)
 
@@ -28,8 +28,10 @@ async def secret(
 ) -> JSONResponse:
     """The value behind a box's placeholder. A 403 carries no reason. A 422 says
     the source has no secret until a person acts, and names the fix. A 503 says the source
-    holds nothing valid now, and the exchange retries."""
+    holds nothing valid now, and the exchange retries. An answer to a box that holds
+    the secret is recorded, with the reason when the answer is a 422 or a 503."""
     credential = bearer.credentials if bearer else ""
+    identity = None
     try:
         identity = await SandboxIdentity.authenticate(session, identity_id, credential, name)
         # The ref is the whole selection: the vault row and the resources.
@@ -49,11 +51,15 @@ async def secret(
         logger.warning("fetch of %s for identity %s failed: %s", name, identity_id, exc)
         # The box came for the row as it is now and got no value.
         await ref.record_fingerprint(fingerprint)
+        await IssuedSandboxSecret.record(session, identity_id, name, error=str(exc))
         raise HTTPException(status_code=422, detail=str(exc)) from None
     except Exception as exc:  # noqa: BLE001 — the source failed; the box gets a 503 and the exchange retries
         logger.warning("fetch of %s for identity %s failed: %s", name, identity_id, exc)
+        if identity:
+            await IssuedSandboxSecret.record(session, identity_id, name, error=str(exc))
         raise HTTPException(status_code=503) from None
     await ref.record_fingerprint(fingerprint)
+    await IssuedSandboxSecret.record(session, identity_id, name, value=value, expires_at=expires_at)
     return JSONResponse(
         {"value": value, "expires_at": expires_at.isoformat() if expires_at else None},
         headers={"Cache-Control": "no-store"},

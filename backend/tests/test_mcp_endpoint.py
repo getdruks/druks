@@ -80,6 +80,7 @@ _WIRE_HEADERS = {
 _TOOL_NAMES = [
     "cancel_run",
     "retry_run",
+    "list_run_secrets",
     "list_schedules",
     "create_schedule",
     "change_schedule",
@@ -211,8 +212,8 @@ async def test_tools_list_pins_platform_and_app_tools(app, pat_token, mode):
             assert client.protocol_version == "2026-07-28"
         tools = {tool.name: tool for tool in await client.list_tools()}
 
-    assert list(tools)[:11] == _TOOL_NAMES
-    assert list(tools)[11:] == [
+    assert list(tools)[:12] == _TOOL_NAMES
+    assert list(tools)[12:] == [
         "chat_list_conversations",
         "chat_read_thread",
         "chat_read_file",
@@ -231,6 +232,7 @@ async def test_tools_list_pins_platform_and_app_tools(app, pat_token, mode):
     expected_annotations = {
         "cancel_run": (False, True, True),
         "retry_run": (False, False, False),
+        "list_run_secrets": (True, False, False),
         "list_open_subjects": (True, False, False),
         "get_gate": (True, False, False),
         "answer_gate": (False, False, True),

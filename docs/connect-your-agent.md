@@ -5,15 +5,18 @@ icon: "plug"
 ---
 
 Druks serves a stateless, streamable HTTP endpoint at `/mcp`. Its tools come
-from the agent-tagged API routes. The platform contributes seven tools:
+from the agent-tagged API routes. The platform contributes these tools:
 
 - `list_open_subjects`
 - `get_gate`
 - `answer_gate`
 - `get_agent_call`
+- `list_run_secrets`
 - `cancel_run`
 - `retry_run`
-- `get_usage`.
+- `get_usage`
+- `list_schedules`, `create_schedule`, `change_schedule`, and `stop_schedule`.
+  See [schedules](chat.md#schedules).
 
 Each installed app can add its own tools. `tools/list` is the live catalog.
 Each request uses a personal access token in
@@ -57,7 +60,11 @@ Three details matter when an agent uses the MCP endpoint:
 - **Discovery first.** There is no push channel. The agent calls `list_open_subjects`
   first. It polls approximately every 30 seconds during a wait. Each workflow
   `run` supplies the gate and run tools. `latestAgentCall` supplies
-  `get_agent_call`.
+  `get_agent_call`. `list_run_secrets` takes the `run` and returns the secrets
+  that the sandboxes of the run got from Druks, oldest first. Each line names the
+  sandbox and the secret. It gives a fingerprint of the value and its expiry, or
+  the reason that the sandbox got no value. A sandbox that gets the same value
+  again adds no line. It never returns a value.
 
   An app tool opens work that enters the same flow. The agent calls
   `get_gate` before `answer_gate`. It copies the `parkedAt` value without a change.

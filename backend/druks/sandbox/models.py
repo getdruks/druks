@@ -5,10 +5,10 @@ from secrets import token_urlsafe
 from typing import TYPE_CHECKING
 
 from drukbox_sdk import Issuer
-from sqlalchemy import ForeignKey, LargeBinary, select, update
+from sqlalchemy import ForeignKey, ForeignKeyConstraint, Index, LargeBinary, select, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Mapped, mapped_column, relationship, selectinload
+from sqlalchemy.orm import Mapped, contains_eager, mapped_column, relationship, selectinload
 
 from druks.core.models import Uuid7Pk
 from druks.database import get_session
@@ -74,6 +74,97 @@ class SecretRef(Base):
         if self.fingerprint != fingerprint:
             self.fingerprint = fingerprint
             await self.session.commit()
+
+
+class IssuedSandboxSecret(Base, Uuid7Pk):
+    """What a box got for one of its secrets at one time: the facts of the value, never
+    the value, or the reason that it got none. A fetch that gets the same as the one
+    before adds no row, so the rows of a secret are its changes in order."""
+
+    __tablename__ = "sandbox_issued_secrets"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["identity_id", "name"],
+            ["sandbox_secret_refs.identity_id", "sandbox_secret_refs.name"],
+            ondelete="CASCADE",
+        ),
+        Index("ix_sandbox_issued_secrets_ref", "identity_id", "name"),
+    )
+
+    identity_id: Mapped[str]
+    name: Mapped[str]
+    # For a refusal, when Druks refused.
+    issued_at: Mapped[datetime] = mapped_column(default=Base.utc_now)
+    # A digest of the value under the installation's key. Two boxes that got the same
+    # value have the same one, and it says nothing about the value without the key.
+    fingerprint: Mapped[str] = mapped_column(default="")
+    expires_at: Mapped[datetime | None]
+    # The audience of the vault row that keeps the token, and when that row was written.
+    # A token minted for a GitHub App installation names the installation there. Empty
+    # for a value that the vault does not keep as a token.
+    audience: Mapped[str] = mapped_column(default="")
+    minted_at: Mapped[datetime | None]
+    # Why the box got no value.
+    error: Mapped[str] = mapped_column(default="")
+
+    secret_ref: Mapped[SecretRef] = relationship(viewonly=True, lazy="raise")
+
+    @classmethod
+    async def record(
+        cls,
+        session: AsyncSession,
+        identity_id: str,
+        name: str,
+        *,
+        value: str = "",
+        expires_at: datetime | None = None,
+        error: str = "",
+    ) -> None:
+        """Record what the box got, when it differs from the last row of the secret. It
+        commits on its own, so the error response of a refusal does not roll it back."""
+        fingerprint = ""
+        if value:
+            key = get_settings().secrets_key.get_secret_value().encode()
+            fingerprint = hmac.new(key, value.encode(), hashlib.sha256).hexdigest()
+        last = await session.scalar(
+            select(cls)
+            .where(cls.identity_id == identity_id, cls.name == name)
+            .order_by(cls.id.desc())
+            .limit(1)
+        )
+        if not last or (last.fingerprint, last.expires_at, last.error) != (
+            fingerprint,
+            expires_at,
+            error,
+        ):
+            issued_secret = cls(
+                identity_id=identity_id,
+                name=name,
+                fingerprint=fingerprint,
+                expires_at=expires_at,
+                error=error,
+            )
+            if expires_at and (
+                vault_row := await VaultSecret.get_for_token(session, value, expires_at)
+            ):
+                issued_secret.audience = vault_row.audience
+                issued_secret.minted_at = vault_row.updated_at
+            session.add(issued_secret)
+            await session.commit()
+
+    @classmethod
+    async def list_for_run(cls, session: AsyncSession, run_id: str) -> list["IssuedSandboxSecret"]:
+        """What the boxes of the run got, oldest first, each with its secret ref and the
+        box that holds it. A row stays after its box is gone."""
+        rows = await session.scalars(
+            select(cls)
+            .join(cls.secret_ref)
+            .join(SecretRef.identity)
+            .options(contains_eager(cls.secret_ref).contains_eager(SecretRef.identity))
+            .where(SandboxIdentity.run_id == run_id)
+            .order_by(cls.id)
+        )
+        return list(rows)
 
 
 class SandboxIdentity(Base, Uuid7Pk):
