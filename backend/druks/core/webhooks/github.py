@@ -7,10 +7,33 @@ from fastapi.responses import JSONResponse, Response
 from druks.apps.fetcher import evict_files, evict_repo
 from druks.core.services import Github
 from druks.services.exceptions import ServiceNotConnectedError
-from druks.signals import publish
 from druks.webhooks import Webhook, verify_hmac_sha256
 
 _REVIEW_ACTION = {"APPROVED": "approve", "CHANGES_REQUESTED": "request_changes"}
+_TICKET = [
+    "source",
+    "ticket_id",
+    "identifier",
+    "title",
+    "url",
+    "project_name",
+    "labels",
+    "actor_id",
+]
+_COMMENT = ["comment_id", "body", "author", "author_is_bot", "author_can_write"]
+_PULL_REQUEST = [
+    "repo",
+    "pr_number",
+    "branch",
+    "is_fork",
+    "base_branch",
+    "head_sha",
+    "title",
+    "body",
+    "draft",
+    "author",
+    "author_can_write",
+]
 
 
 class GitHubEvents(Webhook):
@@ -19,6 +42,41 @@ class GitHubEvents(Webhook):
 
     provider = "github"
     category = "events"
+    events = {
+        "pr.review_submitted": [
+            "repo",
+            "pr_number",
+            "branch",
+            "action",
+            "reviewer",
+            "author_can_write",
+            "body",
+            "is_latest_commit",
+        ],
+        "pr.commented": ["repo", "pr_number", *_COMMENT, "actor_id", "review_thread_id"],
+        "pr.opened": _PULL_REQUEST,
+        "pr.synchronized": _PULL_REQUEST,
+        "pr.edited": _PULL_REQUEST,
+        "pr.ready_for_review": _PULL_REQUEST,
+        "pr.closed": ["repo", "pr_number", "branch", "merged", "resolved_at"],
+        "ticket.created": _TICKET,
+        "ticket.updated": _TICKET,
+        "ticket.commented": [*_TICKET, *_COMMENT],
+        "issue.labeled": [
+            "repo",
+            "number",
+            "issue_id",
+            "label",
+            "actor_id",
+            "title",
+            "url",
+            "assignee",
+            "assignee_id",
+        ],
+        "commit.check_suite_completed": ["repo", "head_sha", "branches"],
+        "commit.status_updated": ["repo", "head_sha", "branches", "state", "is_pending"],
+        "repo.pushed": ["repo", "to_default_branch", "paths"],
+    }
 
     SIGNATURE_HEADER: ClassVar[str] = "x-hub-signature-256"
     EVENT_HEADER: ClassVar[str] = "x-github-event"
@@ -64,7 +122,7 @@ class GitHubEvents(Webhook):
         review, pull_request = self.data["review"], self.data["pull_request"]
         action = _REVIEW_ACTION.get(review["state"].upper())
         if sender["type"] == "User" and action:
-            await publish(
+            await self.publish(
                 "pr.review_submitted",
                 repo=_repo_name(self.data),
                 pr_number=pull_request["number"],
@@ -85,7 +143,7 @@ class GitHubEvents(Webhook):
         if "pull_request" in issue:
             await self._publish_pull_request_comment(issue["number"])
         else:
-            await publish(
+            await self.publish(
                 "ticket.commented", payload={**self._ticket(issue), **await self._comment()}
             )
         return _accepted()
@@ -103,7 +161,7 @@ class GitHubEvents(Webhook):
     ) -> None:
         """Publish a comment on a pull request. An inline comment names the review comment
         GitHub takes replies under."""
-        await publish(
+        await self.publish(
             "pr.commented",
             repo=_repo_name(self.data),
             pr_number=pr_number,
@@ -144,7 +202,7 @@ class GitHubEvents(Webhook):
         own_bot = f"{(await Github.get()).identity['slug']}[bot]"
         if sender["type"] == "User" or sender["login"] == own_bot:
             assignee = issue.get("assignee") or {}
-            await publish(
+            await self.publish(
                 "issue.labeled",
                 repo=_repo_name(self.data),
                 number=issue["number"],
@@ -173,7 +231,7 @@ class GitHubEvents(Webhook):
         """Publish a change to an issue. GitHub sends a pull request's own changes as
         ``pull_request`` events, so these are issues only."""
         issue = self.data["issue"]
-        await publish(fact, payload=self._ticket(issue))
+        await self.publish(fact, payload=self._ticket(issue))
         return _accepted()
 
     def _ticket(self, issue: dict[str, Any]) -> dict[str, Any]:
@@ -211,7 +269,7 @@ class GitHubEvents(Webhook):
         head_repo = pull_request["head"]["repo"]
         # GitHub nulls the head repo after the fork is deleted.
         is_fork = not head_repo or head_repo["full_name"] != repo
-        await publish(
+        await self.publish(
             fact,
             repo=repo,
             pr_number=pull_request["number"],
@@ -238,7 +296,7 @@ class GitHubEvents(Webhook):
         # sorts where it happened. A payload missing it leaves receipt time.
         announced = pull_request["merged_at"] if merged else pull_request["closed_at"]
         resolved_at = datetime.fromisoformat(announced) if announced else datetime.now(UTC)
-        await publish(
+        await self.publish(
             "pr.closed",
             repo=_repo_name(self.data),
             pr_number=pull_request["number"],
@@ -271,7 +329,7 @@ class GitHubEvents(Webhook):
         self, fact: str, head_sha: str, branches: list[str], **facts: Any
     ) -> Response:
         """Publish a change to the checks of one commit, with the branches it heads."""
-        await publish(
+        await self.publish(
             fact,
             repo=_repo_name(self.data),
             payload={"head_sha": head_sha, "branches": branches, **facts},
@@ -298,7 +356,9 @@ class GitHubEvents(Webhook):
             else:
                 evict_files(repo=repo, paths=paths)
         # Normalized facts only — which paths matter is each subscriber's call.
-        await publish("repo.pushed", repo=repo, to_default_branch=to_default_branch, paths=paths)
+        await self.publish(
+            "repo.pushed", repo=repo, to_default_branch=to_default_branch, paths=paths
+        )
         return _accepted()
 
 
