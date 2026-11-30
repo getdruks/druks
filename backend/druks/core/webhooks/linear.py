@@ -4,15 +4,37 @@ from fastapi.responses import JSONResponse, Response
 from druks.core import services
 from druks.core.apis.linear import compute_delivery_key
 from druks.services import ServiceNotConnectedError
-from druks.signals import publish
 from druks.webhooks import Webhook, verify_hmac_sha256
 
 _CONTENT_FIELDS = frozenset({"title", "description", "labelIds", "projectId"})
+_TICKET = [
+    "source",
+    "ticket_id",
+    "identifier",
+    "title",
+    "url",
+    "project_name",
+    "labels",
+    "team",
+    "actor_id",
+]
 
 
 class LinearEvents(Webhook):
     provider = "linear"
     category = "events"
+    events = {
+        "ticket.created": _TICKET,
+        "ticket.updated": _TICKET,
+        "ticket.transitioned": [
+            *_TICKET,
+            "status",
+            "assignee_id",
+            "assignee_email",
+            "assignee_name",
+        ],
+        "ticket.commented": [*_TICKET, "comment_id", "body", "parent_id"],
+    }
 
     async def request_is_authentic(self) -> bool:
         try:
@@ -50,18 +72,18 @@ class LinearEvents(Webhook):
         return "ticket_change"
 
     async def on_issue_created(self) -> Response:
-        await publish("ticket.created", payload=self._ticket())
+        await self.publish("ticket.created", payload=self._ticket())
         return _accepted()
 
     async def on_issue_updated(self) -> Response:
-        await publish("ticket.updated", payload=self._ticket())
+        await self.publish("ticket.updated", payload=self._ticket())
         return _accepted()
 
     async def on_state_transition(self) -> Response:
         issue = self.data["data"]
         # An unassigned issue has no assignee.
         assignee = issue.get("assignee") or {}
-        await publish(
+        await self.publish(
             "ticket.transitioned",
             payload={
                 **self._ticket(),
@@ -77,7 +99,7 @@ class LinearEvents(Webhook):
         comment = self.data["data"]
         # A comment on a project or a document belongs to no ticket.
         if issue := comment.get("issue"):
-            await publish(
+            await self.publish(
                 "ticket.commented",
                 payload={
                     "source": "linear",

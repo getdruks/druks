@@ -6,13 +6,28 @@ from fastapi.responses import JSONResponse, Response
 
 from druks.core import services
 from druks.services import ServiceNotConnectedError
-from druks.signals import publish
 from druks.webhooks import Webhook
 
 
 class JiraEvents(Webhook):
     provider = "jira"
     category = "events"
+    events = {
+        "ticket.transitioned": [
+            "source",
+            "ticket_id",
+            "identifier",
+            "status",
+            "title",
+            "url",
+            "project_name",
+            "labels",
+            "actor_id",
+            "assignee_id",
+            "assignee_email",
+            "assignee_name",
+        ],
+    }
 
     async def request_is_authentic(self) -> bool:
         try:
@@ -61,7 +76,7 @@ class JiraEvents(Webhook):
         base_url = (await services.Jira.get()).identity["base_url"]
         # An unassigned issue has a null assignee. Privacy settings can hide the email.
         assignee = fields["assignee"] or {}
-        await publish(
+        await self.publish(
             "ticket.transitioned",
             payload={
                 "source": "jira",

@@ -5,7 +5,6 @@ from typing import Any, cast
 
 import pytest
 from conftest import connect_service
-from druks.core.webhooks import linear as webhook_module
 from druks.core.webhooks.linear import LinearEvents
 from druks.testing import make_settings
 from druks.webhooks.router import match_webhook
@@ -49,7 +48,7 @@ def _capture(monkeypatch):
     async def _emit(event_type, **kwargs):
         events.append((event_type, kwargs["payload"]))
 
-    monkeypatch.setattr(webhook_module, "publish", _emit)
+    monkeypatch.setattr("druks.signals.publish", _emit)
     return events
 
 

@@ -41,7 +41,6 @@ from druks.notifications.services import get_action_request, respond_to_notifica
 from druks.secrets.models import VaultSecret
 from druks.services.exceptions import ServiceNotConnectedError
 from druks.settings import get_settings
-from druks.signals import publish
 from druks.webhooks import Webhook
 
 # Slack signs v0:{ts}:{body}. A timestamp outside the window is a replayed capture.
@@ -450,6 +449,7 @@ class SlackEvents(SlackWebhook):
     to a room, as facts. It does not handle conversations."""
 
     category = "events"
+    events = {"slack.message": ["message"], "slack.bot_joined": ["room"]}
 
     def get_delivery_key(self) -> str | None:
         if self.data["type"] == "event_callback":
@@ -485,7 +485,7 @@ class SlackEvents(SlackWebhook):
             and event.get("user_team", self.data["team_id"]) == self.data["team_id"]
         )
         if is_fact:
-            await publish("slack.message", message=event)
+            await self.publish("slack.message", message=event)
         elif event["type"] == "member_joined_channel" and event["user"] == bot_user_id:
-            await publish("slack.bot_joined", room=event["channel"])
+            await self.publish("slack.bot_joined", room=event["channel"])
         return JSONResponse({"accepted": True})
