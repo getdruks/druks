@@ -2776,13 +2776,13 @@ fixtures directly without a `conftest.py` or `pytest_plugins` declaration:
 The fixtures are not autouse. A test that requests `druks_client` also gets
 `druks_db`. A test accesses Redis only if it requests `druks_redis`.
 
-`druks check-app` loads one installed app and checks its subjects, pages,
+`druks check app` loads one installed app and checks its subjects, pages,
 operations, and routers. It needs no database and no configured install. An
 app's CI can run it. It exits non-zero on the first contract that the app
 does not obey:
 
 ```bash
-druks check-app field_notes
+druks check app field_notes
 ```
 
 Run a workflow's body against a subject with no durable engine. The run has no

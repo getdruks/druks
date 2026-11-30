@@ -792,6 +792,17 @@ def test_the_command_prints_ok_for_each_file_and_exits_non_zero_on_a_refusal(
     assert f"{good}: name: The name 'resend' is taken" in str(exited.value.code)
 
 
+def test_the_command_checks_an_installed_app_as_a_sub_command_of_check(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["druks", "check", "app", "field_notes"])
+    cli.main()
+    assert capsys.readouterr().out == "field_notes: ok\n"
+
+    monkeypatch.setattr(sys, "argv", ["druks", "check-app", "field_notes"])
+    with pytest.raises(SystemExit) as exited:
+        cli.main()
+    assert exited.value.code == 2
+
+
 def write_script(folder, script, shell):
     """Write a Step file that holds ``script``."""
     return write_manifest(
