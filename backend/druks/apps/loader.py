@@ -13,13 +13,12 @@ from sqlalchemy import ForeignKey, Numeric, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.types import TypeDecorator
 
-from druks import models
+from druks import models, registry
 from druks.apps import App
 from druks.durable import FatalError
 from druks.manifests import schemas
 from druks.manifests.check import check_manifests
 from druks.manifests.exceptions import ManifestError
-from druks.registry import app_registry, iter_apps
 from druks.settings import get_settings
 
 from . import exceptions
@@ -52,8 +51,10 @@ class Number(TypeDecorator):
 def load_installed_apps() -> None:
     """Fill the apps registry with every installed app and every App file of
     ``<data_dir>/manifests/`` that druks.toml leaves enabled. Check the manifest files
-    of that folder as one installation, and check that each secret file of an app
-    names a Secret setting of it. A process calls this once where it starts."""
+    of that folder as one installation, and file the workflow and the instructions of
+    each Workflow file in the registries of the installation. Check that each secret
+    file of an app names a Secret setting of it. A process calls this once where it
+    starts."""
     # A model can name a model of another package: Account.teams names Team. The
     # name resolves only when that package is loaded, so a process loads it here.
     import druks.teams.models  # noqa: F401
@@ -62,7 +63,9 @@ def load_installed_apps() -> None:
     tables = settings.apps
     entries = entry_points(group=_GROUP)
     disabled = {name for name, table in tables.items() if not table.get("enabled", True)}
-    app_registry.clear()
+    registry.app_registry.clear()
+    registry.workflow_registry.clear()
+    registry.instruction_registry.clear()
     for entry in entries:
         if entry.name in disabled:
             continue
@@ -74,12 +77,12 @@ def load_installed_apps() -> None:
                 f"app {entry.name!r} entry point resolves to an App named "
                 f"{app.name!r} — the entry-point name must match App.name"
             )
-        app_registry.register(app)
+        registry.app_registry.register(app)
     manifests = {}
     if any(settings.manifests_dir.glob("*.yaml")):
         # A service and an event register when Python imports the module that
         # declares them, and a manifest file can name each one.
-        for app in app_registry.all():
+        for app in registry.app_registry.all():
             import_app_models(app)
             app.discover()
         manifests = check_manifests([], installation=settings.manifests_dir)
@@ -103,7 +106,7 @@ def load_installed_apps() -> None:
     }
     subject_apps = {
         workflow.subject.subject_type: app.name
-        for app in app_registry.all()
+        for app in registry.app_registry.all()
         for workflow in app.workflows.all()
         if workflow.subject
     }
@@ -131,13 +134,30 @@ def load_installed_apps() -> None:
             include={"name", "icon", "description"}, exclude_none=True
         )
         # An instruction registers when Python makes the class that holds it.
-        instructions = declare_instructions(path, manifests[path], step_files)
+        instructions = declare_instructions(
+            path,
+            manifests[path].instructions,
+            workflows=manifests[path].workflows,
+            records={record.name: record for record in manifests[path].records},
+            step_files=step_files,
+        )
         app = type(name, (App,), {**described, **instructions, "package": package})
-        app_registry.register(app)
+        registry.app_registry.register(app)
         declare_records(app, manifests[path])
         declare_workflows(app, manifests[path])
+    for path, manifest in manifests.items():
+        if manifest.kind == "Workflow":
+            instructions = declare_instructions(
+                path, manifest.instructions, workflows=[manifest], records={}, step_files=step_files
+            )
+            for name, instruction in instructions.items():
+                # No App holds the instruction, so no __set_name__ gives it its id.
+                object.__setattr__(instruction, "id", f"{manifest.name}.{name}")
+                registry.instruction_registry.register(instruction)
+            # The workflow belongs to no app.
+            declare_workflow(manifest, records={}, attributes={"app": ""})
     for name, table in tables.items():
-        app = app_registry.get(name)
+        app = registry.app_registry.get(name)
         fields = app.settings_model.model_fields if app and app.settings_model else {}
         for field in set(table) - {"enabled"}:
             if field not in fields or field_kind(fields[field]) != "secret":
@@ -254,16 +274,22 @@ def value_type(entry: schemas.Entry, records: dict[str, schemas.Record]):
 
 
 def declare_instructions(
-    path: "Path", manifest: schemas.App, step_files: dict[str, schemas.Step]
+    path: "Path",
+    instructions: list[schemas.Instruction],
+    *,
+    workflows: list[schemas.AppWorkflow] | list[schemas.Workflow],
+    records: dict[str, schemas.Record],
+    step_files: dict[str, schemas.Step],
 ) -> dict:
-    """Make one ``Instruction`` for each instruction of an App file, by its name. Its
+    """Make one ``Instruction`` for each instruction of a manifest file, by its name. Its
     contract has one field for each output that the agent gives. An output with a
     ``value`` is not in the contract, because Druks fills it. ``path`` is the file,
-    for the refusal of an output that the contract cannot hold."""
+    for the refusal of an output that the contract cannot hold. ``workflows`` and
+    ``records`` are those of the file."""
     # The import is here because druks.workflows imports this module.
     from druks.workflows import Instruction, InstructionOutput
 
-    for number, instruction in enumerate(manifest.instructions):
+    for number, instruction in enumerate(instructions):
         for index, output in enumerate(instruction.outputs):
             if hasattr(InstructionOutput, output.name):
                 raise ManifestError(
@@ -271,15 +297,14 @@ def declare_instructions(
                     f"instruction cannot take the name '{output.name}'. Each answer of an "
                     "agent has an attribute of that name. Give the output another name."
                 )
-    records = {record.name: record for record in manifest.records}
-    outputs = {instruction.name: instruction.outputs for instruction in manifest.instructions}
-    instructions = {}
-    for instruction in manifest.instructions:
+    outputs = {instruction.name: instruction.outputs for instruction in instructions}
+    declarations = {}
+    for instruction in instructions:
         # An output with only a name takes its type from the record, or from an
         # output, of a workflow that uses the instruction.
         givers = [
             giver
-            for workflow in manifest.workflows
+            for workflow in workflows
             if any(step.instruction == instruction.name for step in workflow.steps)
             for giver in (
                 *(records[workflow.record].fields if workflow.record else []),
@@ -305,7 +330,7 @@ def declare_instructions(
                 declared = next(giver for giver in givers if giver.name == output.name)
             python_type = value_type(declared, records)
             answers[output.name] = (python_type | None if output.optional else python_type, ...)
-        instructions[instruction.name] = Instruction(
+        declarations[instruction.name] = Instruction(
             contract=pydantic.create_model(
                 f"{instruction.name}_output", __base__=InstructionOutput, **answers
             ),
@@ -313,62 +338,73 @@ def declare_instructions(
             include_mcp=False,
             **instruction.model_dump(include={"prompt", "description"}, exclude_none=True),
         )
-    return instructions
+    return declarations
 
 
 def declare_workflows(app: type[App], manifest: schemas.App) -> None:
     """Make one ``Workflow`` class for each workflow of an App file. The module of the
     class is ``<package>.manifest``, so the class finds its app. The subject of a
-    workflow is the class of its record. Its inputs are the inputs of the file. Druks
-    runs no kind of step yet, so a run fails at its first step."""
-    # The import is here because druks.workflows imports this module.
-    from druks.workflows import Workflow
-
+    workflow is the class of its record."""
     module = f"{app.package}.manifest"
     records = {record.name: record for record in manifest.records}
     for workflow in manifest.workflows:
-        fields = {}
-        attributes = {}
+        attributes = {"__module__": module}
         if workflow.record:
-            fields = {field.name: field for field in records[workflow.record].fields}
             attributes["subject"] = getattr(sys.modules[module], workflow.record)
+        declare_workflow(workflow, records=records, attributes=attributes)
 
-        async def run_multistep(self, **inputs) -> None:
-            for step in self.steps:
-                raise FatalError(
-                    f"The step '{step.name}' of the workflow '{self.kind}' did not run. "
-                    "Druks cannot run a step of an App file yet."
-                )
 
-        # Druks reads the inputs of a workflow from the signature of its body.
-        parameters = [inspect.Parameter("self", inspect.Parameter.POSITIONAL_OR_KEYWORD)]
-        for entry in workflow.inputs:
-            # An input with only a name takes the type of the field with that name.
-            declared = entry if entry.type or entry.fields else fields[entry.name]
-            python_type = value_type(declared, records)
-            parameters.append(
-                inspect.Parameter(
-                    entry.name,
-                    inspect.Parameter.KEYWORD_ONLY,
-                    annotation=python_type | None if entry.optional else python_type,
-                    default=entry.default if entry.optional else inspect.Parameter.empty,
-                )
+def declare_workflow(
+    workflow: schemas.AppWorkflow | schemas.Workflow,
+    *,
+    records: dict[str, schemas.Record],
+    attributes: dict,
+) -> None:
+    """Make the ``Workflow`` class of one workflow of a manifest file, with
+    ``attributes`` in its body. Its inputs are the inputs of the file. Druks runs no
+    kind of step yet, so a run fails at its first step."""
+    # The import is here because druks.workflows imports this module.
+    from druks.workflows import Workflow
+
+    fields = {}
+    if workflow.record:
+        fields = {field.name: field for field in records[workflow.record].fields}
+
+    async def run_multistep(self, **inputs) -> None:
+        for step in self.steps:
+            raise FatalError(
+                f"The step '{step.name}' of the workflow '{self.kind}' did not run. "
+                "Druks cannot run a step of a manifest file yet."
             )
-        run_multistep.__signature__ = inspect.Signature(parameters)
-        run_multistep.__annotations__ = {
-            parameter.name: parameter.annotation for parameter in parameters[1:]
-        }
-        type(
-            workflow.name,
-            (Workflow,),
-            {
-                **attributes,
-                "__module__": module,
-                "kind": workflow.name,
-                "steps": workflow.steps,
-                "run_multistep": run_multistep,
-            },
+
+    # Druks reads the inputs of a workflow from the signature of its body.
+    parameters = [inspect.Parameter("self", inspect.Parameter.POSITIONAL_OR_KEYWORD)]
+    for entry in workflow.inputs:
+        # An input with only a name takes the type of the field with that name.
+        declared = entry if entry.type or entry.fields else fields[entry.name]
+        python_type = value_type(declared, records)
+        parameters.append(
+            inspect.Parameter(
+                entry.name,
+                inspect.Parameter.KEYWORD_ONLY,
+                annotation=python_type | None if entry.optional else python_type,
+                default=entry.default if entry.optional else inspect.Parameter.empty,
+            )
         )
+    run_multistep.__signature__ = inspect.Signature(parameters)
+    run_multistep.__annotations__ = {
+        parameter.name: parameter.annotation for parameter in parameters[1:]
+    }
+    type(
+        workflow.name,
+        (Workflow,),
+        {
+            **attributes,
+            "kind": workflow.name,
+            "steps": workflow.steps,
+            "run_multistep": run_multistep,
+        },
+    )
 
 
 def load_app(name: str) -> type[App]:
@@ -480,7 +516,7 @@ def import_app_models(only: type[App] | None = None) -> None:
     ``<name>_`` prefix — the platform scopes its migrations by that prefix, so an
     unprefixed table would be invisible to them and fails the load instead. Builtin
     apps are exempt: their schema is core's."""
-    selected = [only] if only else iter_apps()
+    selected = [only] if only else registry.iter_apps()
     for app in selected:
         name = f"{app.package}.models"
         if not importlib.util.find_spec(name):
@@ -531,7 +567,7 @@ def load(api: "FastAPI") -> None:
     # The table-prefix check runs here, not just in makemigrations — an author
     # who hand-writes migrations still can't boot with an unprefixed table.
     import_app_models()
-    for app in iter_apps():
+    for app in registry.iter_apps():
         modules = app.discover()
         app.subjects()
         app.navigation_pages()

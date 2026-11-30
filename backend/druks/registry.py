@@ -112,6 +112,10 @@ service_registry = ServiceRegistry("services", key=lambda cls: cls.slug)
 webhook_registry = Registry("webhooks", key=lambda cls: f"{cls.__module__}.{cls.__qualname__}")
 # The ways people reach a Bot. A channel's name is the source of its conversations.
 channel_registry = Registry("channels", key=lambda cls: cls.name)
+# The workflow of each Workflow file, and its instructions. No app owns them, and
+# every account can use them.
+workflow_registry = Registry("workflows", key=lambda cls: cls.kind)
+instruction_registry = Registry("instructions", key=lambda instruction: instruction.id)
 
 # The events that a manifest file can listen to, each with the names of its fields.
 # The code that publishes an event declares it. Two webhooks can publish one event,
@@ -199,20 +203,23 @@ def _list(registry: str) -> list[Any]:
 
 
 def get_workflow(kind: str) -> "type[Workflow] | None":
-    """The workflow that runs as ``kind``, or None when no loaded app declares it."""
-    return _find("workflows", kind)
+    """The workflow that runs as ``kind``, or None when no loaded app and no Workflow
+    file declares it."""
+    return _find("workflows", kind) or workflow_registry.get(kind)
 
 
 def iter_workflows() -> "list[type[Workflow]]":
-    return _list("workflows")
+    workflows = [*_list("workflows"), *workflow_registry.all()]
+    return sorted(workflows, key=lambda workflow: workflow.kind)
 
 
 def get_instruction(id: str) -> "Instruction | None":
-    return _find("instructions", id)
+    return _find("instructions", id) or instruction_registry.get(id)
 
 
 def iter_instructions() -> "list[Instruction]":
-    return _list("instructions")
+    instructions = [*_list("instructions"), *instruction_registry.all()]
+    return sorted(instructions, key=lambda instruction: instruction.id)
 
 
 def get_bot(id: str) -> "Bot | None":
