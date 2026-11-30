@@ -1,18 +1,16 @@
 import functools
 import logging
-import re
 import subprocess
 from typing import TYPE_CHECKING, Any, ClassVar
 from urllib.parse import urlsplit
 
-import asyncssh
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.accounts.context import current_account_id
 from druks.accounts.models import Account
 from druks.core.services import Github
 from druks.durable.engine import step_session
-from druks.durable.exceptions import WorkflowError
+from druks.durable.exceptions import FatalError, WorkflowError
 from druks.mcp import models as mcp_models
 from druks.mcp.constants import TOKEN_ENV_PREFIX
 from druks.mcp.enums import Credential, IdentityMode, Toolkit
@@ -286,9 +284,19 @@ class RepoWorkspace(Workspace):
                 raise
             # The token swap is one unit of work.
             async with step_session() as session:
-                await self.github.revoke_tokens(repo)
-                secret = await self.github.get()
-                await sandbox_client.request_refreshes(session, secret.id)
+                installation = await (await self.github.get_app_client()).get_installation(repo)
+                if installation.permissions.contents:
+                    await self.github.revoke_tokens(repo)
+                    secret = await self.github.get()
+                    await sandbox_client.request_refreshes(session, secret.id)
+                else:
+                    # GitHub hides the repo from every token of an App that cannot read code.
+                    raise FatalError(
+                        f"The GitHub App {installation.app_slug} lacks the Contents permission "
+                        f"on {repo}, so git cannot clone it. Give the App the Contents "
+                        "permission on GitHub under Developer settings → GitHub Apps → "
+                        "Permissions & events, then accept the change on the installed account."
+                    ) from error
             try:
                 await ensure()
             except ExecFailed as retry_error:
@@ -298,41 +306,6 @@ class RepoWorkspace(Workspace):
                     self.host_id,
                     retry_error,
                 )
-                if "Repository not found" in str(retry_error):
-                    # Git prints the same words when no valid credential reaches GitHub
-                    # and when the token does not cover the repository. The status of
-                    # GitHub's API tells the two apart: 401 or 404.
-                    try:
-                        answer = await self.host.exec(
-                            ["gh", "api", "--include", "--silent", f"repos/{repo}"], timeout=30.0
-                        )
-                    except (asyncssh.Error, OSError) as answer_error:
-                        logger.warning(
-                            "box %s cannot ask GitHub about %s: %s",
-                            self.host_id,
-                            repo,
-                            answer_error,
-                        )
-                    else:
-                        status = re.search(r"^HTTP/\S+ (\d{3})", answer.stdout)
-                        request = re.search(
-                            r"^x-github-request-id: (\S+)",
-                            answer.stdout,
-                            re.IGNORECASE | re.MULTILINE,
-                        )
-                        if status and request:
-                            raise ExecFailed(
-                                f"{error}\nGitHub's API answered {status[1]} for repos/{repo}"
-                                f" with the credential of the box. The request id is"
-                                f" {request[1]}.",
-                                exit_code=error.exit_code,
-                            ) from retry_error
-                        logger.warning(
-                            "box %s got no status and request id from GitHub about %s: %s",
-                            self.host_id,
-                            repo,
-                            answer.stderr.strip() or answer.stdout.strip(),
-                        )
                 raise error from retry_error
             logger.warning(
                 "checkout of %s on box %s succeeded with a new GitHub token", repo, self.host_id

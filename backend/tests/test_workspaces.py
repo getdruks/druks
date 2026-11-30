@@ -13,6 +13,7 @@ from druks.contrib.software_factory.services import GithubReviewer
 from druks.core.apis.github import GitHubAppClient
 from druks.core.services import Github
 from druks.db import db_session
+from druks.durable.exceptions import FatalError
 from druks.exceptions import SessionNotBoundError
 from druks.harnesses.claude import ClaudeHarness
 from druks.sandbox import SandboxSecret
@@ -229,11 +230,13 @@ async def test_the_github_service_issues_its_installation_token(
     assert asked == [("1", 7, "widgets")]
 
 
-def _mint_tokens(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+def _mint_tokens(monkeypatch: pytest.MonkeyPatch, *, contents: str = "write") -> list[str]:
     minted: list[str] = []
 
     async def get_installation(self, owner_or_repo: str) -> SimpleNamespace:
-        return SimpleNamespace(id=7)
+        return SimpleNamespace(
+            id=7, app_slug="druks-operator", permissions=SimpleNamespace(contents=contents)
+        )
 
     async def create_installation_token(self, installation_id, repositories=()):
         minted.append(f"ghs_{len(minted)}")
@@ -313,77 +316,16 @@ async def test_a_checkout_refused_again_raises_the_first_failure(
     assert "second failure" in caplog.text
 
 
-class _GithubHost(_RecordingHost):
-    """A box whose ``gh`` prints ``stdout``, or whose connection fails with ``error``."""
-
-    def __init__(self, *, stdout: str = "", error: Exception | None = None) -> None:
-        super().__init__()
-        self.stdout = stdout
-        self.error = error
-
-    async def exec(self, command: list[str], *, timeout: float) -> subprocess.CompletedProcess[str]:
-        if self.error:
-            raise self.error
-        return subprocess.CompletedProcess(command, 1, self.stdout, "gh: Not Found (HTTP 404)")
-
-
-async def _clone_refused_twice(monkeypatch: pytest.MonkeyPatch, host: _GithubHost) -> None:
-    _mint_tokens(monkeypatch)
-    await _connect()
-    _refuse_checkouts(monkeypatch, "remote: Repository not found.", "remote: Repository not found.")
-    _record_refreshes(monkeypatch)
-    workspace = RepoWorkspace(SimpleNamespace(repo="acme/widgets", ref=None))
-    workspace.host = host  # type: ignore[assignment]
-    await workspace.clone()
-
-
-async def test_a_checkout_github_cannot_find_twice_says_what_the_github_api_answered(
+async def test_a_checkout_refused_to_an_app_without_contents_names_the_permission(
     druks_db, monkeypatch: pytest.MonkeyPatch
 ):
-    host = _GithubHost(
-        stdout="HTTP/2.0 404 Not Found\nContent-Type: application/json\n"
-        "X-Github-Request-Id: 20AD:3CF896:18C3CE\n"
-    )
+    _mint_tokens(monkeypatch, contents="")
+    await _connect()
+    asked = _refuse_checkouts(monkeypatch, "remote: Repository not found.")
+    workspace = RepoWorkspace(SimpleNamespace(repo="acme/widgets", ref=None))
+    workspace.host = _RecordingHost()  # type: ignore[assignment]
 
-    with pytest.raises(ExecFailed) as raised:
-        await _clone_refused_twice(monkeypatch, host)
+    with pytest.raises(FatalError, match="druks-operator lacks the Contents permission"):
+        await workspace.clone()
 
-    assert str(raised.value) == (
-        "git clone https://github.com/acme/widgets failed: remote: Repository not found.\n"
-        "GitHub's API answered 404 for repos/acme/widgets with the credential of the box."
-        " The request id is 20AD:3CF896:18C3CE."
-    )
-
-
-@pytest.mark.parametrize(
-    ("host", "warning"),
-    [
-        pytest.param(
-            _GithubHost(error=OSError("connection lost")),
-            "cannot ask GitHub about acme/widgets: connection lost",
-            id="the box does not answer",
-        ),
-        pytest.param(
-            _GithubHost(stdout=""),
-            "got no status and request id from GitHub about acme/widgets",
-            id="gh prints no answer of GitHub",
-        ),
-    ],
-)
-async def test_a_question_to_github_that_fails_keeps_the_checkout_failure(
-    druks_db,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-    host: _GithubHost,
-    warning: str,
-):
-    with (
-        caplog.at_level("WARNING", logger="druks.workspaces"),
-        pytest.raises(ExecFailed) as raised,
-    ):
-        await _clone_refused_twice(monkeypatch, host)
-
-    assert str(raised.value) == (
-        "git clone https://github.com/acme/widgets failed: remote: Repository not found."
-    )
-    assert warning in caplog.text
+    assert len(asked) == 1
