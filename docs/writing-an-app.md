@@ -2899,6 +2899,8 @@ First the check decides what one file can decide by itself:
   words with hyphens between them, such as `wrangler-deploy-repo`. The `name`
   of a Service file is a slug, such as `resend`. The `name` of an App file is
   a slug too, such as `peer_tracker`.
+- The `name` of an instruction, of a workflow of an App file, of an input and
+  of an output is a slug, such as `compare_peer`.
 
 When each file has the right shape, the check resolves the names. A name that
 points to nothing is a refusal. The services that a name can point to are the
@@ -2937,8 +2939,16 @@ Python is not among them.
   record. On a Watcher it is a cron of five fields.
 - Two workflows that run `onRecordAdd` on one record give an input of one name
   the same type. An input with the name of a field takes the type of the
-  field. The check does not compare an input that has no type and no field of
-  its name.
+  field.
+- An input with no `type` and no `fields` has the name of a field of the
+  record. An input does not take the name `subject` or `account_id`, because
+  each start of a workflow has a value of that name. No two inputs of a
+  workflow have one name.
+- No two instructions of an App file have one name, and no two of its
+  workflows. An instruction does not take the name of an attribute that each
+  app of Druks has, such as `name`, `package`, `settings` or `workflows`.
+- An instruction that no step uses gives each of its outputs a `type` or a
+  `value`, because no workflow gives the type.
 - No workflows start each other with no end. A workflow starts each other
   workflow that names its record in `onRecordChange`, and each workflow that
   names it in `onWorkflowFinished`. The check refuses a circle of any length,
@@ -3006,8 +3016,41 @@ peer-tracker.yaml: workflows.0.steps.1.run: Line 1: ruff F401: `os` imported but
 Put the App file in `<DRUKS_DATA_DIR>/manifests/` and restart Druks. Druks reads
 every `*.yaml` file of the folder when it starts, and makes one app for each
 App file. The app has the `name`, the `icon` and the `description` of the file.
-Druks does not make the instructions or the workflows of the file yet, and it
-does not run a Workflow, Step, Service or Watcher file.
+Druks does not run a Workflow, Step, Service or Watcher file yet.
+
+Druks makes one instruction for each instruction of the file, with the id
+`<app>.<name>`, the `prompt` and the `description`. Settings lists it with
+each other instruction. Its agent gets no plugins and no MCP servers. The
+agent answers with one value for each output of the instruction that has no
+`value`:
+
+| Output | Answer |
+| --- | --- |
+| `text`, `markdown`, `slug`, `repository` | Text, at most `maxLength` characters. |
+| `number` | A number from `minimum` to `maximum`. |
+| `boolean` | True or false. |
+| `time` | A time. |
+| `choices` | One of the choices. |
+| A record, or a service | Text: the key of one row, or the id of one sign-in. |
+| `many` with a plain type | A list of at most `maxItems` values. |
+| `many` with a record | A list of rows. A row has each field of the record, and each field but its `key` field can be empty. |
+| `fields` | One row with these fields. |
+
+An output with only a name takes the type, the `choices`, `many` and the
+limits of the field of the record with that name, or else of the output with
+that name. When more than one workflow uses the instruction, the first of
+them in the file gives the type. An `optional` output can be empty. An output
+cannot take the name of an attribute that each answer of an agent has, such
+as `to_result`, `to_artifact`, `copy` or `json`. Druks then does not start,
+and the error names the file and the output. `druks check manifest` does not
+refuse such a name.
+
+Druks makes one workflow for each workflow of the file, with the kind
+`<app>.<name>`. A workflow with a `record` is about that record, and the app
+lists the record as a subject. The inputs of a start are the `inputs` of the
+workflow, with the types of the table above. An input that is not `optional`
+is required. Druks does not check the limits of an input yet. Druks cannot run
+a step yet: a run fails at its first step, and the failure names the step.
 
 Druks makes one table class for each record of the file, as a Python app
 writes in `models.py`. The table is `<app>_<record>`, with the record name in
