@@ -120,6 +120,7 @@ class Value(Entry):
     """What an input and an output share. The type is optional, because the format
     lets an input or an output with only a name take the type of another part."""
 
+    name: Slug
     type: TypeName | None = None
     optional: bool = False
     fields: list[Field] = []
@@ -134,7 +135,7 @@ class Output(Value):
 
 
 class Instruction(Part):
-    name: str
+    name: Slug
     description: str | None = None
     prompt: str
     skills: list[str] = []
@@ -192,7 +193,7 @@ class Runs(Part):
 
 
 class AppWorkflow(Part):
-    name: str
+    name: Slug
     record: str | None = None
     label: str | None = None
     runs: Runs = Runs()
