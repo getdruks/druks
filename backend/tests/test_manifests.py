@@ -85,6 +85,14 @@ workflows:
     steps:
       - name: score
         run: "true"
+  - name: publish_site
+    record: Peer
+    runs:
+      onEvent:
+        repo.pushed: {to_default_branch: true}
+    steps:
+      - name: publish
+        uses: wrangler-deploy-repo
 """,
     "wrangler-deploy-repo.yaml": """
 apiVersion: druks/v1
@@ -308,6 +316,10 @@ def runs(manifest):
     return manifest["workflows"][0]["runs"]
 
 
+def listen_to(manifest, on_event):
+    manifest["workflows"][2]["runs"]["onEvent"] = on_event
+
+
 def use_a_missing_step_file(manifest):
     step(manifest, "publish").update(uses="wrangler-deploy-site")
     # The output 'url' of the workflow has only a name, and the Step file gave its type.
@@ -459,6 +471,34 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
             lambda manifest: manifest.update(name="gmail"),
             "name",
             "Druks has a service with the slug 'gmail'",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: listen_to(manifest, {"repo.pushd": {}}),
+            "workflows.2.runs.onEvent",
+            "'repo.pushd' names no event",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: listen_to(manifest, {"repo.pushed": {"branch": "main"}}),
+            "workflows.2.runs.onEvent.repo.pushed",
+            "The event 'repo.pushed' has no field 'branch'. Its fields are: paths, repo, "
+            "to_default_branch.",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: listen_to(manifest, {"slack.bot_joined": {}}),
+            "workflows.2.runs.onEvent.slack.bot_joined",
+            "The event 'slack.bot_joined' has no field with the name of the key of the "
+            "record 'Peer'",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: manifest["records"][1].update(
+                saves={"onEvent": {"gmail.email_recieved": {}}}
+            ),
+            "records.1.saves.onEvent",
+            "'gmail.email_recieved' names no event",
         ),
     ],
 )
@@ -682,7 +722,7 @@ def add_features_only_by_hand(manifest):
 
 def save_features_from_an_event(manifest):
     list_features(manifest, answer=False)
-    manifest["records"][2]["saves"] = {"onEvent": {"tracker.feature_found": {}}}
+    manifest["records"][2]["saves"] = {"onEvent": {"gmail.email_received": {}}}
 
 
 @pytest.mark.parametrize(

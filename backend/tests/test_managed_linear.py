@@ -14,7 +14,6 @@ from druks.contrib.software_factory.ticketing.enums import TicketStatus
 from druks.core import services
 from druks.core.apis.linear import LINEAR_GRAPHQL_URL
 from druks.core.services import Linear
-from druks.core.webhooks import linear as webhook_module
 from druks.db import db_session
 from druks.mcp.exceptions import MissingGrantError
 from druks.mcp.models import McpServer
@@ -339,7 +338,7 @@ async def test_a_forwarded_event_reaches_the_factory(
     async def capture(event_type, **kwargs):
         published.append((event_type, kwargs["payload"]["identifier"]))
 
-    monkeypatch.setattr(webhook_module, "publish", capture)
+    monkeypatch.setattr("druks.signals.publish", capture)
     body = _ready_for_agent()
 
     async with asgi_client(configure_app_for_test(settings=managed_linear)) as client:
