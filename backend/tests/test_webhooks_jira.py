@@ -2,7 +2,6 @@ from types import SimpleNamespace
 
 import pytest
 from conftest import connect_service
-from druks.core.webhooks import jira as webhook_module
 from druks.core.webhooks.jira import JiraEvents
 from druks.testing import make_settings
 from druks.webhooks.router import match_webhook
@@ -101,7 +100,7 @@ async def test_emits_normalized_ticket_transition(tmp_path, druks_db, monkeypatc
         captured.update({"event": event_type, **kwargs})
 
     await _connect_jira()
-    monkeypatch.setattr(webhook_module, "publish", _emit)
+    monkeypatch.setattr("druks.signals.publish", _emit)
     await _provider(
         tmp_path,
         payload=_issue(key="IT-9", status="Ready"),
