@@ -125,6 +125,7 @@ from druks.registry import (
     get_app_by_module,
     get_app_name,
     get_instruction,
+    workflow_registry,
 )
 from druks.sandbox import gate as sandbox_gate
 from druks.sandbox.client import provisioning_key, sandbox_client
@@ -1044,7 +1045,8 @@ class Workflow:
     kind: ClassVar[str] = ""
     # The app that declares this workflow. It is class identity. Druks resolves it from the
     # package registrations of the loader at definition time. It namespaces ``kind``. No
-    # run supplies it or stores it.
+    # run supplies it or stores it. The workflow of a Workflow file declares it empty: it
+    # belongs to the installation, and its kind is the name of the file.
     app: ClassVar[str] = ""
     # What this workflow's runs are about, written ``subject = WorkItem`` on the
     # subclass. None for a workflow about nothing, which declares no subject.
@@ -1082,22 +1084,26 @@ class Workflow:
 
     def __init_subclass__(cls, **kwargs) -> None:
         super().__init_subclass__(**kwargs)
-        try:
-            app = get_app_by_module(cls.__module__)
-        except LookupError:
-            raise WorkflowError(
-                f"{cls.__module__} declares workflow {cls.__name__} outside every "
-                "app package. Declare it in a module of the app's package. Import that "
-                "module after the App class."
-            ) from None
-        cls.app = app.name
-        local_kind = cls.__dict__.get("kind") or snake_name(cls.__name__)
-        if "." in local_kind:
-            raise WorkflowError(
-                f"{cls.__name__}.kind {local_kind!r} must be a local name. The app "
-                "that declares it supplies the namespace. Remove the namespace from the kind."
-            )
-        cls.kind = f"{cls.app}.{local_kind}"
+        if "app" in cls.__dict__:
+            registry = workflow_registry
+        else:
+            try:
+                app = get_app_by_module(cls.__module__)
+            except LookupError:
+                raise WorkflowError(
+                    f"{cls.__module__} declares workflow {cls.__name__} outside every "
+                    "app package. Declare it in a module of the app's package. Import that "
+                    "module after the App class."
+                ) from None
+            cls.app = app.name
+            local_kind = cls.__dict__.get("kind") or snake_name(cls.__name__)
+            if "." in local_kind:
+                raise WorkflowError(
+                    f"{cls.__name__}.kind {local_kind!r} must be a local name. The app that "
+                    "declares it supplies the namespace. Remove the namespace from the kind."
+                )
+            cls.kind = f"{cls.app}.{local_kind}"
+            registry = app.workflows
         # This reads presence in ``cls.__dict__``, not the value. An explicit
         # ``subject = None`` declares nothing. The error that follows names it. It does not
         # let it pass.
@@ -1153,7 +1159,7 @@ class Workflow:
             cls.dispatch = _bind_dispatch(vars(cls)["dispatch"])
         _wrap_steps(cls)
         _register_entry(cls)
-        app.workflows.register(cls)
+        registry.register(cls)
 
     def __init__(self) -> None:
         self._workflow_id: str = ""
@@ -1271,10 +1277,10 @@ class Workflow:
 
     async def _get_approver(self, username: str) -> str:
         """The approver of an ask: the username, as the account spells it. The account must
-        be able to use the workflow's app, because no other account can answer."""
+        be able to use the workflow, because no other account can answer."""
         async with step_session() as session:
             account = await Account.get(session, username=username)
-            if await account.can_use_app(get_app(self.app)):
+            if await account.can_use_workflow(type(self)):
                 return account.username
             raise PermissionDenied(
                 f"The approver {account.username} cannot use the app {self.app}. Add the "
@@ -1611,19 +1617,18 @@ class Workflow:
 
     @classmethod
     async def _get_run_account(cls, session: AsyncSession, account_id: str | None) -> Account:
-        """The account that a new run starts as. It must be able to use the workflow's app.
+        """The account that a new run starts as. It must be able to use the workflow.
         During a webhook delivery that names a person, the run starts as that person's account,
         also when the caller passes another ``account_id``."""
-        app = get_app(cls.app)
         if actor := current_actor.get():
             if owner_id := await VaultSecret.get_owner_id(
                 session, authority=actor.authority, subject=actor.user_id
             ):
                 account_id = owner_id
-            elif await Team.exists_for_app(session, app):
+            elif cls.app and await Team.exists_for_app(session, get_app(cls.app)):
                 # A person with no account is on no team.
                 raise PermissionDenied(
-                    f"A person with no account cannot use the app {app.name}. Sign in to "
+                    f"A person with no account cannot use the app {cls.app}. Sign in to "
                     "Druks first. Then ask an admin to add the account to a team that lists "
                     "the app."
                 )
@@ -1631,15 +1636,15 @@ class Workflow:
         if DBOS.workflow_id:
             # A replay runs the caller's body again. The step keeps the first answer. A later
             # change to a team then cannot refuse a run that started.
-            can_use_app = await DBOS.run_step_async(
-                StepOptions(name=f"{cls.kind}.can_use_app"), account.can_use_app, app
+            can_use_workflow = await DBOS.run_step_async(
+                StepOptions(name=f"{cls.kind}.can_use_app"), account.can_use_workflow, cls
             )
         else:
-            can_use_app = await account.can_use_app(app)
-        if can_use_app:
+            can_use_workflow = await account.can_use_workflow(cls)
+        if can_use_workflow:
             return account
         raise PermissionDenied(
-            f"{account.username} cannot use the app {app.name}. Ask an admin to add "
+            f"{account.username} cannot use the app {cls.app}. Ask an admin to add "
             f"{account.username} to a team that lists the app."
         )
 
@@ -1967,7 +1972,9 @@ class Instruction:
     browser_client: BrowserClient | None = None
     # ``id`` is the instruction's durable key for the settings, the timeline, the registry
     # and the step name. It is ``<app>.<attribute>``, from the App that declares it.
-    # ``app`` is the name of that App. __set_name__ reads both from the class.
+    # ``app`` is the name of that App. __set_name__ reads both from the class. The loader
+    # gives an instruction of a Workflow file the id ``<file name>.<instruction>``, and
+    # no app.
     id: str = field(default="", init=False, compare=False)
     app: str = field(init=False, compare=False, default="")
     _after_agent: list[Callable[..., Awaitable[str | None]]] = field(
