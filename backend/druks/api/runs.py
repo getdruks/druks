@@ -15,10 +15,10 @@ from druks.api.exceptions import (
 )
 from druks.api.schemas import (
     CancelRunResponse,
+    IssuedSandboxSecretResponse,
     ResumeRequest,
     RetryRunResponse,
     RunDetailResponse,
-    SandboxResponse,
 )
 from druks.durable.enums import RunState, WorkflowEvent
 from druks.durable.models import Run
@@ -26,7 +26,7 @@ from druks.durable.reads import get_run_response
 from druks.events.models import Event
 from druks.notifications.exceptions import AnswerNotAllowedError, InvalidChoiceError
 from druks.notifications.services import validate_in_app_answer
-from druks.sandbox.models import SandboxIdentity
+from druks.sandbox.models import IssuedSandboxSecret
 from druks.teams.dependencies import require_run_access
 
 router = APIRouter(prefix="/api/runs", tags=["runs"])
@@ -47,23 +47,6 @@ async def get_run(
         subject=await run.get_subject(),
         run=await get_run_response(run),
     )
-
-
-@router.get(
-    "/{run}/sandboxes",
-    response_model=list[SandboxResponse],
-    dependencies=[Depends(require_run_access)],
-)
-async def list_run_sandboxes(
-    session: SessionDep, run_id: Annotated[str, Path(alias="run")]
-) -> list[SandboxResponse]:
-    """The boxes of the run, each with the secrets that it fetches from Druks."""
-    if not await session.get(Run, run_id):
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "run not found")
-    return [
-        SandboxResponse.from_identity(identity)
-        for identity in await SandboxIdentity.list_for_run(session, run_id)
-    ]
 
 
 @router.post(
@@ -193,3 +176,27 @@ async def retry_run(
             raise RunNotLatest(run_id, latest.id)
 
     return RetryRunResponse(run=await run.retry())
+
+
+@router.get(
+    "/{run}/secrets",
+    operation_id="list_run_secrets",
+    tags=["agent"],
+    dependencies=[Depends(require_run_access)],
+    response_model=list[IssuedSandboxSecretResponse],
+    response_model_by_alias=True,
+    responses=agent_error_responses(RunNotFound("run-123")),
+)
+async def list_run_secrets(
+    session: SessionDep,
+    run_id: Annotated[str, Path(alias="run", description="A run, from list_open_subjects.")],
+) -> list[IssuedSandboxSecret]:
+    """The secrets that the sandboxes of a run got from Druks, oldest first, never a value.
+    Each line names the sandbox and the secret. It gives a fingerprint and the expiry of
+    the value and the vault row that keeps a minted token, or the reason that the sandbox
+    got no value. A sandbox that gets the same value again adds no line. A secret that a
+    sandbox did not ask for has no line. Use it when a run fails at a clone, a push, or a
+    call to a service."""
+    if not await session.get(Run, run_id):
+        raise RunNotFound(run_id)
+    return await IssuedSandboxSecret.list_for_run(session, run_id)

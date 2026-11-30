@@ -1,4 +1,4 @@
-"""Record what the issuer answers a box for each of its secrets.
+"""Record what each box gets for its secrets.
 
 Revision ID: d4e7a1c95b63
 Revises: fe022e1b3bcb
@@ -17,7 +17,7 @@ depends_on: str | Sequence[str] | None = None
 
 def upgrade() -> None:
     op.create_table(
-        "sandbox_secret_issues",
+        "sandbox_issued_secrets",
         sa.Column("id", sa.String(), primary_key=True),
         sa.Column("identity_id", sa.String(), nullable=False),
         sa.Column("name", sa.String(), nullable=False),
@@ -34,9 +34,9 @@ def upgrade() -> None:
         ),
     )
     op.create_index(
-        "ix_sandbox_secret_issues_ref", "sandbox_secret_issues", ["identity_id", "name"]
+        "ix_sandbox_issued_secrets_ref", "sandbox_issued_secrets", ["identity_id", "name"]
     )
 
 
 def downgrade() -> None:
-    op.drop_table("sandbox_secret_issues")
+    op.drop_table("sandbox_issued_secrets")

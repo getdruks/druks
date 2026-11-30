@@ -39,6 +39,7 @@ _MCP_ROUTES = {
     ("get", "/api/agent-calls/{call}"): "get_agent_call",
     ("post", "/api/runs/{run}/cancel"): "cancel_run",
     ("post", "/api/runs/{run}/retry"): "retry_run",
+    ("get", "/api/runs/{run}/secrets"): "list_run_secrets",
     ("get", "/api/open-subjects"): "list_open_subjects",
     ("get", "/api/usage/summary"): "get_usage",
 }
@@ -120,6 +121,7 @@ def test_openapi_pins_platform_and_app_agent_routes(client: TestClient):
         ("get", "/api/agent-calls/{call}"): {},
         ("post", "/api/runs/{run}/cancel"): {"x-idempotent": True},
         ("post", "/api/runs/{run}/retry"): {"x-destructive": False},
+        ("get", "/api/runs/{run}/secrets"): {},
         ("get", "/api/open-subjects"): {},
         ("get", "/api/usage/summary"): {},
     }

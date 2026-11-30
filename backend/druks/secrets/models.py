@@ -245,11 +245,11 @@ class VaultSecret(Base, Uuid7Pk):
         return
 
     @classmethod
-    async def find_token(
-        cls, session: AsyncSession, value: str, expires_at: datetime
+    async def get_for_token(
+        cls, session: AsyncSession, token: str, expires_at: datetime
     ) -> "VaultSecret | None":
-        """The row that keeps the token ``value``. A token is kept with its expiry, so
-        the expiry narrows the read to the rows worth opening."""
+        """The row that keeps ``token``. A token is kept with its expiry, so the expiry
+        narrows the read to the rows worth opening."""
         rows = await session.scalars(
             select(cls).where(
                 cls.kind == SecretKind.STATIC,
@@ -257,7 +257,7 @@ class VaultSecret(Base, Uuid7Pk):
                 cls.revoked_at.is_(None),
             )
         )
-        return next((row for row in rows if row.secrets.get("value") == value), None)
+        return next((row for row in rows if row.secrets["value"] == token), None)
 
     @classmethod
     async def get_or_mint_token(

@@ -43,7 +43,9 @@ answer_gate must echo that parkedAt unchanged — it names the exact question
 being answered, and a repeat answer reports already_answered. get_agent_call
 returns bounded transcript and stderr tails, never full payloads. cancel_run
 records its reason as the run's failure. retry_run reruns a failed run from
-where it stopped. get_usage is the caller's quota and today's spend.
+where it stopped. list_run_secrets returns the secrets that the sandboxes of a
+run got from Druks, never a value, and the reason when a sandbox got none.
+get_usage is the caller's quota and today's spend.
 There is no push channel; poll list_open_subjects at ~30s intervals while
 waiting. A tool failure is one JSON object, {code, message, retryable}.
 """

@@ -257,7 +257,11 @@ minutes, until each one comes back to the issuer. A sandbox that comes back gets
 what the issuer answers then, and after a disconnect that is nothing. A sandbox
 that does not come back in that time keeps the old value until it expires. A
 provider API key is a fixed value in the sandbox, so a new key reaches only new
-sandboxes. Druks revokes the identity when it
+sandboxes. Druks also keeps what each sandbox gets for a secret, each time it
+changes: a fingerprint of the value and its expiry, never the value, or the
+reason that the sandbox got none. The record stays after the run ends, and an
+agent reads it with [`list_run_secrets`](connect-your-agent.md). Druks revokes
+the identity when it
 releases the sandbox, and a terminal run denies every fetch. An hourly task
 releases the sandbox of a run that ended without its cleanup. The identity
 expires with the sandbox lease.

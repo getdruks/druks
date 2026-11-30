@@ -3,13 +3,12 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.api.dependencies import SessionDep
 from druks.secrets.exceptions import MissingSecretError
 
 from .exceptions import IdentityDenied
-from .models import SandboxIdentity, SecretIssue
+from .models import IssuedSandboxSecret, SandboxIdentity
 
 logger = logging.getLogger(__name__)
 
@@ -18,15 +17,6 @@ logger = logging.getLogger(__name__)
 _bearer_scheme = HTTPBearer(auto_error=False, scheme_name="sandboxIdentity")
 
 router = APIRouter(prefix="/api/secrets", tags=["secrets"])
-
-
-async def _record_failure(
-    session: AsyncSession, identity_id: str, name: str, error: Exception
-) -> None:
-    # The request rolls back with its error, so the reason commits before the error rises.
-    await session.rollback()
-    await SecretIssue.record(session, identity_id, name, error=str(error))
-    await session.commit()
 
 
 @router.get("/{identity_id}/{name}", include_in_schema=False)
@@ -61,15 +51,15 @@ async def secret(
         logger.warning("fetch of %s for identity %s failed: %s", name, identity_id, exc)
         # The box came for the row as it is now and got no value.
         await ref.record_fingerprint(fingerprint)
-        await _record_failure(session, identity_id, name, exc)
+        await IssuedSandboxSecret.record(session, identity_id, name, error=str(exc))
         raise HTTPException(status_code=422, detail=str(exc)) from None
     except Exception as exc:  # noqa: BLE001 — the source failed; the box gets a 503 and the exchange retries
         logger.warning("fetch of %s for identity %s failed: %s", name, identity_id, exc)
         if identity:
-            await _record_failure(session, identity_id, name, exc)
+            await IssuedSandboxSecret.record(session, identity_id, name, error=str(exc))
         raise HTTPException(status_code=503) from None
     await ref.record_fingerprint(fingerprint)
-    await SecretIssue.record(session, identity_id, name, value=value, expires_at=expires_at)
+    await IssuedSandboxSecret.record(session, identity_id, name, value=value, expires_at=expires_at)
     return JSONResponse(
         {"value": value, "expires_at": expires_at.isoformat() if expires_at else None},
         headers={"Cache-Control": "no-store"},
