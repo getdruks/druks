@@ -5,7 +5,7 @@ name: On Pull Request E2E
 # must always report, so the workflow has no path filter.
 on:
   pull_request:
-    branches: [main, "codex/**"]
+    branches: [main, "codex/**", easy-apps]
 
 concurrency:
   group: on-pull-request-e2e-${{ github.event.pull_request.number }}
