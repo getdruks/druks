@@ -2769,11 +2769,19 @@ write through `druks_db`. `druks_redis` runs `FLUSHDB` on the test index.
 
 A manifest is one YAML file that declares an App, a Workflow, a Step, a Service
 or a Watcher. `druks check manifest` checks the shape of each file that it
-gets. It needs no database and no configured install. Druks does not load or
-run a manifest yet.
+gets, and then the names in the files. It needs no database and no configured
+install. Druks does not load or run a manifest yet.
 
 ```bash
 druks check manifest site-builder.yaml wrangler-deploy-repo.yaml
+```
+
+The check reads the files as one installation. `--installation <dir>` adds
+every `*.yaml` file of that folder, which holds the files that are installed.
+A file that you give replaces the file of the folder with the same file name.
+
+```bash
+druks check manifest site-builder.yaml --installation manifests/
 ```
 
 When the check refuses nothing, the command prints `ok` for each file.
@@ -2785,7 +2793,7 @@ druks check manifest:
 site-builder.yaml: records.0.fields.1.name: A field cannot take the name 'status'. It is the state of the latest run of a record. Give the field another name.
 ```
 
-The check decides only what one file can decide by itself:
+First the check decides what one file can decide by itself:
 
 - `apiVersion` is `druks/v1`, and `kind` is `App`, `Workflow`, `Step`,
   `Service` or `Watcher`.
@@ -2794,7 +2802,7 @@ The check decides only what one file can decide by itself:
 - The check converts no value. It refuses `key: "yes"`, because `key` takes
   `true` or `false`.
 - A type is `text`, `markdown`, `number`, `boolean`, `time`, `slug`,
-  `repository` or a name. The check does not resolve the name.
+  `repository` or a name.
 - No field of a record is named `status`. A record has at most one
   `repository` field. A field of a record has no `optional`.
 - A step has exactly one of `run`, `instruction`, `person` and `uses`, or none
@@ -2805,6 +2813,46 @@ The check decides only what one file can decide by itself:
 - The `name` of a Step, Workflow or Watcher file is at least three lowercase
   words with hyphens between them, such as `wrangler-deploy-repo`. The `name`
   of a Service file is a slug, such as `resend`.
+
+When each file has the right shape, the check resolves the names. A name that
+points to nothing is a refusal. The services that a name can point to are the
+services of Druks and the Service files. A service that an app declares in
+Python is not among them.
+
+- A name is taken once in an installation, by one App, Workflow, Step, Service
+  or Watcher. A Service file cannot take the slug of a service of Druks.
+- A type that is a name is a record of the app or a service.
+- The `record` of a workflow and each entry of `onRecordChange` are records of
+  the app.
+- The `instruction` of a step is an instruction of the file. The `uses` of a
+  step is a Step file.
+- Each entry of `onWorkflowFinished` is a Workflow file or a workflow of the
+  same file.
+- The `watches` of a Watcher is a service.
+- A secret with a dot, such as `cloudflare.api_token`, is a secret field of
+  that service. A secret with no dot, such as `account`, is a field of the
+  record that is typed with a service. In a Step file, and in a workflow with
+  no record, it is such an input.
+- `needs` and `shows` name an input, a field of the record, an output of an
+  earlier step, `started_at` or `since`. `needs` on a workflow names no
+  output. A name can go through a field that is typed with a record:
+  `product.profile`.
+- A prompt and a `value` are templates. Each `workflow.<name>` in one is an
+  input, an output of an earlier step, `started_at` or `since`. After a
+  `person` step it can also be `answers`. Each `record.<name>` is a field of
+  the record. The check also refuses a template that does not parse. It reads
+  the prompt of an instruction once for each step that uses the instruction.
+- No step has the name of a value of its workflow: an input, an output or a
+  field of the record.
+- An output with no `type` and no `value` has the name of a field of the
+  record, or of an output with a `type` or a `value` that a step, its
+  instruction or its Step file gives.
+- `onSchedule` is a cron of five fields, or the name of a `time` field of the
+  record. On a Watcher it is a cron of five fields.
+- Two workflows that run `onRecordAdd` on one record give an input of one name
+  the same type. An input with the name of a field takes the type of the
+  field. The check does not compare an input that has no type and no field of
+  its name.
 
 ## Declare pages
 
