@@ -82,6 +82,7 @@ workflows:
       onSchedule: due
     inputs:
       - name: brief
+        type: text
     steps:
       - name: score
         run: "true"
@@ -791,6 +792,99 @@ def list_features_twice(manifest):
     ],
 )
 def test_the_check_refuses_a_name_or_a_list_that_no_table_can_hold(tmp_path, change, key, reason):
+    paths = write_installation(tmp_path, "peer-tracker.yaml", change)
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests(paths)
+
+    assert str(refused.value) == f"{tmp_path / 'peer-tracker.yaml'}: {key}: {reason}"
+
+
+def inputs(manifest):
+    return manifest["workflows"][0]["inputs"]
+
+
+@pytest.mark.parametrize(
+    ("change", "key", "reason"),
+    [
+        (
+            lambda manifest: manifest["instructions"].append(
+                {"name": "workflows", "prompt": "Look."}
+            ),
+            "instructions.1.name",
+            "An instruction cannot take the name 'workflows'. Each app of Druks has an "
+            "attribute of that name. Give the instruction another name.",
+        ),
+        (
+            lambda manifest: manifest["instructions"].append(
+                {"name": "package", "prompt": "Look."}
+            ),
+            "instructions.1.name",
+            "An instruction cannot take the name 'package'. Each app of Druks has an "
+            "attribute of that name. Give the instruction another name.",
+        ),
+        (
+            lambda manifest: manifest["instructions"].append(
+                {"name": "compare", "prompt": "Look."}
+            ),
+            "instructions.1.name",
+            "The app has two instructions with the name 'compare'. Give this one another name.",
+        ),
+        (
+            lambda manifest: manifest["instructions"][0].update(name="Compare"),
+            "instructions.0.name",
+            "'Compare' is not a slug. Use lowercase letters, digits and underscores, such "
+            "as cloudflare.",
+        ),
+        (
+            lambda manifest: manifest["instructions"].append(
+                {"name": "scout", "prompt": "Look.", "outputs": [{"name": "verdict"}]}
+            ),
+            "instructions.1.outputs.0",
+            "The output 'verdict' has only a name, and no step uses the instruction "
+            "'scout', so nothing gives its type. Give the output a 'type'.",
+        ),
+        (
+            lambda manifest: inputs(manifest)[0].update(name="_brief"),
+            "workflows.0.inputs.0.name",
+            "'_brief' is not a slug. Use lowercase letters, digits and underscores, such "
+            "as cloudflare.",
+        ),
+        (
+            lambda manifest: manifest["workflows"].append(
+                {"name": "score_peer", "steps": [{"name": "score", "run": "true"}]}
+            ),
+            "workflows.3.name",
+            "The app has two workflows with the name 'score_peer'. Give this one another name.",
+        ),
+        (
+            lambda manifest: manifest["workflows"][2].update(name="publish.site"),
+            "workflows.2.name",
+            "'publish.site' is not a slug. Use lowercase letters, digits and underscores, "
+            "such as cloudflare.",
+        ),
+        (
+            lambda manifest: inputs(manifest).append({"name": "subject", "type": "text"}),
+            "workflows.0.inputs.1.name",
+            "An input cannot take the name 'subject'. Each start of a workflow has a "
+            "value of that name. Give the input another name.",
+        ),
+        (
+            lambda manifest: inputs(manifest)[0].pop("type"),
+            "workflows.0.inputs.0",
+            "The input 'brief' has only a name, and the workflow has no field of a record "
+            "with that name. Give the input a 'type'.",
+        ),
+        (
+            lambda manifest: inputs(manifest).append({"name": "brief", "type": "text"}),
+            "workflows.0.inputs.1.name",
+            "The workflow has two inputs with the name 'brief'. Give this one another name.",
+        ),
+    ],
+)
+def test_the_check_refuses_a_name_that_the_app_of_the_file_cannot_hold(
+    tmp_path, change, key, reason
+):
     paths = write_installation(tmp_path, "peer-tracker.yaml", change)
 
     with pytest.raises(ManifestError) as refused:
