@@ -1,18 +1,21 @@
 import importlib
 import importlib.util
+import inspect
 import sys
 from datetime import datetime
 from decimal import Decimal
 from importlib.machinery import ModuleSpec
 from importlib.metadata import entry_points
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Annotated, Literal
 
+import pydantic
 from sqlalchemy import ForeignKey, Numeric, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.types import TypeDecorator
 
 from druks import models
 from druks.apps import App
+from druks.durable import FatalError
 from druks.manifests import schemas
 from druks.manifests.check import check_manifests
 from druks.manifests.exceptions import ManifestError
@@ -24,6 +27,7 @@ from .settings import field_kind
 
 if TYPE_CHECKING:
     from importlib.metadata import EntryPoint
+    from pathlib import Path
     from types import ModuleType
 
     from fastapi import FastAPI
@@ -94,6 +98,9 @@ def load_installed_apps() -> None:
                 f"package and no App file provides it. Remove [apps.{name}] and each file "
                 f"apps.{name}.*."
             )
+    step_files = {
+        manifest.name: manifest for manifest in manifests.values() if manifest.kind == "Step"
+    }
     subject_apps = {
         workflow.subject.subject_type: app.name
         for app in app_registry.all()
@@ -123,9 +130,12 @@ def load_installed_apps() -> None:
         described = manifests[path].model_dump(
             include={"name", "icon", "description"}, exclude_none=True
         )
-        app = type(name, (App,), {**described, "package": package})
+        # An instruction registers when Python makes the class that holds it.
+        instructions = declare_instructions(path, manifests[path], step_files)
+        app = type(name, (App,), {**described, **instructions, "package": package})
         app_registry.register(app)
         declare_records(app, manifests[path])
+        declare_workflows(app, manifests[path])
     for name, table in tables.items():
         app = app_registry.get(name)
         fields = app.settings_model.model_fields if app and app.settings_model else {}
@@ -204,6 +214,161 @@ def declare_records(app: type[App], manifest: schemas.App) -> None:
             },
         )
         setattr(module, record.name, model)
+
+
+def value_type(entry: schemas.Entry, records: dict[str, schemas.Record]):
+    """The type of a value of a field, an input or an output, with its choices and
+    its limits. A ``many`` entry typed with a record holds rows of it, and each other
+    entry typed with a record holds the key of one row."""
+    # The import is here because druks.workflows imports this module.
+    from druks.workflows import InstructionOutput
+
+    fields = getattr(entry, "fields", [])
+    if entry.many and entry.type in records:
+        fields = records[entry.type].fields
+    if fields:
+        columns = {field.name: value_type(field, records) for field in fields}
+        python_type = pydantic.create_model(
+            entry.name,
+            __base__=InstructionOutput,
+            **{
+                field.name: (columns[field.name] if field.key else columns[field.name] | None, ...)
+                for field in fields
+            },
+        )
+    elif entry.choices:
+        python_type = Literal[tuple(entry.choices)]
+    elif entry.type == "number":
+        # A limit on the pair of types does not reach the schema that the agent reads.
+        limits = pydantic.Field(ge=entry.minimum, le=entry.maximum)
+        python_type = Annotated[int, limits] | Annotated[float, limits]
+    elif entry.type == "boolean":
+        python_type = bool
+    elif entry.type == "time":
+        python_type = datetime
+    else:
+        python_type = Annotated[str, pydantic.Field(max_length=entry.max_length)]
+    if entry.many:
+        python_type = Annotated[list[python_type], pydantic.Field(max_length=entry.max_items)]
+    return python_type
+
+
+def declare_instructions(
+    path: "Path", manifest: schemas.App, step_files: dict[str, schemas.Step]
+) -> dict:
+    """Make one ``Instruction`` for each instruction of an App file, by its name. Its
+    contract has one field for each output that the agent gives. An output with a
+    ``value`` is not in the contract, because Druks fills it. ``path`` is the file,
+    for the refusal of an output that the contract cannot hold."""
+    # The import is here because druks.workflows imports this module.
+    from druks.workflows import Instruction, InstructionOutput
+
+    for number, instruction in enumerate(manifest.instructions):
+        for index, output in enumerate(instruction.outputs):
+            if hasattr(InstructionOutput, output.name):
+                raise ManifestError(
+                    f"{path}: instructions.{number}.outputs.{index}.name: An output of an "
+                    f"instruction cannot take the name '{output.name}'. Each answer of an "
+                    "agent has an attribute of that name. Give the output another name."
+                )
+    records = {record.name: record for record in manifest.records}
+    outputs = {instruction.name: instruction.outputs for instruction in manifest.instructions}
+    instructions = {}
+    for instruction in manifest.instructions:
+        # An output with only a name takes its type from the record, or from an
+        # output, of a workflow that uses the instruction.
+        givers = [
+            giver
+            for workflow in manifest.workflows
+            if any(step.instruction == instruction.name for step in workflow.steps)
+            for giver in (
+                *(records[workflow.record].fields if workflow.record else []),
+                *workflow.outputs,
+                *(
+                    output
+                    for step in workflow.steps
+                    for output in (
+                        *step.outputs,
+                        *(outputs[step.instruction] if step.instruction else []),
+                        *(step_files[step.uses].outputs if step.uses else []),
+                    )
+                ),
+            )
+            if giver.type or giver.value
+        ]
+        answers = {}
+        for output in instruction.outputs:
+            if output.value:
+                continue
+            declared = output
+            if not output.type:
+                declared = next(giver for giver in givers if giver.name == output.name)
+            python_type = value_type(declared, records)
+            answers[output.name] = (python_type | None if output.optional else python_type, ...)
+        instructions[instruction.name] = Instruction(
+            contract=pydantic.create_model(
+                f"{instruction.name}_output", __base__=InstructionOutput, **answers
+            ),
+            include_plugins=False,
+            include_mcp=False,
+            **instruction.model_dump(include={"prompt", "description"}, exclude_none=True),
+        )
+    return instructions
+
+
+def declare_workflows(app: type[App], manifest: schemas.App) -> None:
+    """Make one ``Workflow`` class for each workflow of an App file. The module of the
+    class is ``<package>.manifest``, so the class finds its app. The subject of a
+    workflow is the class of its record. Its inputs are the inputs of the file. Druks
+    runs no kind of step yet, so a run fails at its first step."""
+    # The import is here because druks.workflows imports this module.
+    from druks.workflows import Workflow
+
+    module = f"{app.package}.manifest"
+    records = {record.name: record for record in manifest.records}
+    for workflow in manifest.workflows:
+        fields = {}
+        attributes = {}
+        if workflow.record:
+            fields = {field.name: field for field in records[workflow.record].fields}
+            attributes["subject"] = getattr(sys.modules[module], workflow.record)
+
+        async def run_multistep(self, **inputs) -> None:
+            for step in self.steps:
+                raise FatalError(
+                    f"The step '{step.name}' of the workflow '{self.kind}' did not run. "
+                    "Druks cannot run a step of an App file yet."
+                )
+
+        # Druks reads the inputs of a workflow from the signature of its body.
+        parameters = [inspect.Parameter("self", inspect.Parameter.POSITIONAL_OR_KEYWORD)]
+        for entry in workflow.inputs:
+            # An input with only a name takes the type of the field with that name.
+            declared = entry if entry.type or entry.fields else fields[entry.name]
+            python_type = value_type(declared, records)
+            parameters.append(
+                inspect.Parameter(
+                    entry.name,
+                    inspect.Parameter.KEYWORD_ONLY,
+                    annotation=python_type | None if entry.optional else python_type,
+                    default=entry.default if entry.optional else inspect.Parameter.empty,
+                )
+            )
+        run_multistep.__signature__ = inspect.Signature(parameters)
+        run_multistep.__annotations__ = {
+            parameter.name: parameter.annotation for parameter in parameters[1:]
+        }
+        type(
+            workflow.name,
+            (Workflow,),
+            {
+                **attributes,
+                "__module__": module,
+                "kind": workflow.name,
+                "steps": workflow.steps,
+                "run_multistep": run_multistep,
+            },
+        )
 
 
 def load_app(name: str) -> type[App]:
