@@ -3,7 +3,7 @@ Watcher. A model decides only what one file can decide by itself. It does not re
 a name that points to another part."""
 
 import re
-from typing import Annotated, Literal
+from typing import Annotated, ClassVar, Literal
 
 from pydantic import (
     AfterValidator,
@@ -238,6 +238,9 @@ class App(Manifest):
 class Workflow(Manifest):
     kind: Literal["Workflow"]
     name: PoolName
+    # A Workflow file keeps nothing between two starts. The loader reads it like a
+    # workflow of an App file that names no record.
+    record: ClassVar[None] = None
     description: str | None = None
     runs: Runs = Runs()
     needs: list[str] = []
@@ -255,6 +258,19 @@ class Workflow(Manifest):
                 "Remove 'onRecordAdd', or move the workflow into the App file that "
                 "owns the record.",
             )
+        return self
+
+    @model_validator(mode="after")
+    def refuse_a_person_step(self) -> "Workflow":
+        for step in self.steps:
+            if step.person:
+                raise PydanticCustomError(
+                    "person_without_record",
+                    "The step '{step}' asks a person, and a Workflow file has no record "
+                    "to show the question on. Remove 'person', or move the workflow into "
+                    "the App file that owns the record.",
+                    {"step": step.name},
+                )
         return self
 
 
