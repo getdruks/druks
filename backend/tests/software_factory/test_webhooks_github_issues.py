@@ -4,7 +4,6 @@ from unittest.mock import AsyncMock
 
 import druks.contrib.software_factory.subscribers as subs
 from conftest import connect_service
-from druks.core.webhooks import github as github_webhooks
 from druks.core.webhooks.github import GitHubEvents
 from druks.testing import make_settings
 
@@ -41,7 +40,7 @@ def _capture(monkeypatch):
     async def _emit(event_type, **kwargs):
         published.append((event_type, kwargs))
 
-    monkeypatch.setattr(github_webhooks, "publish", _emit)
+    monkeypatch.setattr("druks.signals.publish", _emit)
     return published
 
 

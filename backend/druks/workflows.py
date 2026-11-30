@@ -119,7 +119,13 @@ from druks.notifications.models import Notification
 from druks.notifications.outbox import queue_status_send, send_notification
 from druks.notifications.services import create_park_notification, get_run_card
 from druks.prompts.resolver import get_template
-from druks.registry import get_app, get_app_by_module, get_app_name, get_instruction
+from druks.registry import (
+    event_fields,
+    get_app,
+    get_app_by_module,
+    get_app_name,
+    get_instruction,
+)
 from druks.sandbox import gate as sandbox_gate
 from druks.sandbox.client import provisioning_key, sandbox_client
 from druks.sandbox.constants import WORKFLOW_HOST_LEASE_SECONDS
@@ -835,6 +841,10 @@ def task(
         return _Task(declared, every=every, retries=retries)
 
     return decorate(function) if function else decorate
+
+
+# The fields that a manifest file can filter on when a run finishes.
+event_fields[WorkflowEvent.FINISHED] = {"subject", "kind", "run", "result"}
 
 
 async def _emit_run_event(

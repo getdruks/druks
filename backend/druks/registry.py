@@ -113,6 +113,11 @@ webhook_registry = Registry("webhooks", key=lambda cls: f"{cls.__module__}.{cls.
 # The ways people reach a Bot. A channel's name is the source of its conversations.
 channel_registry = Registry("channels", key=lambda cls: cls.name)
 
+# The events that a manifest file can listen to, each with the names of its fields.
+# The code that publishes an event declares it. Two webhooks can publish one event,
+# so a declaration adds its fields to the fields that the event has.
+event_fields: dict[str, set[str]] = {}
+
 app_registry = Registry("apps", key=lambda app: app.name)
 
 
