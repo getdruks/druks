@@ -83,6 +83,11 @@ class ServiceRegistry(Registry):
     def all(self) -> list[Any]:
         return [service for service in super().all() if service.is_enabled()]
 
+    def declared(self):
+        """Every service that Python defines, enabled or not. It reads no
+        configuration, so it answers where no installation is configured."""
+        return super().all()
+
     def __contains__(self, key: str) -> bool:
         return bool(self.get(key))
 
