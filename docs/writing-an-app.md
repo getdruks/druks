@@ -2963,6 +2963,19 @@ Python is not among them.
   refuses a listed record that no workflow works on and that has no `saves`,
   because nothing writes it. A listed record with a `key` field passes each
   of these.
+- One `many` field lists a record, because a listed row belongs to one row.
+  The check refuses a second `many` field that lists the same record, and a
+  `many` field that lists the record that holds it.
+- A record does not take a reserved name: `transcripts`, `pages`, `uploads`
+  or `actions`, in any case. Druks keeps these names for its own routes of
+  each app.
+- A field does not take the name of an attribute that each record of Druks
+  has, such as `id`, `key`, `created_at`, `updated_at` or `session`. A field
+  also does not take the name `status`. A field of a listed record does not
+  take the name `<record>_id` of the record that lists it, such as `peer_id`.
+- No two records of the installation have one name, in one App file or in
+  two. The check compares the names in snake case, so `PeerRepo` and
+  `peer_repo` are one name.
 
 A `run` step, a Step file and a Watcher each hold a script in `run`. `shell`
 says whether it is `python` or `bash`. A script with no `shell` is bash.
@@ -2993,8 +3006,33 @@ peer-tracker.yaml: workflows.0.steps.1.run: Line 1: ruff F401: `os` imported but
 Put the App file in `<DRUKS_DATA_DIR>/manifests/` and restart Druks. Druks reads
 every `*.yaml` file of the folder when it starts, and makes one app for each
 App file. The app has the `name`, the `icon` and the `description` of the file.
-Druks does not make the records, the instructions or the workflows of the file
-yet, and it does not run a Workflow, Step, Service or Watcher file.
+Druks does not make the instructions or the workflows of the file yet, and it
+does not run a Workflow, Step, Service or Watcher file.
+
+Druks makes one table class for each record of the file, as a Python app
+writes in `models.py`. The table is `<app>_<record>`, with the record name in
+snake case. A record that a workflow of the file works on is a
+`StoredSubject`, and each other record is a `Model`. Each field is one column:
+
+| Field | Column |
+| --- | --- |
+| `text`, `markdown`, `slug`, `repository` | Text. `choices` add no constraint. |
+| `number` | A number. 12 stays 12, and 1.5 stays 1.5. |
+| `boolean` | True or false. |
+| `time` | A time in UTC. |
+| A record | The id of one row of that record. |
+| A service | The id of one sign-in to that service. |
+| `many` with a plain type | One JSON column that holds the list. |
+| `many` with a record | No column. The listed record has the column `<record>_id`, which names the row that holds it. |
+
+The `key` field must have a value, and no two rows have the same key. The key
+of a listed record is unique only among the rows of one owner row, and its
+`<record>_id` column must have a value. Each other column can be empty. A
+record shows itself by the value of its `key` field.
+Druks does not make the tables in the database yet.
+
+A record cannot take the name of a subject of an installed Python app. Druks
+then does not start, and the error names the file and the record.
 
 Druks first runs the check of `druks check manifest` on the folder, as one
 installation and without the lint. The check knows the services and the events
