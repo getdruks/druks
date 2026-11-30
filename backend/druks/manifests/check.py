@@ -13,6 +13,8 @@ import yaml
 from croniter import croniter
 from jinja2 import nodes
 
+from druks.apps.base import RESERVED_SEGMENTS
+from druks.models import StoredSubject, snake_name
 from druks.registry import event_fields, service_registry
 
 from . import schemas
@@ -153,6 +155,7 @@ class Installation:
         """One line for each name that is taken, or that points to nothing."""
         refusals = []
         holders = {}
+        record_holders = {}
         for path, manifest in self.manifests.items():
             found = []
             holder = holders.setdefault(manifest.name, path)
@@ -166,6 +169,19 @@ class Installation:
                 )
             match manifest.kind:
                 case "App":
+                    for number, record in enumerate(manifest.records):
+                        place = (path, number)
+                        first = record_holders.setdefault(snake_name(record.name), place)
+                        if first != place:
+                            found.append(
+                                (
+                                    f"records.{number}.name",
+                                    f"The record name '{record.name}' is taken by a "
+                                    f"record of {first[0]}. An installation has one "
+                                    "record of each name, because the name is the type "
+                                    "of its runs. Give this record another name.",
+                                )
+                            )
                     found += self.check_app(manifest)
                 case "Workflow":
                     found += self.check_workflow(
@@ -280,9 +296,53 @@ class Installation:
 
     def check_app(self, app):
         records = {record.name: record for record in app.records}
+        listers = {}
+        for number, record in enumerate(app.records):
+            # Druks also keeps "actions", for the actions of a record.
+            if snake_name(record.name) in RESERVED_SEGMENTS | {"actions"}:
+                yield (
+                    f"records.{number}.name",
+                    f"A record cannot take the name '{record.name}'. Druks keeps that "
+                    "name for its own routes of each app. Give the record another name.",
+                )
+            for index, field in enumerate(record.fields):
+                key = f"records.{number}.fields.{index}"
+                yield from self.check_type(field, key, records)
+                # subject_type is an annotation of the class, with no value on it.
+                if hasattr(StoredSubject, field.name) or field.name == "subject_type":
+                    yield (
+                        f"{key}.name",
+                        f"A field cannot take the name '{field.name}'. Each record of "
+                        "Druks has an attribute of that name. Give the field another name.",
+                    )
+                if field.many and field.type == record.name:
+                    yield (
+                        key,
+                        f"The field '{field.name}' lists the record '{record.name}' that "
+                        "holds it. A row cannot belong to a row of its own record. List "
+                        "another record.",
+                    )
+                elif field.many and field.type in records:
+                    first = listers.setdefault(field.type, (field.name, record.name))
+                    if first != (field.name, record.name):
+                        yield (
+                            key,
+                            f"The field '{first[0]}' of '{first[1]}' also lists the record "
+                            f"'{field.type}'. A row belongs to one row, so one 'many' "
+                            "field lists a record. Remove one of the two fields.",
+                        )
         for number, record in enumerate(app.records):
             for index, field in enumerate(record.fields):
-                yield from self.check_type(field, f"records.{number}.fields.{index}", records)
+                if record.name in listers:
+                    owner = listers[record.name][1]
+                    if field.name == f"{snake_name(owner)}_id":
+                        yield (
+                            f"records.{number}.fields.{index}.name",
+                            f"A field of '{record.name}' cannot take the name "
+                            f"'{field.name}'. The record '{owner}' lists '{record.name}', "
+                            "and Druks keeps the row that holds each listed row under "
+                            "that name. Give the field another name.",
+                        )
             if record.saves:
                 yield from self.check_events(
                     record.saves.on_event, f"records.{number}.saves.onEvent"
