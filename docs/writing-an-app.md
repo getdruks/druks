@@ -2853,7 +2853,7 @@ write through `druks_db`. `druks_redis` runs `FLUSHDB` on the test index.
 A manifest is one YAML file that declares an App, a Workflow, a Step, a Service
 or a Watcher. `druks check manifest` checks the shape of each file that it
 gets, then the names in the files, and then the scripts. It needs no database
-and no configured install. Druks does not load or run a manifest yet.
+and no configured install.
 
 ```bash
 druks check manifest site-builder.yaml wrangler-deploy-repo.yaml
@@ -2895,7 +2895,8 @@ First the check decides what one file can decide by itself:
   `record`.
 - The `name` of a Step, Workflow or Watcher file is at least three lowercase
   words with hyphens between them, such as `wrangler-deploy-repo`. The `name`
-  of a Service file is a slug, such as `resend`.
+  of a Service file is a slug, such as `resend`. The `name` of an App file is
+  a slug too, such as `peer_tracker`.
 
 When each file has the right shape, the check resolves the names. A name that
 points to nothing is a refusal. The services that a name can point to are the
@@ -2947,8 +2948,9 @@ Python is not among them.
 - Each `onEvent`, on a workflow or in the `saves` of a record, names an event
   that exists. An event is one that a webhook of Druks declares in `events`,
   `workflow.finished`, or the `emits` of a Watcher file of the installation.
-  The check does not load the installed apps, so it does not know an event
-  that only a webhook of an app declares.
+  `druks check manifest` does not load the installed apps, so it does not
+  know an event that only a webhook of an app declares. The check at start
+  knows it. See [Install an App file](#install-an-app-file).
   Each filter names a field of its event. On a workflow with a record, the
   event has a field with the name of the `key` field of the record.
 - A `many` field that lists a record with no `key` field loses no rows. An
@@ -2983,6 +2985,26 @@ druks check manifest:
 wrangler-deploy-repo.yaml: run: Line 3 is not bash: syntax error: unexpected end of file. Correct it.
 peer-tracker.yaml: workflows.0.steps.1.run: Line 1: ruff F401: `os` imported but unused
 ```
+
+## Install an App file
+
+Put the App file in `<DRUKS_DATA_DIR>/manifests/` and restart Druks. Druks reads
+every `*.yaml` file of the folder when it starts, and makes one app for each
+App file. The app has the `name`, the `icon` and the `description` of the file.
+Druks does not make the records, the instructions or the workflows of the file
+yet, and it does not run a Workflow, Step, Service or Watcher file.
+
+Druks first runs the check of `druks check manifest` on the folder, as one
+installation and without the lint. The check knows the services and the events
+of each enabled Python app. When the check refuses a file, Druks does not
+start, and the error holds every refusal with its file. Correct the file or
+remove it.
+
+An App file cannot take the name of an installed Python app. To turn an App
+file off, set `[apps.<name>] enabled = false` in `druks.toml`. See
+[Disabled apps and services](configuration.md#disabled-apps-and-services).
+Druks reads the folder only when it starts, so restart Druks after you change
+a file.
 
 ## Declare pages
 
