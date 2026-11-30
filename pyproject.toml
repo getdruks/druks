@@ -1,7 +1,7 @@
 [project]
 name = "druks"
 version = "0.13.0"
-description = "Autonomous software delivery; the self-hosted home for durable agent apps."
+description = "Event-driven AI agents on your own server."
 readme = "README.md"
 license = "FSL-1.1-ALv2"
 license-files = ["LICENSE"]

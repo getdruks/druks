@@ -5,59 +5,50 @@
   </picture>
 </p>
 
-<h3 align="center">AI agents work. You make the call.</h3>
+<h3 align="center">Event-driven AI agents on your own server.</h3>
 
 <p align="center">
-  Druks finds the work, does it on the tools you already use,<br>
-  and brings the important decisions to you. Self-hosted or Druks Cloud.
+  A self-hosted alternative to ElevenLabs Agents and Claude Code routines.<br>
+  A webhook, a schedule or a chat message starts your harness in a sandbox,<br>
+  on your subscription or API key. A person approves before it acts.
 </p>
 
 <p align="center">
-  <a href="https://app.druks.ai/sign-in?utm_source=github&utm_medium=readme"><b>Try it now</b></a> ·
-  <a href="#get-started"><b>Install on your AI</b></a> ·
+  <a href="#quick-start"><b>Quick start</b></a> ·
+  <a href="#factories-that-start-on-their-own"><b>Factories</b></a> ·
   <a href="https://docs.druks.ai/?utm_source=github&utm_medium=readme">Docs</a>
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img alt="License: FSL-1.1-ALv2" src="https://img.shields.io/badge/license-FSL--1.1--ALv2-blue"></a>
-  <img alt="Status: pre-1.0" src="https://img.shields.io/badge/status-pre--1.0-orange">
-  <img alt="Works with Claude Code and Codex" src="https://img.shields.io/badge/works%20with-Claude%20Code%20%C2%B7%20Codex-00677b">
-  <a href="#contributors"><img alt="All Contributors" src="https://img.shields.io/github/all-contributors/getdruks/druks?color=00677b"></a>
+  <img alt="Self-hosted with Docker Compose" src="https://img.shields.io/badge/self--hosted-Docker%20Compose-00677b">
+  <img alt="Harness: Claude Code, Codex, OpenCode or Pi" src="https://img.shields.io/badge/harness-Claude%20Code%20%C2%B7%20Codex%20%C2%B7%20OpenCode%20%C2%B7%20Pi-00677b">
+  <img alt="Database: Postgres" src="https://img.shields.io/badge/database-Postgres-00677b">
+  <a href="LICENSE"><img alt="License: FSL-1.1, Apache 2.0 after two years" src="https://img.shields.io/badge/license-FSL--1.1%20%E2%86%92%20Apache%202.0-blue"></a>
 </p>
 
-https://github.com/user-attachments/assets/3aca69c1-aeb6-4fcb-82c9-d4149c469f55
+<p align="center">
+  <a href="docs/assets/readme/support-line-call.png"><img src="docs/assets/readme/support-line-call.png" alt="Support Line in Druks: today's calls, and Maya's live call with the bug it filed in Software Factory." width="32%"></a>
+  <a href="docs/assets/readme/agent-reproduces-the-bug.png"><img src="docs/assets/readme/agent-reproduces-the-bug.png" alt="Claude Code's live transcript in its sandbox: it finds the line, writes a failing test and reproduces the bug." width="32%"></a>
+  <a href="docs/assets/readme/plan-waits-for-approval.png"><img src="docs/assets/readme/plan-waits-for-approval.png" alt="The plan for the fix waits for a person: Approve or Request changes." width="32%"></a>
+</p>
 
-**Druks is a self-hosted or cloud platform where AI agents such as Claude Code and Codex do a company's recurring engineering work, and a person approves each change.**
+<p align="center"><sub>Support Line takes a customer's call and files the bug. Claude Code reproduces it in a sandbox. The plan for the fix waits for an approval.</sub></p>
 
-- **It finds the work.** A schedule, an alert or a button starts it. Nobody writes a prompt.
-- **It does the work with your tools.** Claude Code or Codex, with your own Claude or OpenAI account, in a sandbox, on your real repositories. You see the cost after every step.
-- **You make the call.** The run stops and asks you: Approve, Change or Stop. You answer in Slack, the dashboard, the Druks chat or Claude Code. It waits up to 14 days and costs nothing while it waits.
+## Quick start
 
-## Get started
-
-Druks Cloud and self-hosted Druks work the same way. You get the same apps and approve in the same places. The only difference is where Druks runs.
-
-**Druks Cloud.** Druks runs on our servers. Nothing to install. [Try it now](https://app.druks.ai/sign-in?utm_source=github&utm_medium=readme).
-
-**Self-hosted.** Druks runs on your laptop or your own server. You need Docker with Compose. Paste this into Claude Code, Codex or any coding agent on the machine:
-
-```text
-Install Druks on this machine with https://druks.ai/install.sh. Read the script, then run it. If it fails, stop. Show me the failed step and its output. Do not improvise a fix. When it finishes, open http://127.0.0.1:8001 in my browser.
-```
-
-Or run the installer yourself:
+You need Docker with Compose.
 
 ```bash
 curl -fsSL https://druks.ai/install.sh | bash
 ```
 
-It also builds the sandbox images and checks the install. Then open the dashboard:
+Open http://127.0.0.1:8001. Druks walks you through the rest: connect your harness, on your subscription or API key, then pick a first factory. It connects only what that factory needs.
 
-```bash
-open http://127.0.0.1:8001   # on Linux: xdg-open
+Or paste this into Claude Code, Codex or any coding agent on the machine, and it sets up Druks for you:
+
+```text
+Install Druks on this machine with https://druks.ai/install.sh. Read the script, then run it. If it fails, stop. Show me the failed step and its output. Do not improvise a fix. When it finishes, open http://127.0.0.1:8001 in my browser.
 ```
-
-In the dashboard, connect your AI account under **Settings → Providers** and the GitHub App under **Settings → Connections → Services**.
 
 <details>
 <summary>Remote installs (exe.dev and other providers)</summary>
@@ -71,50 +62,57 @@ curl -fsSL https://druks.ai/install.sh | DRUKS_PROVIDER=exe bash
 The [deployment guide](https://docs.druks.ai/deployment) covers access control, upgrades and rollback.
 </details>
 
-## Why Druks
-
-| If you use… | It helps when… | Druks adds… |
-| --- | --- | --- |
-| A coding assistant (Claude Code, Codex, Copilot) | A developer sits down and asks | Work that starts by itself, every week, with nobody at the keyboard |
-| An agent board | You write a ticket and assign it to an agent | Processes that find the work themselves, like a weekly security sweep |
-| A workflow builder | You design each step of the flow | Apps that already work. Build your own only when you want to |
-
-Druks does not replace your coding agent. It puts the agent on a schedule, runs it in a sandbox, and brings you its result as one decision.
-
-## What a run looks like
-
-<!-- Publish this section when the security sweep app ships. Until then, link to the Software Factory example in docs. -->
-
-The **security sweep** checks one repository every Monday:
-
-1. It reads the open Dependabot alerts and checks which ones touch code you actually call.
-2. It upgrades the packages in a sandbox and runs your tests.
-3. It asks you: *"Upgrade 3 packages. Closes 7 vulnerabilities, 2 in code you call. Approve?"* After your yes, it opens a pull request.
-4. You get a summary: the pull request, what was fixed, how long it took and what it cost.
-
-The included **Ticket to pull request** app (`software_factory`) takes a ticket, writes and checks the change, and opens a pull request for review.
-
-## What runs where
-
-When you self-host, this is what happens with your code and your keys:
-
-- **Druks runs on your machine.** The dashboard, Postgres, Redis and the sandbox service run in Docker on your host.
-- **By default, each agent call runs in its own Drukbox sandbox,** with the tools and credentials of that step.
-- **Your code goes to the AI provider you choose,** through your own Claude or OpenAI account, and back to GitHub as pull requests.
-- **Connection secrets are encrypted** in your own database.
-- **GitHub access goes through your own GitHub App,** on the repositories you pick.
-- **No telemetry.** Druks does not send usage data to us.
-- **Apps ask before they act.** The security sweep opens a pull request only after your yes. Every proposal, decision and cost stays in the run history.
-
-Found a security problem? Follow the [security policy](SECURITY.md). Do not open a public issue.
-
 ## How it works
 
 <p align="center">
-  <img src="docs/assets/readme/how-it-works-light.svg" alt="How Druks works: a trigger starts an app workflow. Each durable step saves its result in Postgres. An agent step runs Claude Code or Codex in an isolated Drukbox sandbox. A gate pauses the workflow until a person or a system answers in Slack, the dashboard, the chat or Claude Code, then it resumes. Events go to the run history, feed, notifications and webhooks." width="880">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/how-it-works-dark.svg">
+    <img src="docs/assets/readme/how-it-works-light.svg" alt="How Druks works. A message, a webhook, a schedule or your own event starts a workflow on your server. A harness runs in a sandbox: Claude Code, Codex, OpenCode or Pi. The workflow asks a person in a chat, in the dashboard or on your own channel, and waits up to 14 days. After the yes, it acts: a pull request, a reply or a record." width="600">
+  </picture>
 </p>
 
-Each process is an **app**. After a restart or deploy, Druks picks up where it left off and does not repeat finished work. [Concepts and guarantees](https://docs.druks.ai/concepts) explains the details.
+<p align="center"><sub>An event starts the work. A person says yes before it acts.</sub></p>
+
+One server that you run with Docker Compose: a web app and API, Postgres, Redis and a sandbox service. On it you build factories and make agents.
+
+- **A factory** is a Druks app: a small Python package for one kind of work, such as code review, support or prospecting. An event starts one of its workflows. A factory can also add its own events and chat channels.
+- **An agent** has its own instructions, skills, model and harness, and the factories that it uses. One agent can use many factories. Talk to it in Slack, WhatsApp or the dashboard, or give it a schedule.
+- **A harness** is what runs under the hood: Claude Code, Codex, OpenCode or Pi. Druks runs it in a sandbox, for an agent or for a step of a workflow.
+
+Each step that runs a harness gets a throwaway sandbox, with only the tools and keys of that step. A workflow can wait up to 14 days for an answer, and a restart does not repeat finished steps.
+
+**Rent the intelligence. Own the factory.** Claude Code, Codex, OpenCode or Pi does the work. The factory, the record of every run and the server stay yours.
+
+## Factories that start on their own
+
+| When this happens | The factory does this |
+| --- | --- |
+| You label an issue in GitHub or Linear | An agent posts a plan and waits for your yes. Then it writes the change, runs the checks and opens the pull request. |
+| A new email arrives | An agent reads the thread and drafts a reply. Nothing goes out until a person approves it. |
+| Someone texts your WhatsApp number | An agent builds what they ask for in a sandbox, deploys it and replies with the link. |
+| Every Monday | A security sweep upgrades vulnerable packages in a sandbox, runs your tests and asks before it opens a pull request. |
+
+## Is Druks for you?
+
+Yes, if work should start without you: on a webhook, a schedule or a message, with a person who approves. No, if you run one agent by hand in your terminal. Claude Code alone does that well.
+
+## A person approves
+
+- A workflow asks the right person before an important step, in Slack, WhatsApp, GitHub or the dashboard.
+- An agent step gets only the tools and keys of that step.
+- Your server keeps the database, the record of every run and the sandboxes. Each agent step sends its prompt, and the files it reads, to the model provider that you chose.
+- No telemetry. Druks does not send usage data to us.
+
+Found a security problem? Follow the [security policy](SECURITY.md). Do not open a public issue.
+
+## Compared with
+
+| If you know | Druks is different |
+| --- | --- |
+| ElevenLabs Agents | It runs on your server, and Claude Code, Codex, OpenCode or Pi does the coding in your own sandbox. Phone calls are inbound only today. |
+| Claude Code routines | It runs on your server and works with Codex, OpenCode and Pi too. A workflow has many steps, survives a restart and can wait days for a person's yes. |
+
+**Build your own, or use ours.** We build and run AI factories for companies. [druks.ai](https://druks.ai/?utm_source=github&utm_medium=readme)
 
 ## Documentation
 
