@@ -42,7 +42,7 @@ Druks Cloud and self-hosted Druks work the same way. You get the same apps and a
 **Self-hosted.** Druks runs on your laptop or your own server. You need Docker with Compose. Paste this into Claude Code, Codex or any coding agent on the machine:
 
 ```text
-Install Druks on this machine with https://druks.ai/install.sh. Read the script, then run it. Then run the steps it prints: build the sandbox images and run druks doctor. If a step fails, stop. Show me the failed step and its output. Do not improvise a fix. When druks doctor passes, open http://127.0.0.1:8001 in my browser.
+Install Druks on this machine with https://druks.ai/install.sh. Read the script, then run it. If it fails, stop. Show me the failed step and its output. Do not improvise a fix. When it finishes, open http://127.0.0.1:8001 in my browser.
 ```
 
 Or run the installer yourself:
@@ -51,12 +51,9 @@ Or run the installer yourself:
 curl -fsSL https://druks.ai/install.sh | bash
 ```
 
-Then build the sandbox images, check the install and open the dashboard:
+It also builds the sandbox images and checks the install. Then open the dashboard:
 
 ```bash
-cd ~/druks
-docker compose exec web druks sandboxes build
-docker compose exec web druks doctor
 open http://127.0.0.1:8001   # on Linux: xdg-open
 ```
 

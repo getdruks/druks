@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Install the stack that the E2E lane drives: scripts/install.sh on the docker provider,
-# with a test CA and the E2E Compose override, then the identity and sign-in settings.
+# with a test CA, the E2E Compose override, and the identity and sign-in settings.
 #
 # It takes the env knobs of scripts/install.sh. Its arguments go to `druks setup`, for
 # example --set sandbox.image=druks-sandbox:e2e.
@@ -23,19 +23,12 @@ openssl x509 -req -in mock.csr -days 2 -CA ca.pem -CAkey ca.key -CAcreateserial 
   -out mock.pem
 echo "ssl_verify_upstream_trusted_ca: /e2e/ca.pem" > mitmproxy.yaml
 
-# The installer keeps an override that exists.
+# The installer keeps an override and a druks.toml that exist, so it builds and checks the
+# stack that the lane drives.
 cp "$e2e/compose.override.yaml" "$install_dir/compose.override.yaml"
-DRUKS_PROVIDER=docker bash "$e2e/../../scripts/install.sh"
-
-cd "$install_dir"
 docker run --rm --user "$(id -u):$(id -g)" -v "$install_dir:/bootstrap" \
-  "ghcr.io/getdruks/druks:$(sed -n 's/^DRUKS_TAG=//p' .env)" \
+  "ghcr.io/getdruks/druks:${DRUKS_TAG:?set DRUKS_TAG to the backend image tag}" \
   druks setup /bootstrap/.env --home "$HOME" \
   --set identity.mode=header --set identity.header=X-Forwarded-Email \
   --set providers.anthropic.sign_in=setup_token "$@"
-docker compose restart web
-# drukbox pulls the sandbox image inside the request that creates a template, and a first
-# pull can take longer than that request may.
-image="$(sed -n 's/^image = "\(.*\)"$/\1/p' druks.toml)"
-docker image inspect "$image" >/dev/null 2>&1 || docker pull "$image"
-docker compose exec -T web druks sandboxes build druks.chat.bridge:sandboxes/chat.sh
+DRUKS_PROVIDER=docker bash "$e2e/../../scripts/install.sh"

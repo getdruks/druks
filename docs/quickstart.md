@@ -24,7 +24,7 @@ Paste this into Claude Code, Codex or any coding agent with shell access on the
 machine:
 
 ```text
-Install Druks on this machine with https://druks.ai/install.sh. Read the script, then run it. Then run the steps it prints: build the sandbox images and run druks doctor. If a step fails, stop. Show me the failed step and its output. Do not improvise a fix. When druks doctor passes, open http://127.0.0.1:8001 in my browser.
+Install Druks on this machine with https://druks.ai/install.sh. Read the script, then run it. If it fails, stop. Show me the failed step and its output. Do not improvise a fix. When it finishes, open http://127.0.0.1:8001 in my browser.
 ```
 
 Or follow the steps below by hand.
@@ -48,8 +48,9 @@ curl -fsSL https://druks.ai/install.sh | bash
 ```
 
 The installer creates `~/druks` and generates the local secrets. Then it applies
-database migrations, pulls the images, and starts the stack. It does not read
-or reuse agent harness credentials from your host.
+database migrations, pulls the images, starts the stack, builds the sandbox
+images, and runs `druks doctor`. It does not read or reuse agent harness
+credentials from your host.
 
 Make sure that the services and API operate:
 
