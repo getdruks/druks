@@ -9,6 +9,7 @@ from druks.accounts.dependencies import current_account
 from druks.accounts.enums import Role
 from druks.accounts.models import Account
 from druks.apps import loader
+from druks.durable.models import Artifact
 from druks.manifests.exceptions import ManifestError
 from druks.models import Base
 from druks.registry import (
@@ -17,10 +18,14 @@ from druks.registry import (
     get_app,
     get_instruction,
     get_workflow,
+    iter_instructions,
+    iter_workflows,
     webhook_registry,
 )
 from druks.services import Service
 from druks.settings import Settings, configure_settings
+from druks.teams.models import Team
+from druks.testing import configure_app_for_test, make_settings, seed_call, seed_run
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
@@ -387,6 +392,80 @@ def test_each_instruction_and_each_workflow_of_an_app_file_is_in_the_registry(
     assert get_workflow("work.score_peer").subject is peer
     assert not get_workflow("work.sweep").subject
     assert get_app("work").subjects() == [peer]
+
+
+WORKFLOW_FILE = """
+apiVersion: druks/v1
+kind: Workflow
+name: osv-scan-dependencies
+runs:
+  onDemand: true
+instructions:
+  - name: triage
+    prompt: Sort the findings of the scan.
+    outputs:
+      - name: summary
+        type: text
+steps:
+  - name: triage
+    instruction: triage
+"""
+
+
+def test_a_workflow_file_is_a_workflow_of_the_installation(manifests):
+    (manifests / "osv-scan-dependencies.yaml").write_text(WORKFLOW_FILE)
+
+    loader.load_installed_apps()
+
+    workflow = get_workflow("osv-scan-dependencies")
+    triage = get_instruction("osv-scan-dependencies.triage")
+    assert not (workflow.app or triage.app)
+    assert triage.prompt == "Sort the findings of the scan."
+    assert workflow in iter_workflows()
+    assert triage in iter_instructions()
+
+
+async def test_an_account_on_no_team_can_use_the_workflow_of_a_workflow_file(manifests, druks_db):
+    (manifests / "osv-scan-dependencies.yaml").write_text(WORKFLOW_FILE)
+    loader.load_installed_apps()
+    await Account.get_or_create(druks_db, "admin@example.com")
+    outsider = await Account.get_or_create(druks_db, "op@example.com")
+    await Team.create(druks_db, name="Notes", member_ids=[], apps=["field_notes"])
+
+    kinds = await outsider.list_usable_kinds()
+
+    assert "osv-scan-dependencies" in kinds
+    assert not [kind for kind in kinds if kind.startswith("field_notes.")]
+
+
+async def test_an_account_that_is_no_admin_reads_a_run_of_a_workflow_file(
+    manifests, druks_db, tmp_path
+):
+    (manifests / "osv-scan-dependencies.yaml").write_text(WORKFLOW_FILE)
+    loader.load_installed_apps()
+    await Account.get_or_create(druks_db, "admin@example.com")
+    run = await seed_run(druks_db, kind="osv-scan-dependencies")
+    call = await seed_call(druks_db, run, "osv-scan-dependencies.triage")
+    await Artifact.record(
+        druks_db,
+        call_dir=call.call_dir,
+        call_id=call.id,
+        kind="markdown",
+        title="Findings",
+        content="No finding.",
+        event={},
+    )
+    artifact = await Artifact.get_for_call(druks_db, call.id)
+    # configure_app_for_test sends each request as op@example.com, who is no admin.
+    client = TestClient(configure_app_for_test(settings=make_settings(tmp_path)))
+
+    requests = [
+        client.get(f"/api/runs/{run.id}"),
+        client.get(f"/api/agent-calls/{call.id}"),
+        client.get(f"/api/artifacts/{artifact.id}"),
+    ]
+
+    assert [response.status_code for response in requests] == [200] * 3
 
 
 def test_the_contract_of_an_instruction_refuses_an_answer_that_the_outputs_do_not_allow(
