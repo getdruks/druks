@@ -23,7 +23,7 @@ import { AppSurface } from '../druksui/AppSurface'
 import { Blocks } from '../druksui/Blocks'
 import { Fields } from '../druksui/Fields'
 import { useFieldState } from '../druksui/Form'
-import { HasTextFormContext } from '../druksui/pages'
+import { HasTextFormContext, pageQueryKey } from '../druksui/pages'
 import { PageHeading } from '../components/PageHeading'
 import { ConnectionCards } from '../components/ConnectionCards'
 import { CurrentMilestoneCard } from '../components/OnboardingProgress'
@@ -419,7 +419,10 @@ function ConversationThread({ id, account, showMilestone, summary, onPin, pinPen
                   <div className="druks-chat-message__meta">{conversation?.agentName ?? 'Agent'}
                     <time dateTime={message.createdAt} title={format.absTime(message.createdAt)}>{format.absTimeCompact(message.createdAt)}</time>
                   </div>
-                  <div className="druks-chat-message__content"><Reply rows={savedReplyRows(message)} /></div>
+                  <div className="druks-chat-message__content">
+                    <Reply rows={savedReplyRows(message)} />
+                    {message.shownPage && <ShownPage address={message.shownPage} />}
+                  </div>
                 </div>
               </div>
             </article>
@@ -430,7 +433,7 @@ function ConversationThread({ id, account, showMilestone, summary, onPin, pinPen
           const isQueued = message.state === 'pending' && unansweredMessage?.id !== message.id
           const isWaiting = unansweredMessage?.id === message.id && rows.length === 0 && !state.error
           const stoppedTurn = message.state && stoppedTurns[message.state]
-          const hasReplyBlock = rows.length > 0 || reply?.blocks.length || isWaiting || stoppedTurn || reply?.question
+          const hasReplyBlock = rows.length > 0 || reply?.blocks.length || reply?.shownPage || isWaiting || stoppedTurn || reply?.question
           // An internal message is for the agent. The page draws only the agent's side of its turn.
           if (message.isInternal && !hasReplyBlock) return null
           return <article className="chat-turn" key={message.id} aria-label={message.isInternal ? 'Agent message' : 'Message and reply'}>
@@ -457,6 +460,7 @@ function ConversationThread({ id, account, showMilestone, summary, onPin, pinPen
                 <div className="druks-chat-message__content">
                   <Reply rows={rows} />
                   {reply && <ReplyBlocks blocks={reply.blocks} />}
+                  {reply?.shownPage && <ShownPage address={reply.shownPage} />}
                   {reply?.question && <ReplyQuestion key={reply.id} question={reply.question} answer={questionAnswer(messages, reply)} sending={sending} onAnswer={(body) => void send(body)} />}
                   {isWaiting && <p className="chat-waiting" role="status"><span className="chat-activity-dot" />{message.state === 'delivered' ? `${conversation?.agentName ?? 'Agent'} is replying…` : 'Connecting…'}</p>}
                   {stoppedTurn && <div className="chat-interrupted" role="status">
@@ -544,6 +548,28 @@ function ReplyBlocks({ blocks }: { blocks: ReplyBlock[] }) {
         <Blocks blocks={[block]} />
       </AppSurface>)}
     </HasTextFormContext.Provider>
+  </div>
+}
+
+/** The app page that a message shows. The chat reads the page when it draws the message, and again after each action of the page. */
+function ShownPage({ address }: { address: string }) {
+  // "/field_notes/notes/7" is the page "/notes/7" of the app "field_notes".
+  const app = address.split('/')[1] ?? ''
+  const path = address.slice(app.length + 1)
+  const snapshot = useQuery({
+    queryKey: pageQueryKey(app, path, ''),
+    queryFn: () => api.readPage(app, path),
+    // A sign-in or an approval ends in another window. The page is read again when the person comes back.
+    refetchOnWindowFocus: true,
+    staleTime: 0,
+  })
+  const problem = (detail: string) => <p className="chat-notice" role="alert">The page {address} did not show{detail && `: ${detail}`}.</p>
+  if (snapshot.isError) return problem(snapshot.error instanceof Error ? snapshot.error.message : '')
+  if (!snapshot.data) return null
+  return <div className="chat-blocks">
+    <AppSurface fallback={() => problem('')}>
+      <AppPagesProvider app={app} path={path}><Blocks blocks={snapshot.data.blocks} /></AppPagesProvider>
+    </AppSurface>
   </div>
 }
 

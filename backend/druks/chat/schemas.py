@@ -73,6 +73,7 @@ class MessageResponse(Schema):
     role: MessageRole
     body: str
     blocks: list[ReplyBlockResponse]
+    shown_page: str | None
     reply_to: str | None
     state: MessageState | None
     tool_calls: list[dict]

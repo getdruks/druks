@@ -12,6 +12,8 @@ export const PagesContext = createContext<{
   clearTarget?: () => void
   pages: PageEntry[]
   operations: Operation[]
+  /** The path of the page, when the browser's address is not the page's own. */
+  path?: string
 }>({
   app: '',
   pages: [],

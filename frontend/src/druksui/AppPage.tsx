@@ -179,12 +179,12 @@ export function AppPage({ app, page }: { app: string; page: string }) {
 }
 
 /** The pages of ``app`` from the roster, for its blocks outside its own pages. */
-export function AppPagesProvider({ app, children }: { app: string; children: ReactNode }) {
+export function AppPagesProvider({ app, path, children }: { app: string; path?: string; children: ReactNode }) {
   const roster = useQuery({ queryKey: ['apps'], queryFn: api.listApps, staleTime: 60_000 })
   const installed = roster.data?.find((entry) => entry.name === app)
   return (
     <PagesContext.Provider
-      value={{ app, pages: installed?.pages ?? [], operations: installed?.operations ?? [] }}
+      value={{ app, pages: installed?.pages ?? [], operations: installed?.operations ?? [], path }}
     >
       {children}
     </PagesContext.Provider>

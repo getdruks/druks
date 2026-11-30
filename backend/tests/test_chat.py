@@ -2417,6 +2417,49 @@ async def test_cancel_route_only_changes_the_requested_pending_message(
     get_running_sandbox.assert_not_called()
 
 
+async def test_a_message_gives_the_app_page_that_it_shows(druks_db, conversation, tmp_path):
+    message = await conversation.get_unanswered_message(druks_db)
+    await conversation.create_message(
+        druks_db,
+        "Here is note 7.",
+        role=MessageRole.ASSISTANT,
+        reply_to=message,
+        shown_page="/field_notes/notes/7",
+    )
+    await druks_db.commit()
+    api = configure_app_for_test(
+        settings=make_settings(tmp_path, identity={"mode": "header", "header": "X-User"}),
+        authenticated=False,
+    )
+    async with asgi_client(api) as client:
+        detail = await client.get(
+            f"/api/chat/conversations/{conversation.id}", headers={"X-User": "owner@example.com"}
+        )
+    assert [message["shownPage"] for message in detail.json()["messages"]] == [
+        None,
+        "/field_notes/notes/7",
+    ]
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "/chat/../../accounts",
+        "/field_notes/notes/..",
+        "/field_notes/notes/%2e%2e",
+        "/field_notes/notes/7?run=1",
+    ],
+    ids=["other-route", "dots", "encoded-dots", "query"],
+)
+async def test_a_message_refuses_an_address_that_can_reach_another_route(
+    druks_db, conversation, address
+):
+    with pytest.raises(ValueError, match="A message cannot show"):
+        await conversation.create_message(
+            druks_db, "", role=MessageRole.ASSISTANT, shown_page=address
+        )
+
+
 async def test_a_run_that_never_parked_reports_its_result_or_that_it_had_none(
     druks_db, conversation
 ):

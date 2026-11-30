@@ -6,7 +6,7 @@ import { Route, Router } from 'wouter'
 
 import { chatApi } from '../chat/api'
 import { api } from '../api/client'
-import type { Account, Agent, App, Block, Field } from '../api/types'
+import type { Account, Action, Agent, App, Block, Field } from '../api/types'
 import type { Conversation, ConversationAction, Message, Question, RunStatus } from '../chat/state'
 import { UserPreferencesProvider } from '../lib/preferences'
 import { ChatPage } from './ChatPage'
@@ -24,7 +24,7 @@ class Socket {
   receive(action: ConversationAction) { act(() => this.onmessage?.({ data: JSON.stringify(action) })) }
 }
 
-const message: Message = { id: '10', role: 'user', body: 'Check the active runs', blocks: [], state: 'delivered', replyTo: null, toolCalls: [], question: null, isInternal: false, file: null, transcript: '', createdAt: '2026-09-18T10:24:00Z', deliveredAt: '2026-09-18T10:24:01Z' }
+const message: Message = { id: '10', role: 'user', body: 'Check the active runs', blocks: [], shownPage: null, state: 'delivered', replyTo: null, toolCalls: [], question: null, isInternal: false, file: null, transcript: '', createdAt: '2026-09-18T10:24:00Z', deliveredAt: '2026-09-18T10:24:01Z' }
 const conversation: Conversation = {
   id: '01995a3c-0000-7000-8000-000000000001', title: message.body, source: 'web', userId: null, userName: '', createdAt: message.createdAt,
   messageCount: 1, activeMessageId: '10', messages: [message],
@@ -838,6 +838,33 @@ describe('Chat blocks', () => {
     mount()
     await connected()
     expect(within(screen.getAllByRole('article')[0]!).getByText('Owner')).toBeTruthy()
+  })
+
+  it.each(['page', 'region'] as const)('shows the page of a reply after its text, and reads it again after an action that refreshes its %s', async (refresh) => {
+    let isArchived = false
+    const archive: Action = { block: 'action', label: 'Archive', operation: 'archive_note', arguments: { note_id: 7 }, fields: [], tone: 'default', confirm: '', refresh, link: null }
+    const note = (text: string, controls: Action[]): Block => ({ block: 'section', title: 'Note 7', name: 'note', controls, follows: null, blocks: [{ block: 'text', text }] })
+    vi.spyOn(api, 'listApps').mockResolvedValue([{
+      name: 'field_notes', icon: 'notebook', description: '', builtin: false, subjectTypes: ['note'], hasFrontend: false, navigation: [], pages: [],
+      operations: [{ id: 'archive_note', method: 'POST', path: '/api/field_notes/notes/{note_id}/archive' }],
+    }] as App[])
+    const readPage = vi.spyOn(api, 'readPage').mockImplementation(async () => ({
+      title: 'Note 7', description: '', controls: [], follows: null,
+      blocks: [isArchived ? note('The note is archived.', []) : note('The note is open.', [archive])],
+    }))
+    const callOperation = vi.spyOn(api, 'callOperation').mockImplementation(async () => { isArchived = true })
+    vi.mocked(chatApi.get).mockResolvedValue(shown({ shownPage: '/field_notes/notes/7' }))
+    mount()
+    await connected()
+    const turn = within(screen.getAllByRole('article')[0]!)
+    const page = await turn.findByText('The note is open.')
+    expect(turn.getByText('Here is the week.').compareDocumentPosition(page) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    fireEvent.click(turn.getByRole('button', { name: 'Archive' }))
+
+    expect(await turn.findByText('The note is archived.')).toBeTruthy()
+    expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes/7/archive', {})
+    expect(readPage).toHaveBeenLastCalledWith('field_notes', '/notes/7')
   })
 
   it.each([
