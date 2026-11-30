@@ -179,16 +179,23 @@ installation. Druks does not load a disabled app. Its pages, its settings, and
 the services that it declares are absent. A disabled service is absent from the
 Services page and from `druks doctor`.
 
+`[apps.<name>]` also names the app of an App file in
+`<DRUKS_DATA_DIR>/manifests/`. Druks makes no app for a disabled App file. It
+still checks the file, and the file keeps its name. See
+[Install an App file](writing-an-app.md#install-an-app-file).
+
 An app that uses a disabled service fails as it fails when nobody connected the
 service. Nothing changes stored data. The card and the sign-ins of a disabled
 service stay in the vault. The runs of a disabled app stay as they are.
 
 Druks does not start when:
 
-- `[apps.<name>]` names an app that no installed package provides.
+- `[apps.<name>]` names an app that no installed package and no App file
+  provides.
 - `[apps.<name>]` holds a key other than `enabled`.
 - `enabled` is not a boolean, in either table.
 - `[services.<slug>]` sets `enabled = false` and holds a card field.
+- The check refuses a manifest file in `<DRUKS_DATA_DIR>/manifests/`.
 
 Generate migrations with every app enabled. With an app disabled,
 `makemigrations` proposes to drop its tables.
