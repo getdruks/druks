@@ -142,5 +142,5 @@ async def test_a_run_fails_at_its_first_step_and_the_failure_names_the_step(runt
 
     assert run.failure == (
         "The step 'look' of the workflow 'run_peers.score_peer' did not run. Druks "
-        "cannot run a step of an App file yet."
+        "cannot run a step of a manifest file yet."
     )
