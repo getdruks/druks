@@ -2853,6 +2853,22 @@ Python is not among them.
   the same type. An input with the name of a field takes the type of the
   field. The check does not compare an input that has no type and no field of
   its name.
+- No workflows start each other with no end. A workflow starts each other
+  workflow that names its record in `onRecordChange`, and each workflow that
+  names it in `onWorkflowFinished`. The check refuses a circle of any length,
+  in one App file or between Workflow files, and names its workflows. It
+  shows one circle at a time. A workflow that names its own record in
+  `onRecordChange` is not a circle. Two workflows of one record that each
+  name that record are a circle, because each one starts the other. The check
+  does not see a start through `onEvent`.
+- A `many` field that lists a record with no `key` field loses no rows. An
+  output of a step with the name of the field replaces all rows of that
+  record. The check then refuses a workflow that works on the listed record,
+  a field without `many` that has the listed record as its type, and an
+  `editable` field of the listed record. With no such output, the check
+  refuses a listed record that no workflow works on and that has no `saves`,
+  because nothing writes it. A listed record with a `key` field passes each
+  of these.
 
 ## Declare pages
 
