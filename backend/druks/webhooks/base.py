@@ -7,14 +7,16 @@ from fastapi.responses import Response
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.routing import compile_path
 
+from druks import signals
 from druks.accounts.context import Actor, current_actor
 from druks.accounts.exceptions import InvalidAssertionError
 from druks.accounts.jwt import verify_claims
 from druks.exceptions import PermissionDenied
-from druks.registry import service_registry, webhook_registry
+from druks.registry import event_fields, service_registry, webhook_registry
 from druks.settings import Settings
 
 from .deliveries import mark_delivery, release_delivery
+from .exceptions import UndeclaredEventError
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +30,10 @@ class Webhook:
     authentication, ignores a duplicate delivery, and calls the right ``on_<action>``
     method.
 
+    A subclass names each event that it publishes in ``events``, with the fields of
+    the event: the names that it passes to ``publish``, and the keys of ``payload``.
+    ``druks check manifest`` accepts these events in ``onEvent``.
+
     Set ``abstract = True`` on a class that Druks must not register. An example is an
     intermediate base that other subclasses inherit from.
     """
@@ -36,6 +42,7 @@ class Webhook:
     provider: str | None = None
     category: str | None = None
     path: str | None = None
+    events: dict[str, list[str]] = {}
     # __init_subclass__ sets it on a concrete subclass.
     pattern = None
 
@@ -66,6 +73,8 @@ class Webhook:
         # slash, so that the regex matches the shape that the router gives.
         cls.pattern, _, _ = compile_path("/" + cls.path)
         webhook_registry.register(cls)
+        for name, fields in cls.events.items():
+            event_fields.setdefault(name, set()).update(fields)
 
     def __init__(self, request: Request, kwargs: dict, settings: Settings) -> None:
         self.request = request
@@ -84,6 +93,23 @@ class Webhook:
         """Parse the request body. The default decodes the raw bytes as JSON. Override it
         for a form-encoded payload or a signed envelope."""
         return json.loads(self.raw_body)
+
+    async def publish(self, name: str, **facts) -> None:
+        """Publish an event that ``events`` declares, with exactly its fields. Each
+        subscriber gets ``facts``, as with a signal."""
+        if name not in self.events:
+            raise UndeclaredEventError(
+                f"{type(self).__name__} publishes '{name}', and its `events` does not "
+                f"declare it. Add '{name}' and its fields to `events`."
+            )
+        published = {*facts, *facts.get("payload", {})} - {"payload"}
+        if published != set(self.events[name]):
+            raise UndeclaredEventError(
+                f"{type(self).__name__} publishes '{name}' with the fields "
+                f"{sorted(published)}, and its `events` declares {sorted(self.events[name])}. "
+                "Make the two lists equal."
+            )
+        await signals.publish(name, **facts)
 
     def get_action(self) -> str:
         """Return the token that selects the ``on_<action>`` method that runs. The base
