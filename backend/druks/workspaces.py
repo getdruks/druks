@@ -10,7 +10,7 @@ from druks.accounts.context import current_account_id
 from druks.accounts.models import Account
 from druks.core.services import Github
 from druks.durable.engine import step_session
-from druks.durable.exceptions import WorkflowError
+from druks.durable.exceptions import FatalError, WorkflowError
 from druks.mcp import models as mcp_models
 from druks.mcp.constants import TOKEN_ENV_PREFIX
 from druks.mcp.enums import Credential, IdentityMode, Toolkit
@@ -284,9 +284,19 @@ class RepoWorkspace(Workspace):
                 raise
             # The token swap is one unit of work.
             async with step_session() as session:
-                await self.github.revoke_tokens(repo)
-                secret = await self.github.get()
-                await sandbox_client.request_refreshes(session, secret.id)
+                installation = await (await self.github.get_app_client()).get_installation(repo)
+                if installation.permissions.contents:
+                    await self.github.revoke_tokens(repo)
+                    secret = await self.github.get()
+                    await sandbox_client.request_refreshes(session, secret.id)
+                else:
+                    # GitHub hides the repo from every token of an App that cannot read code.
+                    raise FatalError(
+                        f"The GitHub App {installation.app_slug} lacks the Contents permission "
+                        f"on {repo}, so git cannot clone it. Give the App the Contents "
+                        "permission on GitHub under Developer settings → GitHub Apps → "
+                        "Permissions & events, then accept the change on the installed account."
+                    ) from error
             try:
                 await ensure()
             except ExecFailed as retry_error:

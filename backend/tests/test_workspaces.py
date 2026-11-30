@@ -13,6 +13,7 @@ from druks.contrib.software_factory.services import GithubReviewer
 from druks.core.apis.github import GitHubAppClient
 from druks.core.services import Github
 from druks.db import db_session
+from druks.durable.exceptions import FatalError
 from druks.exceptions import SessionNotBoundError
 from druks.harnesses.claude import ClaudeHarness
 from druks.sandbox import SandboxSecret
@@ -229,11 +230,13 @@ async def test_the_github_service_issues_its_installation_token(
     assert asked == [("1", 7, "widgets")]
 
 
-def _mint_tokens(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+def _mint_tokens(monkeypatch: pytest.MonkeyPatch, *, contents: str = "write") -> list[str]:
     minted: list[str] = []
 
     async def get_installation(self, owner_or_repo: str) -> SimpleNamespace:
-        return SimpleNamespace(id=7)
+        return SimpleNamespace(
+            id=7, app_slug="druks-operator", permissions=SimpleNamespace(contents=contents)
+        )
 
     async def create_installation_token(self, installation_id, repositories=()):
         minted.append(f"ghs_{len(minted)}")
@@ -311,3 +314,18 @@ async def test_a_checkout_refused_again_raises_the_first_failure(
     assert len(asked) == 2
     assert "second failure" in str(raised.value.__cause__)
     assert "second failure" in caplog.text
+
+
+async def test_a_checkout_refused_to_an_app_without_contents_names_the_permission(
+    druks_db, monkeypatch: pytest.MonkeyPatch
+):
+    _mint_tokens(monkeypatch, contents="")
+    await _connect()
+    asked = _refuse_checkouts(monkeypatch, "remote: Repository not found.")
+    workspace = RepoWorkspace(SimpleNamespace(repo="acme/widgets", ref=None))
+    workspace.host = _RecordingHost()  # type: ignore[assignment]
+
+    with pytest.raises(FatalError, match="druks-operator lacks the Contents permission"):
+        await workspace.clone()
+
+    assert len(asked) == 1
