@@ -98,13 +98,22 @@ def main() -> None:
     )
     check_parser = subparsers.add_parser("check", help="Check a druks artifact.")
     check_subparsers = check_parser.add_subparsers(dest="artifact", required=True)
-    check_subparsers.add_parser(
+    manifest_parser = check_subparsers.add_parser(
         "manifest",
         help=(
-            "Check the shape of each manifest file: an App, a Workflow, a Step, "
-            "a Service or a Watcher. Needs no database."
+            "Check the shape and the names of each manifest file: an App, a Workflow, "
+            "a Step, a Service or a Watcher. Needs no database."
         ),
-    ).add_argument("files", nargs="+", metavar="file", help="A manifest file.")
+    )
+    manifest_parser.add_argument("files", nargs="+", metavar="file", help="A manifest file.")
+    manifest_parser.add_argument(
+        "--installation",
+        metavar="dir",
+        help=(
+            "The folder of the installed manifest files. The check reads them "
+            "together with the given files."
+        ),
+    )
     args = parser.parse_args()
 
     # Doctor must run before any shared setup that could itself crash
@@ -163,11 +172,19 @@ def main() -> None:
     if args.command == "check":
         from pathlib import Path
 
+        from .apps.loader import load_app
         from .manifests.check import check_manifests
         from .manifests.exceptions import ManifestError
 
+        # A service registers when the app that holds it loads, and a file names
+        # the services of Druks.
+        for app in ("core", "chat"):
+            load_app(app)
         try:
-            check_manifests([Path(file) for file in args.files])
+            check_manifests(
+                [Path(file) for file in args.files],
+                installation=Path(args.installation) if args.installation else None,
+            )
         except ManifestError as error:
             raise SystemExit(f"druks check manifest:\n{error}") from error
         for file in args.files:
