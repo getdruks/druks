@@ -26,12 +26,12 @@ def named(pattern: str, fix: str) -> AfterValidator:
     return AfterValidator(check)
 
 
+TYPES = ("text", "markdown", "number", "boolean", "time", "slug", "repository")
 TypeName = Annotated[
     str,
     named(
         r"[A-Za-z][A-Za-z0-9_]*",
-        "is not a type. Use text, markdown, number, boolean, time, slug, repository, "
-        "or the name of a record or a service.",
+        f"is not a type. Use {', '.join(TYPES)}, or the name of a record or a service.",
     ),
 ]
 PoolName = Annotated[
