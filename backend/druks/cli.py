@@ -96,6 +96,15 @@ def main() -> None:
             "— keys /api/<name> and more."
         ),
     )
+    check_parser = subparsers.add_parser("check", help="Check a druks artifact.")
+    check_subparsers = check_parser.add_subparsers(dest="artifact", required=True)
+    check_subparsers.add_parser(
+        "manifest",
+        help=(
+            "Check the shape of each manifest file: an App, a Workflow, a Step, "
+            "a Service or a Watcher. Needs no database."
+        ),
+    ).add_argument("files", nargs="+", metavar="file", help="A manifest file.")
     args = parser.parse_args()
 
     # Doctor must run before any shared setup that could itself crash
@@ -148,6 +157,21 @@ def main() -> None:
         except DruksError as error:
             raise SystemExit(f"druks check-app: {error}") from error
         print(f"{args.app}: ok")
+        return
+
+    # An author checks a manifest file with no configured install.
+    if args.command == "check":
+        from pathlib import Path
+
+        from .manifests.check import check_manifests
+        from .manifests.exceptions import ManifestError
+
+        try:
+            check_manifests([Path(file) for file in args.files])
+        except ManifestError as error:
+            raise SystemExit(f"druks check manifest:\n{error}") from error
+        for file in args.files:
+            print(f"{file}: ok")
         return
 
     settings = druks.settings.load_settings()
