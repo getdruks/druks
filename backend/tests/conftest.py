@@ -22,7 +22,14 @@ from druks.durable.enums import AgentCallStatus
 from druks.harnesses.providers import AnthropicProvider
 from druks.mcp.catalog import mcp_server_registry
 from druks.models import Base
-from druks.registry import _app_classes, _app_packages, app_registry, service_registry
+from druks.registry import (
+    _app_classes,
+    _app_packages,
+    app_registry,
+    instruction_registry,
+    service_registry,
+    workflow_registry,
+)
 from druks.sandbox.datastructures import AgentResult
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
@@ -205,11 +212,15 @@ def tmp_data_dir(tmp_path):
 
 @pytest.fixture
 def registered_apps():
-    # A test that calls load_installed_apps() leaves the registry as found.
-    saved = dict(app_registry._items)
+    # A test that calls load_installed_apps() leaves the registries as found.
+    saved = {
+        registry: dict(registry._items)
+        for registry in (app_registry, workflow_registry, instruction_registry)
+    }
     yield
-    app_registry._items.clear()
-    app_registry._items.update(saved)
+    for registry, items in saved.items():
+        registry._items.clear()
+        registry._items.update(items)
 
 
 @pytest.fixture(autouse=True)
