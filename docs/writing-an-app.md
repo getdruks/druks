@@ -2895,6 +2895,8 @@ First the check decides what one file can decide by itself:
   `shows` needs `person`.
 - `label` on a workflow needs `onDemand`. `onRecordAdd` needs a workflow with a
   `record`.
+- A Workflow file has no record, so it has no `onRecordAdd` and no `person`
+  step. A person step shows its question on a record.
 - The `name` of a Step, Workflow or Watcher file is at least three lowercase
   words with hyphens between them, such as `wrangler-deploy-repo`. The `name`
   of a Service file is a slug, such as `resend`. The `name` of an App file is
@@ -3016,7 +3018,13 @@ peer-tracker.yaml: workflows.0.steps.1.run: Line 1: ruff F401: `os` imported but
 Put the App file in `<DRUKS_DATA_DIR>/manifests/` and restart Druks. Druks reads
 every `*.yaml` file of the folder when it starts, and makes one app for each
 App file. The app has the `name`, the `icon` and the `description` of the file.
-Druks does not run a Workflow, Step, Service or Watcher file yet.
+Druks makes nothing from a Step, Service or Watcher file yet.
+
+A Workflow file belongs to the installation, not to an app. Druks makes its
+workflow with the kind of the file name, such as `osv-scan-dependencies`, and
+each of its instructions with the id `<file name>.<name>`. Every account can
+use the workflow and open its runs, agent calls and artifacts. No team rule of
+an app applies to it. Settings and the dashboard do not list them yet.
 
 Druks makes one instruction for each instruction of the file, with the id
 `<app>.<name>`, the `prompt` and the `description`. Settings lists it with
