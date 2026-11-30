@@ -44,7 +44,7 @@ def _capture(monkeypatch):
     async def _emit(event_type, **kwargs):
         published.append((event_type, kwargs))
 
-    monkeypatch.setattr(github_webhooks, "publish", _emit)
+    monkeypatch.setattr("druks.signals.publish", _emit)
     return published
 
 
