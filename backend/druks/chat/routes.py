@@ -37,6 +37,7 @@ from .exceptions import (
 from .forms import parse_fields
 from .models import Conversation, Message, Reminder
 from .schemas import (
+    Choice,
     ConversationDetailResponse,
     ConversationResponse,
     MessageResponse,
@@ -340,11 +341,11 @@ async def ask(
         Body(description="The question, as the person reads it."),
     ],
     choices: Annotated[
-        list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=75)]],
+        list[Choice],
         Body(
             default_factory=list,
             max_length=4,
-            description="Two to four short labels, in the order to show them.",
+            description="Two to four choices, in the order to show them.",
         ),
     ],
     fields: Annotated[
@@ -353,10 +354,14 @@ async def ask(
 ) -> None:
     """Ask one question of the person in the conversation that this call comes from. The
     question has two to four choices, or a form of fields. Give choices or fields, not
-    both. Druks sends the question after your reply, when your turn ends. The web chat and
-    a channel with buttons show a button for each choice. The web chat and a channel with
-    inputs show an input for each field and a Submit button. Elsewhere the choices or the
-    fields are a numbered list. The person answers in their own words. In Slack, Druks
+    both. Give each choice a short label. When the label alone does not say what the
+    choice means, give the choice a description of one line. Druks sends the question
+    after your reply, when your turn ends. The web chat shows the choices as a numbered
+    list, each with its description. Its last row is Other, where the person writes an
+    answer of their own. A channel with buttons shows a button for each label.
+    The web chat and a channel with inputs show an input for each field and a
+    Submit button. Elsewhere the choices, each with its description, or the
+    fields, are a numbered list. The person answers in their own words. In Slack, Druks
     checks a form's answers against its fields. In the web chat, the browser checks that
     each required field has an answer. Druks does not check the answers again. Write the
     fields as one Python list of TextField, TextAreaField, NumberField, SelectField,
@@ -367,7 +372,7 @@ async def ask(
     SecretField, UploadField, or MultiUploadField. Make this your last tool call. Write any
     reply after it. The text before it stays your notes. Do not repeat the question, its
     choices, or its fields in the reply. Then end your turn. Do not wait for the answer.
-    The person's answer reaches you as their next message. It is their choice,
+    The person's answer reaches you as their next message. It is the label of their choice,
     their answers with one line for each field, or what they write instead. A second call
     in the turn replaces the question."""
     if bool(choices) == bool(fields):
@@ -391,7 +396,13 @@ async def ask(
             raise HTTPException(422, str(error)) from error
     await get_client().set(
         question_key(conversation.id, message.id),
-        json.dumps({"question": question, "choices": choices, "fields": form}),
+        json.dumps(
+            {
+                "question": question,
+                "choices": [choice.model_dump() for choice in choices],
+                "fields": form,
+            }
+        ),
         ex=SANDBOX_HOST_LEASE_SECONDS,
     )
 

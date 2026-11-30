@@ -42,8 +42,14 @@ export interface Message {
 /** A question with its choices, or with its fields. */
 export interface Question {
   question: string
-  choices: string[]
+  choices: Choice[]
   fields: Field[]
+}
+
+/** A choice of a question. Its description is empty when the agent gave none. */
+export interface Choice {
+  label: string
+  description: string
 }
 
 /** A block of a reply, and its text form, which the page shows when it cannot draw the block. */

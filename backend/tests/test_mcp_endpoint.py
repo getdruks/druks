@@ -265,6 +265,8 @@ async def test_tools_list_pins_platform_and_app_tools(app, pat_token, mode):
     ask = tools["chat_ask"]
     choices = ask.input_schema["properties"]["choices"]
     assert choices["maxItems"] == 4
+    assert (choices["items"]["type"], choices["items"]["required"]) == ("object", ["label"])
+    assert choices["items"]["properties"]["description"]["maxLength"] == 100
     assert ask.input_schema["required"] == ["question"]
     assert ask.input_schema["properties"]["fields"]["type"] == "string"
     # The blocks are one text, so no schema of the blocks reaches the model provider.
@@ -699,7 +701,7 @@ async def test_every_tool_failure_answers_the_agent_route_shape(app, pat_token):
         unsendable = await _call_error(client, "get_agent_call", {"call": ".."})
         refused = await _call_error(client, "chat_read_thread", {})
         unasked = await _call_error(
-            client, "chat_ask", {"question": "Which one?", "choices": ["Only one"]}
+            client, "chat_ask", {"question": "Which one?", "choices": [{"label": "Only one"}]}
         )
         unanswerable = await _call_error(client, "chat_ask", {"question": "Which one?"})
     assert invalid == {

@@ -1,6 +1,7 @@
 from datetime import datetime
+from typing import Annotated
 
-from pydantic import AliasPath, ConfigDict, Field, field_validator
+from pydantic import AliasPath, BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from druks.schemas import Schema
 from druks.ui.blocks import Block, FileSummary, Stack
@@ -38,9 +39,25 @@ class ConversationResponse(Schema):
     agent_name: str | None = Field(default=None, validation_alias=AliasPath("agent", "name"))
 
 
+class Choice(BaseModel):
+    """A choice of the question that a chat's agent asks: a short label, and a description
+    of one line when the label alone does not say what the choice means."""
+
+    label: Annotated[
+        str,
+        StringConstraints(strip_whitespace=True, min_length=1, max_length=75),
+        Field(description="A short label, as the person reads it."),
+    ]
+    description: Annotated[
+        str,
+        StringConstraints(strip_whitespace=True, max_length=100),
+        Field(description="One line that says what the choice means."),
+    ] = ""
+
+
 class QuestionResponse(Schema):
     question: str
-    choices: list[str]
+    choices: list[Choice]
     fields: list[FormField]
 
 

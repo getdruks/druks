@@ -769,7 +769,14 @@ async def test_an_interrupted_turn_that_closed_on_an_internal_note_tells_the_per
     assert (reply.body, reply.reply_to) == (INTERRUPTED_MESSAGE, person.id)
 
 
-CHOICES_CALL = {"question": "Which database?", "choices": ["Postgres", "MySQL", "SQLite"]}
+CHOICES_CALL = {
+    "question": "Which database?",
+    "choices": [
+        {"label": "Postgres", "description": "The database the team runs."},
+        {"label": "MySQL", "description": ""},
+        {"label": "SQLite", "description": ""},
+    ],
+}
 QUESTION = {**CHOICES_CALL, "fields": []}
 FORM = {"question": "Where does it ship?", "choices": [], "fields": parse_fields(FORM_TEXT)}
 
@@ -830,7 +837,14 @@ async def test_a_question_waits_on_the_newest_message_of_the_turn(druks_db, conv
 
     response = await put_question(
         tmp_path,
-        {"question": " Which database? ", "choices": ["Postgres", " MySQL", "SQLite"]},
+        {
+            "question": " Which database? ",
+            "choices": [
+                {"label": "Postgres", "description": " The database the team runs. "},
+                {"label": " MySQL"},
+                {"label": "SQLite", "description": ""},
+            ],
+        },
         conversation.id,
     )
 
@@ -1301,7 +1315,7 @@ async def test_a_refused_call_keeps_the_blocks_and_a_corrected_call_replaces_the
         (
             ConversationSource.WHATSAPP,
             f"\n\n{FACTS_FORM}\n\n{CHART_FORM}"
-            "\n\nWhich database?\n1. Postgres\n2. MySQL\n3. SQLite",
+            "\n\nWhich database?\n1. Postgres — The database the team runs.\n2. MySQL\n3. SQLite",
             [],
         ),
     ],

@@ -841,9 +841,10 @@ async def finish_turn(
     question that it asked follows both. A web reply keeps the blocks and the question, and
     the web chat shows the question's choices or its fields. A channel that draws blocks
     gets the text and the blocks in one message. A channel with buttons gets the question
-    in that message too, with a button for each choice, and a channel with inputs gets a
-    form's fields as inputs. Elsewhere the reply ends with the text form of the blocks,
-    then the question and its numbered choices or fields."""
+    in that message too, with a button for each choice's label, and a channel with inputs
+    gets a form's fields as inputs. Elsewhere the reply ends with the text form of the
+    blocks, then the question and its numbered choices with their descriptions, or its
+    numbered fields."""
     body, tool_calls = await bridge.reply(conversation.id, message.id)
     state = MessageState(status["status"])
     await conversation.end_turn(session, state)
@@ -884,7 +885,10 @@ async def finish_turn(
         is_shown = channel.has_inputs if ask["fields"] else channel.has_buttons
     if ask and channel and not is_shown:
         # The person answers in their own words, with a choice's number or field by field.
-        questions = ask["choices"] or [
+        questions = [
+            " — ".join(part for part in (choice["label"], choice["description"]) if part)
+            for choice in ask["choices"]
+        ] or [
             field["label"]
             + "".join(f"\n    - {option['label']}" for option in field.get("options", []))
             for field in ask["fields"]
@@ -911,7 +915,7 @@ async def finish_turn(
     ):
         if is_shown:
             choices = [
-                {"id": str(number), "label": choice}
+                {"id": str(number), "label": choice["label"]}
                 for number, choice in enumerate(ask["choices"], 1)
             ]
             # The question starts where the reply ends, so a cut to fit takes only the reply.
