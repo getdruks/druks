@@ -13,7 +13,7 @@ import yaml
 from croniter import croniter
 from jinja2 import nodes
 
-from druks.apps.base import RESERVED_SEGMENTS
+from druks.apps.base import RESERVED_SEGMENTS, App
 from druks.models import StoredSubject, snake_name
 from druks.registry import event_fields, service_registry
 
@@ -347,6 +347,34 @@ class Installation:
                 yield from self.check_events(
                     record.saves.on_event, f"records.{number}.saves.onEvent"
                 )
+        used = {step.instruction for workflow in app.workflows for step in workflow.steps}
+        instructions = {}
+        for number, instruction in enumerate(app.instructions):
+            key = f"instructions.{number}"
+            # Druks keeps an instruction as an attribute of the app. An attribute such
+            # as table_prefix is an annotation of the class, with no value on it.
+            if hasattr(App, instruction.name) or instruction.name in App.__annotations__:
+                yield (
+                    f"{key}.name",
+                    f"An instruction cannot take the name '{instruction.name}'. Each app "
+                    "of Druks has an attribute of that name. Give the instruction another "
+                    "name.",
+                )
+            if instructions.setdefault(instruction.name, number) != number:
+                yield (
+                    f"{key}.name",
+                    f"The app has two instructions with the name '{instruction.name}'. "
+                    "Give this one another name.",
+                )
+            if instruction.name not in used:
+                for index, output in enumerate(instruction.outputs):
+                    if not (output.type or output.value):
+                        yield (
+                            f"{key}.outputs.{index}",
+                            f"The output '{output.name}' has only a name, and no step "
+                            f"uses the instruction '{instruction.name}', so nothing gives "
+                            "its type. Give the output a 'type'.",
+                        )
         # Each workflow of the file, with the workflows that start it. A workflow
         # starts the workflows that listen to its record, and never itself that way.
         starters = {
@@ -362,8 +390,15 @@ class Installation:
             for workflow in app.workflows
         }
         add_forms = {}
+        workflows = {}
         for number, workflow in enumerate(app.workflows):
             place = f"workflows.{number}."
+            if workflows.setdefault(workflow.name, number) != number:
+                yield (
+                    f"{place}name",
+                    f"The app has two workflows with the name '{workflow.name}'. Give "
+                    "this one another name.",
+                )
             record = records.get(workflow.record)
             if workflow.record and not record:
                 yield (
@@ -470,8 +505,27 @@ class Installation:
         ]
         typed = set(fields)
 
+        inputs = {}
         for index, entry in enumerate(workflow.inputs):
             yield from self.check_type(entry, f"{place}inputs.{index}", records)
+            if entry.name in ("subject", "account_id"):
+                yield (
+                    f"{place}inputs.{index}.name",
+                    f"An input cannot take the name '{entry.name}'. Each start of a "
+                    "workflow has a value of that name. Give the input another name.",
+                )
+            if not (entry.type or entry.fields) and entry.name not in fields:
+                yield (
+                    f"{place}inputs.{index}",
+                    f"The input '{entry.name}' has only a name, and the workflow has no "
+                    "field of a record with that name. Give the input a 'type'.",
+                )
+            if inputs.setdefault(entry.name, index) != index:
+                yield (
+                    f"{place}inputs.{index}.name",
+                    f"The workflow has two inputs with the name '{entry.name}'. Give "
+                    "this one another name.",
+                )
         for name in workflow.runs.on_record_change:
             if name not in records:
                 yield (
