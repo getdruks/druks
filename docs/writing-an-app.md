@@ -2841,8 +2841,8 @@ write through `druks_db`. `druks_redis` runs `FLUSHDB` on the test index.
 
 A manifest is one YAML file that declares an App, a Workflow, a Step, a Service
 or a Watcher. `druks check manifest` checks the shape of each file that it
-gets, and then the names in the files. It needs no database and no configured
-install. Druks does not load or run a manifest yet.
+gets, then the names in the files, and then the scripts. It needs no database
+and no configured install. Druks does not load or run a manifest yet.
 
 ```bash
 druks check manifest site-builder.yaml wrangler-deploy-repo.yaml
@@ -2941,6 +2941,30 @@ Python is not among them.
   refuses a listed record that no workflow works on and that has no `saves`,
   because nothing writes it. A listed record with a `key` field passes each
   of these.
+
+A `run` step, a Step file and a Watcher each hold a script in `run`. `shell`
+says whether it is `python` or `bash`. A script with no `shell` is bash.
+
+- The check refuses a script that does not parse. It parses Python with
+  `compile()` and bash with `bash -n`, on the machine that runs the check. The
+  refusal names the line of the script.
+- `druks check manifest` also lints each script that parses: Python with
+  `ruff check` and bash with `shellcheck`. A finding is a refusal, with the
+  line, the tool and the code of the finding. Both tools run with their
+  defaults. They read no configuration file.
+- The lint needs ruff for a Python script and shellcheck for a bash script.
+  When the tool is not installed, the command stops and names the tool to
+  install. `--no-lint` skips the lint. The check still parses each script.
+
+```bash
+druks check manifest site-builder.yaml --no-lint
+```
+
+```text
+druks check manifest:
+wrangler-deploy-repo.yaml: run: Line 3 is not bash: syntax error: unexpected end of file. Correct it.
+peer-tracker.yaml: workflows.0.steps.1.run: Line 1: ruff F401: `os` imported but unused
+```
 
 ## Declare pages
 
