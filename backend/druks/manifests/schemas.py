@@ -224,7 +224,7 @@ class Manifest(Part):
 
 class App(Manifest):
     kind: Literal["App"]
-    name: str
+    name: Slug
     version: str | None = None
     icon: str | None = None
     description: str | None = None
