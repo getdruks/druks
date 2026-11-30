@@ -1,3 +1,5 @@
+import graphlib
+from itertools import pairwise
 from pathlib import Path
 from typing import Annotated
 
@@ -114,8 +116,11 @@ class Installation:
         self.steps = {
             manifest.name: manifest for manifest in manifests.values() if manifest.kind == "Step"
         }
+        # Each Workflow file, with the workflows that start it.
         self.workflows = {
-            manifest.name for manifest in manifests.values() if manifest.kind == "Workflow"
+            manifest.name: set(manifest.runs.on_workflow_finished)
+            for manifest in manifests.values()
+            if manifest.kind == "Workflow"
         }
         self.python_services = {
             service.slug: {name for name, field in vars(service.fields).items() if field.is_secret}
@@ -147,7 +152,7 @@ class Installation:
                     found += self.check_app(manifest)
                 case "Workflow":
                     found += self.check_workflow(
-                        manifest, "", None, {}, manifest.instructions, set()
+                        manifest, "", None, {}, manifest.instructions, self.workflows
                     )
                 case "Step":
                     found += self.check_step(manifest)
@@ -199,7 +204,20 @@ class Installation:
         for number, record in enumerate(app.records):
             for index, field in enumerate(record.fields):
                 yield from self.check_type(field, f"records.{number}.fields.{index}", records)
-        siblings = {workflow.name for workflow in app.workflows}
+        # Each workflow of the file, with the workflows that start it. A workflow
+        # starts the workflows that listen to its record, and never itself that way.
+        starters = {
+            workflow.name: {
+                *workflow.runs.on_workflow_finished,
+                *(
+                    other.name
+                    for other in app.workflows
+                    if other.record in workflow.runs.on_record_change
+                    and other.name != workflow.name
+                ),
+            }
+            for workflow in app.workflows
+        }
         add_forms = {}
         for number, workflow in enumerate(app.workflows):
             place = f"workflows.{number}."
@@ -212,7 +230,7 @@ class Installation:
                 )
                 continue
             yield from self.check_workflow(
-                workflow, place, record, records, app.instructions, siblings
+                workflow, place, record, records, app.instructions, starters
             )
             if workflow.runs.on_record_add:
                 types = {field.name: field.type for field in record.fields}
@@ -229,8 +247,70 @@ class Installation:
                                 f"'{declared}'. Give the input one type in each workflow "
                                 "that runs 'onRecordAdd'.",
                             )
+        workers = {workflow.record for workflow in app.workflows}
+        answers = {
+            (workflow.record, output.name)
+            for workflow in app.workflows
+            for step in workflow.steps
+            for output in self.list_answers(step, app.instructions)
+        }
+        keyless = [
+            (f"records.{number}.fields.{index}", record, field, records[field.type])
+            for number, record in enumerate(app.records)
+            for index, field in enumerate(record.fields)
+            if field.many
+            and field.type in records
+            and not any(each.key for each in records[field.type].fields)
+        ]
+        for key, record, field, listed in keyless:
+            loss = (
+                f"The record '{listed.name}' has no key, so an answer named "
+                f"'{field.name}' replaces all its rows."
+            )
+            fix = f"Give '{listed.name}' a field with 'key: true'."
+            if (record.name, field.name) in answers:
+                if listed.name in workers:
+                    yield (
+                        key,
+                        f"{loss} A workflow works on '{listed.name}', so a person adds "
+                        f"rows that the answer deletes. {fix}",
+                    )
+                for holder in app.records:
+                    for link in holder.fields:
+                        if link.type == listed.name and not link.many:
+                            yield (
+                                key,
+                                f"{loss} The field '{link.name}' of '{holder.name}' links "
+                                f"to one of these rows, and the answer deletes it. {fix}",
+                            )
+                for each in listed.fields:
+                    if each.editable:
+                        yield (
+                            key,
+                            f"{loss} A person edits the field '{each.name}', and the "
+                            f"answer deletes the edit. {fix}",
+                        )
+            elif listed.name not in workers and not listed.saves:
+                yield (
+                    key,
+                    f"Nothing writes the record '{listed.name}'. No workflow works on "
+                    f"it, and no step of a workflow on '{record.name}' gives an output "
+                    f"named '{field.name}'. Add that output to a step, or remove the "
+                    "field.",
+                )
 
-    def check_workflow(self, workflow, place, record, records, instructions, siblings):
+    def list_answers(self, step, instructions):
+        """The outputs that a step gives: its own, those of its instruction and those
+        of its Step file."""
+        answers = list(step.outputs)
+        for instruction in instructions:
+            if instruction.name == step.instruction:
+                answers += instruction.outputs
+        if step.uses in self.steps:
+            answers += self.steps[step.uses].outputs
+        return answers
+
+    def check_workflow(self, workflow, place, record, records, instructions, starters):
         fields = {field.name: field for field in record.fields} if record else {}
         sign_ins = {
             entry.name
@@ -256,11 +336,26 @@ class Installation:
                     f"'{name}' names no record of the app. Name one of its records.",
                 )
         for name in workflow.runs.on_workflow_finished:
-            if name not in self.workflows | siblings:
+            if name not in self.workflows | starters:
                 yield (
                     f"{place}runs.onWorkflowFinished",
                     f"'{name}' names no workflow. Name a Workflow file, or a workflow of "
                     "this file.",
+                )
+        try:
+            graphlib.TopologicalSorter(starters).prepare()
+        except graphlib.CycleError as error:
+            # Each workflow of the circle starts the next one, and the last is the
+            # first. The first one takes the refusal, so one circle is one line.
+            circle = error.args[1]
+            if circle[0] == workflow.name:
+                chain = ", ".join(
+                    f"'{first}' starts '{second}'" for first, second in pairwise(circle)
+                )
+                yield (
+                    f"{place}runs",
+                    f"These workflows start each other with no end: {chain}. Remove one "
+                    "of these starts from 'onRecordChange' or 'onWorkflowFinished'.",
                 )
         schedule = workflow.runs.on_schedule
         if schedule and not (
@@ -292,7 +387,7 @@ class Installation:
                         )
             for secret in step.secrets:
                 yield from self.check_secret(secret, f"{key}.secrets", sign_ins)
-            given = list(step.outputs)
+            given = self.list_answers(step, instructions)
             for index, output in enumerate(step.outputs):
                 outputs.append((f"{key}.outputs.{index}", output))
                 if output.value:
@@ -308,7 +403,6 @@ class Installation:
                     (f"instructions.{index}.outputs.{position}", output)
                     for position, output in enumerate(instruction.outputs)
                 ]
-                given += instruction.outputs
             elif step.instruction:
                 yield (
                     f"{key}.instruction",
@@ -316,7 +410,6 @@ class Installation:
                     "its instructions, or add the instruction.",
                 )
             if step.uses in self.steps:
-                given += self.steps[step.uses].outputs
                 typed |= {
                     output.name
                     for output in self.steps[step.uses].outputs
