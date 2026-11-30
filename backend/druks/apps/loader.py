@@ -1,9 +1,13 @@
 import importlib
 import importlib.util
+import sys
+from importlib.machinery import ModuleSpec
 from importlib.metadata import entry_points
 from typing import TYPE_CHECKING
 
 from druks.apps import App
+from druks.manifests.check import check_manifests
+from druks.manifests.exceptions import ManifestError
 from druks.models import Base
 from druks.registry import app_registry, iter_apps
 from druks.settings import get_settings
@@ -21,21 +25,17 @@ _GROUP = "druks.apps"
 
 
 def load_installed_apps() -> None:
-    """Fill the apps registry with every installed app that druks.toml leaves
-    enabled, and check that each secret file of an app names a Secret setting of it.
-    A process calls this once where it starts."""
+    """Fill the apps registry with every installed app and every App file of
+    ``<data_dir>/manifests/`` that druks.toml leaves enabled. Check the manifest files
+    of that folder as one installation, and check that each secret file of an app
+    names a Secret setting of it. A process calls this once where it starts."""
     # A model can name a model of another package: Account.teams names Team. The
     # name resolves only when that package is loaded, so a process loads it here.
     import druks.teams.models  # noqa: F401
 
-    tables = get_settings().apps
+    settings = get_settings()
+    tables = settings.apps
     entries = entry_points(group=_GROUP)
-    for name in tables:
-        if name not in entries.names:
-            raise exceptions.AppNotFound(
-                f"druks.toml or a secret file configures the app {name!r}, and no installed "
-                f"package provides it. Remove [apps.{name}] and each file apps.{name}.*."
-            )
     disabled = {name for name, table in tables.items() if not table.get("enabled", True)}
     app_registry.clear()
     for entry in entries:
@@ -50,6 +50,42 @@ def load_installed_apps() -> None:
                 f"{app.name!r} — the entry-point name must match App.name"
             )
         app_registry.register(app)
+    manifests = {}
+    if any(settings.manifests_dir.glob("*.yaml")):
+        # A service and an event register when Python imports the module that
+        # declares them, and a manifest file can name each one.
+        for app in app_registry.all():
+            import_app_models(app)
+            app.discover()
+        manifests = check_manifests([], installation=settings.manifests_dir)
+    installed = {entry.name for entry in entries}
+    files = {manifest.name: path for path, manifest in manifests.items() if manifest.kind == "App"}
+    for name, path in files.items():
+        if name in installed:
+            raise ManifestError(
+                f"{path}: name: An installed Python app has the name '{name}'. An App "
+                "file cannot take it. Give the app of the file another name."
+            )
+    for name in tables:
+        if name not in installed | set(files):
+            raise exceptions.AppNotFound(
+                f"druks.toml or a secret file configures the app {name!r}, and no installed "
+                f"package and no App file provides it. Remove [apps.{name}] and each file "
+                f"apps.{name}.*."
+            )
+    for name, path in files.items():
+        if name in disabled:
+            continue
+        # The app has no Python code. Its package is only in memory, so Druks finds
+        # no module and no folder under it.
+        package = f"druks_manifest_{name}"
+        sys.modules[package] = importlib.util.module_from_spec(
+            ModuleSpec(package, None, is_package=True)
+        )
+        described = manifests[path].model_dump(
+            include={"name", "icon", "description"}, exclude_none=True
+        )
+        app_registry.register(type(name, (App,), {**described, "package": package}))
     for name, table in tables.items():
         app = app_registry.get(name)
         fields = app.settings_model.model_fields if app and app.settings_model else {}
