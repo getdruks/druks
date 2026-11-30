@@ -13,7 +13,6 @@ from druks.chat.enums import ConversationSource, MessageRole
 from druks.chat.models import Conversation
 from druks.core.apis.github import GITHUB_AUTHORITY, GitHubAppClient, GitHubClient
 from druks.core.services import Github
-from druks.core.webhooks import github as github_webhooks
 from druks.core.webhooks.github import GitHubEvents
 from druks.redis import close_client
 from druks.secrets.datastructures import Audience
@@ -149,7 +148,7 @@ async def test_the_webhook_publishes_each_comment_once(card, github, tmp_path, m
     async def publish(name, **kwargs):
         published.append((name, kwargs))
 
-    monkeypatch.setattr(github_webhooks, "publish", publish)
+    monkeypatch.setattr("druks.signals.publish", publish)
 
     await receive(tmp_path, comment_event())
     await receive(tmp_path, comment_event(comment_id=2, is_pull_request=True))
