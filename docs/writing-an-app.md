@@ -1807,13 +1807,13 @@ domain-neutral signal rather than contain workflow policy:
 ```python
 from fastapi.responses import JSONResponse
 
-from druks.signals import publish
 from druks.webhooks import Webhook, verify_hmac_sha256
 
 
 class NightWatchWebhook(Webhook):
     provider = "night_watch"
     category = "events"
+    events = {"report.approved": ["report_id", "approver"]}
 
     async def request_is_authentic(self) -> bool:
         verify_hmac_sha256(
@@ -1827,9 +1827,20 @@ class NightWatchWebhook(Webhook):
         return self.data["type"].replace(".", "_")
 
     async def on_report_approved(self) -> JSONResponse:
-        await publish("report.approved", payload=self.data)
+        await self.publish(
+            "report.approved",
+            report_id=self.data["report"]["id"],
+            payload={"approver": self.data["approver"]},
+        )
         return JSONResponse({"accepted": True})
 ```
+
+Declare each event that the webhook publishes in `events`, with the names of its
+fields. A field is a name that the webhook passes to `self.publish`, or a key of
+`payload`. `self.publish` raises for an event that `events` does not hold, and for
+an event whose fields are not the declared ones.
+[`druks check manifest`](#check-a-manifest-file) reads the declared events to check
+each `onEvent` of a manifest file.
 
 A delivery that is a person's request, such as a ticket's status change, names
 that person. Override `get_actor_id()` to return the provider's id for the person.
@@ -2933,6 +2944,13 @@ Python is not among them.
   `onRecordChange` is not a circle. Two workflows of one record that each
   name that record are a circle, because each one starts the other. The check
   does not see a start through `onEvent`.
+- Each `onEvent`, on a workflow or in the `saves` of a record, names an event
+  that exists. An event is one that a webhook of Druks declares in `events`,
+  `workflow.finished`, or the `emits` of a Watcher file of the installation.
+  The check does not load the installed apps, so it does not know an event
+  that only a webhook of an app declares.
+  Each filter names a field of its event. On a workflow with a record, the
+  event has a field with the name of the `key` field of the record.
 - A `many` field that lists a record with no `key` field loses no rows. An
   output of a step with the name of the field replaces all rows of that
   record. The check then refuses a workflow that works on the listed record,
