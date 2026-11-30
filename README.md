@@ -27,9 +27,7 @@
 </p>
 
 <p align="center">
-  <a href="docs/assets/readme/support-line-call.png"><img src="docs/assets/readme/support-line-call.png" alt="Support Line in Druks: today's calls, and Maya's live call with the bug it filed in Software Factory." width="32%"></a>
-  <a href="docs/assets/readme/agent-reproduces-the-bug.png"><img src="docs/assets/readme/agent-reproduces-the-bug.png" alt="Claude Code's live transcript in its sandbox: it finds the line, writes a failing test and reproduces the bug." width="32%"></a>
-  <a href="docs/assets/readme/plan-waits-for-approval.png"><img src="docs/assets/readme/plan-waits-for-approval.png" alt="The plan for the fix waits for a person: Approve or Request changes." width="32%"></a>
+  <img src="docs/assets/readme/support-line-story.gif" alt="Three Druks screens, four seconds each. Support Line shows today's calls, and Maya's live call with the bug it filed in Software Factory. Claude Code's live transcript in its sandbox: it finds the line, writes a failing test and reproduces the bug. The plan for the fix waits for a person: Approve or Request changes.">
 </p>
 
 <p align="center"><sub>Support Line takes a customer's call and files the bug. Claude Code reproduces it in a sandbox. The plan for the fix waits for an approval.</sub></p>
@@ -79,9 +77,9 @@ One server that you run with Docker Compose: a web app and API, Postgres, Redis 
 - **An agent** has its own instructions, skills, model and harness, and the factories that it uses. One agent can use many factories. Talk to it in Slack, WhatsApp or the dashboard, or give it a schedule.
 - **A harness** is what runs under the hood: Claude Code, Codex, OpenCode or Pi. Druks runs it in a sandbox, for an agent or for a step of a workflow.
 
-Each step that runs a harness gets a throwaway sandbox, with only the tools and keys of that step. A workflow can wait up to 14 days for an answer, and a restart does not repeat finished steps.
-
 **Rent the intelligence. Own the factory.** Claude Code, Codex, OpenCode or Pi does the work. The factory, the record of every run and the server stay yours.
+
+Each step that runs a harness gets a throwaway sandbox, with only the tools and keys of that step. A workflow can wait up to 14 days for an answer, and a restart does not repeat finished steps.
 
 ## Factories that start on their own
 
@@ -89,6 +87,7 @@ Each step that runs a harness gets a throwaway sandbox, with only the tools and 
 | --- | --- |
 | You label an issue in GitHub or Linear | An agent posts a plan and waits for your yes. Then it writes the change, runs the checks and opens the pull request. |
 | A new email arrives | An agent reads the thread and drafts a reply. Nothing goes out until a person approves it. |
+| A new lead arrives in your CRM | An agent researches the lead and drafts the first message for your approval. |
 | Someone texts your WhatsApp number | An agent builds what they ask for in a sandbox, deploys it and replies with the link. |
 | Every Monday | A security sweep upgrades vulnerable packages in a sandbox, runs your tests and asks before it opens a pull request. |
 
@@ -111,6 +110,7 @@ Found a security problem? Follow the [security policy](SECURITY.md). Do not open
 | --- | --- |
 | ElevenLabs Agents | It runs on your server, and Claude Code, Codex, OpenCode or Pi does the coding in your own sandbox. Phone calls are inbound only today. |
 | Claude Code routines | It runs on your server and works with Codex, OpenCode and Pi too. A workflow has many steps, survives a restart and can wait days for a person's yes. |
+| n8n | Each agent step runs Claude Code, Codex, OpenCode or Pi in its own sandbox. It can change code, run the tests and open a pull request. A factory is Python code, not a graph on a canvas. |
 
 **Build your own, or use ours.** We build and run AI factories for companies. [druks.ai](https://druks.ai/?utm_source=github&utm_medium=readme)
 
@@ -138,7 +138,7 @@ Druks is **pre-1.0**. Breaking changes can happen. `main` and `latest` are edge 
 Druks is available under the [Functional Source License](LICENSE) (FSL-1.1-ALv2):
 
 - You can read, run and change all of the code.
-- You can self-host Druks for your company's work and build apps on it.
+- You can self-host Druks for your company's work and build factories on it.
 - You cannot sell it as a competing hosted service.
 - Each release becomes Apache 2.0 two years after it ships.
 
