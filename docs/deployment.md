@@ -102,8 +102,8 @@ To install the deploy files of one commit, push it and set `DRUKS_REF` to its
 full SHA. If the commit is in a fork, also set `DRUKS_REPO` to that repository,
 as `<owner>/<name>`. To run a backend image that you built, tag it
 `ghcr.io/getdruks/druks:<tag>`, set `DRUKS_TAG` to that tag, and set
-`DRUKS_SKIP_PULL=1`. The installer then skips `docker pull` and
-`docker compose pull`. Compose still pulls each image that is missing. From a
+`DRUKS_SKIP_PULL=1`. The installer then skips the pull of the backend image
+and `docker compose pull`. Compose still pulls each image that is missing. From a
 checkout of the commit:
 
 ```bash
@@ -120,8 +120,8 @@ curl -fsSL https://druks.ai/install.sh | bash
 The second pass creates `.env` from `druks.toml` and validates the required
 values. Then it runs `docker compose pull`. It migrates the databases with
 `docker compose run --rm web druks init-db`. A remote installation also migrates
-the Drukbox schema. Finally, it runs `docker compose up -d`. Startup does not
-run migrations.
+the Drukbox schema. Then it runs `docker compose up -d`, builds the sandbox
+images, and runs `druks doctor`. Startup does not run migrations.
 
 ### 3. Make sure that the stack operates
 
@@ -131,16 +131,9 @@ docker compose ps
 curl -fsS http://127.0.0.1:8001/health
 ```
 
-Build the sandbox images. Do this after every deploy, as
-[Update and redeploy](#update-and-redeploy) describes:
-
-```bash
-docker compose exec web druks sandboxes build
-```
-
-Then connect the providers for your selected harnesses from
-**Settings → Providers**. Use a subscription or API key, as each provider
-supports. A subscription connection opens the provider authorization page.
+The installer built the sandbox images. Then connect the providers for your
+selected harnesses from **Settings → Providers**. Use a subscription or API
+key, as each provider supports. A subscription connection opens the provider authorization page.
 Paste the returned code into the card. Credentials live in the database, not
 in a host CLI login. Agent runs do not start when the selected harness has no
 connected provider.
@@ -339,11 +332,12 @@ The installer creates `.env` and refreshes `compose.yaml` and the Caddyfile. It
 applies new migrations with `docker compose run --rm web druks init-db`. A remote
 installation also migrates Drukbox.
 
-Then the installer pulls the images and
-starts the stack. Compose replaces only changed services. To migrate without
-the installer, run `docker compose run --rm web druks init-db`.
+Then the installer pulls the images, starts the stack, builds the sandbox
+images, and runs `druks doctor`. Compose replaces only changed services. To
+migrate without the installer, run `docker compose run --rm web druks init-db`.
 
-After every deploy, build the sandbox images:
+After a deploy without the installer, such as a rollback, build the sandbox
+images:
 
 ```bash
 docker compose exec web druks sandboxes build
@@ -414,9 +408,10 @@ Pin a specific build by setting `DRUKS_TAG` in `.env`:
 
 ```bash
 DRUKS_TAG=sha-0123456789abcdef0123456789abcdef01234567 docker compose up -d
+docker compose exec web druks sandboxes build
 ```
 
-This command rolls back the image, not the database schema. `druks init-db`
+These commands roll back the image, not the database schema. `druks init-db`
 only upgrades migrations. It does not downgrade them. Before you select an
 older image, make sure that its code can read the current schema. Make sure that
 it can read the current `druks.toml` and `.env`. Active workflows must also be

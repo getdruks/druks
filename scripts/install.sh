@@ -6,9 +6,10 @@
 # Deployment configuration lives in druks.toml; ``druks setup`` (run from the
 # backend image) creates it and renders .env with generated secrets. When
 # everything needed to boot is present the same run migrates the DB (out of
-# band, once — never on boot) and brings the stack up; otherwise it prints
-# the remaining checklist and exits. GitHub and the coding CLIs connect from
-# the dashboard after boot, never here.
+# band, once — never on boot), brings the stack up, builds the sandbox
+# templates and runs ``druks doctor``. Otherwise it prints the remaining
+# checklist and exits. GitHub and the coding CLIs connect from the dashboard
+# after boot, never here.
 #
 # Usage:
 #
@@ -25,9 +26,9 @@
 #                         which picks the install shape: `docker` local, `exe`
 #                         exe.dev + tailnet, any other name generic remote. Drukbox
 #                         validates it. Ignored after druks.toml exists.
-#   DRUKS_SKIP_PULL       set to skip docker pull and docker compose pull, so
-#                         DRUKS_TAG can name an image you built. Compose still
-#                         pulls the images that are missing.
+#   DRUKS_SKIP_PULL       set to skip the backend image pull and docker compose
+#                         pull, so DRUKS_TAG can name an image you built. Compose
+#                         still pulls the images that are missing.
 
 set -euo pipefail
 
@@ -234,17 +235,25 @@ main() {
   echo "→ docker compose up -d"
   docker compose up -d
 
+  # drukbox pulls the sandbox image inside the request that creates a
+  # template. A first pull can take longer than that request may. If this
+  # pull fails, the install goes on: drukbox pulls again with its own registry
+  # credentials, and a locally built image has no registry.
+  SANDBOX_IMAGE=$(sed -n 's/^image = "\(.*\)"$/\1/p' druks.toml)
+  if [ "$PROVIDER" = "docker" ] && [ -n "$SANDBOX_IMAGE" ]; then
+    docker pull "$SANDBOX_IMAGE" || true
+  fi
+
+  # The template build talks to drukbox. Compose before v5.0.2 cannot wait on
+  # a service whose health check is off, so wait on drukbox alone.
+  docker compose up -d --wait --wait-timeout 180 drukbox
+  echo "→ druks sandboxes build"
+  docker compose exec -T web druks sandboxes build
+
   cat <<MSG
 
 ------------------------------------------------------------
-Stack is up. Build the sandbox images, then verify:
-
-  cd $INSTALL_DIR
-  docker compose exec web druks sandboxes build
-  docker compose ps
-  docker compose exec web druks doctor
-
-Then finish in the dashboard. Connect a provider under
+Stack is up. Finish in the dashboard. Connect a provider under
 Settings → Providers. Agent runs require the selected provider credential.
 Connect the GitHub App that Druks uses under Settings → Connections → Services.
 MSG
@@ -274,6 +283,15 @@ Remote shape ($PROVIDER): configure public ingress and identity per:
 ------------------------------------------------------------
 MSG
   fi
+
+  # doctor's first check posts to web through the webhook host.
+  WEB_PORT=$(sed -n 's/^DRUKS_WEB_PORT=//p' .env)
+  for _ in $(seq 30); do
+    curl -fs --max-time 5 -o /dev/null "http://127.0.0.1:${WEB_PORT:-8001}/health" && break
+    sleep 2
+  done
+  echo "→ druks doctor"
+  docker compose exec -T web druks doctor
 }
 
 # Inside a function invoked on the last line, a truncated download can never

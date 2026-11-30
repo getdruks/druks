@@ -110,12 +110,11 @@ Agent calls refuse before provisioning if their selected harness is not
 connected. `druks doctor` reports the connection and token expiry for every
 registered harness.
 
-Build the sandbox images, then run the complete preflight. Build them again
-after every re-run of the installer:
+The installer builds the sandbox images and runs the complete preflight. Run
+the preflight again after you connect the harnesses:
 
 ```bash
 cd ~/druks
-docker compose exec web druks sandboxes build
 docker compose exec web druks doctor
 ```
 
@@ -193,9 +192,8 @@ Set the image in `~/druks/druks.toml`, then re-run the installer:
 image = "druks-sandbox"
 ```
 
-A local build needs no registry. After the installer, run
-`docker compose exec web druks sandboxes build` to refresh the image and its
-templates. See [Update and redeploy](deployment.md#update-and-redeploy) for template
+A local build needs no registry. The installer builds its templates. See
+[Update and redeploy](deployment.md#update-and-redeploy) for template
 reuse and cleanup. Existing hosts keep their original image.
 
 ## Webhook caveat
