@@ -101,8 +101,8 @@ def main() -> None:
     manifest_parser = check_subparsers.add_parser(
         "manifest",
         help=(
-            "Check the shape and the names of each manifest file: an App, a Workflow, "
-            "a Step, a Service or a Watcher. Needs no database."
+            "Check the shape, the names and the scripts of each manifest file: an App, "
+            "a Workflow, a Step, a Service or a Watcher. Needs no database."
         ),
     )
     manifest_parser.add_argument("files", nargs="+", metavar="file", help="A manifest file.")
@@ -113,6 +113,11 @@ def main() -> None:
             "The folder of the installed manifest files. The check reads them "
             "together with the given files."
         ),
+    )
+    manifest_parser.add_argument(
+        "--no-lint",
+        action="store_true",
+        help="Do not lint the scripts with ruff and shellcheck. The check still parses them.",
     )
     args = parser.parse_args()
 
@@ -184,6 +189,7 @@ def main() -> None:
             check_manifests(
                 [Path(file) for file in args.files],
                 installation=Path(args.installation) if args.installation else None,
+                lint=not args.no_lint,
             )
         except ManifestError as error:
             raise SystemExit(f"druks check manifest:\n{error}") from error
