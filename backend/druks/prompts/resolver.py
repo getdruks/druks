@@ -2,7 +2,14 @@ import functools
 import importlib.util
 from pathlib import Path
 
-from jinja2 import Environment, FileSystemLoader, PrefixLoader, StrictUndefined, Template
+from jinja2 import (
+    Environment,
+    FileSystemLoader,
+    PrefixLoader,
+    StrictUndefined,
+    Template,
+    Undefined,
+)
 from jinja2.sandbox import ImmutableSandboxedEnvironment
 
 from druks.apps.fetcher import fetch_file
@@ -10,7 +17,7 @@ from druks.registry import iter_apps
 
 
 @functools.cache
-def _environment() -> Environment:
+def _environment(undefined: type[Undefined] = StrictUndefined) -> Environment:
     # One Jinja environment over every installed app's own ``templates`` root,
     # each mounted under the app's name: ``software_factory/build/implement.md`` is
     # ``build/implement.md`` inside software_factory's package, so nothing repeats the app in
@@ -27,7 +34,7 @@ def _environment() -> Environment:
     return ImmutableSandboxedEnvironment(
         loader=PrefixLoader(_app_template_roots()),
         autoescape=False,
-        undefined=StrictUndefined,
+        undefined=undefined,
         keep_trailing_newline=True,
         trim_blocks=True,
         lstrip_blocks=True,
@@ -63,6 +70,13 @@ async def get_template(name: str, *, repo: str | None) -> Template:
     if override := await _resolve_override(name, repo=repo):
         return _environment().from_string(override)
     return _environment().get_template(name)
+
+
+def get_text_template(text: str) -> Template:
+    """The template of a prompt that a manifest file writes in place. A value that the
+    call does not give reads as empty, because the steps that share one prompt give
+    different values."""
+    return _environment(Undefined).from_string(text)
 
 
 async def render_prompt(

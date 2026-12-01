@@ -2885,16 +2885,17 @@ First the check decides what one file can decide by itself:
 - The check converts no value. It refuses `key: "yes"`, because `key` takes
   `true` or `false`.
 - A type is `text`, `markdown`, `number`, `boolean`, `time`, `slug`,
-  `repository` or a name.
+  `repository` or a name. A field of a record has a `type` or `choices`. A
+  field with `choices` and no `type` holds text.
 - No field of a record is named `status`. A record has at most one
   `repository` field. A field of a record has no `optional`.
-- A step has exactly one of `run`, `instruction`, `person` and `uses`, or none
-  of them when each of its outputs has a `value`. `shell` needs `run`, and
-  `shows` needs `person`.
+- A step has exactly one of `run`, `instruction`, `ask` and `uses`, or none
+  of them when each of its outputs has a `value`. `shell` needs `run`.
+- An instruction has a `prompt`, or `skills` and no `prompt`.
 - `label` on a workflow needs `onDemand`. `onRecordAdd` needs a workflow with a
   `record`.
-- A Workflow file has no record, so it has no `onRecordAdd` and no `person`
-  step. A person step shows its question on a record.
+- A Workflow file has no record, so it has no `onRecordAdd` and no `ask`
+  step. An `ask` step shows its question on a record.
 - The `name` of a Step, Workflow or Watcher file is at least three lowercase
   words with hyphens between them, such as `wrangler-deploy-repo`. The `name`
   of a Service file is a slug, such as `resend`. The `name` of an App file is
@@ -2904,12 +2905,13 @@ First the check decides what one file can decide by itself:
 
 When each file has the right shape, the check resolves the names. A name that
 points to nothing is a refusal. The services that a name can point to are the
-services of Druks and the Service files. A service that an app declares in
-Python is not among them.
+services of the apps that the installation enables and the Service files.
 
 - A name is taken once in an installation, by one App, Workflow, Step, Service
   or Watcher. A Service file cannot take the slug of a service of Druks.
-- A type that is a name is a record of the app or a service.
+- A type that is a name is a record of the app or a service. A field typed
+  with a service holds one sign-in, so only a service that people sign in to
+  can type a field. A Service file cannot.
 - The `record` of a workflow and each entry of `onRecordChange` are records of
   the app.
 - The `instruction` of a step is an instruction of the file. The `uses` of a
@@ -2921,32 +2923,35 @@ Python is not among them.
   that service. A secret with no dot, such as `account`, is a field of the
   record that is typed with a service. In a Step file, and in a workflow with
   no record, it is such an input.
-- `needs` and `shows` name an input, a field of the record, an output of an
+- `needs` and `ask` name an input, a field of the record, an output of an
   earlier step, `started_at` or `since`. `needs` on a workflow names no
   output. A name can go through a field that is typed with a record:
   `product.profile`.
-- A prompt and a `value` are templates. Each `workflow.<name>` in one is an
-  input, an output of an earlier step, `started_at` or `since`. After a
-  `person` step it can also be `answers`. Each `record.<name>` is a field of
-  the record. The check also refuses a template that does not parse. It reads
-  the prompt of an instruction once for each step that uses the instruction.
+- A prompt and a `value` are templates. They read only `record`, `workflow`
+  and `workspace`. Each `workflow.<name>` in one is an input, an output of an
+  earlier step, `started_at` or `since`. After an `ask` step it can also be
+  `answers`. Each `record.<name>` is a field of the record. The check also
+  refuses a template that does not parse. The prompt of an instruction can
+  read a value that only some of the steps that use it have. The check refuses
+  only a name that no such step gives, and a step that does not have the value
+  reads it as empty.
 - No step has the name of a value of its workflow: an input, an output or a
   field of the record.
-- An output with no `type` and no `value` has the name of a field of the
-  record, or of an output with a `type` or a `value` that a step, its
-  instruction or its Step file gives.
+- An output with only a name has the name of a field of the record, or of a
+  typed output that a step, its instruction or its Step file gives. An output
+  is typed when it has a `type`, `choices`, `fields` or a `value`.
 - `onSchedule` is a cron of five fields, or the name of a `time` field of the
   record. On a Watcher it is a cron of five fields.
 - Two workflows that run `onRecordAdd` on one record give an input of one name
   the same type. An input with the name of a field takes the type of the
   field.
-- An input with no `type` and no `fields` has the name of a field of the
-  record. An input does not take the name `subject` or `account_id`, because
-  each start of a workflow has a value of that name. No two inputs of a
-  workflow have one name.
+- An input with only a name has the name of a field of the record. An input
+  does not take the name `started_at`, `since` or `answers`, because Druks
+  gives each run a value of that name. No two inputs of a workflow have one
+  name, and no input and output of a workflow have one name.
 - No two instructions of an App file have one name, and no two of its
-  workflows. An instruction does not take the name of an attribute that each
-  app of Druks has, such as `name`, `package`, `settings` or `workflows`.
+  workflows. An instruction has at most one `markdown` output, because one
+  call keeps one document.
 - An instruction that no step uses gives each of its outputs a `type` or a
   `value`, because no workflow gives the type.
 - No workflows start each other with no end. A workflow starts each other
@@ -2960,9 +2965,8 @@ Python is not among them.
 - Each `onEvent`, on a workflow or in the `saves` of a record, names an event
   that exists. An event is one that a webhook of Druks declares in `events`,
   `workflow.finished`, or the `emits` of a Watcher file of the installation.
-  `druks check manifest` does not load the installed apps, so it does not
-  know an event that only a webhook of an app declares. The check at start
-  knows it. See [Install an App file](#install-an-app-file).
+  `druks check manifest` loads the apps that the installation enables, as the
+  start does, so it knows the events of their webhooks.
   Each filter names a field of its event. On a workflow with a record, the
   event has a field with the name of the `key` field of the record.
 - A `many` field that lists a record with no `key` field loses no rows. An
@@ -2973,16 +2977,15 @@ Python is not among them.
   refuses a listed record that no workflow works on and that has no `saves`,
   because nothing writes it. A listed record with a `key` field passes each
   of these.
-- One `many` field lists a record, because a listed row belongs to one row.
-  The check refuses a second `many` field that lists the same record, and a
-  `many` field that lists the record that holds it.
+- Two records can list one record. A listed row belongs to one row of one of
+  them. The check refuses a `many` field that lists the record that holds it.
 - A record does not take a reserved name: `transcripts`, `pages`, `uploads`
   or `actions`, in any case. Druks keeps these names for its own routes of
   each app.
 - A field does not take the name of an attribute that each record of Druks
   has, such as `id`, `key`, `created_at`, `updated_at` or `session`. A field
   also does not take the name `status`. A field of a listed record does not
-  take the name `<record>_id` of the record that lists it, such as `peer_id`.
+  take the name `<record>_id` of a record that lists it, such as `peer_id`.
 - No two records of the installation have one name, in one App file or in
   two. The check compares the names in snake case, so `PeerRepo` and
   `peer_repo` are one name.
@@ -3025,14 +3028,16 @@ use the workflow and open its runs, agent calls and artifacts. No team rule of
 an app applies to it. Settings and the dashboard do not list them yet.
 
 Druks makes one instruction for each instruction of the file, with the id
-`<app>.<name>`, the `prompt` and the `description`. Settings lists it with
-each other instruction. Its agent gets no plugins and no MCP servers. The
-agent answers with one value for each output of the instruction that has no
-`value`:
+`<app>.<name>`, the `prompt` and the `description`. A prompt reads a value
+that the call does not give as empty. An instruction with `skills` and no
+`prompt` gets one fixed prompt: follow the skills. Settings lists it with each
+other instruction. Its agent gets no plugins and no MCP servers. The agent
+answers with one value for each output of the instruction that has no
+`value`, and Druks keeps the answer as plain JSON:
 
 | Output | Answer |
 | --- | --- |
-| `text`, `markdown`, `slug`, `repository` | Text, at most `maxLength` characters. |
+| `text`, `markdown`, `slug`, `repository` | Text, at most `maxLength` characters. With no `maxLength`, `text` holds 2,000 characters, `markdown` 64,000 and `repository` 140. |
 | `number` | A number from `minimum` to `maximum`. |
 | `boolean` | True or false. |
 | `time` | A time. |
@@ -3040,23 +3045,24 @@ agent answers with one value for each output of the instruction that has no
 | A record, or a service | Text: the key of one row, or the id of one sign-in. |
 | `many` with a plain type | A list of at most `maxItems` values. |
 | `many` with a record | A list of rows. A row has each field of the record, and each field but its `key` field can be empty. |
-| `fields` | One row with these fields. |
+| `fields` | One row with these fields. A field of the row can be empty only when it is `optional`. |
 
 An output with only a name takes the type, the `choices`, `many` and the
 limits of the field of the record with that name, or else of the output with
 that name. When more than one workflow uses the instruction, the first of
-them in the file gives the type. An `optional` output can be empty. An output
-cannot take the name of an attribute that each answer of an agent has, such
-as `to_result`, `to_artifact`, `copy` or `json`. Druks then does not start,
-and the error names the file and the output. `druks check manifest` does not
-refuse such a name.
+them in the file gives the type. An `optional` output can be empty. A name of
+the file never becomes a name of Python, so an output and an instruction can
+take any name, such as `copy` or `settings`.
 
 Druks makes one workflow for each workflow of the file, with the kind
 `<app>.<name>`. A workflow with a `record` is about that record, and the app
 lists the record as a subject. The inputs of a start are the `inputs` of the
-workflow, with the types of the table above. An input that is not `optional`
-is required. Druks does not check the limits of an input yet. Druks cannot run
-a step yet: a run fails at its first step, and the failure names the step.
+workflow, with the types and the limits of the table above. An input that is
+not `optional` is required. An optional input that a start leaves out is
+empty: a `default` fills only the Start form and the start tool of an agent.
+`Workflow.start()` takes the inputs as one mapping, so an input can take any
+name, such as `subject`. Druks cannot run a step yet: a run fails at its first
+step, and the failure names the step.
 
 Druks makes one table class for each record of the file, as a Python app
 writes in `models.py`. The table is `<app>_<record>`, with the record name in
@@ -3072,11 +3078,11 @@ snake case. A record that a workflow of the file works on is a
 | A record | The id of one row of that record. |
 | A service | The id of one sign-in to that service. |
 | `many` with a plain type | One JSON column that holds the list. |
-| `many` with a record | No column. The listed record has the column `<record>_id`, which names the row that holds it. |
+| `many` with a record | No column. The listed record has one column `<record>_id` for each record that lists it, and each row names the row that holds it in one of them. |
 
 The `key` field must have a value, and no two rows have the same key. The key
-of a listed record is unique only among the rows of one owner row, and its
-`<record>_id` column must have a value. Each other column can be empty. A
+of a listed record is unique only among the rows of one owner row. Each other
+column can be empty. A
 record shows itself by the value of its `key` field.
 Druks does not make the tables in the database yet.
 
