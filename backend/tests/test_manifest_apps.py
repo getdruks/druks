@@ -34,7 +34,7 @@ from druks.testing import configure_app_for_test, make_settings, seed_call, seed
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
-from sqlalchemy import inspect
+from sqlalchemy import insert, inspect, select
 from sqlalchemy.exc import IntegrityError
 
 
@@ -270,14 +270,14 @@ workflows:
 """
 
 
-async def load_records(manifests, session, name):
+async def load_records(manifests, session, name, records=RECORDS):
     """Load an App file named ``name`` with the records above, make its tables, and
     give the module that holds its classes. Each test takes a name of its own,
     because Python keeps a class after the test."""
 
     declare_gmail()
 
-    (manifests / f"{name}.yaml").write_text(APP_FILE.replace("peer_tracker", name) + RECORDS)
+    (manifests / f"{name}.yaml").write_text(APP_FILE.replace("peer_tracker", name) + records)
     loader.load_installed_apps()
     tables = [table for table in Base.metadata.tables.values() if table.name.startswith(name)]
     connection = await session.connection()
@@ -322,57 +322,117 @@ async def test_each_record_of_an_app_file_is_a_table_with_a_column_for_each_fiel
         "product": {"id": ("INTEGER", False), "name": ("VARCHAR", False)},
         "feature": {
             "id": ("INTEGER", False),
-            "peer_id": ("INTEGER", True),
-            "product_id": ("INTEGER", True),
+            "_peer_id": ("INTEGER", True),
+            "_product_id": ("INTEGER", True),
             "title": ("VARCHAR", False),
         },
     }
     assert not checks
 
 
+async def add_row(session, record, values):
+    """Write a row by the names of the fields, through the table of the record."""
+    table = record.__table__
+    return await session.scalar(insert(table).values(values).returning(table.c.id))
+
+
 async def test_a_row_of_a_record_reads_by_its_key_and_no_second_row_takes_the_key(
     manifests, declared_services, druks_db
 ):
     records = await load_records(manifests, druks_db, "record_keys")
-    await records.Peer.create(repo="getdruks/druks", score=12)
-    await records.Peer.create(repo="getdruks/drukbox", score=1.5)
-    druks_db.expire_all()
+    await add_row(druks_db, records.Peer, {"repo": "getdruks/druks", "score": 12})
+    await add_row(druks_db, records.Peer, {"repo": "getdruks/drukbox", "score": 1.5})
+    repo = records.Peer.__table__.c.repo
 
-    peer = await records.Peer.get(repo="getdruks/druks")
-    other = await records.Peer.get(repo="getdruks/drukbox")
+    peer = await druks_db.scalar(select(records.Peer).where(repo == "getdruks/druks"))
+    scores = await druks_db.scalars(select(records.Peer.__table__.c.score).order_by(repo))
 
     assert str(peer) == "getdruks/druks"
-    assert [repr(peer.score), repr(other.score)] == ["12", "1.5"]
+    assert [repr(score) for score in scores] == ["1.5", "12"]
     with pytest.raises(IntegrityError):
-        await records.Peer.create(repo="getdruks/druks")
+        await add_row(druks_db, records.Peer, {"repo": "getdruks/druks"})
+
+
+ATTRIBUTE_NAMES = """
+records:
+  - name: Peer
+    fields:
+      - {name: repo, type: repository, key: true}
+      - {name: identity, type: text}
+      - {name: subject_type, type: text}
+      - {name: get_summary, type: text}
+      - {name: list_summaries, type: text}
+      - {name: metadata, type: text}
+      - {name: session, type: text}
+      - {name: features, type: Feature, many: true}
+  - name: Feature
+    fields:
+      - {name: title, type: text, key: true}
+      - {name: peer_id, type: text}
+workflows:
+  - name: compare_peer
+    record: Peer
+    steps:
+      - {name: compare, run: "true"}
+"""
+
+
+async def test_a_field_takes_the_name_of_an_attribute_of_a_record_of_druks(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "attribute_names", ATTRIBUTE_NAMES)
+    values = {
+        "repo": "getdruks/druks",
+        "identity": "the identity",
+        "subject_type": "the subject type",
+        "get_summary": "the summary",
+        "list_summaries": "the summaries",
+        "metadata": "the metadata",
+        "session": "the session",
+    }
+    peer_id = await add_row(druks_db, records.Peer, values)
+    await add_row(
+        druks_db,
+        records.Feature,
+        {"_peer_id": peer_id, "title": "Sandboxes", "peer_id": "the peer"},
+    )
+
+    peer = await druks_db.scalar(select(records.Peer))
+    row = (await druks_db.execute(select(records.Peer.__table__))).mappings().one()
+    feature = (await druks_db.execute(select(records.Feature.__table__))).mappings().one()
+
+    assert {name: row[name] for name in values} == values
+    assert feature["peer_id"] == "the peer"
+    assert peer.identity == {"type": "peer", "id": peer_id}
+    assert peer.get_summary().key == "getdruks/druks"
 
 
 async def test_two_owner_rows_each_hold_a_listed_row_with_one_key(
     manifests, declared_services, druks_db
 ):
     records = await load_records(manifests, druks_db, "record_owners")
-    druks = await records.Peer.create(repo="getdruks/druks")
-    drukbox = await records.Peer.create(repo="getdruks/drukbox")
+    druks = await add_row(druks_db, records.Peer, {"repo": "getdruks/druks"})
+    drukbox = await add_row(druks_db, records.Peer, {"repo": "getdruks/drukbox"})
 
-    await records.Feature.create(peer_id=druks.id, title="Sandboxes")
-    await records.Feature.create(peer_id=drukbox.id, title="Sandboxes")
+    await add_row(druks_db, records.Feature, {"_peer_id": druks, "title": "Sandboxes"})
+    await add_row(druks_db, records.Feature, {"_peer_id": drukbox, "title": "Sandboxes"})
 
     with pytest.raises(IntegrityError):
-        await records.Feature.create(peer_id=druks.id, title="Sandboxes")
+        await add_row(druks_db, records.Feature, {"_peer_id": druks, "title": "Sandboxes"})
 
 
 async def test_two_records_list_one_record_and_each_owner_row_holds_one_row_of_a_key(
     manifests, declared_services, druks_db
 ):
     records = await load_records(manifests, druks_db, "two_owners")
-    peer = await records.Peer.create(repo="getdruks/druks")
-    product = await records.Product.create(name="druks")
+    peer = await add_row(druks_db, records.Peer, {"repo": "getdruks/druks"})
+    product = await add_row(druks_db, records.Product, {"name": "druks"})
 
-    await records.Feature.create(peer_id=peer.id, title="Sandboxes")
-    await records.Feature.create(product_id=product.id, title="Sandboxes")
+    await add_row(druks_db, records.Feature, {"_peer_id": peer, "title": "Sandboxes"})
+    await add_row(druks_db, records.Feature, {"_product_id": product, "title": "Sandboxes"})
 
     with pytest.raises(IntegrityError):
-        await records.Feature.create(product_id=product.id, title="Sandboxes")
+        await add_row(druks_db, records.Feature, {"_product_id": product, "title": "Sandboxes"})
 
 
 WORK = """
