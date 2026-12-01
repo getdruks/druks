@@ -11,9 +11,9 @@ import jinja2
 import pydantic
 import yaml
 from croniter import croniter
-from jinja2 import nodes
+from jinja2 import meta, nodes
 
-from druks.apps.base import RESERVED_SEGMENTS, App
+from druks.apps.base import RESERVED_SEGMENTS
 from druks.models import StoredSubject, snake_name
 from druks.registry import event_fields, service_registry
 
@@ -47,6 +47,10 @@ class UniqueKeyLoader(yaml.SafeLoader):
 
 # What Druks gives each run under ``workflow``, beside its inputs and its outputs.
 FACTS = {"started_at", "since"}
+# An ``ask`` step gives ``workflow.answers``, so no input takes that name either.
+KEPT_VALUES = FACTS | {"answers"}
+# What a prompt and a value read. Druks gives nothing else.
+ROOTS = {"record", "workflow", "workspace"}
 
 # Each linter reads one script on stdin. It takes no configuration file, so a script
 # gets the same findings in each folder and on each machine.
@@ -73,20 +77,31 @@ def has_field(record: schemas.Record, path: list[str], records: dict[str, schema
 
 
 def is_given(name, record, records, values) -> bool:
-    """Whether a name of ``needs`` or ``shows`` is a value of the run or a field of its record."""
+    """Whether a name of ``needs`` or ``ask`` is a value of the run or a field of its record."""
     path = name.split(".")
     return path[0] in values or bool(record and has_field(record, path, records))
 
 
-def check_template(text, key, record, records, values):
-    """Yield a refusal for each ``workflow.<name>`` and ``record.<name>`` that the
-    template reads and nothing gives."""
+def check_template(text, key, records, uses):
+    """Yield a refusal for each name that the template reads and nothing gives: a name
+    other than ``record``, ``workflow`` and ``workspace``, and a ``workflow.<name>`` or
+    ``record.<name>`` that no step gives. ``uses`` holds the record and the values of
+    each step that fills the template. A step that lacks a value reads it as empty."""
+    environment = jinja2.Environment()
     try:
-        template = jinja2.Environment().parse(text)
+        template = environment.parse(text)
     except jinja2.TemplateSyntaxError as error:
         reason = error.message.rstrip(".")
         yield key, f"Line {error.lineno} is not a template: {reason}. Correct it."
         return
+    # A name that the template sets itself, such as the name of a loop, is declared.
+    for name in sorted(meta.find_undeclared_variables(template) - ROOTS - set(environment.globals)):
+        yield (
+            key,
+            f"'{name}' names nothing. A prompt or a value reads only record, workflow and "
+            "workspace. Name a field as record.<name>, and an input or an earlier output as "
+            "workflow.<name>.",
+        )
     reads = list(template.find_all(nodes.Getattr))
     # ``record.product.profile`` holds ``record.product``. Only the whole read counts.
     held = {id(read.node) for read in reads}
@@ -106,9 +121,9 @@ def check_template(text, key, record, records, values):
         if root not in ("workflow", "record"):
             continue
         if root == "workflow":
-            given = path[0] in values
+            given = any(path[0] in values for _, values in uses)
         else:
-            given = record and has_field(record, path, records)
+            given = any(record and has_field(record, path, records) for record, _ in uses)
         if not given:
             yield (
                 key,
@@ -138,6 +153,12 @@ class Installation:
         self.python_services = {
             service.slug: {name for name, field in vars(service.fields).items() if field.is_secret}
             for service in service_registry.declared()
+        }
+        # A field typed with a service holds one sign-in.
+        self.sign_in_services = {
+            service.slug
+            for service in service_registry.declared()
+            if service.Authentication.has_sign_in()
         }
         self.secret_fields = {
             manifest.name: {secret.name for secret in manifest.secrets}
@@ -184,9 +205,11 @@ class Installation:
                             )
                     found += self.check_app(manifest)
                 case "Workflow":
+                    prompts = {}
                     found += self.check_workflow(
-                        manifest, "", None, {}, manifest.instructions, self.workflows
+                        manifest, "", None, {}, manifest.instructions, self.workflows, prompts
                     )
+                    found += self.check_prompts(manifest.instructions, {}, prompts)
                 case "Step":
                     found += self.check_step(manifest)
                 case "Service":
@@ -204,9 +227,30 @@ class Installation:
                 f"'{entry.type}' names no type, no record of the app and no service. Use "
                 f"{', '.join(schemas.TYPES)}, or the name of a record or a service.",
             )
+        elif entry.type in self.secret_fields and entry.type not in self.sign_in_services:
+            yield (
+                f"{key}.type",
+                f"'{entry.type}' is a service that nobody signs in to, so it cannot type a "
+                "field. A field typed with a service holds one sign-in. Type the field with "
+                "a service that people sign in to.",
+            )
         # An input and an output can hold fields. A field of a record cannot.
         for index, field in enumerate(getattr(entry, "fields", [])):
+            if not field.is_typed:
+                yield (
+                    f"{key}.fields.{index}",
+                    f"The field '{field.name}' has no type. Give it a 'type', 'choices' or "
+                    "'fields'.",
+                )
             yield from self.check_type(field, f"{key}.fields.{index}", records)
+
+    def check_input_name(self, entry, key):
+        if entry.name in KEPT_VALUES:
+            yield (
+                f"{key}.name",
+                f"An input cannot take the name '{entry.name}'. Druks gives each run the "
+                f"value workflow.{entry.name}. Give the input another name.",
+            )
 
     def check_secret(self, secret, key, sign_ins):
         slug, _, field = secret.partition(".")
@@ -323,18 +367,10 @@ class Installation:
                         "another record.",
                     )
                 elif field.many and field.type in records:
-                    first = listers.setdefault(field.type, (field.name, record.name))
-                    if first != (field.name, record.name):
-                        yield (
-                            key,
-                            f"The field '{first[0]}' of '{first[1]}' also lists the record "
-                            f"'{field.type}'. A row belongs to one row, so one 'many' "
-                            "field lists a record. Remove one of the two fields.",
-                        )
+                    listers.setdefault(field.type, []).append(record.name)
         for number, record in enumerate(app.records):
             for index, field in enumerate(record.fields):
-                if record.name in listers:
-                    owner = listers[record.name][1]
+                for owner in listers.get(record.name, []):
                     if field.name == f"{snake_name(owner)}_id":
                         yield (
                             f"records.{number}.fields.{index}.name",
@@ -351,15 +387,6 @@ class Installation:
         instructions = {}
         for number, instruction in enumerate(app.instructions):
             key = f"instructions.{number}"
-            # Druks keeps an instruction as an attribute of the app. An attribute such
-            # as table_prefix is an annotation of the class, with no value on it.
-            if hasattr(App, instruction.name) or instruction.name in App.__annotations__:
-                yield (
-                    f"{key}.name",
-                    f"An instruction cannot take the name '{instruction.name}'. Each app "
-                    "of Druks has an attribute of that name. Give the instruction another "
-                    "name.",
-                )
             if instructions.setdefault(instruction.name, number) != number:
                 yield (
                     f"{key}.name",
@@ -367,8 +394,9 @@ class Installation:
                     "Give this one another name.",
                 )
             if instruction.name not in used:
+                yield from self.check_documents(instruction, f"{key}.outputs", [])
                 for index, output in enumerate(instruction.outputs):
-                    if not (output.type or output.value):
+                    if not schemas.find_declaration(output, []):
                         yield (
                             f"{key}.outputs.{index}",
                             f"The output '{output.name}' has only a name, and no step "
@@ -391,6 +419,7 @@ class Installation:
         }
         add_forms = {}
         workflows = {}
+        prompts = {}
         for number, workflow in enumerate(app.workflows):
             place = f"workflows.{number}."
             if workflows.setdefault(workflow.name, number) != number:
@@ -408,7 +437,7 @@ class Installation:
                 )
                 continue
             yield from self.check_workflow(
-                workflow, place, record, records, app.instructions, starters
+                workflow, place, record, records, app.instructions, starters, prompts
             )
             if workflow.runs.on_record_add:
                 types = {field.name: field.type for field in record.fields}
@@ -425,6 +454,7 @@ class Installation:
                                 f"'{declared}'. Give the input one type in each workflow "
                                 "that runs 'onRecordAdd'.",
                             )
+        yield from self.check_prompts(app.instructions, records, prompts)
         workers = {workflow.record for workflow in app.workflows}
         answers = {
             (workflow.record, output.name)
@@ -488,7 +518,38 @@ class Installation:
             answers += self.steps[step.uses].outputs
         return answers
 
-    def check_workflow(self, workflow, place, record, records, instructions, starters):
+    def check_documents(self, instruction, key, givers):
+        """One call of an instruction keeps one document, so an instruction has at most
+        one ``markdown`` output. ``givers`` give the type of an output with only a name."""
+        documents = [
+            output.name
+            for output in instruction.outputs
+            if (schemas.find_declaration(output, givers) or output).type == "markdown"
+        ]
+        if len(documents) > 1:
+            names = " and ".join(f"'{name}'" for name in documents)
+            yield (
+                key,
+                f"The instruction '{instruction.name}' has {len(documents)} 'markdown' "
+                f"outputs: {names}. One call keeps one document. Give the others the type "
+                "'text'.",
+            )
+
+    def check_prompts(self, instructions, records, prompts):
+        """Check the prompt of each instruction that a step uses, against the record and
+        the values of each of those steps. ``prompts`` holds them by instruction."""
+        for index, instruction in enumerate(instructions):
+            if instruction.prompt and instruction.name in prompts:
+                yield from check_template(
+                    instruction.prompt,
+                    f"instructions.{index}.prompt",
+                    records,
+                    prompts[instruction.name],
+                )
+
+    def check_workflow(self, workflow, place, record, records, instructions, starters, prompts):
+        """Check one workflow. Add the record and the values of each step that uses an
+        instruction to ``prompts``, so that ``check_prompts`` reads each prompt once."""
         fields = {field.name: field for field in record.fields} if record else {}
         sign_ins = {
             entry.name
@@ -503,18 +564,18 @@ class Installation:
         outputs = [
             (f"{place}outputs.{index}", output) for index, output in enumerate(workflow.outputs)
         ]
-        typed = set(fields)
+        givers = schemas.list_typed_values(
+            workflow,
+            records,
+            {instruction.name: instruction for instruction in instructions},
+            self.steps,
+        )
 
         inputs = {}
         for index, entry in enumerate(workflow.inputs):
             yield from self.check_type(entry, f"{place}inputs.{index}", records)
-            if entry.name in ("subject", "account_id"):
-                yield (
-                    f"{place}inputs.{index}.name",
-                    f"An input cannot take the name '{entry.name}'. Each start of a "
-                    "workflow has a value of that name. Give the input another name.",
-                )
-            if not (entry.type or entry.fields) and entry.name not in fields:
+            yield from self.check_input_name(entry, f"{place}inputs.{index}")
+            if not schemas.find_declaration(entry, list(fields.values())):
                 yield (
                     f"{place}inputs.{index}",
                     f"The input '{entry.name}' has only a name, and the workflow has no "
@@ -586,7 +647,7 @@ class Installation:
 
         for number, step in enumerate(workflow.steps):
             key = f"{place}steps.{number}"
-            for word in ("needs", "shows"):
+            for word in ("needs", "ask"):
                 for name in getattr(step, word):
                     if not is_given(name, record, records, values):
                         yield (
@@ -604,12 +665,13 @@ class Installation:
                 outputs.append((f"{key}.outputs.{index}", output))
                 if output.value:
                     yield from check_template(
-                        output.value, f"{key}.outputs.{index}.value", record, records, values
+                        output.value, f"{key}.outputs.{index}.value", records, [(record, values)]
                     )
             if step.instruction in numbered:
                 index, instruction = numbered[step.instruction]
-                yield from check_template(
-                    instruction.prompt, f"instructions.{index}.prompt", record, records, values
+                prompts.setdefault(step.instruction, []).append((record, set(values)))
+                yield from self.check_documents(
+                    instruction, f"instructions.{index}.outputs", givers
                 )
                 outputs += [
                     (f"instructions.{index}.outputs.{position}", output)
@@ -621,25 +683,18 @@ class Installation:
                     f"'{step.instruction}' names no instruction of the file. Name one of "
                     "its instructions, or add the instruction.",
                 )
-            if step.uses in self.steps:
-                typed |= {
-                    output.name
-                    for output in self.steps[step.uses].outputs
-                    if output.type or output.value
-                }
-            elif step.uses:
+            if step.uses and step.uses not in self.steps:
                 yield (
                     f"{key}.uses",
                     f"'{step.uses}' names no Step file. Add the Step file, or correct the name.",
                 )
             values |= {output.name for output in given}
-            if step.person:
+            if step.ask:
                 values.add("answers")
 
-        typed |= {output.name for _, output in outputs if output.type or output.value}
         for key, output in outputs:
             yield from self.check_type(output, key, records)
-            if not output.type and output.name not in typed:
+            if not schemas.find_declaration(output, givers):
                 yield (
                     key,
                     f"The output '{output.name}' has only a name, and no field of the "
@@ -647,9 +702,15 @@ class Installation:
                     "Give the output a 'type'.",
                 )
         for index, output in enumerate(workflow.outputs):
+            if output.name in inputs:
+                yield (
+                    f"{place}outputs.{index}.name",
+                    f"The workflow has an input and an output with the name '{output.name}'. "
+                    "Give the output another name.",
+                )
             if output.value:
                 yield from check_template(
-                    output.value, f"{place}outputs.{index}.value", record, records, values
+                    output.value, f"{place}outputs.{index}.value", records, [(record, values)]
                 )
         values |= set(fields) | {output.name for output in workflow.outputs}
         for number, step in enumerate(workflow.steps):
@@ -664,15 +725,18 @@ class Installation:
         values = FACTS | {entry.name for entry in step.inputs}
         for index, entry in enumerate(step.inputs):
             yield from self.check_type(entry, f"inputs.{index}", {})
+            yield from self.check_input_name(entry, f"inputs.{index}")
         for index, output in enumerate(step.outputs):
             yield from self.check_type(output, f"outputs.{index}", {})
             if output.value:
-                yield from check_template(output.value, f"outputs.{index}.value", None, {}, values)
+                yield from check_template(
+                    output.value, f"outputs.{index}.value", {}, [(None, values)]
+                )
         sign_ins = {entry.name for entry in step.inputs if entry.type in self.secret_fields}
         for secret in step.secrets:
             yield from self.check_secret(secret, "secrets", sign_ins)
         if step.prompt:
-            yield from check_template(step.prompt, "prompt", None, {}, values)
+            yield from check_template(step.prompt, "prompt", {}, [(None, values)])
         if step.run:
             yield from self.check_script(step.run, step.shell, "run")
 

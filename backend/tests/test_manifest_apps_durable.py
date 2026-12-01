@@ -1,20 +1,25 @@
 import asyncio
 import os
 import sys
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import psycopg
 import pytest
-from conftest import snapshot_apps
+from conftest import connect_provider, make_agent_result, snapshot_apps
 from druks.accounts.models import Account
 from druks.apps import loader
-from druks.database import configure_session, get_session
-from druks.durable import Run, RunState
+from druks.database import configure_session, get_session, session_scope
+from druks.durable import AgentCall, Run, RunState, WorkflowError
 from druks.durable.engine import configure_engine, get_dbos_client, init_dbos, launch, shutdown
+from druks.harnesses.providers import AnthropicProvider
 from druks.models import Base
-from druks.registry import app_registry, get_workflow
+from druks.registry import app_registry, get_instruction, get_workflow
+from druks.sandbox.host import Host
 from druks.settings import Settings, configure_settings, get_settings
 from druks.testing import init_db
+from druks.workflows import Workflow
 from pydantic import ValidationError
 from sqlalchemy import NullPool, create_engine
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -31,6 +36,13 @@ APP_FILE = """
 apiVersion: druks/v1
 kind: App
 name: run_peers
+instructions:
+  - name: scout
+    prompt: >-
+      Look at {{ record.repo }}.{% if workflow.answers %} Answers: {{ workflow.answers }}{% endif %}
+    outputs:
+      - {name: questions, type: text, many: true}
+      - {name: copy, type: markdown}
 records:
   - name: Peer
     fields:
@@ -49,6 +61,9 @@ workflows:
         optional: true
       - name: depth
         type: number
+        optional: true
+      - name: subject
+        type: text
         optional: true
     steps:
       - name: look
@@ -92,6 +107,18 @@ async def runtime(tmp_path_factory):
     loader.load_installed_apps()
     workflow = get_workflow("run_peers.score_peer")
 
+    class Scout(Workflow):
+        """Calls the instruction of the App file once, at the level of the body, so that
+        DBOS keeps its answer as a step result."""
+
+        app = ""
+        kind = "scout-peer"
+        subject = workflow.subject
+
+        async def run_multistep(self) -> dict:
+            peer = await self.subject
+            return await get_instruction("run_peers.scout")(record={"repo": peer.repo})
+
     schema_engine = create_engine(URL)
     init_db(schema_engine)
     with Session(schema_engine, expire_on_commit=False) as session:
@@ -104,10 +131,12 @@ async def runtime(tmp_path_factory):
     configure_session(engine)
     # An earlier module can leave a client that it built on its own database.
     get_dbos_client.cache_clear()
+    async with session_scope(engine):
+        await connect_provider(AnthropicProvider, {"claudeAiOauth": {"accessToken": "token"}})
     init_dbos()
     await launch()
     try:
-        yield SimpleNamespace(engine=engine, workflow=workflow, peer=peer)
+        yield SimpleNamespace(engine=engine, workflow=workflow, scout=Scout, peer=peer)
     finally:
         shutdown()
         await engine.dispose()
@@ -129,8 +158,16 @@ async def test_a_start_is_refused_with_a_required_input_missing_or_a_wrong_type(
     assert {error["loc"][0] for error in refused.value.errors()} == {"title", "stars"}
 
 
-async def test_a_run_fails_at_its_first_step_and_the_failure_names_the_step(runtime):
-    run_id = await runtime.workflow.start(subject=runtime.peer, title="Druks")
+async def test_a_start_takes_the_inputs_as_one_mapping_or_as_keywords_never_both(runtime):
+    with pytest.raises(WorkflowError, match="Pass one of them"):
+        await runtime.workflow.start({"title": "Druks"}, subject=runtime.peer, depth=2)
+
+
+async def test_a_run_takes_its_inputs_as_one_mapping_and_fails_at_its_first_step(runtime):
+    # An input of a file can take the name of an argument of start().
+    run_id = await runtime.workflow.start(
+        {"title": "Druks", "subject": "Plans"}, subject=runtime.peer
+    )
 
     deadline = asyncio.get_event_loop().time() + 15
     while asyncio.get_event_loop().time() < deadline:
@@ -144,3 +181,48 @@ async def test_a_run_fails_at_its_first_step_and_the_failure_names_the_step(runt
         "The step 'look' of the workflow 'run_peers.score_peer' did not run. Druks "
         "cannot run a step of a manifest file yet."
     )
+
+
+async def wait_for_the_end(engine, run_id):
+    deadline = asyncio.get_event_loop().time() + 15
+    while asyncio.get_event_loop().time() < deadline:
+        async with get_session(engine) as session:
+            run = await session.get(Run, run_id)
+        if run and run.state in (RunState.FINISHED, RunState.FAILED):
+            return run
+        await asyncio.sleep(0.1)
+    raise AssertionError(f"The run {run_id} did not end.")
+
+
+async def test_an_instruction_of_an_app_file_runs_and_its_answer_is_a_step_result(
+    runtime, monkeypatch
+):
+    answer = {"questions": ["Which plan?"], "copy": "# Druks"}
+    box = Host(record=SimpleNamespace(id="host-test", ssh_username="root"))  # type: ignore[arg-type]
+    box.run_agent = AsyncMock(return_value=make_agent_result(answer, agent="run_peers.scout"))
+
+    @asynccontextmanager
+    async def ephemeral(self, *, idempotency_key=None, **_kwargs):
+        yield box
+
+    monkeypatch.setattr("druks.sandbox.client.Client.ephemeral", ephemeral)
+
+    @asynccontextmanager
+    async def lease(self, *, host_id):
+        yield
+
+    monkeypatch.setattr("druks.sandbox.client.Client.lease", lease)
+
+    run_id = await runtime.scout.start(subject=runtime.peer)
+    run = await wait_for_the_end(runtime.engine, run_id)
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    # The prompt reads a value that this step does not have, and the value is empty.
+    assert box.run_agent.await_args.kwargs["prompt"] == "Look at getdruks/druks."
+    async with get_session(runtime.engine) as session:
+        (call,) = await AgentCall.list_for_run(session, run_id)
+    assert call.agent == "run_peers.scout"
+    steps = await get_dbos_client().list_workflow_steps_async(run_id)
+    assert [step["output"] for step in steps if step["function_name"].endswith(".scout")] == [
+        answer
+    ]
