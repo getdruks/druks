@@ -7,6 +7,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.agents.constants import PICTURE_CONTENT_TYPES
+from druks.chat.models import Conversation
 from druks.core.models import Uuid7Pk
 from druks.exceptions import ObjectNotFound, PermissionDenied, ValidationError
 from druks.files import File, FileField
@@ -16,6 +17,7 @@ from druks.harnesses.exceptions import AgentConfigError, HarnessNotConnectedErro
 from druks.harnesses.providers import provider_label
 from druks.harnesses.registry import get_harnesses
 from druks.models import Model
+from druks.schedules.models import Schedule
 from druks.settings import get_settings
 from druks.skills.models import Skill
 from druks.user_settings.models import InstallationSettings
@@ -103,6 +105,8 @@ class Agent(Model, Uuid7Pk):
         harness: str,
         model: str,
         is_private: bool,
+        channel_id: str | None = None,
+        picture: str | None = None,
     ) -> "Agent":
         if await cls.get_for_name(session, name):
             raise ValidationError(f"An agent named {name!r} already exists.")
@@ -117,6 +121,8 @@ class Agent(Model, Uuid7Pk):
             owner_id=owner.id,
             is_private=is_private,
         )
+        await agent.set_channel(session, editor=owner, channel_id=channel_id)
+        await agent.set_picture(session, editor=owner, picture=picture)
         session.add(agent)
         await session.flush()
         return agent
@@ -137,8 +143,8 @@ class Agent(Model, Uuid7Pk):
         channel_id: str | None,
         picture: str | None,
     ) -> None:
-        """Set every field. Only an admin changes the owner or the channel. Only a public
-        agent has a channel: everyone there talks to it."""
+        """Set every field. Making an agent private removes its channel and stops other
+        accounts' schedules. Only an admin assigns an owner or a channel."""
         if owner_id != self.owner_id:
             if not editor.is_admin:
                 raise PermissionDenied("Only an admin can change an agent's owner.")
@@ -146,21 +152,48 @@ class Agent(Model, Uuid7Pk):
                 select(Account).where(Account.id == owner_id, Account.kind == AccountKind.OPERATOR)
             ):
                 raise ValidationError(f"Account {owner_id!r} is not an operator account.")
-        if channel_id != self.channel_id and not editor.is_admin:
-            raise PermissionDenied("Only an admin can change an agent's channel.")
-        if channel_id:
-            if is_private:
-                raise ValidationError(
-                    "Only a public agent can have a channel: everyone there talks to it. "
-                    "An admin can remove the channel first."
-                )
-            other = await Agent.get_for_channel(session, channel_id)
-            if other and other.id != self.id:
-                raise ValidationError(f"The channel already belongs to {other.name!r}.")
+        becomes_private = not self.is_private and is_private
+        if becomes_private:
+            channel_id = None
+        else:
+            self.is_private = is_private
+            await self.set_channel(session, editor=editor, channel_id=channel_id)
         other = await Agent.get_for_name(session, name)
         if other and other.id != self.id:
             raise ValidationError(f"An agent named {name!r} already exists.")
         await self._check_harness(session, harness, model, is_private)
+        await self.set_picture(session, editor=editor, picture=picture)
+        self.owner_id = owner_id
+        self.name = name
+        self.description = description
+        self.instructions = instructions
+        self.skills = await self._get_skills(session, skills)
+        self.harness = harness
+        self.model = model
+        self.is_private = is_private
+        self.channel_id = channel_id
+        if becomes_private:
+            for schedule in await Schedule.list_for_agent(session, self.id):
+                if schedule.account_id != owner_id:
+                    await schedule.stop(session)
+        await session.flush()
+
+    async def set_channel(
+        self, session: AsyncSession, *, editor: Account, channel_id: str | None
+    ) -> None:
+        if channel_id != self.channel_id and not editor.is_admin:
+            raise PermissionDenied("Only an admin can change an agent's channel.")
+        if channel_id:
+            if self.is_private:
+                raise ValidationError("Only an agent for Everyone can have a Slack channel.")
+            other = await Agent.get_for_channel(session, channel_id)
+            if other and other.id != self.id:
+                raise ValidationError(f"The channel already belongs to {other.name!r}.")
+        self.channel_id = channel_id
+
+    async def set_picture(
+        self, session: AsyncSession, *, editor: Account, picture: str | None
+    ) -> None:
         if picture and picture != (self.picture and self.picture.id):
             record = await session.get(FileRecord, picture)
             # The picture gets a public address, so it must be a file the editor uploaded.
@@ -175,16 +208,31 @@ class Agent(Model, Uuid7Pk):
             )
         elif not picture:
             self.picture = None
-        self.owner_id = owner_id
-        self.name = name
-        self.description = description
-        self.instructions = instructions
-        self.skills = await self._get_skills(session, skills)
-        self.harness = harness
-        self.model = model
-        self.is_private = is_private
-        self.channel_id = channel_id
-        await session.flush()
+
+    async def get_payer(self, session: AsyncSession) -> dict:
+        await self._check_harness(session, self.harness, self.model, self.is_private)
+        config = await self.get_config(session)
+        return {
+            "billing": config.billing,
+            "provider_label": await provider_label(session, self.model.partition("/")[0]),
+            "account": (
+                await session.get(Account, config.charged_account_id)
+                if config.charged_account_id
+                else None
+            ),
+        }
+
+    async def get_usage(self, session: AsyncSession) -> dict:
+        return {
+            "conversations": list(
+                await session.scalars(
+                    select(Conversation)
+                    .where(Conversation.agent_id == self.id)
+                    .order_by(Conversation.created_at, Conversation.id)
+                )
+            ),
+            "schedules": await Schedule.list_for_agent(session, self.id),
+        }
 
     @property
     def picture_url(self) -> str | None:

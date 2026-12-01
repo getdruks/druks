@@ -34,6 +34,7 @@ import { LoginWindowPage } from './pages/LoginWindowPage'
 import { UsagePage } from './pages/UsagePage'
 import { SchedulesPage } from './pages/SchedulesPage'
 import { AgentPage } from './pages/AgentPage'
+import { AgentEditorPage } from './pages/AgentEditorPage'
 import { AgentsPage } from './pages/AgentsPage'
 import './apps'
 import { registerInstalledApps } from './apps/installed'
@@ -545,6 +546,12 @@ function AppShell({
           </Route>
           <Route path="/agents">
             <AgentsPage account={account} />
+          </Route>
+          <Route path="/agents/new">
+            <AgentEditorPage account={account} />
+          </Route>
+          <Route path="/agents/:id/edit">
+            {(params) => <AgentEditorPage key={params.id} id={params.id} account={account} />}
           </Route>
           <Route path="/agents/:id">
             {(params) => <AgentPage id={params.id} account={account} />}

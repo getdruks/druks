@@ -684,6 +684,26 @@ export interface AgentInput {
   picture: string | null
 }
 
+export interface AgentPayer {
+  billing: Billing
+  providerLabel: string
+  account: Account | null
+}
+
+export interface AgentChannel {
+  id: string
+  name: string
+  agentId: string | null
+  agentName: string | null
+}
+
+export interface AgentUsage {
+  conversations: { account: Account }[]
+  schedules: { id: string; tool: string; cron: string; account: Account }[]
+  channelId: string | null
+  channelName: string | null
+}
+
 export interface Agent extends Omit<AgentInput, 'picture'> {
   id: string
   picture: FileSummary | null
