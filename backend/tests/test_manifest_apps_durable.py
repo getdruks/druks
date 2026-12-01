@@ -21,7 +21,7 @@ from druks.settings import Settings, configure_settings, get_settings
 from druks.testing import init_db
 from druks.workflows import Workflow
 from pydantic import ValidationError
-from sqlalchemy import NullPool, create_engine
+from sqlalchemy import NullPool, create_engine, insert, select
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.orm import Session
 
@@ -117,13 +117,15 @@ async def runtime(tmp_path_factory):
 
         async def run_multistep(self) -> dict:
             peer = await self.subject
-            return await get_instruction("run_peers.scout")(record={"repo": peer.repo})
+            # The key of a row is its text, and ``repo`` is the key of Peer.
+            return await get_instruction("run_peers.scout")(record={"repo": str(peer)})
 
     schema_engine = create_engine(URL)
     init_db(schema_engine)
     with Session(schema_engine, expire_on_commit=False) as session:
-        peer = workflow.subject(repo="getdruks/druks")
-        session.add_all([Account(username="op@example.com", is_default=True), peer])
+        session.add(Account(username="op@example.com", is_default=True))
+        session.execute(insert(workflow.subject.__table__).values(repo="getdruks/druks"))
+        peer = session.scalar(select(workflow.subject))
         session.commit()
     schema_engine.dispose()
     engine = create_async_engine(URL, poolclass=NullPool)

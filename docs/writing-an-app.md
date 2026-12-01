@@ -2873,7 +2873,7 @@ names the file, the key when the refusal has one, and the reason:
 
 ```text
 druks check manifest:
-site-builder.yaml: records.0.fields.1.name: A field cannot take the name 'status'. It is the state of the latest run of a record. Give the field another name.
+site-builder.yaml: records.0.fields.1.name: A field cannot take the name 'status'. Druks keeps the names id, key, status, created_at and updated_at for its own values of a record. Give the field another name.
 ```
 
 First the check decides what one file can decide by itself:
@@ -3004,10 +3004,11 @@ services of the apps that the installation enables and the Service files.
   or `actions`, in any case. Druks keeps these names for its own routes of
   each app. A record also does not take the name of a service, because a
   field of that type holds one sign-in.
-- A field does not take the name of an attribute that each record of Druks
-  has, such as `id`, `key`, `created_at`, `updated_at` or `session`. A field
-  also does not take the name `status`. A field of a listed record does not
-  take the name `<record>_id` of a record that lists it, such as `peer_id`.
+- A field does not take the name `id`, `key`, `status`, `created_at` or
+  `updated_at`. Druks keeps these names for its own values of a record. `key`
+  is the name that Druks shows for a row on each screen, run and event, and
+  `status` is the state of the latest run of a row. A field takes each other
+  name, such as `session` or `peer_id`.
 - No two records of the installation have one name, in one App file or in
   two. The check compares the names in snake case, so `PeerRepo` and
   `peer_repo` are one name.
@@ -3117,7 +3118,10 @@ step, and the failure names the step.
 Druks makes one table class for each record of the file, as a Python app
 writes in `models.py`. The table is `<app>_<record>`, with the record name in
 snake case. A record that a workflow of the file works on is a
-`StoredSubject`, and each other record is a `Model`. Each field is one column:
+`StoredSubject`, and each other record is a `Model`. Each field is one column
+with the name of the field. A field is not an attribute of the class, so code
+of the `python` package writes and reads a row by the field names through the
+table of the class, such as `insert(Peer.__table__).values(repo=...)`:
 
 | Field | Column |
 | --- | --- |
@@ -3128,7 +3132,7 @@ snake case. A record that a workflow of the file works on is a
 | A record | The id of one row of that record. |
 | A service | The id of one sign-in to that service. |
 | `many` with a plain type | One JSON column that holds the list. |
-| `many` with a record | No column. The listed record has one column `<record>_id` for each record that lists it, and each row names the row that holds it in one of them. |
+| `many` with a record | No column. The listed record has one column `_<record>_id` for each record that lists it, and each row names the row that holds it in one of them. |
 
 The `key` field must have a value, and no two rows have the same key. The key
 of a listed record is unique only among the rows of one owner row. Each other
