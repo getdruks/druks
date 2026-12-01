@@ -473,6 +473,11 @@ class Settings(BaseSettings):
         return self.data_dir / "manifests"
 
     @property
+    def disabled_apps(self) -> set[str]:
+        """The apps that druks.toml turns off with ``enabled = false``."""
+        return {name for name, table in self.apps.items() if not table.get("enabled", True)}
+
+    @property
     def skills_dir(self) -> Path:
         # Operator-installed skills, pushed into every VM. ``DRUKS_SKILLS_DIR``
         # overrides the writable default under ``data_dir``.
