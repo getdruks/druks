@@ -603,6 +603,110 @@ def test_druks_loads_an_app_file_with_each_shape_of_the_format(manifests):
     assert callable(get_app("vendor_review").settings)
 
 
+PYTHON_APP_FILE = """
+apiVersion: druks/v1
+kind: App
+name: vendor_review
+records:
+  - name: Plan
+    fields:
+      - {name: code, type: slug, key: true}
+"""
+
+
+@pytest.fixture
+def python_app(manifests):
+    """An App file with the package vendor_review_code beside the tests."""
+    (manifests / "vendor-review.yaml").write_text(PYTHON_APP_FILE + "python: vendor_review_code\n")
+    yield
+    for name in [name for name in sys.modules if name.startswith("vendor_review_code")]:
+        del sys.modules[name]
+
+
+async def test_a_page_of_the_python_package_reads_a_record_of_the_app_file(python_app):
+    loader.load_installed_apps()
+
+    [page] = get_app("vendor_review").pages()
+
+    assert (await page.function()).description == "Each row of vendor_review_plan."
+
+
+def test_a_workflow_of_the_python_package_belongs_to_the_app_of_the_file(python_app):
+    loader.load_installed_apps()
+
+    get_app("vendor_review").discover()
+
+    assert get_workflow("vendor_review.compare").app == "vendor_review"
+
+
+def test_two_app_files_cannot_name_one_python_package(manifests, python_app):
+    (manifests / "peer-tracker.yaml").write_text(APP_FILE + "python: vendor_review_code\n")
+
+    with pytest.raises(ValueError, match="'vendor_review_code' already belongs to 'peer_tracker'"):
+        loader.load_installed_apps()
+
+
+@pytest.mark.parametrize(
+    ("python", "part", "refusal"),
+    [
+        (
+            "absent_code",
+            None,
+            "'absent_code' names no installed package. Install the package, or remove 'python'.",
+        ),
+        (
+            "broken_code",
+            "services.py",
+            "The package 'broken_code' has a 'services' module. Each service is its own "
+            "package or a Service file. Move the service out of the package.",
+        ),
+        (
+            "broken_code",
+            "models.py",
+            "The package 'broken_code' has a 'models' module. The App file makes the tables "
+            "of the app. Make each table a record of the file.",
+        ),
+        (
+            "broken_code",
+            "manifest.py",
+            "The package 'broken_code' has a 'manifest' module. Druks makes "
+            "'broken_code.manifest' with the classes of the file. Give the module another name.",
+        ),
+        (
+            "broken_code",
+            "migrations",
+            "The package 'broken_code' has a 'migrations' folder. The App file makes the "
+            "tables of the app. Remove the folder.",
+        ),
+        (
+            "broken_code.reports",
+            None,
+            "'broken_code.reports' is not the name of a top-level package. Name one "
+            "installed package with no dot, such as acme_reports.",
+        ),
+    ],
+)
+def test_the_check_refuses_a_python_package_that_an_app_file_cannot_use(
+    manifests, tmp_path, monkeypatch, python, part, refusal
+):
+    package = tmp_path / "packages" / "broken_code"
+    package.mkdir(parents=True)
+    # The check runs no code of the package.
+    (package / "__init__.py").write_text("raise RuntimeError('The check imported the app.')\n")
+    if part == "migrations":
+        (package / part).mkdir()
+    elif part:
+        (package / part).touch()
+    monkeypatch.syspath_prepend(tmp_path / "packages")
+    path = manifests / "vendor-review.yaml"
+    path.write_text(PYTHON_APP_FILE + f"python: {python}\n")
+
+    with pytest.raises(ManifestError) as refused:
+        loader.load_installed_apps()
+
+    assert str(refused.value) == f"{path}: python: {refusal}"
+
+
 def test_the_input_of_a_workflow_keeps_its_limits_and_any_name_and_fills_no_default(manifests):
     (manifests / "inputs.yaml").write_text(APP_FILE.replace("peer_tracker", "inputs") + INPUTS)
     loader.load_installed_apps()
