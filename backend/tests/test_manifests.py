@@ -1,6 +1,7 @@
 import os
 import shutil
 import sys
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -351,8 +352,8 @@ def fields(manifest):
         (
             "resend.yaml",
             lambda manifest: manifest["secrets"].append({"name": "api_key"}),
-            "",
-            "The secret 'api_key' is here twice",
+            "secrets",
+            "The name 'api_key' is here twice",
         ),
         (
             "resend.yaml",
@@ -934,9 +935,128 @@ def name_a_field_like_the_second_owner(manifest):
     manifest["records"][2]["fields"].append({"name": "product_id", "type": "text"})
 
 
+def add_a_record(manifest, name, **field):
+    manifest["records"].append(
+        {"name": name, "fields": [{"name": "title", "type": "text"} | field]}
+    )
+
+
+def list_records_in_a_circle(manifest):
+    for name, listed in pairwise(["Alpha", "Beta", "Gamma", "Alpha"]):
+        manifest["records"].append(
+            {
+                "name": name,
+                "fields": [
+                    {"name": "code", "type": "slug", "key": True},
+                    {"name": "rows", "type": listed, "many": True},
+                ],
+            }
+        )
+
+
+def rank_two_records_with_one_instruction(manifest):
+    """Peer holds its rank as a number, and Product holds it as a text."""
+    fields(manifest).append({"name": "rank", "type": "number"})
+    manifest["records"][1]["fields"].append({"name": "rank", "type": "text"})
+    manifest["instructions"].append(
+        {"name": "rank", "prompt": "Rank it.", "outputs": [{"name": "rank"}]}
+    )
+    for record in ("Peer", "Product"):
+        manifest["workflows"].append(
+            {
+                "name": f"rank_{record.lower()}",
+                "record": record,
+                "steps": [{"name": "judge", "instruction": "rank"}],
+            }
+        )
+
+
 @pytest.mark.parametrize(
     ("change", "key", "reason"),
     [
+        (
+            lambda manifest: fields(manifest).append({"name": "code", "type": "slug", "key": True}),
+            "records.0",
+            "The fields repo and code each have 'key'. A record has at most one key. Keep "
+            "one of them.",
+        ),
+        (
+            lambda manifest: fields(manifest)[0].update(many=True),
+            "records.0.fields.0",
+            "The field 'repo' has 'key' and 'many'. A key holds one value. Remove one of the two.",
+        ),
+        (
+            lambda manifest: add_a_record(manifest, "Note", type="Peer", key=True),
+            "records.2.fields.0",
+            "The key 'title' has the record 'Peer' as its type. A key is a value of the "
+            "row itself, not a link to another row. Give the key a type such as 'slug' or "
+            "'text'.",
+        ),
+        (
+            lambda manifest: add_a_record(manifest, "my record"),
+            "records.2.name",
+            "'my record' is not the name of a record. Use letters, digits and underscores, "
+            "and start with a letter, such as PeerRepo.",
+        ),
+        (
+            lambda manifest: add_a_record(manifest, "text"),
+            "records.2.name",
+            "A record cannot take the name 'text'. It is a type of a field. Give the "
+            "record another name.",
+        ),
+        (
+            lambda manifest: add_a_record(manifest, "gmail"),
+            "records.2.name",
+            "A record cannot take the name 'gmail'. It is the name of a service, and a "
+            "field of that type holds one sign-in. Give the record another name.",
+        ),
+        (
+            lambda manifest: fields(manifest).append({"name": "first name", "type": "text"}),
+            "records.0.fields.5.name",
+            "'first name' is not a slug. Use lowercase letters, digits and underscores, "
+            "such as cloudflare.",
+        ),
+        (
+            lambda manifest: fields(manifest)[1].update(maxLength=0),
+            "records.0.fields.1.maxLength",
+            "The limit 0 is below 1. Give 1 or more, or remove the limit.",
+        ),
+        (
+            lambda manifest: fields(manifest)[1].update(maxItems=-1),
+            "records.0.fields.1.maxItems",
+            "The limit -1 is below 0. Give 0 or more, or remove the limit.",
+        ),
+        (
+            lambda manifest: fields(manifest).append({"name": "profile", "type": "text"}),
+            "records.0.fields",
+            "The name 'profile' is here twice. Give one of the two another name.",
+        ),
+        (
+            lambda manifest: manifest["instructions"][0].update(
+                outputs=[{"name": "verdict", "type": "text"}, {"name": "verdict", "type": "number"}]
+            ),
+            "instructions.0.outputs",
+            "The name 'verdict' is here twice. Give one of the two another name.",
+        ),
+        (
+            lambda manifest: manifest["instructions"][0].update(
+                outputs=[{"name": "verdict", "fields": [{"name": "score", "type": "number"}] * 2}]
+            ),
+            "instructions.0.outputs.0.fields",
+            "The name 'score' is here twice. Give one of the two another name.",
+        ),
+        (
+            list_records_in_a_circle,
+            "records.3",
+            "These records list each other with no end: 'Beta' lists 'Gamma', 'Gamma' lists "
+            "'Alpha', 'Alpha' lists 'Beta'. Remove one of these 'many' fields.",
+        ),
+        (
+            rank_two_records_with_one_instruction,
+            "instructions.1.outputs.0",
+            "The output 'rank' has only a name, and the workflows that use the "
+            "instruction 'rank' do not give it one type. Give the output a 'type'.",
+        ),
         (
             lambda manifest: manifest["records"].append(
                 {"name": "Actions", "fields": [{"name": "title", "type": "text"}]}
@@ -1065,8 +1185,8 @@ def inputs(manifest):
         ),
         (
             lambda manifest: inputs(manifest).append({"name": "brief", "type": "text"}),
-            "workflows.0.inputs.1.name",
-            "The workflow has two inputs with the name 'brief'. Give this one another name.",
+            "workflows.0.inputs",
+            "The name 'brief' is here twice. Give one of the two another name.",
         ),
     ],
 )
@@ -1079,6 +1199,25 @@ def test_the_check_refuses_a_name_that_the_app_of_the_file_cannot_hold(
         check_manifests(paths)
 
     assert str(refused.value) == f"{tmp_path / 'peer-tracker.yaml'}: {key}: {reason}"
+
+
+def test_the_check_refuses_an_unused_instruction_of_a_workflow_file_with_no_type(tmp_path):
+    paths = write_installation(
+        tmp_path,
+        "osv-scan-dependencies.yaml",
+        lambda manifest: manifest.update(
+            instructions=[{"name": "scout", "prompt": "Look.", "outputs": [{"name": "verdict"}]}]
+        ),
+    )
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests(paths)
+
+    assert str(refused.value) == (
+        f"{tmp_path / 'osv-scan-dependencies.yaml'}: instructions.0.outputs.0: The output "
+        "'verdict' has only a name, and no step uses the instruction 'scout', so nothing "
+        "gives its type. Give the output a 'type'."
+    )
 
 
 def test_the_check_refuses_a_record_name_that_another_app_file_has_taken(tmp_path):
