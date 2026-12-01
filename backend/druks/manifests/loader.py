@@ -1,0 +1,313 @@
+"""Make the Python classes of a manifest file: its tables, the contracts of its
+instructions and its workflows."""
+
+import importlib.util
+import sys
+from datetime import datetime
+from decimal import Decimal
+from importlib.machinery import ModuleSpec
+from typing import Annotated, Literal
+
+import pydantic
+from sqlalchemy import ForeignKey, Numeric, UniqueConstraint
+from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.types import TypeDecorator
+
+from druks import models, registry
+from druks.apps import App
+from druks.durable import FatalError
+from druks.workflows import Instruction, InstructionOutput, Workflow
+
+from . import schemas
+
+# The length of a value of each type that gives no ``maxLength``.
+MAX_LENGTHS = {"markdown": 64_000, "text": 2_000, "repository": 140}
+# The prompt of an instruction with skills and no prompt.
+SKILLS_PROMPT = "Follow the skills {skills}. Give the answer that the schema asks for."
+
+
+class Number(TypeDecorator):
+    """The column of a ``number`` field. It gives a whole number as an int and each
+    other number as a float, so 12 stays 12 and 1.5 stays 1.5."""
+
+    impl = Numeric
+    cache_ok = True
+
+    def process_result_value(self, value: Decimal | None, dialect: object) -> int | float | None:
+        # Zero is a number of the column, so only None means that it is empty.
+        # ast-grep-ignore: rule-2
+        if value is None:
+            return value
+        return int(value) if value == value.to_integral_value() else float(value)
+
+
+class ManifestInput(pydantic.BaseModel):
+    """The input of a workflow of a manifest file."""
+
+    model_config = pydantic.ConfigDict(serialize_by_alias=True)
+
+
+class ManifestOutput(InstructionOutput):
+    """The answer of an instruction of a manifest file, or a part of it."""
+
+    model_config = pydantic.ConfigDict(serialize_by_alias=True)
+
+    def to_result(self) -> dict:
+        # DBOS keeps a step result with pickle, and pickle cannot find a class that
+        # the loader makes. The result is thus plain JSON.
+        return self.model_dump(mode="json")
+
+
+def create_model(
+    name: str, values: dict[str, tuple], base: type[pydantic.BaseModel]
+) -> type[pydantic.BaseModel]:
+    """A model with one field for each of ``values``, a mapping of the name that the
+    author gave to ``(type, default)``. Python knows each field as ``value_<position>``,
+    and the model reads and writes it by the name of the author, its alias. So a name of
+    an author is never an attribute of a Python class."""
+    return pydantic.create_model(
+        name,
+        __base__=base,
+        **{
+            f"value_{position}": (python_type, pydantic.Field(default, alias=author_name))
+            for position, (author_name, (python_type, default)) in enumerate(values.items())
+        },
+    )
+
+
+def declare_app(manifest: schemas.App, step_files: dict[str, schemas.Step]) -> None:
+    """Make the App class of an App file and register it, with its instructions, its
+    tables and its workflows. ``step_files`` holds the Step files of the installation
+    by name."""
+    # The app has no Python code. Its package is only in memory, so Druks finds no
+    # module and no folder under it.
+    package = f"druks_manifest_{manifest.name}"
+    sys.modules[package] = importlib.util.module_from_spec(
+        ModuleSpec(package, None, is_package=True)
+    )
+    described = manifest.model_dump(include={"name", "icon", "description"}, exclude_none=True)
+    app = type(manifest.name, (App,), {**described, "package": package})
+    instructions = declare_instructions(
+        manifest.instructions,
+        workflows=manifest.workflows,
+        records={record.name: record for record in manifest.records},
+        step_files=step_files,
+    )
+    for attribute, instruction in instructions.items():
+        instruction.__set_name__(app, attribute)
+    # A workflow class finds its app in the registry.
+    registry.app_registry.register(app)
+    declare_records(app, manifest)
+    declare_workflows(app, manifest)
+
+
+def declare_workflow_file(manifest: schemas.Workflow, step_files: dict[str, schemas.Step]) -> None:
+    """Make the workflow and the instructions of a Workflow file, and file them in the
+    registries of the installation. They belong to no app."""
+    instructions = declare_instructions(
+        manifest.instructions, workflows=[manifest], records={}, step_files=step_files
+    )
+    for name, instruction in instructions.items():
+        instruction.register(registry.instruction_registry, f"{manifest.name}.{name}")
+    declare_workflow(manifest, records={}, attributes={"app": ""})
+
+
+def declare_records(app: type[App], manifest: schemas.App) -> None:
+    """Make one table class for each record of an App file, in the module
+    ``<package>.manifest``, which is only in memory. A record that a workflow of the
+    file works on is a ``StoredSubject``, and each other record is a ``Model``. Each
+    field is one column. A ``many`` field that lists a record is no column: the listed
+    record links to the row that holds it."""
+    name = f"{app.package}.manifest"
+    module = sys.modules[name] = importlib.util.module_from_spec(ModuleSpec(name, None))
+    records = {record.name for record in manifest.records}
+    subjects = {workflow.record for workflow in manifest.workflows}
+    owners = {}
+    for record in manifest.records:
+        for field in record.fields:
+            if field.many and field.type in records:
+                owners.setdefault(field.type, []).append(record.name)
+    plain_types = {"number": float, "boolean": bool, "time": datetime}
+    for record in manifest.records:
+        annotations = {}
+        attributes = {}
+        constraints = []
+        if record.name not in subjects:
+            annotations["id"] = Mapped[int]
+            attributes["id"] = mapped_column(primary_key=True)
+        # A listed row belongs to one row of one of the records that list it.
+        owner_links = []
+        for owner in owners.get(record.name, []):
+            owner_link = f"{models.snake_name(owner)}_id"
+            owner_links.append(owner_link)
+            annotations[owner_link] = Mapped[int | None]
+            attributes[owner_link] = mapped_column(
+                ForeignKey(f"{app.table_prefix}{models.snake_name(owner)}.id", ondelete="CASCADE")
+            )
+        for field in record.fields:
+            if field.many and field.type in records:
+                continue
+            column_type = []
+            python_type = plain_types.get(field.type, str)
+            if field.many:
+                python_type = list
+            elif field.type in records:
+                python_type = int
+                column_type = [
+                    ForeignKey(
+                        f"{app.table_prefix}{models.snake_name(field.type)}.id", ondelete="SET NULL"
+                    )
+                ]
+            elif field.type == "number":
+                column_type = [Number]
+            annotations[field.name] = (
+                Mapped[python_type] if field.key else Mapped[python_type | None]
+            )
+            # The key of a listed record is unique only among the rows of one owner row.
+            attributes[field.name] = mapped_column(
+                *column_type, unique=field.key and not owner_links
+            )
+            if field.key:
+                attributes["__str__"] = lambda self, key=field.name: str(getattr(self, key))
+                if owner_links:
+                    constraints.append(
+                        UniqueConstraint(
+                            *owner_links, field.name, postgresql_nulls_not_distinct=True
+                        )
+                    )
+        model = type(
+            record.name,
+            (models.StoredSubject if record.name in subjects else models.Model,),
+            {
+                "__module__": name,
+                "__annotations__": annotations,
+                "__table_args__": tuple(constraints),
+                **attributes,
+            },
+        )
+        setattr(module, record.name, model)
+
+
+def value_type(entry: schemas.Entry, records: dict[str, schemas.Record]):
+    """The type of a value of a field, an input or an output, with its choices and
+    its limits. A ``many`` entry typed with a record holds rows of it, and each other
+    entry typed with a record holds the key of one row."""
+    fields = getattr(entry, "fields", [])
+    if entry.many and entry.type in records:
+        fields = records[entry.type].fields
+    if fields:
+        columns = {field.name: value_type(field, records) for field in fields}
+        python_type = create_model(
+            entry.name,
+            {
+                field.name: (
+                    columns[field.name] if field.is_required else columns[field.name] | None,
+                    ...,
+                )
+                for field in fields
+            },
+            ManifestOutput,
+        )
+    elif entry.choices:
+        python_type = Literal[tuple(entry.choices)]
+    elif entry.type == "number":
+        # A limit on the pair of types does not reach the schema that the agent reads.
+        limits = pydantic.Field(ge=entry.minimum, le=entry.maximum)
+        python_type = Annotated[int, limits] | Annotated[float, limits]
+    elif entry.type == "boolean":
+        python_type = bool
+    elif entry.type == "time":
+        python_type = datetime
+    else:
+        max_length = entry.max_length or MAX_LENGTHS.get(entry.type)
+        python_type = Annotated[str, pydantic.Field(max_length=max_length)]
+    if entry.many:
+        python_type = Annotated[list[python_type], pydantic.Field(max_length=entry.max_items)]
+    return python_type
+
+
+def declare_instructions(
+    instructions: list[schemas.Instruction],
+    *,
+    workflows: list[schemas.AppWorkflow] | list[schemas.Workflow],
+    records: dict[str, schemas.Record],
+    step_files: dict[str, schemas.Step],
+) -> dict[str, Instruction]:
+    """Make one ``Instruction`` for each instruction of a manifest file, by its name. Its
+    contract has one field for each output that the agent gives. An output with a
+    ``value`` is not in the contract, because Druks fills it. ``workflows`` and
+    ``records`` are those of the file."""
+    named = {instruction.name: instruction for instruction in instructions}
+    declarations = {}
+    for instruction in instructions:
+        givers = [
+            giver
+            for workflow in workflows
+            if any(step.instruction == instruction.name for step in workflow.steps)
+            for giver in schemas.list_typed_values(workflow, records, named, step_files)
+        ]
+        answers = {}
+        for output in instruction.outputs:
+            if output.value:
+                continue
+            python_type = value_type(schemas.find_declaration(output, givers), records)
+            answers[output.name] = (python_type | None if output.optional else python_type, ...)
+        declarations[instruction.name] = Instruction(
+            contract=create_model(f"{instruction.name}_output", answers, ManifestOutput),
+            prompt_text=instruction.prompt
+            or SKILLS_PROMPT.format(skills=", ".join(instruction.skills)),
+            include_plugins=False,
+            include_mcp=False,
+            **instruction.model_dump(include={"description"}, exclude_none=True),
+        )
+    return declarations
+
+
+def declare_workflows(app: type[App], manifest: schemas.App) -> None:
+    """Make one ``Workflow`` class for each workflow of an App file. The module of the
+    class is ``<package>.manifest``, so the class finds its app. The subject of a
+    workflow is the class of its record."""
+    module = f"{app.package}.manifest"
+    records = {record.name: record for record in manifest.records}
+    for workflow in manifest.workflows:
+        attributes = {"__module__": module}
+        if workflow.record:
+            attributes["subject"] = getattr(sys.modules[module], workflow.record)
+        declare_workflow(workflow, records=records, attributes=attributes)
+
+
+def declare_workflow(
+    workflow: schemas.AppWorkflow | schemas.Workflow,
+    *,
+    records: dict[str, schemas.Record],
+    attributes: dict,
+) -> None:
+    """Make the ``Workflow`` class of one workflow of a manifest file, with
+    ``attributes`` in its body. Its input model holds the inputs of the file. An
+    optional input that a start leaves out is empty: a ``default`` fills only the Start
+    form and the start tool of an agent. Druks runs no kind of step yet, so a run fails
+    at its first step."""
+    fields = records[workflow.record].fields if workflow.record else []
+
+    async def run_multistep(self, **inputs) -> None:
+        for step in self.steps:
+            raise FatalError(
+                f"The step '{step.name}' of the workflow '{self.kind}' did not run. "
+                "Druks cannot run a step of a manifest file yet."
+            )
+
+    inputs = {}
+    for entry in workflow.inputs:
+        python_type = value_type(schemas.find_declaration(entry, fields), records)
+        inputs[entry.name] = (python_type | None, None) if entry.optional else (python_type, ...)
+    type(
+        workflow.name,
+        (Workflow,),
+        {
+            **attributes,
+            "kind": workflow.name,
+            "steps": workflow.steps,
+            "run_multistep": run_multistep,
+            "_run_input_model": create_model(f"{workflow.name}_input", inputs, ManifestInput),
+        },
+    )
