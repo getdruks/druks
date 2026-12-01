@@ -5,7 +5,7 @@ import inspect
 import json
 import random
 import subprocess
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -123,8 +123,9 @@ from druks.notifications.constants import RUN_FAILED_MESSAGE, STATUS_REASON
 from druks.notifications.models import Notification
 from druks.notifications.outbox import queue_status_send, send_notification
 from druks.notifications.services import create_park_notification, get_run_card
-from druks.prompts.resolver import get_template
+from druks.prompts.resolver import get_template, get_text_template
 from druks.registry import (
+    Registry,
     event_fields,
     get_app,
     get_app_by_module,
@@ -1140,12 +1141,15 @@ class Workflow:
                 "Declare the field on the app Settings."
             )
         cls._body_method = _resolve_body_method(cls)
-        # This runs before _wrap_steps, because the wrapper signature of run() is (*args, **kwargs).
-        cls._run_input_model = _input_model_from_signature(
-            getattr(cls, cls._body_method),
-            owner=f"{cls.__name__}.{cls._body_method}()",
-            model_name=f"{cls.__name__}Input",
-        )
+        # A workflow of a manifest file brings its input model. Its body has no signature
+        # to read. This runs before _wrap_steps, because the wrapper signature of run() is
+        # (*args, **kwargs).
+        if "_run_input_model" not in cls.__dict__:
+            cls._run_input_model = _input_model_from_signature(
+                getattr(cls, cls._body_method),
+                owner=f"{cls.__name__}.{cls._body_method}()",
+                model_name=f"{cls.__name__}Input",
+            )
         if cls._run_input_model:
             reserved_names = {"account_id", "subject"} & set(cls._run_input_model.model_fields)
             if reserved_names:
@@ -1685,6 +1689,8 @@ class Workflow:
     @classmethod
     async def start(
         cls,
+        inputs: Mapping[str, object] | None = None,
+        /,
         *,
         subject: Subject | StoredSubject | None,
         account_id: str | None = None,
@@ -1695,7 +1701,14 @@ class Workflow:
         returns that run. The run enters the shared queue, where any launched worker can run it.
 
         The input must match the body's signature. A bad shape fails here. ``subject`` has
-        no default. Pass ``subject=None`` for a run with no subject."""
+        no default. Pass ``subject=None`` for a run with no subject. ``inputs`` gives the
+        input as one mapping in place of keyword arguments, so that an input of a manifest
+        file can take any name, also ``subject``."""
+        if inputs and input_:
+            raise WorkflowError(
+                "start() takes the input as one mapping or as keyword arguments. Pass one of them."
+            )
+        input_ = inputs or input_
         if _in_step.get():
             raise WorkflowError(
                 "start() cannot run inside a @step, because DBOS starts a run only from a "
@@ -1993,6 +2006,8 @@ class Instruction:
     # The prompt template that ``run`` renders. It is None for an instruction that builds
     # its prompt inline and drives the harness itself, as planning does.
     prompt: str | None = None
+    # The prompt itself, for an instruction of a manifest file, which has no template file.
+    prompt_text: str | None = None
     # The declared run timeout in seconds. Each instruction can override it. None inherits
     # the harness default. How long a step can run is a fact about the task. The model
     # and the effort are the operator's, set in Settings.
@@ -2029,6 +2044,11 @@ class Instruction:
     )
 
     def __post_init__(self) -> None:
+        if self.prompt and self.prompt_text:
+            raise TypeError(
+                "An instruction takes prompt=, the path of a template, or prompt_text=, the "
+                "prompt itself. Pass one of them."
+            )
         if self.browser and self.browser_client != BrowserClient.PINCHTAB:
             raise TypeError(
                 "An instruction with browser= needs browser_client=BrowserClient.PINCHTAB. "
@@ -2062,9 +2082,14 @@ class Instruction:
     def __set_name__(self, owner: type, attribute: str) -> None:
         if self.id:  # The App already declares this instruction under another name.
             return
-        object.__setattr__(self, "id", f"{owner.name}.{attribute}")
-        object.__setattr__(self, "app", owner.name)
-        owner.instructions.register(self)
+        self.register(owner.instructions, f"{owner.name}.{attribute}", app=owner.name)
+
+    def register(self, registry: Registry, id: str, *, app: str = "") -> None:
+        """File the instruction in ``registry`` under ``id``. ``app`` is the name of the
+        App that holds it, and it is empty for an instruction of a Workflow file."""
+        object.__setattr__(self, "id", id)
+        object.__setattr__(self, "app", app)
+        registry.register(self)
 
     @classmethod
     def get(cls, id: str) -> "Instruction":
@@ -2289,10 +2314,10 @@ class Instruction:
         run the harness, record the call. ``__call__`` makes the call durable and handles a
         call inside a step. Each read is a unit of work of its own. No connection then stays
         idle through the boot, the preparation, or the run."""
-        if not self.prompt:
+        if not (self.prompt or self.prompt_text):
             raise WorkflowError(
-                f"instruction {self.id!r} has no prompt template to render. Set its prompt= "
-                "to the path of the template."
+                f"instruction {self.id!r} has no prompt to render. Set its prompt= to the path "
+                "of a template, or its prompt_text= to the prompt itself."
             )
         contract = contract or self.contract
         workflow = current_workflow.get()
@@ -2416,7 +2441,10 @@ class Instruction:
                                 )
                 prompt_context = await workflow.get_prompt_context(**context)
                 # The override lookup reads the repository's credential from a row.
-                template = await get_template(self.prompt, repo=prompt_context.get("repo"))
+                if self.prompt_text:
+                    template = get_text_template(self.prompt_text)
+                else:
+                    template = await get_template(self.prompt, repo=prompt_context.get("repo"))
                 harness = config.harness_class(
                     model=config.model,
                     fast_mode=config.fast_mode,

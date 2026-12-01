@@ -208,6 +208,11 @@ async def lent_browser(druks_db, monkeypatch):
     return lent
 
 
+def test_an_instruction_takes_a_template_path_or_the_prompt_itself_never_both():
+    with pytest.raises(TypeError, match="Pass one of them"):
+        workflows.Instruction(contract=DummyOutput, prompt="dummy/agent.md", prompt_text="Look.")
+
+
 def test_a_browser_instruction_drives_with_the_pinchtab_client():
     with pytest.raises(TypeError, match="needs browser_client=BrowserClient.PINCHTAB"):
         workflows.Instruction(contract=DummyOutput, browser=ATLAS)
