@@ -392,6 +392,19 @@ class CodexHarness(Harness):
     skills_folder = ".codex/skills"
 
     @classmethod
+    def get_token_cost(cls, usage: dict, *, before: dict) -> float:
+        """Price the growth of each session file's totals. Input includes cached tokens."""
+        cost = 0.0
+        for filename, session in usage.items():
+            previous = before.get(filename, {}).get("tokens", {})
+            counts = {
+                name: count - previous.get(name, 0) for name, count in session["tokens"].items()
+            }
+            session_cost, _ = _price(_normalize_usage(counts), model=session["model"])
+            cost += session_cost
+        return cost
+
+    @classmethod
     def get_acp_session(
         cls,
         account_type: AccountKind,
@@ -439,6 +452,7 @@ class CodexHarness(Harness):
             "model": model_id,
             "options": {"model": "model", "effort": "reasoning_effort", "fast": "fast-mode"},
             "sessionFiles": [f"{sandbox_home}/.codex/sessions/**/rollout-*{{sessionId}}.jsonl"],
+            "tokenFiles": [f"{sandbox_home}/.codex/sessions/**/rollout-*.jsonl"],
         }
 
     # The CLI's terminal {"type":"error"} event carries prose, not status

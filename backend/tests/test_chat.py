@@ -212,6 +212,7 @@ async def thread_run(druks_db, conversation, sandbox, monkeypatch):
     run.conversation_id = conversation.id
     await druks_db.commit()
     state = {
+        "model": "anthropic/claude-opus-4-7",
         "status": "idle",
         "sessionId": "one",
         "messageId": "",
@@ -231,7 +232,11 @@ async def thread_run(druks_db, conversation, sandbox, monkeypatch):
         return state
 
     monkeypatch.setattr(Bridge, "request", request)
-    monkeypatch.setattr(Bridge, "reply", AsyncMock(return_value=("Done.", [])))
+    monkeypatch.setattr(
+        Bridge,
+        "reply",
+        AsyncMock(return_value=("Done.", [], 0.0)),
+    )
     monkeypatch.setattr(channel_registry.get("slack"), "send_reply", AsyncMock())
     monkeypatch.setattr(Conversation, "is_held", AsyncMock(return_value=False))
     return run, prompts
@@ -444,6 +449,9 @@ async def test_delivered_turn_is_sent_again_when_the_bridge_never_got_the_prompt
                 epoch="one",
                 sequence=0,
                 archivePath="",
+                model="anthropic/claude-opus-4-7",
+                costBefore=0,
+                usage={},
             )
         elif method == "events":
             return {"events": []}
@@ -467,7 +475,7 @@ async def test_missing_sandbox_interrupts_delivered_turn_without_provisioning(
     druks_db, conversation, monkeypatch
 ):
     [message] = await list_messages(druks_db, conversation)
-    message.state = MessageState.DELIVERED
+    assert await message.mark_delivered(druks_db)
     await druks_db.commit()
     get_running_sandbox = AsyncMock(side_effect=ChatSandboxGone("expired"))
     monkeypatch.setattr(service, "get_running_sandbox", get_running_sandbox)
@@ -498,7 +506,7 @@ async def test_recovery_reads_live_events_then_saves_reply_and_replaces_archive(
     await druks_db.flush()
     conversation.session_file = File(id=previous.id)
     [message] = await list_messages(druks_db, conversation)
-    message.state = MessageState.DELIVERED
+    assert await message.mark_delivered(druks_db)
     await druks_db.commit()
     updates = [
         {"sessionUpdate": "tool_call_update", "toolCallId": "stopped-turn", "status": "completed"},
@@ -535,6 +543,9 @@ async def test_recovery_reads_live_events_then_saves_reply_and_replaces_archive(
             if statuses > 1:
                 assert await get_client().xlen(service.events_key(conversation.id)) == len(events)
             return {
+                "model": "anthropic/claude-opus-4-7",
+                "costBefore": 0,
+                "usage": {},
                 "status": "running" if statuses == 1 else terminal_state,
                 "messageId": message.id,
                 "harness": "claude",
@@ -603,10 +614,25 @@ async def test_a_channel_turn_with_no_answer_is_asked_once(druks_db, conversatio
     monkeypatch.setattr(channel_registry.get("slack"), "send_reply", send_reply)
     monkeypatch.setattr(Conversation, "is_held", AsyncMock(return_value=False))
     tool_calls = [{"toolCallId": "tool-1", "textOffset": 14}]
-    monkeypatch.setattr(Bridge, "reply", AsyncMock(return_value=("Still running.", tool_calls)))
-    status = {"status": "replied", "archivePath": "", "harness": "claude"}
+    monkeypatch.setattr(
+        Bridge,
+        "reply",
+        AsyncMock(
+            return_value=(
+                "Still running.",
+                tool_calls,
+                0.0,
+            )
+        ),
+    )
+    status = {
+        "model": "anthropic/claude-opus-4-7",
+        "status": "replied",
+        "archivePath": "",
+        "harness": "claude",
+    }
     message = await conversation.get_unanswered_message(druks_db)
-    message.state = MessageState.DELIVERED
+    assert await message.mark_delivered(druks_db)
 
     await service.finish_turn(druks_db, conversation, message, Bridge(None), status)
 
@@ -614,7 +640,7 @@ async def test_a_channel_turn_with_no_answer_is_asked_once(druks_db, conversatio
     asked = await conversation.get_unanswered_message(druks_db)
     assert (asked.is_internal, asked.state, asked.body) == (True, "pending", NO_ANSWER_MESSAGE)
 
-    asked.state = MessageState.DELIVERED
+    assert await asked.mark_delivered(druks_db)
     await service.finish_turn(druks_db, conversation, asked, Bridge(None), status)
 
     failure = send_reply.await_args.args[2]
@@ -629,11 +655,16 @@ async def _follow_interrupted(druks_db, conversation, monkeypatch, *, error, **s
     send_reply = AsyncMock()
     monkeypatch.setattr(channel_registry.get("slack"), "send_reply", send_reply)
     message = await conversation.get_unanswered_message(druks_db)
-    message.state = MessageState.DELIVERED
+    assert await message.mark_delivered(druks_db)
     await druks_db.commit()
 
     async def request(self, method, **values):
+        if method == "events":
+            return {"events": []}
         return {
+            "model": "anthropic/claude-opus-4-7",
+            "costBefore": 0,
+            "usage": {},
             "status": "interrupted",
             "messageId": message.id,
             "harness": "claude",
@@ -733,7 +764,7 @@ async def test_a_channel_turn_whose_sandbox_is_gone_tells_the_person(
     send_reply = AsyncMock()
     monkeypatch.setattr(channel_registry.get("slack"), "send_reply", send_reply)
     message = await slack_conversation.get_unanswered_message(druks_db)
-    message.state = MessageState.DELIVERED
+    assert await message.mark_delivered(druks_db)
     await druks_db.commit()
     monkeypatch.setattr(
         service, "get_running_sandbox", AsyncMock(side_effect=ChatSandboxGone("expired"))
@@ -764,13 +795,18 @@ async def test_an_interrupted_turn_that_closed_on_an_internal_note_tells_the_per
     send_reply = AsyncMock()
     monkeypatch.setattr(channel_registry.get("slack"), "send_reply", send_reply)
     person = await slack_conversation.get_unanswered_message(druks_db)
-    person.state = MessageState.DELIVERED
+    assert await person.mark_delivered(druks_db)
     note = await slack_conversation.create_message(druks_db, "[Internal: note]", is_internal=True)
-    note.state = MessageState.DELIVERED
+    assert await note.mark_delivered(druks_db)
     await druks_db.commit()
 
     async def request(self, method, **values):
+        if method == "events":
+            return {"events": []}
         return {
+            "model": "anthropic/claude-opus-4-7",
+            "costBefore": 0,
+            "usage": {},
             "status": "interrupted",
             "messageId": person.id,
             "harness": "claude",
@@ -1012,9 +1048,13 @@ async def test_a_question_goes_out_with_the_reply_as_one_message(
     send_reply = AsyncMock()
     monkeypatch.setattr(channel_registry.get("slack"), "send_reply", send_reply)
     tool_calls = [{"toolCallId": "ask-1", "textOffset": offset}]
-    monkeypatch.setattr(Bridge, "reply", AsyncMock(return_value=(body, tool_calls)))
+    monkeypatch.setattr(
+        Bridge,
+        "reply",
+        AsyncMock(return_value=(body, tool_calls, 0.0)),
+    )
     message = await slack_conversation.get_unanswered_message(druks_db)
-    message.state = MessageState.DELIVERED
+    assert await message.mark_delivered(druks_db)
     await record_question(slack_conversation, message, question=asked)
 
     await service.finish_turn(
@@ -1022,7 +1062,11 @@ async def test_a_question_goes_out_with_the_reply_as_one_message(
         slack_conversation,
         message,
         Bridge(None),
-        {"status": "replied", "archivePath": ""},
+        {
+            "model": "anthropic/claude-opus-4-7",
+            "status": "replied",
+            "archivePath": "",
+        },
     )
 
     send_reply.assert_not_awaited()
@@ -1056,13 +1100,25 @@ async def test_a_web_reply_keeps_its_question_apart_from_the_agent_s_text(
 ):
     body = "Let me check.I read both."
     tool_calls = [{"toolCallId": "ask-1", "textOffset": 13}]
-    monkeypatch.setattr(Bridge, "reply", AsyncMock(return_value=(body, tool_calls)))
+    monkeypatch.setattr(
+        Bridge,
+        "reply",
+        AsyncMock(return_value=(body, tool_calls, 0.0)),
+    )
     message = await conversation.get_unanswered_message(druks_db)
-    message.state = MessageState.DELIVERED
+    assert await message.mark_delivered(druks_db)
     await record_question(conversation, message, question=QUESTION)
 
     await service.finish_turn(
-        druks_db, conversation, message, Bridge(None), {"status": status, "archivePath": ""}
+        druks_db,
+        conversation,
+        message,
+        Bridge(None),
+        {
+            "model": "anthropic/claude-opus-4-7",
+            "status": status,
+            "archivePath": "",
+        },
     )
 
     reply = (await list_messages(druks_db, conversation))[-1]
@@ -1072,13 +1128,25 @@ async def test_a_web_reply_keeps_its_question_apart_from_the_agent_s_text(
 async def test_a_staged_question_with_no_fields_still_ends_its_turn(
     druks_db, conversation, monkeypatch
 ):
-    monkeypatch.setattr(Bridge, "reply", AsyncMock(return_value=("Let me check.", [])))
+    monkeypatch.setattr(
+        Bridge,
+        "reply",
+        AsyncMock(return_value=("Let me check.", [], 0.0)),
+    )
     message = await conversation.get_unanswered_message(druks_db)
-    message.state = MessageState.DELIVERED
+    assert await message.mark_delivered(druks_db)
     await record_question(conversation, message, question=CHOICES_CALL)
 
     await service.finish_turn(
-        druks_db, conversation, message, Bridge(None), {"status": "replied", "archivePath": ""}
+        druks_db,
+        conversation,
+        message,
+        Bridge(None),
+        {
+            "model": "anthropic/claude-opus-4-7",
+            "status": "replied",
+            "archivePath": "",
+        },
     )
 
     reply = (await list_messages(druks_db, conversation))[-1]
@@ -1141,9 +1209,13 @@ async def test_a_reply_where_no_inputs_show_ends_with_the_numbered_fields(
     monkeypatch.setattr(channel_registry.get("slack"), "has_inputs", False)
     tool_calls = [{"toolCallId": "ask-1", "textOffset": 13}]
     reply = ("Let me check.I read both.", tool_calls)
-    monkeypatch.setattr(Bridge, "reply", AsyncMock(return_value=reply))
+    monkeypatch.setattr(
+        Bridge,
+        "reply",
+        AsyncMock(return_value=(*reply, 0.0)),
+    )
     message = await slack_conversation.get_unanswered_message(druks_db)
-    message.state = MessageState.DELIVERED
+    assert await message.mark_delivered(druks_db)
     fields = parse_fields(
         '[TextField(name="title", label="Title"), SelectField(name="where", label="Where", '
         'options=[Option("Staging", value="staging"), Option("Production", value="production")])]'
@@ -1155,7 +1227,11 @@ async def test_a_reply_where_no_inputs_show_ends_with_the_numbered_fields(
         slack_conversation,
         message,
         Bridge(None),
-        {"status": "replied", "archivePath": ""},
+        {
+            "model": "anthropic/claude-opus-4-7",
+            "status": "replied",
+            "archivePath": "",
+        },
     )
 
     saved = (await list_messages(druks_db, slack_conversation))[-1]
@@ -1180,13 +1256,25 @@ async def test_a_stopped_or_held_turn_sends_no_form(
     monkeypatch.setattr(Conversation, "is_held", AsyncMock(return_value=is_held))
     tool_calls = [{"toolCallId": "ask-1", "textOffset": 13}]
     reply = ("Let me check.I read both.", tool_calls)
-    monkeypatch.setattr(Bridge, "reply", AsyncMock(return_value=reply))
+    monkeypatch.setattr(
+        Bridge,
+        "reply",
+        AsyncMock(return_value=(*reply, 0.0)),
+    )
     message = await slack_conversation.get_unanswered_message(druks_db)
-    message.state = MessageState.DELIVERED
+    assert await message.mark_delivered(druks_db)
     await record_question(slack_conversation, message, question=FORM)
 
     await service.finish_turn(
-        druks_db, slack_conversation, message, Bridge(None), {"status": status, "archivePath": ""}
+        druks_db,
+        slack_conversation,
+        message,
+        Bridge(None),
+        {
+            "model": "anthropic/claude-opus-4-7",
+            "status": status,
+            "archivePath": "",
+        },
     )
 
     assert (await list_messages(druks_db, slack_conversation))[-1].body == reply[0]
@@ -1345,13 +1433,25 @@ async def test_a_reply_reads_its_blocks_apart_or_ends_with_their_text_form(
     conversation.source = source
     body = "Let me look.Here are the facts."
     tool_calls = [{"toolCallId": "show-1", "textOffset": 12}]
-    monkeypatch.setattr(Bridge, "reply", AsyncMock(return_value=(body, tool_calls)))
+    monkeypatch.setattr(
+        Bridge,
+        "reply",
+        AsyncMock(return_value=(body, tool_calls, 0.0)),
+    )
     message = await start_turn(druks_db, conversation)
     await record_blocks(conversation, message, blocks=[*FACTS, *CHART])
     await record_question(conversation, message, question=QUESTION)
 
     await service.finish_turn(
-        druks_db, conversation, message, Bridge(None), {"status": "replied", "archivePath": ""}
+        druks_db,
+        conversation,
+        message,
+        Bridge(None),
+        {
+            "model": "anthropic/claude-opus-4-7",
+            "status": "replied",
+            "archivePath": "",
+        },
     )
 
     api = configure_app_for_test(
@@ -1374,10 +1474,22 @@ async def test_a_reply_reads_its_blocks_apart_or_ends_with_their_text_form(
 async def test_a_stopped_turn_shows_no_blocks(druks_db, conversation, monkeypatch):
     message = await start_turn(druks_db, conversation)
     await record_blocks(conversation, message, blocks=FACTS)
-    monkeypatch.setattr(Bridge, "reply", AsyncMock(return_value=("Stopped.", [])))
+    monkeypatch.setattr(
+        Bridge,
+        "reply",
+        AsyncMock(return_value=("Stopped.", [], 0.0)),
+    )
 
     await service.finish_turn(
-        druks_db, conversation, message, Bridge(None), {"status": "cancelled", "archivePath": ""}
+        druks_db,
+        conversation,
+        message,
+        Bridge(None),
+        {
+            "model": "anthropic/claude-opus-4-7",
+            "status": "cancelled",
+            "archivePath": "",
+        },
     )
 
     reply = (await list_messages(druks_db, conversation))[-1]
@@ -1390,10 +1502,18 @@ async def test_a_question_goes_out_after_the_reply_and_its_blocks_as_one_message
 ):
     tool_calls = [{"toolCallId": "ask-1", "textOffset": 13}]
     monkeypatch.setattr(
-        Bridge, "reply", AsyncMock(return_value=("Let me check.I read both.", tool_calls))
+        Bridge,
+        "reply",
+        AsyncMock(
+            return_value=(
+                "Let me check.I read both.",
+                tool_calls,
+                0.0,
+            )
+        ),
     )
     message = await slack_conversation.get_unanswered_message(druks_db)
-    message.state = MessageState.DELIVERED
+    assert await message.mark_delivered(druks_db)
     await record_question(slack_conversation, message, question=QUESTION)
     await record_blocks(slack_conversation, message, blocks=FACTS)
 
@@ -1402,7 +1522,11 @@ async def test_a_question_goes_out_after_the_reply_and_its_blocks_as_one_message
         slack_conversation,
         message,
         Bridge(None),
-        {"status": "replied", "archivePath": ""},
+        {
+            "model": "anthropic/claude-opus-4-7",
+            "status": "replied",
+            "archivePath": "",
+        },
     )
 
     [question] = await druks_db.scalars(select(Notification))
@@ -1533,6 +1657,9 @@ async def test_new_sandbox_restores_archive_and_drains_pending_messages(
                 epoch="new-sandbox",
                 sequence=0,
                 archivePath="/home/druks/work/chat/session.tar.gz",
+                model="anthropic/claude-opus-4-7",
+                costBefore=0,
+                usage={},
             )
         elif method == "events":
             return {"events": []}
@@ -1564,6 +1691,9 @@ async def test_name_arrives_while_the_first_reply_runs(
 ):
     message = await conversation.get_unanswered_message(druks_db)
     state = {
+        "model": "anthropic/claude-opus-4-7",
+        "costBefore": 0,
+        "usage": {},
         "status": "idle",
         "sessionId": "one",
         "messageId": "",
@@ -1596,6 +1726,9 @@ async def test_failed_naming_leaves_the_reply_saved_and_the_conversation_unnamed
 ):
     message = await conversation.get_unanswered_message(druks_db)
     state = {
+        "model": "anthropic/claude-opus-4-7",
+        "costBefore": 0,
+        "usage": {},
         "status": "idle",
         "sessionId": "one",
         "messageId": "",
@@ -1792,6 +1925,7 @@ async def test_only_the_operator_reaches_the_connected_mcp_servers_and_holds_the
                 "model": "gpt-5.5",
                 "options": {"model": "model", "effort": "reasoning_effort", "fast": "fast-mode"},
                 "sessionFiles": ["/home/druks/.codex/sessions/**/rollout-*{sessionId}.jsonl"],
+                "tokenFiles": ["/home/druks/.codex/sessions/**/rollout-*.jsonl"],
             },
         ),
         (
@@ -1820,6 +1954,7 @@ async def test_only_the_operator_reaches_the_connected_mcp_servers_and_holds_the
                 "model": "gpt-5.5",
                 "options": {"model": "model", "effort": "reasoning_effort", "fast": "fast-mode"},
                 "sessionFiles": ["/home/druks/.codex/sessions/**/rollout-*{sessionId}.jsonl"],
+                "tokenFiles": ["/home/druks/.codex/sessions/**/rollout-*.jsonl"],
             },
         ),
         (
