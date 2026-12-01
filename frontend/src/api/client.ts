@@ -11,6 +11,7 @@ import type {
   ConnectChallenge,
   Connection,
   Agent,
+  AgentListEntry,
   AgentInput,
   AgentPayer,
   AgentChannel,
@@ -343,7 +344,7 @@ export const api = {
   updateTeam: (teamId: string, body: TeamInput) =>
     postJSON<Team>(`/api/teams/${encodeURIComponent(teamId)}`, body, 'PUT'),
   deleteTeam: (teamId: string) => deleteRequest(`/api/teams/${encodeURIComponent(teamId)}`),
-  agents: () => getJSON<Agent[]>('/api/agents'),
+  agents: () => getJSON<AgentListEntry[]>('/api/agents'),
   agentPayer: (input: Pick<AgentInput, 'harness' | 'model' | 'isPrivate' | 'ownerId'>) =>
     getJSON<AgentPayer>(`/api/agents/payer?${new URLSearchParams({ harness: input.harness, model: input.model, isPrivate: String(input.isPrivate), ownerId: input.ownerId })}`),
   agentChannels: () => getJSON<AgentChannel[]>('/api/agents/channels'),

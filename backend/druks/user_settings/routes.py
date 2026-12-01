@@ -3,13 +3,13 @@ from fastapi import APIRouter, Depends, HTTPException
 from druks.accounts.dependencies import current_account, current_admin_account
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
+from druks.chat.channels.slack.channel import SlackChannel
 from druks.chat.models import Reminder
 from druks.durable.engine import apply_schedules
 from druks.harnesses.base import Harness
 from druks.harnesses.config import check_agent_configs
 from druks.harnesses.registry import get_harnesses
 from druks.models import Base
-from druks.notifications.services import list_notification_channels
 from druks.registry import (
     channel_registry,
     get_app,
@@ -92,7 +92,7 @@ async def update_personal_settings(
     if "notification_channel_id" in body.model_fields_set:
         channel_id = body.notification_channel_id
         if channel_id and channel_id not in [
-            channel["id"] for channel in await list_notification_channels()
+            channel["id"] for channel in await SlackChannel.list_rooms()
         ]:
             raise HTTPException(
                 status_code=422,

@@ -119,7 +119,7 @@ The new conversation page also lists the installed apps.
 
 ## Talk to an agent
 
-An agent can answer a conversation instead of the Bot. Select **Add agent** on
+An agent can answer a conversation instead of the Bot. Select **New agent** on
 the **Agents** page. New agent and Edit use the same editor. Give it a name,
 a picture, a description, markdown instructions, and skills. The model picker
 groups models by the harness that runs them and shows why a model cannot run.
@@ -130,6 +130,20 @@ and **Discard** on Edit clear it. A change to the saved agent also clears an old
 Create opens the agent page. Its owner or an admin edits and
 deletes it. A delete also deletes every conversation with the agent and stops
 their schedules.
+
+The Agents page lists only the agents that you can use, admins included:
+your own agents under **Yours**, and other people's public agents under **From coworkers**.
+An admin can still open another account's private agent from its link.
+Search matches names and descriptions.
+Each row opens the agent page. Its menu offers Edit and Delete when you can change it.
+The list shows the model, access or owner, and the Slack channel when it has one.
+**This week** shows runs and the cost of runs plus chat turns since Monday 00:00
+in your timezone. The run count and run cost include only workflows that you can use.
+Two people can thus see different numbers for the same agent. Chat-turn cost includes
+all of the agent's turns. **Used** is the last ask in that period: a person's message,
+including a Slack message, or a run of a workflow that you can use.
+Druks's internal messages do not count as asks. A person counts once when they ask
+in that period. When there is no ask, the row shows no **Used** line.
 
 In a new web conversation, choose the agent in **Talk to**. The list shows only the
 agents that you can talk to. The conversation list and the conversation header show the

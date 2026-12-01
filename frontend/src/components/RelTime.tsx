@@ -1,26 +1,17 @@
 import { useEffect, useState } from 'react'
 
-import { timeAway } from '../lib/format'
+import { calendarDaysSince, timeAway } from '../lib/format'
+import { useTimezone } from '../lib/preferences'
 
-/**
- * RelTime — a relative-time label ("2m ago", "in 2m") that updates on its own.
- *
- * Use instead of inlining ``relTime(secondsSince(iso))``. Pages don't
- * need to refetch just to bump "5m ago" to "6m ago"; the label
- * recomputes every minute (or sooner for sub-minute times) on its own.
- */
 interface RelTimeProps {
   iso: string | null | undefined
-  /** Rendered when ``iso`` is null/undefined. Default: an em-dash. */
   fallback?: string
-  /** Tick interval in ms. Default 30s — fine for "2m ago" granularity. */
   intervalMs?: number
+  calendarDays?: boolean
 }
 
-export function RelTime({ iso, fallback = '—', intervalMs = 30_000 }: RelTimeProps) {
-  // Force re-render every `intervalMs` ms. Cheaper than tracking the
-  // current time in state — we only need React to recompute, not the
-  // actual time value (timeAway reads Date.now directly).
+export function RelTime({ iso, fallback = '—', intervalMs = 30_000, calendarDays = false }: RelTimeProps) {
+  const timezone = useTimezone()
   const [, setTick] = useState(0)
   useEffect(() => {
     if (!iso) return
@@ -29,5 +20,11 @@ export function RelTime({ iso, fallback = '—', intervalMs = 30_000 }: RelTimeP
   }, [iso, intervalMs])
 
   if (!iso) return <>{fallback}</>
+  if (calendarDays) {
+    const date = new Date(iso)
+    const daysAgo = calendarDaysSince(date, timezone)
+    if (daysAgo === 1) return <>yesterday</>
+    if (daysAgo > 1 && daysAgo < 7) return <>{new Intl.DateTimeFormat('en-US', { weekday: 'long', timeZone: timezone }).format(date)}</>
+  }
   return <>{timeAway(iso)}</>
 }

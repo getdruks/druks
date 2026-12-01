@@ -6,7 +6,7 @@ import { Route, Router } from 'wouter'
 
 import { chatApi } from '../chat/api'
 import { api, identityApi } from '../api/client'
-import type { Account, Action, Agent, App, Block, Field, Identity } from '../api/types'
+import type { Account, Action, AgentListEntry, App, Block, Field, Identity } from '../api/types'
 import type { Conversation, ConversationAction, Message, Question, RunStatus } from '../chat/state'
 import { UserPreferencesProvider } from '../lib/preferences'
 import { ChatPage } from './ChatPage'
@@ -32,9 +32,10 @@ const conversation: Conversation = {
 }
 const admin: Account = { id: 'admin', username: 'admin@example.com', isDefault: true, role: 'admin' }
 const identity: Identity = { authMode: 'none', account: admin, onboardingConversationId: null, onboardingStepsDone: null }
-const reviewer: Agent = {
+const reviewer: AgentListEntry = {
   id: 'agent-1', name: 'Reviewer', description: 'Reviews pull requests', instructions: 'Be brief.',
   skills: [], harness: 'claude', model: 'claude-opus', isPrivate: true, ownerId: 'admin', channelId: null, picture: null,
+  owner: admin, modelLabel: 'Claude Opus', activity: { runs: 0, costUsd: 0, people: 0, lastAskAt: null }, payer: null, channelName: null,
 }
 
 function mount(path = `/chat/${conversation.id}`, timezone?: string, account = admin) {
@@ -334,7 +335,6 @@ describe('Chat page', () => {
     vi.spyOn(api, 'agents').mockResolvedValue([
       reviewer,
       { ...reviewer, id: 'agent-2', name: 'Writer', isPrivate: false, ownerId: 'member' },
-      { ...reviewer, id: 'agent-3', name: 'Diary', ownerId: 'member' },
     ])
     mount('/chat/new')
     const picker = await screen.findByRole('combobox', { name: 'Talk to' })

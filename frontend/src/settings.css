@@ -108,9 +108,6 @@
 .teams-table thead th:nth-child(3) { width: 20%; }
 .teams-table thead th:last-child { width: 180px; }
 .teams-table td span { display: block; }
-.agents-table thead th:first-child { width: 22%; }
-.agents-table thead th:nth-child(2) { width: auto; }
-.agents-table thead th:last-child { width: 180px; }
 .connection-name { display: block; color: var(--druks-color-text-primary); font-weight: 500; }
 .connection-context { display: block; margin-top: 6px; color: var(--druks-color-text-tertiary); font-size: 13px; }
 .service-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--druks-spacing-step-6); margin: 0; padding: 0; list-style: none; }

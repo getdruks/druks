@@ -70,6 +70,12 @@ class SlackChannel(Channel):
     reaction_ack = "eyes"
 
     @classmethod
+    async def list_rooms(cls) -> list[dict]:
+        """The rooms the bot joined, sorted by name."""
+        client = await Slack.get_client()
+        return sorted(await client.list_member_channels(), key=lambda room: room["name"])
+
+    @classmethod
     async def lookup_account(
         cls, session: AsyncSession, row: VaultSecret, message: dict
     ) -> Account | None:

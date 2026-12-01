@@ -9,11 +9,12 @@ import { Button, Select } from '../components/Control'
 import { Page } from '../components/Page'
 import { ModelChooser } from '../components/SettingsPanes'
 import { buildCatalog, knownProviders, type Catalog } from '../components/settings'
+import { initials } from '../lib/format'
+import { harnessLabel, subscriptionPlan } from '../lib/harnessDisplay'
 import '../agents.css'
 
 type AgentDraft = Omit<Agent, 'id'>
 
-const HARNESS_LABELS: Record<string, string> = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode' }
 const PICTURE_TYPES = ['image/png', 'image/jpeg', 'image/gif']
 const FIELD_LABELS: Record<keyof AgentDraft, string> = {
   name: 'name', description: 'description', picture: 'picture', instructions: 'instructions',
@@ -23,7 +24,7 @@ const FIELD_LABELS: Record<keyof AgentDraft, string> = {
 
 function payerText(payer: AgentPayer, isPrivate: boolean, viewerId: string, becomesPrivate: boolean) {
   if (payer.billing === 'api_key') return `Everyone can use it, so it runs on the shared ${payer.providerLabel} API key.`
-  const plan = payer.providerLabel === 'Anthropic' ? 'Claude' : payer.providerLabel === 'OpenAI' ? 'ChatGPT' : payer.providerLabel
+  const plan = subscriptionPlan(payer.providerLabel)
   if (isPrivate) {
     const owner = payer.account!.id === viewerId ? 'you' : payer.account!.username
     const possessive = payer.account!.id === viewerId ? 'your own' : `${owner}'s`
@@ -118,7 +119,7 @@ function AgentEditor({ agent, account, accounts, collections, harnesses, catalog
     queryFn: () => api.agentPayer({ harness: draft.harness, model: draft.model, isPrivate: draft.isPrivate, ownerId: draft.ownerId }), enabled: Boolean(draft.harness && draft.model), retry: false,
   })
   const modelChoices = harnesses.flatMap((harness) => catalog.modelsOf(harness, 'api_key').map((model) => ({
-    ...model, harness, harnessLabel: HARNESS_LABELS[harness] ?? harness,
+    ...model, harness, harnessLabel: harnessLabel(harness),
     harnessDescription: harness === 'opencode' ? 'Any provider, on an API key' : `${model.providerLabel} models`,
   })))
   const payerChoices = [...new Map(modelChoices.map((choice) => [`${choice.harness}/${choice.provider}`, choice])).values()]
@@ -133,7 +134,6 @@ function AgentEditor({ agent, account, accounts, collections, harnesses, catalog
   })
   const skills = collections.flatMap((collection) => collection.skills).filter((skill) => skill.enabled)
   const changedFields = (Object.keys(FIELD_LABELS) as (keyof AgentDraft)[]).filter((field) => JSON.stringify(draft[field]) !== JSON.stringify(original[field]))
-  const initials = draft.name.trim().split(/\s+/).slice(0, 2).map((word) => Array.from(word)[0]).join('').toLocaleUpperCase()
   const otherConversations = (usageQuery.data?.conversations ?? []).filter((entry) => entry.account.id !== draft.ownerId)
   const otherSchedules = (usageQuery.data?.schedules ?? []).filter((entry) => entry.account.id !== draft.ownerId)
   const affectedAccounts = [...new Map([...otherConversations, ...otherSchedules].map((entry) => [entry.account.id, entry.account])).values()]
@@ -232,7 +232,7 @@ function AgentEditor({ agent, account, accounts, collections, harnesses, catalog
           <div className="ag-identity">
             <div className="ag-picture">
               <button type="button" className="druks-avatar druks-avatar--large druks-avatar--upload" aria-label="Upload a picture" disabled={busy} onClick={() => pictureInput.current!.click()}>
-                {draft.picture ? <img src={draft.picture.url} alt="" /> : <span aria-hidden="true">{initials || <Image size={24} />}</span>}
+                {draft.picture ? <img src={draft.picture.url} alt="" /> : <span aria-hidden="true">{initials(draft.name) || <Image size={24} />}</span>}
                 <span className="druks-avatar__badge" aria-hidden="true"><Upload /></span>
               </button>
               <input ref={pictureInput} hidden type="file" aria-label="Picture" accept={PICTURE_TYPES.join(',')} disabled={busy} onChange={(event) => {
@@ -246,7 +246,7 @@ function AgentEditor({ agent, account, accounts, collections, harnesses, catalog
               <div className="druks-field-group ag-field"><label htmlFor="agent-name">Name</label><span className="druks-field"><input id="agent-name" required value={draft.name} placeholder="For example: Security engineer" disabled={busy} onChange={(event) => change({ name: event.target.value })} /></span></div>
               <div className="druks-field-group ag-field"><label htmlFor="agent-description">Description</label><span className="druks-field"><input id="agent-description" value={draft.description} placeholder="What it does, in one line" disabled={busy} onChange={(event) => change({ description: event.target.value })} /></span>
                 <span className="druks-field-help">{draft.description ? 'One line on what it does, so people know when to pick it. This is how Chat lists it:' : 'One line on what it does, so people know when to pick it in Chat and Slack.'}</span>
-                {draft.description && <span className="ag-listing" aria-hidden="true"><span className="druks-avatar druks-avatar--small">{draft.picture ? <img src={draft.picture.url} alt="" /> : initials || <Image size={14} />}</span><strong>{draft.name}</strong><span>{draft.description}</span></span>}
+                {draft.description && <span className="ag-listing" aria-hidden="true"><span className="druks-avatar druks-avatar--small">{draft.picture ? <img src={draft.picture.url} alt="" /> : initials(draft.name) || <Image size={14} />}</span><strong>{draft.name}</strong><span>{draft.description}</span></span>}
               </div>
             </div>
           </div>
@@ -354,7 +354,7 @@ function AgentEditor({ agent, account, accounts, collections, harnesses, catalog
                       </li>
                     ))}
                     {usageQuery.data.channelId && <li>In #{usageQuery.data.channelName}, @Druks answers as plain Druks again.</li>}
-                    <li>{payerQuery.error?.message ?? (payerQuery.data ? <>It runs on {payerQuery.data.account!.id === account.id ? 'your' : `${payerQuery.data.account!.username}'s`} {payerQuery.data.providerLabel === 'Anthropic' ? 'Claude' : 'ChatGPT'} plan, not the shared key.</> : 'Checking who pays after this change…')}</li>
+                    <li>{payerQuery.error?.message ?? (payerQuery.data ? <>It runs on {payerQuery.data.account!.id === account.id ? 'your' : `${payerQuery.data.account!.username}'s`} {subscriptionPlan(payerQuery.data.providerLabel)} plan, not the shared key.</> : 'Checking who pays after this change…')}</li>
                   </ul>
                 )}
               </div>

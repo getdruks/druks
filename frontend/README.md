@@ -122,7 +122,21 @@ Each row shows the latest eight DBOS schedule invocations, including dispatch ti
 These records exclude downstream runs. Run now calls
 `POST /api/dashboard/schedules/{kind}/run` and works while a schedule is paused.
 
-Agents at `/agents` lists the agents a person can see. New agent at
+The Agents page at `/agents` lists only the agents that you can use, admins included:
+your own agents under **Yours**, and other people's public agents under **From coworkers**.
+Search matches names and descriptions in both groups. Each group has its own
+headers. Only **From coworkers** shows the owner. Rows open the agent page.
+The row menu offers Edit and Delete to its owner or an admin.
+Empty groups stay hidden. A search with no match shows one message.
+At phone width, rows stack and names wrap.
+
+One `/api/agents` read supplies the rows, their owners, model labels, private-agent
+payers, Slack channel names, and weekly activity. The server groups the activity
+and cost reads by agent. The read returns no conversation content or participant list.
+A missing payer or Slack connection does not block the list. See
+[Talk to an agent](../docs/chat.md#talk-to-an-agent) for access and activity rules.
+
+New agent at
 `/agents/new` and Edit at `/agents/:id/edit` share `AgentEditorPage`.
 Its browser draft is keyed by account and agent. It expires when the saved agent
 changes. Only an admin changes its owner.
@@ -142,9 +156,8 @@ drafts, and what Save changes.
 An agent's name opens its page at `/agents/:id`. The page lists the schedules set
 in the agent's conversations, each with its owner and its last run and how it
 ended. See [Schedules](../docs/chat.md#schedules) for who stops one. The page
-also lists the runs the agent started, each with its cost. It shows the cost of
-this week's runs and chat turns. The week starts Monday 00:00 in the timezone of
-the viewer's account. The server calculates that total.
+also lists the runs the agent started, each with its cost, and this week's total.
+The server calculates the total under the activity rules in the Chat guide.
 
 Normal interface text uses IBM Plex Sans at 15 px. Technical values use
 IBM Plex Mono. Phone inputs use at least 16 px.
