@@ -2900,6 +2900,9 @@ First the check decides what one file can decide by itself:
   words with hyphens between them, such as `wrangler-deploy-repo`. The `name`
   of a Service file is a slug, such as `resend`. The `name` of an App file is
   a slug too, such as `peer_tracker`.
+- A Service file has at least one secret. The `name` of a secret is a slug,
+  such as `api_key`, and is in the file once. The check refuses a name that a
+  pydantic model cannot take as a field, such as `model_dump`.
 - The `name` of an instruction, of a workflow of an App file, of an input and
   of an output is a slug, such as `compare_peer`.
 
@@ -3025,13 +3028,35 @@ peer-tracker.yaml: workflows.0.steps.1.run: Line 1: ruff F401: `os` imported but
 Put the App file in `<DRUKS_DATA_DIR>/manifests/` and restart Druks. Druks reads
 every `*.yaml` file of the folder when it starts, and makes one app for each
 App file. The app has the `name`, the `icon` and the `description` of the file.
-Druks makes nothing from a Step, Service or Watcher file yet.
+Druks makes nothing from a Step or Watcher file yet.
 
 A Workflow file belongs to the installation, not to an app. Druks makes its
 workflow with the kind of the file name, such as `osv-scan-dependencies`, and
 each of its instructions with the id `<file name>.<name>`. Every account can
 use the workflow and open its runs, agent calls and artifacts. No team rule of
 an app applies to it. Settings and the dashboard do not list them yet.
+
+A Service file belongs to the installation too. Druks makes a service with the
+slug of its `name`, and with its `host` and its `description`:
+
+```yaml
+apiVersion: druks/v1
+kind: Service
+name: resend
+description: Sends the email of an app.
+host: api.resend.com
+secrets:
+  - name: api_key
+    label: API key
+    help: Create a key at resend.com/api-keys.
+```
+
+The service has a card on the Services page, with one secret field for each
+entry of `secrets`. The `label` is the title of the field, and the `help` is
+its help text. An admin pastes the secrets on the card and saves them. Like a
+service of Druks, `[services.<slug>]` in druks.toml can turn it off. Until an
+admin connects it, `druks doctor` shows it as pending. A Service file has no
+sign-in, so no field can be typed with it.
 
 Druks makes one instruction for each instruction of the file, with the id
 `<app>.<name>`, the `prompt` and the `description`. A prompt reads a value

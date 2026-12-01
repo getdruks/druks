@@ -336,6 +336,30 @@ def fields(manifest):
             "name",
             "'Resend Mail' is not a slug",
         ),
+        (
+            "resend.yaml",
+            lambda manifest: manifest["secrets"][0].update(name="api-key"),
+            "secrets.0.name",
+            "'api-key' is not a slug",
+        ),
+        (
+            "resend.yaml",
+            lambda manifest: manifest["secrets"][0].update(name="model_dump"),
+            "secrets.0.name",
+            "A pydantic model cannot take 'model_dump' as a field",
+        ),
+        (
+            "resend.yaml",
+            lambda manifest: manifest["secrets"].append({"name": "api_key"}),
+            "",
+            "The secret 'api_key' is here twice",
+        ),
+        (
+            "resend.yaml",
+            lambda manifest: manifest.update(secrets=[]),
+            "secrets",
+            "A Service file has no secret",
+        ),
     ],
 )
 def test_the_check_refuses_a_broken_copy_with_its_file_and_key(tmp_path, name, change, key, reason):
