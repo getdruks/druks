@@ -1,12 +1,14 @@
+import os
 import shutil
 import sys
+from pathlib import Path
 
 import pytest
 import yaml
 from druks import cli
 from druks.manifests.check import check_manifests
 from druks.manifests.exceptions import ManifestError
-from druks.services import Service
+from druks.services import Service, auth
 from pydantic import BaseModel, SecretStr
 
 EXAMPLES = {
@@ -64,8 +66,7 @@ workflows:
         shell: python
         secrets: [account]
       - name: review
-        person: true
-        shows: [profile]
+        ask: [profile]
       - name: publish
         uses: wrangler-deploy-repo
       - name: headline
@@ -153,7 +154,13 @@ def services(declared_services):
             account_id: str
 
     class Gmail(Service):
-        pass
+        class Authentication(auth.Authentication):
+            sign_in = auth.SignIn(
+                authorization_endpoint="https://accounts.google.com/o/oauth2/v2/auth",
+                token_endpoint="https://oauth2.googleapis.com/token",
+                identity_endpoint="https://openidconnect.googleapis.com/v1/userinfo",
+                identity_key="email",
+            )
 
 
 def write_manifest(folder, name, change=None):
@@ -169,6 +176,22 @@ def write_manifest(folder, name, change=None):
 
 def test_the_check_accepts_the_examples_of_the_plan_as_one_installation(tmp_path):
     check_manifests(write_installation(tmp_path))
+
+
+# A fake App file that has each shape of the format.
+VENDOR_REVIEW = Path(__file__).parent / "vendor-review.yaml"
+
+
+def test_the_check_accepts_an_app_file_with_each_shape_of_the_format():
+    check_manifests([VENDOR_REVIEW])
+
+
+@pytest.mark.skipif(
+    not os.environ.get("DRUKS_TEST_APP_FILE"),
+    reason="DRUKS_TEST_APP_FILE names no App file to check",
+)
+def test_the_check_accepts_the_app_file_that_druks_test_app_file_names():
+    check_manifests([Path(os.environ["DRUKS_TEST_APP_FILE"])])
 
 
 def write_installation(folder, name=None, change=None):
@@ -255,9 +278,9 @@ def fields(manifest):
         ),
         (
             "peer-tracker.yaml",
-            lambda manifest: step(manifest, "compare").update(shows=["profile"]),
-            "workflows.0.steps.0",
-            "'shows' and no 'person'",
+            lambda manifest: fields(manifest)[1].pop("type"),
+            "records.0.fields.1",
+            "The field 'profile' has no type",
         ),
         (
             "peer-tracker.yaml",
@@ -272,6 +295,12 @@ def fields(manifest):
             "'onRecordAdd' and has no 'record'",
         ),
         (
+            "peer-tracker.yaml",
+            lambda manifest: manifest["instructions"][0].pop("prompt"),
+            "instructions.0",
+            "The instruction has neither 'prompt' nor 'skills'",
+        ),
+        (
             "osv-scan-dependencies.yaml",
             lambda manifest: manifest["runs"].update(onRecordAdd=True),
             "",
@@ -279,7 +308,7 @@ def fields(manifest):
         ),
         (
             "osv-scan-dependencies.yaml",
-            lambda manifest: manifest["steps"].append({"name": "approve", "person": True}),
+            lambda manifest: manifest["steps"].append({"name": "approve", "ask": ["scan"]}),
             "",
             "a Workflow file has no record to show the question on",
         ),
@@ -357,6 +386,14 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
         ),
         (
             "peer-tracker.yaml",
+            lambda manifest: manifest["workflows"][1]["inputs"][0].update(
+                fields=[{"name": "owner"}]
+            ),
+            "workflows.1.inputs.0.fields.0",
+            "The field 'owner' has no type",
+        ),
+        (
+            "peer-tracker.yaml",
             lambda manifest: manifest["workflows"][0].update(record="Pear"),
             "workflows.0.record",
             "'Pear' names no record of the app",
@@ -418,8 +455,8 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
         ),
         (
             "peer-tracker.yaml",
-            lambda manifest: step(manifest, "review").update(shows=["url"]),
-            "workflows.0.steps.2.shows",
+            lambda manifest: step(manifest, "review").update(ask=["url"]),
+            "workflows.0.steps.2.ask",
             "'url' names a value that no input, field or earlier output gives",
         ),
         (
@@ -435,6 +472,33 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
             ),
             "workflows.0.steps.4.outputs.0.value",
             "'record.prodct.profile' names a value",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: manifest["instructions"][0].update(prompt="Use {{ run.note }}."),
+            "instructions.0.prompt",
+            "'run' names nothing. A prompt or a value reads only record, workflow and workspace.",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: manifest["instructions"][0].update(prompt="Use {{ wrokflow.brief }}."),
+            "instructions.0.prompt",
+            "'wrokflow' names nothing. A prompt or a value reads only record, workflow and "
+            "workspace.",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: fields(manifest)[3].update(type="resend"),
+            "records.0.fields.3.type",
+            "'resend' is a service that nobody signs in to",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: manifest["instructions"][0].update(
+                outputs=[{"name": "profile"}, {"name": "report", "type": "markdown"}]
+            ),
+            "instructions.0.outputs",
+            "The instruction 'compare' has 2 'markdown' outputs: 'profile' and 'report'.",
         ),
         (
             "peer-tracker.yaml",
@@ -740,6 +804,86 @@ def test_the_check_accepts_a_many_field_that_loses_no_rows(tmp_path, change):
     check_manifests(write_installation(tmp_path, "peer-tracker.yaml", change))
 
 
+def choose_the_stage_of_a_peer(manifest):
+    fields(manifest).append({"name": "stage", "choices": ["new", "watched"]})
+
+
+def give_an_input_an_optional_part(manifest):
+    manifest["workflows"][1]["inputs"].append(
+        {
+            "name": "plan",
+            "fields": [
+                {"name": "goal", "type": "text"},
+                {"name": "deadline", "type": "time", "optional": True},
+            ],
+        }
+    )
+
+
+def read_the_answers_in_a_prompt_that_two_steps_use(manifest):
+    manifest["instructions"][0]["prompt"] += (
+        "{% if workflow.answers %}{{ workflow.answers }}{% endif %}"
+    )
+    manifest["workflows"][0]["steps"].insert(3, {"name": "compare_again", "instruction": "compare"})
+
+
+def name_an_input_subject(manifest):
+    manifest["workflows"][1]["inputs"].append({"name": "subject", "type": "text"})
+
+
+def name_an_instruction_discover(manifest):
+    manifest["instructions"][0]["name"] = "discover"
+    step(manifest, "compare")["instruction"] = "discover"
+
+
+VERDICTS = {
+    "name": "verdicts",
+    "many": True,
+    "fields": [{"name": "feature", "type": "slug"}, {"name": "note", "type": "text"}],
+}
+
+
+def give_an_instruction_an_output_of_rows(manifest):
+    manifest["instructions"][0]["outputs"] = [VERDICTS]
+
+
+def give_an_unused_instruction_an_output_of_rows(manifest):
+    manifest["instructions"].append({"name": "judge", "prompt": "Judge.", "outputs": [VERDICTS]})
+
+
+def give_a_step_an_output_of_rows(manifest):
+    step(manifest, "tabulate")["outputs"] = [VERDICTS]
+
+
+def follow_skills_with_no_prompt(manifest):
+    manifest["instructions"][0] = {"name": "compare", "skills": ["pricing-research"]}
+
+
+def read_a_loop_value_in_a_prompt(manifest):
+    manifest["instructions"][0]["prompt"] = (
+        "{% for word in workflow.brief.split() %}{{ word.upper() }}{% endfor %}{{ workspace.path }}"
+    )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        follow_skills_with_no_prompt,
+        read_a_loop_value_in_a_prompt,
+        choose_the_stage_of_a_peer,
+        give_an_instruction_an_output_of_rows,
+        give_an_unused_instruction_an_output_of_rows,
+        give_a_step_an_output_of_rows,
+        name_an_input_subject,
+        name_an_instruction_discover,
+        give_an_input_an_optional_part,
+        read_the_answers_in_a_prompt_that_two_steps_use,
+    ],
+)
+def test_the_check_accepts_each_shape_of_the_format(tmp_path, change):
+    check_manifests(write_installation(tmp_path, "peer-tracker.yaml", change))
+
+
 def name_a_field_like_the_owner(manifest):
     list_features(manifest, key=True)
     manifest["records"][2]["fields"].append({"name": "peer_id", "type": "text"})
@@ -748,6 +892,22 @@ def name_a_field_like_the_owner(manifest):
 def list_features_twice(manifest):
     list_features(manifest, key=True)
     manifest["records"][1]["fields"].append({"name": "features", "type": "Feature", "many": True})
+    manifest["workflows"].append(
+        {
+            "name": "note_product",
+            "record": "Product",
+            "steps": [{"name": "note", "run": "true", "outputs": [{"name": "features"}]}],
+        }
+    )
+
+
+def test_the_check_accepts_two_records_that_list_one_record(tmp_path):
+    check_manifests(write_installation(tmp_path, "peer-tracker.yaml", list_features_twice))
+
+
+def name_a_field_like_the_second_owner(manifest):
+    list_features_twice(manifest)
+    manifest["records"][2]["fields"].append({"name": "product_id", "type": "text"})
 
 
 @pytest.mark.parametrize(
@@ -789,11 +949,11 @@ def list_features_twice(manifest):
             "name. Give the field another name.",
         ),
         (
-            list_features_twice,
-            "records.1.fields.2",
-            "The field 'features' of 'Peer' also lists the record 'Feature'. A row "
-            "belongs to one row, so one 'many' field lists a record. Remove one of the "
-            "two fields.",
+            name_a_field_like_the_second_owner,
+            "records.2.fields.2.name",
+            "A field of 'Feature' cannot take the name 'product_id'. The record 'Product' "
+            "lists 'Feature', and Druks keeps the row that holds each listed row under that "
+            "name. Give the field another name.",
         ),
     ],
 )
@@ -813,22 +973,6 @@ def inputs(manifest):
 @pytest.mark.parametrize(
     ("change", "key", "reason"),
     [
-        (
-            lambda manifest: manifest["instructions"].append(
-                {"name": "workflows", "prompt": "Look."}
-            ),
-            "instructions.1.name",
-            "An instruction cannot take the name 'workflows'. Each app of Druks has an "
-            "attribute of that name. Give the instruction another name.",
-        ),
-        (
-            lambda manifest: manifest["instructions"].append(
-                {"name": "package", "prompt": "Look."}
-            ),
-            "instructions.1.name",
-            "An instruction cannot take the name 'package'. Each app of Druks has an "
-            "attribute of that name. Give the instruction another name.",
-        ),
         (
             lambda manifest: manifest["instructions"].append(
                 {"name": "compare", "prompt": "Look."}
@@ -870,10 +1014,24 @@ def inputs(manifest):
             "such as cloudflare.",
         ),
         (
-            lambda manifest: inputs(manifest).append({"name": "subject", "type": "text"}),
+            lambda manifest: inputs(manifest).append({"name": "since", "type": "time"}),
             "workflows.0.inputs.1.name",
-            "An input cannot take the name 'subject'. Each start of a workflow has a "
-            "value of that name. Give the input another name.",
+            "An input cannot take the name 'since'. Druks gives each run the value "
+            "workflow.since. Give the input another name.",
+        ),
+        (
+            lambda manifest: inputs(manifest).append({"name": "answers", "type": "text"}),
+            "workflows.0.inputs.1.name",
+            "An input cannot take the name 'answers'. Druks gives each run the value "
+            "workflow.answers. Give the input another name.",
+        ),
+        (
+            lambda manifest: manifest["workflows"][0]["outputs"].append(
+                {"name": "brief", "type": "text"}
+            ),
+            "workflows.0.outputs.1.name",
+            "The workflow has an input and an output with the name 'brief'. Give the "
+            "output another name.",
         ),
         (
             lambda manifest: inputs(manifest)[0].pop("type"),
