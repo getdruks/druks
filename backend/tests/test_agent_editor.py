@@ -26,7 +26,7 @@ async def test_create_accepts_a_picture_and_an_admin_channel(tmp_path: Path, dru
     member = await Account.get_or_create(druks_db, "member@example.com")
     headers = {IDENTITY_HEADER: admin.username}
     monkeypatch.setattr(
-        "druks.agents.routes.list_notification_channels",
+        "druks.chat.channels.slack.channel.SlackChannel.list_rooms",
         AsyncMock(return_value=[{"id": "C1", "name": "security"}]),
     )
     with header_client(tmp_path) as client:
@@ -70,7 +70,7 @@ async def test_private_save_stops_other_accounts_schedules_and_clears_the_channe
     stopped = AsyncMock()
     monkeypatch.setattr("druks.schedules.models.DBOS.delete_schedule_async", stopped)
     monkeypatch.setattr(
-        "druks.agents.routes.list_notification_channels",
+        "druks.chat.channels.slack.channel.SlackChannel.list_rooms",
         AsyncMock(return_value=[{"id": "C1", "name": "security"}]),
     )
     with header_client(tmp_path) as client:
@@ -119,7 +119,7 @@ async def test_private_save_stops_other_accounts_schedules_and_clears_the_channe
     }
     assert forbidden.status_code == 403
     assert result.status_code == 200
-    assert result.json()["channelId"] is None
+    assert not result.json()["channelId"]
     stopped.assert_awaited_once_with(schedules[1].schedule_name)
     assert [row["id"] for row in remaining.json()["schedules"]] == [schedules[0].id]
     assert remaining.json()["conversations"] == usage.json()["conversations"]
@@ -198,7 +198,7 @@ async def test_usage_keeps_the_channel_id_when_slack_cannot_supply_its_name(
     admin = await Account.get_or_create(druks_db, "admin@example.com")
     headers = {IDENTITY_HEADER: admin.username}
     channels = AsyncMock(return_value=[{"id": "C1", "name": "security"}])
-    monkeypatch.setattr("druks.agents.routes.list_notification_channels", channels)
+    monkeypatch.setattr("druks.chat.channels.slack.channel.SlackChannel.list_rooms", channels)
     with header_client(tmp_path) as client:
         agent = client.post(
             "/api/agents", json={**AGENT, "channelId": "C1"}, headers=headers
@@ -213,7 +213,7 @@ async def test_usage_keeps_the_channel_id_when_slack_cannot_supply_its_name(
 async def test_channel_choices_are_empty_without_slack(tmp_path: Path, druks_db, monkeypatch):
     admin = await Account.get_or_create(druks_db, "admin@example.com")
     monkeypatch.setattr(
-        "druks.agents.routes.list_notification_channels",
+        "druks.chat.channels.slack.channel.SlackChannel.list_rooms",
         AsyncMock(side_effect=ServiceNotConnectedError("slack")),
     )
     with header_client(tmp_path) as client:

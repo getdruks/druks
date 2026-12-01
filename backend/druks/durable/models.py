@@ -2,7 +2,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Literal
 
 import sqlalchemy
 from dbos import DBOS, EnqueueOptions
@@ -79,7 +79,7 @@ class Run(Base):
     input_gate: Mapped[str | None] = mapped_column(default=None)
     # The structured ask the gate declared at Gate.wait(input_request=…) — the app's
     # opaque payload, surfaced by the read-side and cleared on resume beside input_gate.
-    input_request: Mapped[dict[str, Any] | None] = mapped_column(JSONB, default=None)
+    input_request: Mapped[dict | None] = mapped_column(JSONB, default=None)
     # When the run last asked for input — a historical fact (input_gate says
     # whether it's still waiting), and the one transition DBOS doesn't stamp.
     input_requested_at: Mapped[datetime | None] = mapped_column(default=None)
@@ -214,6 +214,7 @@ class Run(Base):
         )
         if kind:
             stmt = stmt.where(cls.kind == kind)
+        # ast-grep-ignore: rule-2 -- An empty list permits no workflow; None permits all.
         if kinds is not None:
             stmt = stmt.where(cls.kind.in_(kinds))
         if include_calls:
@@ -418,6 +419,7 @@ class Run(Base):
             workflow_status.c.workflow_uuid == cls.id,
             isouter=include_subjectless,
         )
+        # ast-grep-ignore: rule-2 -- An empty list permits no workflow; None permits all.
         if kinds is not None:
             driving = driving.where(cls.kind.in_(kinds))
         if not include_subjectless:
@@ -470,7 +472,7 @@ class Run(Base):
             )
         return self.created_at
 
-    async def get_ask(self) -> dict[str, Any]:
+    async def get_ask(self) -> dict:
         # The parked ask with its label and its artifact. An in-app review's ask names
         # neither — a parked run can't produce new artifacts, so the latest resolves
         # here on demand; fields the gate declared win.
@@ -503,7 +505,7 @@ class Run(Base):
         }
         await enqueue_in_transaction(self.session, options, self.id, parked_at)
 
-    async def resume(self, **fields: Any) -> None:
+    async def resume(self, **fields) -> None:
         # Answer the gate this run is parked on: send the reply to its recv topic
         # so the workflow's Gate.wait() wakes and validates it. The run binds
         # (id, gate), so a resumer needs neither — and can't target a gate the run
@@ -691,7 +693,7 @@ class AgentCall(Base, Uuid7Pk):
     # The classified failure's code, mirroring the run's failure_code.
     failure_code: Mapped[str | None] = mapped_column(default=None)
     cost_usd: Mapped[float | None]
-    cost_metadata: Mapped[dict[str, Any] | None] = mapped_column(JSONB, default=None)
+    cost_metadata: Mapped[dict | None] = mapped_column(JSONB, default=None)
     # The VM this run executed on. Resolve via the sandbox service when needed
     # and treat 404 as the host being gone.
     sandbox_host_id: Mapped[str]
@@ -843,23 +845,37 @@ class AgentCall(Base, Uuid7Pk):
         return await session.scalar(stmt) or 0.0
 
     @classmethod
-    async def get_cost_for_agent(
-        cls, session: AsyncSession, agent_id: str, *, kinds: Sequence[str], since: datetime
-    ) -> float:
-        """The agent's chat cost and run cost since ``since``. Runs must match ``kinds``."""
+    async def list_agent_costs(
+        cls,
+        session: AsyncSession,
+        agent_ids: Sequence[str],
+        *,
+        kinds: Sequence[str],
+        since: datetime,
+    ) -> dict[str, float]:
+        """Each agent's chat and run cost since ``since``. Runs must match ``kinds``."""
         # The chat models import the durable package, so this import cannot be at the top.
         from druks.chat.models import Conversation, Turn  # noqa: PLC0415
 
-        stmt = (
-            select(func.sum(cls.cost_usd))
+        runs = (
+            select(Conversation.agent_id, func.coalesce(func.sum(cls.cost_usd), 0.0))
             .join(Run, Run.id == cls.run_id)
             .join(Conversation, Conversation.id == Run.conversation_id)
-            .where(Conversation.agent_id == agent_id, Run.kind.in_(kinds), Run.created_at >= since)
+            .where(
+                Conversation.agent_id.in_(agent_ids), Run.kind.in_(kinds), Run.created_at >= since
+            )
+            .group_by(Conversation.agent_id)
         )
-        turns = select(func.sum(Turn.cost_usd)).where(
-            Turn.agent_id == agent_id, Turn.created_at >= since
+        turns = (
+            select(Turn.agent_id, func.coalesce(func.sum(Turn.cost_usd), 0.0))
+            .where(Turn.agent_id.in_(agent_ids), Turn.created_at >= since)
+            .group_by(Turn.agent_id)
         )
-        return (await session.scalar(stmt) or 0.0) + (await session.scalar(turns) or 0.0)
+        costs = dict.fromkeys(agent_ids, 0.0)
+        for statement in (runs, turns):
+            for agent_id, cost in await session.execute(statement):
+                costs[agent_id] += cost
+        return costs
 
     @classmethod
     async def list_for_run(cls, session: AsyncSession, run_id: str) -> list["AgentCall"]:
@@ -879,8 +895,10 @@ class AgentCall(Base, Uuid7Pk):
         return list(await session.scalars(stmt))
 
     async def record_cost(self, *, cost_usd: float | None, cost_metadata: dict | None) -> None:
+        # ast-grep-ignore: rule-2 -- Zero is a reported cost; None means no cost was reported.
         if cost_usd is None and not cost_metadata:
             return
+        # ast-grep-ignore: rule-2 -- Zero must replace an earlier cost too.
         if cost_usd is not None:
             self.cost_usd = cost_usd
         if cost_metadata:

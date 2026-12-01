@@ -26,7 +26,7 @@ import { useFieldState } from '../druksui/Form'
 import { HasTextFormContext, pageQueryKey } from '../druksui/pages'
 import { PageHeading } from '../components/PageHeading'
 import { useFormatters } from '../lib/preferences'
-import { zonedParts } from '../lib/format'
+import { calendarDaysSince } from '../lib/format'
 import { phaseLine } from '../lib/phase'
 import '../chat.css'
 
@@ -58,8 +58,6 @@ export function ChatPage({ id, account }: { id?: string; account: Account }) {
   const format = useFormatters()
   const draftKey = id ?? 'new'
   const conversationId = id && id !== 'new' ? id : undefined
-  const today = zonedParts(now, format.timezone)
-  const todayDate = Date.UTC(today.year, today.month - 1, today.day)
   const groups = new Map<string, ConversationSummary[]>([
     ['Pinned', []], ['Today', []], ['Yesterday', []], ['Earlier', []],
   ])
@@ -68,8 +66,7 @@ export function ChatPage({ id, account }: { id?: string; account: Account }) {
     .filter((conversation) => conversationTitle(conversation).toLowerCase().includes(search.trim().toLowerCase()))
     .sort(compareConversations)
   for (const conversation of matches) {
-    const day = zonedParts(new Date(conversation.lastMessageAt), format.timezone)
-    const daysAgo = (todayDate - Date.UTC(day.year, day.month - 1, day.day)) / 86_400_000
+    const daysAgo = calendarDaysSince(new Date(conversation.lastMessageAt), format.timezone, now)
     let group: string
     if (conversation.isPinned) group = 'Pinned'
     else if (daysAgo === 0) group = 'Today'
@@ -173,7 +170,6 @@ export function ChatPage({ id, account }: { id?: string; account: Account }) {
       <ConversationThread
         key={draftKey}
         id={conversationId}
-        account={account}
         summary={openConversation}
         onPin={togglePinned}
         pinPending={pin.isPending}
@@ -217,9 +213,8 @@ function OnboardingProgress({ stepsDone }: { stepsDone: number }) {
   </div>
 }
 
-function ConversationThread({ id, account, summary, onPin, pinPending, draft, onDraft, agentId, onAgent, onCreated }: {
+function ConversationThread({ id, summary, onPin, pinPending, draft, onDraft, agentId, onAgent, onCreated }: {
   id?: string
-  account: Account
   summary?: ConversationSummary
   onPin: (conversation: ConversationSummary) => void
   pinPending: boolean
@@ -243,8 +238,7 @@ function ConversationThread({ id, account, summary, onPin, pinPending, draft, on
   // Only Set up Druks shows the steps, so no other thread reads the identity.
   const identity = useQuery({ queryKey: ['identity'], queryFn: identityApi.me, enabled: Boolean(state.conversation?.isOnboarding) })
   const agents = useQuery({ queryKey: ['agents'], queryFn: api.agents, enabled: !id })
-  // An admin sees every agent. Only its owner talks to a private agent.
-  const talkableAgents = (agents.data ?? []).filter((agent) => !agent.isPrivate || agent.ownerId === account.id)
+  const talkableAgents = agents.data ?? []
   const chosenAgent = talkableAgents.find((agent) => agent.id === agentId)
   // A run's state sends no events. The page reads its active runs again.
   const activeRuns = useQuery({ queryKey: ['chat', 'active-runs', id], queryFn: () => chatApi.listActiveRuns(id!), enabled: Boolean(id), refetchInterval: 2_000 })

@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
@@ -54,6 +55,23 @@ class AgentPayerResponse(Schema):
     billing: str
     provider_label: str
     account: AccountResponse | None
+
+
+class AgentActivityResponse(Schema):
+    model_config = ConfigDict(from_attributes=True)
+
+    runs: int
+    cost_usd: float
+    people: int
+    last_ask_at: datetime | None
+
+
+class AgentListResponse(AgentResponse):
+    owner: AccountResponse
+    model_label: str
+    activity: AgentActivityResponse
+    payer: AgentPayerResponse | None
+    channel_name: str | None
 
 
 class AgentConversationResponse(Schema):

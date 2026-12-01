@@ -1,5 +1,8 @@
+from collections.abc import Sequence
+from datetime import datetime
+
 import sqlalchemy
-from sqlalchemy import ForeignKey, select
+from sqlalchemy import ForeignKey, func, literal, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
@@ -7,8 +10,10 @@ from sqlalchemy.orm import Mapped, mapped_column
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.agents.constants import PICTURE_CONTENT_TYPES
-from druks.chat.models import Conversation
+from druks.chat.enums import MessageRole
+from druks.chat.models import Conversation, Message
 from druks.core.models import Uuid7Pk
+from druks.durable.models import AgentCall, Run
 from druks.exceptions import ObjectNotFound, PermissionDenied, ValidationError
 from druks.files import File, FileField
 from druks.files.models import FileRecord
@@ -25,7 +30,7 @@ from druks.user_settings.models import InstallationSettings
 
 class Agent(Model, Uuid7Pk):
     """An agent a person saves with its own instructions, skills, harness and model.
-    Only its owner and the admins see a private agent."""
+    Its owner can use it. Everyone can use it when it is public."""
 
     __tablename__ = "agents"
 
@@ -45,7 +50,11 @@ class Agent(Model, Uuid7Pk):
     @classmethod
     async def list_for_account(cls, session: AsyncSession, account: Account) -> list["Agent"]:
         return list(
-            await session.scalars(select(cls).where(cls._for_account(account)).order_by(cls.name))
+            await session.scalars(
+                select(cls)
+                .where(sqlalchemy.or_(cls.is_private.is_(False), cls.owner_id == account.id))
+                .order_by(cls.name)
+            )
         )
 
     @classmethod
@@ -53,7 +62,12 @@ class Agent(Model, Uuid7Pk):
         cls, session: AsyncSession, agent_id: str, account: Account
     ) -> "Agent":
         agent = await session.scalar(
-            select(cls).where(cls.id == agent_id, cls._for_account(account))
+            select(cls).where(
+                cls.id == agent_id,
+                sqlalchemy.or_(
+                    account.is_admin, cls.is_private.is_(False), cls.owner_id == account.id
+                ),
+            )
         )
         if agent:
             return agent
@@ -234,6 +248,60 @@ class Agent(Model, Uuid7Pk):
             "schedules": await Schedule.list_for_agent(session, self.id),
         }
 
+    @classmethod
+    async def list_activity(
+        cls,
+        session: AsyncSession,
+        agent_ids: Sequence[str],
+        *,
+        kinds: Sequence[str],
+        since: datetime,
+    ) -> dict[str, dict]:
+        """Counts and the last ask since ``since``, without conversation content.
+        A person asks with a non-internal user message or a run of a usable workflow."""
+        runs = (
+            select(
+                Conversation.agent_id, Run.account_id, Run.created_at, literal(True).label("is_run")
+            )
+            .join(Conversation, Conversation.id == Run.conversation_id)
+            .where(
+                Conversation.agent_id.in_(agent_ids), Run.kind.in_(kinds), Run.created_at >= since
+            )
+        )
+        messages = (
+            select(
+                Conversation.agent_id,
+                Conversation.account_id,
+                Message.created_at,
+                literal(False).label("is_run"),
+            )
+            .join(Message, Message.conversation_id == Conversation.id)
+            .where(
+                Conversation.agent_id.in_(agent_ids),
+                Message.role == MessageRole.USER,
+                Message.is_internal.is_(False),
+                Message.created_at >= since,
+            )
+        )
+        asks = messages.union_all(runs).subquery()
+        costs = await AgentCall.list_agent_costs(session, agent_ids, kinds=kinds, since=since)
+        activity = {
+            agent_id: {"runs": 0, "people": 0, "last_ask_at": None, "cost_usd": costs[agent_id]}
+            for agent_id in agent_ids
+        }
+        for row in await session.execute(
+            select(
+                asks.c.agent_id,
+                func.count().filter(asks.c.is_run).label("runs"),
+                func.count(sqlalchemy.distinct(asks.c.account_id)).label("people"),
+                func.max(asks.c.created_at).label("last_ask_at"),
+            ).group_by(asks.c.agent_id)
+        ):
+            activity[row.agent_id].update(
+                runs=row.runs, people=row.people, last_ask_at=row.last_ask_at
+            )
+        return activity
+
     @property
     def picture_url(self) -> str | None:
         """The address a channel's servers fetch the picture from, with no sign-in."""
@@ -269,13 +337,6 @@ class Agent(Model, Uuid7Pk):
         """The picked skills that are still enabled in Settings → Skills."""
         enabled = {skill.name for skill in await Skill.list_enabled(session)}
         return [name for name in self.skills if name in enabled]
-
-    @classmethod
-    def _for_account(cls, account: Account) -> sqlalchemy.ColumnElement[bool]:
-        """The agents the account sees: an admin sees every agent."""
-        if account.is_admin:
-            return sqlalchemy.true()
-        return sqlalchemy.or_(cls.is_private.is_(False), cls.owner_id == account.id)
 
     async def _build_config(
         self, session: AsyncSession, *, account_id: str | None, billing: str

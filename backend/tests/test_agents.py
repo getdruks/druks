@@ -29,12 +29,12 @@ async def test_a_member_creates_an_agent_and_owns_it(tmp_path: Path, druks_db):
     headers = {IDENTITY_HEADER: member.username}
 
     with header_client(tmp_path) as client:
-        created = client.post("/api/agents", json=AGENT, headers=headers)
+        created = client.post("/api/agents", json={**AGENT, "isPrivate": True}, headers=headers)
         listed = client.get("/api/agents", headers=headers)
 
     assert created.status_code == 201
     assert created.json()["ownerId"] == member.id
-    assert listed.json() == [created.json()]
+    assert [agent["id"] for agent in listed.json()] == [created.json()["id"]]
 
 
 async def test_agent_names_are_unique_in_any_case(tmp_path: Path, druks_db):
@@ -89,6 +89,7 @@ async def test_another_member_cannot_see_or_change_a_private_agent(tmp_path: Pat
         update = {**AGENT, "ownerId": owner.id, "channelId": None, "picture": None}
         private_url = f"/api/agents/{private['id']}"
         public_url = f"/api/agents/{public['id']}"
+        opened_by_admin = client.get(private_url, headers={IDENTITY_HEADER: admin.username})
         private_requests = [
             client.get(private_url, headers=other_headers),
             client.put(private_url, json=update, headers=other_headers),
@@ -108,7 +109,8 @@ async def test_another_member_cannot_see_or_change_a_private_agent(tmp_path: Pat
         deleted_by_owner = client.delete(private_url, headers=owner_headers)
 
     assert [agent["id"] for agent in listed_by_other.json()] == [public["id"]]
-    assert {agent["id"] for agent in listed_by_admin.json()} == {private["id"], public["id"]}
+    assert [agent["id"] for agent in listed_by_admin.json()] == [public["id"]]
+    assert opened_by_admin.json()["id"] == private["id"]
     assert [response.status_code for response in private_requests] == [404] * 6
     assert [response.status_code for response in public_requests] == [403, 403]
     assert deleted_by_owner.status_code == 204
@@ -154,7 +156,7 @@ async def test_only_an_admin_gives_an_agent_a_channel_the_bot_is_in(
     tmp_path: Path, druks_db, monkeypatch
 ):
     channels = AsyncMock(return_value=[{"id": "C1", "name": "security"}])
-    monkeypatch.setattr("druks.agents.routes.list_notification_channels", channels)
+    monkeypatch.setattr("druks.chat.channels.slack.channel.SlackChannel.list_rooms", channels)
     admin = await Account.get_or_create(druks_db, "admin@example.com")
     owner = await Account.get_or_create(druks_db, "owner@example.com")
 
@@ -183,7 +185,7 @@ async def test_only_an_admin_gives_an_agent_a_channel_the_bot_is_in(
 
 async def test_a_channel_has_one_agent_and_only_a_public_one(tmp_path: Path, druks_db, monkeypatch):
     monkeypatch.setattr(
-        "druks.agents.routes.list_notification_channels",
+        "druks.chat.channels.slack.channel.SlackChannel.list_rooms",
         AsyncMock(
             return_value=[{"id": "C1", "name": "security"}, {"id": "C2", "name": "releases"}]
         ),

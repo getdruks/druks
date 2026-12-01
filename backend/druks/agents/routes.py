@@ -1,4 +1,6 @@
 import logging
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import AwareDatetime
@@ -11,6 +13,7 @@ from druks.agents import schemas
 from druks.agents.models import Agent
 from druks.api.dependencies import SessionDep
 from druks.api.schemas import ScheduledRun
+from druks.chat.channels.slack.channel import SlackChannel
 from druks.durable.dbos_state import latest_invocations
 from druks.durable.models import AgentCall, Run
 from druks.durable.reads import get_run_response
@@ -19,7 +22,7 @@ from druks.exceptions import PermissionDenied, ValidationError
 from druks.files import File
 from druks.files.routes import get_file
 from druks.harnesses.exceptions import HarnessError
-from druks.notifications.services import list_notification_channels
+from druks.harnesses.models import ProviderCatalog
 from druks.schedules.models import Schedule
 from druks.schedules.schemas import AgentScheduleResponse
 from druks.services.exceptions import ServiceNotConnectedError
@@ -39,11 +42,55 @@ async def require_agent_editor(
         raise PermissionDenied("Only the agent's owner or an admin can change it.")
 
 
-@router.get("", response_model=list[schemas.AgentResponse], response_model_by_alias=True)
+@router.get("", response_model=list[schemas.AgentListResponse], response_model_by_alias=True)
 async def list_agents(
     session: SessionDep, account: Account = Depends(current_session_account)
-) -> list[Agent]:
-    return await Agent.list_for_account(session, account)
+) -> list[dict]:
+    agents = await Agent.list_for_account(session, account)
+    now = datetime.now(ZoneInfo(account.timezone))
+    since = (now - timedelta(days=now.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
+    kinds = await account.list_usable_kinds()
+    activity = await Agent.list_activity(
+        session, [agent.id for agent in agents], kinds=kinds, since=since
+    )
+    owners = {
+        owner.id: owner
+        for owner in await session.scalars(
+            select(Account).where(Account.id.in_([agent.owner_id for agent in agents]))
+        )
+    }
+    labels = {}
+    for catalog in await ProviderCatalog.list_all(session):
+        labels.update({model["id"]: model["label"] for model in catalog.models})
+    channels = {}
+    if any(agent.channel_id for agent in agents):
+        try:
+            channels = {
+                channel["id"]: channel["name"] for channel in await SlackChannel.list_rooms()
+            }
+        except ServiceNotConnectedError:
+            pass
+        except Exception:
+            logger.warning("Could not read the agents' Slack channel names", exc_info=True)
+    rows = []
+    for agent in agents:
+        payer = None
+        if agent.is_private:
+            try:
+                payer = await agent.get_payer(session)
+            except (HarnessError, ValidationError):
+                logger.warning("Could not read the agent's payer: %s", agent.id, exc_info=True)
+        rows.append(
+            {
+                **schemas.AgentResponse.model_validate(agent).model_dump(),
+                "owner": owners[agent.owner_id],
+                "model_label": labels.get(agent.model, agent.model.partition("/")[2]),
+                "activity": activity[agent.id],
+                "payer": payer,
+                "channel_name": channels.get(agent.channel_id),
+            }
+        )
+    return rows
 
 
 @router.post(
@@ -62,7 +109,7 @@ async def create_agent(
 
 
 async def check_channel(channel_id: str) -> None:
-    if channel_id not in [channel["id"] for channel in await list_notification_channels()]:
+    if channel_id not in [channel["id"] for channel in await SlackChannel.list_rooms()]:
         raise HTTPException(
             status_code=422,
             detail=f"The bot is not in {channel_id}. Invite it to the channel first.",
@@ -97,7 +144,7 @@ async def list_agent_channels(
     session: SessionDep, account: Account = Depends(current_session_account)
 ) -> list[dict]:
     try:
-        channels = await list_notification_channels()
+        channels = await SlackChannel.list_rooms()
     except ServiceNotConnectedError:
         channels = []
     agents = {
@@ -131,7 +178,7 @@ async def get_agent_usage(
     channel_name = None
     if agent.channel_id:
         try:
-            channels = await list_notification_channels()
+            channels = await SlackChannel.list_rooms()
         except Exception:
             logger.warning("Could not read the agent's Slack channel name", exc_info=True)
             channels = []
@@ -210,11 +257,10 @@ async def get_agent_cost(
     account: Account = Depends(current_session_account),
 ) -> schemas.AgentCostResponse:
     agent = await Agent.get_for_account(session, agent_id, account)
-    return schemas.AgentCostResponse(
-        cost_usd=await AgentCall.get_cost_for_agent(
-            session, agent.id, kinds=await account.list_usable_kinds(), since=since
-        )
+    costs = await AgentCall.list_agent_costs(
+        session, [agent.id], kinds=await account.list_usable_kinds(), since=since
     )
+    return schemas.AgentCostResponse(cost_usd=costs[agent.id])
 
 
 @router.put(
