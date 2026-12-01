@@ -1,5 +1,5 @@
 """Make the Python classes of a manifest file: its tables, the contracts of its
-instructions and its workflows."""
+instructions, its workflows and its service."""
 
 import importlib.util
 import sys
@@ -16,6 +16,7 @@ from sqlalchemy.types import TypeDecorator
 from druks import models, registry
 from druks.apps import App
 from druks.durable import FatalError
+from druks.services import Service
 from druks.workflows import Instruction, InstructionOutput, Workflow
 
 from . import schemas
@@ -113,6 +114,31 @@ def declare_workflow_file(manifest: schemas.Workflow, step_files: dict[str, sche
     for name, instruction in instructions.items():
         instruction.register(registry.instruction_registry, f"{manifest.name}.{name}")
     declare_workflow(manifest, records={}, attributes={"app": ""})
+
+
+def declare_service(manifest: schemas.Service) -> None:
+    """Make the Service class of a Service file. Its card has one secret field for each
+    secret of the file. The class is in the module ``druks_manifest_<name>``, which is
+    only a name, so the check tells it from a service that Python defines."""
+    settings = pydantic.create_model(
+        "Settings",
+        **{
+            secret.name: (
+                pydantic.SecretStr,
+                pydantic.Field(title=secret.label, description=secret.help),
+            )
+            for secret in manifest.secrets
+        },
+    )
+    type(
+        manifest.name,
+        (Service,),
+        {
+            "__module__": f"druks_manifest_{manifest.name}",
+            "Settings": settings,
+            **manifest.model_dump(include={"host", "description"}, exclude_none=True),
+        },
+    )
 
 
 def declare_records(app: type[App], manifest: schemas.App) -> None:
