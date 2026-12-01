@@ -164,12 +164,16 @@ class Field(Entry):
 
     @field_validator("name")
     @classmethod
-    def refuse_status(cls, name: str) -> str:
-        if name == "status":
+    def refuse_a_name_that_druks_keeps(cls, name: str) -> str:
+        # Druks shows ``key`` for the row on each screen, run and event, and ``status``
+        # is the state of the latest run of the row.
+        if name in {"id", "key", "status", "created_at", "updated_at"}:
             raise PydanticCustomError(
                 "reserved_name",
-                "A field cannot take the name 'status'. It is the state of the latest "
-                "run of a record. Give the field another name.",
+                "A field cannot take the name '{name}'. Druks keeps the names id, key, "
+                "status, created_at and updated_at for its own values of a record. Give "
+                "the field another name.",
+                {"name": name},
             )
         return name
 
