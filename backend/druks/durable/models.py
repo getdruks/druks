@@ -846,9 +846,9 @@ class AgentCall(Base, Uuid7Pk):
     async def get_cost_for_agent(
         cls, session: AsyncSession, agent_id: str, *, kinds: Sequence[str], since: datetime
     ) -> float:
-        """The cost of the agent's runs of ``kinds`` that started at or after ``since``."""
+        """The agent's chat cost and run cost since ``since``. Runs must match ``kinds``."""
         # The chat models import the durable package, so this import cannot be at the top.
-        from druks.chat.models import Conversation  # noqa: PLC0415
+        from druks.chat.models import Conversation, Turn  # noqa: PLC0415
 
         stmt = (
             select(func.sum(cls.cost_usd))
@@ -856,7 +856,10 @@ class AgentCall(Base, Uuid7Pk):
             .join(Conversation, Conversation.id == Run.conversation_id)
             .where(Conversation.agent_id == agent_id, Run.kind.in_(kinds), Run.created_at >= since)
         )
-        return await session.scalar(stmt) or 0.0
+        turns = select(func.sum(Turn.cost_usd)).where(
+            Turn.agent_id == agent_id, Turn.created_at >= since
+        )
+        return (await session.scalar(stmt) or 0.0) + (await session.scalar(turns) or 0.0)
 
     @classmethod
     async def list_for_run(cls, session: AsyncSession, run_id: str) -> list["AgentCall"]:

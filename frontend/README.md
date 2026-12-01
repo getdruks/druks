@@ -133,8 +133,8 @@ An agent's name opens its page at `/agents/:id`. The page lists the schedules se
 in the agent's conversations, each with its owner and its last run and how it
 ended. See [Schedules](../docs/chat.md#schedules) for who stops one. The page
 also lists the runs the agent started, each with its cost. It shows the cost of
-this week's runs, from Monday 00:00 in the timezone of the viewer's account. The
-server calculates that total.
+this week's runs and chat turns. The week starts Monday 00:00 in the timezone of
+the viewer's account. The server calculates that total.
 
 Normal interface text uses IBM Plex Sans at 15 px. Technical values use
 IBM Plex Mono. Phone inputs use at least 16 px.

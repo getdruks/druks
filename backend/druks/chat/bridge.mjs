@@ -23,7 +23,7 @@ function conversationRoot(id) {
 function readState(directory) {
   const filename = path.join(directory, "state.json");
   if (fs.existsSync(filename)) return JSON.parse(fs.readFileSync(filename, "utf8"));
-  return { status: "missing", sequence: 0, messageId: "", sessionId: "", harness: "", epoch: randomUUID(), archivePath: "", error: "" };
+  return { status: "missing", sequence: 0, messageId: "", sessionId: "", harness: "", model: "", adapterModel: "", sessionFiles: [], tokenFiles: [], epoch: randomUUID(), archivePath: "", error: "", cost: 0, costBefore: 0, usage: {}, usageBefore: {} };
 }
 
 // An adapter can repeat a whole file in rawOutput, content and _meta of a tool call.
@@ -71,6 +71,9 @@ class Conversation {
 
   append(notification) {
     const update = notification.update;
+    if (update.sessionUpdate === "usage_update" && update.cost?.currency === "USD") {
+      this.state.cost = update.cost.amount;
+    }
     if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
       notification.update = JSON.parse(JSON.stringify(update, shorten));
     }
@@ -86,10 +89,36 @@ class Conversation {
   }
 
   beginTurn(messageId, status, stopReason) {
-    Object.assign(this.state, { messageId, status, stopReason, archivePath: "", error: "" });
+    const usageBefore = Object.keys(this.state.usage).length ? this.state.usage : this.readUsage();
+    Object.assign(this.state, { messageId, status, stopReason, archivePath: "", error: "", costBefore: this.state.cost, usage: {}, usageBefore });
     this.events = [];
     fs.writeFileSync(this.eventsFile, "", { mode: 0o600 });
     this.save();
+  }
+
+  readUsage() {
+    const usage = {};
+    for (const file of fs.globSync(this.state.tokenFiles)) {
+      let belongs = false;
+      let model = this.state.adapterModel;
+      let tokens;
+      for (const line of fs.readFileSync(file, "utf8").split("\n")) {
+        let event;
+        try { event = JSON.parse(line); }
+        catch { continue; }
+        if (event.type === "session_meta") {
+          belongs = event.payload.id === this.state.sessionId
+            || event.payload.source?.subagent?.thread_spawn?.parent_thread_id === this.state.sessionId;
+          if (!belongs) break;
+        } else if (event.type === "turn_context") {
+          model = event.payload.model;
+        } else if (event.payload?.type === "token_count" && event.payload.info?.total_token_usage) {
+          tokens = event.payload.info.total_token_usage;
+        }
+      }
+      if (belongs && tokens) usage[path.relative(home, file)] = { model, tokens };
+    }
+    return usage;
   }
 
   async configure(connection, request, configOptions) {
@@ -97,10 +126,11 @@ class Conversation {
     await connection.setSessionMode({ sessionId, modeId: request.mode });
     // The session opened on its model through the harness's session setup. The model
     // option takes only the models the CLI lists, so it switches a live session and no more.
-    if (request.model !== this.state.model) {
+    if (request.model !== this.state.adapterModel) {
       ({ configOptions } = await connection.setSessionConfigOption({ sessionId, configId: request.options.model, value: request.model }));
-      this.state.model = request.model;
+      this.state.adapterModel = request.model;
     }
+    this.state.model = request.configuredModel;
     this.configOptions = configOptions;
     // The adapter offers effort and fast mode only for models that support them.
     const offered = new Set(configOptions.map(option => option.id));
@@ -143,6 +173,7 @@ class Conversation {
       // A conversation that moved to another harness starts a fresh session; Postgres keeps its messages.
       if (saved.harness === request.harness) {
         this.state.sessionId = saved.sessionId;
+        this.state.cost = saved.cost;
         fs.cpSync(path.join(restored, "files"), home, { recursive: true });
       }
     }
@@ -176,6 +207,7 @@ class Conversation {
         this.connection = undefined;
         if (this.state.status === "running") {
           this.state.status = this.state.stopReason === "cancelled" ? "cancelled" : "interrupted";
+          this.state.usage = this.readUsage();
           this.save();
         }
       }
@@ -204,12 +236,13 @@ class Conversation {
         : await connection.newSession(setup);
       this.state.sessionId ||= session.sessionId;
       this.state.harness = request.harness;
-      this.state.model = request.model;
+      this.state.adapterModel = request.model;
       await this.configure(connection, request, session.configOptions ?? []);
       this.connection = connection;
       this.child = child;
       this.setup = request.setup;
-      this.sessionFiles = request.sessionFiles;
+      this.state.sessionFiles = request.sessionFiles;
+      this.state.tokenFiles = request.tokenFiles ?? [];
       this.state.status = "idle";
       this.save();
     } catch (error) {
@@ -223,11 +256,12 @@ class Conversation {
     const files = path.join(directory, "files");
     fs.rmSync(directory, { recursive: true, force: true });
     fs.mkdirSync(files, { recursive: true });
-    const patterns = this.sessionFiles.map(pattern => pattern.replaceAll("{sessionId}", this.state.sessionId));
+    const patterns = this.state.sessionFiles.map(pattern => pattern.replaceAll("{sessionId}", this.state.sessionId));
     const matched = fs.globSync(patterns);
     if (matched.length === 0) throw new Error("The session files are missing.");
-    for (const file of matched) fs.cpSync(file, path.join(files, path.relative(home, file)), { recursive: true });
-    fs.writeFileSync(path.join(directory, "session.json"), JSON.stringify({ sessionId: this.state.sessionId, harness: this.state.harness }));
+    const tokenFiles = Object.keys(this.readUsage()).map(file => path.join(home, file));
+    for (const file of new Set([...matched, ...tokenFiles])) fs.cpSync(file, path.join(files, path.relative(home, file)), { recursive: true });
+    fs.writeFileSync(path.join(directory, "session.json"), JSON.stringify({ sessionId: this.state.sessionId, harness: this.state.harness, cost: this.state.cost }));
     const archivePath = path.join(this.root, "session.tar.gz");
     await execute("tar", ["-czf", archivePath + ".tmp", "-C", directory, "session.json", "files"]);
     fs.renameSync(archivePath + ".tmp", archivePath);
@@ -264,6 +298,7 @@ class Conversation {
         this.state.error = String(error?.data?.details ?? error?.message ?? error);
       } finally {
         clearTimeout(timer);
+        this.state.usage = this.readUsage();
         this.save();
       }
     })();
@@ -344,6 +379,7 @@ server.listen(Number(process.argv[2]), "127.0.0.1", () => {
       const conversation = new Conversation(entry.name);
       if (conversation.state.status === "running") {
         conversation.state.status = conversation.state.stopReason === "cancelled" ? "cancelled" : "interrupted";
+        conversation.state.usage = conversation.readUsage();
         conversation.save();
       }
       sessions.set(entry.name, conversation);

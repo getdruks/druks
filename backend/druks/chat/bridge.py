@@ -99,10 +99,13 @@ class Bridge:
                 event["notification"] = notification.model_dump(by_alias=True, exclude_unset=True)
         return events
 
-    async def reply(self, conversation_id: str, message_id: str) -> tuple[str, list[dict]]:
-        """The turn's reply text and the tool calls it made."""
+    async def reply(
+        self, conversation_id: str, message_id: str, *, status: dict
+    ) -> tuple[str, list[dict], float | None]:
+        """The turn's text, tool calls, and reported cost in dollars, when supplied."""
         body = ""
         tools: dict[str, dict] = {}
+        cost_usd = None
         after = 0
         while events := await self.events(conversation_id, after):
             for event in events:
@@ -122,5 +125,11 @@ class Bridge:
                                 if value is not None or key in ("rawInput", "rawOutput")
                             }
                         )
+                    elif (
+                        kind == "usage_update"
+                        and (cost := update.get("cost"))
+                        and cost["currency"] == "USD"
+                    ):
+                        cost_usd = cost["amount"] - status["costBefore"]
             after = events[-1]["sequence"]
-        return body, list(tools.values())
+        return body, list(tools.values()), cost_usd

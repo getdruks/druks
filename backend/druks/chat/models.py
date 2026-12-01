@@ -112,6 +112,59 @@ class Message(Base, Uuid7Pk):
         return bool(result.scalar_one_or_none())
 
 
+class Turn(Base):
+    """A chat turn, keyed by its message. The creation time is when the turn ended."""
+
+    __tablename__ = "chat_turns"
+    __table_args__ = (
+        Index("chat_turns_conversation_idx", "conversation_id", "created_at"),
+        Index("chat_turns_agent_idx", "agent_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(
+        ForeignKey("chat_messages.id", ondelete="CASCADE"), primary_key=True
+    )
+    conversation_id: Mapped[str] = mapped_column(
+        ForeignKey("chat_conversations.id", ondelete="CASCADE")
+    )
+    agent_id: Mapped[str | None] = mapped_column(ForeignKey("agents.id", ondelete="SET NULL"))
+    account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"))
+    model: Mapped[str]
+    cost_usd: Mapped[float]
+    created_at: Mapped[datetime]
+
+    @classmethod
+    def record(
+        cls,
+        session: AsyncSession,
+        *,
+        conversation: "Conversation",
+        message: Message,
+        status: dict,
+        cost_usd: float | None,
+    ) -> None:
+        # Harness providers import the chat models through notifications.
+        from druks.harnesses.registry import get_harness  # noqa: PLC0415
+
+        if cost_usd is None:  # ast-grep-ignore: rule-2
+            cost_usd = 0.0
+            if status["usage"]:
+                cost_usd = get_harness(status["harness"]).get_token_cost(
+                    status["usage"], before=status["usageBefore"]
+                )
+        session.add(
+            cls(
+                id=message.id,
+                conversation_id=conversation.id,
+                agent_id=conversation.agent_id,
+                account_id=conversation.account_id,
+                model=status["model"],
+                cost_usd=cost_usd,
+                created_at=cls.utc_now(),
+            )
+        )
+
+
 class Conversation(Base, Uuid7Pk):
     __tablename__ = "chat_conversations"
     __table_args__ = (
