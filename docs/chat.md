@@ -183,32 +183,42 @@ messages. **Latest message** returns to the bottom.
 ## Questions
 
 The agent can ask you a question with two to four short choices, or with a
-[form](#forms) of fields. It calls `chat_ask` during its turn. The call
-returns at once. The agent does not wait for your answer. `chat_ask` is a tool of
+[form](#forms) of fields. Each choice has a label. It can also have a description of
+one line that says what the choice means. The agent calls `chat_ask` during its turn.
+The call returns at once. The agent does not wait for your answer. `chat_ask` is a tool of
 the Druks toolkit. The agent of an operator has it, on the web and on each
 channel. The agents of a public WhatsApp number have only the tools that their Bot
 names. They do not have it.
 
 When the turn ends, Druks sends the question after the agent's reply:
 
-- In the web chat, the question shows under the reply, with a button for each
-  choice. A form shows an input for each field and one **Submit** button. The question
-  stays out of the reply's text.
+- In the web chat, the question shows at the end of the reply, after its text and its
+  blocks. Each choice is a numbered row with its description. The last row is
+  **Other**, where you write an answer of your own. A form shows an input for each
+  field and one **Submit** button. The question stays out of the reply's text.
 - In Slack, the reply, the question, and a button for each choice come in one
-  message. A form comes the same way, with an input for each field and a
-  **Submit** button. Druks cuts the end of a reply that is too long for one
-  message. The question, the buttons, and the inputs stay whole.
-- In WhatsApp and GitHub, the reply ends with the question. Its choices or fields
-  follow as a numbered list, with the options of a field below the field. Answer
-  with a number or in your own words. The agent reads your message as your answer.
+  message. A button shows only the label of its choice. A form comes the same way,
+  with an input for each field and a **Submit** button. Druks cuts the end of a reply
+  that is too long for one message. The question, the buttons, and the inputs stay
+  whole.
+- In WhatsApp and GitHub, the reply ends with the question. Its choices, each with
+  its description, or its fields follow as a numbered list, with the options of a
+  field below the field. Answer with a number or in your own words. The agent reads
+  your message as your answer.
 
-In the web chat, when you select a button, its choice is your next message, as if
-you wrote it. You can also write your answer in the message field. The agent reads one
-message in each turn. Your answer is your next message after the one that
-started the turn. You can send it while the agent replies. It then waits as
-**Queued**. The reply then shows the question with your answer in place of
-the buttons. A message that Druks writes for the agent answers nothing. The page
-finds the answer in the saved messages. A reload shows the same answer.
+In the web chat, select a row to answer with the label of its choice. Click the row,
+or press its number. You can also move between the rows with the up and down arrow
+keys, then press Enter. To answer in your own words, write in **Other** and press
+Enter, or write your answer in the message field. Your answer is your next message, as
+if you wrote it in the message field, and it starts the agent's next turn. The keys work
+while the focus is in the question. A question takes the focus when it shows, unless
+you are writing in the message field.
+
+The agent reads one message in each turn. Your answer is your next message after the
+one that started the turn. You can send it while the agent replies. It then waits as
+**Queued**. The reply then shows the question with your answer in place of the rows.
+A message that Druks writes for the agent answers nothing. The page finds the answer in
+the saved messages. A reload shows the same answer.
 
 In Slack, when you select a button, its choice reaches the agent as your next
 message. The message then shows your choice in place of the buttons. Only the

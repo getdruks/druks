@@ -85,8 +85,16 @@
 .chat-plan li[data-state="completed"] .chat-plan-status { color: var(--druks-color-status-success); }
 /* An app page gives the dashboard's fields their control height. The chat is not an app page. */
 .chat-question { --dui-control-height: 36px; display: flex; flex-direction: column; gap: 12px; max-width: 75ch; min-width: 0; padding: 14px 16px; border: 1px solid var(--druks-color-border-default); border-radius: 6px; background: var(--druks-color-surface); overflow-wrap: anywhere; }
-.chat-question-choices { display: flex; flex-wrap: wrap; gap: 8px; }
-.chat-question-choices > .druks-button { flex-shrink: 1; max-width: 100%; white-space: normal; }
+.chat-question-choices { display: grid; gap: var(--druks-spacing-content-gap); margin: 0; padding: 0; list-style: none; }
+.chat-question-choices > li { display: grid; min-width: 0; }
+.chat-question-choice, .chat-question-other { border-color: var(--druks-color-border-default); }
+.chat-question-choice:focus, .chat-question-other:focus-within { border-color: var(--druks-color-border-control); }
+.chat-question-choice.druks-button { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; gap: var(--druks-spacing-step-1) var(--druks-spacing-step-3); padding-block: var(--druks-spacing-step-3); line-height: var(--druks-typography-content-line-height); text-align: start; white-space: normal; }
+.chat-question-choice:focus { background: var(--druks-color-selection-surface); }
+.chat-question-other { gap: var(--druks-spacing-step-3); }
+.chat-question-number { color: var(--druks-color-text-tertiary); font-variant-numeric: tabular-nums; }
+.chat-question-description { grid-column: 2; color: var(--druks-color-text-secondary); font-weight: var(--druks-typography-field-weight); }
+.chat-question-keys { margin: 0; padding-top: var(--druks-spacing-step-3); border-top: var(--druks-size-border-width) solid var(--druks-color-border-default); color: var(--druks-color-text-tertiary); font-size: var(--druks-typography-meta-size); text-align: end; }
 .chat-question-form { display: flex; flex-direction: column; align-items: flex-start; }
 .chat-question-form .dui-field { align-self: stretch; }
 .chat-question-answer { display: flex; flex-direction: column; gap: 6px; padding-left: 12px; border-left: 2px solid var(--druks-color-border-default); }

@@ -506,7 +506,8 @@ describe('Chat page', () => {
 })
 
 describe('Chat questions', () => {
-  const choices: Question = { question: 'Which database?', choices: ['Postgres', 'MySQL'], fields: [] }
+  const choices: Question = { question: 'Which database?', choices: [{ label: 'Postgres', description: 'The database the team runs.' }, { label: 'MySQL', description: '' }], fields: [] }
+  const runs: Question = { question: 'Which run first?', choices: [{ label: 'Build 7', description: '' }, { label: 'Build 8', description: '' }], fields: [] }
   const title: Field = { field: 'text', name: 'title', label: 'Title', helpText: '', isRequired: true, value: '', placeholder: '' }
   const where: Field = { field: 'select', name: 'where', label: 'Where', helpText: '', isRequired: false, options: [{ value: 'staging', label: 'Staging' }, { value: 'production', label: 'Production' }], value: 'staging' }
 
@@ -526,21 +527,82 @@ describe('Chat questions', () => {
     return { question: { question: 'Where does it ship?', choices: [], fields } }
   }
 
-  it('shows the question above a button for each choice, and sends the chosen label as a message', async () => {
+  function other(): HTMLInputElement {
+    return screen.getByRole('textbox', { name: 'Other' }) as HTMLInputElement
+  }
+
+  it('ends the reply with the question, a numbered row for each choice, Other, and the keys, and sends a clicked choice as a message', async () => {
     vi.mocked(chatApi.get).mockResolvedValue(asked({}))
     vi.mocked(chatApi.send).mockResolvedValue(answer('Postgres'))
     mount()
     await connected()
     const turn = within(screen.getAllByRole('article')[0]!)
-    const postgres = turn.getByRole('button', { name: 'Postgres' })
-    expect(turn.getByText('Which database?').compareDocumentPosition(postgres) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(turn.getByRole('button', { name: 'MySQL' })).toBeTruthy()
-    fireEvent.click(postgres)
+    const card = turn.getByText('Which database?').closest<HTMLElement>('.chat-question')!
+    expect(turn.getByText('I read both.').closest('.druks-chat-message__content')!.lastElementChild).toBe(card)
+    expect(within(card).getAllByRole('listitem').map((row) => row.textContent)).toEqual(['1PostgresThe database the team runs.', '2MySQL', '3'])
+    expect(within(card).getByRole('textbox', { name: 'Other' }).getAttribute('placeholder')).toBe('Other…')
+    expect(card.lastElementChild!.textContent).toBe('1–3 or Enter to select · ↑ ↓ to navigate')
+    fireEvent.click(within(card).getByRole('button', { name: 'Postgres', description: 'The database the team runs.' }))
     await waitFor(() => expect(turn.queryByRole('button', { name: 'Postgres' })).toBeNull())
     expect(chatApi.send).toHaveBeenCalledExactlyOnceWith(conversation.id, 'Postgres')
-    expect(turn.getByText('Which database?')).toBeTruthy()
-    expect(turn.getByText('Your answer')).toBeTruthy()
-    expect(turn.getByText('Postgres')).toBeTruthy()
+    expect(turn.getByText('Your answer').nextElementSibling!.textContent).toBe('Postgres')
+  })
+
+  it('takes the keys when it shows, moves with the arrow keys, and sends a choice by its number', async () => {
+    vi.mocked(chatApi.get).mockResolvedValue(asked({}))
+    vi.mocked(chatApi.send).mockResolvedValue(answer('MySQL'))
+    mount()
+    await connected()
+    const postgres = screen.getByRole('button', { name: 'Postgres' })
+    const mysql = screen.getByRole('button', { name: 'MySQL' })
+    expect(document.activeElement).toBe(postgres)
+    fireEvent.keyDown(postgres, { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(mysql)
+    fireEvent.keyDown(mysql, { key: 'ArrowUp' })
+    expect(document.activeElement).toBe(postgres)
+    fireEvent.keyDown(postgres, { key: '2' })
+    await waitFor(() => expect(chatApi.send).toHaveBeenCalledExactlyOnceWith(conversation.id, 'MySQL'))
+  })
+
+  it('sends what the person writes in Other, and keeps their typing, IME composition, and browser shortcuts out of the choices', async () => {
+    vi.mocked(chatApi.get).mockResolvedValue(asked({}))
+    vi.mocked(chatApi.send).mockResolvedValue(answer('SQLite, 2 of them'))
+    mount()
+    await connected()
+    const postgres = screen.getByRole('button', { name: 'Postgres' })
+    fireEvent.keyDown(postgres, { key: '1', ctrlKey: true })
+    fireEvent.keyDown(postgres, { key: '3' })
+    expect(document.activeElement).toBe(other())
+    fireEvent.keyDown(other(), { key: '1' })
+    fireEvent.change(other(), { target: { value: 'SQLite, 2 of them' } })
+    fireEvent.keyDown(other(), { key: 'Enter', isComposing: true })
+    expect(chatApi.send).not.toHaveBeenCalled()
+    fireEvent.keyDown(other(), { key: 'Enter' })
+    await waitFor(() => expect(chatApi.send).toHaveBeenCalledExactlyOnceWith(conversation.id, 'SQLite, 2 of them'))
+  })
+
+  it('leaves the focus and the draft in the message field when a question shows, and its keys stay text', async () => {
+    mount()
+    const socket = await connected()
+    const composer = screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement
+    act(() => composer.focus())
+    fireEvent.change(composer, { target: { value: 'Use the cache' } })
+    socket.receive({ type: 'snapshot', ...asked({}) })
+    expect(screen.getByRole('button', { name: 'Postgres' })).toBeTruthy()
+    expect(document.activeElement).toBe(composer)
+    expect(composer.value).toBe('Use the cache')
+    fireEvent.keyDown(composer, { key: '1' })
+    expect(chatApi.send).not.toHaveBeenCalled()
+  })
+
+  it('starts a different question with Other empty', async () => {
+    vi.mocked(chatApi.get).mockResolvedValue(asked({}))
+    mount()
+    const socket = await connected()
+    fireEvent.change(other(), { target: { value: 'SQLite' } })
+    socket.receive({ type: 'snapshot', ...asked({ id: '30', question: runs }) })
+    expect(screen.getByRole('button', { name: 'Build 7' })).toBeTruthy()
+    expect(other().value).toBe('')
   })
 
   it('submits a form of three fields as a message with a line for each field', async () => {
@@ -745,7 +807,7 @@ describe('Chat blocks', () => {
     columns: [{ label: 'Run', align: 'start' }, { label: 'State', align: 'start' }],
     rows: [{ cells: [{ value: 'text', text: 'Build 7', description: '', link: null }, { value: 'status', label: 'failed', tone: 'danger', link: null }], detail: '', key: '' }],
   }
-  const question: Question = { question: 'Which run first?', choices: ['Build 7', 'Build 8'], fields: [] }
+  const question: Question = { question: 'Which run first?', choices: [{ label: 'Build 7', description: '' }, { label: 'Build 8', description: '' }], fields: [] }
 
   // The turn of the person's message, whose reply shows blocks.
   function shown(reply: Partial<Message>): Conversation {

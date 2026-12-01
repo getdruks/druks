@@ -1,4 +1,4 @@
-import { useEffect, useReducer, useRef, useState } from 'react'
+import { useEffect, useId, useReducer, useRef, useState } from 'react'
 import type { ToolCall } from '@agentclientprotocol/sdk'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -13,7 +13,7 @@ import { appLabel } from '../apps/registry'
 import { chatApi } from '../chat/api'
 import {
   compareConversations, conversationReducer, conversationTitle, formAnswer, formErrors, initialConversation, questionAnswer, savedReplyRows, threadRows,
-  type ActiveRun, type Conversation, type ConversationAction, type ConversationSummary, type Message, type Question, type ReplyBlock, type ReplyRow,
+  type ActiveRun, type Choice, type Conversation, type ConversationAction, type ConversationSummary, type Message, type Question, type ReplyBlock, type ReplyRow,
 } from '../chat/state'
 import { Button, Select } from '../components/Control'
 import { Markdown } from '../components/Markdown'
@@ -457,7 +457,7 @@ function ConversationThread({ id, account, showMilestone, summary, onPin, pinPen
                 <div className="druks-chat-message__content">
                   <Reply rows={rows} />
                   {reply && <ReplyBlocks blocks={reply.blocks} />}
-                  {reply?.question && <ReplyQuestion question={reply.question} answer={questionAnswer(messages, reply)} sending={sending} onAnswer={(body) => void send(body)} />}
+                  {reply?.question && <ReplyQuestion key={reply.id} question={reply.question} answer={questionAnswer(messages, reply)} sending={sending} onAnswer={(body) => void send(body)} />}
                   {isWaiting && <p className="chat-waiting" role="status"><span className="chat-activity-dot" />{message.state === 'delivered' ? `${conversation?.agentName ?? 'Agent'} is replying…` : 'Connecting…'}</p>}
                   {stoppedTurn && <div className="chat-interrupted" role="status">
                     <p>{stoppedTurn.detail}</p>
@@ -562,10 +562,80 @@ function ReplyQuestion({ question, answer, sending, onAnswer }: {
       </div>
       : question.fields.length > 0
         ? <QuestionForm fields={question.fields} sending={sending} onAnswer={onAnswer} />
-        : <div className="chat-question-choices">
-          {question.choices.map((choice, index) => <Button key={index} size="compact" disabled={sending} onClick={() => onAnswer(choice)}>{choice}</Button>)}
-        </div>}
+        : <QuestionChoices choices={question.choices} sending={sending} onAnswer={onAnswer} />}
   </div>
+}
+
+function QuestionChoices({ choices, sending, onAnswer }: {
+  choices: Choice[]
+  sending: boolean
+  onAnswer: (body: string) => void
+}) {
+  const id = useId()
+  // A button for each choice, then the input of Other.
+  const rows = useRef<Array<HTMLButtonElement | HTMLInputElement | null>>([])
+  const [other, setOther] = useState('')
+  const otherRow = choices.length
+
+  useEffect(() => {
+    // The question takes the keys when it shows. A field that holds text keeps them.
+    const active = document.activeElement
+    if (!(active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) || !active.value) {
+      rows.current[0]?.focus({ preventScroll: true })
+    }
+  }, [])
+
+  return <>
+    <ol className="chat-question-choices" onKeyDown={(event) => {
+      // Text in Other and a browser shortcut such as Ctrl+1 are not choices. Enter clicks the focused row, as on any button.
+      if (event.altKey || event.ctrlKey || event.metaKey || event.target instanceof HTMLInputElement) return
+      const focusedRow = rows.current.findIndex((row) => row === event.target)
+      const number = Number(event.key)
+      if (number >= 1 && number <= otherRow) onAnswer(choices[number - 1]!.label)
+      else if (number === otherRow + 1) rows.current[otherRow]?.focus()
+      else if (event.key === 'ArrowDown') rows.current[Math.min(focusedRow + 1, otherRow)]?.focus()
+      else if (event.key === 'ArrowUp') rows.current[Math.max(focusedRow - 1, 0)]?.focus()
+      else return
+      event.preventDefault()
+    }}>
+      {choices.map((choice, index) => <li key={index}>
+        <button
+          type="button"
+          ref={(row) => { rows.current[index] = row }}
+          className="druks-button chat-question-choice"
+          aria-labelledby={`${id}${index}`}
+          aria-describedby={choice.description ? `${id}${index}-description` : undefined}
+          disabled={sending}
+          onClick={() => onAnswer(choice.label)}
+        >
+          <span className="chat-question-number">{index + 1}</span>
+          <span id={`${id}${index}`}>{choice.label}</span>
+          {choice.description && <span id={`${id}${index}-description`} className="chat-question-description">{choice.description}</span>}
+        </button>
+      </li>)}
+      <li>
+        <label className="druks-field chat-question-other">
+          <span className="chat-question-number">{otherRow + 1}</span>
+          <input
+            ref={(input) => { rows.current[otherRow] = input }}
+            aria-label="Other"
+            placeholder="Other…"
+            enterKeyHint="send"
+            value={other}
+            readOnly={sending}
+            onChange={(event) => setOther(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                event.preventDefault()
+                onAnswer(other)
+              }
+            }}
+          />
+        </label>
+      </li>
+    </ol>
+    <p className="chat-question-keys">1–{otherRow + 1} or Enter to select · ↑ ↓ to navigate</p>
+  </>
 }
 
 function QuestionForm({ fields, sending, onAnswer }: {

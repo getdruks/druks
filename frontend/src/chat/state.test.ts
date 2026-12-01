@@ -87,7 +87,7 @@ describe('Chat questions', () => {
   const [person] = conversation.messages as [Message]
   const reply: Message = {
     ...person, id: '3', role: 'assistant', body: '', state: null, replyTo: '2', deliveredAt: null,
-    question: { question: 'Which database?', choices: ['Postgres', 'MySQL'], fields: [] },
+    question: { question: 'Which database?', choices: [{ label: 'Postgres', description: '' }, { label: 'MySQL', description: '' }], fields: [] },
   }
   const asked: Conversation = { ...conversation, messages: [{ ...person, state: 'replied' }, reply] }
   const fields: Field[] = [
