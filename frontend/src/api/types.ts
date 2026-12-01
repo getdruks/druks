@@ -709,6 +709,14 @@ export interface Agent extends Omit<AgentInput, 'picture'> {
   picture: FileSummary | null
 }
 
+export interface AgentListEntry extends Agent {
+  owner: Account
+  modelLabel: string
+  activity: { runs: number; costUsd: number; people: number; lastAskAt: string | null }
+  payer: AgentPayer | null
+  channelName: string | null
+}
+
 // A schedule that the agent set in one of its conversations. ``lastRun`` is the run of its
 // newest due time.
 export interface AgentSchedule {

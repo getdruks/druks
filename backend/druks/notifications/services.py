@@ -10,7 +10,6 @@ from druks.chat.constants import CLICK_ANSWER_MESSAGE
 from druks.chat.forms import get_answer
 from druks.chat.models import Conversation
 from druks.chat.service import deliver
-from druks.core.services import Slack
 from druks.durable.enums import RunState
 from druks.durable.exceptions import ArtifactContentMissing
 from druks.durable.models import Artifact, Run
@@ -35,13 +34,6 @@ from druks.registry import get_app
 from druks.teams.models import Team
 from druks.ui.blocks import iter_parts
 from druks.ui.page import get_route_path, list_route_parameters
-
-
-async def list_notification_channels() -> list[dict]:
-    """The channels that a person can choose for their notifications, by name. The bot
-    posts only in a channel that it is a member of."""
-    client = await Slack.get_client()
-    return sorted(await client.list_member_channels(), key=lambda channel: channel["name"])
 
 
 async def get_rendered_ask(session: AsyncSession, run: Run) -> dict:

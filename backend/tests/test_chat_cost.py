@@ -20,6 +20,7 @@ def usage_events(message_id: str, amounts: list[float | None]) -> list[dict]:
     events = []
     for sequence, amount in enumerate(amounts, 1):
         update = {"sessionUpdate": "usage_update", "used": 100, "size": 200_000}
+        # ast-grep-ignore: rule-2 -- Zero is a reported cost; None omits the cost field.
         if amount is not None:
             update["cost"] = {"amount": amount, "currency": "USD"}
         events.append(
@@ -127,9 +128,9 @@ async def test_turns_record_the_person_and_increase_the_agents_weekly_cost(
             bridge.request = AsyncMock(side_effect=replies)
             await service.finish_turn(druks_db, conversation, message, bridge, status)
         if has_agent:
-            assert await AgentCall.get_cost_for_agent(
-                druks_db, agent_id, kinds=[Summarize.kind], since=since
-            ) == pytest.approx(2.0 + amount)
+            assert await AgentCall.list_agent_costs(
+                druks_db, [agent_id], kinds=[Summarize.kind], since=since
+            ) == {agent_id: pytest.approx(2.0 + amount)}
         if amount == 0.2:
             message = await conversation.create_message(druks_db, "Continue")
 
@@ -142,9 +143,9 @@ async def test_turns_record_the_person_and_increase_the_agents_weekly_cost(
     )
     if has_agent:
         turns[0].created_at = since - timedelta(seconds=1)
-        assert await AgentCall.get_cost_for_agent(
-            druks_db, agent_id, kinds=[], since=since
-        ) == pytest.approx(0.5)
+        assert await AgentCall.list_agent_costs(druks_db, [agent_id], kinds=[], since=since) == {
+            agent_id: pytest.approx(0.5)
+        }
 
 
 @pytest.mark.parametrize(

@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from druks.accounts.dependencies import current_account
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
+from druks.chat.channels.slack.channel import SlackChannel
 from druks.chat.models import Conversation
 from druks.notifications.exceptions import (
     AlreadyAcknowledgedError,
@@ -17,7 +18,7 @@ from druks.notifications.schemas import (
     NotificationResponse,
     RespondRequest,
 )
-from druks.notifications.services import list_notification_channels, respond_to_notification
+from druks.notifications.services import respond_to_notification
 from druks.teams.dependencies import require_notification_access
 
 router = APIRouter(prefix="/api/notifications", tags=["notifications"])
@@ -28,7 +29,7 @@ external_router = APIRouter(prefix="/_external/notifications", tags=["notificati
 
 @router.get("/channels", response_model=list[ChannelResponse])
 async def list_channels() -> list[dict]:
-    return await list_notification_channels()
+    return await SlackChannel.list_rooms()
 
 
 @router.get("", response_model=list[NotificationResponse])

@@ -92,6 +92,16 @@ export function zonedParts(d: Date, timeZone: string): _DateParts {
   }
 }
 
+export function calendarDaysSince(date: Date, timeZone: string, now = new Date()): number {
+  const today = zonedParts(now, timeZone)
+  const day = zonedParts(date, timeZone)
+  return (Date.UTC(today.year, today.month - 1, today.day) - Date.UTC(day.year, day.month - 1, day.day)) / 86_400_000
+}
+
+export function initials(name: string): string {
+  return name.trim().split(/\s+/).slice(0, 2).map((word) => Array.from(word)[0]).join('').toLocaleUpperCase()
+}
+
 /**
  * Compact absolute timestamp for use *next to* a relative one. Drops
  * redundant context: today shows ``HH:MM``, this year shows ``MMM DD
