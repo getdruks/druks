@@ -269,17 +269,14 @@ def declare_instructions(
     named = {instruction.name: instruction for instruction in instructions}
     declarations = {}
     for instruction in instructions:
-        givers = [
-            giver
-            for workflow in workflows
-            if any(step.instruction == instruction.name for step in workflow.steps)
-            for giver in schemas.list_typed_values(workflow, records, named, step_files)
-        ]
         answers = {}
         for output in instruction.outputs:
             if output.value:
                 continue
-            python_type = value_type(schemas.find_declaration(output, givers), records)
+            declaration = schemas.list_declarations(
+                output, instruction, workflows, records, named, step_files
+            )[0]
+            python_type = value_type(declaration, records)
             answers[output.name] = (python_type | None if output.optional else python_type, ...)
         declarations[instruction.name] = Instruction(
             contract=create_model(f"{instruction.name}_output", answers, ManifestOutput),
