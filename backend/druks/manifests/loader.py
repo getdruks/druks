@@ -2,6 +2,7 @@
 instructions, its workflows and its service."""
 
 import importlib.util
+import math
 import sys
 from datetime import datetime
 from decimal import Decimal
@@ -245,8 +246,16 @@ def value_type(entry: schemas.Entry, records: dict[str, schemas.Record]):
         python_type = Literal[tuple(entry.choices)]
     elif entry.type == "number":
         # A limit on the pair of types does not reach the schema that the agent reads.
+        # Pydantic refuses a limit such as 1.5 on an int, so the int takes the whole
+        # numbers inside the limits. A limit of 0 is a limit, so only None means none.
+        whole_limits = pydantic.Field(
+            # ast-grep-ignore: rule-2
+            ge=None if entry.minimum is None else math.ceil(entry.minimum),
+            # ast-grep-ignore: rule-2
+            le=None if entry.maximum is None else math.floor(entry.maximum),
+        )
         limits = pydantic.Field(ge=entry.minimum, le=entry.maximum)
-        python_type = Annotated[int, limits] | Annotated[float, limits]
+        python_type = Annotated[int, whole_limits] | Annotated[float, limits]
     elif entry.type == "boolean":
         python_type = bool
     elif entry.type == "time":
