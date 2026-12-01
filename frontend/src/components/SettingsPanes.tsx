@@ -93,6 +93,12 @@ export function Switch({
   )
 }
 
+interface ModelChoice extends CatalogChoice {
+  harness?: string
+  harnessLabel?: string
+  harnessDescription?: string
+}
+
 export function ModelChooser({
   id,
   value,
@@ -104,43 +110,51 @@ export function ModelChooser({
   inheritLabel,
   isOverride = false,
   onAddProvider,
+  harness,
+  groupBy = 'provider',
+  onOpenChange,
 }: {
   id?: string
   value: string | null
   displayValue: string
-  choices: CatalogChoice[]
-  onPick: (value: string | null) => void
+  choices: ModelChoice[]
+  onPick: (value: string | null, harness?: string) => void
   disabled: boolean
   label: string
   inheritLabel?: string
   isOverride?: boolean
   onAddProvider: () => void
+  harness?: string
+  groupBy?: 'provider' | 'harness'
+  onOpenChange?: (open: boolean) => void
 }) {
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null)
   const [search, setSearch] = useState('')
   const choicesId = useId()
-  const selected = choices.find((choice) => choice.id === (value ?? displayValue))
+  const selected = choices.find((choice) => choice.id === (value ?? displayValue) && (groupBy === 'provider' || choice.harness === harness))
 
   const query = search.trim().toLocaleLowerCase()
   const visible = choices.filter((choice) =>
-    [choice.label, choice.id, choice.providerLabel, choice.provider].some((term) =>
+    [choice.label, choice.id, choice.providerLabel, choice.provider, choice.harnessLabel ?? ''].some((term) =>
       term.toLocaleLowerCase().includes(query),
     ),
   )
   const grouped = visible.reduce((groups, choice) => {
-    const models = groups.get(choice.provider) ?? []
+    const group = groupBy === 'harness' ? choice.harness! : choice.provider
+    const models = groups.get(group) ?? []
     models.push(choice)
-    groups.set(choice.provider, models)
+    groups.set(group, models)
     return groups
-  }, new Map<string, CatalogChoice[]>())
+  }, new Map<string, ModelChoice[]>())
   const hasRunnable = choices.some((choice) => choice.enabled)
   const close = () => {
     if (document.activeElement?.closest('.model-chooser')) anchor?.focus()
     setAnchor(null)
     setSearch('')
+    onOpenChange?.(false)
   }
-  const pick = (next: string | null) => {
-    onPick(next)
+  const pick = (next: string | null, harness?: string) => {
+    onPick(next, harness)
     close()
   }
   return (
@@ -149,18 +163,21 @@ export function ModelChooser({
         id={id}
         type="button"
         className="druks-picker-trigger model-chooser-trigger"
-        aria-label={`${label}: ${inheritLabel && !isOverride ? 'Inherit · ' : ''}${selected?.label ?? displayValue}${selected || value ? ` · ${value ?? displayValue}` : ''}`}
+        aria-label={`${label}: ${inheritLabel && !isOverride ? 'Inherit · ' : ''}${selected?.label ?? displayValue}${selected || value ? ` · ${groupBy === 'harness' ? selected?.harnessLabel ?? harness : value ?? displayValue}` : ''}`}
         title={selected?.label ?? displayValue}
         aria-haspopup="dialog"
         aria-expanded={Boolean(anchor)}
         aria-controls={anchor ? choicesId : undefined}
         disabled={disabled}
-        onClick={(event) => setAnchor((current) => (current ? null : event.currentTarget))}
+        onClick={(event) => {
+          onOpenChange?.(!anchor)
+          setAnchor((current) => (current ? null : event.currentTarget))
+        }}
       >
         <span className="cell-val druks-picker-trigger__value">
           {inheritLabel && !isOverride && <span className="cell-inherit">Inherit</span>}
           <span>{selected?.label ?? displayValue}</span>
-          {selected && <code>{selected.id}</code>}
+          {selected && (groupBy === 'harness' ? <small>in {selected.harnessLabel}</small> : <code>{selected.id}</code>)}
         </span>
         <ChevronDown className="cell-arrow druks-picker-trigger__indicator" aria-hidden="true" />
       </button>
@@ -192,20 +209,20 @@ export function ModelChooser({
                 </button>
               )}
               {[...grouped.entries()].map(([providerId, models]) => (
-                <div className="model-chooser-group" role="group" aria-label={models[0]?.providerLabel ?? providerId} key={providerId}>
+                <div className="model-chooser-group" role="group" aria-label={groupBy === 'harness' ? models[0]!.harnessLabel : models[0]!.providerLabel} key={providerId}>
                   <div className="model-chooser-provider">
-                    <span>{models[0]?.providerLabel}</span>
-                    <code>{providerId}</code>
+                    <span>{groupBy === 'harness' ? models[0]!.harnessLabel : models[0]!.providerLabel}</span>
+                    {groupBy === 'harness' ? <small>{models[0]!.harnessDescription}</small> : <code>{providerId}</code>}
                   </div>
                   {models.map((model) => (
                     <button
                       type="button"
-                      aria-pressed={value === model.id}
+                      aria-pressed={value === model.id && (groupBy === 'provider' || harness === model.harness)}
                       aria-disabled={!model.enabled}
                       className="model-chooser-option"
                       disabled={!model.enabled}
                       key={model.id}
-                      onClick={() => pick(model.id)}
+                      onClick={() => pick(model.id, model.harness)}
                     >
                       <span>{model.label}</span>
                       <small>{model.enabled ? model.id : model.unavailableReason}</small>
@@ -216,7 +233,7 @@ export function ModelChooser({
             </div>
             {visible.length === 0 && <p className="model-chooser-empty" role="status">No model matches this search.</p>}
             {!hasRunnable &&
-              choices.some((choice) => choice.unavailableReason?.startsWith('Add ')) && (
+              choices.some((choice) => choice.unavailableReason?.toLocaleLowerCase().startsWith('add ')) && (
                 <button type="button" className="model-chooser-setup druks-button druks-button--quiet druks-button--compact" onClick={onAddProvider}>
                   Add a provider key
                 </button>

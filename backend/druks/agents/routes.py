@@ -1,9 +1,11 @@
-from dbos import DBOS
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import AwareDatetime
 from sqlalchemy import select
 
 from druks.accounts.dependencies import current_session_account
+from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.agents import schemas
 from druks.agents.models import Agent
@@ -13,13 +15,16 @@ from druks.durable.dbos_state import latest_invocations
 from druks.durable.models import AgentCall, Run
 from druks.durable.reads import get_run_response
 from druks.durable.schemas import RunResponse
-from druks.exceptions import PermissionDenied
+from druks.exceptions import PermissionDenied, ValidationError
 from druks.files import File
 from druks.files.routes import get_file
+from druks.harnesses.exceptions import HarnessError
 from druks.notifications.services import list_notification_channels
 from druks.schedules.models import Schedule
 from druks.schedules.schemas import AgentScheduleResponse
+from druks.services.exceptions import ServiceNotConnectedError
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/agents", tags=["agents"])
 media_router = APIRouter(prefix="/media", tags=["media"])
 
@@ -49,7 +54,92 @@ async def create_agent(
     body: schemas.AgentRequest,
     account: Account = Depends(current_session_account),
 ) -> Agent:
+    if body.channel_id:
+        if not account.is_admin:
+            raise PermissionDenied("Only an admin can set an agent's channel.")
+        await check_channel(body.channel_id)
     return await Agent.create(session, owner=account, **body.model_dump())
+
+
+async def check_channel(channel_id: str) -> None:
+    if channel_id not in [channel["id"] for channel in await list_notification_channels()]:
+        raise HTTPException(
+            status_code=422,
+            detail=f"The bot is not in {channel_id}. Invite it to the channel first.",
+        )
+
+
+@router.get("/payer", response_model=schemas.AgentPayerResponse, response_model_by_alias=True)
+async def get_agent_payer(
+    session: SessionDep,
+    harness: str,
+    model: str,
+    is_private: bool = Query(alias="isPrivate"),
+    owner_id: str = Query(alias="ownerId"),
+    account: Account = Depends(current_session_account),
+) -> dict:
+    if is_private and owner_id != account.id and not account.is_admin:
+        raise PermissionDenied("Only an admin can read another owner's plan.")
+    owner = await session.get(Account, owner_id)
+    if not owner or owner.kind != AccountKind.OPERATOR:
+        raise ValidationError("Choose an operator account as the owner.")
+    agent = Agent(harness=harness, model=model, is_private=is_private, owner_id=owner_id)
+    try:
+        return await agent.get_payer(session)
+    except HarnessError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+@router.get(
+    "/channels", response_model=list[schemas.AgentChannelResponse], response_model_by_alias=True
+)
+async def list_agent_channels(
+    session: SessionDep, account: Account = Depends(current_session_account)
+) -> list[dict]:
+    try:
+        channels = await list_notification_channels()
+    except ServiceNotConnectedError:
+        channels = []
+    agents = {
+        agent.channel_id: agent
+        for agent in await session.scalars(
+            select(Agent).where(Agent.channel_id.in_([channel["id"] for channel in channels]))
+        )
+    }
+    return [
+        {
+            "id": channel["id"],
+            "name": channel["name"],
+            "agent_id": agents[channel["id"]].id if channel["id"] in agents else None,
+            "agent_name": agents[channel["id"]].name if channel["id"] in agents else None,
+        }
+        for channel in channels
+    ]
+
+
+@router.get(
+    "/{agent_id}/usage",
+    response_model=schemas.AgentUsageResponse,
+    response_model_by_alias=True,
+    dependencies=[Depends(require_agent_editor)],
+)
+async def get_agent_usage(
+    agent_id: str, session: SessionDep, account: Account = Depends(current_session_account)
+) -> dict:
+    agent = await Agent.get_for_account(session, agent_id, account)
+    usage = await agent.get_usage(session)
+    channel_name = None
+    if agent.channel_id:
+        try:
+            channels = await list_notification_channels()
+        except Exception:
+            logger.warning("Could not read the agent's Slack channel name", exc_info=True)
+            channels = []
+        channel_name = next(
+            (channel["name"] for channel in channels if channel["id"] == agent.channel_id),
+            agent.channel_id,
+        )
+    return {**usage, "channel_id": agent.channel_id, "channel_name": channel_name}
 
 
 @router.get("/{agent_id}", response_model=schemas.AgentResponse, response_model_by_alias=True)
@@ -141,16 +231,8 @@ async def update_agent(
 ) -> Agent:
     agent = await Agent.get_for_account(session, agent_id, account)
     channel_id = body.channel_id
-    if (
-        account.is_admin
-        and channel_id
-        and channel_id != agent.channel_id
-        and channel_id not in [channel["id"] for channel in await list_notification_channels()]
-    ):
-        raise HTTPException(
-            status_code=422,
-            detail=f"The bot is not in {channel_id}. Invite it to the channel first.",
-        )
+    if account.is_admin and not body.is_private and channel_id and channel_id != agent.channel_id:
+        await check_channel(channel_id)
     await agent.replace(session, editor=account, **body.model_dump())
     return agent
 
@@ -160,10 +242,9 @@ async def delete_agent(
     agent_id: str, session: SessionDep, account: Account = Depends(current_session_account)
 ) -> None:
     agent = await Agent.get_for_account(session, agent_id, account)
-    # The cascade deletes the schedule rows, so read them first; their DBOS schedules
-    # would otherwise keep firing.
     for schedule in await Schedule.list_for_agent(session, agent.id):
-        await DBOS.delete_schedule_async(schedule.schedule_name)
+        await schedule.stop(session)
+    await session.flush()
     await agent.delete()
 
 

@@ -1,0 +1,310 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { Router } from 'wouter'
+import { memoryLocation } from 'wouter/memory-location'
+
+import { api } from '../api/client'
+import type { Account, Agent } from '../api/types'
+import { AgentEditorPage } from './AgentEditorPage'
+
+const admin: Account = { id: 'admin', username: 'admin@example.com', isDefault: true, role: 'admin' }
+const member: Account = { id: 'member', username: 'member@example.com', isDefault: false, role: 'member' }
+const other: Account = { id: 'other', username: 'ana@example.com', isDefault: false, role: 'member' }
+const agent: Agent = { id: 'agent-1', name: 'Reviewer', description: 'Reviews code', instructions: 'Be brief.', skills: ['review'], harness: 'claude', model: 'anthropic/opus', isPrivate: false, ownerId: member.id, channelId: 'C1', picture: null }
+const picture = { id: 'picture', name: 'face.png', contentType: 'image/png', size: 3, url: '/api/files/picture' }
+
+function renderEditor(account = member, id?: string) {
+  const location = memoryLocation({ path: id ? `/agents/${id}/edit` : '/agents/new', record: true })
+  const rendered = render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><Router hook={location.hook}><AgentEditorPage account={account} id={id} /></Router></QueryClientProvider>)
+  return { ...rendered, location }
+}
+
+beforeEach(() => {
+  localStorage.clear()
+  vi.spyOn(api, 'agent').mockResolvedValue(agent)
+  vi.spyOn(api, 'accounts').mockResolvedValue([admin, member, other])
+  vi.spyOn(api, 'skillCollections').mockResolvedValue([{ id: 'skills', name: 'Team skills', source: 'https://example.com/skills', updatedAt: '', skills: [
+    { name: 'review', description: 'Review code', enabled: true, updatedAt: '' },
+    { name: 'testing', description: 'Test code', enabled: true, updatedAt: '' },
+    { name: 'deploy', description: 'Deploy code', enabled: false, updatedAt: '' },
+  ] }])
+  vi.spyOn(api, 'harnesses').mockResolvedValue([
+    { name: 'claude', provider: 'anthropic', billingOptions: ['api_key', 'subscription'], hasChat: true },
+    { name: 'codex', provider: 'openai', billingOptions: ['api_key', 'subscription'], hasChat: true },
+    { name: 'opencode', provider: null, billingOptions: ['api_key'], hasChat: true },
+    { name: 'pi', provider: null, billingOptions: ['api_key'], hasChat: false },
+  ])
+  vi.spyOn(api, 'providers').mockResolvedValue([
+    { id: 'anthropic', label: 'Anthropic', billingOptions: ['api_key', 'subscription'], signIn: '' },
+    { id: 'openai', label: 'OpenAI', billingOptions: ['api_key', 'subscription'], signIn: '' },
+  ])
+  vi.spyOn(api, 'providerCatalogs').mockResolvedValue([
+    { provider: 'anthropic', label: 'Anthropic', models: [{ id: 'anthropic/opus', label: 'Claude Opus' }], fetchedAt: '' },
+    { provider: 'openai', label: 'OpenAI', models: [{ id: 'openai/gpt', label: 'GPT' }], fetchedAt: '' },
+  ])
+  vi.spyOn(api, 'agentPayer').mockImplementation(async (input) => {
+    if (input.isPrivate && input.harness === 'opencode') throw new Error('OpenCode runs on an API key only. Choose Everyone or another harness.')
+    if (input.model === 'openai/gpt') throw new Error('No OpenAI credential can pay for this model.')
+    return { billing: input.isPrivate ? 'subscription' : 'api_key', providerLabel: 'Anthropic', account: input.isPrivate ? member : null }
+  })
+  vi.spyOn(api, 'agentChannels').mockResolvedValue([
+    { id: 'C1', name: 'security', agentId: agent.id, agentName: agent.name },
+    { id: 'C2', name: 'releases', agentId: 'agent-2', agentName: 'Writer' },
+    { id: 'C3', name: 'sales', agentId: null, agentName: null },
+  ])
+  vi.spyOn(api, 'agentUsage').mockResolvedValue({
+    conversations: [{ account: member }, { account: other }],
+    schedules: [{ id: 'own', tool: 'own_review', cron: '0 9 * * *', account: member }, { id: 'theirs', tool: 'daily_review', cron: '0 8 * * *', account: other }],
+    channelId: 'C1', channelName: 'security',
+  })
+})
+afterEach(() => { cleanup(); vi.restoreAllMocks() })
+
+it('creates with a picture, an admin channel and a harness/model pair, then opens the agent page', async () => {
+  vi.spyOn(api, 'upload').mockResolvedValue(picture)
+  const create = vi.spyOn(api, 'createAgent').mockResolvedValue({ ...agent, id: 'created' })
+  const { location } = renderEditor(admin)
+  fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Helper' } })
+  fireEvent.change(screen.getByLabelText('Picture'), { target: { files: [new File(['png'], 'face.png', { type: 'image/png' })] } })
+  await screen.findByRole('button', { name: 'Remove picture' })
+  fireEvent.click(screen.getByRole('radio', { name: /^Everyone/ }))
+  await screen.findByRole('option', { name: '#sales' })
+  fireEvent.change(screen.getByLabelText(/Slack channel/), { target: { value: 'C3' } })
+  fireEvent.click(screen.getByRole('button', { name: /^Model:/ }))
+  const opencode = await screen.findByRole('group', { name: 'OpenCode' })
+  await waitFor(() => expect((within(opencode).getByRole('button', { name: /Claude Opus/ }) as HTMLButtonElement).disabled).toBe(false))
+  fireEvent.click(within(opencode).getByRole('button', { name: /Claude Opus/ }))
+  fireEvent.click(screen.getByRole('button', { name: 'Create agent' }))
+  await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({ name: 'Helper', harness: 'opencode', model: 'anthropic/opus', picture: picture.id, channelId: 'C3', isPrivate: false })))
+  await waitFor(() => expect(location.history).toContain('/agents/created'))
+  expect(localStorage.length).toBe(0)
+})
+
+it('shows harness groups and the reasons that choices cannot run', async () => {
+  renderEditor()
+  fireEvent.click(await screen.findByRole('button', { name: /^Model:/ }))
+  expect(await screen.findByRole('group', { name: 'Claude Code' })).toBeTruthy()
+  const codex = screen.getByRole('group', { name: 'Codex' })
+  const opencode = screen.getByRole('group', { name: 'OpenCode' })
+  expect(await within(codex).findByText('No OpenAI credential can pay for this model.')).toBeTruthy()
+  expect((within(codex).getByRole('button') as HTMLButtonElement).disabled).toBe(true)
+  expect((await within(opencode).findAllByText(/OpenCode runs on an API key only/)).length).toBe(2)
+  expect(screen.queryByRole('group', { name: 'pi' })).toBeNull()
+})
+
+it('uses the owner payer when an admin edits and changes the owner', async () => {
+  vi.mocked(api.agent).mockResolvedValue({ ...agent, isPrivate: true, channelId: null })
+  const update = vi.spyOn(api, 'updateAgent').mockResolvedValue(agent)
+  renderEditor(admin, agent.id)
+  expect(await screen.findByText("Only member@example.com can use it, so it runs on member@example.com's Claude plan.")).toBeTruthy()
+  fireEvent.change(screen.getByLabelText('Owner'), { target: { value: other.id } })
+  await waitFor(() => expect(api.agentPayer).toHaveBeenCalledWith(expect.objectContaining({ ownerId: other.id, isPrivate: true })))
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() => expect(update).toHaveBeenCalledWith(agent.id, expect.objectContaining({ ownerId: other.id })))
+})
+
+it('lists only chosen skills and adds, searches, removes, and cancels in the dialog', async () => {
+  renderEditor(member, agent.id)
+  const section = await screen.findByRole('region', { name: /Skills/ })
+  expect(within(section).getByText('review')).toBeTruthy()
+  expect(within(section).queryByText('testing')).toBeNull()
+  fireEvent.click(within(section).getByRole('button', { name: 'Add skills' }))
+  const dialog = screen.getByRole('dialog', { name: 'Add skills' })
+  expect(within(dialog).getAllByRole('region').map((group) => group.getAttribute('aria-label'))).toEqual(['Chosen', 'Team skills'])
+  expect(within(dialog).queryByText('deploy')).toBeNull()
+  fireEvent.change(within(dialog).getByRole('searchbox'), { target: { value: 'testing' } })
+  fireEvent.click(within(dialog).getByRole('checkbox', { name: /testing/ }))
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Done' }))
+  expect(within(section).getByText('testing')).toBeTruthy()
+  fireEvent.click(within(section).getByRole('button', { name: 'Remove review' }))
+  fireEvent.click(within(section).getByRole('button', { name: 'Add skills' }))
+  fireEvent.click(screen.getByRole('checkbox', { name: /testing/ }))
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  expect(within(section).getByText('testing')).toBeTruthy()
+  expect(within(section).queryByText('review')).toBeNull()
+})
+
+it('keeps checkbox focus when a skill moves into or out of Chosen', async () => {
+  renderEditor(member, agent.id)
+  fireEvent.click(await screen.findByRole('button', { name: 'Add skills' }))
+  const testing = screen.getByRole('checkbox', { name: /testing/ })
+  testing.focus()
+  fireEvent.click(testing)
+  expect(document.activeElement).toBe(screen.getByRole('checkbox', { name: /testing/ }))
+  fireEvent.click(document.activeElement!)
+  expect(document.activeElement).toBe(screen.getByRole('checkbox', { name: /testing/ }))
+})
+
+it('marks taken channels and warns the member before a private save clears the channel', async () => {
+  const update = vi.spyOn(api, 'updateAgent').mockResolvedValue({ ...agent, isPrivate: true, channelId: null })
+  const rendered = renderEditor(admin, agent.id)
+  expect((await screen.findByRole('option', { name: '#releases · Writer answers there' }) as HTMLOptionElement).disabled).toBe(true)
+  rendered.unmount()
+  renderEditor(member, agent.id)
+  await screen.findByLabelText('Name')
+  expect(screen.queryByRole('combobox', { name: /Slack channel/ })).toBeNull()
+  expect(await screen.findByText('#security')).toBeTruthy()
+  expect(screen.getByLabelText('Owner')).toHaveProperty('textContent', member.username)
+  fireEvent.click(screen.getByRole('radio', { name: /^Only you/ }))
+  expect(await screen.findByText(/1 coworker who uses it loses it, in Druks and in Slack/)).toBeTruthy()
+  expect(screen.getByText(/ana@example.com's daily schedule with it stops/)).toBeTruthy()
+  expect(screen.queryByText(/own_review/)).toBeNull()
+  expect(screen.getByText(/In #security, @Druks answers as plain Druks again/)).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() => expect(update).toHaveBeenCalledWith(agent.id, expect.objectContaining({ isPrivate: true, channelId: null })))
+})
+
+it('keeps unsaved fields through a remount and clears the draft on discard', async () => {
+  const first = renderEditor()
+  fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Unsaved helper' } })
+  fireEvent.change(screen.getByRole('textbox', { name: 'Instructions' }), { target: { value: '# Keep this\n- Every word' } })
+  expect(screen.getByText(/Draft saved at/)).toBeTruthy()
+  first.unmount()
+  const second = renderEditor()
+  expect((await screen.findByLabelText('Name') as HTMLInputElement).value).toBe('Unsaved helper')
+  expect((screen.getByRole('textbox', { name: 'Instructions' }) as HTMLTextAreaElement).value).toBe('# Keep this\n- Every word')
+  fireEvent.click(screen.getByRole('button', { name: 'Discard draft' }))
+  expect(localStorage.length).toBe(0)
+  second.unmount()
+  renderEditor()
+  expect((await screen.findByLabelText('Name') as HTMLInputElement).value).toBe('')
+})
+
+it('keeps a failed save and refuses to save before the warning loads', async () => {
+  vi.spyOn(api, 'updateAgent').mockRejectedValue(new Error('The name is taken.'))
+  renderEditor(member, agent.id)
+  fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Taken name' } })
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Save changes' }) as HTMLButtonElement).disabled).toBe(false))
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'The name is taken.')
+  vi.mocked(api.agentUsage).mockRejectedValue(new Error('Read failed'))
+  fireEvent.click(screen.getByRole('radio', { name: /^Only you/ }))
+  await screen.findByText('Could not load the access warning.')
+  expect((screen.getByRole('button', { name: 'Save changes' }) as HTMLButtonElement).disabled).toBe(true)
+  expect(localStorage.getItem('druks:agent-draft:member:agent-1')).toContain('Taken name')
+})
+
+it.each(['private', 'rename'])('saves a %s change when the payer cannot run', async (change) => {
+  vi.mocked(api.agentPayer).mockRejectedValue(new Error('Connect your Claude subscription.'))
+  const update = vi.spyOn(api, 'updateAgent').mockResolvedValue(agent)
+  renderEditor(member, agent.id)
+  await screen.findByText('Connect your Claude subscription.')
+  if (change === 'private') {
+    fireEvent.click(screen.getByRole('radio', { name: /^Only you/ }))
+    await screen.findByText(/1 coworker who uses it loses it/)
+  } else {
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'New name' } })
+  }
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() => expect(update).toHaveBeenCalledWith(agent.id, expect.objectContaining(
+    change === 'private' ? { isPrivate: true, channelId: null } : { name: 'New name' },
+  )))
+})
+
+it('drops an old draft when the saved agent changes', async () => {
+  const first = renderEditor(member, agent.id)
+  fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Old draft' } })
+  first.unmount()
+  vi.mocked(api.agent).mockResolvedValue({ ...agent, model: 'anthropic/sonnet', isPrivate: true, channelId: null })
+  const update = vi.spyOn(api, 'updateAgent').mockResolvedValue(agent)
+  renderEditor(member, agent.id)
+  expect(await screen.findByLabelText('Name')).toHaveProperty('value', agent.name)
+  expect(localStorage.length).toBe(0)
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'New draft' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() => expect(update).toHaveBeenCalledWith(agent.id, expect.objectContaining({ model: 'anthropic/sonnet', isPrivate: true })))
+})
+
+it('keeps a New agent draft when the catalog selects a new initial model', async () => {
+  const first = renderEditor()
+  fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Unsaved helper' } })
+  first.unmount()
+  vi.mocked(api.providerCatalogs).mockResolvedValue([
+    { provider: 'anthropic', label: 'Anthropic', fetchedAt: '', models: [
+      { id: 'anthropic/sonnet', label: 'Claude Sonnet' },
+      { id: 'anthropic/opus', label: 'Claude Opus' },
+    ] },
+  ])
+
+  renderEditor()
+
+  expect(await screen.findByLabelText('Name')).toHaveProperty('value', 'Unsaved helper')
+  expect(screen.getByRole('button', { name: 'Model: Claude Opus · Claude Code' })).toBeTruthy()
+})
+
+it('removes a draft when edits or skill choices return to the saved values', async () => {
+  renderEditor(member, agent.id)
+  fireEvent.click(await screen.findByRole('button', { name: 'Add skills' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  expect(localStorage.length).toBe(0)
+  fireEvent.click(screen.getByRole('button', { name: 'Add skills' }))
+  fireEvent.click(screen.getByRole('checkbox', { name: /testing/ }))
+  expect(localStorage.length).toBe(1)
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  expect(localStorage.length).toBe(0)
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Changed' } })
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: agent.name } })
+  expect(localStorage.length).toBe(0)
+})
+
+it('checks each harness and provider once, only while the picker is open', async () => {
+  vi.mocked(api.providerCatalogs).mockResolvedValue([
+    { provider: 'anthropic', label: 'Anthropic', fetchedAt: '', models: Array.from({ length: 100 }, (_, index) => ({ id: `anthropic/model-${index}`, label: `Claude ${index}` })) },
+    { provider: 'openai', label: 'OpenAI', fetchedAt: '', models: [{ id: 'openai/gpt', label: 'GPT' }] },
+  ])
+  renderEditor(admin, agent.id)
+  await screen.findByText('Everyone can use it, so it runs on the shared Anthropic API key.')
+  expect(api.agentPayer).toHaveBeenCalledTimes(1)
+  vi.mocked(api.agentPayer).mockClear()
+  fireEvent.click(screen.getByRole('button', { name: /^Model:/ }))
+  const claude = await screen.findByRole('group', { name: 'Claude Code' })
+  await waitFor(() => expect(within(claude).getByRole('button', { name: /^Claude 99/ })).toHaveProperty('disabled', false))
+  expect(api.agentPayer).toHaveBeenCalledTimes(4)
+  fireEvent.keyDown(document, { key: 'Escape' })
+  expect(screen.queryByRole('dialog', { name: 'Model choices' })).toBeNull()
+  vi.mocked(api.agentPayer).mockClear()
+  fireEvent.click(screen.getByRole('radio', { name: /^Only you/ }))
+  await screen.findByText("Only member@example.com will use it, so it will run on member@example.com's Claude plan.")
+  expect(api.agentPayer).toHaveBeenCalledTimes(1)
+  vi.mocked(api.agentPayer).mockClear()
+  fireEvent.change(screen.getByLabelText('Owner'), { target: { value: other.id } })
+  await waitFor(() => expect(api.agentPayer).toHaveBeenCalledWith(expect.objectContaining({ ownerId: other.id })))
+  expect(api.agentPayer).toHaveBeenCalledTimes(1)
+})
+
+it('offers provider setup for lowercase backend reasons', async () => {
+  vi.mocked(api.agentPayer).mockRejectedValue(new Error('add the Anthropic API key in Settings → Providers.'))
+  const { location } = renderEditor()
+  fireEvent.click(await screen.findByRole('button', { name: /^Model:/ }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Add a provider key' }))
+  expect(location.history).toContain('/settings/providers')
+})
+
+it('starts New with a model and the screen copy', async () => {
+  renderEditor()
+  expect(await screen.findByRole('button', { name: 'Model: Claude Opus · Claude Code' })).toBeTruthy()
+  expect(await screen.findByText('Only you can use it, so it runs on your own Claude plan.')).toBeTruthy()
+  expect(screen.getByPlaceholderText('Say who the agent is, how it works, and what it must never do.')).toBeTruthy()
+  expect(screen.getByText('Type # for a heading or - for a list. Druks keeps it as markdown.')).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Cancel' })).toBeTruthy()
+})
+
+it.each(['create', 'save', 'discard', 'delete'])('finishes %s when browser storage is blocked', async (action) => {
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('Storage blocked') })
+  vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => { throw new Error('Storage blocked') })
+  vi.spyOn(window, 'confirm').mockReturnValue(true)
+  const create = vi.spyOn(api, 'createAgent').mockResolvedValue({ ...agent, id: 'created' })
+  vi.spyOn(api, 'updateAgent').mockResolvedValue(agent)
+  vi.spyOn(api, 'deleteAgent').mockResolvedValue(undefined)
+  const { location } = renderEditor(member, action === 'create' ? undefined : agent.id)
+  fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Changed' } })
+  fireEvent.click(screen.getByRole('button', { name: { create: 'Create agent', save: 'Save changes', discard: 'Discard', delete: 'Delete agent' }[action] }))
+  if (action === 'discard') {
+    expect(screen.getByLabelText('Name')).toHaveProperty('value', agent.name)
+  } else {
+    await waitFor(() => expect(location.history).toContain(action === 'create' ? '/agents/created' : action === 'save' ? `/agents/${agent.id}` : '/agents'))
+    if (action === 'create') expect(create).toHaveBeenCalledTimes(1)
+  }
+  expect(screen.queryByRole('alert')).toBeNull()
+})

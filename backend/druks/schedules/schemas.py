@@ -2,6 +2,7 @@ from datetime import datetime
 
 from pydantic import ConfigDict
 
+from druks.accounts.schemas import AccountResponse
 from druks.api.schemas import ScheduledRun
 from druks.schemas import Schema
 
@@ -17,6 +18,15 @@ class ScheduleResponse(Schema):
     arguments: dict
     cron: str
     next_run_at: datetime
+
+
+class AgentScheduleUsageResponse(Schema):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    tool: str
+    cron: str
+    account: AccountResponse
 
 
 class AgentScheduleResponse(ScheduleResponse):

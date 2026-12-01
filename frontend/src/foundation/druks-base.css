@@ -31,6 +31,9 @@
   --druks-color-text-tertiary: #5b6668;
   --druks-shadow-dialog: 0px 8px 28px 0px #234e5229;
   --druks-identity-logo-height: 40px;
+  --druks-size-avatar-large: 64px;
+  --druks-size-avatar-medium: 40px;
+  --druks-size-avatar-small: 24px;
   --druks-size-border-width: 1px;
   --druks-size-control-height: 44px;
   --druks-size-control-height-compact: 36px;
@@ -85,6 +88,10 @@
   --druks-typography-control-weight: 500;
   --druks-typography-field-line-height: 1.5;
   --druks-typography-field-weight: 400;
+  --druks-typography-initials-large: 21px;
+  --druks-typography-initials-medium: 14px;
+  --druks-typography-initials-small: 10px;
+  --druks-typography-initials-weight: 600;
   --druks-typography-meta-size: 13px;
   --druks-typography-meta-weight: 400;
   --druks-typography-section-line-height: 1.3;
@@ -1455,6 +1462,164 @@ button.druks-picker-trigger:disabled .druks-picker-trigger__indicator {
 
   .druks-checkbox:focus-visible,
   .druks-switch:focus-visible {
+    outline-color: Highlight;
+  }
+}
+
+/* Choice Card contract. Consumers retain the native radio, its group, and its form behavior. */
+.druks-choice-card {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-content: start;
+  gap: var(--druks-spacing-step-1) var(--druks-spacing-step-3);
+  padding: var(--druks-spacing-step-3) var(--druks-spacing-step-4);
+  border: var(--druks-size-border-width) solid var(--druks-color-border-default);
+  border-radius: var(--druks-radius-control);
+  background: var(--druks-color-surface);
+  color: var(--druks-color-text-primary);
+  font-family: inherit;
+  cursor: pointer;
+}
+
+/* The card is the visible control; the radio stays focusable and keeps its native group keys. */
+.druks-choice-card > input {
+  position: absolute;
+  margin: 0;
+  opacity: 0;
+}
+
+.druks-choice-card > svg {
+  grid-row: span 2;
+  inline-size: var(--druks-size-icon-medium);
+  block-size: var(--druks-size-icon-medium);
+  color: var(--druks-color-text-tertiary);
+  stroke-width: var(--druks-size-icon-stroke-medium);
+}
+
+.druks-choice-card__title {
+  font-size: var(--druks-typography-control-size);
+  font-weight: var(--druks-typography-control-weight);
+  line-height: var(--druks-typography-content-line-height);
+}
+
+.druks-choice-card__text {
+  color: var(--druks-color-text-secondary);
+  font-size: var(--druks-typography-meta-size);
+  line-height: var(--druks-typography-content-line-height);
+}
+
+.druks-choice-card:hover:not(:has(:checked, :disabled)) {
+  border-color: var(--druks-color-text-tertiary);
+}
+
+/* The inset ring doubles the accent border without moving the content. */
+.druks-choice-card:has(:checked) {
+  border-color: var(--druks-color-accent);
+  box-shadow: inset 0 0 0 var(--druks-size-border-width) var(--druks-color-accent);
+}
+
+.druks-choice-card:has(:checked) > svg {
+  color: var(--druks-color-accent);
+}
+
+.druks-choice-card:has(:focus-visible) {
+  outline: var(--druks-size-focus-outline-width) solid var(--druks-color-accent);
+  outline-offset: var(--druks-spacing-focus-outline-offset);
+}
+
+.druks-choice-card:has(:disabled) {
+  opacity: var(--druks-interaction-disabled-content-mix);
+  cursor: not-allowed;
+}
+
+/* Forced colors drop the inset ring, so an inner outline keeps the selected border two widths wide. */
+@media (forced-colors: active) {
+  .druks-choice-card:has(:checked) {
+    border-color: Highlight;
+    outline: var(--druks-size-border-width) solid Highlight;
+    outline-offset: calc(-2 * var(--druks-size-border-width));
+  }
+
+  .druks-choice-card:has(:focus-visible) {
+    outline: var(--druks-size-focus-outline-width) solid Highlight;
+    outline-offset: var(--druks-spacing-focus-outline-offset);
+  }
+}
+
+/* Avatar contract. Consumers supply the picture or the initials and own the upload behavior. */
+.druks-avatar {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  inline-size: var(--druks-size-avatar-medium);
+  block-size: var(--druks-size-avatar-medium);
+  /* A quarter of the side keeps one corner shape at every size. */
+  border-radius: 25%;
+  background: var(--druks-color-surface-subtle);
+  color: var(--druks-color-text-secondary);
+  font-family: inherit;
+  font-size: var(--druks-typography-initials-medium);
+  font-weight: var(--druks-typography-initials-weight);
+  line-height: 1;
+}
+
+.druks-avatar--small {
+  inline-size: var(--druks-size-avatar-small);
+  block-size: var(--druks-size-avatar-small);
+  font-size: var(--druks-typography-initials-small);
+}
+
+.druks-avatar--large {
+  inline-size: var(--druks-size-avatar-large);
+  block-size: var(--druks-size-avatar-large);
+  font-size: var(--druks-typography-initials-large);
+}
+
+.druks-avatar > img {
+  inline-size: 100%;
+  block-size: 100%;
+  border-radius: inherit;
+  object-fit: cover;
+}
+
+.druks-avatar--upload {
+  position: relative;
+  padding: 0;
+  border: 0;
+  cursor: pointer;
+}
+
+/* The surface-colored border cuts the badge out of the avatar corner it overlaps. */
+.druks-avatar__badge {
+  position: absolute;
+  inset-block-end: calc(-1 * var(--druks-spacing-step-1));
+  inset-inline-end: calc(-1 * var(--druks-spacing-step-1));
+  display: grid;
+  padding: var(--druks-spacing-step-1);
+  border: var(--druks-size-border-width) solid var(--druks-color-surface);
+  border-radius: 50%;
+  background: var(--druks-color-surface-raised);
+  color: var(--druks-color-text-primary);
+}
+
+.druks-avatar__badge > svg {
+  inline-size: var(--druks-size-icon-small);
+  block-size: var(--druks-size-icon-small);
+  stroke-width: var(--druks-size-icon-stroke-small);
+}
+
+.druks-avatar--upload:hover .druks-avatar__badge {
+  background: color-mix(in srgb, var(--druks-color-text-primary) var(--druks-interaction-hover-mix), var(--druks-color-surface-raised));
+}
+
+.druks-avatar--upload:focus-visible {
+  outline: var(--druks-size-focus-outline-width) solid var(--druks-color-accent);
+  outline-offset: var(--druks-spacing-focus-outline-offset);
+}
+
+@media (forced-colors: active) {
+  .druks-avatar--upload:focus-visible {
     outline-color: Highlight;
   }
 }

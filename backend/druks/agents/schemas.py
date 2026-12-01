@@ -2,6 +2,8 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+from druks.accounts.schemas import AccountResponse
+from druks.schedules.schemas import AgentScheduleUsageResponse
 from druks.schemas import Schema
 from druks.ui import FileSummary
 
@@ -16,6 +18,8 @@ class AgentRequest(BaseModel):
     harness: str
     model: str
     is_private: bool = Field(alias="isPrivate")
+    channel_id: NonBlank | None = Field(default=None, alias="channelId")
+    picture: NonBlank | None = None
 
 
 class AgentUpdateRequest(AgentRequest):
@@ -42,3 +46,35 @@ class AgentResponse(Schema):
 
 class AgentCostResponse(Schema):
     cost_usd: float
+
+
+class AgentPayerResponse(Schema):
+    model_config = ConfigDict(from_attributes=True)
+
+    billing: str
+    provider_label: str
+    account: AccountResponse | None
+
+
+class AgentConversationResponse(Schema):
+    model_config = ConfigDict(from_attributes=True)
+
+    account: AccountResponse
+
+
+class AgentUsageResponse(Schema):
+    model_config = ConfigDict(from_attributes=True)
+
+    conversations: list[AgentConversationResponse]
+    schedules: list[AgentScheduleUsageResponse]
+    channel_id: str | None
+    channel_name: str | None
+
+
+class AgentChannelResponse(Schema):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    name: str
+    agent_id: str | None
+    agent_name: str | None

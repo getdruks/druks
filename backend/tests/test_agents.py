@@ -184,7 +184,9 @@ async def test_only_an_admin_gives_an_agent_a_channel_the_bot_is_in(
 async def test_a_channel_has_one_agent_and_only_a_public_one(tmp_path: Path, druks_db, monkeypatch):
     monkeypatch.setattr(
         "druks.agents.routes.list_notification_channels",
-        AsyncMock(return_value=[{"id": "C1", "name": "security"}]),
+        AsyncMock(
+            return_value=[{"id": "C1", "name": "security"}, {"id": "C2", "name": "releases"}]
+        ),
     )
     admin = await Account.get_or_create(druks_db, "admin@example.com")
     headers = {IDENTITY_HEADER: admin.username}
@@ -201,15 +203,16 @@ async def test_a_channel_has_one_agent_and_only_a_public_one(tmp_path: Path, dru
             json={**bound, "name": "Writer"},
             headers=headers,
         )
-        private = client.put(
-            f"/api/agents/{first['id']}",
-            json={**bound, "isPrivate": True},
+        private = client.post(
+            "/api/agents",
+            json={**AGENT, "name": "Private reviewer", "channelId": "C2", "isPrivate": True},
             headers=headers,
         )
 
     assert taken.status_code == 422
     assert "Security engineer" in taken.json()["detail"]
     assert private.status_code == 422
+    assert private.json()["detail"] == "Only an agent for Everyone can have a Slack channel."
 
 
 async def test_an_agent_takes_enabled_skills_and_a_harness_that_runs_it(tmp_path: Path, druks_db):

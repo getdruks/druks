@@ -122,12 +122,22 @@ Each row shows the latest eight DBOS schedule invocations, including dispatch ti
 These records exclude downstream runs. Run now calls
 `POST /api/dashboard/schedules/{kind}/run` and works while a schedule is paused.
 
-Agents at `/agents` lists the agents a person can see and edits them
-through `/api/agents`. The owner or an admin edits or deletes an agent.
-Only an admin changes its owner. The skill choices are the skills enabled in
-Settings → Skills. A private agent offers subscription models. A public agent
-offers the models that the installation's API key runs or, without one, the
-models that the unattended account's subscription runs.
+Agents at `/agents` lists the agents a person can see. New agent at
+`/agents/new` and Edit at `/agents/:id/edit` share `AgentEditorPage`.
+Its browser draft is keyed by account and agent. It expires when the saved agent
+changes. Only an admin changes its owner.
+
+The model picker groups choices by harness and keeps both the harness and
+model. Settings keeps its provider groups. `/api/agents/payer` resolves the
+payer with the same configuration as execution. `/api/agents/channels` adds
+the assigned agent to each Slack channel. The skill dialog reads
+`api.skillCollections`. Its choices are the skills enabled in Settings → Skills.
+
+When an agent changes from Everyone to Only you, `/api/agents/:id/usage`
+supplies accounts per conversation and the affected schedules. It does not expose
+conversation ids or titles. See
+[Talk to an agent](../docs/chat.md#talk-to-an-agent) for access, billing,
+drafts, and what Save changes.
 
 An agent's name opens its page at `/agents/:id`. The page lists the schedules set
 in the agent's conversations, each with its owner and its last run and how it

@@ -12,6 +12,9 @@ import type {
   Connection,
   Agent,
   AgentInput,
+  AgentPayer,
+  AgentChannel,
+  AgentUsage,
   App,
   FeedResponse,
   FeedDestinations,
@@ -341,7 +344,12 @@ export const api = {
     postJSON<Team>(`/api/teams/${encodeURIComponent(teamId)}`, body, 'PUT'),
   deleteTeam: (teamId: string) => deleteRequest(`/api/teams/${encodeURIComponent(teamId)}`),
   agents: () => getJSON<Agent[]>('/api/agents'),
-  createAgent: (body: Omit<AgentInput, 'ownerId' | 'channelId' | 'picture'>) =>
+  agentPayer: (input: Pick<AgentInput, 'harness' | 'model' | 'isPrivate' | 'ownerId'>) =>
+    getJSON<AgentPayer>(`/api/agents/payer?${new URLSearchParams({ harness: input.harness, model: input.model, isPrivate: String(input.isPrivate), ownerId: input.ownerId })}`),
+  agentChannels: () => getJSON<AgentChannel[]>('/api/agents/channels'),
+  agentUsage: (agentId: string) =>
+    getJSON<AgentUsage>(`/api/agents/${encodeURIComponent(agentId)}/usage`),
+  createAgent: (body: Omit<AgentInput, 'ownerId'>) =>
     postJSON<Agent>('/api/agents', body),
   updateAgent: (agentId: string, body: AgentInput) =>
     postJSON<Agent>(`/api/agents/${encodeURIComponent(agentId)}`, body, 'PUT'),

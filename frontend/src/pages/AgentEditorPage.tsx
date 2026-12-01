@@ -1,0 +1,473 @@
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
+import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ArrowLeft, BookOpen, Image, Info, Lock, Plus, Search, TriangleAlert, Upload, Users, X } from 'lucide-react'
+import { Link, useLocation } from 'wouter'
+
+import { api } from '../api/client'
+import type { Account, Agent, AgentPayer, SkillCollection } from '../api/types'
+import { Button, Select } from '../components/Control'
+import { Page } from '../components/Page'
+import { ModelChooser } from '../components/SettingsPanes'
+import { buildCatalog, knownProviders, type Catalog } from '../components/settings'
+import '../agents.css'
+
+type AgentDraft = Omit<Agent, 'id'>
+
+const HARNESS_LABELS: Record<string, string> = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode' }
+const PICTURE_TYPES = ['image/png', 'image/jpeg', 'image/gif']
+const FIELD_LABELS: Record<keyof AgentDraft, string> = {
+  name: 'name', description: 'description', picture: 'picture', instructions: 'instructions',
+  skills: 'skills', harness: 'harness', model: 'model', isPrivate: 'who can use it',
+  ownerId: 'owner', channelId: 'Slack channel',
+}
+
+function payerText(payer: AgentPayer, isPrivate: boolean, viewerId: string, becomesPrivate: boolean) {
+  if (payer.billing === 'api_key') return `Everyone can use it, so it runs on the shared ${payer.providerLabel} API key.`
+  const plan = payer.providerLabel === 'Anthropic' ? 'Claude' : payer.providerLabel === 'OpenAI' ? 'ChatGPT' : payer.providerLabel
+  if (isPrivate) {
+    const owner = payer.account!.id === viewerId ? 'you' : payer.account!.username
+    const possessive = payer.account!.id === viewerId ? 'your own' : `${owner}'s`
+    return becomesPrivate
+      ? `Only ${owner} will use it, so it will run on ${possessive} ${plan} plan.`
+      : `Only ${owner} can use it, so it runs on ${possessive} ${plan} plan.`
+  }
+  return `There is no shared API key. It runs on the unattended account's ${plan} plan (${payer.account!.username}).`
+}
+
+export function AgentEditorPage({ id, account }: { id?: string; account: Account }) {
+  const agentQuery = useQuery({ queryKey: ['agents', id], queryFn: () => api.agent(id!), enabled: Boolean(id) })
+  const accountsQuery = useQuery({ queryKey: ['accounts'], queryFn: api.accounts })
+  const skillsQuery = useQuery({ queryKey: ['skills'], queryFn: api.skillCollections })
+  const harnessesQuery = useQuery({ queryKey: ['harnesses'], queryFn: api.harnesses })
+  const providersQuery = useQuery({ queryKey: ['providers'], queryFn: api.providers })
+  const catalogsQuery = useQuery({ queryKey: ['providerCatalogs'], queryFn: api.providerCatalogs })
+  const queries = [accountsQuery, skillsQuery, harnessesQuery, providersQuery, catalogsQuery, ...(id ? [agentQuery] : [])]
+  if (queries.some((query) => query.isError)) return <Page inset><p role="alert">Could not load the agent editor. <Button onClick={() => queries.forEach((query) => void query.refetch())}>Try again</Button></p></Page>
+  if (queries.some((query) => query.isPending)) return <Page inset><p role="status">Loading the agent editor…</p></Page>
+  if (agentQuery.data && account.role !== 'admin' && agentQuery.data.ownerId !== account.id) return <Page inset><p role="alert">Only the owner or an admin can edit this agent.</p></Page>
+  const catalogs = catalogsQuery.data!
+  const harnesses = harnessesQuery.data!
+  const catalog = buildCatalog(harnesses, knownProviders(providersQuery.data!, catalogs), catalogs, [], [])
+  const initialModel = harnesses.filter((harness) => harness.hasChat && harness.billingOptions.includes('subscription'))
+    .flatMap((harness) => catalog.modelsOf(harness.name, 'subscription').map((model) => ({ harness: harness.name, model: model.id })))[0]
+  return (
+    <AgentEditor
+      key={agentQuery.data ? JSON.stringify(agentQuery.data) : 'new'}
+      agent={agentQuery.data}
+      account={account}
+      accounts={accountsQuery.data!}
+      collections={skillsQuery.data!}
+      harnesses={harnesses.filter((harness) => harness.hasChat).map((harness) => harness.name)}
+      catalog={catalog}
+      initialModel={initialModel}
+    />
+  )
+}
+
+function AgentEditor({ agent, account, accounts, collections, harnesses, catalog, initialModel }: {
+  agent?: Agent
+  account: Account
+  accounts: Account[]
+  collections: SkillCollection[]
+  harnesses: string[]
+  catalog: Catalog
+  initialModel?: { harness: string; model: string }
+}) {
+  const [, navigate] = useLocation()
+  const queryClient = useQueryClient()
+  const storageKey = `druks:agent-draft:${account.id}:${agent?.id ?? 'new'}`
+  const [original] = useState<AgentDraft>(() => agent ? {
+    name: agent.name, description: agent.description, instructions: agent.instructions,
+    skills: agent.skills, harness: agent.harness, model: agent.model, isPrivate: agent.isPrivate,
+    ownerId: agent.ownerId, channelId: agent.channelId, picture: agent.picture,
+  } : {
+    name: '', description: '', instructions: '', skills: [], harness: initialModel?.harness ?? '', model: initialModel?.model ?? '',
+    isPrivate: true, ownerId: account.id, channelId: null, picture: null,
+  })
+  const [savedDraft] = useState<{ draft: AgentDraft; savedAt: string } | null>(() => {
+    try {
+      const saved = localStorage.getItem(storageKey)
+      if (saved) {
+        const parsed = JSON.parse(saved)
+        if (!agent || JSON.stringify(parsed.original) === JSON.stringify(original)) return parsed
+        localStorage.removeItem(storageKey)
+      }
+    } catch {
+      return null
+    }
+    return null
+  })
+  const [draft, setDraft] = useState<AgentDraft>(savedDraft?.draft ?? original)
+  const [savedAt, setSavedAt] = useState<string | null>(savedDraft?.savedAt ?? null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [storageError, setStorageError] = useState(false)
+  const [skillsOpen, setSkillsOpen] = useState(false)
+  const [modelsOpen, setModelsOpen] = useState(false)
+  const pictureInput = useRef<HTMLInputElement>(null)
+  const isAdmin = account.role === 'admin'
+  const becomesPrivate = Boolean(agent && !agent.isPrivate && draft.isPrivate)
+  const usageQuery = useQuery({
+    queryKey: ['agentUsage', agent?.id], queryFn: () => api.agentUsage(agent!.id), enabled: becomesPrivate,
+  })
+  const channelsQuery = useQuery({
+    queryKey: ['agentChannels'], queryFn: api.agentChannels, enabled: !draft.isPrivate, retry: false,
+  })
+  const payerQuery = useQuery({
+    queryKey: ['agentPayer', draft.harness, draft.model, draft.isPrivate, draft.ownerId],
+    queryFn: () => api.agentPayer({ harness: draft.harness, model: draft.model, isPrivate: draft.isPrivate, ownerId: draft.ownerId }), enabled: Boolean(draft.harness && draft.model), retry: false,
+  })
+  const modelChoices = harnesses.flatMap((harness) => catalog.modelsOf(harness, 'api_key').map((model) => ({
+    ...model, harness, harnessLabel: HARNESS_LABELS[harness] ?? harness,
+    harnessDescription: harness === 'opencode' ? 'Any provider, on an API key' : `${model.providerLabel} models`,
+  })))
+  const payerChoices = [...new Map(modelChoices.map((choice) => [`${choice.harness}/${choice.provider}`, choice])).values()]
+  const modelPayers = useQueries({ queries: payerChoices.map((choice) => ({
+    queryKey: ['agentModelPayer', choice.harness, choice.provider, draft.isPrivate, draft.ownerId],
+    queryFn: () => api.agentPayer({ harness: choice.harness, model: choice.id, isPrivate: draft.isPrivate, ownerId: draft.ownerId }),
+    enabled: modelsOpen, retry: false, staleTime: 30_000,
+  })) })
+  const choices = modelChoices.map((choice) => {
+    const payer = modelPayers[payerChoices.findIndex((entry) => entry.harness === choice.harness && entry.provider === choice.provider)]!
+    return { ...choice, enabled: payer.isSuccess, unavailableReason: payer.error?.message ?? 'Checking who pays…' }
+  })
+  const skills = collections.flatMap((collection) => collection.skills).filter((skill) => skill.enabled)
+  const changedFields = (Object.keys(FIELD_LABELS) as (keyof AgentDraft)[]).filter((field) => JSON.stringify(draft[field]) !== JSON.stringify(original[field]))
+  const initials = draft.name.trim().split(/\s+/).slice(0, 2).map((word) => Array.from(word)[0]).join('').toLocaleUpperCase()
+  const otherConversations = (usageQuery.data?.conversations ?? []).filter((entry) => entry.account.id !== draft.ownerId)
+  const otherSchedules = (usageQuery.data?.schedules ?? []).filter((entry) => entry.account.id !== draft.ownerId)
+  const affectedAccounts = [...new Map([...otherConversations, ...otherSchedules].map((entry) => [entry.account.id, entry.account])).values()]
+
+  function storeDraft(next: AgentDraft) {
+    try {
+      if (JSON.stringify(next) === JSON.stringify(original)) {
+        localStorage.removeItem(storageKey)
+        setSavedAt(null)
+      } else {
+        const savedAt = new Date().toISOString()
+        localStorage.setItem(storageKey, JSON.stringify({ original, draft: next, savedAt }))
+        setSavedAt(savedAt)
+      }
+      setStorageError(false)
+    } catch {
+      setStorageError(true)
+    }
+  }
+
+  function change(values: Partial<AgentDraft>) {
+    const next = { ...draft, ...values }
+    setDraft(next)
+    storeDraft(next)
+  }
+
+  function discard() {
+    change(original)
+    setError(null)
+    if (!agent) navigate('/agents')
+  }
+
+  async function uploadPicture(file: File) {
+    if (!PICTURE_TYPES.includes(file.type)) {
+      setError(`${file.name} is not a png, jpg or gif image. Choose one of these types.`)
+      return
+    }
+    setBusy(true)
+    setError(null)
+    try {
+      change({ picture: await api.upload('core', file) })
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function save(event: FormEvent) {
+    event.preventDefault()
+    setBusy(true)
+    setError(null)
+    try {
+      const { ownerId, ...input } = { ...draft, picture: draft.picture?.id ?? null, channelId: draft.isPrivate ? null : draft.channelId }
+      const saved = agent ? await api.updateAgent(agent.id, { ...input, ownerId }) : await api.createAgent(input)
+      storeDraft(original)
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['agents'] }),
+        queryClient.invalidateQueries({ queryKey: ['agents', saved.id] }),
+        queryClient.invalidateQueries({ queryKey: ['agentSchedules', saved.id] }),
+        queryClient.invalidateQueries({ queryKey: ['agentUsage', saved.id] }),
+        queryClient.invalidateQueries({ queryKey: ['agentChannels'] }),
+      ])
+      navigate(`/agents/${saved.id}`)
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function deleteAgent() {
+    if (agent && window.confirm(`Delete agent ${agent.name}? This also deletes every conversation with it and stops their schedules.`)) {
+      setBusy(true)
+      setError(null)
+      try {
+        await api.deleteAgent(agent.id)
+        storeDraft(original)
+        await queryClient.invalidateQueries({ queryKey: ['agents'] })
+        navigate('/agents')
+      } catch (caught) {
+        setError(caught instanceof Error ? caught.message : String(caught))
+      } finally {
+        setBusy(false)
+      }
+    }
+  }
+
+  return (
+    <Page inset className="agent-editor-page">
+      <Link className="ag-crumb" href={agent ? `/agents/${agent.id}` : '/agents'}><ArrowLeft size={16} aria-hidden="true" />{agent?.name ?? 'Agents'}</Link>
+      <div className="ag-title"><h1>{agent ? `Edit ${agent.name}` : 'New agent'}</h1></div>
+      <form className="ag-form" id="agent-editor" aria-label={agent ? 'Edit agent' : 'New agent'} onSubmit={(event) => void save(event)}>
+        <section className="druks-panel ag-section" aria-labelledby="s-who">
+          <div className="druks-section-header ag-section-head"><div><h2 id="s-who">Who it is</h2><p>People pick an agent by its name, in Chat and in Slack.</p></div></div>
+          <div className="ag-identity">
+            <div className="ag-picture">
+              <button type="button" className="druks-avatar druks-avatar--large druks-avatar--upload" aria-label="Upload a picture" disabled={busy} onClick={() => pictureInput.current!.click()}>
+                {draft.picture ? <img src={draft.picture.url} alt="" /> : <span aria-hidden="true">{initials || <Image size={24} />}</span>}
+                <span className="druks-avatar__badge" aria-hidden="true"><Upload /></span>
+              </button>
+              <input ref={pictureInput} hidden type="file" aria-label="Picture" accept={PICTURE_TYPES.join(',')} disabled={busy} onChange={(event) => {
+                const file = event.target.files?.[0]
+                if (file) void uploadPicture(file)
+                event.target.value = ''
+              }} />
+              {draft.picture && <Button variant="quiet" size="compact" onClick={() => change({ picture: null })} disabled={busy}>Remove picture</Button>}
+            </div>
+            <div className="ag-identity-fields">
+              <div className="druks-field-group ag-field"><label htmlFor="agent-name">Name</label><span className="druks-field"><input id="agent-name" required value={draft.name} placeholder="For example: Security engineer" disabled={busy} onChange={(event) => change({ name: event.target.value })} /></span></div>
+              <div className="druks-field-group ag-field"><label htmlFor="agent-description">Description</label><span className="druks-field"><input id="agent-description" value={draft.description} placeholder="What it does, in one line" disabled={busy} onChange={(event) => change({ description: event.target.value })} /></span>
+                <span className="druks-field-help">{draft.description ? 'One line on what it does, so people know when to pick it. This is how Chat lists it:' : 'One line on what it does, so people know when to pick it in Chat and Slack.'}</span>
+                {draft.description && <span className="ag-listing" aria-hidden="true"><span className="druks-avatar druks-avatar--small">{draft.picture ? <img src={draft.picture.url} alt="" /> : initials || <Image size={14} />}</span><strong>{draft.name}</strong><span>{draft.description}</span></span>}
+              </div>
+            </div>
+          </div>
+        </section>
+        <section className="druks-panel ag-section" aria-labelledby="s-runs">
+          <div className="druks-section-header ag-section-head"><div><h2 id="s-runs">What it runs on</h2><p>Each model sits under the tool that runs it: Claude Code, Codex or OpenCode.</p></div></div>
+          <div className="druks-field-group ag-field">
+            <span className="druks-control-label">Model</span>
+            <ModelChooser
+              value={draft.model || null}
+              harness={draft.harness}
+              groupBy="harness"
+              choices={choices}
+              displayValue={draft.model || 'Choose a model'}
+              label="Model"
+              disabled={busy}
+              onOpenChange={setModelsOpen}
+              onPick={(model, harness) => { if (model && harness) change({ model, harness }) }}
+              onAddProvider={() => navigate('/settings/providers')}
+            />
+          </div>
+          {draft.model && (
+            <p className="ag-note" role="status">
+              <Info size={16} aria-hidden="true" />
+              <span>
+                {payerQuery.error?.message ?? (payerQuery.data ? payerText(payerQuery.data, draft.isPrivate, account.id, becomesPrivate) : 'Checking who pays…')}
+                {payerQuery.isError && <Button size="compact" onClick={() => void payerQuery.refetch()}>Try again</Button>}
+              </span>
+            </p>
+          )}
+        </section>
+        <section className="druks-panel ag-section" aria-labelledby="s-instructions">
+          <div className="druks-section-header ag-section-head"><div><h2 id="s-instructions">Instructions</h2><p>The agent reads these before every message.</p></div></div>
+          <label className="druks-field ag-instructions"><textarea aria-label="Instructions" placeholder="Say who the agent is, how it works, and what it must never do." rows={17} value={draft.instructions} disabled={busy} onChange={(event) => change({ instructions: event.target.value })} /></label>
+          <div className="ag-md-foot"><span>Type # for a heading or - for a list. Druks keeps it as markdown.</span><span>{draft.instructions.length} characters</span></div>
+        </section>
+        <section className="druks-panel ag-section" aria-labelledby="s-skills">
+          <div className="druks-section-header ag-section-head"><div><h2 id="s-skills">Skills <span className="ag-count">· {draft.skills.length} of {skills.length}</span></h2><p>Know-how the agent loads when a task needs it.</p></div><Button size="compact" onClick={() => setSkillsOpen(true)} disabled={busy}><Plus size={16} aria-hidden="true" />Add skills</Button></div>
+          {draft.skills.length ? (
+            <ul className="ag-skill-list">
+              {draft.skills.map((name) => (
+                <li className="ag-skill" key={name}>
+                  <BookOpen size={16} aria-hidden="true" />
+                  <span className="ag-skill-text">
+                    <code>{name}</code>
+                    <span>{skills.find((skill) => skill.name === name)?.description ?? 'Not enabled in Settings → Skills. Remove it to save.'}</span>
+                  </span>
+                  <Button variant="quiet" size="compact" iconOnly aria-label={`Remove ${name}`} title="Remove" disabled={busy} onClick={() => change({ skills: draft.skills.filter((skill) => skill !== name) })}>
+                    <X size={16} aria-hidden="true" />
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          ) : <p className="ag-skill-empty">No skills yet. Add some.</p>}
+          <span className="druks-field-help">An admin adds more skills in Settings → Skills.</span>
+        </section>
+        <section className="druks-panel ag-section" aria-labelledby="s-access">
+          <div className="druks-section-header ag-section-head"><div><h2 id="s-access">Who can use it</h2><p>This also decides who pays for its runs.</p></div></div>
+          <fieldset className="ag-choices" disabled={busy}>
+            <legend className="ag-sr">Who can use it</legend>
+            <label className="druks-choice-card">
+              <input type="radio" name="access" value="private" checked={draft.isPrivate} onChange={() => change({ isPrivate: true })} />
+              <Lock aria-hidden="true" />
+              <span className="druks-choice-card__title">Only you</span>
+              <span className="druks-choice-card__text">{draft.ownerId === account.id ? 'Only you and the admins can see it. It runs on your own Claude or ChatGPT plan.' : "Only the owner and the admins can see it. It runs on the owner's Claude or ChatGPT plan."}</span>
+            </label>
+            <label className="druks-choice-card">
+              <input type="radio" name="access" value="everyone" checked={!draft.isPrivate} onChange={() => change({ isPrivate: false })} />
+              <Users aria-hidden="true" />
+              <span className="druks-choice-card__title">Everyone</span>
+              <span className="druks-choice-card__text">Everyone can find it and chat with it, in Druks and in Slack. It runs on the shared API key.</span>
+            </label>
+          </fieldset>
+          {!draft.isPrivate && (
+            <div className="druks-field-group ag-field">
+              <label htmlFor="agent-channel">Slack channel <span className="ag-optional">· optional, set by an admin</span></label>
+              {isAdmin ? (
+                <Select id="agent-channel" value={draft.channelId ?? ''} disabled={busy || channelsQuery.isPending || channelsQuery.isError} onChange={(event) => change({ channelId: event.target.value || null })}>
+                  <option value="">No channel</option>
+                  {draft.channelId && !channelsQuery.data?.some((channel) => channel.id === draft.channelId) && <option value={draft.channelId}>{draft.channelId}</option>}
+                  {channelsQuery.data?.map((channel) => (
+                    <option key={channel.id} value={channel.id} disabled={Boolean(channel.agentId && channel.agentId !== agent?.id)}>
+                      #{channel.name}{channel.agentId && channel.agentId !== agent?.id ? ` · ${channel.agentName} answers there` : ''}
+                    </option>
+                  ))}
+                </Select>
+              ) : <output id="agent-channel">{draft.channelId ? `#${channelsQuery.data?.find((channel) => channel.id === draft.channelId)?.name ?? draft.channelId}` : 'No channel'}</output>}
+              <span className="druks-field-help">In this channel, a message to @Druks that names no other agent goes to this agent.</span>
+              {channelsQuery.isError && <span role="alert">Could not load Slack channels. <Button size="compact" onClick={() => void channelsQuery.refetch()}>Try again</Button></span>}
+            </div>
+          )}
+          {becomesPrivate && (
+            <div className="druks-callout druks-callout--warning ag-callout" role="status">
+              <TriangleAlert size={20} aria-hidden="true" />
+              <div>
+                <strong>What changes when only you can use it</strong>
+                {usageQuery.isPending && <p>Loading the accounts and schedules…</p>}
+                {usageQuery.isError && <p role="alert">Could not load the access warning. <Button size="compact" onClick={() => void usageQuery.refetch()}>Try again</Button></p>}
+                {usageQuery.data && (
+                  <ul>
+                    <li>{affectedAccounts.length ? <>{affectedAccounts.length} {affectedAccounts.length === 1 ? 'coworker who uses it loses' : 'coworkers who use it lose'} it, in Druks and in Slack. <span>({affectedAccounts.map((entry) => entry.username).join(', ')})</span></> : 'No other account has conversations or schedules with this agent.'}</li>
+                    {otherSchedules.map((schedule) => (
+                      <li key={schedule.id}>
+                        {schedule.account.username}'s {/^[0-9]+ [0-9]+ \* \* \*$/.test(schedule.cron) ? 'daily ' : ''}schedule with it stops. <span>({schedule.tool}, {schedule.cron})</span>
+                      </li>
+                    ))}
+                    {usageQuery.data.channelId && <li>In #{usageQuery.data.channelName}, @Druks answers as plain Druks again.</li>}
+                    <li>{payerQuery.error?.message ?? (payerQuery.data ? <>It runs on {payerQuery.data.account!.id === account.id ? 'your' : `${payerQuery.data.account!.username}'s`} {payerQuery.data.providerLabel === 'Anthropic' ? 'Claude' : 'ChatGPT'} plan, not the shared key.</> : 'Checking who pays after this change…')}</li>
+                  </ul>
+                )}
+              </div>
+            </div>
+          )}
+          {agent && (
+            <div className="druks-field-group ag-field">
+              <label htmlFor="agent-owner">Owner</label>
+              {isAdmin ? (
+                <Select id="agent-owner" value={draft.ownerId} disabled={busy} onChange={(event) => change({ ownerId: event.target.value })}>
+                  {accounts.map((entry) => <option key={entry.id} value={entry.id}>{entry.username}{entry.id === account.id ? ' (you)' : ''}</option>)}
+                </Select>
+              ) : <output id="agent-owner">{accounts.find((entry) => entry.id === draft.ownerId)?.username}</output>}
+              <span className="druks-field-help">The owner and the admins can change this agent. Only an admin gives it to someone else.</span>
+            </div>
+          )}
+        </section>
+        {agent && <section className="druks-panel ag-danger" aria-labelledby="s-delete"><div><h2 id="s-delete">Delete this agent</h2><p>Its conversations are deleted, and their schedules stop.</p></div><Button variant="danger" disabled={busy} onClick={() => void deleteAgent()}>Delete agent</Button></section>}
+      </form>
+      <div className="settings-save-bar ag-save-bar">
+        <div className="ag-save-state" aria-live="polite">
+          <span>{agent ? changedFields.length ? `Unsaved ${changedFields.length === 1 ? 'change' : 'changes'}: ${changedFields.map((field) => FIELD_LABELS[field]).join(', ')}` : 'No unsaved changes' : savedAt ? `Draft saved at ${new Date(savedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : 'A name and a model are enough to create it'}</span>
+          {storageError && <span>The browser could not keep this draft. Save before you reload.</span>}
+          {error && <span className="mcp-error" role="alert">{error}</span>}
+        </div>
+        <div>
+          <Button disabled={busy} onClick={discard}>{agent ? 'Discard' : savedAt ? 'Discard draft' : 'Cancel'}</Button>
+          <Button variant="primary" type="submit" form="agent-editor" disabled={busy || !draft.name.trim() || !draft.model || (becomesPrivate && !usageQuery.isSuccess) || Boolean(agent && !changedFields.length)}>
+            {busy ? 'Saving…' : agent ? 'Save changes' : 'Create agent'}
+          </Button>
+        </div>
+      </div>
+      {skillsOpen && <SkillsDialog collections={collections} chosen={draft.skills} name={draft.name || 'The agent'} onChange={(skills) => change({ skills })} onClose={() => setSkillsOpen(false)} />}
+    </Page>
+  )
+}
+
+function SkillsDialog({ collections, chosen, name, onChange, onClose }: {
+  collections: SkillCollection[]; chosen: string[]; name: string
+  onChange: (skills: string[]) => void; onClose: () => void
+}) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const searchInput = useRef<HTMLInputElement>(null)
+  const focusedSkill = useRef<string | null>(null)
+  const [original] = useState(chosen)
+  const [search, setSearch] = useState('')
+  useEffect(() => { dialog.current!.showModal() }, [])
+  useLayoutEffect(() => {
+    if (focusedSkill.current) {
+      const inputs = dialog.current!.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')
+      const focusTarget = Array.from(inputs).find((input) => input.value === focusedSkill.current) ?? searchInput.current!
+      focusTarget.focus()
+      focusedSkill.current = null
+    }
+  }, [chosen])
+  const skills = collections.flatMap((collection) => collection.skills).filter((skill) => skill.enabled)
+  const chosenSkills = chosen.map((name) => skills.find((skill) => skill.name === name) ?? { name, description: 'Not enabled in Settings → Skills. Remove it to save.' })
+  const groups = [
+    { id: 'chosen', name: 'Chosen', skills: chosenSkills },
+    ...collections.map((collection) => ({
+      ...collection,
+      skills: collection.skills.filter((skill) => skill.enabled && !chosen.includes(skill.name)),
+    })),
+  ]
+  const visible = groups.map((group) => ({
+    ...group,
+    skills: group.skills.filter((skill) => `${skill.name} ${skill.description}`.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase())),
+  }))
+  function finish() {
+    dialog.current!.close()
+    onClose()
+  }
+  function cancel() {
+    onChange(original)
+    finish()
+  }
+  return (
+    <dialog ref={dialog} className="druks-dialog ag-dialog" aria-labelledby="skills-title" onCancel={(event) => { event.preventDefault(); cancel() }}>
+      <header className="ag-dialog-head">
+        <div><h2 id="skills-title">Add skills</h2><p>{name} loads a skill only when a task needs it.</p></div>
+        <Button variant="quiet" size="compact" iconOnly aria-label="Close" title="Close" onClick={cancel}><X size={16} aria-hidden="true" /></Button>
+      </header>
+      <div className="ag-dialog-body">
+        <label className="druks-field druks-field--compact">
+          <Search size={16} aria-hidden="true" />
+          <input ref={searchInput} autoFocus type="search" aria-label="Search skills" placeholder={`Search ${skills.length} skills`} value={search} onChange={(event) => setSearch(event.target.value)} />
+        </label>
+        {visible.filter((group) => group.skills.length).map((group) => (
+          <section className="ag-pick-group" key={group.id} aria-label={group.name}>
+            <h3>{group.name}<span>{group.skills.length}{group.id === 'chosen' ? '' : ' more'}</span></h3>
+            {group.skills.map((skill) => (
+              <label className="ag-pick" key={skill.name}>
+                <input
+                  className="druks-checkbox"
+                  type="checkbox"
+                  value={skill.name}
+                  checked={chosen.includes(skill.name)}
+                  onChange={(event) => {
+                    focusedSkill.current = skill.name
+                    onChange(event.target.checked ? [...chosen, skill.name] : chosen.filter((name) => name !== skill.name))
+                  }}
+                />
+                <code>{skill.name}</code><span>{skill.description}</span>
+              </label>
+            ))}
+          </section>
+        ))}
+        {!visible.some((group) => group.skills.length) && <p role="status">No skills match this search.</p>}
+      </div>
+      <footer className="ag-dialog-foot">
+        <span>{chosen.length} chosen</span>
+        <div><Button onClick={cancel}>Cancel</Button><Button variant="primary" onClick={finish}>Done</Button></div>
+      </footer>
+    </dialog>
+  )
+}
