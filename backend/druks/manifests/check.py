@@ -16,7 +16,7 @@ from croniter import croniter
 from jinja2 import meta, nodes
 
 from druks.apps.base import RESERVED_SEGMENTS
-from druks.models import StoredSubject, snake_name
+from druks.models import snake_name
 from druks.registry import event_fields, service_registry
 
 from . import schemas
@@ -405,13 +405,6 @@ class Installation:
             for index, field in enumerate(record.fields):
                 key = f"records.{number}.fields.{index}"
                 yield from self.check_type(field, key, records)
-                # subject_type is an annotation of the class, with no value on it.
-                if hasattr(StoredSubject, field.name) or field.name == "subject_type":
-                    yield (
-                        f"{key}.name",
-                        f"A field cannot take the name '{field.name}'. Each record of "
-                        "Druks has an attribute of that name. Give the field another name.",
-                    )
                 if field.key and field.type in records:
                     yield (
                         key,
@@ -440,16 +433,6 @@ class Installation:
                 "these 'many' fields.",
             )
         for number, record in enumerate(app.records):
-            for index, field in enumerate(record.fields):
-                for owner in listers.get(record.name, []):
-                    if field.name == f"{snake_name(owner)}_id":
-                        yield (
-                            f"records.{number}.fields.{index}.name",
-                            f"A field of '{record.name}' cannot take the name "
-                            f"'{field.name}'. The record '{owner}' lists '{record.name}', "
-                            "and Druks keeps the row that holds each listed row under "
-                            "that name. Give the field another name.",
-                        )
             if record.saves:
                 yield from self.check_events(
                     record.saves.on_event, f"records.{number}.saves.onEvent"
