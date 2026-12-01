@@ -13,6 +13,7 @@ from druks.accounts.enums import Role
 from druks.accounts.models import Account
 from druks.apps import loader
 from druks.durable.models import Artifact
+from druks.manifests.check import check_manifests
 from druks.manifests.exceptions import ManifestError
 from druks.models import Base
 from druks.registry import (
@@ -23,6 +24,7 @@ from druks.registry import (
     get_workflow,
     iter_instructions,
     iter_workflows,
+    service_registry,
     webhook_registry,
 )
 from druks.services import Service, auth
@@ -473,6 +475,67 @@ def test_a_workflow_file_is_a_workflow_of_the_installation(manifests):
     assert triage.prompt_text == "Sort the findings of the scan."
     assert workflow in iter_workflows()
     assert triage in iter_instructions()
+
+
+SERVICE_FILE = """
+apiVersion: druks/v1
+kind: Service
+name: resend
+description: Sends the email of an app.
+host: api.resend.com
+secrets:
+  - name: api_key
+    label: API key
+    help: Create a key at resend.com/api-keys.
+"""
+
+STEP_FILE = """
+apiVersion: druks/v1
+kind: Step
+name: resend-send-email
+secrets: [resend.api_key]
+run: curl https://api.resend.com/emails
+"""
+
+
+def test_a_service_file_is_a_service_with_a_secret_field_on_its_card(manifests, declared_services):
+    (manifests / "resend.yaml").write_text(SERVICE_FILE)
+
+    loader.load_installed_apps()
+
+    service = service_registry.get("resend")
+    assert (service.host, service.description) == ("api.resend.com", "Sends the email of an app.")
+    keys = ("name", "label", "help", "type")
+    assert [{key: field[key] for key in keys} for field in service.connect_fields()] == [
+        {
+            "name": "api_key",
+            "label": "API key",
+            "help": "Create a key at resend.com/api-keys.",
+            "type": "secret",
+        }
+    ]
+
+
+async def test_an_admin_connects_a_service_file_on_its_card(
+    manifests, declared_services, druks_client
+):
+    (manifests / "resend.yaml").write_text(SERVICE_FILE)
+    loader.load_installed_apps()
+
+    saved = await druks_client.post("/api/services/resend", json={"api_key": "re_123"})
+
+    assert saved.status_code == 200
+    cards = (await druks_client.get("/api/services")).json()
+    [card] = [card for card in cards if card["slug"] == "resend"]
+    assert card["connected"]
+
+
+def test_the_check_accepts_the_folder_again_after_the_load(manifests, declared_services):
+    (manifests / "resend.yaml").write_text(SERVICE_FILE)
+    (manifests / "resend-send-email.yaml").write_text(STEP_FILE)
+    loader.load_installed_apps()
+
+    check_manifests([], installation=manifests)
 
 
 async def test_an_account_on_no_team_can_use_the_workflow_of_a_workflow_file(manifests, druks_db):
