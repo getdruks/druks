@@ -703,6 +703,7 @@ workflows:
   - name: plan
     inputs:
       - {name: count, type: number, maximum: 5}
+      - {name: score, type: number, minimum: 1.5, maximum: 2.5}
       - {name: code, type: text, maxLength: 5}
       - {name: from, type: text}
       - {name: subject, type: text}
@@ -836,6 +837,7 @@ def test_the_input_of_a_workflow_keeps_its_limits_and_any_name_and_fills_no_defa
     model = get_workflow("inputs.plan")._run_input_model
     given = {
         "count": 5,
+        "score": 2,
         "code": "short",
         "from": "Ana",
         "subject": "Plans",
@@ -843,9 +845,12 @@ def test_the_input_of_a_workflow_keeps_its_limits_and_any_name_and_fills_no_defa
     }
 
     assert model.model_validate(given).model_dump(mode="json") == given | {"depth": None}
+    assert model.model_validate(given | {"score": 1.75}).model_dump()["score"] == 1.75
     with pytest.raises(ValidationError) as refused:
-        model.model_validate(given | {"count": 10, "code": "too long"})
-    assert {error["loc"][0] for error in refused.value.errors()} == {"count", "code"}
+        model.model_validate(given | {"count": 10, "score": 1, "code": "too long"})
+    assert {error["loc"][0] for error in refused.value.errors()} == {"count", "score", "code"}
+    with pytest.raises(ValidationError):
+        model.model_validate(given | {"score": 3})
 
 
 NAMES = """
