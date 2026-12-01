@@ -77,16 +77,11 @@ export function useSSE(url: string, { handlers, onError, onOpen, enabled = true 
       // only when identity cannot be resolved (the recheck's 401 broadcasts
       // to the IdentityBootstrap). While the same account remains valid the
       // EventSource keeps its automatic reconnect.
-      void identityApi
-        .me()
-        .then((identity) => {
-          if (!identity.account) source.close()
-        })
-        .catch((error: unknown) => {
-          // Only a dead identity ends the stream; a transient recheck failure
-          // leaves EventSource's automatic reconnect running.
-          if (error instanceof UnauthorizedError) source.close()
-        })
+      void identityApi.me().catch((error: unknown) => {
+        // Only a dead identity ends the stream; a transient recheck failure
+        // leaves EventSource's automatic reconnect running.
+        if (error instanceof UnauthorizedError) source.close()
+      })
     }
     source.addEventListener('error', errorListener)
     const openListener = () => onOpenRef.current?.()

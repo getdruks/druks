@@ -5,7 +5,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import HTTPConnection
 
-from druks.accounts.constants import ACCOUNT_SCOPE_KEY
+from druks.accounts.constants import ACCOUNT_SCOPE_KEY, SINGLE_OPERATOR_USERNAME
 from druks.accounts.context import current_account_id
 from druks.accounts.exceptions import (
     AuthConfigurationError,
@@ -60,8 +60,8 @@ async def resolve_pat_account(
 
 
 async def resolve_single_operator(session: AsyncSession) -> Account | None:
-    """None while zero accounts exist (setup); more than one refuses rather
-    than guesses."""
+    """None while zero accounts exist; more than one refuses rather than
+    guesses. Startup checks it too, so it creates no account."""
     operators = await Account.list_operators(session)
     if len(operators) > 1:
         raise AuthConfigurationError(
@@ -71,26 +71,40 @@ async def resolve_single_operator(session: AsyncSession) -> Account | None:
     return operators[0] if operators else None
 
 
-async def _resolve_operator(session: AsyncSession, connection: HTTPConnection) -> Account | None:
-    """None only during none/zero setup. header maps the asserted email; jwt
-    maps its verified identity claim; none ignores the header entirely. Takes a
-    connection, not a request, so a WebSocket upgrade resolves the same way."""
+async def _resolve_operator(session: AsyncSession, connection: HTTPConnection) -> Account:
+    """header maps the asserted email; jwt maps its verified identity claim; none
+    ignores the header entirely. The first resolution of a person enrolls them. Takes
+    a connection, not a request, so a WebSocket upgrade resolves the same way."""
     settings = get_settings()
     if settings.identity.mode == "none":
-        return await resolve_single_operator(session)
+        operator = await resolve_single_operator(session)
+        return operator or await _enroll_operator(session, SINGLE_OPERATOR_USERNAME)
     values = connection.headers.getlist(settings.identity.header)
     if len(values) == 1 and (asserted := values[0].strip()):
         if settings.identity.mode == "header":
-            return await Account.get_or_create(session, asserted)
+            return await _enroll_operator(session, asserted)
         try:
             email = await verify_assertion(asserted, settings)
         except InvalidAssertionError as error:
             raise HTTPException(status_code=401, detail=str(error)) from error
-        return await Account.get_or_create(session, email)
+        return await _enroll_operator(session, email)
     raise HTTPException(
         status_code=401,
         detail=f"The edge must assert exactly one nonblank {settings.identity.header} identity.",
     )
+
+
+async def _enroll_operator(session: AsyncSession, username: str) -> Account:
+    """The operator's account. A new operator starts on Set up Druks, which the
+    transaction that creates the account also creates."""
+    # The chat package imports current_account from this module, so this import cannot be
+    # at the top.
+    from druks.chat.models import Conversation  # noqa: PLC0415
+
+    account, is_created = await Account.enroll(session, username)
+    if is_created:
+        await Conversation.create_onboarding(session, account_id=account.id)
+    return account
 
 
 def _require_no_bearer(connection: HTTPConnection) -> None:
@@ -107,12 +121,7 @@ async def require_operator(session: AsyncSession, websocket: WebSocket) -> Accou
     identity HTTP uses — druks re-asserts it here rather than trusting the edge,
     as every /api route does."""
     _require_no_bearer(websocket)
-    if account := await _resolve_operator(session, websocket):
-        return account
-    raise HTTPException(
-        status_code=409,
-        detail="No operator account exists yet — connect a provider to finish setup.",
-    )
+    return await _resolve_operator(session, websocket)
 
 
 async def current_account(
@@ -131,11 +140,6 @@ async def current_account(
         account = await resolve_pat_account(session, request, bearer)
     else:
         account = await _resolve_operator(session, request)
-        if not account:
-            raise HTTPException(
-                status_code=409,
-                detail="No operator account exists yet — connect a provider to finish setup.",
-            )
     token = current_account_id.set(account.id)
     try:
         yield account
@@ -149,11 +153,6 @@ async def current_session_account(request: Request, session: SessionDep) -> Asyn
     capabilities. Identity re-asserts per request; no session state."""
     _require_no_bearer(request)
     account = await _resolve_operator(session, request)
-    if not account:
-        raise HTTPException(
-            status_code=409,
-            detail="No operator account exists yet — connect a provider to finish setup.",
-        )
     token = current_account_id.set(account.id)
     try:
         yield account
@@ -169,35 +168,3 @@ async def current_admin_account(account: Account = Depends(current_session_accou
         status_code=403,
         detail="Only an admin can make this change. Ask an admin of this installation.",
     )
-
-
-async def current_session_or_setup(
-    request: Request, session: SessionDep
-) -> AsyncIterator[Account | None]:
-    """The signed-in human; None during none/zero setup, where the first
-    completed connection creates the operator."""
-    _require_no_bearer(request)
-    account = await _resolve_operator(session, request)
-    token = current_account_id.set(account.id if account else None)
-    try:
-        yield account
-    finally:
-        current_account_id.reset(token)
-
-
-async def current_account_or_setup(
-    request: Request,
-    session: SessionDep,
-    bearer: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
-) -> AsyncIterator[Account | None]:
-    """PAT-first identity that reads none/zero setup as None instead of
-    refusing — ``/api/auth/me`` only."""
-    if "Authorization" in request.headers:
-        account = await resolve_pat_account(session, request, bearer)
-    else:
-        account = await _resolve_operator(session, request)
-    token = current_account_id.set(account.id if account else None)
-    try:
-        yield account
-    finally:
-        current_account_id.reset(token)

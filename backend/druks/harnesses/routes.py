@@ -4,11 +4,7 @@ from contextlib import suppress
 from fastapi import APIRouter, Body, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from druks.accounts.dependencies import (
-    current_admin_account,
-    current_session_account,
-    current_session_or_setup,
-)
+from druks.accounts.dependencies import current_admin_account, current_session_account
 from druks.accounts.models import Account
 from druks.accounts.schemas import AccountResponse
 from druks.api.dependencies import SessionDep
@@ -38,7 +34,7 @@ router = APIRouter(prefix="/api/providers", tags=["providers"])
     "",
     response_model=list[ProviderResponse],
     response_model_by_alias=True,
-    dependencies=[Depends(current_session_or_setup)],
+    dependencies=[Depends(current_session_account)],
 )
 async def list_providers() -> tuple[Provider, ...]:
     return get_providers()
@@ -104,12 +100,11 @@ def _resolve_provider(provider_id: str) -> Provider:
     response_model_exclude_none=True,
 )
 async def start_connection(
-    provider_id: str, account: Account | None = Depends(current_session_or_setup)
+    provider_id: str, account: Account = Depends(current_session_account)
 ) -> dict:
     provider = _resolve_provider(provider_id)
     try:
-        # In none/zero the flow starts unbound, and its completion creates the operator.
-        return await provider.start_connection(account_id=account.id if account else None)
+        return await provider.start_connection(account_id=account.id)
     except ConnectError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
 
@@ -122,7 +117,7 @@ async def start_connection(
 async def complete_connection(
     session: SessionDep,
     provider_id: str,
-    account: Account | None = Depends(current_session_or_setup),
+    account: Account = Depends(current_session_account),
     code: str = Body(..., embed=True),
     flow_id: str = Body(..., embed=True, alias="connectionId"),
 ) -> AccountResponse:
@@ -142,7 +137,7 @@ async def complete_connection(
 async def check_connection(
     session: SessionDep,
     provider_id: str,
-    account: Account | None = Depends(current_session_or_setup),
+    account: Account = Depends(current_session_account),
     flow_id: str = Body(..., embed=True, alias="connectionId"),
 ) -> AccountResponse | None:
     """The connected account after the operator approves. None until then."""
@@ -193,25 +188,19 @@ async def _store_connection(
     *,
     provider: Provider,
     completed: CompletedConnect,
-    account: Account | None,
+    account: Account,
 ) -> AccountResponse:
-    if account and account.id == completed.account_id:
-        resolved = account
-    elif completed.account_id:
-        # A bound flow never rebinds to another operator.
+    if completed.account_id != account.id:
+        # A flow never rebinds to another operator.
         raise HTTPException(
             status_code=422,
             detail="This connect was started under a different operator — start it again.",
         )
-    else:
-        # An unbound flow attaches to this request's account when one exists.
-        # get_or_create is atomic, so concurrent completions of one email converge.
-        resolved = account or await Account.get_or_create(session, completed.provider_email)
     subscription = await VaultSecret.store(
         session,
         SecretKind.SUBSCRIPTION,
         Audience.provider(provider.id),
-        account_id=resolved.id,
+        account_id=account.id,
         secrets=completed.payload,
         identity={"email": completed.provider_email},
         expires_at=completed.expires_at,
@@ -219,7 +208,7 @@ async def _store_connection(
     )
     # Build the reply, then commit before provider I/O. Flushed rows hold their locks
     # across an await, and after the commit the reply would need another read.
-    response = AccountResponse.model_validate(resolved)
+    response = AccountResponse.model_validate(account)
     await session.commit()
     # A woken call reads its reset off the latest scrape, which is keyed by the Druks
     # account, so the new subscription's own scrape commits with the wake. The catalog

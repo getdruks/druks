@@ -157,11 +157,18 @@ class Account(Model, Uuid7Pk, ordering=("created_at", "id")):
     @classmethod
     async def get_or_create(cls, session: AsyncSession, username: str) -> "Account":
         """Return the account, or create it. The first account becomes the default."""
+        account, _ = await cls.enroll(session, username)
+        return account
+
+    @classmethod
+    async def enroll(cls, session: AsyncSession, username: str) -> "tuple[Account, bool]":
+        """Return the account, or create it, and whether this call created it. When two
+        calls race, only the call whose insert lands created the account."""
         account = await cls.get_for_username(session, username)
         if account:
-            return account
+            return account, False
         is_first_account = ~select(cls.id).exists()
-        await session.execute(
+        created_id = await session.scalar(
             insert(cls)
             .values(
                 username=username,
@@ -170,8 +177,10 @@ class Account(Model, Uuid7Pk, ordering=("created_at", "id")):
                 timezone=get_settings().timezone,
             )
             .on_conflict_do_nothing(index_elements=["username"])
+            .returning(cls.id)
         )
-        return (await session.scalars(select(cls).where(cls.username == username))).one()
+        account = (await session.scalars(select(cls).where(cls.username == username))).one()
+        return account, bool(created_id)
 
     @classmethod
     async def create_for_bot(cls, session: AsyncSession, kind: AccountKind) -> "Account":

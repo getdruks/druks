@@ -368,9 +368,9 @@ A pull request review answers a build of Software Factory when the reviewer can
 write to the repository. Druks does not check the reviewer's team.
 
 In `none` mode, Druks has no authentication and exactly one operator account.
-The first completed provider connection creates this account. Public
-`/_external` routes stay outside the identity gate. These routes include
-webhooks and the token-authenticated notification response.
+The first visit creates this account. Public `/_external` routes stay outside
+the identity gate. These routes include webhooks and the token-authenticated
+notification response.
 
 The PAT-authenticated
 `/mcp` endpoint also stays outside the gate. Each route keeps its own

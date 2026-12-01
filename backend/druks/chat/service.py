@@ -71,6 +71,7 @@ from .constants import (
     NO_ANSWER_MESSAGE,
     NO_RESULT_MESSAGE,
     NO_RESULT_ON_SUBJECT_MESSAGE,
+    ONBOARDING_PROMPT,
     POST_CANCEL_WORKFLOW,
     QUOTA_RESUMED_MESSAGE,
     QUOTA_WAIT_MESSAGE,
@@ -162,6 +163,8 @@ async def get_agent(
         prompt = f"{prompt}\n\n{THREAD_PROMPT}"
     if conversation.agent:
         prompt = f"{prompt}\n\n{conversation.agent.instructions}"
+    if conversation.is_onboarding:
+        prompt = f"{prompt}\n\n{await render_prompt(ONBOARDING_PROMPT)}"
     return bot.id, f"{prompt}\n\n{INTERNAL_MESSAGES_PROMPT}", get_agent_tools(conversation)
 
 

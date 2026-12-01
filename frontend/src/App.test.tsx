@@ -4,8 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Link } from 'wouter'
 
 import { App } from './App'
-import { api } from './api/client'
-import type { App as InstalledApp } from './api/types'
+import { api, identityApi } from './api/client'
+import type { Identity, App as InstalledApp } from './api/types'
 import { registerAppUI } from './apps/registry'
 
 vi.mock('./apps', () => ({}))
@@ -13,11 +13,13 @@ vi.mock('./api/client', () => ({
   api: {
     listApps: vi.fn(),
     getAppSettings: vi.fn(),
-    providerSubscriptions: vi.fn().mockResolvedValue([]),
-    providerKeys: vi.fn().mockResolvedValue([]),
   },
+  identityApi: { me: vi.fn() },
 }))
 vi.mock('./components/SettingsPages', () => ({ SettingsPages: () => <h1>Settings form</h1> }))
+vi.mock('./pages/ChatPage', () => ({
+  ChatPage: ({ id }: { id?: string }) => <h1>{id ? `Conversation ${id}` : 'Conversations'}</h1>,
+}))
 vi.mock('./pages/DashboardPage', () => ({ DashboardPage: () => <h1>Dashboard page</h1> }))
 vi.mock('./pages/EventsPage', () => ({ EventsPage: () => <h1>Activity feed</h1> }))
 vi.mock('./pages/UsagePage', () => ({ UsagePage: () => <h1>Usage report</h1> }))
@@ -94,20 +96,28 @@ registerAppUI({
   ],
 })
 
-function renderApp(path = '/notes') {
+const onboardingId = '01995a3c-0000-7000-8000-000000000001'
+const identity: Identity = {
+  authMode: 'none', account, onboardingRequired: false, onboardingConversationId: null, onboardingStepsDone: null,
+}
+const onboarding: Identity = { ...identity, onboardingRequired: true, onboardingConversationId: onboardingId, onboardingStepsDone: 0 }
+
+function renderApp(path = '/notes', opened = identity) {
   window.history.replaceState(null, '', path)
-  return render(
-    <QueryClientProvider
-      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
-    >
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  client.setQueryData(['identity'], opened)
+  render(
+    <QueryClientProvider client={client}>
       <App account={account} />
     </QueryClientProvider>,
   )
+  return client
 }
 
 afterEach(cleanup)
 
 beforeEach(() => {
+  vi.mocked(identityApi.me).mockResolvedValue(identity)
   vi.mocked(api.listApps).mockResolvedValue(roster)
   vi.mocked(api.getAppSettings).mockResolvedValue({ allowedEfforts: [], apps: [], channels: [] })
   vi.stubGlobal(
@@ -240,6 +250,50 @@ describe('command center navigation', () => {
     renderApp('/')
     expect(await screen.findByRole('heading', { name: 'Dashboard page' })).toBeTruthy()
     expect(screen.getByRole('link', { name: 'Dashboard' }).getAttribute('aria-current')).toBe('page')
+  })
+
+  it('opens on Set up Druks until its steps are done, and the Dashboard stays a click away', async () => {
+    renderApp('/', onboarding)
+
+    expect(await screen.findByRole('heading', { name: `Conversation ${onboardingId}` })).toBeTruthy()
+    expect(window.location.pathname).toBe(`/chat/${onboardingId}`)
+    const work = screen.getByRole('navigation', { name: 'Work' })
+    expect(within(work).getByRole('link', { name: 'Chat' }).getAttribute('href')).toBe(`/chat/${onboardingId}`)
+    expect(screen.queryByRole('link', { name: /Onboarding/ })).toBeNull()
+
+    fireEvent.click(within(work).getByRole('link', { name: 'Dashboard' }))
+    expect(await screen.findByRole('heading', { name: 'Dashboard page' })).toBeTruthy()
+    fireEvent.click(within(work).getByRole('link', { name: 'Activity' }))
+    await screen.findByRole('heading', { name: 'Activity feed' })
+    fireEvent.click(screen.getByRole('link', { name: 'Settings' }))
+    expect(window.location.pathname).toBe('/settings/providers')
+  })
+
+  it('opens a deep link as it is while Chat leads to Set up Druks', async () => {
+    renderApp('/chat/new', onboarding)
+
+    expect(await screen.findByRole('heading', { name: 'Conversation new' })).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Chat' }).getAttribute('href')).toBe(`/chat/${onboardingId}`)
+  })
+
+  it('drops the Chat override once the identity reads that the steps are done', async () => {
+    const client = renderApp('/notes', onboarding)
+    const chat = screen.getByRole('link', { name: 'Chat' })
+    expect(chat.getAttribute('href')).toBe(`/chat/${onboardingId}`)
+
+    vi.mocked(identityApi.me).mockResolvedValue({ ...onboarding, onboardingStepsDone: 4 })
+    await act(() => client.refetchQueries({ queryKey: ['identity'] }))
+
+    await waitFor(() => expect(chat.getAttribute('href')).toBe('/chat'))
+  })
+
+  it.each([
+    [identity, '/chat'],
+    [onboarding, `/chat/${onboardingId}`],
+  ])('sends the old onboarding page to Chat', async (opened, chatPath) => {
+    renderApp('/onboarding', opened)
+
+    await waitFor(() => expect(window.location.pathname).toBe(chatPath))
   })
 
   it('leaves a shared page with Escape to where the operator came from', async () => {

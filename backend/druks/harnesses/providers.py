@@ -123,9 +123,9 @@ class Provider:
         raise exceptions.ConnectError(f"{cls.label} does not sign in with a pasted token.")
 
     @classmethod
-    async def start_connection(cls, *, account_id: str | None = None) -> dict:
+    async def start_connection(cls, *, account_id: str) -> dict:
         """Mint PKCE state under a single-use flow id; return the challenge the
-        operator answers. A flow started by a resolved operator binds ``account_id``."""
+        operator answers. The flow binds ``account_id``, the operator who starts it."""
         verifier = _b64url(secrets.token_bytes(64))
         challenge = _b64url(hashlib.sha256(verifier.encode()).digest())
         url, state = cls.authorize_url(verifier=verifier, challenge=challenge)
@@ -170,9 +170,7 @@ class Provider:
         raise exceptions.ConnectError(f"{cls.label} does not connect with a device code.")
 
     @classmethod
-    async def _complete(
-        cls, *, code: str, verifier: str, account_id: str | None
-    ) -> CompletedConnect:
+    async def _complete(cls, *, code: str, verifier: str, account_id: str) -> CompletedConnect:
         payload, provider_email, refresh_token_expires_at = await cls.exchange(
             code=code, verifier=verifier
         )
@@ -800,7 +798,7 @@ class AnthropicProvider(Provider):
             )
 
     @classmethod
-    async def start_connection(cls, *, account_id: str | None = None) -> dict:
+    async def start_connection(cls, *, account_id: str) -> dict:
         cls.check_sign_in("oauth")
         return await super().start_connection(account_id=account_id)
 
@@ -1121,7 +1119,7 @@ class OpenAiProvider(Provider):
         }
 
     @classmethod
-    async def start_connection(cls, *, account_id: str | None = None) -> dict:
+    async def start_connection(cls, *, account_id: str) -> dict:
         device = await post_token(
             url="https://auth.openai.com/api/accounts/deviceauth/usercode",
             body={"client_id": cls._CLIENT_ID},

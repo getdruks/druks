@@ -100,10 +100,10 @@ sandbox. It does not use host CLI login files.
 The local profile uses `[identity].mode = "none"`. It has no browser
 authentication and exactly one operator account.
 
-A new installation shows its
-setup page until the first subscription connection completes. That connection
-creates the operator account from the provider-verified email. Protect database
-access and backups as credential data. The `secrets_key` envelope
+A new installation opens on [Set up Druks](chat.md#set-up-druks), a
+conversation that Druks pins in Chat. The first visit creates the operator
+account. A provider connection adds a credential to that account. Protect
+database access and backups as credential data. The `secrets_key` envelope
 protects every secret in the vault, subscriptions included.
 
 Agent calls refuse before provisioning if their selected harness is not

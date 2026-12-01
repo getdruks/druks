@@ -274,19 +274,4 @@ describe('useSSE', () => {
 
     expect(FakeEventSource.instances[0]?.closed).toBe(true)
   })
-
-  it('closes the source when identity resolves to the setup state', async () => {
-    stubIdentity(
-      JSON.stringify({ authMode: 'none', account: null, onboardingRequired: true }),
-      200,
-    )
-    render(<Harness url="/api/x" handlers={{ 'foo.updated': vi.fn() }} />)
-
-    act(() => {
-      FakeEventSource.instances[0]?.emitError()
-    })
-    await flushMicrotasks()
-
-    expect(FakeEventSource.instances[0]?.closed).toBe(true)
-  })
 })

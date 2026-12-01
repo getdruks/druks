@@ -80,7 +80,8 @@ Distinguish the failure by what you see:
   the configuration. For signature or key errors, examine `identity.jwks_url`.
   For issuer or audience errors, examine the related claim setting. For expiry
   errors, compare the clocks of the edge and host.
-- If onboarding asks you to connect a provider, complete that connection.
+- If Druks opens on the Set up Druks conversation, it resolved your account.
+  Connect a model under **Settings → Providers**.
 - If `none` mode returns 503, remove extra accounts or switch to `header` mode.
 - If a run refuses to start, connect its selected harness.
 

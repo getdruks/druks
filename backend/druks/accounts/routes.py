@@ -3,7 +3,6 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 from druks.accounts.constants import PAT_NAME_LENGTH
 from druks.accounts.dependencies import (
     current_account,
-    current_account_or_setup,
     current_admin_account,
     current_session_account,
 )
@@ -12,6 +11,7 @@ from druks.accounts.exceptions import LastAdminError
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.accounts.schemas import AccountResponse, IdentityResponse, PatResponse
 from druks.api.dependencies import SessionDep
+from druks.chat.models import Conversation
 from druks.secrets.models import VaultSecret
 from druks.settings import get_settings
 
@@ -20,23 +20,25 @@ router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 @router.get("/me", response_model=IdentityResponse, response_model_by_alias=True)
 async def get_identity(
-    session: SessionDep,
-    account: Account | None = Depends(current_account_or_setup),
+    session: SessionDep, account: Account = Depends(current_account)
 ) -> IdentityResponse:
+    onboarding_conversation_id = None
+    onboarding_steps_done = None
+    if onboarding := await Conversation.get_onboarding(session, account.id):
+        onboarding_conversation_id = onboarding.id
+        onboarding_steps_done = await onboarding.get_onboarding_steps_done(session)
     return IdentityResponse(
         auth_mode=get_settings().identity.mode,
-        account=AccountResponse.model_validate(account) if account else None,
-        # none/zero has no account before onboarding. A provider revocation still
-        # counts, so the operator can reach Reconnect.
+        account=AccountResponse.model_validate(account),
+        # A provider revocation still counts, so the operator can reach Reconnect.
         onboarding_required=not (
-            account
-            and (
-                await VaultSecret.list_subscriptions(
-                    session, account_id=account.id, include_revoked=True
-                )
-                or await VaultSecret.list_keys(session)
+            await VaultSecret.list_subscriptions(
+                session, account_id=account.id, include_revoked=True
             )
+            or await VaultSecret.list_keys(session)
         ),
+        onboarding_conversation_id=onboarding_conversation_id,
+        onboarding_steps_done=onboarding_steps_done,
     )
 
 

@@ -17,11 +17,15 @@ class AccountResponse(Schema):
 
 class IdentityResponse(Schema):
     # What /api/auth/me answers: how this deployment authenticates, who the
-    # request resolved to (null in the none/zero setup state), and whether that
-    # identity still needs its first provider subscription.
+    # request resolved to, and whether that identity still needs its first provider
+    # subscription.
     auth_mode: str
-    account: AccountResponse | None
+    account: AccountResponse
     onboarding_required: bool
+    # The account's Set up Druks, and how many of its steps are done. Both are null for
+    # an account that Druks did not enroll at a first visit or sign-in.
+    onboarding_conversation_id: str | None
+    onboarding_steps_done: int | None
 
 
 class PatResponse(Schema):

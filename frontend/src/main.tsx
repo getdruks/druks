@@ -15,10 +15,10 @@ if (!rootElement) throw new Error('Root element #root not found')
 createRoot(rootElement).render(
   <StrictMode>
     <IdentityBootstrap>
-      {(account) => (
+      {(identity) => (
         <>
           <SessionExpired />
-          <AuthedApp account={account} />
+          <AuthedApp identity={identity} />
         </>
       )}
     </IdentityBootstrap>

@@ -5,8 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Route, Router } from 'wouter'
 
 import { chatApi } from '../chat/api'
-import { api } from '../api/client'
-import type { Account, Action, Agent, App, Block, Field } from '../api/types'
+import { api, identityApi } from '../api/client'
+import type { Account, Action, Agent, App, Block, Field, Identity } from '../api/types'
 import type { Conversation, ConversationAction, Message, Question, RunStatus } from '../chat/state'
 import { UserPreferencesProvider } from '../lib/preferences'
 import { ChatPage } from './ChatPage'
@@ -28,9 +28,10 @@ const message: Message = { id: '10', role: 'user', body: 'Check the active runs'
 const conversation: Conversation = {
   id: '01995a3c-0000-7000-8000-000000000001', title: message.body, source: 'web', userId: null, userName: '', createdAt: message.createdAt,
   messageCount: 1, activeMessageId: '10', messages: [message],
-  isPinned: false, isInternal: false, lastMessageAt: message.createdAt, agentId: null, agentName: null,
+  isPinned: false, isInternal: false, isOnboarding: false, lastMessageAt: message.createdAt, agentId: null, agentName: null,
 }
 const admin: Account = { id: 'admin', username: 'admin@example.com', isDefault: true, role: 'admin' }
+const identity: Identity = { authMode: 'none', account: admin, onboardingRequired: false, onboardingConversationId: null, onboardingStepsDone: null }
 const reviewer: Agent = {
   id: 'agent-1', name: 'Reviewer', description: 'Reviews pull requests', instructions: 'Be brief.',
   skills: [], harness: 'claude', model: 'claude-opus', isPrivate: true, ownerId: 'admin', channelId: null, picture: null,
@@ -47,6 +48,11 @@ function mount(path = `/chat/${conversation.id}`, timezone?: string, account = a
     {timezone ? <UserPreferencesProvider accountId="operator">{page}</UserPreferencesProvider> : page}
   </QueryClientProvider></StrictMode>)
   return client
+}
+
+// The step line names the step in bold, so its text spans two elements.
+function stepLine(text: string) {
+  return (_: string, element: Element | null) => element?.tagName === 'P' && element.textContent === text
 }
 
 async function connected() {
@@ -72,6 +78,7 @@ beforeEach(() => {
   vi.spyOn(api, 'listApps').mockResolvedValue([])
   vi.spyOn(api, 'agents').mockResolvedValue([])
   vi.spyOn(api, 'services').mockResolvedValue([])
+  vi.spyOn(identityApi, 'me').mockResolvedValue(identity)
 })
 
 afterEach(() => {
@@ -350,6 +357,43 @@ describe('Chat page', () => {
     expect(row.textContent).toContain('1 message / Reviewer')
     expect((await screen.findByRole('link', { name: /Review the gate/ })).textContent).toContain('Reviewer is replying')
     expect(within(screen.getByRole('region', { name: 'Conversation' })).getByText(/1 message/).textContent).toContain('/ Reviewer')
+  })
+
+  it.each([
+    [0, 'Step 1 of 4 · Connect a model'],
+    [1, 'Step 2 of 4 · Choose a first job'],
+    [4, 'All 4 steps done'],
+  ])('shows the step of Set up Druks with %i steps done, and none in another conversation', async (onboardingStepsDone, step) => {
+    const onboarding = { ...conversation, id: '01995a3c-0000-7000-8000-000000000002', title: 'Set up Druks', isOnboarding: true }
+    // Another conversation can have the title.
+    const ordinary = { ...conversation, title: 'Set up Druks' }
+    vi.mocked(chatApi.list).mockResolvedValue([onboarding, ordinary])
+    vi.mocked(chatApi.get).mockImplementation(async (id) => id === onboarding.id ? onboarding : ordinary)
+    vi.mocked(identityApi.me).mockResolvedValue({ ...identity, onboardingConversationId: onboarding.id, onboardingStepsDone })
+    mount(`/chat/${onboarding.id}`)
+    const thread = within(screen.getByRole('region', { name: 'Conversation' }))
+    expect(await thread.findByText(stepLine(step))).toBeTruthy()
+
+    cleanup()
+    mount()
+    await connected()
+    expect(within(screen.getByRole('region', { name: 'Conversation' })).queryByText(/Step \d of 4|steps done/)).toBeNull()
+  })
+
+  it('reads the steps of Set up Druks again after a snapshot of it', async () => {
+    const onboarding = { ...conversation, title: 'Set up Druks', isOnboarding: true }
+    vi.mocked(chatApi.list).mockResolvedValue([onboarding])
+    vi.mocked(chatApi.get).mockResolvedValue(onboarding)
+    vi.mocked(identityApi.me).mockResolvedValue({ ...identity, onboardingConversationId: onboarding.id, onboardingStepsDone: 0 })
+    const client = mount()
+    const socket = await connected()
+    expect(await screen.findByText(stepLine('Step 1 of 4 · Connect a model'))).toBeTruthy()
+
+    vi.mocked(identityApi.me).mockResolvedValue({ ...identity, onboardingConversationId: onboarding.id, onboardingStepsDone: 4 })
+    socket.receive({ type: 'snapshot', ...onboarding, lastMessageAt: '2026-09-18T11:00:00Z' })
+
+    expect(await screen.findByText(stepLine('All 4 steps done'))).toBeTruthy()
+    expect(client.getQueryData<Conversation[]>(['chat', 'conversations'])?.[0]?.isOnboarding).toBe(true)
   })
 
   it('saves another message while the agent replies and keeps Send beside Stop', async () => {

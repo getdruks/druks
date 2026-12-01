@@ -41,6 +41,13 @@
 .chat-thread-title p { margin: 2px 0 0; color: var(--druks-color-text-tertiary); font-family: var(--font-mono); font-size: 11px; line-height: 1.5; }
 .chat-thread-title p > span { margin-inline: 5px; }
 .chat-connection { color: var(--druks-color-text-secondary); font-size: 12px; }
+.chat-onboarding-progress { display: flex; align-items: center; gap: 12px; color: var(--druks-color-text-secondary); font-size: 13px; }
+.chat-onboarding-progress p { margin: 0; }
+.chat-onboarding-progress strong { color: var(--druks-color-text-primary); font-weight: 600; }
+.chat-onboarding-steps { display: flex; align-items: center; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.chat-onboarding-steps li { width: 6px; height: 6px; border-radius: var(--druks-radius-pill); background: var(--druks-color-border-default); }
+.chat-onboarding-steps li[data-state="done"] { background: var(--druks-color-accent); }
+.chat-onboarding-steps li[data-state="current"] { width: 24px; background: var(--druks-color-accent); }
 .chat-messages { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .chat-messages[hidden] { display: none; }
 .chat-messages-content { display: flex; flex-direction: column; justify-content: flex-end; min-height: 100%; padding: 24px var(--chat-gutter) 12px; }

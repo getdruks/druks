@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 
 import { IDENTITY_INVALIDATED_EVENT, identityApi } from '../api/client'
-import type { Account, Identity } from '../api/types'
-import { Onboarding } from './Onboarding'
+import type { Identity } from '../api/types'
 
 type Phase =
   | { kind: 'loading' }
@@ -10,13 +9,13 @@ type Phase =
   | { kind: 'error'; message: string }
 
 // Resolves who this browser is — the edge (or none-mode locality) asserts
-// identity; druks maps it — then mounts the app, or onboarding while the
-// identity has no provider login yet. A failed resolution is an edge,
-// configuration, or network problem, never an invitation to onboard.
+// identity; druks maps it, and enrolls a person at their first visit — then
+// mounts the app. A failed resolution is an edge, configuration, or network
+// problem.
 export function IdentityBootstrap({
   children,
 }: {
-  children: (account: Account) => ReactNode
+  children: (identity: Identity) => ReactNode
 }) {
   const [phase, setPhase] = useState<Phase>({ kind: 'loading' })
   // One probe at a time: the probe's own 401 broadcasts the invalidation
@@ -51,13 +50,7 @@ export function IdentityBootstrap({
 
   if (phase.kind === 'loading') return null
   if (phase.kind === 'error') return <IdentityError message={phase.message} onRetry={check} />
-  const { account, onboardingRequired } = phase.identity
-  if (onboardingRequired || !account) {
-    // Completion rechecks /me: the connection (and in none/zero the account
-    // itself) now exists, so the app mounts under the resolved identity.
-    return <Onboarding onConnected={() => void check()} />
-  }
-  return children(account)
+  return children(phase.identity)
 }
 
 function IdentityError({ message, onRetry }: { message: string; onRetry: () => void }) {

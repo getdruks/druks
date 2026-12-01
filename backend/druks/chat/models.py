@@ -22,7 +22,7 @@ from druks.notifications.models import Notification
 from druks.registry import channel_registry
 from druks.secrets.models import VaultSecret
 
-from .constants import SHOWN_PAGE_ADDRESS
+from .constants import ONBOARDING_TITLE, SHOWN_PAGE_ADDRESS, WELCOME_MESSAGE
 from .enums import ConversationSource, MessageRole, MessageState
 from .exceptions import ReminderError
 
@@ -125,6 +125,12 @@ class Conversation(Base, Uuid7Pk):
             "agent_id",
             postgresql_where=text("agent_id IS NOT NULL"),
         ),
+        Index(
+            "chat_conversations_onboarding_idx",
+            "account_id",
+            unique=True,
+            postgresql_where=text("is_onboarding"),
+        ),
     )
 
     account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"))
@@ -150,6 +156,9 @@ class Conversation(Base, Uuid7Pk):
     # On when Druks made the conversation for reports, such as a schedule's at the top of
     # a room. Its person reads it and cannot write in it.
     is_internal: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
+    # On for Set up Druks, the conversation that Druks starts for a new operator. The flag
+    # marks it, not its title: another conversation can have the same title.
+    is_onboarding: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
     session_file: Mapped[File | None] = FileField()
     # The saved agent that answers instead of the Bot.
     agent_id: Mapped[str | None] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"))
@@ -194,6 +203,41 @@ class Conversation(Base, Uuid7Pk):
         await session.flush()
         await conversation.create_message(session, body)
         return conversation
+
+    @classmethod
+    async def create_onboarding(cls, session: AsyncSession, *, account_id: str) -> "Conversation":
+        """Set up Druks for a new operator, pinned in Chat. Druks writes the welcome itself,
+        so no turn starts."""
+        conversation = cls(
+            account_id=account_id, title=ONBOARDING_TITLE, is_pinned=True, is_onboarding=True
+        )
+        session.add(conversation)
+        await session.flush()
+        await conversation.create_message(session, WELCOME_MESSAGE, role=MessageRole.ASSISTANT)
+        return conversation
+
+    @classmethod
+    async def get_onboarding(cls, session: AsyncSession, account_id: str) -> "Conversation | None":
+        """The account's Set up Druks."""
+        return await session.scalar(
+            select(cls).where(cls.account_id == account_id, cls.is_onboarding)
+        )
+
+    async def get_onboarding_steps_done(self, session: AsyncSession) -> int:
+        """How many of the four steps of Set up Druks are done. A step is done when its
+        fact holds or a later step is done."""
+        # The durable models load the chat package, and so this module, before Run exists.
+        from druks.durable.models import Run  # noqa: PLC0415
+
+        # Step 4: a run started from the conversation, in any state. Druks keeps no tools
+        # card, so steps 2 and 3 are done only with it.
+        if await session.scalar(select(Run.id).where(Run.conversation_id == self.id).limit(1)):
+            return 4
+        # Step 1: the person has a subscription, or the installation has a key.
+        subscriptions = await VaultSecret.list_subscriptions(session, account_id=self.account_id)
+        if subscriptions or await VaultSecret.list_keys(session):
+            return 1
+        return 0
 
     @classmethod
     async def get_or_create_for_user(

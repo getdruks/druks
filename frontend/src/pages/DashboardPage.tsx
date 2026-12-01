@@ -8,9 +8,6 @@ import { appLabel, getAppUI } from '../apps/registry'
 import { Select } from '../components/Control'
 import { Page } from '../components/Page'
 import { PageHeading } from '../components/PageHeading'
-import { ConnectionCards } from '../components/ConnectionCards'
-import { CurrentMilestoneCard } from '../components/OnboardingProgress'
-import { useOnboardingProgress } from '../lib/useOnboardingProgress'
 import { httpUrl, relTimeFromIso } from '../lib/format'
 import { useFormatters } from '../lib/preferences'
 import '../dashboard.css'
@@ -20,7 +17,6 @@ const POLL = { refetchInterval: 30_000, refetchOnWindowFocus: true, retry: false
 export function DashboardPage({ apps }: { apps: string[] }) {
   const [, navigate] = useLocation()
   const app = new URLSearchParams(useSearch()).get('app') ?? ''
-  const onboarding = useOnboardingProgress()
   const overview = useQuery({
     queryKey: ['dashboard', 'overview', app],
     queryFn: () => api.dashboardOverview(app || undefined),
@@ -84,14 +80,7 @@ export function DashboardPage({ apps }: { apps: string[] }) {
               <p className="dashboard-more">{section.total - section.rows.length} more {overflow}</p>
             )}
           </section>
-        ) : onboarding.checking ? null : onboarding.steps.every((step) => step.complete === true)
-          ? <p className="dashboard-quiet">Your apps will put anything they need right here.</p>
-          : <ConnectionCards
-            title="Let's start by connecting your accounts"
-            description="Connect the tools Druks can work with, then complete the first steps to get started."
-          >
-            <CurrentMilestoneCard />
-          </ConnectionCards>}
+        ) : <p className="dashboard-quiet">Your apps will put anything they need right here.</p>}
         <section className="dashboard-status" aria-label="Current status">
           <ul>
             {primary !== 'failed' && <StatusRow name="failed" section={data.failed} lastAt={data.lastFailedAt} />}
