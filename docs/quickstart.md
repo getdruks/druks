@@ -72,8 +72,8 @@ Open the dashboard at [http://127.0.0.1:8001](http://127.0.0.1:8001).
 
 Open **Settings → Providers** and connect a provider for your selected harness.
 Use a subscription or API key, as the provider supports. Druks stores the
-connection in Postgres. The first subscription connection completes the setup
-of a new local installation.
+connection in Postgres. A new installation opens on
+[Set up Druks](chat.md#set-up-druks), and a connected model does its first step.
 
 Run the platform preflight:
 

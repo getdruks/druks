@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Router } from 'wouter'
 
 import { api } from '../api/client'
-import type { DashboardOverview, DashboardRun, DashboardSection, ProviderKey } from '../api/types'
+import type { DashboardOverview, DashboardRun, DashboardSection } from '../api/types'
 import { registerAppUI, targetQuery } from '../apps/registry'
 import { absTime } from '../lib/format'
 import { UserPreferencesProvider } from '../lib/preferences'
@@ -15,10 +15,7 @@ vi.mock('../api/client', () => ({ api: {
   getPersonalSettings: vi.fn(),
   services: vi.fn().mockResolvedValue([
     { slug: 'notes_store', title: 'Notes Store', description: 'Keeps notes.', connected: false },
-    { slug: 'mail', title: 'Mail', description: 'Sends mail.', connected: true },
   ]),
-  providerSubscriptions: vi.fn().mockResolvedValue([]),
-  providerKeys: vi.fn().mockResolvedValue([]),
 } }))
 
 const pending: DashboardRun = {
@@ -103,9 +100,6 @@ describe('Dashboard', () => {
       }
     } else {
       expect(screen.getByText('Nothing needs you right now.')).toBeTruthy()
-      expect((await screen.findByRole('link', { name: 'Connect Notes Store' })).getAttribute('href'))
-        .toBe('/settings/connections?tab=services')
-      expect(screen.queryByRole('link', { name: 'Connect Mail' })).toBeNull()
     }
     if (waiting) {
       expect(screen.getByText(`${waiting} ${waiting === 1 ? 'thing is' : 'things are'} waiting on you.`)).toBeTruthy()
@@ -123,13 +117,12 @@ describe('Dashboard', () => {
     expect(screen.queryByText(/Scheduled work|installed apps|See them|sample data/i)).toBeNull()
   })
 
-  it('goes quiet once the setup steps are done', async () => {
-    vi.mocked(api.providerKeys).mockResolvedValueOnce([{ keyTail: '1234' } as ProviderKey])
-    overview.mockResolvedValue({ ...empty, lastFinishedAt: pending.updatedAt })
+  it('shows no setup cards on a new installation', async () => {
     mount()
 
     expect(await screen.findByText('Your apps will put anything they need right here.')).toBeTruthy()
     expect(screen.queryByText("Let's start by connecting your accounts")).toBeNull()
+    expect(screen.queryByRole('link', { name: 'Connect Notes Store' })).toBeNull()
   })
 
   it('puts the requested action first and preserves the exact run and request round', async () => {

@@ -213,19 +213,18 @@ export async function postNoContent(path: string, body: unknown): Promise<void> 
 }
 
 // The edge (or none-mode locality) asserts identity; /api/auth/me is the one
-// bootstrap read. A 401 here rejects — the bootstrap shows an identity error,
-// never onboarding.
+// bootstrap read. A 401 here rejects — the bootstrap shows an identity error.
 let lastAccountId: string | null = null
 
 export const identityApi = {
   me: async (): Promise<Identity> => {
     const identity = await getJSON<Identity>('/api/auth/me')
-    const accountId = identity.account?.id ?? null
+    const accountId = identity.account.id
     // The edge can switch who it asserts without any 401 — a recheck that
     // resolves a different account broadcasts so the bootstrap remounts every
     // account-scoped surface instead of streaming as one identity while
     // rendering another.
-    if (lastAccountId && accountId && accountId !== lastAccountId) {
+    if (lastAccountId && accountId !== lastAccountId) {
       window.dispatchEvent(new Event(IDENTITY_INVALIDATED_EVENT))
     }
     lastAccountId = accountId

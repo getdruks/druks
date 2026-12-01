@@ -9,11 +9,12 @@ import {
 } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Activity, ArrowLeft, Bot, CalendarDays, ChartNoAxesCombined, LayoutGrid, MessageSquare, Monitor, MonitorCheck, MonitorOff, Search, Settings } from 'lucide-react'
-import { Link, Route, Router, Switch, useLocation, type RouterProps } from 'wouter'
+import { Link, Redirect, Route, Router, Switch, useLocation, type RouterProps } from 'wouter'
 import { navigate as browserNavigate, useLocationProperty } from 'wouter/use-browser-location'
 
-import { api } from './api/client'
-import type { Account } from './api/types'
+import { api, identityApi } from './api/client'
+import type { Account, Identity } from './api/types'
+import { onboardingSteps } from './chat/state'
 import type { UnsavedForm } from './components/settings'
 import { useScreenWakeLock } from './lib/useScreenWakeLock'
 import { useTimezone } from './lib/preferences'
@@ -24,7 +25,6 @@ import { AppGlyph } from './components/AppGlyph'
 import { Page } from './components/Page'
 import { SettingsPages } from './components/SettingsPages'
 import { Tooltip } from './components/Tooltip'
-import { OnboardingNavigationItem } from './components/OnboardingProgress'
 import { Sidebar } from './components/Sidebar'
 import { EventsPage } from './pages/EventsPage'
 import { RunPage } from './pages/RunPage'
@@ -35,7 +35,6 @@ import { UsagePage } from './pages/UsagePage'
 import { SchedulesPage } from './pages/SchedulesPage'
 import { AgentPage } from './pages/AgentPage'
 import { AgentsPage } from './pages/AgentsPage'
-import { OnboardingPage } from './pages/OnboardingPage'
 import './apps'
 import { registerInstalledApps } from './apps/installed'
 import { appHome, appLabel, appOwning, getAppUI, registeredApps } from './apps/registry'
@@ -43,6 +42,13 @@ import { appHome, appLabel, appOwning, getAppUI, registeredApps } from './apps/r
 const ROUTER_BASE = import.meta.env.BASE_URL.replace(/\/$/, '')
 const SHELL_PAGES: Record<string, string> = {
   '/': 'Dashboard', '/events': 'Activity', '/usage': 'Usage', '/schedules': 'Schedules',
+}
+
+// Druks opens on Set up Druks, and Chat leads to it, until its steps are done.
+function unfinishedOnboardingPath(identity: Identity | undefined): string | undefined {
+  return identity?.onboardingConversationId && identity.onboardingStepsDone !== onboardingSteps.length
+    ? `/chat/${identity.onboardingConversationId}`
+    : undefined
 }
 
 export function App({ account }: { account: Account }) {
@@ -217,6 +223,19 @@ function AppShell({
 }) {
   const [location, navigate] = useLocation()
   const timezone = useTimezone()
+  const identity = useQuery({
+    queryKey: ['identity'],
+    queryFn: identityApi.me,
+    // A credential or a run sends no event, so the shell reads the steps again while one is left.
+    refetchInterval: (query) => (unfinishedOnboardingPath(query.state.data) ? 10_000 : false),
+  })
+  const onboardingPath = unfinishedOnboardingPath(identity.data)
+  const chatPath = onboardingPath ?? '/chat'
+  // Only the first page of a visit opens Set up Druks, so the Dashboard stays a click away.
+  const [isEntry, setIsEntry] = useState(
+    () => window.location.pathname === `${ROUTER_BASE}/` && !window.history.state?.druksPosition,
+  )
+  if (isEntry && location !== '/') setIsEntry(false)
   const rosterQuery = useQuery({
     queryKey: ['apps'],
     queryFn: api.listApps,
@@ -301,12 +320,11 @@ function AppShell({
   )
   const isChat = location === '/chat' || location.startsWith('/chat/')
   const isAgents = location === '/agents' || location.startsWith('/agents/')
-  const isOnboarding = location === '/onboarding'
   const isChatSettings = location === '/apps/chat/settings' || location.startsWith('/apps/chat/settings/')
   const isMainPage = isChat || isAgents || isChatSettings || Object.hasOwn(SHELL_PAGES, location)
 
   return (
-    <div className={`command-center${isOnboarding ? ' command-center--onboarding' : ''}`} hidden={hidden}>
+    <div className="command-center" hidden={hidden}>
       <a className="skip-navigation" href="#main-content">
         Skip to content
       </a>
@@ -321,7 +339,7 @@ function AppShell({
               <LayoutGrid size={17} aria-hidden="true" />
               Dashboard
             </Link>
-            <Link href="/chat" className="sidebar-link" aria-current={isChat ? 'page' : undefined}>
+            <Link href={chatPath} className="sidebar-link" aria-current={isChat ? 'page' : undefined}>
               <MessageSquare size={17} aria-hidden="true" />
               Chat
             </Link>
@@ -436,7 +454,6 @@ function AppShell({
             </nav>
           </div>
           <div className="sidebar-footer">
-            <OnboardingNavigationItem />
             <Link href="/settings/providers" className="sidebar-link">
               <Settings size={17} aria-hidden="true" />
               Settings
@@ -483,14 +500,16 @@ function AppShell({
       <main id="main-content" tabIndex={-1} className="app-main" data-app={app ?? undefined}>
         <Switch>
           <Route path="/onboarding">
-            <OnboardingPage />
+            <Redirect to={chatPath} replace />
           </Route>
           <Route path="/">
-            <DashboardPage
-              apps={
-                rosterQuery.data?.filter((entry) => !entry.builtin).map((entry) => entry.name) ?? []
-              }
-            />
+            {isEntry && onboardingPath ? <Redirect to={onboardingPath} replace /> : (
+              <DashboardPage
+                apps={
+                  rosterQuery.data?.filter((entry) => !entry.builtin).map((entry) => entry.name) ?? []
+                }
+              />
+            )}
           </Route>
           <Route path="/apps/:name/settings/:tab?">
             {(params) => (

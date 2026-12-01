@@ -64,6 +64,8 @@ beforeEach(() => {
     authMode: 'none',
     account: { id: 'a', username: 'op', isDefault: true, role: 'admin' },
     onboardingRequired: false,
+    onboardingConversationId: null,
+    onboardingStepsDone: null,
   })
   registerAppUI({ name: 'field_notes', routes: [], subjectPath: ({ id }, target) => `/notes/${id}${targetQuery(target)}` })
 })

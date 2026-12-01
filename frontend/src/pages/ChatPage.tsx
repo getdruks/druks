@@ -7,12 +7,12 @@ import {
 import { useStickToBottom } from 'use-stick-to-bottom'
 import { Link, useLocation } from 'wouter'
 
-import { api, ApiError, UnauthorizedError } from '../api/client'
+import { api, ApiError, identityApi, UnauthorizedError } from '../api/client'
 import type { Account, Field } from '../api/types'
 import { appLabel } from '../apps/registry'
 import { chatApi } from '../chat/api'
 import {
-  compareConversations, conversationReducer, conversationTitle, formAnswer, formErrors, initialConversation, questionAnswer, savedReplyRows, threadRows,
+  compareConversations, conversationReducer, conversationTitle, formAnswer, formErrors, initialConversation, onboardingSteps, questionAnswer, savedReplyRows, threadRows,
   type ActiveRun, type Choice, type Conversation, type ConversationAction, type ConversationSummary, type Message, type Question, type ReplyBlock, type ReplyRow,
 } from '../chat/state'
 import { Button, Select } from '../components/Control'
@@ -25,8 +25,6 @@ import { Fields } from '../druksui/Fields'
 import { useFieldState } from '../druksui/Form'
 import { HasTextFormContext, pageQueryKey } from '../druksui/pages'
 import { PageHeading } from '../components/PageHeading'
-import { ConnectionCards } from '../components/ConnectionCards'
-import { CurrentMilestoneCard } from '../components/OnboardingProgress'
 import { useFormatters } from '../lib/preferences'
 import { zonedParts } from '../lib/format'
 import { phaseLine } from '../lib/phase'
@@ -176,7 +174,6 @@ export function ChatPage({ id, account }: { id?: string; account: Account }) {
         key={draftKey}
         id={conversationId}
         account={account}
-        showMilestone={id === undefined}
         summary={openConversation}
         onPin={togglePinned}
         pinPending={pin.isPending}
@@ -208,10 +205,21 @@ function PinButton({ conversation, onPin, disabled }: {
   </Button>
 }
 
-function ConversationThread({ id, account, showMilestone, summary, onPin, pinPending, draft, onDraft, agentId, onAgent, onCreated }: {
+/** The step of Set up Druks that its person is on. */
+function OnboardingProgress({ stepsDone }: { stepsDone: number }) {
+  return <div className="chat-onboarding-progress">
+    <ol className="chat-onboarding-steps" aria-hidden="true">
+      {onboardingSteps.map((step, index) => <li key={step} data-state={index < stepsDone ? 'done' : index === stepsDone ? 'current' : undefined} />)}
+    </ol>
+    <p role="status">{stepsDone < onboardingSteps.length
+      ? <>Step {stepsDone + 1} of {onboardingSteps.length} · <strong>{onboardingSteps[stepsDone]}</strong></>
+      : `All ${onboardingSteps.length} steps done`}</p>
+  </div>
+}
+
+function ConversationThread({ id, account, summary, onPin, pinPending, draft, onDraft, agentId, onAgent, onCreated }: {
   id?: string
   account: Account
-  showMilestone: boolean
   summary?: ConversationSummary
   onPin: (conversation: ConversationSummary) => void
   pinPending: boolean
@@ -232,6 +240,8 @@ function ConversationThread({ id, account, showMilestone, summary, onPin, pinPen
   const composer = useRef<HTMLTextAreaElement>(null)
   const format = useFormatters()
   const apps = useQuery({ queryKey: ['apps'], queryFn: api.listApps, enabled: !id, staleTime: 60_000 })
+  // Only Set up Druks shows the steps, so no other thread reads the identity.
+  const identity = useQuery({ queryKey: ['identity'], queryFn: identityApi.me, enabled: Boolean(state.conversation?.isOnboarding) })
   const agents = useQuery({ queryKey: ['agents'], queryFn: api.agents, enabled: !id })
   // An admin sees every agent. Only its owner talks to a private agent.
   const talkableAgents = (agents.data ?? []).filter((agent) => !agent.isPrivate || agent.ownerId === account.id)
@@ -265,13 +275,15 @@ function ConversationThread({ id, account, showMilestone, summary, onPin, pinPen
         const summary: ConversationSummary = {
           id: action.id, title: action.title, source: action.source, userId: action.userId,
           userName: action.userName, createdAt: action.createdAt,
-          isPinned: action.isPinned, isInternal: action.isInternal, lastMessageAt: action.lastMessageAt,
+          isPinned: action.isPinned, isInternal: action.isInternal, isOnboarding: action.isOnboarding, lastMessageAt: action.lastMessageAt,
           messageCount: action.messageCount, activeMessageId: action.activeMessageId,
           agentId: action.agentId, agentName: action.agentName,
         }
         queryClient.setQueryData<ConversationSummary[]>(conversationListKey, (current = []) =>
           [...current.filter((item) => item.id !== summary.id), summary].sort(compareConversations),
         )
+        // The identity counts the steps of Set up Druks, and a new message can follow a run that it started.
+        if (summary.isOnboarding) void queryClient.invalidateQueries({ queryKey: ['identity'] })
       }
     }
 
@@ -378,6 +390,7 @@ function ConversationThread({ id, account, showMilestone, summary, onPin, pinPen
           {lastReply && <> <span aria-hidden="true">/</span> last reply <time dateTime={lastReply.createdAt} title={format.absTime(lastReply.createdAt)}>{format.absTimeCompact(lastReply.createdAt)}</time></>}
         </p>}
       </div>
+      {conversation?.isOnboarding && identity.data && <OnboardingProgress stepsDone={identity.data.onboardingStepsDone!} />}
       {id && connection === 'reconnecting' && <span className="chat-connection" role="status">Reconnecting…</span>}
       {conversation && <PinButton conversation={summary ?? conversation} onPin={onPin} disabled={pinPending} />}
     </header>}
@@ -395,7 +408,6 @@ function ConversationThread({ id, account, showMilestone, summary, onPin, pinPen
       </label>}
       {chosenAgent && <p>{chosenAgent.description}</p>}
     </div>}
-    {!id && <ConnectionCards>{showMilestone && <CurrentMilestoneCard />}</ConnectionCards>}
     {!id && <div className="chat-starters" role="group" aria-label="Suggested messages">
       {['What needs my attention?', 'What failed in the last 24 hours?', 'Compare usage this week with last week.'].map((prompt) => <Button key={prompt} variant="quiet" onClick={() => { onDraft(prompt); composer.current?.focus() }}>
         {prompt}

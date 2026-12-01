@@ -1,5 +1,5 @@
-import { useQueryClient } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { act, cleanup, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { Identity } from '../api/types'
@@ -32,6 +32,8 @@ function identity(overrides: Partial<Identity> = {}): Identity {
     authMode: 'none',
     account: { id: 'a1', username: 'me@example.com', isDefault: true, role: 'admin' },
     onboardingRequired: false,
+    onboardingConversationId: null,
+    onboardingStepsDone: null,
     ...overrides,
   }
 }
@@ -51,7 +53,7 @@ async function flush() {
 function renderBootstrap() {
   return render(
     <IdentityBootstrap>
-      {(account) => <div data-testid="app" data-account={account.username} />}
+      {(identity) => <div data-testid="app" data-account={identity.account.username} />}
     </IdentityBootstrap>,
   )
 }
@@ -66,59 +68,14 @@ describe('IdentityBootstrap', () => {
     expect(screen.getByTestId('app').dataset.account).toBe('me@example.com')
   })
 
-  it('a setup-state identity renders onboarding', async () => {
+  it('mounts the app for an account that has no provider yet', async () => {
     stubRoutes({
-      '/api/auth/me': () => ({
-        status: 200,
-        body: identity({ account: null, onboardingRequired: true }),
-      }),
+      '/api/auth/me': () => ({ status: 200, body: identity({ onboardingRequired: true }) }),
     })
     renderBootstrap()
     await flush()
-    expect(screen.queryByTestId('app')).toBeNull()
-    expect(screen.getByText('Connect a provider to finish setup')).toBeTruthy()
-  })
-
-  it('completing onboarding remounts with the created account', async () => {
-    let me = identity({ account: null, onboardingRequired: true })
-    stubRoutes({
-      '/api/auth/me': () => ({ status: 200, body: me }),
-      '/api/providers': () => ({
-        status: 200,
-        body: [
-          {
-            id: 'anthropic',
-            label: 'Anthropic',
-            billingOptions: ['subscription'],
-            signIn: 'login',
-          },
-        ],
-      }),
-      '/api/providers/anthropic/connection/start': () => ({
-        status: 200,
-        body: { method: 'code', authorizeUrl: 'https://x/auth', connectionId: 'C1' },
-      }),
-      '/api/providers/anthropic/connection/complete': () => {
-        // The completed connection created the operator; /me now resolves it.
-        me = identity()
-        return {
-          status: 200,
-          body: { id: 'a1', username: 'me@example.com', isDefault: true, role: 'admin' },
-        }
-      },
-    })
-    renderBootstrap()
-    await flush()
-
-    fireEvent.click(screen.getByText('Connect Anthropic'))
-    await flush()
-    fireEvent.change(screen.getByPlaceholderText('Paste the code or redirect URL'), {
-      target: { value: 'the-code' },
-    })
-    fireEvent.click(screen.getByText('Finish'))
-    await flush()
-
     expect(screen.getByTestId('app').dataset.account).toBe('me@example.com')
+    expect(screen.queryByText('Connect a provider to finish setup')).toBeNull()
   })
 
   it('a failed identity resolution shows the error panel, never onboarding', async () => {
@@ -138,13 +95,15 @@ describe('IdentityBootstrap', () => {
 
   it('an account-id change replaces the query-cache mount', async () => {
     stubRoutes({})
-    const first = { id: 'a1', username: 'one@example.com', isDefault: true, role: 'admin' as const }
-    const second = { id: 'a2', username: 'two@example.com', isDefault: true, role: 'admin' as const }
-    const { rerender } = render(<AuthedApp account={first} />)
-    rerender(<AuthedApp account={first} />)
+    const first = identity({ account: { id: 'a1', username: 'one@example.com', isDefault: true, role: 'admin' } })
+    const second = identity({ account: { id: 'a2', username: 'two@example.com', isDefault: true, role: 'admin' } })
+    const { rerender } = render(<AuthedApp identity={first} />)
+    rerender(<AuthedApp identity={{ ...first, onboardingRequired: true }} />)
     // Same account: the mount (and its QueryClient) survives re-renders.
     expect(new Set(queryClients).size).toBe(1)
-    rerender(<AuthedApp account={second} />)
+    // The app opens on the identity that the bootstrap read.
+    expect((queryClients[0] as QueryClient).getQueryData(['identity'])).toEqual(first)
+    rerender(<AuthedApp identity={second} />)
     expect(new Set(queryClients).size).toBe(2)
   })
 })

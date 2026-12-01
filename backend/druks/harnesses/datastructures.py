@@ -79,9 +79,8 @@ class CompletedConnect:
     provider_email: str
     expires_at: datetime | None
     refresh_token_expires_at: datetime | None
-    # The operator account the flow was bound to at start; None on an unbound
-    # none/zero setup flow.
-    account_id: str | None
+    # The operator account that started the flow.
+    account_id: str
 
 
 @dataclass(frozen=True)
@@ -110,7 +109,7 @@ class ParsedMetric:
         for window in windows:
             if window.percent_left is None:
                 continue
-            if binding is None or window.percent_left < remaining:
+            if not binding or window.percent_left < remaining:
                 binding, remaining = window, window.percent_left
         return binding
 

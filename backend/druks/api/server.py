@@ -1,8 +1,7 @@
 import logging
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from pathlib import Path
-from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
@@ -10,6 +9,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from fastmcp.utilities.lifespan import combine_lifespans
 from starlette.datastructures import MutableHeaders
 from starlette.routing import Route
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from druks.accounts.dependencies import current_account, resolve_single_operator
 from druks.accounts.exceptions import AuthConfigurationError
@@ -133,7 +133,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await close_client()
 
 
-def _mcp_lifespan(app: FastAPI) -> AbstractAsyncContextManager[Mapping[str, Any] | None]:
+def _mcp_lifespan(app: FastAPI) -> AbstractAsyncContextManager:
     # FastAPI never runs a plain route's lifespan; the endpoint's builds its
     # session manager. Late-bound: the endpoint derives from the assembled
     # app further down.
@@ -162,7 +162,7 @@ async def _http_exception_handler(request: Request, exc: HTTPException) -> JSONR
     return JSONResponse(
         status_code=exc.status_code,
         content={"error": f"HTTP_{exc.status_code}", "detail": exc.detail},
-        headers=getattr(exc, "headers", None),
+        headers=exc.headers,
     )
 
 
@@ -324,9 +324,8 @@ async def _unhandled_exception_handler(
 # health probe; /_external routes carry their own authentication, and /media serves
 # agent pictures at a public address. The boundary test pins the split. The auth and
 # harness-connection routers mount ungated because each of their routes carries its
-# own resolver (/me and the connection flow must answer during none/zero setup;
-# capability management admits only the session identity). The secrets router
-# authenticates a box's grant bearer and nothing else.
+# own resolver (capability management admits only the session identity). The secrets
+# router authenticates a box's grant bearer and nothing else.
 _identity_gate = [Depends(current_account), Depends(current_conversation)]
 app.include_router(health_router)
 # Before the webhook catch-all ({hook_path:path}): declaration order is match order.
@@ -420,10 +419,10 @@ class SpaCacheControl:
     Pure ASGI, not BaseHTTPMiddleware, so the SSE streams pass through
     untouched."""
 
-    def __init__(self, app: Any) -> None:
+    def __init__(self, app: ASGIApp) -> None:
         self.app = app
 
-    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
@@ -434,7 +433,7 @@ class SpaCacheControl:
             path.startswith("/app/") and "/assets/" in path
         )
 
-        async def send_with_cache_policy(message: Any) -> None:
+        async def send_with_cache_policy(message: Message) -> None:
             if message["type"] == "http.response.start" and message["status"] == 200:
                 headers = MutableHeaders(scope=message)
                 html = headers.get("content-type", "").startswith("text/html")

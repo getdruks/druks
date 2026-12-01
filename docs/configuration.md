@@ -463,12 +463,16 @@ order:
    selected value to an account. A validation error returns a 401 without token
    material. Druks uses a fixed RS256 configuration and does not negotiate it.
 4. **No-authentication mode (`none`).** This mode has no authentication or
-   identity edge. Druks resolves the only account. Zero accounts is the setup
-   state. The first completed provider connection creates the operator account
-   from the provider-validated email.
+   identity edge. Druks resolves the only account. In an installation with no
+   account, the first visit creates the operator account with the username
+   `operator`. A provider connection does not create or rename an account.
 
    More than one account is configuration drift. Druks refuses requests and
    startup in this state.
+
+When Druks resolves a person for the first time, it creates their account and
+starts its [Set up Druks](chat.md#set-up-druks) conversation in one transaction.
+An account that already exists and a bot's account get none.
 
 In JWT mode, `identity.jwt_identity_claim` uses
 [JSON Pointer (RFC 6901)](https://www.rfc-editor.org/rfc/rfc6901.html).
@@ -527,9 +531,7 @@ public listener must keep the same isolation.
 Public `POST /_external/*` routes bypass the identity gate and use their own
 authentication. Webhooks use signature validation. The notification response
 route uses its correlation token. `GET /media/<file-id>` serves
-a file only while it is an agent's picture. `GET /api/auth/me` answers without a
-resolved account, so that the dashboard can show onboarding in the `none`-mode
-setup state.
+a file only while it is an agent's picture.
 
 ## Personal access tokens
 
@@ -1048,8 +1050,7 @@ The secrets proxy swaps the placeholder on each request to the entry's host. See
 [sandbox identities and the issuer](concepts.md#instructions-harnesses-workspaces-and-sandboxes).
 
 Druks does not copy a host login. Each connection is a capability connection for
-the requesting account. In a fresh `none`-mode install, the first completed
-subscription connection also creates the operator account. See
+the requesting account. A connection does not create an account. See
 [access control](#public-urls-and-access-control).
 
 Anthropic signs in with `oauth`, the login on the Connect page, or with
@@ -1065,9 +1066,7 @@ date: reconnect before it to start a new login. Three days before the date,
 Druks sends the account a notification.
 
 The `[providers.anthropic]` table in `druks.toml` selects the method, `oauth` by
-default. An installation on `setup_token` in `none` identity mode gets its first
-account from another provider's login, because the paste needs a signed-in
-account.
+default.
 
 ```toml
 [providers.anthropic]

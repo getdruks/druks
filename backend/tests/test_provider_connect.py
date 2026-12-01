@@ -49,7 +49,7 @@ _CLAUDE_GRANT = {
 
 
 async def test_claude_connect_start_builds_url_and_stashes_pending(druks_db):
-    challenge = await AnthropicProvider.start_connection()
+    challenge = await AnthropicProvider.start_connection(account_id="acct-1")
     url, flow_id = challenge["authorize_url"], challenge["connection_id"]
     assert url.startswith("https://claude.ai/oauth/authorize?")
     assert "code=true" in url
@@ -58,8 +58,6 @@ async def test_claude_connect_start_builds_url_and_stashes_pending(druks_db):
 
     pending = await _pending(flow_id)
     assert pending["state"] == pending["verifier"]  # claude echoes the verifier as state
-    # An unbound setup flow binds to nothing until account resolution.
-    assert not pending["account_id"]
 
 
 async def test_connect_start_binds_the_operator_account(druks_db):
@@ -93,8 +91,8 @@ async def test_claude_connect_complete_returns_the_exchange(monkeypatch, druks_d
 async def test_concurrent_connect_flows_do_not_clobber_each_other(monkeypatch, druks_db):
     # Two people connect the same provider at once: distinct flow ids, both
     # pendings live, and completing one leaves the other completable.
-    first_flow = (await AnthropicProvider.start_connection())["connection_id"]
-    second_flow = (await AnthropicProvider.start_connection())["connection_id"]
+    first_flow = (await AnthropicProvider.start_connection(account_id="acct-1"))["connection_id"]
+    second_flow = (await AnthropicProvider.start_connection(account_id="acct-2"))["connection_id"]
     assert first_flow != second_flow
 
     _mock_post(monkeypatch, _resp(200, _CLAUDE_GRANT))
@@ -110,7 +108,7 @@ async def test_concurrent_connect_flows_do_not_clobber_each_other(monkeypatch, d
 
 
 async def test_connect_complete_without_provider_email_raises(monkeypatch, druks_db):
-    flow_id = (await AnthropicProvider.start_connection())["connection_id"]
+    flow_id = (await AnthropicProvider.start_connection(account_id="acct-1"))["connection_id"]
     grant = dict(_CLAUDE_GRANT, account={})
     _mock_post(monkeypatch, _resp(200, grant))
     with pytest.raises(ConnectError, match="no account email"):
@@ -142,7 +140,7 @@ async def test_codex_connect_start_requests_a_device_code(monkeypatch, druks_db)
 @pytest.mark.parametrize("status", [403, 404])
 async def test_codex_connect_check_waits_for_approval(monkeypatch, druks_db, status):
     _mock_post(monkeypatch, _resp(200, _DEVICE_CODE), _resp(status, ""))
-    flow_id = (await OpenAiProvider.start_connection())["connection_id"]
+    flow_id = (await OpenAiProvider.start_connection(account_id="acct-1"))["connection_id"]
 
     assert not await OpenAiProvider.check_connection(flow_id=flow_id)
     assert await _pending(flow_id)
@@ -180,7 +178,7 @@ async def test_codex_connect_check_exchanges_the_approved_code(monkeypatch, druk
 
 async def test_codex_connect_check_rejected_device_code_raises(monkeypatch, druks_db):
     _mock_post(monkeypatch, _resp(200, _DEVICE_CODE), _resp(400, "expired"))
-    flow_id = (await OpenAiProvider.start_connection())["connection_id"]
+    flow_id = (await OpenAiProvider.start_connection(account_id="acct-1"))["connection_id"]
     with pytest.raises(ConnectError, match="HTTP 400"):
         await OpenAiProvider.check_connection(flow_id=flow_id)
 
@@ -193,7 +191,7 @@ async def test_codex_connect_check_without_pending_raises(druks_db):
 async def test_connect_complete_unreadable_provider_json_raises_connect_error(
     monkeypatch, druks_db
 ):
-    flow_id = (await AnthropicProvider.start_connection())["connection_id"]
+    flow_id = (await AnthropicProvider.start_connection(account_id="acct-1"))["connection_id"]
     _mock_post(monkeypatch, _resp(200, "not json"))
 
     with pytest.raises(ConnectError) as error:
@@ -208,13 +206,13 @@ async def test_connect_complete_without_pending_raises(druks_db):
 
 
 async def test_connect_complete_state_mismatch_raises(druks_db):
-    flow_id = (await AnthropicProvider.start_connection())["connection_id"]
+    flow_id = (await AnthropicProvider.start_connection(account_id="acct-1"))["connection_id"]
     with pytest.raises(ConnectError):
         await AnthropicProvider.complete_connection(flow_id=flow_id, pasted="code#not-the-state")
 
 
 async def test_connect_complete_provider_error_clears_pending(monkeypatch, druks_db):
-    flow_id = (await AnthropicProvider.start_connection())["connection_id"]
+    flow_id = (await AnthropicProvider.start_connection(account_id="acct-1"))["connection_id"]
     _mock_post(monkeypatch, _resp(400, "invalid_grant: code expired"))
     with pytest.raises(ConnectError) as error:
         await AnthropicProvider.complete_connection(flow_id=flow_id, pasted="code")

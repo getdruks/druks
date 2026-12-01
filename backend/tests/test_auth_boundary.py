@@ -2,28 +2,20 @@ import pytest
 from conftest import IDENTITY_HEADER, header_client
 from druks.accounts.dependencies import (
     current_account,
-    current_account_or_setup,
     current_admin_account,
     current_session_account,
-    current_session_or_setup,
 )
 from druks.accounts.models import Account
 from druks.api.server import app
 from druks.chat.constants import CONVERSATION_HEADER
 from druks.chat.dependencies import current_conversation
 from druks.chat.models import Conversation
-from druks.harnesses.providers import get_providers
 from druks.mcp.server import _TOOL_TAGS
 from druks.registry import iter_apps
 from fastapi.routing import APIRoute, _IncludedRouter
 
 # Every /api path allowed to skip the identity gate; additions are deliberate.
 EXEMPT_API_PATHS = {
-    "/api/auth/me",
-    "/api/providers",
-    "/api/providers/{provider_id}/connection/start",
-    "/api/providers/{provider_id}/connection/complete",
-    "/api/providers/{provider_id}/connection/check",
     "/api/secrets/{identity_id}/{name}",  # a box's identity bearer, nothing else
     "/api/{path:path}",  # the JSON-404 catch-all
 }
@@ -57,6 +49,10 @@ SESSION_ONLY_API_ROUTES = {
     ("GET", "/api/auth/personal-tokens"),
     ("POST", "/api/auth/personal-tokens"),
     ("DELETE", "/api/auth/personal-tokens/{pat_id}"),
+    ("GET", "/api/providers"),
+    ("POST", "/api/providers/{provider_id}/connection/start"),
+    ("POST", "/api/providers/{provider_id}/connection/complete"),
+    ("POST", "/api/providers/{provider_id}/connection/check"),
     ("GET", "/api/providers/catalogs"),
     ("GET", "/api/providers/directory"),
     ("GET", "/api/providers/subscriptions"),
@@ -161,15 +157,6 @@ DUAL_GATED_API_PATHS = {
     "/api/oauth/connections/{connection_id}",
 }
 
-# Provider discovery and connection must answer during none/zero setup, before
-# any account exists.
-SETUP_CAPABLE_API_PATHS = {
-    "/api/providers",
-    "/api/providers/{provider_id}/connection/start",
-    "/api/providers/{provider_id}/connection/complete",
-    "/api/providers/{provider_id}/connection/check",
-}
-
 
 def _walk(routes):
     # FastAPI 0.139 defers include_router into _IncludedRouter nodes; only
@@ -234,41 +221,6 @@ def test_the_exemptions_are_exactly_the_enumerated_ones(api_routes):
         if route.path in EXEMPT_API_PATHS or not route.path.startswith("/api/"):
             assert not _gated_by(route, current_account), route.path
     assert any(route.path.startswith("/_external/") for route in api_routes)
-
-
-def test_identity_bootstrap_is_the_only_setup_tolerant_read(api_routes):
-    listed = [route for route in api_routes if route.path == "/api/auth/me"]
-    assert listed
-    for route in listed:
-        assert _gated_by(route, current_account_or_setup), route.path
-    for route in api_routes:
-        if route.path != "/api/auth/me":
-            assert not _gated_by(route, current_account_or_setup), route.path
-
-
-def test_provider_setup_uses_only_the_session_or_setup_resolver(api_routes):
-    listed = [route for route in api_routes if route.path in SETUP_CAPABLE_API_PATHS]
-    assert {route.path for route in listed} == SETUP_CAPABLE_API_PATHS
-    for route in listed:
-        assert _gated_by(route, current_session_or_setup), route.path
-        assert not _gated_by(route, current_account), route.path
-    for route in api_routes:
-        if route.path not in SETUP_CAPABLE_API_PATHS:
-            assert not _gated_by(route, current_session_or_setup), route.path
-
-
-async def test_provider_list_answers_before_an_account_exists(druks_db, druks_client):
-    assert not await Account.list_operators(druks_db)
-
-    response = await druks_client.get("/api/providers")
-
-    assert response.status_code == 200
-    body = response.json()
-    assert [item["id"] for item in body] == [provider.id for provider in get_providers()]
-    by_id = {item["id"]: item for item in body}
-    assert by_id["anthropic"]["billingOptions"] == ["api_key", "subscription"]
-    assert by_id["openai"]["billingOptions"] == ["api_key", "subscription"]
-    assert not await Account.list_operators(druks_db)
 
 
 def test_every_agent_tool_route_checks_the_conversation_header(api_routes):
@@ -350,8 +302,6 @@ def test_every_platform_write_has_one_access_class(api_routes):
             if key[0] == "GET":
                 continue
             groups = [group for group in known_groups if key in group]
-            if route.path in SETUP_CAPABLE_API_PATHS:
-                groups.append(SETUP_CAPABLE_API_PATHS)
-            elif route.path in EXEMPT_API_PATHS:
+            if route.path in EXEMPT_API_PATHS:
                 groups.append(EXEMPT_API_PATHS)
             assert len(groups) == 1, key

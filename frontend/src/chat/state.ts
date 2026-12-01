@@ -8,6 +8,8 @@ export interface ConversationSummary {
   isPinned: boolean
   /** Druks made the conversation for reports. Its person cannot write in it. */
   isInternal: boolean
+  /** Set up Druks, the conversation that Druks started for its person. */
+  isOnboarding: boolean
   source: 'web' | 'whatsapp' | 'slack' | 'github'
   userId: string | null
   userName: string
@@ -114,6 +116,9 @@ export type ConversationAction =
   | { type: 'saved'; message: Message }
 
 export const initialConversation: ConversationState = { conversation: null, turns: {}, error: null }
+
+/** The steps of Set up Druks, in order. Druks counts the steps that are done. */
+export const onboardingSteps = ['Connect a model', 'Choose a first job', 'Connect your tools', 'Start a first run']
 
 // A channel's conversation can have no title. Then the page shows the person's name. An
 // internal conversation holds the reports of the schedules of its room.

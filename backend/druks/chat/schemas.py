@@ -26,6 +26,8 @@ class ConversationResponse(Schema):
     is_pinned: bool
     # Druks made the conversation for reports. Its person cannot write in it.
     is_internal: bool
+    # Set up Druks, the conversation that Druks started for its person.
+    is_onboarding: bool
     source: ConversationSource
     user_id: str | None
     user_name: str

@@ -24,6 +24,29 @@ levels are not among them. OpenCode uses only the provider of Chat's model, also
 when it names a conversation. If OpenCode's model list does not have the model,
 OpenCode answers with another model of that provider.
 
+## Set up Druks
+
+Druks starts a conversation called **Set up Druks** for each new account: at the
+first visit in `none` mode, and at the first sign-in in `header` or `jwt` mode. It is
+pinned in Chat. No model is connected yet, so Druks writes the first message itself.
+
+The header of the conversation shows the step that you are on:
+
+1. **Connect a model.** It is done when you have a subscription of your own or the
+   installation has a provider key.
+2. **Choose a first job.**
+3. **Connect your tools.**
+4. **Start a first run.** It is done when a run starts from the conversation, also
+   after the run ends.
+
+A step is also done when a later step is done. So the second and third steps are
+done when a run starts from the conversation.
+
+Until the last step is done, Druks opens on Set up Druks, and **Chat** in the
+sidebar leads to it. The Dashboard and every other page stay as they are. Set up
+Druks runs on the Chat Bot, with a setup instruction that Druks ships. After the
+last step, it stays in Chat as any other conversation.
+
 ## Start a conversation
 
 1. Open **Chat** in the dashboard sidebar.

@@ -33,6 +33,17 @@ TIME_MESSAGE = "[Internal: The time is {now} ({timezone}).]"
 NAMING_PROMPT = (
     "Name this conversation in at most six words. Reply with the name only.\n\nMessage: {message}"
 )
+# Druks starts this conversation for each new operator. No model is connected yet, so
+# Druks writes the welcome itself.
+ONBOARDING_TITLE = "Set up Druks"
+WELCOME_MESSAGE = (
+    "Welcome to Druks. Your agents run on your own Claude or ChatGPT plan, so let's connect "
+    "one first.\n\nLook around any time. This conversation stays pinned in Chat, so you can "
+    "pick up where you left off."
+)
+# The instruction that the agent of Set up Druks gets beside the Bot's prompt, a template
+# of the chat app.
+ONBOARDING_PROMPT = "chat/onboarding.md"
 # Druks tells a run's conversation how the run ended with one of these templates.
 RESULT_MESSAGE = "[Internal: Run {run} ended. Its result:\n{result}]"
 NO_RESULT_MESSAGE = "[Internal: Run {run} ended with no result. Tell the person it is done.]"

@@ -7,10 +7,12 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from conftest import IDENTITY_HEADER, connect_provider, header_client
+from druks.accounts.constants import SINGLE_OPERATOR_USERNAME
 from druks.accounts.dependencies import resolve_single_operator
 from druks.accounts.enums import AccountKind, Role
 from druks.accounts.exceptions import AuthConfigurationError
 from druks.accounts.models import Account, PersonalAccessToken
+from druks.chat.models import Conversation
 from druks.harnesses import providers
 from druks.harnesses.providers import AnthropicProvider, OpenAiProvider
 from druks.secrets.datastructures import Audience
@@ -233,6 +235,51 @@ async def test_role_changes_keep_an_admin_and_reject_bot_accounts(tmp_path, druk
     assert bot_response.status_code == 404
 
 
+async def test_only_the_request_that_enrolls_an_operator_starts_set_up_druks(tmp_path, druks_db):
+    existing = await Account.get_or_create(druks_db, "existing@example.com")
+    bot = await Account.create_for_bot(druks_db, AccountKind.BOT)
+    with header_client(tmp_path) as client:
+        first = client.get("/api/auth/me", headers={IDENTITY_HEADER: "new@example.com"}).json()
+        again = client.get("/api/auth/me", headers={IDENTITY_HEADER: "new@example.com"}).json()
+        known = client.get("/api/auth/me", headers={IDENTITY_HEADER: existing.username}).json()
+
+    new = await Account.get_for_username(druks_db, "new@example.com")
+    [onboarding] = await Conversation.list_for_account(druks_db, new)
+    assert (onboarding.title, onboarding.is_onboarding) == ("Set up Druks", True)
+    assert first["onboardingConversationId"] == again["onboardingConversationId"] == onboarding.id
+    assert not known["onboardingConversationId"]
+    for account in (existing, bot):
+        assert not await Conversation.list_for_account(druks_db, account)
+
+
+async def test_a_request_that_loses_the_enrollment_race_starts_no_second_set_up_druks(
+    tmp_path, druks_db, monkeypatch
+):
+    headers = {IDENTITY_HEADER: "op@example.com"}
+    with header_client(tmp_path) as client:
+        first = client.get("/api/auth/me", headers=headers).json()
+
+        # The pre-read misses, as it does before a concurrent request commits.
+        async def _miss(cls, session, username):
+            return None
+
+        monkeypatch.setattr(Account, "get_for_username", classmethod(_miss))
+        second = client.get("/api/auth/me", headers=headers).json()
+
+    assert second["account"] == first["account"]
+    assert second["onboardingConversationId"] == first["onboardingConversationId"]
+
+
+async def test_enrollment_and_its_welcome_commit_together(tmp_path, druks_db, monkeypatch):
+    monkeypatch.setattr(
+        Conversation, "create_message", AsyncMock(side_effect=RuntimeError("no welcome"))
+    )
+    with header_client(tmp_path) as client, pytest.raises(RuntimeError, match="no welcome"):
+        client.get("/api/auth/me", headers={IDENTITY_HEADER: "op@example.com"})
+
+    assert not await Account.list_operators(druks_db)
+
+
 async def test_get_or_create_losing_the_insert_race_still_converges(druks_db, monkeypatch):
     existing = await Account.get_or_create(druks_db, "race@example.com")
 
@@ -274,12 +321,26 @@ async def test_none_mode_ignores_a_present_identity_header(tmp_path, druks_db):
     assert not await Account.get_for_username(druks_db, "intruder@example.com")
 
 
-def test_none_zero_reads_as_setup(tmp_path, druks_db):
+async def test_the_first_visit_enrolls_the_one_operator_of_none_mode(tmp_path, druks_db):
+    # Startup checks the operators with the same read, and it enrolls nobody.
+    assert not await resolve_single_operator(druks_db)
+    assert not await Account.list_operators(druks_db)
+
     with _client(tmp_path) as client:
-        me = client.get("/api/auth/me")
-        assert me.status_code == 200
-        assert me.json() == {"authMode": "none", "account": None, "onboardingRequired": True}
-        assert client.get("/api/settings").status_code == 409
+        first = client.get("/api/auth/me").json()
+        again = client.get("/api/auth/me").json()
+        settings = client.get("/api/settings")
+
+    assert first["account"]["username"] == SINGLE_OPERATOR_USERNAME
+    assert first["account"]["role"] == "admin"
+    assert first["account"]["isDefault"] is True
+    assert first["onboardingRequired"] is True
+    assert again == first
+    assert settings.status_code == 200
+    [operator] = await Account.list_operators(druks_db)
+    assert operator.id == first["account"]["id"]
+    onboarding = await Conversation.get_onboarding(druks_db, operator.id)
+    assert onboarding.id == first["onboardingConversationId"]
 
 
 async def test_none_one_resolves_the_operator(tmp_path, druks_db):
@@ -319,20 +380,22 @@ async def test_none_multi_refuses_requests_and_startup(tmp_path, druks_db):
         await resolve_single_operator(druks_db)
 
 
-async def test_none_zero_setup_flow_creates_the_operator(tmp_path, monkeypatch, druks_db):
+async def test_a_connect_in_none_mode_keeps_the_operator(tmp_path, monkeypatch, druks_db):
     with _client(tmp_path) as client:
+        operator = client.get("/api/auth/me").json()["account"]
         response = _connect(client, monkeypatch, email="me@example.com")
-        assert response.status_code == 200
-        assert response.json()["username"] == "me@example.com"
-        assert "set-cookie" not in response.headers
-        body = client.get("/api/auth/me").json()
-        assert body["account"]["username"] == "me@example.com"
-        assert body["onboardingRequired"] is False
-    account = await Account.get_for_username(druks_db, "me@example.com")
-    assert (await Account.get_default(druks_db)).id == account.id
-    assert await VaultSecret.lookup(
-        druks_db, SecretKind.SUBSCRIPTION, Audience.provider("anthropic"), account.id
+        after = client.get("/api/auth/me").json()
+
+    assert response.status_code == 200
+    assert response.json() == operator
+    assert "set-cookie" not in response.headers
+    assert after["account"] == operator
+    assert after["onboardingRequired"] is False
+    assert not await Account.get_for_username(druks_db, "me@example.com")
+    subscription = await VaultSecret.lookup(
+        druks_db, SecretKind.SUBSCRIPTION, Audience.provider("anthropic"), operator["id"]
     )
+    assert subscription.identity["email"] == "me@example.com"
 
 
 async def test_a_pasted_key_is_the_providers_and_names_its_paster(tmp_path, druks_db):
@@ -407,74 +470,6 @@ async def test_api_key_connect_rejects_an_empty_key(tmp_path, druks_db):
     assert response.status_code == 422
 
 
-async def test_api_key_connect_refuses_setup_scope(tmp_path, druks_db):
-    with _client(tmp_path) as client:
-        response = client.post(
-            "/api/providers/anthropic/key",
-            json={"key": "api-key-value"},
-        )
-
-    assert response.status_code == 409
-    assert not await Account.list_operators(druks_db)
-    assert not await VaultSecret.list_subscriptions(druks_db)
-
-
-async def test_concurrent_setup_completions_with_one_email_converge(
-    tmp_path, monkeypatch, druks_db
-):
-    with _client(tmp_path) as client:
-        # No account exists yet, so both flows start unbound.
-        first = client.post("/api/providers/anthropic/connection/start")
-        _mock_exchange_codex(monkeypatch, email="me@example.com")
-        second = client.post("/api/providers/openai/connection/start")
-        _mock_exchange(monkeypatch, _grant("me@example.com"))
-        assert (
-            client.post(
-                "/api/providers/anthropic/connection/complete",
-                json={"code": "c1", "connectionId": first.json()["connectionId"]},
-            ).status_code
-            == 200
-        )
-        _mock_exchange_codex(monkeypatch, email="me@example.com")
-        assert (
-            client.post(
-                "/api/providers/openai/connection/check",
-                json={"connectionId": second.json()["connectionId"]},
-            ).status_code
-            == 200
-        )
-    assert len(await Account.list_operators(druks_db)) == 1
-    assert len(await VaultSecret.list_subscriptions(druks_db)) == 2
-
-
-async def test_a_stale_unbound_completion_attaches_to_the_operator(tmp_path, monkeypatch, druks_db):
-    with _client(tmp_path) as client:
-        # The first completion creates the operator. The second, with another
-        # provider email, attaches to it instead of creating a second account.
-        first = client.post("/api/providers/anthropic/connection/start")
-        _mock_exchange_codex(monkeypatch, email="me@example.com")
-        second = client.post("/api/providers/openai/connection/start")
-        _mock_exchange(monkeypatch, _grant("a@example.com"))
-        client.post(
-            "/api/providers/anthropic/connection/complete",
-            json={"code": "c1", "connectionId": first.json()["connectionId"]},
-        )
-        _mock_exchange_codex(monkeypatch, email="b@example.com")
-        completed = client.post(
-            "/api/providers/openai/connection/check",
-            json={"connectionId": second.json()["connectionId"]},
-        )
-        assert completed.status_code == 200
-        assert completed.json()["username"] == "a@example.com"
-        assert client.get("/api/settings").status_code == 200
-    operator = await Account.get_for_username(druks_db, "a@example.com")
-    assert len(await Account.list_operators(druks_db)) == 1
-    codex_connection = await VaultSecret.lookup(
-        druks_db, SecretKind.SUBSCRIPTION, Audience.provider("openai"), operator.id
-    )
-    assert codex_connection.identity["email"] == "b@example.com"
-
-
 async def test_a_connect_survives_a_failed_catalog_refresh(tmp_path, monkeypatch, druks_db):
     async def _refresh_boom(cls):
         raise RuntimeError("picker flush failed")
@@ -483,7 +478,7 @@ async def test_a_connect_survives_a_failed_catalog_refresh(tmp_path, monkeypatch
     with _client(tmp_path) as client:
         response = _connect(client, monkeypatch, email="me@example.com")
         assert response.status_code == 200
-    account = await Account.get_for_username(druks_db, "me@example.com")
+    account = await Account.get_for_username(druks_db, SINGLE_OPERATOR_USERNAME)
     assert await VaultSecret.lookup(
         druks_db, SecretKind.SUBSCRIPTION, Audience.provider("anthropic"), account.id
     )

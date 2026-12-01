@@ -10,7 +10,7 @@ from uuid import uuid4
 
 import asyncssh
 import pytest
-from conftest import FORM_TEXT, connect_anthropic_subscription, set_endpoint
+from conftest import FORM_TEXT, connect_anthropic_subscription, installation_key, set_endpoint
 from druks import ui
 from druks.accounts.context import current_conversation_id
 from druks.accounts.enums import AccountKind
@@ -26,12 +26,15 @@ from druks.chat.constants import (
     CHAT_KEY_NAME,
     CONVERSATION_HEADER,
     DELIVERY_FAILED_MESSAGE,
+    INTERNAL_MESSAGES_PROMPT,
     INTERRUPTED_MESSAGE,
     NAMING_PROMPT,
     NO_ANSWER_MESSAGE,
+    ONBOARDING_PROMPT,
     PARKED_BUTTONS_MESSAGE,
     TIME_MESSAGE,
     USAGE_LIMIT_INTERRUPTED_MESSAGE,
+    WELCOME_MESSAGE,
 )
 from druks.chat.enums import ConversationSource, MessageRole, MessageState
 from druks.chat.exceptions import (
@@ -59,6 +62,7 @@ from druks.mcp.models import McpServer
 from druks.models import Base
 from druks.notifications.constants import CLOSE_QUESTION_WORKFLOW, SEND_WORKFLOW
 from druks.notifications.models import Notification
+from druks.prompts import render_prompt
 from druks.redis import get_client
 from druks.registry import channel_registry, service_registry
 from druks.sandbox.exceptions import IdentityDenied
@@ -86,6 +90,7 @@ from druks_field_notes.workflows import Summarize
 from fastapi import WebSocket, WebSocketDisconnect
 from pydantic_core import to_json
 from sqlalchemy import delete, select, update
+from sqlalchemy.exc import IntegrityError
 
 AGENT = {
     "name": "Security engineer",
@@ -2161,7 +2166,7 @@ async def test_http_routes_are_private_and_reject_bearer_tokens(druks_db, conver
         response = await client.get(
             "/api/chat/conversations", headers={"X-User": "other@example.com"}
         )
-        assert response.json() == []
+        assert conversation.id not in {listed["id"] for listed in response.json()}
         response = await client.post(
             "/api/chat/conversations",
             json={"body": "hello"},
@@ -2211,6 +2216,122 @@ async def test_first_message_creates_the_conversation_and_the_list_reads_counts_
             "/api/chat/conversations", json={"body": "   "}, headers=headers
         )
         assert response.status_code == 422
+
+
+async def test_set_up_druks_opens_on_the_welcome_of_druks_and_starts_no_turn(druks_db, monkeypatch):
+    get_sandbox = AsyncMock()
+    monkeypatch.setattr(service, "get_sandbox", get_sandbox)
+    account = await Account.get_or_create(druks_db, "new@example.com")
+    onboarding = await Conversation.create_onboarding(druks_db, account_id=account.id)
+
+    await service.deliver_pending(druks_db, onboarding)
+
+    assert (onboarding.title, onboarding.source, onboarding.is_pinned, onboarding.is_internal) == (
+        "Set up Druks",
+        ConversationSource.WEB,
+        True,
+        False,
+    )
+    [welcome] = await list_messages(druks_db, onboarding)
+    assert (welcome.role, welcome.state, welcome.body) == (
+        MessageRole.ASSISTANT,
+        None,
+        WELCOME_MESSAGE,
+    )
+    get_sandbox.assert_not_called()
+
+
+async def test_an_account_keeps_one_set_up_druks(druks_db):
+    account = await Account.get_or_create(druks_db, "new@example.com")
+    await Conversation.create_onboarding(druks_db, account_id=account.id)
+
+    with pytest.raises(IntegrityError):
+        await Conversation.create_onboarding(druks_db, account_id=account.id)
+
+
+async def test_the_model_step_counts_a_live_subscription_of_the_person_or_a_key(druks_db):
+    owner = await Account.get_or_create(druks_db, "owner@example.com")
+    onboarding = await Conversation.create_onboarding(druks_db, account_id=owner.id)
+    assert await onboarding.get_onboarding_steps_done(druks_db) == 0
+
+    await connect_anthropic_subscription("other@example.com")
+    assert await onboarding.get_onboarding_steps_done(druks_db) == 0
+    subscription = await connect_anthropic_subscription(owner.username)
+    assert await onboarding.get_onboarding_steps_done(druks_db) == 1
+    await subscription.revoke("invalid_grant")
+    assert await onboarding.get_onboarding_steps_done(druks_db) == 0
+    await installation_key()
+    assert await onboarding.get_onboarding_steps_done(druks_db) == 1
+
+
+async def test_a_run_from_set_up_druks_does_every_step(druks_db):
+    owner = await Account.get_or_create(druks_db, "owner@example.com")
+    onboarding = await Conversation.create_onboarding(druks_db, account_id=owner.id)
+    other = await Conversation.create(druks_db, account_id=owner.id, body="Hi")
+    run = await seed_run(druks_db, kind=Summarize.kind, state="finished", account_id=owner.id)
+    run.conversation_id = other.id
+    await druks_db.flush()
+    assert await onboarding.get_onboarding_steps_done(druks_db) == 0
+
+    run.conversation_id = onboarding.id
+    await druks_db.flush()
+
+    # The person has no model, and the run still does the steps before its own.
+    assert await onboarding.get_onboarding_steps_done(druks_db) == 4
+
+
+async def test_the_reads_mark_the_onboarding_and_the_identity_counts_its_steps(druks_db, tmp_path):
+    api = configure_app_for_test(
+        settings=make_settings(tmp_path, identity={"mode": "header", "header": "X-User"}),
+        authenticated=False,
+    )
+    headers = {"X-User": "new@example.com"}
+    async with asgi_client(api) as client:
+        identity = (await client.get("/api/auth/me", headers=headers)).json()
+        onboarding_id = identity["onboardingConversationId"]
+        created = await client.post("/api/chat/conversations", json={"body": "Hi"}, headers=headers)
+        # Another conversation can have the title, and it stays an ordinary one.
+        ordinary = await druks_db.get(Conversation, created.json()["id"])
+        ordinary.title = "Set up Druks"
+        await druks_db.commit()
+        listed = await client.get("/api/chat/conversations", headers=headers)
+        detail = await client.get(f"/api/chat/conversations/{onboarding_id}", headers=headers)
+        unpinned = await client.patch(
+            f"/api/chat/conversations/{onboarding_id}", json={"is_pinned": False}, headers=headers
+        )
+
+    def get_mark(conversation: dict) -> tuple:
+        return conversation["id"], conversation["isOnboarding"]
+
+    assert identity["onboardingStepsDone"] == 0
+    assert get_mark(created.json()) == (ordinary.id, False)
+    assert [get_mark(conversation) for conversation in listed.json()] == [
+        (ordinary.id, False),
+        (onboarding_id, True),
+    ]
+    assert get_mark(detail.json()) == get_mark(unpinned.json()) == (onboarding_id, True)
+    assert not unpinned.json()["isPinned"]
+
+
+async def test_set_up_druks_runs_the_chat_bot_with_the_onboarding_instruction(druks_db):
+    owner = await Account.get_or_create(druks_db, "owner@example.com")
+    onboarding = await Conversation.create_onboarding(druks_db, account_id=owner.id)
+    ordinary = await Conversation.create(druks_db, account_id=owner.id, body="Hi")
+    # Druks reads the flag, never the title.
+    onboarding.title, ordinary.title = "My first steps", "Set up Druks"
+    for conversation in (onboarding, ordinary):
+        await druks_db.refresh(conversation, ["account"])
+    instruction = await render_prompt(ONBOARDING_PROMPT)
+
+    bot, prompt, tools = await service.get_agent(druks_db, ordinary)
+    onboarding_agent = await service.get_agent(druks_db, onboarding)
+
+    assert (bot, tools) == (Chat.bot.id, Toolkit.ALL)
+    assert onboarding_agent == (
+        bot,
+        prompt.replace(INTERNAL_MESSAGES_PROMPT, f"{instruction}\n\n{INTERNAL_MESSAGES_PROMPT}"),
+        tools,
+    )
 
 
 @pytest.mark.parametrize(

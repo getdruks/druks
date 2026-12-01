@@ -17,3 +17,6 @@ PAT_LAST_USED_RESOLUTION = timedelta(hours=1)
 # The key of a request's ASGI scope that names the account of a call from inside Druks.
 # The server builds the scope, so no client can set the key.
 ACCOUNT_SCOPE_KEY = "druks_account_id"
+# The username of the one operator of auth mode 'none'. No sign-in names this person, so
+# Druks gives the account this name at the first visit.
+SINGLE_OPERATOR_USERNAME = "operator"
