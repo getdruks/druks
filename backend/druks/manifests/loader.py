@@ -145,8 +145,11 @@ def declare_records(app: type[App], manifest: schemas.App) -> None:
     """Make one table class for each record of an App file, in the module
     ``<package>.manifest``, which is only in memory. A record that a workflow of the
     file works on is a ``StoredSubject``, and each other record is a ``Model``. Each
-    field is one column. A ``many`` field that lists a record is no column: the listed
-    record links to the row that holds it."""
+    field is one column with the name of the field. Python knows the column as
+    ``value_<position>``, so a name of an author is never an attribute of the class: a
+    row is written and read by name through the table of the class. A ``many`` field
+    that lists a record is no column: the listed record links to the row that holds it
+    in the column ``_<owner>_id``, a name that no field can take."""
     name = f"{app.package}.manifest"
     module = sys.modules[name] = importlib.util.module_from_spec(ModuleSpec(name, None))
     records = {record.name for record in manifest.records}
@@ -167,15 +170,16 @@ def declare_records(app: type[App], manifest: schemas.App) -> None:
         # A listed row belongs to one row of one of the records that list it.
         owner_links = []
         for owner in owners.get(record.name, []):
-            owner_link = f"{models.snake_name(owner)}_id"
+            owner_link = f"_{models.snake_name(owner)}_id"
             owner_links.append(owner_link)
             annotations[owner_link] = Mapped[int | None]
             attributes[owner_link] = mapped_column(
                 ForeignKey(f"{app.table_prefix}{models.snake_name(owner)}.id", ondelete="CASCADE")
             )
-        for field in record.fields:
+        for position, field in enumerate(record.fields):
             if field.many and field.type in records:
                 continue
+            attribute = f"value_{position}"
             column_type = []
             python_type = plain_types.get(field.type, str)
             if field.many:
@@ -189,15 +193,15 @@ def declare_records(app: type[App], manifest: schemas.App) -> None:
                 ]
             elif field.type == "number":
                 column_type = [Number]
-            annotations[field.name] = (
+            annotations[attribute] = (
                 Mapped[python_type] if field.key else Mapped[python_type | None]
             )
             # The key of a listed record is unique only among the rows of one owner row.
-            attributes[field.name] = mapped_column(
-                *column_type, unique=field.key and not owner_links
+            attributes[attribute] = mapped_column(
+                field.name, *column_type, unique=field.key and not owner_links
             )
             if field.key:
-                attributes["__str__"] = lambda self, key=field.name: str(getattr(self, key))
+                attributes["__str__"] = lambda self, key=attribute: str(getattr(self, key))
                 if owner_links:
                     constraints.append(
                         UniqueConstraint(
