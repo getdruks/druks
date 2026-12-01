@@ -10,6 +10,8 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     JsonValue,
+    SecretStr,
+    create_model,
     field_validator,
     model_validator,
 )
@@ -379,9 +381,23 @@ class Step(Manifest):
 
 
 class ServiceSecret(Part):
-    name: str
+    name: Slug
     label: str | None = None
     help: str | None = None
+
+    @field_validator("name")
+    @classmethod
+    def refuse_a_name_of_a_model(cls, name: str) -> str:
+        # Each secret is one field of the Settings model of the service.
+        try:
+            create_model("Settings", **{name: (SecretStr, ...)})
+        except (TypeError, ValueError) as error:
+            raise PydanticCustomError(
+                "secret_name",
+                "A pydantic model cannot take '{name}' as a field. Give the secret another name.",
+                {"name": name},
+            ) from error
+        return name
 
 
 class Service(Manifest):
@@ -389,7 +405,29 @@ class Service(Manifest):
     name: Slug
     description: str | None = None
     host: str
-    secrets: list[ServiceSecret] = []
+    secrets: list[ServiceSecret]
+
+    @field_validator("secrets")
+    @classmethod
+    def refuse_no_secret(cls, secrets: list[ServiceSecret]) -> list[ServiceSecret]:
+        if secrets:
+            return secrets
+        raise PydanticCustomError(
+            "no_secret",
+            "A Service file has no secret, so its card has nothing to paste. Add a secret.",
+        )
+
+    @model_validator(mode="after")
+    def refuse_a_secret_twice(self) -> "Service":
+        names = [secret.name for secret in self.secrets]
+        for name in names:
+            if names.count(name) > 1:
+                raise PydanticCustomError(
+                    "secret_twice",
+                    "The secret '{name}' is here twice. Keep one of them.",
+                    {"name": name},
+                )
+        return self
 
 
 class WatcherRuns(Part):

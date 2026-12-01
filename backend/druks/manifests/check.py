@@ -152,9 +152,13 @@ class Installation:
             for manifest in manifests.values()
             if manifest.kind == "Workflow"
         }
+        # The loader puts the class of a Service file in the module
+        # druks_manifest_<name>. The file gives its secret fields below, so a check
+        # after the load does not count it as a service of Python.
         self.python_services = {
             service.slug: {name for name, field in vars(service.fields).items() if field.is_secret}
             for service in service_registry.declared()
+            if not service.__module__.startswith("druks_manifest_")
         }
         # A field typed with a service holds one sign-in.
         self.sign_in_services = {
