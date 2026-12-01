@@ -25,6 +25,8 @@ export interface Message {
   body: string
   /** The blocks that the agent showed after the reply's text, in order. */
   blocks: ReplyBlock[]
+  /** The address of the app page that the message shows after its text. */
+  shownPage: string | null
   state: 'pending' | 'deferred' | 'delivered' | 'replied' | 'interrupted' | 'cancelled' | 'failed' | null
   replyTo: string | null
   createdAt: string

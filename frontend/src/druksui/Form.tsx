@@ -386,7 +386,7 @@ export function useAction(fields: Field[] = [], clear?: () => void) {
   // The action that is asking and the payload it holds; null when none asks.
   const [asked, setAsked] = useState<{ action: Action; values: Payload } | null>(null)
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
-  const { app, pages, operations } = useContext(PagesContext)
+  const { app, pages, operations, path: ownPath } = useContext(PagesContext)
   const region = useContext(RegionContext)
   const queryClient = useQueryClient()
   const { path: rawPath, search, base } = useRawLocation()
@@ -515,8 +515,9 @@ export function useAction(fields: Field[] = [], clear?: () => void) {
   // A region refresh reads the page again and swaps in only the region the
   // action sits in, so everything around it stays as the operator left it.
   async function reregion() {
-    const path = location.slice(`/${app}`.length)
-    const filters = pageFilterSearch(search)
+    const path = ownPath ?? location.slice(`/${app}`.length)
+    // A page that a message shows takes no filters from the browser's address.
+    const filters = ownPath === undefined ? pageFilterSearch(search) : ''
     const fresh = await (filters ? api.readPage(app, path, filters) : api.readPage(app, path))
     queryClient.setQueryData(pageQueryKey(app, path, filters), (previous?: PageSnapshot) =>
       previous ? mergeRegion(previous, fresh, region) : fresh,

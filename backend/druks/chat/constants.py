@@ -1,4 +1,5 @@
 import hashlib
+import re
 from pathlib import Path
 
 from druks.mcp.constants import DRUKS_SERVER_NAME
@@ -12,6 +13,10 @@ BRIDGE_VERSION = hashlib.sha256(Path(__file__).with_name("bridge.mjs").read_byte
 # The bridge statuses with a live session and no running turn.
 BRIDGE_SETTLED_STATUSES = ("idle", "replied", "cancelled")
 TRANSCRIPTION_TIMEOUT_SECONDS = 120.0
+# The address of a page that a message shows. A browser reads each of these characters as
+# it is. A part that starts with a dot, an encoded character, a query, or a backslash would
+# send the browser of the person who reads the message to another route.
+SHOWN_PAGE_ADDRESS = re.compile(r"(/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)+")
 # The header an agent's MCP calls carry to name their conversation.
 CONVERSATION_HEADER = "X-Druks-Conversation"
 # Every agent's prompt ends with this, so the agent knows an internal message when it

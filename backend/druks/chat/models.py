@@ -22,6 +22,7 @@ from druks.notifications.models import Notification
 from druks.registry import channel_registry
 from druks.secrets.models import VaultSecret
 
+from .constants import SHOWN_PAGE_ADDRESS
 from .enums import ConversationSource, MessageRole, MessageState
 from .exceptions import ReminderError
 
@@ -48,6 +49,9 @@ class Message(Base, Uuid7Pk):
     question: Mapped[dict | None] = mapped_column(JSONB, default=None)
     # The druks.ui blocks that a reply shows after its text, as JSON.
     blocks: Mapped[list[dict] | None] = mapped_column(JSONB, default=None)
+    # The address of the app page that the message shows after its text, such as
+    # "/field_notes/notes/7". The web chat reads the page each time it draws the message.
+    shown_page: Mapped[str | None]
     # Druks wrote it for the agent. It never reaches the source.
     is_internal: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
     # The message's id at its source. Druks records a reply's id before it sends the
@@ -351,6 +355,7 @@ class Conversation(Base, Uuid7Pk):
         tool_calls: list[dict] | None = None,
         question: dict | None = None,
         blocks: list[dict] | None = None,
+        shown_page: str | None = None,
         is_internal: bool = False,
         source_id: str | None = None,
         file: File | None = None,
@@ -358,7 +363,14 @@ class Conversation(Base, Uuid7Pk):
         state: MessageState = MessageState.PENDING,
     ) -> Message:
         """A message in the conversation. The person's message starts in ``state``:
-        pending, or deferred when it waits for a turn that another message starts."""
+        pending, or deferred when it waits for a turn that another message starts.
+        ``shown_page`` is the address of an app page."""
+        if shown_page and not SHOWN_PAGE_ADDRESS.fullmatch(shown_page):
+            raise ValueError(
+                f"A message cannot show {shown_page!r}. Give the address of an app page, such "
+                "as '/field_notes/notes/7'. Each part holds only letters, digits, and the "
+                "characters . _ ~ -, and does not start with a dot."
+            )
         message = Message(
             conversation_id=self.id,
             role=role,
@@ -368,6 +380,7 @@ class Conversation(Base, Uuid7Pk):
             tool_calls=tool_calls or [],
             question=question,
             blocks=blocks,
+            shown_page=shown_page,
             is_internal=is_internal,
             source_id=source_id,
             file=file,
