@@ -65,6 +65,7 @@ class Entry(Part):
     """What a field, an input and an output share."""
 
     name: str
+    type: TypeName | None = None
     label: str | None = None
     help: str | None = None
     many: bool = False
@@ -74,11 +75,33 @@ class Entry(Part):
     minimum: int | float | None = None
     maximum: int | float | None = None
 
+    @property
+    def is_typed(self) -> bool:
+        """Whether the entry says what it holds, so that it needs no other part of
+        that name to give its type."""
+        return bool(self.type or self.choices)
+
 
 class Field(Entry):
-    type: TypeName
+    """A field of a record. A field with ``choices`` needs no ``type``: it holds text."""
+
     key: bool = False
     editable: bool = False
+
+    @property
+    def is_required(self) -> bool:
+        return self.key
+
+    @model_validator(mode="after")
+    def refuse_no_type(self) -> "Field":
+        if not self.is_typed:
+            raise PydanticCustomError(
+                "no_type",
+                "The field '{name}' has no type. Give it a 'type', or 'choices' for a text "
+                "with a few values.",
+                {"name": self.name},
+            )
+        return self
 
     @field_validator("name")
     @classmethod
@@ -117,13 +140,21 @@ class Record(Part):
 
 
 class Value(Entry):
-    """What an input and an output share. The type is optional, because the format
-    lets an input or an output with only a name take the type of another part."""
+    """What an input and an output share, and each field inside their ``fields``. The
+    type is optional, because the format lets an input or an output with only a name
+    take the type of another part. A value is required unless it is ``optional``."""
 
     name: Slug
-    type: TypeName | None = None
     optional: bool = False
-    fields: list[Field] = []
+    fields: list["Value"] = []
+
+    @property
+    def is_required(self) -> bool:
+        return not self.optional
+
+    @property
+    def is_typed(self) -> bool:
+        return super().is_typed or bool(self.fields)
 
 
 class Input(Value):
@@ -133,13 +164,30 @@ class Input(Value):
 class Output(Value):
     value: str | None = None
 
+    @property
+    def is_typed(self) -> bool:
+        return super().is_typed or bool(self.value)
+
 
 class Instruction(Part):
+    """An instruction with ``skills`` and no ``prompt`` gets one fixed prompt: follow the
+    skills."""
+
     name: Slug
     description: str | None = None
-    prompt: str
+    prompt: str | None = None
     skills: list[str] = []
     outputs: list[Output] = []
+
+    @model_validator(mode="after")
+    def refuse_no_prompt(self) -> "Instruction":
+        if not (self.prompt or self.skills):
+            raise PydanticCustomError(
+                "no_prompt",
+                "The instruction has neither 'prompt' nor 'skills'. Add a 'prompt', or "
+                "'skills' for the agent to follow.",
+            )
+        return self
 
 
 class WorkflowStep(Part):
@@ -147,38 +195,32 @@ class WorkflowStep(Part):
     run: str | None = None
     shell: Shell | None = None
     instruction: str | None = None
-    person: bool = False
+    ask: list[str] = []
     uses: str | None = None
-    shows: list[str] = []
     secrets: list[str] = []
     needs: list[str] = []
     outputs: list[Output] = []
 
     @model_validator(mode="after")
     def refuse_a_wrong_mix(self) -> "WorkflowStep":
-        ways = [way for way in ("run", "instruction", "person", "uses") if getattr(self, way)]
+        ways = [way for way in ("run", "instruction", "ask", "uses") if getattr(self, way)]
         if len(ways) > 1:
             raise PydanticCustomError(
                 "step_ways",
-                "The step has {ways}. A step has one of 'run', 'instruction', 'person' "
-                "and 'uses'. Keep one of them.",
+                "The step has {ways}. A step has one of 'run', 'instruction', 'ask' and "
+                "'uses'. Keep one of them.",
                 {"ways": " and ".join(f"'{way}'" for way in ways)},
             )
         if not ways and not (self.outputs and all(output.value for output in self.outputs)):
             raise PydanticCustomError(
                 "step_ways",
-                "The step has none of 'run', 'instruction', 'person' and 'uses'. Add "
-                "one of them, or give each output of the step a 'value'.",
+                "The step has none of 'run', 'instruction', 'ask' and 'uses'. Add one "
+                "of them, or give each output of the step a 'value'.",
             )
         if self.shell and not self.run:
             raise PydanticCustomError(
                 "shell_without_run",
                 "The step has 'shell' and no 'run'. Add 'run', or remove 'shell'.",
-            )
-        if self.shows and not self.person:
-            raise PydanticCustomError(
-                "shows_without_person",
-                "The step has 'shows' and no 'person'. Add 'person: true', or remove 'shows'.",
             )
         return self
 
@@ -217,6 +259,31 @@ class AppWorkflow(Part):
                 "or remove 'onRecordAdd'.",
             )
         return self
+
+
+def list_typed_values(workflow, records, instructions, step_files) -> list[Entry]:
+    """What gives a type to an output with only a name in ``workflow``: each field of its
+    record, and each typed output of the workflow, of its steps, of their instructions
+    and of their Step files. ``records``, ``instructions`` and ``step_files`` hold those
+    parts by name."""
+    givers = [*(records[workflow.record].fields if workflow.record else []), *workflow.outputs]
+    for step in workflow.steps:
+        givers += step.outputs
+        if step.instruction in instructions:
+            givers += instructions[step.instruction].outputs
+        if step.uses in step_files:
+            givers += step_files[step.uses].outputs
+    return [giver for giver in givers if giver.is_typed]
+
+
+def find_declaration(entry: Entry, givers: list[Entry]) -> Entry | None:
+    """The part that gives the type of ``entry``: the entry itself when it is typed,
+    or else the first of ``givers`` with its name. An entry with only a name takes its
+    type, choices, ``many`` and limits from that part. It is None when no part gives
+    the type."""
+    if entry.is_typed:
+        return entry
+    return next((giver for giver in givers if giver.name == entry.name), None)
 
 
 class Manifest(Part):
@@ -261,13 +328,13 @@ class Workflow(Manifest):
         return self
 
     @model_validator(mode="after")
-    def refuse_a_person_step(self) -> "Workflow":
+    def refuse_an_ask_step(self) -> "Workflow":
         for step in self.steps:
-            if step.person:
+            if step.ask:
                 raise PydanticCustomError(
-                    "person_without_record",
+                    "ask_without_record",
                     "The step '{step}' asks a person, and a Workflow file has no record "
-                    "to show the question on. Remove 'person', or move the workflow into "
+                    "to show the question on. Remove 'ask', or move the workflow into "
                     "the App file that owns the record.",
                     {"step": step.name},
                 )
