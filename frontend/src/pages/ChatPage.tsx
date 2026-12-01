@@ -282,8 +282,14 @@ function ConversationThread({ id, account, summary, onPin, pinPending, draft, on
         queryClient.setQueryData<ConversationSummary[]>(conversationListKey, (current = []) =>
           [...current.filter((item) => item.id !== summary.id), summary].sort(compareConversations),
         )
-        // The identity counts the steps of Set up Druks, and a new message can follow a run that it started.
-        if (summary.isOnboarding) void queryClient.invalidateQueries({ queryKey: ['identity'] })
+        if (summary.isOnboarding) {
+          // The identity counts the steps of Set up Druks, and a new message can follow a run that it started.
+          void queryClient.invalidateQueries({ queryKey: ['identity'] })
+          // A sign-in of its model card ends in another window or in a workflow, which sends only this snapshot.
+          for (const message of action.messages) {
+            if (message.shownPage) void queryClient.invalidateQueries({ queryKey: shownPageQueryKey(message.shownPage) })
+          }
+        }
       }
     }
 
@@ -379,6 +385,11 @@ function ConversationThread({ id, account, summary, onPin, pinPending, draft, on
   // A channel's turn can answer several messages. Its newest delivered message names the turn.
   const unansweredMessage = userMessages.findLast((message) => message.state === 'delivered')
     ?? userMessages.find((message) => message.state === 'pending')
+  // Set up Druks has no agent to answer until a model connects.
+  const isWaitingForModel = Boolean(conversation?.isOnboarding) && identity.data?.onboardingStepsDone === 0
+  let placeholder = `Message ${chosenAgent?.name ?? 'Druks'}…`
+  if (isWaitingForModel) placeholder = 'Connect a model to start chatting'
+  else if (id) placeholder = `Reply, or ask ${conversation?.agentName ?? 'Druks'} to do something…`
 
   return <section className={`chat-thread${id ? ' is-conversation' : ' is-new'}`} aria-label="Conversation">
     {id && <header className="chat-thread-head">
@@ -508,9 +519,10 @@ function ConversationThread({ id, account, summary, onPin, pinPending, draft, on
           ref={composer}
           aria-label="Message"
           aria-describedby="chat-send-help"
-          placeholder={id ? `Reply, or ask ${conversation?.agentName ?? 'Druks'} to do something…` : `Message ${chosenAgent?.name ?? 'Druks'}…`}
+          placeholder={placeholder}
           rows={1}
           value={draft}
+          disabled={isWaitingForModel}
           onChange={(event) => { draftRef.current = event.target.value; onDraft(event.target.value) }}
           onKeyDown={(event) => {
             if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -521,7 +533,7 @@ function ConversationThread({ id, account, summary, onPin, pinPending, draft, on
         />
         <div className="chat-composer-actions">
           {unansweredMessage && !state.error && <button type="button" className="druks-button druks-button--compact" onClick={() => void stop(unansweredMessage.id)} disabled={stopping}>{stopping ? 'Stopping…' : 'Stop'}</button>}
-          <button type="submit" className="druks-button druks-button--primary druks-button--compact druks-button--icon-only" aria-label={sending ? 'Sending…' : 'Send'} title="Send" disabled={!draft.trim() || sending || (Boolean(id) && !conversation)}><ArrowUp size={18} aria-hidden="true" /></button>
+          <button type="submit" className="druks-button druks-button--primary druks-button--compact druks-button--icon-only" aria-label={sending ? 'Sending…' : 'Send'} title="Send" disabled={!draft.trim() || sending || (Boolean(id) && !conversation) || isWaitingForModel}><ArrowUp size={18} aria-hidden="true" /></button>
         </div>
       </div>
       <div className="chat-composer-meta">
@@ -563,13 +575,22 @@ function ReplyBlocks({ blocks }: { blocks: ReplyBlock[] }) {
   </div>
 }
 
+// "/field_notes/notes/7" is the page "/notes/7" of the app "field_notes".
+function parseShownPage(address: string): { app: string, path: string } {
+  const app = address.split('/')[1] ?? ''
+  return { app, path: address.slice(app.length + 1) }
+}
+
+function shownPageQueryKey(address: string) {
+  const { app, path } = parseShownPage(address)
+  return pageQueryKey(app, path, '')
+}
+
 /** The app page that a message shows. The chat reads the page when it draws the message, and again after each action of the page. */
 function ShownPage({ address }: { address: string }) {
-  // "/field_notes/notes/7" is the page "/notes/7" of the app "field_notes".
-  const app = address.split('/')[1] ?? ''
-  const path = address.slice(app.length + 1)
+  const { app, path } = parseShownPage(address)
   const snapshot = useQuery({
-    queryKey: pageQueryKey(app, path, ''),
+    queryKey: shownPageQueryKey(address),
     queryFn: () => api.readPage(app, path),
     // A sign-in or an approval ends in another window. The page is read again when the person comes back.
     refetchOnWindowFocus: true,

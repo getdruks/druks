@@ -1,5 +1,4 @@
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.accounts.dependencies import current_account, current_admin_account
 from druks.accounts.models import Account
@@ -7,8 +6,7 @@ from druks.api.dependencies import SessionDep
 from druks.chat.models import Reminder
 from druks.durable.engine import apply_schedules
 from druks.harnesses.base import Harness
-from druks.harnesses.config import check_config
-from druks.harnesses.exceptions import AgentConfigError
+from druks.harnesses.config import check_agent_configs
 from druks.harnesses.registry import get_harnesses
 from druks.models import Base
 from druks.notifications.services import list_notification_channels
@@ -18,8 +16,6 @@ from druks.registry import (
     get_bot,
     get_instruction,
     get_workflow,
-    iter_bots,
-    iter_instructions,
 )
 from druks.schedules.models import Schedule
 from druks.schedules.service import apply_schedule
@@ -66,20 +62,6 @@ async def get_personal_settings(
     account: Account = Depends(current_account),
 ) -> Account:
     return account
-
-
-async def check_agent_configs(session: AsyncSession, settings: InstallationSettings) -> None:
-    await check_config(
-        session, settings.default_harness, settings.default_model, settings.default_billing
-    )
-    for agent in (*iter_instructions(), *iter_bots()):
-        harness = await SettingsOverride.agent_harness(session, agent.id, settings=settings)
-        model = await SettingsOverride.agent_model(session, agent.id, settings=settings)
-        billing = await SettingsOverride.agent_billing(session, agent.id, settings=settings)
-        try:
-            await check_config(session, harness.value, model.value, billing.value)
-        except AgentConfigError as error:
-            raise AgentConfigError(f"{agent.id}: {error}") from error
 
 
 @router.patch(

@@ -25,7 +25,7 @@ from druks.durable.models import Run
 from druks.files.constants import MAX_UPLOAD_BYTES
 from druks.files.datastructures import File
 from druks.files.storage import get_file_storage
-from druks.harnesses.config import AgentConfig, get_config
+from druks.harnesses.config import AgentConfig, get_config, has_credential
 from druks.harnesses.exceptions import AgentConfigError, HarnessNotConnectedError, Retry
 from druks.harnesses.registry import get_harness, get_harnesses
 from druks.locks import lock
@@ -53,6 +53,7 @@ from druks.secrets.models import VaultSecret
 from druks.services import Connection
 from druks.services.exceptions import ServiceNotConnectedError
 from druks.settings import get_settings
+from druks.user_settings.models import InstallationSettings, SettingsOverride
 from druks.workspaces import Workspace
 
 from .bots.base import Bot
@@ -67,11 +68,13 @@ from .constants import (
     FAILURE_MESSAGE,
     INTERNAL_MESSAGES_PROMPT,
     INTERRUPTED_MESSAGE,
+    MODEL_MESSAGE,
     NAMING_PROMPT,
     NO_ANSWER_MESSAGE,
     NO_RESULT_MESSAGE,
     NO_RESULT_ON_SUBJECT_MESSAGE,
     ONBOARDING_PROMPT,
+    ONBOARDING_STEPS,
     POST_CANCEL_WORKFLOW,
     QUOTA_RESUMED_MESSAGE,
     QUOTA_WAIT_MESSAGE,
@@ -1055,6 +1058,29 @@ async def report_outcome(session: AsyncSession, conversation_id: str, body: str)
     if not channel or channel.has_turns:
         return conversation.id
     return
+
+
+async def write_model_message(session: AsyncSession, account_id: str) -> str | None:
+    """Tell the agent of the person's Set up Druks its model, once, when the Chat Bot has a
+    credential for the person. Commits. Returns Set up Druks while the message waits."""
+    if onboarding := await Conversation.get_onboarding(session, account_id):
+        async with lock(f"chat:{onboarding.id}:model-message"):
+            message = await onboarding.get_first_internal_message(session)
+            settings = await InstallationSettings.get_or_create(session)
+            bot = _get_bot(onboarding)
+            model = await SettingsOverride.agent_model(session, bot.id, settings=settings)
+            billing = await SettingsOverride.agent_billing(session, bot.id, settings=settings)
+            if (
+                not message
+                and await onboarding.get_onboarding_steps_done(session) < ONBOARDING_STEPS
+                and await has_credential(session, model.value, billing.value, account_id=account_id)
+            ):
+                message = await onboarding.create_message(
+                    session, MODEL_MESSAGE.format(model=model.value), is_internal=True
+                )
+                await session.commit()
+        if message and message.state == MessageState.PENDING:
+            return onboarding.id
 
 
 async def name_conversation(

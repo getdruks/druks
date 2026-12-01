@@ -50,14 +50,15 @@ const OPERATIONS: Operation[] = [
   { id: 'set_status', method: 'POST', path: '/api/software_factory/tickets/{identifier}/status' },
 ]
 
-function renderBlocks(blocks: Block[]) {
+// ``path`` is set for a page that a chat message shows.
+function renderBlocks(blocks: Block[], path?: string) {
   const location = memoryLocation({ path: '/field_notes', record: true })
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const rendered = render(
     <QueryClientProvider client={queryClient}>
       <Router hook={location.hook} searchHook={location.searchHook}>
         <PagesContext.Provider
-          value={{ app: 'field_notes', pages: PAGES, operations: OPERATIONS }}
+          value={{ app: 'field_notes', pages: PAGES, operations: OPERATIONS, path }}
         >
           <Blocks blocks={blocks} />
         </PagesContext.Provider>
@@ -196,6 +197,17 @@ describe('links', () => {
     link.dispatchEvent(click)
     expect(click.defaultPrevented).toBe(false)
     expect(link.getAttribute('target')).toBeNull()
+  })
+
+  it('opens an /api/ url in a new tab from a page that a message shows', () => {
+    renderBlocks(
+      [{ block: 'link', label: 'Connect', page: '', arguments: {}, url: '/api/oauth/acme/connect', subject: null }],
+      '/notes/7',
+    )
+
+    const link = screen.getByRole('link', { name: 'Connect (opens in a new tab)' })
+    expect(link.getAttribute('href')).toBe('/api/oauth/acme/connect')
+    expect(link.getAttribute('target')).toBe('_blank')
   })
 
   it('shows a link to an undeclared page as broken', () => {
@@ -405,6 +417,26 @@ describe('Cards', () => {
     expect(click.defaultPrevented).toBe(false)
     expect(card?.getAttribute('href')).toBe('/api/oauth/acme/connect')
     expect(card?.getAttribute('target')).toBeNull()
+  })
+
+  it('opens an /api/ card url in a new tab from a page that a message shows', () => {
+    renderBlocks(
+      [
+        {
+          block: 'card',
+          title: 'Connect',
+          description: '',
+          blocks: [],
+          controls: [],
+          link: { block: 'link', label: 'Connect', page: '', arguments: {}, url: '/api/oauth/acme/connect', subject: null },
+        },
+      ],
+      '/notes/7',
+    )
+
+    const card = screen.getByText('Connect').closest('a')
+    expect(card?.getAttribute('href')).toBe('/api/oauth/acme/connect')
+    expect(card?.getAttribute('target')).toBe('_blank')
   })
 
   it('puts the link on the title when the card also has controls', () => {

@@ -34,12 +34,21 @@ NAMING_PROMPT = (
     "Name this conversation in at most six words. Reply with the name only.\n\nMessage: {message}"
 )
 # Druks starts this conversation for each new operator. No model is connected yet, so
-# Druks writes the welcome itself.
+# Druks writes the welcome itself. The welcome shows the model card, a page of this app.
 ONBOARDING_TITLE = "Set up Druks"
 WELCOME_MESSAGE = (
     "Welcome to Druks. Your agents run on your own Claude or ChatGPT plan, so let's connect "
     "one first.\n\nLook around any time. This conversation stays pinned in Chat, so you can "
     "pick up where you left off."
+)
+MODEL_CARD_PAGE = "/chat/model"
+# Connect a model, choose a first job, connect its tools, and start a first run.
+ONBOARDING_STEPS = 4
+# Druks writes this in Set up Druks when the Chat Bot has a credential for the person.
+# Its turn is the agent's first reply there, on that model.
+MODEL_MESSAGE = (
+    "[Internal: A model is connected. You run on {model}. Tell the person in one short "
+    "line, and take the next step of Set up Druks.]"
 )
 # The instruction that the agent of Set up Druks gets beside the Bot's prompt, a template
 # of the chat app.

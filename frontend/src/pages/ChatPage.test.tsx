@@ -380,20 +380,48 @@ describe('Chat page', () => {
     expect(within(screen.getByRole('region', { name: 'Conversation' })).queryByText(/Step \d of 4|steps done/)).toBeNull()
   })
 
-  it('reads the steps of Set up Druks again after a snapshot of it', async () => {
-    const onboarding = { ...conversation, title: 'Set up Druks', isOnboarding: true }
+  it('reads the model card and the steps of Set up Druks again after a snapshot of it', async () => {
+    const welcome: Message = { ...message, id: '1', role: 'assistant', body: 'Welcome to Druks.', state: null, shownPage: '/chat/model' }
+    const onboarding = { ...conversation, title: 'Set up Druks', isOnboarding: true, messages: [welcome] }
     vi.mocked(chatApi.list).mockResolvedValue([onboarding])
     vi.mocked(chatApi.get).mockResolvedValue(onboarding)
     vi.mocked(identityApi.me).mockResolvedValue({ ...identity, onboardingConversationId: onboarding.id, onboardingStepsDone: 0 })
+    let card = 'Sign in with ChatGPT'
+    const readPage = vi.spyOn(api, 'readPage').mockImplementation(async () => ({
+      title: 'Connect a model', description: '', controls: [], follows: null, blocks: [{ block: 'text', text: card }],
+    }))
     const client = mount()
     const socket = await connected()
     expect(await screen.findByText(stepLine('Step 1 of 4 · Connect a model'))).toBeTruthy()
+    expect(await screen.findByText('Sign in with ChatGPT')).toBeTruthy()
 
-    vi.mocked(identityApi.me).mockResolvedValue({ ...identity, onboardingConversationId: onboarding.id, onboardingStepsDone: 4 })
+    // The sign-in ended in another window, and only the snapshot tells the page.
+    card = 'Your ChatGPT plan is connected.'
+    vi.mocked(identityApi.me).mockResolvedValue({ ...identity, onboardingConversationId: onboarding.id, onboardingStepsDone: 1 })
     socket.receive({ type: 'snapshot', ...onboarding, lastMessageAt: '2026-09-18T11:00:00Z' })
 
-    expect(await screen.findByText(stepLine('All 4 steps done'))).toBeTruthy()
+    expect(await screen.findByText(stepLine('Step 2 of 4 · Choose a first job'))).toBeTruthy()
+    expect(await screen.findByText('Your ChatGPT plan is connected.')).toBeTruthy()
+    expect(readPage).toHaveBeenLastCalledWith('chat', '/model')
     expect(client.getQueryData<Conversation[]>(['chat', 'conversations'])?.[0]?.isOnboarding).toBe(true)
+  })
+
+  it.each([
+    [0, true, 'Connect a model to start chatting'],
+    [1, false, 'Reply, or ask Druks to do something…'],
+  ])('keeps the message box of Set up Druks closed until a model connects: %i steps done', async (onboardingStepsDone, isDisabled, placeholder) => {
+    const onboarding = { ...conversation, title: 'Set up Druks', isOnboarding: true }
+    vi.mocked(chatApi.list).mockResolvedValue([onboarding])
+    vi.mocked(chatApi.get).mockResolvedValue(onboarding)
+    vi.mocked(identityApi.me).mockResolvedValue({ ...identity, onboardingConversationId: onboarding.id, onboardingStepsDone })
+    mount()
+    await connected()
+    // The step line shows once the identity is read.
+    await screen.findByText(/Step \d of 4/)
+
+    const box = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message' })
+    expect(box.disabled).toBe(isDisabled)
+    expect(box.placeholder).toBe(placeholder)
   })
 
   it('saves another message while the agent replies and keeps Send beside Stop', async () => {

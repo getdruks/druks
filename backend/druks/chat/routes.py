@@ -1,16 +1,22 @@
 import json
 from contextlib import suppress
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from dbos import DBOS
 from fastapi import APIRouter, Body, Depends, HTTPException, Path
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import RedirectResponse
 from githubkit.exception import RequestFailed
 from pydantic import StringConstraints
 from slack_sdk.errors import SlackApiError
 
 from druks.accounts.context import current_conversation_id
-from druks.accounts.dependencies import current_account, current_session_account
+from druks.accounts.dependencies import (
+    current_account,
+    current_admin_account,
+    current_session_account,
+)
 from druks.accounts.models import Account
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.agents.models import Agent
@@ -18,10 +24,14 @@ from druks.api.dependencies import SessionDep
 from druks.durable.reads import list_active_runs_for_conversation
 from druks.durable.schemas import ActiveRunResponse
 from druks.exceptions import PermissionDenied
+from druks.harnesses.connections import connect_key, connect_subscription, connect_token
+from druks.harnesses.exceptions import ConnectError, KeyCheckError
+from druks.harnesses.providers import AnthropicProvider, OpenAiProvider, get_provider
 from druks.notifications.models import Notification
 from druks.redis import get_client
 from druks.sandbox.constants import SANDBOX_HOST_LEASE_SECONDS
 from druks.sandbox.exceptions import SandboxUploadError
+from druks.services.exceptions import OauthPageError
 
 from .blocks import parse_blocks
 from .channels.whatsapp.exceptions import NumberNotOnWhatsAppError, WahaError
@@ -44,8 +54,16 @@ from .schemas import (
     ReminderResponse,
     RunStatusResponse,
 )
-from .service import blocks_key, cancel_turn, deliver, publish, question_key, upload_file
-from .workflows import RunInstruction
+from .service import (
+    blocks_key,
+    cancel_turn,
+    deliver,
+    publish,
+    question_key,
+    upload_file,
+    write_model_message,
+)
+from .workflows import RunInstruction, wait_for_sign_in
 
 router = APIRouter()
 
@@ -588,3 +606,120 @@ async def cancel_reminder(
         raise HTTPException(404, "Reminder not found.")
     await session.delete(reminder)
     await session.commit()
+
+
+@router.get("/model/sign-ins/anthropic")
+async def sign_in_with_claude(
+    account: Account = Depends(current_session_account),
+) -> RedirectResponse:
+    """Start the person's Claude sign-in from the model card, and open claude.ai."""
+    try:
+        challenge = await AnthropicProvider.start_sign_in(account.id)
+    except ConnectError as error:
+        raise OauthPageError(str(error), status_code=422) from error
+    return RedirectResponse(challenge["authorize_url"], status_code=302)
+
+
+@router.post(
+    "/model/sign-ins/anthropic/code", status_code=204, operation_id="finish_claude_sign_in"
+)
+async def finish_claude_sign_in(
+    session: SessionDep,
+    code: Annotated[str, Body(embed=True)],
+    account: Account = Depends(current_session_account),
+) -> None:
+    """Connect the person's Claude plan with the code that claude.ai shows. A code that
+    fails keeps the sign-in, so the person can paste again."""
+    sign_in = await AnthropicProvider.get_sign_in(account.id)
+    if not sign_in:
+        raise _refuse_field("code", "This sign-in ended. Sign in with Claude again.")
+    try:
+        completed = await AnthropicProvider.complete_connection(
+            flow_id=sign_in["flow_id"], pasted=code, is_single_use=False
+        )
+    except ConnectError as error:
+        raise _refuse_field("code", str(error)) from error
+    await connect_subscription(session, AnthropicProvider(), account, completed)
+    await AnthropicProvider.end_sign_in(account.id)
+    if conversation_id := await write_model_message(session, account.id):
+        await DBOS.start_workflow_async(deliver, conversation_id)
+
+
+@router.post("/model/sign-ins/anthropic/token", status_code=204, operation_id="paste_claude_token")
+async def paste_claude_token(
+    session: SessionDep,
+    token: Annotated[str, Body(embed=True)],
+    account: Account = Depends(current_session_account),
+) -> None:
+    """Connect the person's Claude plan with a setup token, on an installation that signs
+    in with one."""
+    try:
+        await connect_token(session, AnthropicProvider(), account, token)
+    except ConnectError as error:
+        raise _refuse_field("token", str(error)) from error
+    if conversation_id := await write_model_message(session, account.id):
+        await DBOS.start_workflow_async(deliver, conversation_id)
+
+
+@router.post("/model/sign-ins/openai", status_code=204, operation_id="sign_in_with_chatgpt")
+async def sign_in_with_chatgpt(
+    session: SessionDep, account: Account = Depends(current_session_account)
+) -> None:
+    """Start the person's ChatGPT sign-in with a device code, and the workflow that waits
+    for it."""
+    onboarding = await Conversation.get_onboarding(session, account.id)
+    if not onboarding:
+        raise HTTPException(404, "This account has no Set up Druks.")
+    try:
+        challenge = await OpenAiProvider.start_sign_in(account.id)
+    except ConnectError as error:
+        raise HTTPException(422, str(error)) from error
+    await DBOS.start_workflow_async(
+        wait_for_sign_in,
+        account.id,
+        challenge["connection_id"],
+        onboarding.id,
+        challenge["poll_interval"],
+    )
+
+
+@router.delete("/model/sign-ins/{provider_id}", status_code=204, operation_id="cancel_sign_in")
+async def cancel_sign_in(
+    provider_id: Literal["anthropic", "openai"],
+    account: Account = Depends(current_session_account),
+) -> None:
+    """End the person's sign-in at the provider, and the flow that it waits on."""
+    await get_provider(provider_id).end_sign_in(account.id)
+
+
+@router.post("/model/keys", status_code=204, operation_id="add_model_key")
+async def add_model_key(
+    session: SessionDep,
+    provider: Annotated[Literal["anthropic", "openai"], Body(embed=True)],
+    key: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1), Body(embed=True)],
+    account: Account = Depends(current_admin_account),
+) -> None:
+    """Add the installation's Anthropic or OpenAI key once one call with the key passes.
+    A key that fails stores nothing."""
+    try:
+        await get_provider(provider).check_key(key)
+    except KeyCheckError as error:
+        raise _refuse_field("provider", str(error)) from error
+    await connect_key(session, get_provider(provider), account, key)
+    if conversation_id := await write_model_message(session, account.id):
+        await DBOS.start_workflow_async(deliver, conversation_id)
+
+
+@router.post("/model/message", status_code=204, operation_id="continue_onboarding")
+async def continue_onboarding(
+    session: SessionDep, account: Account = Depends(current_session_account)
+) -> None:
+    """Start the agent's first turn in the person's Set up Druks, when the credential of
+    the Chat Bot came from outside the card."""
+    if conversation_id := await write_model_message(session, account.id):
+        await DBOS.start_workflow_async(deliver, conversation_id)
+
+
+def _refuse_field(name: str, message: str) -> RequestValidationError:
+    """A refusal that the shell shows on the field ``name`` of the form that sent it."""
+    return RequestValidationError([{"type": "value_error", "loc": ("body", name), "msg": message}])
