@@ -2989,6 +2989,12 @@ services of the apps that the installation enables and the Service files.
 - No two records of the installation have one name, in one App file or in
   two. The check compares the names in snake case, so `PeerRepo` and
   `peer_repo` are one name.
+- `python` names one installed top-level package, with no dot. The check
+  looks at the package and runs none of its code. It refuses a package with a
+  `services` module, because each service is its own package or a Service
+  file. It refuses a `models` module and a `migrations/` folder, because the
+  file makes the tables of the app. It refuses a `manifest` module, because
+  Druks makes that module.
 
 A `run` step, a Step file and a Watcher each hold a script in `run`. `shell`
 says whether it is `python` or `bash`. A script with no `shell` is bash.
@@ -3100,6 +3106,34 @@ file off, set `[apps.<name>] enabled = false` in `druks.toml`. See
 [Disabled apps and services](configuration.md#disabled-apps-and-services).
 Druks reads the folder only when it starts, so restart Druks after you change
 a file.
+
+### Python code of an App file
+
+An App file holds no Python. When the app needs code that the file cannot
+say, such as a dashboard page or a webhook, the file names one installed
+package with `python`:
+
+```yaml
+python: acme_reports
+```
+
+That package is the package of the app. Druks loads its `pages`,
+`workflows`, `webhooks`, `routes` and `subscribers` modules, as it does for a
+Python app, and what they declare belongs to the app of the file. The records,
+the instructions and the workflows of the file stay in the file.
+
+Before Druks loads the modules of the package, it makes the classes of the
+file in the module `<package>.manifest`. This module is only in memory. Code
+of the package imports the classes from there:
+
+```python
+from druks import ui
+
+from acme_reports.manifest import Report
+```
+
+The package registers no app of its own, so it has no `druks.apps` entry
+point. The App file is the app. Two App files cannot name one package.
 
 ## Declare pages
 

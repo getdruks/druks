@@ -49,6 +49,16 @@ Slug = Annotated[
         "is not a slug. Use lowercase letters, digits and underscores, such as cloudflare.",
     ),
 ]
+# Only a top-level package: Python finds a package under another package only after it
+# runs the code of the one above, and the check runs no code of an app.
+PackageName = Annotated[
+    str,
+    named(
+        r"[A-Za-z_][A-Za-z0-9_]*",
+        "is not the name of a top-level package. Name one installed package with no "
+        "dot, such as acme_reports.",
+    ),
+]
 Shell = Literal["bash", "python"]
 EventFilters = dict[str, dict[str, JsonValue]]
 
@@ -299,7 +309,7 @@ class App(Manifest):
     records: list[Record] = []
     instructions: list[Instruction] = []
     workflows: list[AppWorkflow] = []
-    python: str | None = None
+    python: PackageName | None = None
 
 
 class Workflow(Manifest):
