@@ -94,7 +94,7 @@ from .exceptions import (
     ChatSandboxGone,
     TranscriptionError,
 )
-from .models import Conversation, Message
+from .models import Conversation, Message, Turn
 from .services import SpeechToText
 
 logger = logging.getLogger(__name__)
@@ -589,6 +589,7 @@ async def send_turn(
         archivePath=archive_path,
         setup=setup,
         harness=config.harness_class.name,
+        configuredModel=config.model,
         command=config.harness_class.adapter_command,
         effort=config.effort,
         fastMode=config.fast_mode,
@@ -796,6 +797,15 @@ async def follow_turn(
             await session.commit()
             return
         if status["status"] in ("missing", "interrupted"):
+            if status["status"] == "interrupted" and status["messageId"] == message.id:
+                _, _, cost = await bridge.reply(conversation.id, message.id, status=status)
+                Turn.record(
+                    session,
+                    conversation=conversation,
+                    message=message,
+                    status=status,
+                    cost_usd=cost,
+                )
             # The bridge keeps the error of its last turn until the next one begins, so the
             # error counts only when it belongs to this turn's message.
             error = status.get("error", "") if status["messageId"] == message.id else ""
@@ -851,7 +861,8 @@ async def finish_turn(
     gets a form's fields as inputs. Elsewhere the reply ends with the text form of the
     blocks, then the question and its numbered choices with their descriptions, or its
     numbered fields."""
-    body, tool_calls = await bridge.reply(conversation.id, message.id)
+    body, tool_calls, cost = await bridge.reply(conversation.id, message.id, status=status)
+    Turn.record(session, conversation=conversation, message=message, status=status, cost_usd=cost)
     state = MessageState(status["status"])
     await conversation.end_turn(session, state)
     redis = get_client()

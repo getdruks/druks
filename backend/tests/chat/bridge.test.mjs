@@ -76,15 +76,35 @@ test("The bridge streams detached turns, isolates archives, cancels, and reloads
     " const permission = await client.requestPermission({sessionId,toolCall:{toolCallId:'permission',title:'Read'},options:[{optionId:'no',name:'Deny',kind:'reject_once'},{optionId:'yes',name:'Allow',kind:'allow_once'}]});",
     " if (permission.outcome.optionId !== 'yes') throw Error('permission');",
     " const text = p.prompt.map(block => block.text ?? block.type).join(' ');",
+    " if(text.startsWith('cost')) await client.sessionUpdate({sessionId,update:{sessionUpdate:'usage_update',used:100,size:200000,cost:{amount:memory.split('cost').length,currency:'USD'}}});",
+    " if(text==='tokens'){",
+    "  const rollout=path.join(homedir(),'.codex/sessions','rollout-'+sessionId+'.jsonl');",
+    "  fs.mkdirSync(path.dirname(rollout),{recursive:true});",
+    "  let counts=fs.existsSync(rollout)?JSON.parse(fs.readFileSync(rollout,'utf8').trim().split('\\n').at(-1)).payload.info.total_token_usage:{input_tokens:0,cached_input_tokens:0,output_tokens:0};",
+    "  if(!fs.existsSync(rollout)) fs.writeFileSync(rollout,JSON.stringify({type:'session_meta',payload:{id:sessionId}})+'\\n');",
+    "  for(const request of [{input_tokens:30000,cached_input_tokens:0,output_tokens:300},{input_tokens:30500,cached_input_tokens:30000,output_tokens:200}]){",
+    "   counts=Object.fromEntries(Object.entries(request).map(([name,value])=>[name,counts[name]+value]));",
+    "   fs.appendFileSync(rollout,JSON.stringify({type:'event_msg',payload:{type:'token_count',info:{total_token_usage:counts}}})+'\\n');",
+    "  }",
+    "  for(const [name,parent] of [['child',sessionId],['unrelated','another-session']]){",
+    "   const child=path.join(path.dirname(rollout),'rollout-'+sessionId+'-'+name+'.jsonl');",
+    "   if(!fs.existsSync(child)) fs.writeFileSync(child,[",
+    "    {type:'session_meta',payload:{id:sessionId+'-'+name,source:{subagent:{thread_spawn:{parent_thread_id:parent}}}}},",
+    "    {type:'turn_context',payload:{model:'gpt-5-mini'}},",
+    "    {type:'event_msg',payload:{type:'token_count',info:{total_token_usage:{input_tokens:1200000,cached_input_tokens:200000,output_tokens:100000}}}}",
+    "   ].map(event=>JSON.stringify(event)).join('\\n')+'\\n'+ '{\"type\":\"token_count\"');",
+    "  }",
+    "  await client.sessionUpdate({sessionId,update:{sessionUpdate:'usage_update',used:30700,size:200000}});",
+    " }",
     " if(text==='boom') throw Error('boom: usage limit reached');",
-    " await client.sessionUpdate({sessionId,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:memory+text}}});",
+    " if(text!=='silent') await client.sessionUpdate({sessionId,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:memory+text}}});",
     " if(text==='large'){ const output='x'.repeat(100000);",
     "  await client.sessionUpdate({sessionId,update:{sessionUpdate:'tool_call',toolCallId:'read',title:'Read'}});",
     "  await client.sessionUpdate({sessionId,update:{sessionUpdate:'tool_call_update',toolCallId:'read',status:'completed',rawOutput:[{type:'text',text:output}],content:[{type:'content',content:{type:'text',text:output}}],_meta:{claudeCode:{toolResponse:{type:'text',file:{content:output}}}}}}); }",
-    " if(text==='wait') await new Promise(resolve => { release=resolve; });",
+    " if(text==='wait'||text==='silent') await new Promise(resolve => { release=resolve; fs.writeFileSync(path.join(cwd,'waiting'),text); });",
     " else await new Promise(resolve => setTimeout(resolve, 100));",
     " memory += text; fs.mkdirSync(path.dirname(transcript()),{recursive:true}); fs.writeFileSync(transcript(),memory);",
-    " return {stopReason: text==='wait'?'cancelled':'end_turn'};",
+    " return {stopReason: text==='wait'||text==='silent'?'cancelled':'end_turn',usage:text==='tokens'?{inputTokens:500,cachedReadTokens:30000,outputTokens:200,totalTokens:30700}:{inputTokens:1000,outputTokens:100,totalTokens:1100}};",
     "}",
     "}), ndJsonStream(Writable.toWeb(process.stdout),Readable.toWeb(process.stdin)));",
   ].join("\n"), { mode: 0o755 });
@@ -119,7 +139,7 @@ test("The bridge streams detached turns, isolates archives, cancels, and reloads
   const start = conversation => ({
     method: "start", conversationId: conversation, archivePath: "", setup: "one", harness: "claude", command: [adapter],
     sessionFiles: [path.join(home, ".claude/projects/*/{sessionId}.jsonl"), path.join(home, ".claude/projects/*/{sessionId}")],
-    mode: "bypassPermissions", model: "claude-opus-4-7", meta: { harness: "options" }, env: {}, files: {},
+    mode: "bypassPermissions", model: "claude-opus-4-7", configuredModel: "anthropic/claude-opus-4-7", meta: { harness: "options" }, env: {}, files: {},
     options: { model: "model", effort: "effort", fast: "fast" },
     effort: "high", fastMode: true, bearerVariable: "MCP_DRUKS_TOKEN", mcpUrl: "https://hooks.example.com/mcp",
     headers: [], mcpServers: [],
@@ -128,6 +148,17 @@ test("The bridge streams detached turns, isolates archives, cancels, and reloads
   const read = (conversation, name) => fs.readFile(path.join(home, "work", "chat", conversation, name), "utf8");
   const spawns = async conversation => (await read(conversation, "spawns.log")).trim().split("\n").length;
   const first = await launch(home, "one");
+  const stoppedBeforeStart = await request(port, { method: "cancel", conversationId: id(6), messageId: message(30) });
+  assert.equal(stoppedBeforeStart.model, "");
+  assert.deepEqual(stoppedBeforeStart.usage, {});
+  await request(port, start(id(7)));
+  await request(port, { method: "prompt", conversationId: id(7), messageId: message(31), content: text("silent") });
+  await until(() => read(id(7), "waiting").catch(() => ""), value => value === "silent");
+  await request(port, { method: "cancel", conversationId: id(7), messageId: message(31) });
+  const stoppedBeforeOutput = await until(() => status(id(7)), result => result.status === "cancelled");
+  assert.deepEqual(stoppedBeforeOutput.usage, {});
+  assert.equal(stoppedBeforeOutput.cost, 0);
+  assert.deepEqual((await request(port, { method: "events", conversationId: id(7), after: 0 })).events, []);
   assert.equal((await request(port, { method: "ping" })).version, "one");
   assert.equal((await request(port, start(id(1)))).ok, true);
   const conversationHeader = { name: "X-Druks-Conversation", value: id(2) };
@@ -143,7 +174,7 @@ test("The bridge streams detached turns, isolates archives, cancels, and reloads
   // An env value names a placeholder the same way, and null removes the variable.
   assert.equal((await request(port, { ...start(id(3)), env: { FAKE_TOKEN: "${MCP_DRUKS_TOKEN}", MCP_DRUKS_TOKEN: null } })).ok, true);
   assert.deepEqual(JSON.parse(await read(id(3), "env.json")), ["placeholder", false]);
-  assert.equal((await request(port, { ...start(id(1)), model: "claude-sonnet-5", effort: "low", fastMode: false })).ok, true);
+  assert.equal((await request(port, { ...start(id(1)), model: "claude-sonnet-5", configuredModel: "anthropic/claude-sonnet-5", effort: "low", fastMode: false })).ok, true);
   const settings = await read(id(1), "config.log");
   // The session opens on its model at session/new; the model option only switches it.
   assert.deepEqual(settings.trim().split("\n"), ["effort=high", "fast=on", "model=claude-sonnet-5", "effort=low", "fast=off"]);
@@ -151,6 +182,45 @@ test("The bridge streams detached turns, isolates archives, cancels, and reloads
   await request(port, { method: "prompt", conversationId: id(1), messageId: message(1), content: [...text("remember-one"), { type: "image", data: "aGk=", mimeType: "image/png" }] }, true);
   await until(() => request(port, { method: "events", conversationId: id(1), after: 0 }), result => result.events.length > 0);
   const saved = await until(() => status(id(1)), result => result.status === "replied");
+  assert.deepEqual(saved.usage, {});
+  assert.equal(saved.model, "anthropic/claude-sonnet-5");
+
+  const codex = {
+    ...start(id(5)), harness: "codex", model: "gpt-5.5", configuredModel: "openai/gpt-5.5",
+    sessionFiles: [...start(id(5)).sessionFiles, path.join(home, ".codex/sessions/rollout-*{sessionId}.jsonl")],
+    tokenFiles: [path.join(home, ".codex/sessions/rollout-*.jsonl")],
+  };
+  assert.equal((await request(port, codex)).ok, true);
+  await request(port, { method: "prompt", conversationId: id(5), messageId: message(25), content: text("tokens") });
+  const tokens = await until(() => status(id(5)), result => result.status === "replied");
+  assert.equal(tokens.model, "openai/gpt-5.5");
+  assert.deepEqual(tokens.usageBefore, {});
+  const parentFile = `.codex/sessions/rollout-${tokens.sessionId}.jsonl`;
+  const childFile = `.codex/sessions/rollout-${tokens.sessionId}-child.jsonl`;
+  assert.deepEqual(tokens.usage, {
+    [parentFile]: { model: "gpt-5.5", tokens: { input_tokens: 60500, cached_input_tokens: 30000, output_tokens: 500 } },
+    [childFile]: { model: "gpt-5-mini", tokens: { input_tokens: 1200000, cached_input_tokens: 200000, output_tokens: 100000 } },
+  });
+  const tokenArchive = path.join(temporary, "token-session.tar.gz");
+  await fs.copyFile(tokens.archivePath, tokenArchive);
+  const childTokens = { ...tokens.usage[childFile].tokens, input_tokens: 1300000 };
+  await fs.appendFile(path.join(home, childFile), "\n" + JSON.stringify({
+    type: "event_msg", payload: { type: "token_count", info: { total_token_usage: childTokens } },
+  }) + "\n");
+  await request(port, { method: "prompt", conversationId: id(5), messageId: message(27), content: text("tokens") });
+  const nextTurn = await until(() => status(id(5)), result => result.status === "replied");
+  assert.deepEqual(nextTurn.usageBefore, tokens.usage);
+  assert.equal(nextTurn.usage[childFile].tokens.input_tokens - nextTurn.usageBefore[childFile].tokens.input_tokens, 100000);
+
+  assert.equal((await request(port, start(id(4)))).ok, true);
+  for (const turn of [1, 2]) {
+    await request(port, { method: "prompt", conversationId: id(4), messageId: message(20 + turn), content: text(`cost-${turn}`) });
+    const cost = await until(() => status(id(4)), result => result.status === "replied");
+    assert.equal(cost.costBefore, turn - 1);
+    assert.equal(cost.cost, turn);
+  }
+  const costArchive = path.join(temporary, "cost-session.tar.gz");
+  await fs.copyFile((await status(id(4))).archivePath, costArchive);
 
   // A changed setup opens the same session in a new adapter with the current servers.
   assert.equal((await request(port, { ...start(id(1)), setup: "two", mcpServers: [linear] })).ok, true);
@@ -210,6 +280,19 @@ test("The bridge streams detached turns, isolates archives, cancels, and reloads
   await fs.mkdir(home);
   const second = await launch(home, "two");
   assert.equal((await request(port, { method: "ping" })).version, "two");
+  assert.equal((await request(port, { ...codex, archivePath: tokenArchive })).ok, true);
+  await request(port, { method: "prompt", conversationId: id(5), messageId: message(26), content: text("tokens") });
+  const restoredTokens = await until(() => status(id(5)), result => result.status === "replied");
+  assert.deepEqual(restoredTokens.usageBefore, tokens.usage);
+  assert.deepEqual(restoredTokens.usage, {
+    ...tokens.usage,
+    [parentFile]: { model: "gpt-5.5", tokens: { input_tokens: 121000, cached_input_tokens: 60000, output_tokens: 1000 } },
+  });
+  assert.equal((await request(port, { ...start(id(4)), archivePath: costArchive })).ok, true);
+  await request(port, { method: "prompt", conversationId: id(4), messageId: message(23), content: text("cost-3") });
+  const restoredCost = await until(() => status(id(4)), result => result.status === "replied");
+  assert.equal(restoredCost.costBefore, 2);
+  assert.equal(restoredCost.cost, 3);
   assert.equal((await request(port, { ...start(id(1)), archivePath: archive })).ok, true);
   assert.equal((await request(port, { method: "events", conversationId: id(1), after: 0 })).events.length, 0);
   await request(port, { method: "prompt", conversationId: id(1), messageId: message(5), content: text("continue") });
