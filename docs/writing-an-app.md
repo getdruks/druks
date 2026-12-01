@@ -2817,6 +2817,14 @@ First the check decides what one file can decide by itself:
   field with `choices` and no `type` holds text.
 - No field of a record is named `status`. A record has at most one
   `repository` field. A field of a record has no `optional`.
+- A record has at most one field with `key: true`. A `key` field has no
+  `many`, because a key holds one value.
+- The `name` of a record is letters, digits and underscores, and it starts
+  with a letter, such as `PeerRepo`. A record does not take the name of a
+  type, such as `text`.
+- `maxLength` is 1 or more, and `maxItems` is 0 or more.
+- A name is in its list once. No two fields of a record have one name, and no
+  two inputs, no two outputs and no two `fields` of an input or an output.
 - A step has exactly one of `run`, `instruction`, `ask` and `uses`, or none
   of them when each of its outputs has a `value`. `shell` needs `run`.
 - An instruction has a `prompt`, or `skills` and no `prompt`.
@@ -2831,8 +2839,8 @@ First the check decides what one file can decide by itself:
 - A Service file has at least one secret. The `name` of a secret is a slug,
   such as `api_key`, and is in the file once. The check refuses a name that a
   pydantic model cannot take as a field, such as `model_dump`.
-- The `name` of an instruction, of a workflow of an App file, of an input and
-  of an output is a slug, such as `compare_peer`.
+- The `name` of an instruction, of a workflow of an App file, of a field of a
+  record, of an input and of an output is a slug, such as `compare_peer`.
 
 When each file has the right shape, the check resolves the names. A name that
 points to nothing is a refusal. The services that a name can point to are the
@@ -2871,6 +2879,10 @@ services of the apps that the installation enables and the Service files.
 - An output with only a name has the name of a field of the record, or of a
   typed output that a step, its instruction or its Step file gives. An output
   is typed when it has a `type`, `choices`, `fields` or a `value`.
+- An output of an instruction with only a name gets one type from all the
+  workflows that use the instruction. The check refuses the output when two
+  of them give it another `type`, `choices`, `many`, limit or `fields`. Give
+  such an output a `type`.
 - `onSchedule` is a cron of five fields, or the name of a `time` field of the
   record. On a Watcher it is a cron of five fields.
 - Two workflows that run `onRecordAdd` on one record give an input of one name
@@ -2878,13 +2890,14 @@ services of the apps that the installation enables and the Service files.
   field.
 - An input with only a name has the name of a field of the record. An input
   does not take the name `started_at`, `since` or `answers`, because Druks
-  gives each run a value of that name. No two inputs of a workflow have one
-  name, and no input and output of a workflow have one name.
+  gives each run a value of that name. No input and output of a workflow have
+  one name.
 - No two instructions of an App file have one name, and no two of its
   workflows. An instruction has at most one `markdown` output, because one
   call keeps one document.
 - An instruction that no step uses gives each of its outputs a `type` or a
-  `value`, because no workflow gives the type.
+  `value`, because no workflow gives the type. This holds in an App file and
+  in a Workflow file.
 - No workflows start each other with no end. A workflow starts each other
   workflow that names its record in `onRecordChange`, and each workflow that
   names it in `onWorkflowFinished`. The check refuses a circle of any length,
@@ -2910,9 +2923,15 @@ services of the apps that the installation enables and the Service files.
   of these.
 - Two records can list one record. A listed row belongs to one row of one of
   them. The check refuses a `many` field that lists the record that holds it.
+  It also refuses records that list each other in a circle of any length,
+  and names them.
+- A `key` field is not typed with a record, because a key is a value of the
+  row itself. A `key` field typed with a service is valid: the key of such a
+  record is a sign-in.
 - A record does not take a reserved name: `transcripts`, `pages`, `uploads`
   or `actions`, in any case. Druks keeps these names for its own routes of
-  each app.
+  each app. A record also does not take the name of a service, because a
+  field of that type holds one sign-in.
 - A field does not take the name of an attribute that each record of Druks
   has, such as `id`, `key`, `created_at`, `updated_at` or `session`. A field
   also does not take the name `status`. A field of a listed record does not
