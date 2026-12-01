@@ -177,14 +177,14 @@ def main() -> None:
     if args.command == "check" and args.artifact == "manifest":
         from pathlib import Path
 
-        from .apps.loader import load_app
+        from .apps.loader import discover_apps, register_enabled_apps
         from .manifests.check import check_manifests
         from .manifests.exceptions import ManifestError
 
-        # A service registers when the app that holds it loads, and a file names
-        # the services of Druks.
-        for app in ("core", "chat"):
-            load_app(app)
+        # A file names the services and the events of the apps that the installation
+        # enables, as the start reads them.
+        register_enabled_apps(druks.settings.load_settings().disabled_apps)
+        discover_apps()
         try:
             check_manifests(
                 [Path(file) for file in args.files],
