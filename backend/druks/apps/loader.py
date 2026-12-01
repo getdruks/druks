@@ -24,16 +24,16 @@ _GROUP = "druks.apps"
 def load_installed_apps() -> None:
     """Fill the apps registry with every installed app and every App file of
     ``<data_dir>/manifests/`` that druks.toml leaves enabled. Check the manifest files
-    of that folder as one installation, and file the workflow and the instructions of
-    each Workflow file in the registries of the installation. Check that each secret
-    file of an app names a Secret setting of it. A process calls this once where it
-    starts."""
+    of that folder as one installation, file the workflow and the instructions of each
+    Workflow file in the registries of the installation, and register the service of
+    each Service file. Check that each secret file of an app names a Secret setting of
+    it. A process calls this once where it starts."""
     # A model can name a model of another package: Account.teams names Team. The
     # name resolves only when that package is loaded, so a process loads it here.
     import druks.teams.models  # noqa: F401
 
     # druks.workflows imports this module, and the classes of a file are workflows.
-    from druks.manifests.loader import declare_app, declare_workflow_file
+    from druks.manifests.loader import declare_app, declare_service, declare_workflow_file
 
     settings = get_settings()
     tables = settings.apps
@@ -89,6 +89,8 @@ def load_installed_apps() -> None:
     for manifest in manifests.values():
         if manifest.kind == "Workflow":
             declare_workflow_file(manifest, step_files)
+        elif manifest.kind == "Service":
+            declare_service(manifest)
     for name, table in tables.items():
         app = registry.app_registry.get(name)
         fields = app.settings_model.model_fields if app and app.settings_model else {}
