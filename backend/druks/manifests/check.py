@@ -1,6 +1,8 @@
 import graphlib
+import importlib.util
 import json
 import os
+import pkgutil
 import re
 import subprocess
 from itertools import pairwise
@@ -339,6 +341,45 @@ class Installation:
                 yield key, f"Line {line}: {tool} {code}: {finding['message']}"
 
     def check_app(self, app):
+        if app.python:
+            # Python finds a top-level package and lists its modules without importing
+            # it, so the check runs no code of the app.
+            spec = importlib.util.find_spec(app.python)
+            if spec and spec.submodule_search_locations:
+                folders = spec.submodule_search_locations
+                modules = {module.name for module in pkgutil.iter_modules(folders)}
+                if "services" in modules:
+                    yield (
+                        "python",
+                        f"The package '{app.python}' has a 'services' module. Each service "
+                        "is its own package or a Service file. Move the service out of the "
+                        "package.",
+                    )
+                if "models" in modules:
+                    yield (
+                        "python",
+                        f"The package '{app.python}' has a 'models' module. The App file "
+                        "makes the tables of the app. Make each table a record of the file.",
+                    )
+                if "manifest" in modules:
+                    yield (
+                        "python",
+                        f"The package '{app.python}' has a 'manifest' module. Druks makes "
+                        f"'{app.python}.manifest' with the classes of the file. Give the "
+                        "module another name.",
+                    )
+                if any((Path(folder) / "migrations").is_dir() for folder in folders):
+                    yield (
+                        "python",
+                        f"The package '{app.python}' has a 'migrations' folder. The App "
+                        "file makes the tables of the app. Remove the folder.",
+                    )
+            else:
+                yield (
+                    "python",
+                    f"'{app.python}' names no installed package. Install the package, or "
+                    "remove 'python'.",
+                )
         records = {record.name: record for record in app.records}
         listers = {}
         for number, record in enumerate(app.records):

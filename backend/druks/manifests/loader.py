@@ -78,13 +78,16 @@ def create_model(
 def declare_app(manifest: schemas.App, step_files: dict[str, schemas.Step]) -> None:
     """Make the App class of an App file and register it, with its instructions, its
     tables and its workflows. ``step_files`` holds the Step files of the installation
-    by name."""
-    # The app has no Python code. Its package is only in memory, so Druks finds no
-    # module and no folder under it.
-    package = f"druks_manifest_{manifest.name}"
-    sys.modules[package] = importlib.util.module_from_spec(
-        ModuleSpec(package, None, is_package=True)
-    )
+    by name. The package of the app is the package that ``python`` names, and
+    ``App.discover()`` loads its modules."""
+    package = manifest.python
+    if not package:
+        # The app has no Python code. Its package is only in memory, so Druks finds no
+        # module and no folder under it.
+        package = f"druks_manifest_{manifest.name}"
+        sys.modules[package] = importlib.util.module_from_spec(
+            ModuleSpec(package, None, is_package=True)
+        )
     described = manifest.model_dump(include={"name", "icon", "description"}, exclude_none=True)
     app = type(manifest.name, (App,), {**described, "package": package})
     instructions = declare_instructions(
