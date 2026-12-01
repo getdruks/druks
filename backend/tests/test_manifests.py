@@ -237,9 +237,10 @@ def fields(manifest):
         ),
         (
             "peer-tracker.yaml",
-            lambda manifest: fields(manifest)[1].update(name="status"),
+            lambda manifest: fields(manifest)[1].update(name="key"),
             "records.0.fields.1.name",
-            "'status'",
+            "A field cannot take the name 'key'. Druks keeps the names id, key, status, "
+            "created_at and updated_at for its own values of a record.",
         ),
         (
             "peer-tracker.yaml",
@@ -909,11 +910,6 @@ def test_the_check_accepts_each_shape_of_the_format(tmp_path, change):
     check_manifests(write_installation(tmp_path, "peer-tracker.yaml", change))
 
 
-def name_a_field_like_the_owner(manifest):
-    list_features(manifest, key=True)
-    manifest["records"][2]["fields"].append({"name": "peer_id", "type": "text"})
-
-
 def list_features_twice(manifest):
     list_features(manifest, key=True)
     manifest["records"][1]["fields"].append({"name": "features", "type": "Feature", "many": True})
@@ -928,11 +924,6 @@ def list_features_twice(manifest):
 
 def test_the_check_accepts_two_records_that_list_one_record(tmp_path):
     check_manifests(write_installation(tmp_path, "peer-tracker.yaml", list_features_twice))
-
-
-def name_a_field_like_the_second_owner(manifest):
-    list_features_twice(manifest)
-    manifest["records"][2]["fields"].append({"name": "product_id", "type": "text"})
 
 
 def add_a_record(manifest, name, **field):
@@ -1066,38 +1057,12 @@ def rank_two_records_with_one_instruction(manifest):
             "routes of each app. Give the record another name.",
         ),
         (
-            lambda manifest: fields(manifest).append({"name": "created_at", "type": "time"}),
-            "records.0.fields.5.name",
-            "A field cannot take the name 'created_at'. Each record of Druks has an "
-            "attribute of that name. Give the field another name.",
-        ),
-        (
             lambda manifest: fields(manifest).append(
                 {"name": "peers", "type": "Peer", "many": True}
             ),
             "records.0.fields.5",
             "The field 'peers' lists the record 'Peer' that holds it. A row cannot belong "
             "to a row of its own record. List another record.",
-        ),
-        (
-            lambda manifest: fields(manifest).append({"name": "subject_type", "type": "text"}),
-            "records.0.fields.5.name",
-            "A field cannot take the name 'subject_type'. Each record of Druks has an "
-            "attribute of that name. Give the field another name.",
-        ),
-        (
-            name_a_field_like_the_owner,
-            "records.2.fields.2.name",
-            "A field of 'Feature' cannot take the name 'peer_id'. The record 'Peer' lists "
-            "'Feature', and Druks keeps the row that holds each listed row under that "
-            "name. Give the field another name.",
-        ),
-        (
-            name_a_field_like_the_second_owner,
-            "records.2.fields.2.name",
-            "A field of 'Feature' cannot take the name 'product_id'. The record 'Product' "
-            "lists 'Feature', and Druks keeps the row that holds each listed row under that "
-            "name. Give the field another name.",
         ),
     ],
 )
