@@ -1,6 +1,5 @@
 from typing import Annotated
 
-from dbos import DBOS
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Request
 
 from druks.accounts.context import current_conversation_id
@@ -152,6 +151,5 @@ async def stop_schedule(
     schedule = await session.get(Schedule, schedule_id)
     if not schedule:
         raise HTTPException(404, "Schedule not found. Choose one from list_schedules.")
-    await DBOS.delete_schedule_async(schedule.schedule_name)
-    await session.delete(schedule)
+    await schedule.stop(session)
     await session.commit()

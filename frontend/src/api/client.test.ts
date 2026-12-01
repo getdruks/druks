@@ -20,6 +20,22 @@ function failWith(status: number, statusText: string, body: string) {
 
 afterEach(() => vi.unstubAllGlobals())
 
+it('keeps the agent draft out of the payer URL', async () => {
+  const fetchMock = vi.fn(async () => new Response('{}'))
+  vi.stubGlobal('fetch', fetchMock)
+  const draft = {
+    harness: 'claude', model: 'anthropic/opus', isPrivate: true, ownerId: 'owner',
+    name: 'Private agent', instructions: 'Private instructions', skills: ['review'], picture: 'upload',
+  }
+
+  await api.agentPayer(draft)
+
+  expect(fetchMock).toHaveBeenLastCalledWith(
+    '/api/agents/payer?harness=claude&model=anthropic%2Fopus&isPrivate=true&ownerId=owner',
+    expect.anything(),
+  )
+})
+
 describe('dashboard overview', () => {
   it('reads all apps or the exact encoded app filter', async () => {
     const overview = {

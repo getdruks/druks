@@ -119,9 +119,15 @@ The new conversation page also lists the installed apps.
 
 ## Talk to an agent
 
-An agent can answer a conversation instead of the Bot. Make an agent on the
-**Agents** page. Give it a name, a description, instructions, skills, a harness
-and a model. Make it private or public. Its owner or an admin edits and
+An agent can answer a conversation instead of the Bot. Select **Add agent** on
+the **Agents** page. New agent and Edit use the same editor. Give it a name,
+a picture, a description, markdown instructions, and skills. The model picker
+groups models by the harness that runs them and shows why a model cannot run.
+Choose **Only you** for a private agent or **Everyone** for a public agent.
+The editor names who pays, including when an admin edits another owner's agent.
+The browser keeps an unsaved draft through a reload. **Discard draft** on New agent
+and **Discard** on Edit clear it. A change to the saved agent also clears an older draft.
+Create opens the agent page. Its owner or an admin edits and
 deletes it. A delete also deletes every conversation with the agent and stops
 their schedules.
 
@@ -133,6 +139,11 @@ Everyone talks to a public agent. Only the owner of a private agent talks to
 it. The conversation keeps its agent. Once a private agent has another owner,
 or a public agent turns private, the next turn of everyone but its current owner
 fails.
+Before a change from **Everyone** to **Only you**, the editor lists the other
+accounts with conversations or schedules, the schedules that stop, the Slack
+channel that is removed, and the new payer. Save removes that channel and stops
+the schedules of accounts other than the owner. The owner or an admin can make
+this change. The conversations stay.
 Each turn adds the agent's instructions to the Chat prompt. The turn runs on
 the agent's harness and model, with the tool sign-ins of the person who asks.
 Druks saves an agent only on a harness that Chat runs on: Claude, Codex, or
@@ -956,7 +967,8 @@ name counts only after a tag. Tell the agent to answer only when you tag it, and
 a tag is required again.
 
 An admin can give a public agent one Slack channel, under **Slack channel**
-when they edit the agent. The bot must be in the channel. In that channel, a tag
+when they create or edit the agent. A channel that another agent has shows as
+taken. The bot must be in the channel. In that channel, a tag
 that names no agent reaches that agent. This does not apply in a thread that
 another agent owns. A tag that names another agent still reaches that agent. A
 message without the tag still reaches nobody, unless you turned the tag off for
@@ -972,7 +984,8 @@ reports in #eng**. You read it there and cannot write in it. A reply under one o
 its messages in Slack is a thread as any other: tag the bot there.
 
 An agent's replies in Slack show the agent's name. To give an agent a picture,
-choose a png, jpg or gif file under **Picture** when you edit the agent. Slack loads
+select **Upload a picture** when you create or edit the agent, then choose a
+png, jpg or gif file. Slack loads
 the image from Druks at `/media/<file-id>` on the webhook host, with no sign-in.
 **Remove picture** returns the replies to the app's picture. The Bot's replies,
 questions with buttons, and the bot's own notes, such as the link to connect Slack,

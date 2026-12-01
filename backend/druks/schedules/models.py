@@ -3,6 +3,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from croniter import CroniterBadDateError, croniter
+from dbos import DBOS
 from sqlalchemy import ForeignKey, Index, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -124,6 +125,10 @@ class Schedule(Base, Uuid7Pk):
                 .order_by(cls.created_at.desc(), cls.id.desc())
             )
         )
+
+    async def stop(self, session: AsyncSession) -> None:
+        await DBOS.delete_schedule_async(self.schedule_name)
+        await session.delete(self)
 
     @property
     def schedule_name(self) -> str:
