@@ -1,10 +1,13 @@
+import shutil
 import sys
 import textwrap
 from datetime import UTC, datetime
-from importlib.metadata import EntryPoint
+from importlib.metadata import EntryPoint, entry_points
+from pathlib import Path
 
 import pytest
 from conftest import snapshot_apps
+from druks import cli
 from druks.accounts.dependencies import current_account
 from druks.accounts.enums import Role
 from druks.accounts.models import Account
@@ -22,7 +25,7 @@ from druks.registry import (
     iter_workflows,
     webhook_registry,
 )
-from druks.services import Service
+from druks.services import Service, auth
 from druks.settings import Settings, configure_settings
 from druks.teams.models import Team
 from druks.testing import configure_app_for_test, make_settings, seed_call, seed_run
@@ -31,6 +34,20 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from sqlalchemy import inspect
 from sqlalchemy.exc import IntegrityError
+
+
+def declare_gmail():
+    """Declare the service Gmail, which people sign in to, so a field can be typed with it."""
+
+    class Gmail(Service):
+        class Authentication(auth.Authentication):
+            sign_in = auth.SignIn(
+                authorization_endpoint="https://accounts.google.com/o/oauth2/v2/auth",
+                token_endpoint="https://oauth2.googleapis.com/token",
+                identity_endpoint="https://openidconnect.googleapis.com/v1/userinfo",
+                identity_key="email",
+            )
+
 
 APP_FILE = """
 apiVersion: druks/v1
@@ -159,25 +176,42 @@ def pinger(tmp_path, monkeypatch):
         del sys.modules[name]
 
 
+PINGS = """
+records:
+  - name: Ping
+    fields:
+      - name: host
+        type: slug
+        key: true
+    saves:
+      onEvent:
+        pinger.pinged: {}
+"""
+
+
 def test_an_app_file_listens_to_an_event_of_an_installed_python_app(manifests, pinger):
-    (manifests / "peer-tracker.yaml").write_text(
-        APP_FILE
-        + textwrap.dedent("""
-            records:
-              - name: Ping
-                fields:
-                  - name: host
-                    type: slug
-                    key: true
-                saves:
-                  onEvent:
-                    pinger.pinged: {}
-        """)
-    )
+    (manifests / "peer-tracker.yaml").write_text(APP_FILE + PINGS)
 
     loader.load_installed_apps()
 
     assert "peer_tracker" in app_registry
+
+
+def test_the_command_reads_the_events_of_the_apps_that_the_installation_enables(
+    manifests, pinger, monkeypatch, capsys
+):
+    builtin = [
+        entry for entry in entry_points(group="druks.apps") if entry.name in ("core", "chat")
+    ]
+    installed = [*builtin, *loader.entry_points(group="druks.apps")]
+    monkeypatch.setattr(loader, "entry_points", lambda *, group: installed)
+    path = manifests / "peer-tracker.yaml"
+    path.write_text(APP_FILE + PINGS)
+    monkeypatch.setattr(sys, "argv", ["druks", "check", "manifest", str(path)])
+
+    cli.main()
+
+    assert capsys.readouterr().out == f"{path}: ok\n"
 
 
 RECORDS = """
@@ -217,6 +251,9 @@ records:
       - name: name
         type: slug
         key: true
+      - name: features
+        type: Feature
+        many: true
   - name: Feature
     fields:
       - name: title
@@ -236,8 +273,7 @@ async def load_records(manifests, session, name):
     give the module that holds its classes. Each test takes a name of its own,
     because Python keeps a class after the test."""
 
-    class Gmail(Service):
-        pass
+    declare_gmail()
 
     (manifests / f"{name}.yaml").write_text(APP_FILE.replace("peer_tracker", name) + RECORDS)
     loader.load_installed_apps()
@@ -284,7 +320,8 @@ async def test_each_record_of_an_app_file_is_a_table_with_a_column_for_each_fiel
         "product": {"id": ("INTEGER", False), "name": ("VARCHAR", False)},
         "feature": {
             "id": ("INTEGER", False),
-            "peer_id": ("INTEGER", False),
+            "peer_id": ("INTEGER", True),
+            "product_id": ("INTEGER", True),
             "title": ("VARCHAR", False),
         },
     }
@@ -320,6 +357,20 @@ async def test_two_owner_rows_each_hold_a_listed_row_with_one_key(
 
     with pytest.raises(IntegrityError):
         await records.Feature.create(peer_id=druks.id, title="Sandboxes")
+
+
+async def test_two_records_list_one_record_and_each_owner_row_holds_one_row_of_a_key(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "two_owners")
+    peer = await records.Peer.create(repo="getdruks/druks")
+    product = await records.Product.create(name="druks")
+
+    await records.Feature.create(peer_id=peer.id, title="Sandboxes")
+    await records.Feature.create(product_id=product.id, title="Sandboxes")
+
+    with pytest.raises(IntegrityError):
+        await records.Feature.create(product_id=product.id, title="Sandboxes")
 
 
 WORK = """
@@ -372,13 +423,12 @@ def test_each_instruction_and_each_workflow_of_an_app_file_is_in_the_registry(
 ):
     (manifests / "work.yaml").write_text(APP_FILE.replace("peer_tracker", "work") + RECORDS + WORK)
 
-    class Gmail(Service):
-        pass
+    declare_gmail()
 
     loader.load_installed_apps()
 
     scout = get_instruction("work.scout")
-    assert (scout.prompt, scout.description) == (
+    assert (scout.prompt_text, scout.description) == (
         "Read {{ record.repo }}.",
         "Reads the repository of a peer.",
     )
@@ -420,7 +470,7 @@ def test_a_workflow_file_is_a_workflow_of_the_installation(manifests):
     workflow = get_workflow("osv-scan-dependencies")
     triage = get_instruction("osv-scan-dependencies.triage")
     assert not (workflow.app or triage.app)
-    assert triage.prompt == "Sort the findings of the scan."
+    assert triage.prompt_text == "Sort the findings of the scan."
     assert workflow in iter_workflows()
     assert triage in iter_instructions()
 
@@ -475,8 +525,7 @@ def test_the_contract_of_an_instruction_refuses_an_answer_that_the_outputs_do_no
         APP_FILE.replace("peer_tracker", "answers") + RECORDS + WORK
     )
 
-    class Gmail(Service):
-        pass
+    declare_gmail()
 
     loader.load_installed_apps()
 
@@ -502,30 +551,164 @@ def test_the_contract_of_an_instruction_refuses_an_answer_that_the_outputs_do_no
     ]
 
 
-def test_an_output_of_an_instruction_cannot_take_the_name_of_an_attribute_of_each_answer(
-    manifests,
-):
-    path = manifests / "answer-names.yaml"
-    path.write_text(
-        APP_FILE.replace("peer_tracker", "answer_names")
+def test_a_part_of_an_input_is_required_unless_it_says_optional(manifests):
+    (manifests / "plans.yaml").write_text(
+        APP_FILE.replace("peer_tracker", "plans")
         + textwrap.dedent("""
-            instructions:
-              - name: scout
-                prompt: Look.
-                outputs:
-                  - name: to_result
-                    type: text
+            workflows:
+              - name: plan
+                inputs:
+                  - name: brief
+                    fields:
+                      - {name: goal, type: text}
+                      - {name: deadline, type: time, optional: true}
+                steps:
+                  - {name: work, run: "true"}
             """)
     )
+    loader.load_installed_apps()
+    model = get_workflow("plans.plan")._run_input_model
 
-    with pytest.raises(ManifestError) as refused:
-        loader.load_installed_apps()
+    model.model_validate({"brief": {"goal": "Ship", "deadline": None}})
+    with pytest.raises(ValidationError) as refused:
+        model.model_validate({"brief": {"goal": None, "deadline": None}})
+    assert [error["loc"] for error in refused.value.errors()] == [("brief", "goal")]
 
-    assert str(refused.value) == (
-        f"{path}: instructions.0.outputs.0.name: An output of an instruction cannot take "
-        "the name 'to_result'. Each answer of an agent has an attribute of that name. "
-        "Give the output another name."
+
+INPUTS = """
+workflows:
+  - name: plan
+    inputs:
+      - {name: count, type: number, maximum: 5}
+      - {name: code, type: text, maxLength: 5}
+      - {name: from, type: text}
+      - {name: subject, type: text}
+      - {name: depth, type: number, optional: true, default: 3}
+      - name: brief
+        fields:
+          - {name: model_config, type: text}
+    steps:
+      - {name: work, run: "true"}
+"""
+
+
+def test_druks_loads_an_app_file_with_each_shape_of_the_format(manifests):
+    shutil.copy(Path(__file__).parent / "vendor-review.yaml", manifests)
+
+    loader.load_installed_apps()
+
+    contract = get_instruction("vendor_review.settings").contract
+    answer = {"verdicts": [{"plan_code": "team", "fit": "good", "note": None}], "copy": "# Fit"}
+    assert contract.model_validate(answer).model_dump(mode="json") == answer
+    assert callable(get_app("vendor_review").settings)
+
+
+def test_the_input_of_a_workflow_keeps_its_limits_and_any_name_and_fills_no_default(manifests):
+    (manifests / "inputs.yaml").write_text(APP_FILE.replace("peer_tracker", "inputs") + INPUTS)
+    loader.load_installed_apps()
+    model = get_workflow("inputs.plan")._run_input_model
+    given = {
+        "count": 5,
+        "code": "short",
+        "from": "Ana",
+        "subject": "Plans",
+        "brief": {"model_config": "x"},
+    }
+
+    assert model.model_validate(given).model_dump(mode="json") == given | {"depth": None}
+    with pytest.raises(ValidationError) as refused:
+        model.model_validate(given | {"count": 10, "code": "too long"})
+    assert {error["loc"][0] for error in refused.value.errors()} == {"count", "code"}
+
+
+NAMES = """
+instructions:
+  - name: discover
+    prompt: Look.
+    outputs:
+      - {name: copy, type: text}
+workflows:
+  - name: plan
+    steps:
+      - {name: look, instruction: discover}
+"""
+
+
+def test_an_instruction_and_an_output_take_the_name_of_an_attribute_of_python(manifests):
+    (manifests / "names.yaml").write_text(APP_FILE.replace("peer_tracker", "names") + NAMES)
+    loader.load_installed_apps()
+    answer = {"copy": "Ships fast."}
+
+    contract = get_instruction("names.discover").contract
+    assert contract.model_validate(answer).model_dump(mode="json") == answer
+    assert callable(get_app("names").discover)
+
+
+def test_a_text_output_with_no_max_length_takes_the_length_of_its_type(manifests):
+    (manifests / "lengths.yaml").write_text(
+        APP_FILE.replace("peer_tracker", "lengths")
+        + textwrap.dedent("""
+            instructions:
+              - name: write
+                prompt: Write.
+                outputs:
+                  - {name: note, type: text}
+                  - {name: report, type: markdown}
+                  - {name: repo, type: repository}
+                  - {name: title, type: text, maxLength: 20}
+            """)
     )
+    loader.load_installed_apps()
+    properties = get_instruction("lengths.write").contract.model_json_schema()["properties"]
+
+    assert {name: value["maxLength"] for name, value in properties.items()} == {
+        "note": 2000,
+        "report": 64000,
+        "repo": 140,
+        "title": 20,
+    }
+
+
+def test_an_instruction_with_skills_and_no_prompt_follows_its_skills(manifests):
+    (manifests / "skills.yaml").write_text(
+        APP_FILE.replace("peer_tracker", "skills")
+        + textwrap.dedent("""
+            instructions:
+              - name: price
+                skills: [pricing-research, tables]
+                outputs:
+                  - {name: summary, type: text}
+            """)
+    )
+    loader.load_installed_apps()
+
+    assert get_instruction("skills.price").prompt_text == (
+        "Follow the skills pricing-research, tables. Give the answer that the schema asks for."
+    )
+
+
+def test_an_output_with_rows_of_its_own_fields_is_in_the_contract(manifests):
+    (manifests / "rows.yaml").write_text(
+        APP_FILE.replace("peer_tracker", "rows")
+        + textwrap.dedent("""
+            instructions:
+              - name: judge
+                prompt: Judge.
+                outputs:
+                  - name: verdicts
+                    many: true
+                    fields:
+                      - {name: feature, type: slug}
+                      - {name: note, type: text, optional: true}
+            """)
+    )
+    loader.load_installed_apps()
+    contract = get_instruction("rows.judge").contract
+
+    answer = {"verdicts": [{"feature": "boards", "note": None}]}
+    assert contract.model_validate(answer).model_dump(mode="json") == answer
+    with pytest.raises(ValidationError):
+        contract.model_validate({"verdicts": [{"feature": None, "note": None}]})
 
 
 def test_a_record_cannot_take_the_name_of_a_subject_of_an_installed_python_app(manifests):
