@@ -216,6 +216,7 @@ class Installation:
                         manifest, "", None, {}, manifest.instructions, self.workflows, prompts
                     )
                     found += self.check_prompts(manifest.instructions, {}, prompts)
+                    found += self.check_unused_instructions(manifest.instructions, [manifest])
                 case "Step":
                     found += self.check_step(manifest)
                 case "Service":
@@ -394,6 +395,13 @@ class Installation:
                     f"A record cannot take the name '{record.name}'. Druks keeps that "
                     "name for its own routes of each app. Give the record another name.",
                 )
+            if record.name in self.secret_fields:
+                yield (
+                    f"records.{number}.name",
+                    f"A record cannot take the name '{record.name}'. It is the name of a "
+                    "service, and a field of that type holds one sign-in. Give the record "
+                    "another name.",
+                )
             for index, field in enumerate(record.fields):
                 key = f"records.{number}.fields.{index}"
                 yield from self.check_type(field, key, records)
@@ -404,6 +412,13 @@ class Installation:
                         f"A field cannot take the name '{field.name}'. Each record of "
                         "Druks has an attribute of that name. Give the field another name.",
                     )
+                if field.key and field.type in records:
+                    yield (
+                        key,
+                        f"The key '{field.name}' has the record '{field.type}' as its "
+                        "type. A key is a value of the row itself, not a link to another "
+                        "row. Give the key a type such as 'slug' or 'text'.",
+                    )
                 if field.many and field.type == record.name:
                     yield (
                         key,
@@ -413,6 +428,17 @@ class Installation:
                     )
                 elif field.many and field.type in records:
                     listers.setdefault(field.type, []).append(record.name)
+        try:
+            graphlib.TopologicalSorter(listers).prepare()
+        except graphlib.CycleError as error:
+            # Each record of the circle lists the next one, and the last is the first.
+            circle = error.args[1]
+            chain = ", ".join(f"'{first}' lists '{second}'" for first, second in pairwise(circle))
+            yield (
+                f"records.{list(records).index(circle[0])}",
+                f"These records list each other with no end: {chain}. Remove one of "
+                "these 'many' fields.",
+            )
         for number, record in enumerate(app.records):
             for index, field in enumerate(record.fields):
                 for owner in listers.get(record.name, []):
@@ -428,26 +454,15 @@ class Installation:
                 yield from self.check_events(
                     record.saves.on_event, f"records.{number}.saves.onEvent"
                 )
-        used = {step.instruction for workflow in app.workflows for step in workflow.steps}
         instructions = {}
         for number, instruction in enumerate(app.instructions):
-            key = f"instructions.{number}"
             if instructions.setdefault(instruction.name, number) != number:
                 yield (
-                    f"{key}.name",
+                    f"instructions.{number}.name",
                     f"The app has two instructions with the name '{instruction.name}'. "
                     "Give this one another name.",
                 )
-            if instruction.name not in used:
-                yield from self.check_documents(instruction, f"{key}.outputs", [])
-                for index, output in enumerate(instruction.outputs):
-                    if not schemas.find_declaration(output, []):
-                        yield (
-                            f"{key}.outputs.{index}",
-                            f"The output '{output.name}' has only a name, and no step "
-                            f"uses the instruction '{instruction.name}', so nothing gives "
-                            "its type. Give the output a 'type'.",
-                        )
+        yield from self.check_unused_instructions(app.instructions, app.workflows)
         # Each workflow of the file, with the workflows that start it. A workflow
         # starts the workflows that listen to its record, and never itself that way.
         starters = {
@@ -500,6 +515,41 @@ class Installation:
                                 "that runs 'onRecordAdd'.",
                             )
         yield from self.check_prompts(app.instructions, records, prompts)
+        named = {instruction.name: instruction for instruction in app.instructions}
+        placed = [
+            workflow
+            for workflow in app.workflows
+            if not workflow.record or workflow.record in records
+        ]
+        for number, instruction in enumerate(app.instructions):
+            for index, output in enumerate(instruction.outputs):
+                declarations = schemas.list_declarations(
+                    output, instruction, placed, records, named, self.steps
+                )
+                # What the loader reads to make the type of a value.
+                shapes = {
+                    declaration.model_dump_json(
+                        include={
+                            "type",
+                            "many",
+                            "choices",
+                            "max_length",
+                            "max_items",
+                            "minimum",
+                            "maximum",
+                            "fields",
+                        },
+                        exclude_defaults=True,
+                    )
+                    for declaration in declarations
+                }
+                if len(shapes) > 1:
+                    yield (
+                        f"instructions.{number}.outputs.{index}",
+                        f"The output '{output.name}' has only a name, and the workflows "
+                        f"that use the instruction '{instruction.name}' do not give it "
+                        "one type. Give the output a 'type'.",
+                    )
         workers = {workflow.record for workflow in app.workflows}
         answers = {
             (workflow.record, output.name)
@@ -551,6 +601,23 @@ class Installation:
                     f"named '{field.name}'. Add that output to a step, or remove the "
                     "field.",
                 )
+
+    def check_unused_instructions(self, instructions, workflows):
+        """No workflow gives a type to an output of an instruction that no step of
+        ``workflows`` uses, so each of its outputs is typed."""
+        used = {step.instruction for workflow in workflows for step in workflow.steps}
+        for number, instruction in enumerate(instructions):
+            key = f"instructions.{number}"
+            if instruction.name not in used:
+                yield from self.check_documents(instruction, f"{key}.outputs", [])
+                for index, output in enumerate(instruction.outputs):
+                    if not schemas.find_declaration(output, []):
+                        yield (
+                            f"{key}.outputs.{index}",
+                            f"The output '{output.name}' has only a name, and no step "
+                            f"uses the instruction '{instruction.name}', so nothing gives "
+                            "its type. Give the output a 'type'.",
+                        )
 
     def list_answers(self, step, instructions):
         """The outputs that a step gives: its own, those of its instruction and those
@@ -616,7 +683,7 @@ class Installation:
             self.steps,
         )
 
-        inputs = {}
+        inputs = {entry.name for entry in workflow.inputs}
         for index, entry in enumerate(workflow.inputs):
             yield from self.check_type(entry, f"{place}inputs.{index}", records)
             yield from self.check_input_name(entry, f"{place}inputs.{index}")
@@ -625,12 +692,6 @@ class Installation:
                     f"{place}inputs.{index}",
                     f"The input '{entry.name}' has only a name, and the workflow has no "
                     "field of a record with that name. Give the input a 'type'.",
-                )
-            if inputs.setdefault(entry.name, index) != index:
-                yield (
-                    f"{place}inputs.{index}.name",
-                    f"The workflow has two inputs with the name '{entry.name}'. Give "
-                    "this one another name.",
                 )
         for name in workflow.runs.on_record_change:
             if name not in records:

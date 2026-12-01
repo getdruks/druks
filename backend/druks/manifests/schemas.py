@@ -28,12 +28,47 @@ def named(pattern: str, fix: str) -> AfterValidator:
     return AfterValidator(check)
 
 
+def at_least(least: int) -> AfterValidator:
+    def check(limit: int) -> int:
+        if limit < least:
+            raise PydanticCustomError(
+                "limit",
+                "The limit {limit} is below {least}. Give {least} or more, or remove the limit.",
+                {"limit": limit, "least": least},
+            )
+        return limit
+
+    return AfterValidator(check)
+
+
+def refuse_a_name_twice(parts: list) -> list:
+    names = [part.name for part in parts]
+    for name in names:
+        if names.count(name) > 1:
+            raise PydanticCustomError(
+                "name_twice",
+                "The name '{name}' is here twice. Give one of the two another name.",
+                {"name": name},
+            )
+    return parts
+
+
 TYPES = ("text", "markdown", "number", "boolean", "time", "slug", "repository")
+# A type can name a record, so the two names have one pattern.
+RECORD_NAME = r"[A-Za-z][A-Za-z0-9_]*"
 TypeName = Annotated[
     str,
     named(
-        r"[A-Za-z][A-Za-z0-9_]*",
+        RECORD_NAME,
         f"is not a type. Use {', '.join(TYPES)}, or the name of a record or a service.",
+    ),
+]
+RecordName = Annotated[
+    str,
+    named(
+        RECORD_NAME,
+        "is not the name of a record. Use letters, digits and underscores, and start "
+        "with a letter, such as PeerRepo.",
     ),
 ]
 PoolName = Annotated[
@@ -76,14 +111,15 @@ class Part(BaseModel):
 class Entry(Part):
     """What a field, an input and an output share."""
 
-    name: str
+    name: Slug
     type: TypeName | None = None
     label: str | None = None
     help: str | None = None
     many: bool = False
     choices: list[str] = []
-    max_length: int | None = None
-    max_items: int | None = None
+    # A text with no character is no value, and a list with no item is a value.
+    max_length: Annotated[int, at_least(1)] | None = None
+    max_items: Annotated[int, at_least(0)] | None = None
     minimum: int | float | None = None
     maximum: int | float | None = None
 
@@ -115,6 +151,17 @@ class Field(Entry):
             )
         return self
 
+    @model_validator(mode="after")
+    def refuse_a_key_with_many(self) -> "Field":
+        if self.key and self.many:
+            raise PydanticCustomError(
+                "key_with_many",
+                "The field '{name}' has 'key' and 'many'. A key holds one value. Remove "
+                "one of the two.",
+                {"name": self.name},
+            )
+        return self
+
     @field_validator("name")
     @classmethod
     def refuse_status(cls, name: str) -> str:
@@ -132,11 +179,35 @@ class Saves(Part):
 
 
 class Record(Part):
-    name: str
+    name: RecordName
     description: str | None = None
     columns: list[str] = []
-    fields: list[Field]
+    fields: Annotated[list[Field], AfterValidator(refuse_a_name_twice)]
     saves: Saves | None = None
+
+    @field_validator("name")
+    @classmethod
+    def refuse_the_name_of_a_type(cls, name: str) -> str:
+        if name in TYPES:
+            raise PydanticCustomError(
+                "reserved_name",
+                "A record cannot take the name '{name}'. It is a type of a field. Give "
+                "the record another name.",
+                {"name": name},
+            )
+        return name
+
+    @model_validator(mode="after")
+    def refuse_two_keys(self) -> "Record":
+        keys = [field.name for field in self.fields if field.key]
+        if len(keys) > 1:
+            raise PydanticCustomError(
+                "two_keys",
+                "The fields {names} each have 'key'. A record has at most one key. Keep "
+                "one of them.",
+                {"names": " and ".join(keys)},
+            )
+        return self
 
     @model_validator(mode="after")
     def refuse_two_repositories(self) -> "Record":
@@ -156,9 +227,8 @@ class Value(Entry):
     type is optional, because the format lets an input or an output with only a name
     take the type of another part. A value is required unless it is ``optional``."""
 
-    name: Slug
     optional: bool = False
-    fields: list["Value"] = []
+    fields: Annotated[list["Value"], AfterValidator(refuse_a_name_twice)] = []
 
     @property
     def is_required(self) -> bool:
@@ -181,6 +251,10 @@ class Output(Value):
         return super().is_typed or bool(self.value)
 
 
+Inputs = Annotated[list[Input], AfterValidator(refuse_a_name_twice)]
+Outputs = Annotated[list[Output], AfterValidator(refuse_a_name_twice)]
+
+
 class Instruction(Part):
     """An instruction with ``skills`` and no ``prompt`` gets one fixed prompt: follow the
     skills."""
@@ -189,7 +263,7 @@ class Instruction(Part):
     description: str | None = None
     prompt: str | None = None
     skills: list[str] = []
-    outputs: list[Output] = []
+    outputs: Outputs = []
 
     @model_validator(mode="after")
     def refuse_no_prompt(self) -> "Instruction":
@@ -211,7 +285,7 @@ class WorkflowStep(Part):
     uses: str | None = None
     secrets: list[str] = []
     needs: list[str] = []
-    outputs: list[Output] = []
+    outputs: Outputs = []
 
     @model_validator(mode="after")
     def refuse_a_wrong_mix(self) -> "WorkflowStep":
@@ -252,8 +326,8 @@ class AppWorkflow(Part):
     label: str | None = None
     runs: Runs = Runs()
     needs: list[str] = []
-    inputs: list[Input] = []
-    outputs: list[Output] = []
+    inputs: Inputs = []
+    outputs: Outputs = []
     steps: list[WorkflowStep]
 
     @model_validator(mode="after")
@@ -298,6 +372,27 @@ def find_declaration(entry: Entry, givers: list[Entry]) -> Entry | None:
     return next((giver for giver in givers if giver.name == entry.name), None)
 
 
+def list_declarations(
+    output, instruction, workflows, records, instructions, step_files
+) -> list[Entry]:
+    """The parts that give the type of ``output`` of ``instruction``: the output itself
+    when it is typed, or else the part with its name in each of ``workflows`` that has
+    a step with the instruction. A contract has one type for each output, so the
+    check refuses parts that differ."""
+    if output.is_typed:
+        return [output]
+    return [
+        declaration
+        for workflow in workflows
+        if any(step.instruction == instruction.name for step in workflow.steps)
+        and (
+            declaration := find_declaration(
+                output, list_typed_values(workflow, records, instructions, step_files)
+            )
+        )
+    ]
+
+
 class Manifest(Part):
     api_version: Literal["druks/v1"]
 
@@ -323,8 +418,8 @@ class Workflow(Manifest):
     description: str | None = None
     runs: Runs = Runs()
     needs: list[str] = []
-    inputs: list[Input] = []
-    outputs: list[Output] = []
+    inputs: Inputs = []
+    outputs: Outputs = []
     instructions: list[Instruction] = []
     steps: list[WorkflowStep]
 
@@ -357,8 +452,8 @@ class Step(Manifest):
     kind: Literal["Step"]
     name: PoolName
     description: str | None = None
-    inputs: list[Input] = []
-    outputs: list[Output] = []
+    inputs: Inputs = []
+    outputs: Outputs = []
     secrets: list[str] = []
     run: str | None = None
     shell: Shell | None = None
@@ -405,7 +500,7 @@ class Service(Manifest):
     name: Slug
     description: str | None = None
     host: str
-    secrets: list[ServiceSecret]
+    secrets: Annotated[list[ServiceSecret], AfterValidator(refuse_a_name_twice)]
 
     @field_validator("secrets")
     @classmethod
@@ -416,18 +511,6 @@ class Service(Manifest):
             "no_secret",
             "A Service file has no secret, so its card has nothing to paste. Add a secret.",
         )
-
-    @model_validator(mode="after")
-    def refuse_a_secret_twice(self) -> "Service":
-        names = [secret.name for secret in self.secrets]
-        for name in names:
-            if names.count(name) > 1:
-                raise PydanticCustomError(
-                    "secret_twice",
-                    "The secret '{name}' is here twice. Keep one of them.",
-                    {"name": name},
-                )
-        return self
 
 
 class WatcherRuns(Part):
