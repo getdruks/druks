@@ -1,9 +1,11 @@
+import os
 import shutil
 import sys
 import textwrap
 from datetime import UTC, datetime
 from importlib.metadata import EntryPoint, entry_points
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 from conftest import snapshot_apps
@@ -14,7 +16,8 @@ from druks.accounts.models import Account
 from druks.apps import loader
 from druks.durable.models import Artifact
 from druks.manifests.check import check_manifests
-from druks.manifests.exceptions import ManifestError
+from druks.manifests.exceptions import ManifestError, TableChangeError
+from druks.manifests.tables import change_file_tables, list_table_changes
 from druks.models import Base
 from druks.registry import (
     app_registry,
@@ -34,7 +37,7 @@ from druks.testing import configure_app_for_test, make_settings, seed_call, seed
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
-from sqlalchemy import insert, inspect, select
+from sqlalchemy import insert, inspect, select, text
 from sqlalchemy.exc import IntegrityError
 
 
@@ -271,17 +274,22 @@ workflows:
 
 
 async def load_records(manifests, session, name, records=RECORDS):
-    """Load an App file named ``name`` with the records above, make its tables, and
-    give the module that holds its classes. Each test takes a name of its own,
-    because Python keeps a class after the test."""
+    """Load an App file named ``name`` with ``records``, bring its tables to the file as
+    ``druks init-db`` does, and give the module that holds its classes. A second call
+    with other records changes the file. Each test takes a name of its own, because
+    Python keeps a class after the test."""
 
-    declare_gmail()
-
+    if "gmail" not in service_registry:
+        declare_gmail()
+    # Each run of druks init-db is a new process, which knows no table of the file yet.
+    for table in [
+        table for table in Base.metadata.tables.values() if table.name.startswith(f"{name}_")
+    ]:
+        Base.metadata.remove(table)
     (manifests / f"{name}.yaml").write_text(APP_FILE.replace("peer_tracker", name) + records)
     loader.load_installed_apps()
-    tables = [table for table in Base.metadata.tables.values() if table.name.startswith(name)]
     connection = await session.connection()
-    await connection.run_sync(lambda sync: Base.metadata.create_all(sync, tables=tables))
+    await connection.run_sync(change_file_tables)
     return sys.modules[f"druks_manifest_{name}.manifest"]
 
 
@@ -433,6 +441,405 @@ async def test_two_records_list_one_record_and_each_owner_row_holds_one_row_of_a
 
     with pytest.raises(IntegrityError):
         await add_row(druks_db, records.Feature, {"_product_id": product, "title": "Sandboxes"})
+
+
+TRACKED = """
+records:
+  - name: Peer
+    fields:
+      - {name: repo, type: repository, key: true}
+      - {name: website, type: text}
+      - {name: score, type: number}
+      - {name: stage, type: text}
+      - {name: team, type: Team}
+  - name: Team
+    fields:
+      - {name: name, type: slug, key: true}
+  - name: Product
+    fields:
+      - {name: name, type: slug, key: true}
+"""
+
+
+def read_columns(sync, table):
+    return {
+        column["name"]: (str(column["type"]), column["nullable"])
+        for column in inspect(sync).get_columns(table)
+    }
+
+
+async def test_init_db_makes_a_table_for_a_new_record_and_a_column_for_a_new_field(
+    manifests, declared_services, druks_db
+):
+    await load_records(manifests, druks_db, "new_parts", TRACKED)
+
+    await load_records(
+        manifests,
+        druks_db,
+        "new_parts",
+        TRACKED.replace("{name: stage, type: text}", "{name: notes, type: markdown}")
+        + "  - name: Feature\n    fields:\n      - {name: title, type: text, key: true}\n",
+    )
+
+    connection = await druks_db.connection()
+    peer = await connection.run_sync(read_columns, "new_parts_peer")
+    feature = await connection.run_sync(read_columns, "new_parts_feature")
+    assert peer["notes"] == ("VARCHAR", True)
+    assert peer["stage"] == ("VARCHAR", True)
+    assert feature == {"id": ("INTEGER", False), "title": ("VARCHAR", False)}
+
+
+async def test_a_removed_field_keeps_its_column_and_its_data_and_each_run_names_it(
+    manifests, declared_services, druks_db, caplog
+):
+    records = await load_records(manifests, druks_db, "kept_column", TRACKED)
+    await add_row(druks_db, records.Peer, {"repo": "getdruks/druks", "website": "druks.ai"})
+    without_website = TRACKED.replace(
+        "      - {name: website, type: text}\n", "      - {name: notes, type: text}\n"
+    )
+
+    caplog.set_level("INFO", logger="druks.manifests.tables")
+    await load_records(manifests, druks_db, "kept_column", without_website)
+    await load_records(manifests, druks_db, "kept_column", without_website)
+
+    website = await druks_db.scalar(text("SELECT website FROM kept_column_peer"))
+    assert website == "druks.ai"
+    assert caplog.messages == 2 * [
+        "The App file 'kept_column' gives the record 'Peer' no column 'website'. Druks "
+        "keeps the column 'website' of the table 'kept_column_peer' with its data."
+    ]
+
+
+async def test_a_removed_link_field_keeps_its_link_to_the_other_record(
+    manifests, declared_services, druks_db
+):
+    await load_records(manifests, druks_db, "kept_link", TRACKED)
+
+    await load_records(
+        manifests,
+        druks_db,
+        "kept_link",
+        TRACKED.replace("      - {name: team, type: Team}\n", ""),
+    )
+
+    links = await (await druks_db.connection()).run_sync(
+        lambda sync: inspect(sync).get_foreign_keys("kept_link_peer")
+    )
+    assert [(link["constrained_columns"], link["referred_table"]) for link in links] == [
+        (["team"], "kept_link_team")
+    ]
+
+
+async def test_a_kept_table_of_an_app_belongs_to_no_app_with_a_shorter_name(
+    manifests, declared_services, druks_db, caplog
+):
+    vendor = (
+        "records:\n  - name: Vendor\n    fields:\n      - {name: name, type: slug, key: true}\n"
+    )
+    contract = "  - name: Contract\n    fields:\n      - {name: code, type: slug, key: true}\n"
+    longer = manifests / "shared_prefix_more.yaml"
+    longer.write_text(APP_FILE.replace("peer_tracker", "shared_prefix_more") + vendor + contract)
+    await load_records(manifests, druks_db, "shared_prefix", TRACKED)
+    longer.write_text(APP_FILE.replace("peer_tracker", "shared_prefix_more") + vendor)
+
+    caplog.set_level("INFO", logger="druks.manifests.tables")
+    await load_records(manifests, druks_db, "shared_prefix", TRACKED)
+
+    assert caplog.messages == [
+        "The App file 'shared_prefix_more' has no record for the table "
+        "'shared_prefix_more_contract'. Druks keeps the table with its data."
+    ]
+
+
+async def test_a_row_fits_after_its_key_field_left_the_file(manifests, declared_services, druks_db):
+    records = await load_records(manifests, druks_db, "kept_key", TRACKED)
+    await add_row(druks_db, records.Peer, {"repo": "getdruks/druks", "website": "druks.ai"})
+
+    records = await load_records(
+        manifests,
+        druks_db,
+        "kept_key",
+        TRACKED.replace("      - {name: repo, type: repository, key: true}\n", "").replace(
+            "{name: website, type: text}", "{name: website, type: text, key: true}"
+        ),
+    )
+    await add_row(druks_db, records.Peer, {"website": "drukbox.dev"})
+    # The file no longer names the column, so only SQL writes it.
+    await druks_db.execute(
+        text("INSERT INTO kept_key_peer (repo, website) VALUES ('getdruks/druks', 'example.com')")
+    )
+
+    assert await druks_db.scalar(text("SELECT count(*) FROM kept_key_peer")) == 3
+
+
+async def test_a_new_key_field_takes_the_unique_rule_from_the_old_key(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "moved_key", TRACKED)
+    await add_row(druks_db, records.Peer, {"repo": "getdruks/druks", "website": "druks.ai"})
+
+    records = await load_records(
+        manifests,
+        druks_db,
+        "moved_key",
+        TRACKED.replace("type: repository, key: true", "type: repository").replace(
+            "{name: website, type: text}", "{name: website, type: text, key: true}"
+        ),
+    )
+    await add_row(druks_db, records.Peer, {"repo": "getdruks/druks", "website": "druks.dev"})
+
+    with pytest.raises(IntegrityError):
+        await add_row(druks_db, records.Peer, {"website": "druks.ai"})
+
+
+async def test_a_removed_record_keeps_its_table_and_each_run_names_it(
+    manifests, declared_services, druks_db, caplog
+):
+    records = await load_records(manifests, druks_db, "kept_table", TRACKED)
+    await add_row(druks_db, records.Product, {"name": "druks"})
+    without_product = TRACKED.split("  - name: Product")[0]
+
+    caplog.set_level("INFO", logger="druks.manifests.tables")
+    await load_records(manifests, druks_db, "kept_table", without_product)
+    await load_records(manifests, druks_db, "kept_table", without_product)
+
+    assert await druks_db.scalar(text("SELECT name FROM kept_table_product")) == "druks"
+    assert caplog.messages == 2 * [
+        "The App file 'kept_table' has no record for the table 'kept_table_product'. "
+        "Druks keeps the table with its data."
+    ]
+
+
+async def test_druks_refuses_a_field_whose_type_changed_and_changes_no_table(
+    manifests, declared_services, druks_db
+):
+    await load_records(manifests, druks_db, "changed_type", TRACKED)
+
+    with pytest.raises(TableChangeError) as refused:
+        await load_records(
+            manifests,
+            druks_db,
+            "changed_type",
+            TRACKED.replace("{name: score, type: number}", "{name: score, type: text}")
+            + "      - {name: notes, type: text}\n",
+        )
+
+    assert str(refused.value) == (
+        "The App file 'changed_type' changes the type of the field 'score' of the record "
+        "'Peer'. The table holds NUMERIC, and the file gives VARCHAR. Put the old type "
+        "back, or give the field a new name."
+    )
+    columns = await (await druks_db.connection()).run_sync(read_columns, "changed_type_product")
+    assert "notes" not in columns
+
+
+async def test_druks_refuses_a_field_that_links_another_record_than_before(
+    manifests, declared_services, druks_db
+):
+    await load_records(manifests, druks_db, "changed_link", TRACKED)
+
+    with pytest.raises(TableChangeError) as refused:
+        await load_records(
+            manifests,
+            druks_db,
+            "changed_link",
+            TRACKED.replace("{name: team, type: Team}", "{name: team, type: Product}"),
+        )
+
+    assert str(refused.value) == (
+        "The App file 'changed_link' changes the record that the field 'team' of the "
+        "record 'Peer' links. The table links the table 'changed_link_team'. Put the old "
+        "record back, or give the field a new name."
+    )
+
+
+async def test_choices_and_a_change_between_the_text_types_change_no_table(
+    manifests, declared_services, druks_db
+):
+    await load_records(manifests, druks_db, "text_types", TRACKED)
+    await load_records(
+        manifests,
+        druks_db,
+        "text_types",
+        TRACKED.replace("{name: website, type: text}", "{name: website, type: markdown}").replace(
+            "{name: stage, type: text}", "{name: stage, type: text, choices: [new, known]}"
+        ),
+    )
+
+    connection = await druks_db.connection()
+    changes = await connection.run_sync(list_table_changes, get_app("text_types"))
+
+    assert changes == ([], [], [])
+
+
+async def test_each_row_of_a_record_that_gets_its_first_workflow_takes_the_time_of_the_change(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "first_workflow", TRACKED)
+    await add_row(druks_db, records.Peer, {"repo": "getdruks/druks"})
+    now = await druks_db.scalar(text("SELECT now()"))
+
+    await load_records(
+        manifests,
+        druks_db,
+        "first_workflow",
+        TRACKED
+        + "workflows:\n  - name: compare_peer\n    record: Peer\n    steps:\n"
+        + '      - {name: compare, run: "true"}\n',
+    )
+
+    row = (
+        await druks_db.execute(text("SELECT created_at, updated_at FROM first_workflow_peer"))
+    ).one()
+    assert row == (now, now)
+
+
+async def test_a_row_added_while_a_record_had_no_workflow_takes_the_time_of_the_change(
+    manifests, declared_services, druks_db
+):
+    with_workflow = TRACKED + (
+        "workflows:\n  - name: compare_peer\n    record: Peer\n    steps:\n"
+        '      - {name: compare, run: "true"}\n'
+    )
+    await load_records(manifests, druks_db, "workflow_back", with_workflow)
+    records = await load_records(manifests, druks_db, "workflow_back", TRACKED)
+    await add_row(druks_db, records.Peer, {"repo": "getdruks/druks"})
+    now = await druks_db.scalar(text("SELECT now()"))
+
+    await load_records(manifests, druks_db, "workflow_back", with_workflow)
+
+    row = (
+        await druks_db.execute(text("SELECT created_at, updated_at FROM workflow_back_peer"))
+    ).one()
+    assert row == (now, now)
+
+
+async def test_a_new_key_field_has_one_unique_rule(manifests, declared_services, druks_db):
+    await load_records(manifests, druks_db, "new_key", TRACKED)
+
+    await load_records(
+        manifests,
+        druks_db,
+        "new_key",
+        TRACKED.replace("type: repository, key: true", "type: repository").replace(
+            "{name: stage, type: text}", "{name: handle, type: slug, key: true}"
+        ),
+    )
+
+    uniques = await (await druks_db.connection()).run_sync(
+        lambda sync: inspect(sync).get_unique_constraints("new_key_peer")
+    )
+    assert [unique["column_names"] for unique in uniques] == [["handle"]]
+
+
+async def test_a_table_of_a_turned_off_app_file_belongs_to_no_other_app(
+    tmp_path, monkeypatch, manifests, declared_services, druks_db, caplog
+):
+    vendor = (
+        "records:\n  - name: Vendor\n    fields:\n      - {name: name, type: slug, key: true}\n"
+    )
+    (manifests / "turned_off_more.yaml").write_text(
+        APP_FILE.replace("peer_tracker", "turned_off_more") + vendor
+    )
+    await load_records(manifests, druks_db, "turned_off", TRACKED)
+    configuration = tmp_path / "druks.toml"
+    configuration.write_text("[apps.turned_off_more]\nenabled = false\n")
+    monkeypatch.setenv("DRUKS_CONFIG", str(configuration))
+    configure_settings(Settings().model_copy(update={"data_dir": tmp_path}))
+
+    caplog.set_level("INFO", logger="druks.manifests.tables")
+    await load_records(manifests, druks_db, "turned_off", TRACKED)
+
+    assert caplog.messages == []
+
+
+async def test_a_change_that_the_rows_do_not_fit_changes_no_table(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "rows_misfit", TRACKED)
+    await add_row(druks_db, records.Peer, {"repo": "getdruks/druks"})
+
+    with pytest.raises(TableChangeError) as refused:
+        async with druks_db.begin_nested():
+            await load_records(
+                manifests,
+                druks_db,
+                "rows_misfit",
+                TRACKED.replace("type: repository, key: true", "type: repository").replace(
+                    "{name: stage, type: text}", "{name: handle, type: slug, key: true}"
+                ),
+            )
+
+    assert str(refused.value) == (
+        "The rows of the record 'Peer' of the App file 'rows_misfit' do not fit the file: "
+        'column "handle" of relation "rows_misfit_peer" contains null values. Change the '
+        "rows, or put the file back."
+    )
+    columns = await (await druks_db.connection()).run_sync(read_columns, "rows_misfit_peer")
+    assert "handle" not in columns
+    assert columns["repo"] == ("VARCHAR", False)
+
+
+async def test_init_db_makes_two_records_that_link_each_other(
+    manifests, declared_services, druks_db
+):
+    await load_records(
+        manifests,
+        druks_db,
+        "linked_records",
+        TRACKED.replace(
+            "{name: name, type: slug, key: true}\n  - name: Product",
+            "{name: name, type: slug, key: true}\n      - {name: lead, type: Peer}\n"
+            "  - name: Product",
+        ),
+    )
+
+    connection = await druks_db.connection()
+    team = await connection.run_sync(read_columns, "linked_records_team")
+    assert team["lead"] == ("INTEGER", True)
+
+
+async def test_init_db_reads_no_module_named_manifest_of_a_python_app(
+    manifests, declared_services, druks_db, monkeypatch
+):
+    await load_records(manifests, druks_db, "python_neighbour", TRACKED)
+    package = get_app("field_notes").package
+    own = ModuleType(f"{package}.manifest")
+    own.version = "1"
+    monkeypatch.setitem(sys.modules, f"{package}.manifest", own)
+
+    await (await druks_db.connection()).run_sync(change_file_tables)
+
+
+def test_a_wrong_file_stops_init_db_before_any_table_changes(manifests, monkeypatch):
+    (manifests / "peer-tracker.yaml").write_text(APP_FILE + "colour: blue\n")
+    migrated = []
+    monkeypatch.setattr(cli, "run_migrations", migrated.append)
+    monkeypatch.setattr(sys, "argv", ["druks", "init-db"])
+    monkeypatch.setenv("DRUKS_DATA_DIR", str(manifests.parent))
+
+    with pytest.raises(ManifestError):
+        cli.main()
+
+    assert not migrated
+
+
+@pytest.mark.skipif(
+    not os.environ.get("DRUKS_TEST_APP_FILE"),
+    reason="DRUKS_TEST_APP_FILE names no App file to load",
+)
+async def test_init_db_makes_the_tables_of_the_app_file_that_druks_test_app_file_names(
+    manifests, declared_services, druks_db
+):
+    shutil.copy(os.environ["DRUKS_TEST_APP_FILE"], manifests)
+    loader.load_installed_apps()
+    connection = await druks_db.connection()
+
+    await connection.run_sync(change_file_tables)
+
+    for app in app_registry.all():
+        if app.has_app_file:
+            assert await connection.run_sync(list_table_changes, app) == ([], [], [])
 
 
 WORK = """
