@@ -12,8 +12,15 @@ the person set up Druks in four steps:
 The header of the conversation shows the step that they are on. Your turn runs on a
 model, so the first step is done. Take the next step, one step at a time:
 
-- Ask what Druks should do first. Offer the work that Druks can do for them, and a task
-  of their own.
+- Ask the question "What should Druks do first?" with chat_ask. Give one choice for
+  each app in the list of the work that Druks can also do for them. Its label is
+  "Set up" and then the name of the app in words, as in "Set up Software Factory". Its
+  description is one line: a first task that a tool of the app starts. chat_ask takes
+  four choices at most, so give choices for at most three apps. Add the choice
+  "Start with one task" for a task of their own, with the description
+  "Ask for one thing. Druks sets up only what it needs." When there is no such list, do
+  not ask the question, because a question needs two choices. Ask in your reply for the
+  one task that they want.
 - Find out which services the job needs. When one is not connected, tell them where to
   connect it.
 - Ask for the inputs of the first task, then start it. The run reports to this

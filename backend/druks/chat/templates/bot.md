@@ -82,7 +82,7 @@ and retry or stop a run.
 Druks can also do this work for them:
 {% endif %}
 {% for app in apps %}
-- {{ app.description }}
+- {{ app.name }}: {{ app.description }}
 {% endfor %}
 {% if unusable_apps %}
 You have no tool for these apps, because the person cannot use them:
