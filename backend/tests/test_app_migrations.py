@@ -2,19 +2,20 @@ import enum
 import logging
 from pathlib import Path
 from typing import Literal
-from unittest.mock import MagicMock
 
+import pytest
 from alembic import command
 from alembic.autogenerate import render_python_code
 from alembic.config import Config
 from alembic.operations import ops
 from druks.alembic_support import _render_item
+from druks.apps import App
 from druks.database import make_app_migration
 from druks.files import File, FileField
 from druks.models import Base
 from druks.testing import TEST_DATABASE_URL
-from sqlalchemy import Column, Integer, MetaData, String, Table, create_engine
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy import Column, ForeignKey, Integer, MetaData, String, Table, create_engine
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 # The real platform ``alembic.ini`` — its script_location is the one shared env.py
 # that serves every app. These tests run a synthetic app's revisions through it
@@ -25,6 +26,7 @@ _ALEMBIC_INI = Path(__file__).resolve().parent.parent / "druks" / "alembic.ini"
 
 class MigrationProbeFile(Base):
     __tablename__ = "migration_probe_files"
+    __module__ = "migration_probe.models"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     image: Mapped[File] = FileField()
@@ -166,18 +168,20 @@ def test_app_autogenerate_scopes_to_the_app_metadata(tmp_path):
 
 
 def test_file_field_autogenerates_and_upgrades_with_the_platform_foreign_key(
-    _druks_schema, tmp_path, monkeypatch
+    _druks_schema, tmp_path, monkeypatch, declared_apps
 ):
     """An app migration renders FileField as a String FK without owning the files table."""
     engine = create_engine(TEST_DATABASE_URL, isolation_level="AUTOCOMMIT")
     package_dir = tmp_path / "migration_probe"
     versions = package_dir / "migrations" / "versions"
     versions.mkdir(parents=True)
-    app = MagicMock()
-    app.name = "migration_probe"
-    app.table_prefix = "migration_probe_"
-    app.package_dir.return_value = package_dir
-    monkeypatch.setattr("druks.database.get_app", lambda name: app)
+
+    class MigrationProbe(App):
+        name = "migration_probe"
+        package = "migration_probe"
+
+    monkeypatch.setattr(MigrationProbe, "package_dir", classmethod(lambda cls: package_dir))
+    monkeypatch.setattr("druks.database.get_app", lambda name: MigrationProbe)
 
     with engine.connect() as connection:
         connection.exec_driver_sql(
@@ -222,6 +226,83 @@ def test_file_field_autogenerates_and_upgrades_with_the_platform_foreign_key(
                 "DROP TABLE IF EXISTS migration_probe_files, alembic_version_migration_probe"
             )
         engine.dispose()
+
+
+class LongerPrefixNote(Base):
+    __tablename__ = "x_more_note"
+    __module__ = "x_more.models"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+
+
+x_note_tags = Table(
+    "x_note_tags",
+    Base.metadata,
+    Column("note_id", ForeignKey("x_note.id"), primary_key=True),
+    Column("tag_id", ForeignKey("x_tag.id"), primary_key=True),
+)
+
+
+class ShorterPrefixTag(Base):
+    __tablename__ = "x_tag"
+    # The package of the app itself declares this one.
+    __module__ = "x"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+
+
+class ShorterPrefixNote(Base):
+    __tablename__ = "x_note"
+    __module__ = "x.models"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    tags: Mapped[list[ShorterPrefixTag]] = relationship(secondary=x_note_tags)
+
+
+@pytest.fixture
+def x_app(tmp_path, monkeypatch, declared_apps):
+    """The folder of the migrations of the app 'x'. Its package holds the models of
+    the module 'x.models'."""
+    package_dir = tmp_path / "x"
+    (package_dir / "migrations" / "versions").mkdir(parents=True)
+
+    class X(App):
+        name = "x"
+        package = "x"
+
+    monkeypatch.setattr(X, "package_dir", classmethod(lambda cls: package_dir))
+    monkeypatch.setattr("druks.database.get_app", lambda name: X)
+    engine = create_engine(TEST_DATABASE_URL, isolation_level="AUTOCOMMIT")
+    with engine.connect() as connection:
+        connection.exec_driver_sql(
+            "DROP TABLE IF EXISTS x_note_tags, x_note, x_tag, x_more_note, alembic_version_x"
+        )
+    engine.dispose()
+    return package_dir / "migrations" / "versions"
+
+
+def test_an_app_migration_takes_the_tables_that_the_package_of_the_app_declares(
+    _druks_schema, x_app
+):
+    make_app_migration("x", "add notes", TEST_DATABASE_URL)
+
+    [revision] = x_app.glob("*.py")
+    body = revision.read_text()
+    assert "create_table('x_note'" in body
+    assert "create_table('x_tag'" in body
+    assert "create_table('x_note_tags'" in body
+    assert "x_more_note" not in body
+
+
+def test_an_app_migration_refuses_a_table_with_its_prefix_that_no_model_declares(
+    _druks_schema, x_app
+):
+    orphan = Table("x_orphan", Base.metadata, Column("id", Integer, primary_key=True))
+    try:
+        with pytest.raises(ValueError, match="No model declares the table 'x_orphan'"):
+            make_app_migration("x", "add notes", TEST_DATABASE_URL)
+    finally:
+        Base.metadata.remove(orphan)
 
 
 def test_choice_columns_render_no_check_beside_their_type():

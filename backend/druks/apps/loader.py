@@ -234,9 +234,9 @@ def import_app_models(only: type[App] | None = None) -> None:
     metadata before ``create_all`` or autogenerate. Defaults to every installed
     app (boot, migrations); pass ``only`` to register a single app's tables
     for a headless load. A separately-shipped app's tables must carry its
-    ``<name>_`` prefix — the platform scopes its migrations by that prefix, so an
-    unprefixed table would be invisible to them and fails the load instead. Builtin
-    apps are exempt: their schema is core's."""
+    ``<name>_`` prefix, so that its schema cannot collide with core or with another
+    app. An unprefixed table fails the load. Builtin apps are exempt: their schema is
+    core's."""
     selected = [only] if only else registry.iter_apps()
     for app in selected:
         name = f"{app.package}.models"
