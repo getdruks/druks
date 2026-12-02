@@ -137,6 +137,9 @@ class App:
     # use. The settings UI shows its instructions in the Druks tab. It gives the app no
     # tab of its own.
     builtin: ClassVar[bool] = False
+    # Druks sets this on the app that it makes from an App file. ``druks init-db`` then
+    # makes the tables of its records, because such an app has no migrations.
+    has_app_file: ClassVar[bool] = False
     # The app's declared ``Settings`` inner class, if it has one. It holds the values
     # that the operator sets for the app itself, not for one of its workflows. It
     # has the same role as the ``Settings`` of a workflow.
