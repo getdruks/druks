@@ -106,7 +106,7 @@ from .exceptions import (
     ChatSandboxGone,
     TranscriptionError,
 )
-from .models import Conversation, Message, Turn
+from .models import Conversation, Message
 from .services import SpeechToText
 
 logger = logging.getLogger(__name__)
@@ -878,6 +878,18 @@ async def _interrupt_turn(
         await conversation.channel.send_reply(session, conversation, reply)
 
 
+def get_turn_cost(status: dict, cost_usd: float | None) -> float:
+    """The turn's reported cost in dollars, or else the price of the tokens that its
+    session files gained."""
+    if cost_usd is not None:  # ast-grep-ignore: rule-2 -- Zero is a reported cost.
+        return cost_usd
+    if status["usage"]:
+        return get_harness(status["harness"]).get_token_cost(
+            status["usage"], before=status["usageBefore"]
+        )
+    return 0.0
+
+
 async def follow_turn(
     session: AsyncSession,
     conversation: Conversation,
@@ -901,13 +913,7 @@ async def follow_turn(
         if status["status"] in ("missing", "interrupted"):
             if status["status"] == "interrupted" and status["messageId"] == message.id:
                 _, _, cost = await bridge.reply(conversation.id, message.id, status=status)
-                Turn.record(
-                    session,
-                    conversation=conversation,
-                    message=message,
-                    status=status,
-                    cost_usd=cost,
-                )
+                message.cost_usd = get_turn_cost(status, cost)
             # The bridge keeps the error of its last turn until the next one begins, so the
             # error counts only when it belongs to this turn's message.
             error = status.get("error", "") if status["messageId"] == message.id else ""
@@ -927,7 +933,7 @@ async def follow_turn(
             reported_cost = None
             if status["cost"] or status["costBefore"]:
                 reported_cost = status["cost"] - status["costBefore"]
-            cost = Turn.get_cost(status, reported_cost)
+            cost = get_turn_cost(status, reported_cost)
             if cost != last_cost:
                 await publish(
                     conversation.id,
@@ -975,7 +981,7 @@ async def finish_turn(
     blocks, then the question and its numbered choices with their descriptions, or its
     numbered fields."""
     body, tool_calls, cost = await bridge.reply(conversation.id, message.id, status=status)
-    Turn.record(session, conversation=conversation, message=message, status=status, cost_usd=cost)
+    message.cost_usd = get_turn_cost(status, cost)
     if not await Conversation.get_or_none(session, conversation.id, for_share=True):
         await conversation.end_turn(session, MessageState.CANCELLED)
         await session.commit()

@@ -7,7 +7,8 @@ from druks.accounts.models import Account
 from druks.agents.models import Agent
 from druks.chat import service
 from druks.chat.bridge import Bridge
-from druks.chat.models import Conversation, Turn
+from druks.chat.enums import MessageRole
+from druks.chat.models import Conversation, Message
 from druks.durable.models import AgentCall
 from druks.harnesses.codex import CodexHarness
 from druks.models import Base
@@ -80,7 +81,7 @@ def test_codex_prices_each_sessions_growth_at_its_model():
     [(True, "replied"), (False, "replied"), (True, "interrupted")],
     ids=["agent", "no-agent", "interrupted"],
 )
-async def test_turns_record_the_person_and_increase_the_agents_weekly_cost(
+async def test_turns_keep_their_cost_and_increase_the_agents_weekly_cost(
     druks_db, has_agent, state
 ):
     person = await Account.get_or_create(druks_db, "person@example.com")
@@ -134,15 +135,14 @@ async def test_turns_record_the_person_and_increase_the_agents_weekly_cost(
         if amount == 0.2:
             message = await conversation.create_message(druks_db, "Continue")
 
-    turns = list(await druks_db.scalars(select(Turn).order_by(Turn.id)))
-    assert [turn.cost_usd for turn in turns] == pytest.approx([0.2, 0.5])
-    assert all(
-        (turn.conversation_id, turn.agent_id, turn.account_id, turn.model)
-        == (conversation.id, agent_id, person.id, "openai/gpt-5-mini")
-        for turn in turns
+    prompts = list(
+        await druks_db.scalars(
+            select(Message).where(Message.role == MessageRole.USER).order_by(Message.id)
+        )
     )
+    assert [prompt.cost_usd for prompt in prompts] == pytest.approx([0.2, 0.5])
     if has_agent:
-        turns[0].created_at = since - timedelta(seconds=1)
+        prompts[0].created_at = since - timedelta(seconds=1)
         assert await AgentCall.list_agent_costs(druks_db, [agent_id], kinds=[], since=since) == {
             agent_id: pytest.approx(0.5)
         }
@@ -196,7 +196,5 @@ async def test_turns_without_cost_updates_finish(druks_db, harness, model, expec
 
     await service.finish_turn(druks_db, conversation, message, bridge, status)
 
-    turn = await druks_db.get(Turn, message.id)
-    assert turn.cost_usd == pytest.approx(expected)
-    assert turn.model == status["model"]
+    assert message.cost_usd == pytest.approx(expected)
     assert message.state == status["status"]
