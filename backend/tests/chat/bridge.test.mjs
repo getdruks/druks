@@ -139,7 +139,7 @@ test("The bridge streams detached turns, isolates archives, cancels, and reloads
   const start = conversation => ({
     method: "start", conversationId: conversation, archivePath: "", setup: "one", harness: "claude", command: [adapter],
     sessionFiles: [path.join(home, ".claude/projects/*/{sessionId}.jsonl"), path.join(home, ".claude/projects/*/{sessionId}")],
-    mode: "bypassPermissions", model: "claude-opus-4-7", configuredModel: "anthropic/claude-opus-4-7", meta: { harness: "options" }, env: {}, files: {},
+    mode: "bypassPermissions", model: "claude-opus-4-7", meta: { harness: "options" }, env: {}, files: {},
     options: { model: "model", effort: "effort", fast: "fast" },
     effort: "high", fastMode: true, bearerVariable: "MCP_DRUKS_TOKEN", mcpUrl: "https://hooks.example.com/mcp",
     headers: [], mcpServers: [],
@@ -149,7 +149,6 @@ test("The bridge streams detached turns, isolates archives, cancels, and reloads
   const spawns = async conversation => (await read(conversation, "spawns.log")).trim().split("\n").length;
   const first = await launch(home, "one");
   const stoppedBeforeStart = await request(port, { method: "cancel", conversationId: id(6), messageId: message(30) });
-  assert.equal(stoppedBeforeStart.model, "");
   assert.deepEqual(stoppedBeforeStart.usage, {});
   await request(port, start(id(7)));
   await request(port, { method: "prompt", conversationId: id(7), messageId: message(31), content: text("silent") });
@@ -174,7 +173,7 @@ test("The bridge streams detached turns, isolates archives, cancels, and reloads
   // An env value names a placeholder the same way, and null removes the variable.
   assert.equal((await request(port, { ...start(id(3)), env: { FAKE_TOKEN: "${MCP_DRUKS_TOKEN}", MCP_DRUKS_TOKEN: null } })).ok, true);
   assert.deepEqual(JSON.parse(await read(id(3), "env.json")), ["placeholder", false]);
-  assert.equal((await request(port, { ...start(id(1)), model: "claude-sonnet-5", configuredModel: "anthropic/claude-sonnet-5", effort: "low", fastMode: false })).ok, true);
+  assert.equal((await request(port, { ...start(id(1)), model: "claude-sonnet-5", effort: "low", fastMode: false })).ok, true);
   const settings = await read(id(1), "config.log");
   // The session opens on its model at session/new; the model option only switches it.
   assert.deepEqual(settings.trim().split("\n"), ["effort=high", "fast=on", "model=claude-sonnet-5", "effort=low", "fast=off"]);
@@ -183,17 +182,15 @@ test("The bridge streams detached turns, isolates archives, cancels, and reloads
   await until(() => request(port, { method: "events", conversationId: id(1), after: 0 }), result => result.events.length > 0);
   const saved = await until(() => status(id(1)), result => result.status === "replied");
   assert.deepEqual(saved.usage, {});
-  assert.equal(saved.model, "anthropic/claude-sonnet-5");
 
   const codex = {
-    ...start(id(5)), harness: "codex", model: "gpt-5.5", configuredModel: "openai/gpt-5.5",
+    ...start(id(5)), harness: "codex", model: "gpt-5.5",
     sessionFiles: [...start(id(5)).sessionFiles, path.join(home, ".codex/sessions/rollout-*{sessionId}.jsonl")],
     tokenFiles: [path.join(home, ".codex/sessions/rollout-*.jsonl")],
   };
   assert.equal((await request(port, codex)).ok, true);
   await request(port, { method: "prompt", conversationId: id(5), messageId: message(25), content: text("tokens") });
   const tokens = await until(() => status(id(5)), result => result.status === "replied");
-  assert.equal(tokens.model, "openai/gpt-5.5");
   assert.deepEqual(tokens.usageBefore, {});
   const parentFile = `.codex/sessions/rollout-${tokens.sessionId}.jsonl`;
   const childFile = `.codex/sessions/rollout-${tokens.sessionId}-child.jsonl`;

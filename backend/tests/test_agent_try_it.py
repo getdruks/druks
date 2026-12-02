@@ -156,7 +156,6 @@ async def test_a_real_turn_uses_the_draft_and_keeps_the_saved_agent_unchanged(
             bridge,
             {
                 "harness": "claude",
-                "model": draft["model"],
                 "status": "replied",
                 "archivePath": "",
                 "costBefore": 0,
@@ -174,7 +173,6 @@ async def test_a_real_turn_uses_the_draft_and_keeps_the_saved_agent_unchanged(
         assert config.api_key.id == shared_key.id
     assert config.model == draft["model"]
     assert sandbox.await_args.args[1] == editor.id
-    assert starts[0]["configuredModel"] == draft["model"]
     assert draft["instructions"] in str(starts[0])
     host.upload_dir.assert_awaited_once()
     assert host.upload_dir.await_args.kwargs["members"] == ["review"]
@@ -412,7 +410,6 @@ async def test_test_cost_and_work_stay_out_of_agent_reads(druks_db, editor, clie
     bridge.events = AsyncMock(side_effect=[events[:1], events[1:], events, []])
     status = {
         "harness": "claude",
-        "model": draft["model"],
         "messageId": message.id,
         "epoch": "test",
         "archivePath": "",
