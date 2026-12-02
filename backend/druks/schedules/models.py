@@ -117,31 +117,35 @@ class Schedule(Base, Uuid7Pk):
             ) from error
 
     @classmethod
-    async def list_for_account(cls, session: AsyncSession, account_id: str) -> list["Schedule"]:
-        return list(
-            await session.scalars(
-                select(cls)
-                .where(
-                    cls.account_id == account_id,
-                    cls.deleted_at.is_(None),
-                    cls.conversation.has(Conversation.deleted_at.is_(None)),
-                )
-                .order_by(cls.created_at.desc(), cls.id.desc())
-            )
-        )
-
-    @classmethod
-    async def get_for_account(
-        cls, session: AsyncSession, schedule_id: str, account_id: str
-    ) -> "Schedule | None":
-        return await session.scalar(
-            select(cls).where(
-                cls.id == schedule_id,
+    async def list_for_account(
+        cls, session: AsyncSession, account_id: str, *, for_update: bool = False
+    ) -> list["Schedule"]:
+        statement = (
+            select(cls)
+            .where(
                 cls.account_id == account_id,
                 cls.deleted_at.is_(None),
                 cls.conversation.has(Conversation.deleted_at.is_(None)),
             )
+            .order_by(cls.created_at.desc(), cls.id.desc())
         )
+        if for_update:
+            statement = statement.with_for_update(of=cls)
+        return list(await session.scalars(statement))
+
+    @classmethod
+    async def get_for_account(
+        cls, session: AsyncSession, schedule_id: str, account_id: str, *, for_update: bool = False
+    ) -> "Schedule | None":
+        statement = select(cls).where(
+            cls.id == schedule_id,
+            cls.account_id == account_id,
+            cls.deleted_at.is_(None),
+            cls.conversation.has(Conversation.deleted_at.is_(None)),
+        )
+        if for_update:
+            statement = statement.with_for_update(of=cls)
+        return await session.scalar(statement)
 
     @classmethod
     async def list_for_agent(cls, session: AsyncSession, agent_id: str) -> list["Schedule"]:

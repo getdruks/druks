@@ -3,7 +3,6 @@ from datetime import datetime
 from dbos import DBOS, StepOptions
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
@@ -11,7 +10,6 @@ from druks.chat import service as chat_service
 from druks.chat.constants import CONVERSATION_HEADER, REFUSED_MESSAGE, SKIPPED_MESSAGE
 from druks.chat.enums import MessageRole
 from druks.durable.engine import step_session
-from druks.exceptions import ValidationError
 from druks.mcp.constants import BEARER_PREFIX
 from druks.mcp.exceptions import MissingEndpointError
 from druks.mcp.inbound import get_druks_account_token, get_druks_mcp_server
@@ -24,12 +22,6 @@ from .models import Schedule
 async def apply_schedule(session: AsyncSession, schedule: Schedule) -> None:
     """Make or replace the DBOS schedule that fires the schedule's due times, in the
     timezone of its account. A time that passes while Druks is down does not fire later."""
-    if not await session.scalar(
-        select(Schedule.id)
-        .where(Schedule.id == schedule.id, Schedule.deleted_at.is_(None))
-        .with_for_update()
-    ):
-        raise ValidationError("The schedule was deleted. Create another schedule.")
     await DBOS.apply_schedules_async(
         [
             {

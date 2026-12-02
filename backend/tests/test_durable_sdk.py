@@ -2650,19 +2650,6 @@ async def test_a_run_stops_after_its_chat_is_deleted_with_its_agent(runtime, dec
         )
 
 
-async def test_a_stale_schedule_cannot_be_applied_after_its_delete(runtime):
-    schedule = await _make_schedule(runtime)
-    async with session_scope(runtime.engine) as session:
-        await apply_schedule(session, schedule)
-    async with session_scope(runtime.engine) as session:
-        await (await Schedule.get_or_none(session, schedule.id)).delete()
-    assert not schedule.deleted_at
-    async with session_scope(runtime.engine) as session:
-        with pytest.raises(exceptions.ValidationError, match="schedule was deleted"):
-            await apply_schedule(session, schedule)
-    assert not await DBOS.get_schedule_async(schedule.schedule_name)
-
-
 async def test_agent_deletion_waits_for_a_new_chat_then_marks_it(runtime):
     owner_id = await _get_or_create_account_id(runtime.engine, "op@example.com")
     async with session_scope(runtime.engine) as session:
