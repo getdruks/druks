@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 import asyncssh
 from dbos import DBOS, StepOptions
 from pydantic_core import to_json
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks import ui
@@ -61,6 +62,7 @@ from .bots.constants import ADMIN_PROMPT, ADMIN_TOOLS, THREAD_PROMPT, THREAD_TOO
 from .bridge import Bridge
 from .constants import (
     BRIDGE_SETTLED_STATUSES,
+    CANCEL_TURNS_WORKFLOW,
     CANCELLED_MESSAGE,
     CHAT_KEY_NAME,
     CONVERSATION_HEADER,
@@ -128,15 +130,16 @@ async def send_assistant_message(
 ) -> None:
     """Send an assistant message to where the conversation lives, and show it in the
     web chat. A source that refuses it only logs, so the caller goes on."""
-    # It sends while a person answers the chat from the phone too: nothing sends a held
-    # message later.
-    channel = conversation.channel
-    if channel and channel.has_turns:
-        try:
-            await channel.send_reply(session, conversation, message)
-        except Exception:
-            logger.exception("Message %s did not reach its source.", message.id)
-    await publish(conversation.id, {"type": "messages"})
+    if await Conversation.get_or_none(session, conversation.id):
+        # It sends while a person answers the chat from the phone too: nothing sends a held
+        # message later.
+        channel = conversation.channel
+        if channel and channel.has_turns:
+            try:
+                await channel.send_reply(session, conversation, message)
+            except Exception:
+                logger.exception("Message %s did not reach its source.", message.id)
+        await publish(conversation.id, {"type": "messages"})
 
 
 async def get_agent(
@@ -353,46 +356,54 @@ async def deliver(conversation_id: str) -> None:
 
 async def acknowledge_messages(conversation_id: str) -> None:
     async with step_session() as session:
-        conversation = await session.get(Conversation, conversation_id)
-        await acknowledge_pending(session, conversation)
+        conversation = await Conversation.get_or_none(session, conversation_id)
+        if conversation:
+            await acknowledge_pending(session, conversation)
 
 
 async def deliver_turns(conversation_id: str) -> None:
     async with step_session() as session:
-        conversation = await session.get(Conversation, conversation_id)
-        await deliver_pending(session, conversation)
+        conversation = await Conversation.get_or_none(session, conversation_id)
+        if conversation:
+            await deliver_pending(session, conversation)
 
 
 async def end_turns(conversation_id: str, error_message: str) -> str | None:
     """Give the pending messages the failed state; a delivered turn runs on. On a
     live channel, also save a reply that says so, and return its id."""
     async with step_session() as session:
-        conversation = await session.get(Conversation, conversation_id)
-        messages = await conversation.end_pending_messages(session, MessageState.FAILED)
-        person_messages = [message for message in messages if not message.is_internal]
-        if person_messages and conversation.connection and not await conversation.is_held(session):
-            newest_message = max(
-                person_messages, key=lambda message: (message.created_at, message.id)
-            )
-            # Only an operator can change a setting or credential.
-            if conversation.account.kind == AccountKind.OPERATOR:
-                message = error_message
-            else:
-                message = DELIVERY_FAILED_MESSAGE
-            reply = await conversation.create_message(
-                session,
-                body=message,
-                role=MessageRole.ASSISTANT,
-                reply_to=newest_message,
-            )
-            return reply.id
+        conversation = await Conversation.get_or_none(session, conversation_id)
+        if conversation:
+            messages = await conversation.end_pending_messages(session, MessageState.FAILED)
+            person_messages = [message for message in messages if not message.is_internal]
+            if (
+                person_messages
+                and conversation.connection
+                and not await conversation.is_held(session)
+            ):
+                newest_message = max(
+                    person_messages, key=lambda message: (message.created_at, message.id)
+                )
+                # Only an operator can change a setting or credential.
+                if conversation.account.kind == AccountKind.OPERATOR:
+                    message = error_message
+                else:
+                    message = DELIVERY_FAILED_MESSAGE
+                reply = await conversation.create_message(
+                    session,
+                    body=message,
+                    role=MessageRole.ASSISTANT,
+                    reply_to=newest_message,
+                )
+                return reply.id
 
 
 async def send_reply(conversation_id: str, reply_id: str) -> None:
     async with step_session() as session:
-        conversation = await session.get(Conversation, conversation_id)
-        reply = await session.get(Message, reply_id)
-        await conversation.channel.send_reply(session, conversation, reply)
+        conversation = await Conversation.get_or_none(session, conversation_id)
+        if conversation:
+            reply = await session.get(Message, reply_id)
+            await conversation.channel.send_reply(session, conversation, reply)
 
 
 async def record_failed(conversation_id: str, error_message: str) -> None:
@@ -424,7 +435,9 @@ async def acknowledge_pending(session: AsyncSession, conversation: Conversation)
 
 async def deliver_pending(session: AsyncSession, conversation: Conversation) -> None:
     await session.commit()
-    while message := await conversation.get_unanswered_message(session):
+    while await Conversation.get_or_none(session, conversation.id) and (
+        message := await conversation.get_unanswered_message(session)
+    ):
         if message.state == MessageState.PENDING:
             if await conversation.is_held(session):
                 return
@@ -449,9 +462,6 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
                             )
                             connections.append(Connection(service, row))
                 sign_ins = await list_sign_ins(session, conversation.account_id)
-            if conversation.agent:
-                # One delivery sends several turns, and each turn reads the agent again.
-                await session.refresh(conversation.agent)
             bot_id, prompt, tools = await get_agent(session, conversation, sign_ins=sign_ins)
             # The agent can change owner or turn private after the conversation began.
             if conversation.agent and not conversation.account.can_talk_to(conversation.agent):
@@ -863,6 +873,14 @@ async def finish_turn(
     numbered fields."""
     body, tool_calls, cost = await bridge.reply(conversation.id, message.id, status=status)
     Turn.record(session, conversation=conversation, message=message, status=status, cost_usd=cost)
+    if not await Conversation.get_or_none(session, conversation.id, for_share=True):
+        await conversation.end_turn(session, MessageState.CANCELLED)
+        await session.commit()
+        await get_client().delete(
+            question_key(conversation.id, message.id), blocks_key(conversation.id, message.id)
+        )
+        await reset_live_stream(conversation.id)
+        return
     state = MessageState(status["status"])
     await conversation.end_turn(session, state)
     redis = get_client()
@@ -966,11 +984,12 @@ async def report_result(session: AsyncSession, run: Run, *, result) -> str | Non
     for an answer. A run that returns nothing put its output where it belongs, such as a
     pull request that it opened; the chat still hears that it ended, so the agent keeps
     its promise to report back. Returns the conversation to deliver."""
+    # ast-grep-ignore: rule-2 -- Zero and empty text are results; None means no result.
     if result is None and (key := run.subject_key):
         # The query can flush the run, and a flush expires subject_key's SQL expression.
         subject = await run.get_subject()
         body = NO_RESULT_ON_SUBJECT_MESSAGE.format(run=run.id, key=key, **subject)
-    elif result is None:
+    elif result is None:  # ast-grep-ignore: rule-2
         body = NO_RESULT_MESSAGE.format(run=run.id)
     else:
         body = RESULT_MESSAGE.format(run=run.id, result=to_json(result, fallback=str).decode())
@@ -1018,15 +1037,16 @@ async def report_cancel(run_id: str) -> str | None:
 async def report_quota_wait(session: AsyncSession, run: Run, *, resumes_at: datetime) -> None:
     """Tell the person in the run's chat that the run waits for the usage limit, and when
     it continues, in the installation's timezone. No agent turn runs."""
-    conversation = await session.get(Conversation, run.conversation_id)
-    local_time = resumes_at.astimezone(ZoneInfo(get_settings().timezone))
-    notice = await conversation.create_message(
-        session,
-        QUOTA_WAIT_MESSAGE.format(resumes_at=local_time.strftime("%H:%M %Z")),
-        role=MessageRole.ASSISTANT,
-    )
-    await session.commit()
-    await send_assistant_message(session, conversation, notice)
+    conversation = await Conversation.get_or_none(session, run.conversation_id)
+    if conversation:
+        local_time = resumes_at.astimezone(ZoneInfo(get_settings().timezone))
+        notice = await conversation.create_message(
+            session,
+            QUOTA_WAIT_MESSAGE.format(resumes_at=local_time.strftime("%H:%M %Z")),
+            role=MessageRole.ASSISTANT,
+        )
+        await session.commit()
+        await send_assistant_message(session, conversation, notice)
 
 
 async def report_quota_resume(session: AsyncSession, run: Run) -> str | None:
@@ -1045,30 +1065,32 @@ async def report_run(session: AsyncSession, run: Run, body: str, *, outcome: str
     to deliver. When the agent no longer answers the person, Druks says ``outcome`` itself
     and no turn runs. The line names the run as a notification does, and links to it when
     the installation has an endpoint."""
-    conversation = await session.get(Conversation, run.conversation_id)
-    # The agent can change owner or turn private after the conversation began.
-    if conversation.agent and not conversation.account.can_talk_to(conversation.agent):
-        text = REFUSED_RUN_MESSAGE.format(
-            run=run.subject_key or run.kind, outcome=outcome, reason=PRIVATE_AGENT_MESSAGE
-        )
-        if link := run.get_link():
-            text += f" Open {link}"
-        message = await conversation.create_message(session, text, role=MessageRole.ASSISTANT)
-        await session.commit()
-        await send_assistant_message(session, conversation, message)
-        return
-    return await report_outcome(session, conversation.id, body)
+    conversation = await Conversation.get_or_none(session, run.conversation_id)
+    if conversation:
+        # The agent can change owner or turn private after the conversation began.
+        if conversation.agent and not conversation.account.can_talk_to(conversation.agent):
+            text = REFUSED_RUN_MESSAGE.format(
+                run=run.subject_key or run.kind, outcome=outcome, reason=PRIVATE_AGENT_MESSAGE
+            )
+            if link := run.get_link():
+                text += f" Open {link}"
+            message = await conversation.create_message(session, text, role=MessageRole.ASSISTANT)
+            await session.commit()
+            await send_assistant_message(session, conversation, message)
+            return
+        return await report_outcome(session, conversation.id, body)
 
 
 async def report_outcome(session: AsyncSession, conversation_id: str, body: str) -> str | None:
     """Keep the outcome in the chat. Returns the conversation to deliver, unless its
     channel runs no turns."""
-    conversation = await session.get(Conversation, conversation_id)
-    await conversation.create_message(session, body, is_internal=True)
-    channel = conversation.channel
-    if not channel or channel.has_turns:
-        return conversation.id
-    return
+    conversation = await Conversation.get_or_none(session, conversation_id)
+    if conversation:
+        await conversation.create_message(session, body, is_internal=True)
+        channel = conversation.channel
+        if not channel or channel.has_turns:
+            return conversation.id
+        return
 
 
 async def write_model_message(session: AsyncSession, account_id: str) -> str | None:
@@ -1105,6 +1127,41 @@ async def name_conversation(
             conversation.title = result.stdout.strip()[:80]
             await session.commit()
             await publish(conversation.id, {"type": "messages"})
+
+
+@DBOS.workflow(name=CANCEL_TURNS_WORKFLOW)
+async def cancel_turns(conversation_id: str) -> None:
+    async def cancel() -> None:
+        await publish(conversation_id, {"type": "messages"})
+        async with step_session() as session:
+            conversation = await session.get(Conversation, conversation_id)
+            message = await session.scalar(
+                select(Message)
+                .where(
+                    Message.conversation_id == conversation_id,
+                    Message.state == MessageState.DELIVERED,
+                )
+                .order_by(Message.created_at.desc(), Message.id.desc())
+                .limit(1)
+            )
+            if message:
+                with suppress(ChatSandboxGone):
+                    await cancel_turn(session, conversation, message)
+            await session.execute(
+                update(Message)
+                .where(
+                    Message.conversation_id == conversation_id,
+                    Message.state.in_(
+                        (MessageState.PENDING, MessageState.DEFERRED, MessageState.DELIVERED)
+                    ),
+                )
+                .values(state=MessageState.CANCELLED)
+            )
+
+    await DBOS.run_step_async(
+        StepOptions(name="chat.cancel_turns.cancel", retries_allowed=True, max_attempts=5),
+        cancel,
+    )
 
 
 async def cancel_turn(session: AsyncSession, conversation: Conversation, message: Message) -> None:

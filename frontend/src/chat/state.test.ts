@@ -5,6 +5,7 @@ import type { Field } from '../api/types'
 import { compareConversations, conversationReducer, formAnswer, formErrors, initialConversation, questionAnswer, replyRows, savedReplyRows, type Conversation, type ConversationAction, type Message } from './state'
 
 const conversation: Conversation = {
+  deletedAt: null,
   id: '01995a3c-0000-7000-8000-000000000001', title: 'Read the gate', source: 'web', userId: null, userName: '', createdAt: '2026-09-18T10:00:00Z',
   messageCount: 1, activeMessageId: '2',
   isPinned: false, isInternal: false, isOnboarding: false, lastMessageAt: '2026-09-18T10:00:00Z', agentId: null, agentName: null,

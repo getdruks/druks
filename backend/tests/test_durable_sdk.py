@@ -11,6 +11,7 @@ import psycopg
 import pytest
 from conftest import capture_spans, make_agent_result, reset_tracing
 from dbos import DBOS, DBOSClient
+from dbos import error as dbos_error
 from dbos._error import DBOSQueueDeduplicatedError
 from druks import exceptions, registry
 from druks.accounts.context import (
@@ -30,7 +31,12 @@ from druks.apps import App
 from druks.browser.enums import BrowserSessionPayloadFormat, BrowserSessionStatus
 from druks.browser.exceptions import BrowserSessionSignedOutError
 from druks.browser.models import StoredBrowserSession
-from druks.chat.constants import CANCELLED_MESSAGE, CONVERSATION_HEADER, SKIPPED_MESSAGE
+from druks.chat.constants import (
+    CANCELLED_MESSAGE,
+    CONVERSATION_HEADER,
+    POST_CANCEL_WORKFLOW,
+    SKIPPED_MESSAGE,
+)
 from druks.chat.dependencies import current_conversation
 from druks.chat.models import Conversation, Message, Reminder
 from druks.database import configure_session, get_session, session_scope
@@ -2555,14 +2561,16 @@ async def test_a_person_makes_their_schedule_in_a_chat_and_only_they_change_it(
     assert resumed_in_dbos["status"] == "ACTIVE"
     assert not await DBOS.get_schedule_async(name)
     async with get_session(runtime.engine) as session:
-        assert not await session.get(Schedule, schedule_id)
+        assert (await session.get(Schedule, schedule_id)).deleted_at
+        assert not await Schedule.get_or_none(session, schedule_id)
 
 
 async def test_an_admin_stops_another_persons_schedule(runtime):
     api = FastAPI(dependencies=[Depends(request_session)])
     api.include_router(schedules_router)
     schedule = await _make_schedule(runtime)
-    await apply_schedule(schedule)
+    async with session_scope(runtime.engine) as session:
+        await apply_schedule(session, schedule)
     async with get_session(runtime.engine) as session:
         admin = Account(username="admin@example.com", role=Role.ADMIN)
         session.add(admin)
@@ -2587,7 +2595,8 @@ async def test_deleting_an_agent_stops_the_schedules_set_in_its_conversations(ru
         owner = await session.get(Account, owner_id)
         agent = await Agent.create(session, owner=owner, name="Payments scanner", **AGENT)
     schedule = await _make_schedule(runtime, agent_id=agent.id)
-    await apply_schedule(schedule)
+    async with session_scope(runtime.engine) as session:
+        await apply_schedule(session, schedule)
     assert await DBOS.get_schedule_async(schedule.schedule_name)
     api.dependency_overrides[current_session_account] = lambda: owner
 
@@ -2598,7 +2607,7 @@ async def test_deleting_an_agent_stops_the_schedules_set_in_its_conversations(ru
     assert not await DBOS.get_schedule_async(schedule.schedule_name)
 
 
-async def test_a_run_finishes_after_its_chat_is_deleted_with_its_agent(runtime, declared_workflows):
+async def test_a_run_stops_after_its_chat_is_deleted_with_its_agent(runtime, declared_workflows):
     class ChatRun(Workflow):
         async def run_multistep(self) -> None:
             await DBOS.recv_async("finish")
@@ -2622,4 +2631,144 @@ async def test_a_run_finishes_after_its_chat_is_deleted_with_its_agent(runtime, 
     await DBOS.send_async(workflow_id, "done", topic="finish")
 
     handle = await DBOS.retrieve_workflow_async(workflow_id)
-    await asyncio.wait_for(handle.get_result(), timeout=15)
+    with pytest.raises(dbos_error.DBOSAwaitedWorkflowCancelledError):
+        await asyncio.wait_for(handle.get_result(), timeout=15)
+    report = await DBOS.retrieve_workflow_async(f"{POST_CANCEL_WORKFLOW}:{workflow_id}")
+    await asyncio.wait_for(report.get_result(), timeout=15)
+    async with get_session(runtime.engine) as session:
+        run = await session.get(Run, workflow_id)
+        assert run.state == RunState.CANCELLED
+        assert run.conversation_id == conversation.id
+        assert (await session.get(Conversation, conversation.id)).deleted_at
+        assert (
+            await session.scalar(
+                select(func.count())
+                .select_from(Message)
+                .where(Message.conversation_id == conversation.id)
+            )
+            == 1
+        )
+
+
+async def test_a_stale_schedule_cannot_be_applied_after_stop(runtime):
+    schedule = await _make_schedule(runtime)
+    async with session_scope(runtime.engine) as session:
+        await apply_schedule(session, schedule)
+    async with session_scope(runtime.engine) as session:
+        await (await Schedule.get_or_none(session, schedule.id)).stop(session)
+    assert not schedule.deleted_at
+    async with session_scope(runtime.engine) as session:
+        with pytest.raises(exceptions.ValidationError, match="schedule was deleted"):
+            await apply_schedule(session, schedule)
+    assert not await DBOS.get_schedule_async(schedule.schedule_name)
+
+
+async def test_agent_deletion_waits_for_a_new_chat_then_marks_it(runtime):
+    owner_id = await _get_or_create_account_id(runtime.engine, "op@example.com")
+    async with session_scope(runtime.engine) as session:
+        agent = await Agent.create(
+            session, owner=await session.get(Account, owner_id), name="Review admission", **AGENT
+        )
+    started = asyncio.Event()
+
+    async def delete_agent():
+        async with session_scope(runtime.engine) as session:
+            deleting = await Agent.get(session, id=agent.id)
+            started.set()
+            await deleting.delete()
+
+    async with session_scope(runtime.engine) as session:
+        conversation = await Conversation.create(
+            session, account_id=owner_id, body="Review", agent_id=agent.id
+        )
+        deletion = asyncio.create_task(delete_agent())
+        await started.wait()
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(asyncio.shield(deletion), timeout=0.1)
+    await asyncio.wait_for(deletion, timeout=15)
+    async with get_session(runtime.engine) as session:
+        assert (await session.get(Conversation, conversation.id)).deleted_at
+        with pytest.raises(PermissionDenied, match="agent was deleted"):
+            await Conversation.create(session, account_id=owner_id, body="Again", agent_id=agent.id)
+
+
+async def test_a_run_start_waits_for_chat_deletion_then_refuses(runtime, declared_workflows):
+    class DeletedChatRun(Workflow):
+        async def run_multistep(self) -> None:
+            raise AssertionError("A deleted chat must start no run")
+
+    owner_id = await _get_or_create_account_id(runtime.engine, "op@example.com")
+    async with session_scope(runtime.engine) as session:
+        agent = await Agent.create(
+            session, owner=await session.get(Account, owner_id), name="Run admission", **AGENT
+        )
+        conversation = await Conversation.create(
+            session, account_id=owner_id, body="Review", agent_id=agent.id
+        )
+    started = asyncio.Event()
+
+    async def start_run():
+        reset = current_conversation_id.set(conversation.id)
+        try:
+            started.set()
+            await DeletedChatRun.start(subject=None, account_id=owner_id)
+        finally:
+            current_conversation_id.reset(reset)
+
+    async with session_scope(runtime.engine) as session:
+        await (await Agent.get(session, id=agent.id)).delete()
+        start = asyncio.create_task(start_run())
+        await started.wait()
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(asyncio.shield(start), timeout=0.1)
+    with pytest.raises(PermissionDenied, match="agent was deleted"):
+        await asyncio.wait_for(start, timeout=15)
+    async with get_session(runtime.engine) as session:
+        assert not await session.scalar(select(Run).where(Run.conversation_id == conversation.id))
+
+
+async def test_a_stale_agent_edit_waits_for_deletion_then_refuses(runtime):
+    async with session_scope(runtime.engine) as session:
+        owner = Account(username="edit-admin@example.com", role=Role.ADMIN)
+        session.add(owner)
+        await session.flush()
+        owner_id = owner.id
+        agent = await Agent.create(session, owner=owner, name="Edit admission", **AGENT)
+    ready = asyncio.Event()
+    deleted = asyncio.Event()
+
+    async def edit_agent():
+        async with session_scope(runtime.engine) as session:
+            stale = await Agent.get(session, id=agent.id)
+            editor = await session.get(Account, owner_id)
+            ready.set()
+            await deleted.wait()
+            await stale.replace(
+                session,
+                editor=editor,
+                owner_id=owner_id,
+                name=agent.name,
+                channel_id="C2",
+                picture=None,
+                **AGENT,
+            )
+
+    edit = asyncio.create_task(edit_agent())
+    await ready.wait()
+    async with session_scope(runtime.engine) as session:
+        await (await Agent.get(session, id=agent.id)).delete()
+        deleted.set()
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(asyncio.shield(edit), timeout=0.1)
+    with pytest.raises(exceptions.ObjectNotFound, match="agent"):
+        await asyncio.wait_for(edit, timeout=15)
+    async with session_scope(runtime.engine) as session:
+        assert not (await session.get(Agent, agent.id)).channel_id
+        replacement = await Agent.create(
+            session,
+            owner=await session.get(Account, owner_id),
+            name=agent.name,
+            channel_id="C2",
+            **AGENT,
+        )
+        assert replacement.channel_id == "C2"

@@ -55,9 +55,12 @@ async def send_notification(notification_id: str) -> None:
             channel, conversation = await get_channel(session, notification)
             # An account that reads the channel nowhere gets no message: the bell has the
             # notification.
-            message_id = await channel.post_buttons(
-                session, conversation=conversation, notification=notification
-            )
+            if channel and not (conversation and conversation.deleted_at):
+                message_id = await channel.post_buttons(
+                    session, conversation=conversation, notification=notification
+                )
+            else:
+                return
         # Kept so that Druks can close the message when its question ends without a click,
         # and so that a chat's agent knows its question in the thread as its own.
         async with step_session() as session:
@@ -97,7 +100,11 @@ async def send_status(notification_id: str) -> None:
     ):
         status = await session.get(Notification, notification_id)
         channel, conversation = await get_channel(session, status)
-        if channel and channel.has_editable_status:
+        if (
+            channel
+            and channel.has_editable_status
+            and (status.message_id or not (conversation and conversation.deleted_at))
+        ):
             stack = await status.draw(await session.get(Run, status.run_id))
             if message_id := await channel.show_status(
                 session,
@@ -163,9 +170,8 @@ async def queue_send(session: AsyncSession, notification: Notification) -> None:
 async def get_channel(
     session: AsyncSession, notification: Notification
 ) -> "tuple[type[Channel] | None, Conversation | None]":
-    """The channel that posts the notification, and the conversation that it posts in. A
-    notification with no conversation goes to its account, through the channel that posts
-    the notifications of accounts."""
+    """The destination of a notification, including a deleted chat whose posted message
+    still needs an edit. A notification with no conversation goes to its account."""
     if notification.conversation_id:
         conversation = await session.get(Conversation, notification.conversation_id)
         return conversation.channel, conversation
@@ -229,4 +235,5 @@ async def remove_buttons(session: AsyncSession, notification: Notification) -> N
     """Take the buttons off the notification's posted message, and say that its question
     is closed. The channel that posted the message edits it."""
     channel, conversation = await get_channel(session, notification)
-    await channel.remove_buttons(session, conversation=conversation, notification=notification)
+    if channel:
+        await channel.remove_buttons(session, conversation=conversation, notification=notification)

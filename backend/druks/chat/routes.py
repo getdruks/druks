@@ -122,12 +122,13 @@ async def create_conversation(
 )
 async def get_conversation(
     conversation_id: str, session: SessionDep, account: Account = Depends(current_session_account)
-) -> Conversation:
+) -> ConversationDetailResponse:
     conversation = await Conversation.get_for_account(session, conversation_id, account)
     if not conversation:
         raise HTTPException(404, "Conversation not found.")
-    await session.refresh(conversation, ["messages"])
-    return conversation
+    if not conversation.deleted_at:
+        await session.refresh(conversation, ["messages"])
+    return ConversationDetailResponse.from_conversation(conversation)
 
 
 @router.get(
@@ -139,7 +140,7 @@ async def list_active_runs(
     conversation_id: str, session: SessionDep, account: Account = Depends(current_session_account)
 ) -> list[ActiveRunResponse]:
     conversation = await Conversation.get_for_account(session, conversation_id, account)
-    if not conversation:
+    if not conversation or conversation.deleted_at:
         raise HTTPException(404, "Conversation not found.")
     return await list_active_runs_for_conversation(session, conversation.id)
 
@@ -153,7 +154,7 @@ async def list_statuses(
     conversation_id: str, session: SessionDep, account: Account = Depends(current_session_account)
 ) -> list[RunStatusResponse]:
     conversation = await Conversation.get_for_account(session, conversation_id, account)
-    if not conversation:
+    if not conversation or conversation.deleted_at:
         raise HTTPException(404, "Conversation not found.")
     statuses = []
     for status, run in await Notification.list_statuses(session, conversation.id):
@@ -182,7 +183,7 @@ async def set_conversation_pinned(
     account: Account = Depends(current_session_account),
 ) -> Conversation:
     conversation = await Conversation.get_for_account(session, conversation_id, account)
-    if not conversation:
+    if not conversation or conversation.deleted_at:
         raise HTTPException(404, "Conversation not found.")
     conversation.is_pinned = is_pinned
     await session.commit()
@@ -203,7 +204,7 @@ async def create_message(
     account: Account = Depends(current_session_account),
 ) -> Message:
     conversation = await Conversation.get_for_account(session, conversation_id, account)
-    if not conversation:
+    if not conversation or conversation.deleted_at:
         raise HTTPException(404, "Conversation not found.")
     if not body.strip():
         raise HTTPException(422, "Write a message.")
@@ -229,7 +230,7 @@ async def retry_message(
     account: Account = Depends(current_session_account),
 ) -> Message:
     conversation = await Conversation.get_for_account(session, conversation_id, account)
-    if not conversation:
+    if not conversation or conversation.deleted_at:
         raise HTTPException(404, "Conversation not found.")
     original_message = await conversation.get_message(session, message_id)
     if not original_message:
@@ -264,7 +265,7 @@ async def cancel(
     account: Account = Depends(current_session_account),
 ) -> None:
     conversation = await Conversation.get_for_account(session, conversation_id, account)
-    if not conversation:
+    if not conversation or conversation.deleted_at:
         raise HTTPException(404, "Conversation not found.")
     message = await conversation.get_message(session, message_id)
     if not message:
@@ -286,7 +287,9 @@ async def read_thread(session: SessionDep) -> list[dict]:
         raise HTTPException(
             409, "This tool reads a channel conversation's thread. Call it from one."
         )
-    conversation = await session.get(Conversation, conversation_id)
+    conversation = await Conversation.get_or_none(session, conversation_id)
+    if not conversation:
+        raise HTTPException(404, "Conversation not found.")
     if not conversation.channel:
         raise HTTPException(409, "A web conversation has no thread.")
     try:
@@ -307,7 +310,9 @@ async def read_file(session: SessionDep, file_id: str) -> dict:
         raise HTTPException(
             409, "This tool reads a channel conversation's thread. Call it from one."
         )
-    conversation = await session.get(Conversation, conversation_id)
+    conversation = await Conversation.get_or_none(session, conversation_id)
+    if not conversation:
+        raise HTTPException(404, "Conversation not found.")
     if not conversation.channel:
         raise HTTPException(409, "A web conversation has no thread.")
     try:
@@ -343,7 +348,9 @@ async def require_tag(
         raise HTTPException(
             409, "This tool sets a channel conversation's thread. Call it from one."
         )
-    conversation = await session.get(Conversation, conversation_id)
+    conversation = await Conversation.get_or_none(session, conversation_id)
+    if not conversation:
+        raise HTTPException(404, "Conversation not found.")
     if not conversation.thread_id:
         raise HTTPException(409, "This conversation has no thread. Every message reaches you.")
     await conversation.set_tag_required(session, is_required)
@@ -400,7 +407,9 @@ async def ask(
     conversation_id = current_conversation_id.get()
     if not conversation_id:
         raise HTTPException(409, "This tool asks in a conversation. Call it from one.")
-    conversation = await session.get(Conversation, conversation_id)
+    conversation = await Conversation.get_or_none(session, conversation_id)
+    if not conversation:
+        raise HTTPException(404, "Conversation not found.")
     message = await conversation.get_unanswered_message(session)
     if not message or message.state != MessageState.DELIVERED:
         raise HTTPException(409, "No turn runs in this conversation. Call it during a turn.")
@@ -455,7 +464,9 @@ async def show(
     conversation_id = current_conversation_id.get()
     if not conversation_id:
         raise HTTPException(409, "This tool shows blocks in a conversation. Call it from one.")
-    conversation = await session.get(Conversation, conversation_id)
+    conversation = await Conversation.get_or_none(session, conversation_id)
+    if not conversation:
+        raise HTTPException(404, "Conversation not found.")
     message = await conversation.get_unanswered_message(session)
     if not message or message.state != MessageState.DELIVERED:
         raise HTTPException(409, "No turn runs in this conversation. Call it during a turn.")
@@ -500,7 +511,9 @@ async def start_conversation(
     conversation_id = current_conversation_id.get()
     if not conversation_id:
         raise HTTPException(409, "Call this tool from a chat with the Bot's number.")
-    conversation = await session.get(Conversation, conversation_id)
+    conversation = await Conversation.get_or_none(session, conversation_id)
+    if not conversation:
+        raise HTTPException(404, "Conversation not found.")
     if not conversation.channel:
         raise HTTPException(409, "A web conversation has no number to start a chat on.")
     try:
@@ -556,7 +569,7 @@ async def create_reminder(
     if not conversation_id:
         raise HTTPException(422, "This call comes from no chat. Give conversation_id.")
     conversation = await Conversation.get_for_account(session, conversation_id, account)
-    if not conversation:
+    if not conversation or conversation.deleted_at:
         raise HTTPException(404, "Conversation not found. Choose one from chat_list_conversations.")
     try:
         reminder = Reminder.create(

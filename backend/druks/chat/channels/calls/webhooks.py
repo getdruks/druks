@@ -61,7 +61,7 @@ async def get_call(session: AsyncSession, token: str) -> Conversation | None:
     """The call that a valid token names, until the token expires."""
     claim, _, signature = token.rpartition(".")
     conversation_id, _, expires_at = claim.partition(".")
-    conversation = await session.get(Conversation, conversation_id)
+    conversation = await Conversation.get_or_none(session, conversation_id)
     if (
         conversation
         and conversation.source == ConversationSource.CALL
@@ -181,6 +181,7 @@ class CallsEvents(Webhook):
             Conversation.connection_id == self.conversation.connection_id,
             Conversation.user_id == self.conversation.user_id,
             Conversation.id != self.conversation.id,
+            Conversation.deleted_at.is_(None),
         )
 
     async def list_earlier_lines(self, session: AsyncSession) -> list[dict]:
