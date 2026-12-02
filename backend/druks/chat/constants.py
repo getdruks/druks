@@ -41,9 +41,16 @@ WELCOME_MESSAGE = (
     "one first.\n\nLook around any time. This conversation stays pinned in Chat, so you can "
     "pick up where you left off."
 )
+TEAMMATE_WELCOME_MESSAGE = (
+    "Welcome to Druks. Your team set up Druks already:\n\n{services}{apps}- Your team shares "
+    "its instructions and default models with you.\n\nChoose the model that your agents run "
+    "on. Then we choose a first job."
+)
 MODEL_CARD_PAGE = "/chat/model"
 # Connect a model, choose a first job, connect its tools, and start a first run.
 ONBOARDING_STEPS = 4
+# A teammate chooses a model and a first job.
+TEAMMATE_ONBOARDING_STEPS = 2
 # Druks writes this in Set up Druks when the Chat Bot has a credential for the person.
 # Its turn is the agent's first reply there, on that model.
 MODEL_MESSAGE = (

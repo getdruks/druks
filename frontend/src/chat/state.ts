@@ -1,6 +1,6 @@
 import type { PlanEntry, SessionNotification, SessionUpdate, ToolCall } from '@agentclientprotocol/sdk'
 
-import type { Block, Field, FileSummary } from '../api/types'
+import type { Account, Block, Field, FileSummary } from '../api/types'
 
 export interface ConversationSummary {
   id: string
@@ -118,8 +118,13 @@ export type ConversationAction =
 
 export const initialConversation: ConversationState = { conversation: null, turns: {}, turnCosts: {}, error: null }
 
-/** The steps of Set up Druks, in order. Druks counts the steps that are done. */
-export const onboardingSteps = ['Connect a model', 'Choose a first job', 'Connect your tools', 'Start a first run']
+/** The steps of Set up Druks, in order. Druks counts the steps that are done. A teammate
+ * comes after the team set up Druks, so their steps are fewer. */
+export function onboardingSteps(account: Account): string[] {
+  return account.isDefault
+    ? ['Connect a model', 'Choose a first job', 'Connect your tools', 'Start a first run']
+    : ['Choose a model', 'Choose a first job']
+}
 
 // A channel's conversation can have no title. Then the page shows the person's name. A
 // schedule's conversation holds the reports of the schedules of its room.

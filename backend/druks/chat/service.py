@@ -76,7 +76,6 @@ from .constants import (
     NO_RESULT_MESSAGE,
     NO_RESULT_ON_SUBJECT_MESSAGE,
     ONBOARDING_PROMPT,
-    ONBOARDING_STEPS,
     POST_CANCEL_WORKFLOW,
     QUOTA_RESUMED_MESSAGE,
     QUOTA_WAIT_MESSAGE,
@@ -178,7 +177,8 @@ async def get_agent(
     if conversation.agent:
         prompt = f"{prompt}\n\n{conversation.agent.instructions}"
     if conversation.kind == ConversationKind.ONBOARDING:
-        prompt = f"{prompt}\n\n{await render_prompt(ONBOARDING_PROMPT)}"
+        instruction = await render_prompt(ONBOARDING_PROMPT, account=conversation.account)
+        prompt = f"{prompt}\n\n{instruction}"
     return bot.id, f"{prompt}\n\n{INTERNAL_MESSAGES_PROMPT}", get_agent_tools(conversation)
 
 
@@ -1157,7 +1157,8 @@ async def write_model_message(session: AsyncSession, account_id: str) -> str | N
             billing = await SettingsOverride.agent_billing(session, bot.id, settings=settings)
             if (
                 not message
-                and await onboarding.get_onboarding_steps_done(session) < ONBOARDING_STEPS
+                and await onboarding.get_onboarding_steps_done(session)
+                < onboarding.onboarding_steps
                 and await has_credential(session, model.value, billing.value, account_id=account_id)
             ):
                 message = await onboarding.create_message(
