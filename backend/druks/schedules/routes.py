@@ -1,9 +1,11 @@
+import asyncio
 from typing import Annotated
 
+from dbos import DBOS
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Request
 
 from druks.accounts.context import current_conversation_id
-from druks.accounts.dependencies import current_account
+from druks.accounts.dependencies import current_account, current_session_account
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
 from druks.chat.models import Conversation
@@ -24,7 +26,9 @@ async def require_schedule_stopper(
     request for an unknown schedule."""
     schedule = await session.get(Schedule, request.path_params["schedule_id"])
     if schedule and not account.can_stop(schedule):
-        raise PermissionDenied("Only the schedule's owner or an admin can stop it.")
+        raise PermissionDenied(
+            "Only the schedule's owner or an admin can pause, resume, or stop it."
+        )
 
 
 @router.post(
@@ -52,7 +56,7 @@ async def create_schedule(
         ),
     ] = "",
     account: Account = Depends(current_account),
-) -> Schedule:
+) -> ScheduleResponse:
     """Call one of your tools again and again on a cron, as the person in this chat. For
     example, schedule a tool that starts a run. When none of your tools does the task,
     schedule chat_run_instruction with the task in words. Each call goes through the same
@@ -82,7 +86,8 @@ async def create_schedule(
     await apply_schedule(schedule)
     await session.commit()
     await session.refresh(schedule)
-    return schedule
+    states = await Schedule.list_enabled([schedule])
+    return ScheduleResponse.from_schedule(schedule, is_enabled=states[schedule.schedule_name])
 
 
 @router.get(
@@ -94,10 +99,15 @@ async def create_schedule(
 )
 async def list_schedules(
     session: SessionDep, account: Account = Depends(current_account)
-) -> list[Schedule]:
+) -> list[ScheduleResponse]:
     """Your schedules, newest first: each one's conversation, tool, arguments, cron, and
-    next time."""
-    return await Schedule.list_for_account(session, account.id)
+    whether it is enabled. Only an enabled schedule has a next time."""
+    schedules = await Schedule.list_for_account(session, account.id)
+    states = await Schedule.list_enabled(schedules)
+    return [
+        ScheduleResponse.from_schedule(schedule, is_enabled=states[schedule.schedule_name])
+        for schedule in schedules
+    ]
 
 
 @router.put(
@@ -118,7 +128,7 @@ async def change_schedule(
     ],
     cron: Annotated[str, Body(description="A cron for when to call, local time.")],
     account: Account = Depends(current_account),
-) -> Schedule:
+) -> ScheduleResponse:
     """Change one of your schedules. Give all three: the tool, its arguments, and the cron.
     They replace the old ones."""
     schedule = await Schedule.get_for_account(session, schedule_id, account.id)
@@ -133,7 +143,8 @@ async def change_schedule(
     await apply_schedule(schedule)
     await session.commit()
     await session.refresh(schedule)
-    return schedule
+    states = await Schedule.list_enabled([schedule])
+    return ScheduleResponse.from_schedule(schedule, is_enabled=states[schedule.schedule_name])
 
 
 @router.delete(
@@ -153,3 +164,24 @@ async def stop_schedule(
         raise HTTPException(404, "Schedule not found. Choose one from list_schedules.")
     await schedule.stop(session)
     await session.commit()
+
+
+@router.patch(
+    "/{schedule_id}",
+    dependencies=[Depends(current_session_account), Depends(require_schedule_stopper)],
+)
+async def set_schedule_enabled(
+    session: SessionDep,
+    schedule_id: str,
+    is_enabled: bool = Body(..., embed=True, alias="isEnabled"),
+) -> dict[str, bool]:
+    schedule = await session.get(Schedule, schedule_id)
+    if not schedule:
+        raise HTTPException(404, "Schedule not found. Reload the agent page.")
+    if not await DBOS.get_schedule_async(schedule.schedule_name):
+        raise HTTPException(
+            409, "The schedule is missing from DBOS. Delete it and create it again in Chat."
+        )
+    action = DBOS.resume_schedule if is_enabled else DBOS.pause_schedule
+    await asyncio.to_thread(action, schedule.schedule_name)
+    return {"isEnabled": is_enabled}

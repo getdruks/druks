@@ -1,3 +1,4 @@
+import logging
 from typing import ClassVar
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -7,6 +8,9 @@ from druks.chat.models import Conversation, Message
 from druks.notifications.models import Notification
 from druks.registry import channel_registry
 from druks.services import Service
+from druks.services.exceptions import ServiceNotConnectedError
+
+logger = logging.getLogger(__name__)
 
 
 class Channel:
@@ -44,6 +48,39 @@ class Channel:
     async def get_prompt_context(cls, session: AsyncSession, conversation: Conversation) -> dict:
         """Facts about where the conversation lives, for the Bot's prompt."""
         return {}
+
+    @classmethod
+    async def list_conversation_rooms(cls, conversations: list[Conversation]) -> dict[str, str]:
+        """Room names by conversation id. Direct conversations have no room."""
+        return {}
+
+    @staticmethod
+    async def list_room_names(conversations: list[Conversation]) -> dict[str, str]:
+        """The room names available at this read, grouped by channel."""
+        names = {}
+        for channel in channel_registry.all():
+            found = [
+                conversation
+                for conversation in conversations
+                if conversation.source == channel.name
+            ]
+            if channel.has_room_messaging:
+                names.update(
+                    {
+                        conversation.id: conversation.title
+                        for conversation in found
+                        if conversation.is_internal
+                    }
+                )
+                found = [conversation for conversation in found if not conversation.is_internal]
+            if found:
+                try:
+                    names.update(await channel.list_conversation_rooms(found))
+                except ServiceNotConnectedError:
+                    pass
+                except Exception:
+                    logger.warning("Could not read room names for %s", channel.name, exc_info=True)
+        return names
 
     @classmethod
     async def send_reply(

@@ -124,6 +124,8 @@ class Run(Base):
             name="durable_runs_conversation_id_fkey",
         )
     )
+    # Stopping a schedule must not erase the origin of its runs.
+    schedule_id: Mapped[str | None] = mapped_column(default=None)
     # The run's agent calls in execution order. Never lazy-loaded: the reads
     # that hand a row to the status or timeline eager-load them in one query.
     agent_calls: Mapped[list["AgentCall"]] = relationship(
@@ -175,6 +177,7 @@ class Run(Base):
         kind: str,
         account_id: str,
         conversation_id: str | None = None,
+        schedule_id: str | None = None,
     ) -> None:
         # Idempotent: a scheduled run creates its row inside the (replayable) body,
         # and a start that races its own retry must not double-insert.
@@ -185,6 +188,7 @@ class Run(Base):
                 kind=kind,
                 account_id=account_id,
                 conversation_id=conversation_id,
+                schedule_id=schedule_id,
             )
             .on_conflict_do_nothing()
         )
@@ -259,10 +263,13 @@ class Run(Base):
         agent_id: str,
         *,
         kinds: Sequence[str],
-        limit: int,
+        limit: int | None = None,
+        before: str | None = None,
+        waiting_for: Account | None = None,
     ) -> list["Run"]:
-        """The runs that the agent's conversations started, newest first, each with its
-        agent calls. ``kinds`` keeps the runs of those workflows."""
+        """Runs of the given kinds in the agent's conversations, newest first, with calls.
+        ``before`` excludes that run and newer ones. ``waiting_for`` keeps current runs
+        that need that account's answer. Without ``limit``, return every matching run."""
         # The chat models import the durable package, so this import cannot be at the top.
         from druks.chat.models import Conversation  # noqa: PLC0415
 
@@ -271,10 +278,34 @@ class Run(Base):
             .join(Conversation, Conversation.id == cls.conversation_id)
             .where(Conversation.agent_id == agent_id, cls.kind.in_(kinds))
             .order_by(cls.created_at.desc(), cls.id.desc())
-            .limit(limit)
             .options(selectinload(cls.agent_calls))
         )
+        if before:
+            cursor = select(cls.created_at).where(cls.id == before).scalar_subquery()
+            stmt = stmt.where(tuple_(cls.created_at, cls.id) < tuple_(cursor, before))
+        if waiting_for:
+            current = cls.get_open_subjects(kinds=kinds, include_subjectless=True)
+            current = current.with_only_columns(current.selected_columns.run_id).order_by(None)
+            stmt = stmt.where(cls.id.in_(current), cls.needs_answer_from(waiting_for))
+        if limit:
+            stmt = stmt.limit(limit)
         return list(await session.scalars(stmt))
+
+    @classmethod
+    def needs_answer_from(cls, account: Account) -> sqlalchemy.ColumnElement:
+        """The Dashboard's waiting rule, including unattended work of the default account."""
+        approver = cls.input_request["approver"].as_string()
+        return sqlalchemy.and_(
+            cls.state == RunState.PARKED,
+            cls.input_requested_at.is_not(None),
+            cls.input_request["presentation"].as_string() != "",
+            sqlalchemy.case(
+                (approver.is_not(None), approver == account.username),
+                else_=cls.account_id.in_(
+                    select(Account.id).where((Account.id == account.id) | Account.is_default)
+                ),
+            ),
+        )
 
     @classmethod
     async def get_latest_for_subject(
@@ -609,6 +640,7 @@ class Run(Base):
                 kind=self.kind,
                 account_id=self.account_id,
                 conversation_id=self.conversation_id,
+                schedule_id=self.schedule_id,
             )
             # The fork reuses the steps that reported, so it takes their status message.
             options: EnqueueOptions = {

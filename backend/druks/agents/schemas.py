@@ -45,10 +45,6 @@ class AgentResponse(Schema):
     picture: FileSummary | None
 
 
-class AgentCostResponse(Schema):
-    cost_usd: float
-
-
 class AgentPayerResponse(Schema):
     model_config = ConfigDict(from_attributes=True)
 

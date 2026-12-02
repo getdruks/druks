@@ -26,7 +26,7 @@ from druks.browser.constants import BROWSER_TOOLS
 from druks.chat.channels.whatsapp.constants import WAHA_AUDIENCE
 from druks.chat.constants import CONVERSATION_HEADER, REFUSED_MESSAGE
 from druks.chat.enums import ConversationSource, MessageRole
-from druks.chat.models import Conversation, Message, Reminder
+from druks.chat.models import Conversation, Message
 from druks.contrib.software_factory.app import SoftwareFactory
 from druks.contrib.software_factory.models import Project, ProjectRepo, Ticket
 from druks.contrib.software_factory.ticketing.base import Tracker
@@ -44,12 +44,15 @@ from druks.settings import Urls
 from druks.teams.models import Team
 from druks.testing import asgi_client, configure_app_for_test, make_settings
 from druks.usage.models import UsageScrape
+from druks.workflows import Workflow
 from druks_field_notes.models import Note
 from fastapi import APIRouter, FastAPI
 from fastmcp.client import Client
 from fastmcp.client.transports import StreamableHttpTransport
 from sqlalchemy import select
 from starlette.routing import Route
+
+_START_WORKFLOW = Workflow.start.__func__
 
 _IN_APP_ASK = {
     "presentation": "in_app",
@@ -565,6 +568,7 @@ async def test_claims_resolve_the_calling_account(app, druks_db):
     async with live(app), _client(app, their_token) as client:
         usage = (await client.call_tool("get_usage", {})).structured_content
     codex = next(provider for provider in usage["providers"] if provider["id"] == "openai")
+    # ast-grep-ignore: rule-2 — zero means an exhausted quota, not an absent scrape.
     assert codex["fiveHourPercentLeft"] is None
 
 
@@ -917,26 +921,27 @@ async def test_a_schedule_calls_its_tool_as_its_owner_from_its_chat(
     app, account, druks_db, monkeypatch
 ):
     _call_schedules_in_process(app, monkeypatch)
+    monkeypatch.setattr(Workflow, "start", classmethod(_START_WORKFLOW))
     conversation = await Conversation.create(druks_db, account_id=account.id, body="Nudge me")
     schedule = await Schedule.create(
         druks_db,
         account=account,
         conversation_id=conversation.id,
-        tool="chat_create_reminder",
-        arguments={"body": "Stand up", "delay_seconds": 60},
+        tool="chat_run_instruction",
+        arguments={"instruction": "Check the release"},
         cron="0 9 * * *",
-        tool_names=["chat_create_reminder"],
+        tool_names=["chat_run_instruction"],
     )
     await druks_db.commit()
 
     async with live(app):
         await call_tool(schedule.id)
 
-    [reminder] = await druks_db.scalars(select(Reminder))
-    assert (reminder.conversation_id, reminder.account_id, reminder.body) == (
+    [run] = await druks_db.scalars(select(Run))
+    assert (run.conversation_id, run.account_id, run.schedule_id) == (
         conversation.id,
         account.id,
-        "Stand up",
+        schedule.id,
     )
 
 
@@ -986,7 +991,7 @@ async def test_a_schedule_whose_agent_no_longer_answers_its_owner_says_why(accou
     )
     await druks_db.commit()
 
-    assert await report_skip(schedule.id, PRIVATE_AGENT_MESSAGE) is None
+    assert not await report_skip(schedule.id, PRIVATE_AGENT_MESSAGE)
     notice = await druks_db.scalar(
         select(Message).where(
             Message.conversation_id == conversation.id, Message.role == MessageRole.ASSISTANT

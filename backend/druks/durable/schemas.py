@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import TYPE_CHECKING, Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Literal
 
 from pydantic import (
     AliasPath,
@@ -102,10 +102,16 @@ class RunResponse(Schema):
     gate: str | None = None
     # The structured ask the parked run declared at ``Gate.wait(input_request=…)`` —
     # set while the run is PARKED, cleared on resume. Presence = "needs you".
-    input_request: dict[str, Any] | None = None
+    input_request: dict | None = None
     created_at: datetime
     updated_at: datetime
     account_username: str
+    approver: str | None = None
+    instruction: str | None = None
+    source: str | None = None
+    room: str | None = None
+    schedule_id: str | None = None
+    schedule_cron: str | None = None
     agent_calls: list[AgentCallResponse] = Field(default_factory=list)
 
     @classmethod
@@ -113,7 +119,11 @@ class RunResponse(Schema):
         cls,
         run: "Run",
         *,
-        input_request: dict[str, Any] | None,
+        input_request: dict | None,
+        instruction: str | None = None,
+        source: str | None = None,
+        room: str | None = None,
+        schedule_cron: str | None = None,
     ) -> "RunResponse":
         return cls(
             id=run.id,
@@ -128,8 +138,19 @@ class RunResponse(Schema):
             created_at=run.created_at,
             updated_at=run.updated_at,
             account_username=run.account.username,
+            approver=(run.input_request or {}).get("approver"),
+            instruction=instruction,
+            source=source,
+            room=room,
+            schedule_id=run.schedule_id,
+            schedule_cron=schedule_cron,
             agent_calls=[AgentCallResponse.model_validate(call) for call in run.agent_calls],
         )
+
+
+class RunPageResponse(Schema):
+    runs: list[RunResponse]
+    next_cursor: str | None
 
 
 class ActiveRunResponse(Schema):

@@ -3,7 +3,6 @@ from datetime import datetime
 from pydantic import ConfigDict
 
 from druks.accounts.schemas import AccountResponse
-from druks.api.schemas import ScheduledRun
 from druks.schemas import Schema
 
 from .models import Schedule
@@ -17,7 +16,20 @@ class ScheduleResponse(Schema):
     tool: str
     arguments: dict
     cron: str
-    next_run_at: datetime
+    next_run_at: datetime | None
+    is_enabled: bool
+
+    @classmethod
+    def from_schedule(cls, schedule: Schedule, *, is_enabled: bool) -> "ScheduleResponse":
+        return cls(
+            id=schedule.id,
+            conversation_id=schedule.conversation_id,
+            tool=schedule.tool,
+            arguments=schedule.arguments,
+            cron=schedule.cron,
+            next_run_at=schedule.next_run_at if is_enabled else None,
+            is_enabled=is_enabled,
+        )
 
 
 class AgentScheduleUsageResponse(Schema):
@@ -29,26 +41,35 @@ class AgentScheduleUsageResponse(Schema):
     account: AccountResponse
 
 
-class AgentScheduleResponse(ScheduleResponse):
-    """A schedule on its agent's page: who owns it, and its newest due time."""
+class AgentScheduleResponse(Schema):
+    model_config = ConfigDict(from_attributes=True)
 
+    id: str
     account_id: str
-    # The title of the room that the schedule reports in. None when it reports in a chat.
+    account_username: str
+    tool: str
+    instruction: str | None
+    cron: str
+    timezone: str
+    next_run_at: datetime | None
+    is_enabled: bool
     room: str | None
-    last_run: ScheduledRun | None
+    source: str
 
     @classmethod
     def from_schedule(
-        cls, schedule: Schedule, *, last_run: ScheduledRun | None
+        cls, schedule: Schedule, *, is_enabled: bool, room: str | None, instruction: str | None
     ) -> "AgentScheduleResponse":
         return cls(
             id=schedule.id,
             account_id=schedule.account_id,
-            conversation_id=schedule.conversation_id,
+            account_username=schedule.account.username,
             tool=schedule.tool,
-            arguments=schedule.arguments,
+            instruction=instruction,
             cron=schedule.cron,
-            next_run_at=schedule.next_run_at,
-            room=schedule.conversation.title if schedule.conversation.is_internal else None,
-            last_run=last_run,
+            timezone=schedule.account.local_timezone,
+            next_run_at=schedule.next_run_at if is_enabled else None,
+            is_enabled=is_enabled,
+            room=room,
+            source=schedule.conversation.source,
         )

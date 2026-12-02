@@ -197,7 +197,7 @@ function AgentEditor({ agent, account, accounts, collections, harnesses, catalog
         queryClient.invalidateQueries({ queryKey: ['agentUsage', saved.id] }),
         queryClient.invalidateQueries({ queryKey: ['agentChannels'] }),
       ])
-      navigate(`/agents/${saved.id}`)
+      navigate(`/agents/${saved.id}${agent ? '' : '?created=1'}`)
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught))
     } finally {

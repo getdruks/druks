@@ -48,6 +48,8 @@ limit their width.
 
 `DetailLayout` owns the detail rail and main pane. Its `railWidth` prop sets
 the desktop rail width. The shared CSS stacks the panes on narrow screens.
+The agent page uses its own columns for independent panels, with the main
+content before the right column.
 
 Bundled app UI lives under `src/apps/<name>/`. Its module calls
 `registerAppUI()` with routes and an optional home path. A Python-page app
@@ -153,11 +155,16 @@ conversation ids or titles. See
 [Talk to an agent](../docs/chat.md#talk-to-an-agent) for access, billing,
 drafts, and what Save changes.
 
-An agent's name opens its page at `/agents/:id`. The page lists the schedules set
-in the agent's conversations, each with its owner and its last run and how it
-ended. See [Schedules](../docs/chat.md#schedules) for who stops one. The page
-also lists the runs the agent started, each with its cost, and this week's total.
-The server calculates the total under the activity rules in the Chat guide.
+An agent's name opens its page at `/agents/:id`. One agent read supplies its header,
+activity, and Setup. Waiting runs (`/waiting`), paged runs (`/runs`), and schedules
+(`/schedules`) have independent reads. Each run page holds five rows and a
+`nextCursor` for the `before` parameter. A null cursor means there are no older runs.
+The waiting read has no page limit. Both it and the Dashboard use
+`Run.needs_answer_from`. Schedule switches use `PATCH /api/schedules/:id` with
+`isEnabled`; their read gets the state from DBOS. Create opens `?created=1`, which
+the page removes from history after it reads the success state.
+Chat links use `/chat?agent=:id`, which `ChatPage` reads for its agent picker.
+See [The agent page](../docs/chat.md#the-agent-page) for behavior and access rules.
 
 Normal interface text uses IBM Plex Sans at 15 px. Technical values use
 IBM Plex Mono. Phone inputs use at least 16 px.
