@@ -76,6 +76,8 @@ class Message(Base, Uuid7Pk):
     file: Mapped[File | None] = FileField()
     # What the person said in the message's voice note.
     transcript: Mapped[str] = mapped_column(default="", server_default=text("''"))
+    # The cost in dollars of the turn that answered the message.
+    cost_usd: Mapped[float] = mapped_column(default=0.0, server_default=text("0"))
     created_at: Mapped[datetime] = mapped_column(default=Base.utc_now)
     delivered_at: Mapped[datetime | None]
 
@@ -122,63 +124,6 @@ class Message(Base, Uuid7Pk):
             .returning(Message.id)
         )
         return bool(result.scalar_one_or_none())
-
-
-class Turn(Base):
-    """A chat turn, keyed by its message. The creation time is when the turn ended."""
-
-    __tablename__ = "chat_turns"
-    __table_args__ = (
-        Index("chat_turns_conversation_idx", "conversation_id", "created_at"),
-        Index("chat_turns_agent_idx", "agent_id", "created_at"),
-    )
-
-    id: Mapped[str] = mapped_column(
-        ForeignKey("chat_messages.id", ondelete="CASCADE"), primary_key=True
-    )
-    conversation_id: Mapped[str] = mapped_column(
-        ForeignKey("chat_conversations.id", ondelete="CASCADE")
-    )
-    agent_id: Mapped[str | None] = mapped_column(ForeignKey("agents.id", ondelete="SET NULL"))
-    account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"))
-    model: Mapped[str]
-    cost_usd: Mapped[float]
-    created_at: Mapped[datetime]
-
-    @staticmethod
-    def get_cost(status: dict, cost_usd: float | None) -> float:
-        # Harness providers import the chat models through notifications.
-        from druks.harnesses.registry import get_harness  # noqa: PLC0415
-
-        if cost_usd is not None:  # ast-grep-ignore: rule-2 -- Zero is a reported cost.
-            return cost_usd
-        if status["usage"]:
-            return get_harness(status["harness"]).get_token_cost(
-                status["usage"], before=status["usageBefore"]
-            )
-        return 0.0
-
-    @classmethod
-    def record(
-        cls,
-        session: AsyncSession,
-        *,
-        conversation: "Conversation",
-        message: Message,
-        status: dict,
-        cost_usd: float | None,
-    ) -> None:
-        session.add(
-            cls(
-                id=message.id,
-                conversation_id=conversation.id,
-                agent_id=conversation.agent_id,
-                account_id=conversation.account_id,
-                model=status["model"],
-                cost_usd=cls.get_cost(status, cost_usd),
-                created_at=cls.utc_now(),
-            )
-        )
 
 
 class Conversation(Base, Uuid7Pk):
@@ -846,9 +791,9 @@ class Conversation(Base, Uuid7Pk):
 
 
 Conversation.cost_usd = column_property(
-    select(func.coalesce(func.sum(Turn.cost_usd), 0.0))
-    .where(Turn.conversation_id == Conversation.id)
-    .correlate_except(Turn)
+    select(func.coalesce(func.sum(Message.cost_usd), 0.0))
+    .where(Message.conversation_id == Conversation.id)
+    .correlate_except(Message)
     .scalar_subquery(),
     deferred=True,
 )

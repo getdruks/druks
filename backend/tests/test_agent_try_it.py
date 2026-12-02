@@ -19,7 +19,7 @@ from druks.chat.bridge import Bridge
 from druks.chat.constants import CANCEL_TURNS_WORKFLOW, CONVERSATION_HEADER
 from druks.chat.enums import MessageState
 from druks.chat.exceptions import ChatAgentRefusedError
-from druks.chat.models import Conversation, Reminder, Turn
+from druks.chat.models import Conversation, Reminder
 from druks.chat.workflows import RunInstruction
 from druks.database import session_scope
 from druks.durable.dbos_state import workflow_status
@@ -433,7 +433,7 @@ async def test_test_cost_and_work_stay_out_of_agent_reads(druks_db, editor, clie
         for call in publish.await_args_list
         if call.args[1]["type"] == "cost"
     ] == [1.0, 3.5]
-    assert (await druks_db.get(Turn, message.id)).cost_usd == 3.5
+    assert message.cost_usd == 3.5
     for state in ("running", "parked", "failed"):
         run = await seed_note_run(
             druks_db,

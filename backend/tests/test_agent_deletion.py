@@ -13,7 +13,7 @@ from druks.chat.channels.slack.channel import SlackChannel
 from druks.chat.constants import CANCEL_TURNS_WORKFLOW, CONVERSATION_HEADER
 from druks.chat.enums import ConversationSource, MessageState
 from druks.chat.exceptions import ChatBridgeUnavailable
-from druks.chat.models import Conversation, Message, Reminder, Turn
+from druks.chat.models import Conversation, Message, Reminder
 from druks.chat.tasks import send_due_reminders
 from druks.durable.dbos_state import workflow_status
 from druks.events.models import Event
@@ -84,17 +84,7 @@ async def test_delete_keeps_links_and_stops_runs_turns_schedules_and_reports(
     earlier = await conversations[1].create_message(
         druks_db, "Earlier request", state=MessageState.REPLIED
     )
-    druks_db.add(
-        Turn(
-            id=earlier.id,
-            conversation_id=conversations[1].id,
-            agent_id=agent.id,
-            account_id=coworker.id,
-            model=agent.model,
-            cost_usd=1.0,
-            created_at=agent.utc_now(),
-        )
-    )
+    earlier.cost_usd = 1.0
     runs = []
     for state in ("running", "parked", "scheduled", "finished", "failed"):
         run = await seed_note_run(
@@ -235,7 +225,8 @@ async def test_delete_keeps_links_and_stops_runs_turns_schedules_and_reports(
     bridge.request.assert_awaited_once_with(
         "cancel", conversationId=conversations[0].id, messageId=messages[-1].id
     )
-    assert await druks_db.get(Turn, earlier.id)
+    await druks_db.refresh(earlier)
+    assert earlier.cost_usd == 1.0
     for message in messages:
         await druks_db.refresh(message)
         assert message.state == MessageState.CANCELLED
@@ -429,7 +420,7 @@ async def test_a_deleted_chats_last_turn_keeps_its_cost(druks_db, agent_and_owne
     await service.finish_turn(
         druks_db, conversation, message, bridge, {"status": "cancelled", "model": agent.model}
     )
-    assert (await druks_db.get(Turn, message.id)).cost_usd == 0.42
+    assert message.cost_usd == 0.42
     assert message.state == MessageState.CANCELLED
     assert len(list(await druks_db.scalars(select(Message)))) == 1
     send.assert_not_awaited()

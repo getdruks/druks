@@ -892,7 +892,7 @@ class AgentCall(Base, Uuid7Pk):
     ) -> dict[str, float]:
         """Each agent's chat and run cost since ``since``. Runs must match ``kinds``."""
         # The chat models import the durable package, so this import cannot be at the top.
-        from druks.chat.models import Conversation, Turn  # noqa: PLC0415
+        from druks.chat.models import Conversation, Message  # noqa: PLC0415
 
         runs = (
             select(Conversation.agent_id, func.coalesce(func.sum(cls.cost_usd), 0.0))
@@ -908,15 +908,15 @@ class AgentCall(Base, Uuid7Pk):
             .group_by(Conversation.agent_id)
         )
         turns = (
-            select(Turn.agent_id, func.coalesce(func.sum(Turn.cost_usd), 0.0))
-            .join(Conversation, Conversation.id == Turn.conversation_id)
+            select(Conversation.agent_id, func.coalesce(func.sum(Message.cost_usd), 0.0))
+            .join(Message, Message.conversation_id == Conversation.id)
             .where(
-                Turn.agent_id.in_(agent_ids),
-                Turn.created_at >= since,
+                Conversation.agent_id.in_(agent_ids),
                 Conversation.deleted_at.is_(None),
                 Conversation.draft_key.is_(None),
+                Message.created_at >= since,
             )
-            .group_by(Turn.agent_id)
+            .group_by(Conversation.agent_id)
         )
         costs = dict.fromkeys(agent_ids, 0.0)
         for statement in (runs, turns):
