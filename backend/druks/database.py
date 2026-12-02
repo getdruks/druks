@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy_encrypted_field import configure
 
 from druks.db import db_session
+from druks.manifests.tables import change_file_tables
 from druks.registry import get_app, iter_apps
 from druks.settings import get_settings
 from druks.tracing import instrument_engine
@@ -19,7 +20,8 @@ def run_migrations(database_url: str) -> None:
     """Bring the schema to head — the migrate container's job (``druks
     init-db``). Core first, then each installed app's own migrations: an
     external app owns an independent history, so this order is the contract,
-    not a cross-repo revision link. Production schema is owned by Alembic."""
+    not a cross-repo revision link. Production schema is owned by Alembic. The
+    tables of the App files come last, in one transaction."""
     from alembic import command
     from alembic.config import Config
 
@@ -37,6 +39,8 @@ def run_migrations(database_url: str) -> None:
         # shared default ``alembic_version`` and can't locate it in its own scripts.
         app_config.attributes["version_table"] = f"alembic_version_{name}"
         command.upgrade(app_config, "head")
+    with create_engine_from_url(database_url).begin() as connection:
+        change_file_tables(connection)
 
 
 def make_app_migration(app_name: str, message: str, database_url: str) -> None:
