@@ -690,7 +690,6 @@ async def send_turn(
         archivePath=archive_path,
         setup=setup,
         harness=config.harness_class.name,
-        configuredModel=config.model,
         command=config.harness_class.adapter_command,
         effort=config.effort,
         fastMode=config.fast_mode,

@@ -212,7 +212,6 @@ async def thread_run(druks_db, conversation, sandbox, monkeypatch):
     run.conversation_id = conversation.id
     await druks_db.commit()
     state = {
-        "model": "anthropic/claude-opus-4-7",
         "status": "idle",
         "sessionId": "one",
         "messageId": "",
@@ -449,7 +448,6 @@ async def test_delivered_turn_is_sent_again_when_the_bridge_never_got_the_prompt
                 epoch="one",
                 sequence=0,
                 archivePath="",
-                model="anthropic/claude-opus-4-7",
                 costBefore=0,
                 usage={},
             )
@@ -543,7 +541,6 @@ async def test_recovery_reads_live_events_then_saves_reply_and_replaces_archive(
             if statuses > 1:
                 assert await get_client().xlen(service.events_key(conversation.id)) == len(events)
             return {
-                "model": "anthropic/claude-opus-4-7",
                 "costBefore": 0,
                 "usage": {},
                 "status": "running" if statuses == 1 else terminal_state,
@@ -625,12 +622,7 @@ async def test_a_channel_turn_with_no_answer_is_asked_once(druks_db, conversatio
             )
         ),
     )
-    status = {
-        "model": "anthropic/claude-opus-4-7",
-        "status": "replied",
-        "archivePath": "",
-        "harness": "claude",
-    }
+    status = {"status": "replied", "archivePath": "", "harness": "claude"}
     message = await conversation.get_unanswered_message(druks_db)
     assert await message.mark_delivered(druks_db)
 
@@ -662,7 +654,6 @@ async def _follow_interrupted(druks_db, conversation, monkeypatch, *, error, **s
         if method == "events":
             return {"events": []}
         return {
-            "model": "anthropic/claude-opus-4-7",
             "costBefore": 0,
             "usage": {},
             "status": "interrupted",
@@ -804,7 +795,6 @@ async def test_an_interrupted_turn_that_closed_on_an_internal_note_tells_the_per
         if method == "events":
             return {"events": []}
         return {
-            "model": "anthropic/claude-opus-4-7",
             "costBefore": 0,
             "usage": {},
             "status": "interrupted",
@@ -1062,11 +1052,7 @@ async def test_a_question_goes_out_with_the_reply_as_one_message(
         slack_conversation,
         message,
         Bridge(None),
-        {
-            "model": "anthropic/claude-opus-4-7",
-            "status": "replied",
-            "archivePath": "",
-        },
+        {"status": "replied", "archivePath": ""},
     )
 
     send_reply.assert_not_awaited()
@@ -1110,15 +1096,7 @@ async def test_a_web_reply_keeps_its_question_apart_from_the_agent_s_text(
     await record_question(conversation, message, question=QUESTION)
 
     await service.finish_turn(
-        druks_db,
-        conversation,
-        message,
-        Bridge(None),
-        {
-            "model": "anthropic/claude-opus-4-7",
-            "status": status,
-            "archivePath": "",
-        },
+        druks_db, conversation, message, Bridge(None), {"status": status, "archivePath": ""}
     )
 
     reply = (await list_messages(druks_db, conversation))[-1]
@@ -1138,15 +1116,7 @@ async def test_a_staged_question_with_no_fields_still_ends_its_turn(
     await record_question(conversation, message, question=CHOICES_CALL)
 
     await service.finish_turn(
-        druks_db,
-        conversation,
-        message,
-        Bridge(None),
-        {
-            "model": "anthropic/claude-opus-4-7",
-            "status": "replied",
-            "archivePath": "",
-        },
+        druks_db, conversation, message, Bridge(None), {"status": "replied", "archivePath": ""}
     )
 
     reply = (await list_messages(druks_db, conversation))[-1]
@@ -1227,11 +1197,7 @@ async def test_a_reply_where_no_inputs_show_ends_with_the_numbered_fields(
         slack_conversation,
         message,
         Bridge(None),
-        {
-            "model": "anthropic/claude-opus-4-7",
-            "status": "replied",
-            "archivePath": "",
-        },
+        {"status": "replied", "archivePath": ""},
     )
 
     saved = (await list_messages(druks_db, slack_conversation))[-1]
@@ -1266,15 +1232,7 @@ async def test_a_stopped_or_held_turn_sends_no_form(
     await record_question(slack_conversation, message, question=FORM)
 
     await service.finish_turn(
-        druks_db,
-        slack_conversation,
-        message,
-        Bridge(None),
-        {
-            "model": "anthropic/claude-opus-4-7",
-            "status": status,
-            "archivePath": "",
-        },
+        druks_db, slack_conversation, message, Bridge(None), {"status": status, "archivePath": ""}
     )
 
     assert (await list_messages(druks_db, slack_conversation))[-1].body == reply[0]
@@ -1443,15 +1401,7 @@ async def test_a_reply_reads_its_blocks_apart_or_ends_with_their_text_form(
     await record_question(conversation, message, question=QUESTION)
 
     await service.finish_turn(
-        druks_db,
-        conversation,
-        message,
-        Bridge(None),
-        {
-            "model": "anthropic/claude-opus-4-7",
-            "status": "replied",
-            "archivePath": "",
-        },
+        druks_db, conversation, message, Bridge(None), {"status": "replied", "archivePath": ""}
     )
 
     api = configure_app_for_test(
@@ -1481,15 +1431,7 @@ async def test_a_stopped_turn_shows_no_blocks(druks_db, conversation, monkeypatc
     )
 
     await service.finish_turn(
-        druks_db,
-        conversation,
-        message,
-        Bridge(None),
-        {
-            "model": "anthropic/claude-opus-4-7",
-            "status": "cancelled",
-            "archivePath": "",
-        },
+        druks_db, conversation, message, Bridge(None), {"status": "cancelled", "archivePath": ""}
     )
 
     reply = (await list_messages(druks_db, conversation))[-1]
@@ -1522,11 +1464,7 @@ async def test_a_question_goes_out_after_the_reply_and_its_blocks_as_one_message
         slack_conversation,
         message,
         Bridge(None),
-        {
-            "model": "anthropic/claude-opus-4-7",
-            "status": "replied",
-            "archivePath": "",
-        },
+        {"status": "replied", "archivePath": ""},
     )
 
     [question] = await druks_db.scalars(select(Notification))
@@ -1657,7 +1595,6 @@ async def test_new_sandbox_restores_archive_and_drains_pending_messages(
                 epoch="new-sandbox",
                 sequence=0,
                 archivePath="/home/druks/work/chat/session.tar.gz",
-                model="anthropic/claude-opus-4-7",
                 costBefore=0,
                 usage={},
             )
@@ -1691,7 +1628,6 @@ async def test_name_arrives_while_the_first_reply_runs(
 ):
     message = await conversation.get_unanswered_message(druks_db)
     state = {
-        "model": "anthropic/claude-opus-4-7",
         "costBefore": 0,
         "usage": {},
         "status": "idle",
@@ -1726,7 +1662,6 @@ async def test_failed_naming_leaves_the_reply_saved_and_the_conversation_unnamed
 ):
     message = await conversation.get_unanswered_message(druks_db)
     state = {
-        "model": "anthropic/claude-opus-4-7",
         "costBefore": 0,
         "usage": {},
         "status": "idle",

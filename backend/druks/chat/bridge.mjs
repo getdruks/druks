@@ -23,7 +23,7 @@ function conversationRoot(id) {
 function readState(directory) {
   const filename = path.join(directory, "state.json");
   if (fs.existsSync(filename)) return JSON.parse(fs.readFileSync(filename, "utf8"));
-  return { status: "missing", sequence: 0, messageId: "", sessionId: "", harness: "", model: "", adapterModel: "", sessionFiles: [], tokenFiles: [], epoch: randomUUID(), archivePath: "", error: "", cost: 0, costBefore: 0, usage: {}, usageBefore: {} };
+  return { status: "missing", sequence: 0, messageId: "", sessionId: "", harness: "", sessionFiles: [], tokenFiles: [], epoch: randomUUID(), archivePath: "", error: "", cost: 0, costBefore: 0, usage: {}, usageBefore: {} };
 }
 
 // An adapter can repeat a whole file in rawOutput, content and _meta of a tool call.
@@ -100,7 +100,7 @@ class Conversation {
     const usage = {};
     for (const file of fs.globSync(this.state.tokenFiles)) {
       let belongs = false;
-      let model = this.state.adapterModel;
+      let model = this.state.model;
       let tokens;
       for (const line of fs.readFileSync(file, "utf8").split("\n")) {
         let event;
@@ -126,11 +126,10 @@ class Conversation {
     await connection.setSessionMode({ sessionId, modeId: request.mode });
     // The session opened on its model through the harness's session setup. The model
     // option takes only the models the CLI lists, so it switches a live session and no more.
-    if (request.model !== this.state.adapterModel) {
+    if (request.model !== this.state.model) {
       ({ configOptions } = await connection.setSessionConfigOption({ sessionId, configId: request.options.model, value: request.model }));
-      this.state.adapterModel = request.model;
+      this.state.model = request.model;
     }
-    this.state.model = request.configuredModel;
     this.configOptions = configOptions;
     // The adapter offers effort and fast mode only for models that support them.
     const offered = new Set(configOptions.map(option => option.id));
@@ -236,7 +235,7 @@ class Conversation {
         : await connection.newSession(setup);
       this.state.sessionId ||= session.sessionId;
       this.state.harness = request.harness;
-      this.state.adapterModel = request.model;
+      this.state.model = request.model;
       await this.configure(connection, request, session.configOptions ?? []);
       this.connection = connection;
       this.child = child;
