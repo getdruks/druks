@@ -1,9 +1,12 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
+import { Router } from 'wouter'
+import { memoryLocation } from 'wouter/memory-location'
 
 import { api } from '../api/client'
 import type { Account, AgentListEntry } from '../api/types'
+import { agentExamples } from '../lib/agents'
 import { AgentsPage } from './AgentsPage'
 
 const member: Account = { id: 'member', username: 'Sam', isDefault: false, role: 'member' }
@@ -96,6 +99,16 @@ it('explains an empty list and opens New agent', async () => {
   expect(await screen.findByRole('heading', { name: 'No agents yet' })).toBeTruthy()
   expect(screen.getByText('An agent is a teammate with its own instructions, skills and model. Make one, then talk to it in Chat or in Slack.')).toBeTruthy()
   expect(screen.getByRole('link', { name: 'New agent' }).getAttribute('href')).toBe('/agents/new')
+})
+
+it('links examples to New with the description in the URL', async () => {
+  vi.spyOn(api, 'agents').mockResolvedValue([])
+  const location = memoryLocation({ path: '/agents', record: true })
+  render(<QueryClientProvider client={new QueryClient()}><Router hook={location.hook}><AgentsPage account={member} /></Router></QueryClientProvider>)
+  await screen.findByRole('heading', { name: 'No agents yet' })
+  for (const example of agentExamples) {
+    expect(screen.getByRole('link', { name: example.label }).getAttribute('href')).toBe(`/agents/new?description=${encodeURIComponent(example.description)}`)
+  }
 })
 
 it('lets an admin delete a coworker agent from its menu', async () => {

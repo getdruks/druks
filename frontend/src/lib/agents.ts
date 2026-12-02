@@ -1,5 +1,11 @@
 import type { Agent, AgentInput } from '../api/types'
 
+export const agentExamples = [
+  { label: 'Review pull requests for security', description: 'Review our pull requests and new dependencies for security problems. Post what you find in #security, with the file, the line and a fix.' },
+  { label: 'Weekly release notes', description: 'Write weekly release notes from our merged pull requests. Group the changes by feature, fix and security update. Link to each pull request.' },
+  { label: 'Research a company', description: 'Research a company before a sales call. Summarize its product, customers and recent news. Link to your sources and say what you could not verify.' },
+]
+
 export function agentDraftKey(accountId: string, agentId?: string, sourceId?: string) {
   return `druks:agent-draft:${accountId}:${agentId ?? (sourceId ? `copy:${sourceId}` : 'new')}`
 }

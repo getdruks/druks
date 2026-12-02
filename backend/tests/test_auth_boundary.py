@@ -38,6 +38,8 @@ SESSION_ONLY_API_ROUTES = {
     ("DELETE", "/api/chat/model/sign-ins/{provider_id}"),
     ("GET", "/api/agents"),
     ("POST", "/api/agents"),
+    ("POST", "/api/agents/draft"),
+    ("POST", "/api/agents/improve-instructions"),
     ("GET", "/api/agents/{agent_id}"),
     ("PUT", "/api/agents/{agent_id}"),
     ("DELETE", "/api/agents/{agent_id}"),

@@ -11,6 +11,18 @@ from druks.ui import FileSummary
 NonBlank = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
+class AgentDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    name: NonBlank
+    description: str
+    instructions: str
+    skills: list[str]
+    harness: str
+    model: str
+    is_private: bool = Field(alias="isPrivate")
+
+
 class AgentRequest(BaseModel):
     name: NonBlank
     description: str

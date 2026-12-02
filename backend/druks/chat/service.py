@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 
 import asyncssh
 from dbos import DBOS, StepOptions
+from drukbox_sdk.exceptions import SandboxAPIError
 from pydantic_core import to_json
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -27,7 +28,14 @@ from druks.files.constants import MAX_UPLOAD_BYTES
 from druks.files.datastructures import File
 from druks.files.storage import get_file_storage
 from druks.harnesses.config import AgentConfig, get_config, has_credential
-from druks.harnesses.exceptions import AgentConfigError, HarnessNotConnectedError, Retry
+from druks.harnesses.exceptions import (
+    AgentConfigError,
+    HarnessError,
+    HarnessInvalidOutputError,
+    HarnessNotConnectedError,
+    HarnessSandboxProvisioningError,
+    Retry,
+)
 from druks.harnesses.registry import get_harness, get_harnesses
 from druks.locks import lock
 from druks.mcp import models as mcp_models
@@ -44,7 +52,7 @@ from druks.registry import get_app, iter_apps, service_registry
 from druks.sandbox.client import sandbox_client
 from druks.sandbox.constants import SANDBOX_HOST_LEASE_SECONDS
 from druks.sandbox.datastructures import McpServer
-from druks.sandbox.exceptions import HostGone
+from druks.sandbox.exceptions import HostGone, SandboxError
 from druks.sandbox.host import Host
 from druks.sandbox.layout import get_remote_home, get_work_root
 from druks.sandbox.models import SandboxIdentity, SecretRef
@@ -81,6 +89,7 @@ from .constants import (
     QUOTA_RESUMED_MESSAGE,
     QUOTA_WAIT_MESSAGE,
     REFUSED_RUN_MESSAGE,
+    REPLY_TIMEOUT_SECONDS,
     RESULT_MESSAGE,
     TIME_MESSAGE,
     TRANSCRIPTION_FAILED_MESSAGE,
@@ -230,6 +239,98 @@ async def list_sign_ins(session: AsyncSession, account_id: str) -> list[dict]:
     return list(sign_ins.values())
 
 
+async def get_chat_connections(
+    session: AsyncSession, account_id: str
+) -> tuple[tuple[McpServer, ...], list[SecretRef], list[Connection]]:
+    """The operator's connected MCP servers and service sign-ins for a Chat box."""
+    # A server the operator has not connected must not stop the chat.
+    servers, refs = await Workspace.get_all_mcp_servers(
+        session, None, account_id, skip_unauthenticated=True
+    )
+    connections = []
+    for service in service_registry.all():
+        if service.host and service.Authentication.has_sign_in():
+            rows = await VaultSecret.list_account_connections(
+                session, Audience.service(service.slug), account_id
+            )
+            # A sandbox has one variable per service, so it holds one sign-in.
+            for row in rows[:1]:
+                refs.append(SecretRef(name=service.slug, secret_id=row.id, host=service.host))
+                connections.append(Connection(service, row))
+    return servers, refs, connections
+
+
+def check_chat_harness(config: AgentConfig) -> None:
+    if not config.harness_class.adapter_command:
+        adapters = ", ".join(harness.name for harness in get_harnesses() if harness.adapter_command)
+        raise ChatHarnessError(
+            f"Chat runs on {adapters}. The Bot's settings select {config.harness_class.name}. "
+            "Set its harness to one of them in Settings → Bots."
+        )
+
+
+async def get_reply(session: AsyncSession, account_id: str, prompt: str) -> str:
+    """Answer once in the operator's Chat box, without a conversation or turn."""
+    deadline = asyncio.timeout(REPLY_TIMEOUT_SECONDS)
+    try:
+        async with deadline:
+            try:
+                config = await get_config(session, get_app("chat").bot.id, account_id)
+            except HarnessError as error:
+                raise ChatHarnessError(f"Your Chat configuration cannot run: {error}") from error
+            check_chat_harness(config)
+            _, refs, _ = await get_chat_connections(session, account_id)
+            try:
+                host, _ = await get_sandbox(
+                    session,
+                    account_id,
+                    scoped_to="chat",
+                    config=config,
+                    allowed_tools=Toolkit.ALL,
+                    secret_refs=refs,
+                    delete_on_cancel=True,
+                )
+            except TimeoutError as error:
+                raise ChatBridgeError("The Chat box start check timed out. Try again.") from error
+            try:
+                result = await host.exec(
+                    config.harness_class.reply_command(
+                        prompt, model=config.model, identity=config.identity
+                    ),
+                    timeout=REPLY_TIMEOUT_SECONDS,
+                )
+                if result.returncode:
+                    detail = (result.stderr.strip() or result.stdout.strip()).splitlines()
+                    reason = detail[-1][:300] if detail else f"exited with {result.returncode}"
+                    failure = config.harness_class.classify_failure(reason) or HarnessError
+                    raise failure(reason)
+                if not result.stdout.strip():
+                    raise HarnessInvalidOutputError("The model returned an empty reply.")
+                return result.stdout.strip()
+            except HarnessError as error:
+                message = f"{config.harness_class.name} could not answer: {error}"
+                if error.retry != Retry.NEVER:
+                    message = f"{message.rstrip('.')}. Try again."
+                raise ChatHarnessError(message) from error
+            finally:
+                await host.aclose()
+    except TimeoutError as error:
+        if deadline.expired():
+            raise ChatBridgeError(
+                "The Chat box did not answer within three minutes. Try again."
+            ) from error
+        raise ChatBridgeError("The Chat box did not answer. Try again.") from error
+    except (
+        HarnessSandboxProvisioningError,
+        ChatSandboxGone,
+        SandboxError,
+        SandboxAPIError,
+        asyncssh.Error,
+        OSError,
+    ) as error:
+        raise ChatBridgeError("The Chat box could not start. Try again.") from error
+
+
 async def get_sandbox(
     session: AsyncSession,
     account_id: str,
@@ -238,6 +339,7 @@ async def get_sandbox(
     config: AgentConfig,
     allowed_tools: AllowedTools,
     secret_refs: list[SecretRef],
+    delete_on_cancel: bool = False,
 ) -> tuple[Host, SandboxIdentity]:
     """The account's sandbox in this scope for a new turn: a live sandbox that holds
     the agent's current secrets, or a new one."""
@@ -285,6 +387,7 @@ async def get_sandbox(
             secrets={**config.secrets, **entries},
             template=template,
             identity=identity,
+            delete_on_cancel=delete_on_cancel,
         )
         await Bridge(host).start()
         return host, identity
@@ -446,21 +549,9 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
             # servers and holds their own sign-ins.
             mcp_servers, secret_refs, connections, sign_ins = (), [], [], []
             if conversation.account.kind == AccountKind.OPERATOR:
-                # A server the operator has not connected must not stop the chat.
-                mcp_servers, secret_refs = await Workspace.get_all_mcp_servers(
-                    session, None, conversation.account_id, skip_unauthenticated=True
+                mcp_servers, secret_refs, connections = await get_chat_connections(
+                    session, conversation.account_id
                 )
-                for service in service_registry.all():
-                    if service.host and service.Authentication.has_sign_in():
-                        sign_in_rows = await VaultSecret.list_account_connections(
-                            session, Audience.service(service.slug), conversation.account_id
-                        )
-                        # A sandbox has one variable per service, so it holds one sign-in.
-                        for row in sign_in_rows[:1]:
-                            secret_refs.append(
-                                SecretRef(name=service.slug, secret_id=row.id, host=service.host)
-                            )
-                            connections.append(Connection(service, row))
                 sign_ins = await list_sign_ins(session, conversation.account_id)
             bot_id, prompt, tools = await get_agent(session, conversation, sign_ins=sign_ins)
             # The agent can change owner or turn private after the conversation began.
@@ -475,14 +566,7 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
                 raise ChatHarnessError(f"The agent cannot run: {error}") from error
             except HarnessNotConnectedError as error:
                 raise ChatHarnessNotConnectedError(f"The agent cannot run: {error}") from error
-            if not config.harness_class.adapter_command:
-                adapters = ", ".join(
-                    harness.name for harness in get_harnesses() if harness.adapter_command
-                )
-                raise ChatHarnessError(
-                    f"Chat runs on {adapters}. The Bot's settings select "
-                    f"{config.harness_class.name}. Set its harness to one of them."
-                )
+            check_chat_harness(config)
             host, identity = await get_sandbox(
                 session,
                 conversation.account_id,
@@ -511,7 +595,8 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
                         naming_prompt = NAMING_PROMPT.format(message=message.body[:2000])
                         naming = asyncio.create_task(
                             host.exec(
-                                [*config.harness_class.reply_command, naming_prompt], timeout=30
+                                config.harness_class.reply_command(naming_prompt),
+                                timeout=30,
                             )
                         )
                     await follow_turn(session, conversation, turn, bridge, naming=naming)
