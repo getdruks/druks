@@ -1,13 +1,10 @@
 import { useEffect, useEffectEvent, useState } from 'react'
 
 import { api } from '../api/client'
-import type { Account, ConnectChallenge } from '../api/types'
+import type { ConnectChallenge } from '../api/types'
 
 // eslint-disable-next-line react-refresh/only-export-components -- hook co-located with its steps UI
-export function useProviderConnect(
-  id: string,
-  onDone: (account: Account) => void | Promise<void>,
-) {
+export function useProviderConnect(id: string, onDone: () => void | Promise<void>) {
   const [challenge, setChallenge] = useState<ConnectChallenge | null>(null)
   const [code, setCode] = useState('')
   const [busy, setBusy] = useState(false)
@@ -26,7 +23,7 @@ export function useProviderConnect(
         if (stopped) return
         if (account) {
           setChallenge(null)
-          await onConnected(account)
+          await onConnected()
         } else {
           timer = setTimeout(() => void poll(), pollInterval * 1000)
         }
@@ -63,19 +60,13 @@ export function useProviderConnect(
   const finish = () =>
     run(async () => {
       if (!challenge) return
-      const account = await api.completeProviderConnect(id, code.trim(), challenge.connectionId)
+      await api.completeProviderConnect(id, code.trim(), challenge.connectionId)
       setChallenge(null)
       setCode('')
-      await onDone(account)
+      await onDone()
     })
 
-  const cancel = () => {
-    setChallenge(null)
-    setCode('')
-    setError(null)
-  }
-
-  return { challenge, code, setCode, busy, error, start, finish, cancel }
+  return { challenge, code, setCode, busy, error, start, finish }
 }
 
 export function ConnectSteps({

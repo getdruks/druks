@@ -125,7 +125,6 @@ async def test_an_asserted_email_open_enrolls_once_across_case_variants(tmp_path
         body = first.json()
         assert body["authMode"] == "header"
         assert body["account"]["username"] == "Op@Example.com"
-        assert body["onboardingRequired"] is True
 
         again = client.get("/api/auth/me", headers={IDENTITY_HEADER: "op@example.COM"})
         assert again.json()["account"]["id"] == body["account"]["id"]
@@ -305,13 +304,6 @@ async def test_a_valid_pat_wins_over_a_conflicting_header(tmp_path, druks_db):
     assert not await Account.get_for_username(druks_db, "op@example.com")
 
 
-async def test_onboarding_clears_once_the_account_has_a_connection(tmp_path, druks_db):
-    await connect_provider(AnthropicProvider, {"claudeAiOauth": {"accessToken": "x"}})
-    with header_client(tmp_path) as client:
-        body = client.get("/api/auth/me", headers={IDENTITY_HEADER: "op@example.com"}).json()
-    assert body["onboardingRequired"] is False
-
-
 async def test_none_mode_ignores_a_present_identity_header(tmp_path, druks_db):
     await connect_provider(AnthropicProvider, {"claudeAiOauth": {"accessToken": "x"}})
     with _client(tmp_path) as client:
@@ -334,40 +326,12 @@ async def test_the_first_visit_enrolls_the_one_operator_of_none_mode(tmp_path, d
     assert first["account"]["username"] == SINGLE_OPERATOR_USERNAME
     assert first["account"]["role"] == "admin"
     assert first["account"]["isDefault"] is True
-    assert first["onboardingRequired"] is True
     assert again == first
     assert settings.status_code == 200
     [operator] = await Account.list_operators(druks_db)
     assert operator.id == first["account"]["id"]
     onboarding = await Conversation.get_onboarding(druks_db, operator.id)
     assert onboarding.id == first["onboardingConversationId"]
-
-
-async def test_none_one_resolves_the_operator(tmp_path, druks_db):
-    await connect_provider(AnthropicProvider, {"claudeAiOauth": {"accessToken": "x"}})
-    with _client(tmp_path) as client:
-        body = client.get("/api/auth/me").json()
-        assert body["account"]["username"] == "op@example.com"
-        assert body["onboardingRequired"] is False
-        assert client.get("/api/settings").status_code == 200
-
-
-@pytest.mark.parametrize(
-    ("reason", "onboarding_required"), [("invalid_grant", False), ("user", True)]
-)
-async def test_onboarding_after_the_only_subscription_is_revoked(
-    tmp_path, druks_db, reason, onboarding_required
-):
-    subscription = await connect_provider(
-        AnthropicProvider, {"claudeAiOauth": {"accessToken": "x"}}
-    )
-    await subscription.revoke(reason)
-
-    with _client(tmp_path) as client:
-        response = client.get("/api/auth/me")
-
-    assert response.status_code == 200
-    assert response.json()["onboardingRequired"] is onboarding_required
 
 
 async def test_none_multi_refuses_requests_and_startup(tmp_path, druks_db):
@@ -390,7 +354,6 @@ async def test_a_connect_in_none_mode_keeps_the_operator(tmp_path, monkeypatch, 
     assert response.json() == operator
     assert "set-cookie" not in response.headers
     assert after["account"] == operator
-    assert after["onboardingRequired"] is False
     assert not await Account.get_for_username(druks_db, "me@example.com")
     subscription = await VaultSecret.lookup(
         druks_db, SecretKind.SUBSCRIPTION, Audience.provider("anthropic"), operator["id"]
@@ -417,14 +380,6 @@ async def test_a_pasted_key_is_the_providers_and_names_its_paster(tmp_path, druk
     stored = await VaultSecret.lookup(druks_db, SecretKind.STATIC, Audience.provider("anthropic"))
     assert stored.secrets["value"] == "api-key-value"
     assert stored.identity["pasted_by"] == account.id
-
-
-async def test_a_key_alone_finishes_onboarding(tmp_path, druks_db):
-    with header_client(tmp_path) as client:
-        headers = {IDENTITY_HEADER: "operator@example.com"}
-        assert client.get("/api/auth/me", headers=headers).json()["onboardingRequired"] is True
-        client.post("/api/providers/anthropic/key", json={"key": "sk"}, headers=headers)
-        assert client.get("/api/auth/me", headers=headers).json()["onboardingRequired"] is False
 
 
 async def test_a_second_pasted_key_replaces_the_first(tmp_path, druks_db):

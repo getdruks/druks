@@ -31,7 +31,7 @@ const conversation: Conversation = {
   isPinned: false, isInternal: false, isOnboarding: false, lastMessageAt: message.createdAt, agentId: null, agentName: null,
 }
 const admin: Account = { id: 'admin', username: 'admin@example.com', isDefault: true, role: 'admin' }
-const identity: Identity = { authMode: 'none', account: admin, onboardingRequired: false, onboardingConversationId: null, onboardingStepsDone: null }
+const identity: Identity = { authMode: 'none', account: admin, onboardingConversationId: null, onboardingStepsDone: null }
 const reviewer: Agent = {
   id: 'agent-1', name: 'Reviewer', description: 'Reviews pull requests', instructions: 'Be brief.',
   skills: [], harness: 'claude', model: 'claude-opus', isPrivate: true, ownerId: 'admin', channelId: null, picture: null,

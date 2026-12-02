@@ -98,9 +98,9 @@ registerAppUI({
 
 const onboardingId = '01995a3c-0000-7000-8000-000000000001'
 const identity: Identity = {
-  authMode: 'none', account, onboardingRequired: false, onboardingConversationId: null, onboardingStepsDone: null,
+  authMode: 'none', account, onboardingConversationId: null, onboardingStepsDone: null,
 }
-const onboarding: Identity = { ...identity, onboardingRequired: true, onboardingConversationId: onboardingId, onboardingStepsDone: 0 }
+const onboarding: Identity = { ...identity, onboardingConversationId: onboardingId, onboardingStepsDone: 0 }
 
 function renderApp(path = '/notes', opened = identity) {
   window.history.replaceState(null, '', path)
@@ -287,13 +287,11 @@ describe('command center navigation', () => {
     await waitFor(() => expect(chat.getAttribute('href')).toBe('/chat'))
   })
 
-  it.each([
-    [identity, '/chat'],
-    [onboarding, `/chat/${onboardingId}`],
-  ])('sends the old onboarding page to Chat', async (opened, chatPath) => {
-    renderApp('/onboarding', opened)
+  it('shows no page at /onboarding', async () => {
+    renderApp('/onboarding')
 
-    await waitFor(() => expect(window.location.pathname).toBe(chatPath))
+    await screen.findByText("No page matches this address, or you can't use its app. Ask an admin if you need it.")
+    expect(window.location.pathname).toBe('/onboarding')
   })
 
   it('leaves a shared page with Escape to where the operator came from', async () => {

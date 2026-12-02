@@ -705,12 +705,10 @@ export interface AgentSchedule {
 }
 
 /** What /api/auth/me answers. It tells how this deployment authenticates, and which
- * account sent the request. It also tells whether that account still needs its first
- * provider credential, and gives the account's Set up Druks with the steps done. */
+ * account sent the request. It also gives the account's Set up Druks with the steps done. */
 export interface Identity {
   authMode: 'none' | 'header' | 'jwt'
   account: Account
-  onboardingRequired: boolean
   /** Both null for an account that Druks did not enroll at a first visit or sign-in. */
   onboardingConversationId: string | null
   onboardingStepsDone: number | null

@@ -89,7 +89,6 @@ describe('request identity', () => {
     const identity = {
       authMode: 'header',
       account: { id: 'a1', username: 'me@example.com' },
-      onboardingRequired: false,
     }
     const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(
       async () => new Response(JSON.stringify(identity), { status: 200 }),
@@ -131,8 +130,7 @@ describe('request identity', () => {
   })
 
   it('an unresolved identity rejects instead of reading as a signed-out null', async () => {
-    // The bootstrap must see the failure and show an edge error — a 401 is
-    // never converted into onboarding.
+    // The bootstrap must see the failure and show an edge error.
     failWith(401, 'Unauthorized', JSON.stringify({ error: 'HTTP_401', detail: 'No identity.' }))
     await expect(identityApi.me()).rejects.toBeInstanceOf(UnauthorizedError)
   })
@@ -143,7 +141,6 @@ describe('request identity', () => {
     const identityFor = (id: string) => ({
       authMode: 'header',
       account: { id, username: `${id}@example.com` },
-      onboardingRequired: false,
     })
     let accountId = 'a1'
     vi.stubGlobal(

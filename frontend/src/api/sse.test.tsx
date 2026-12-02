@@ -47,7 +47,6 @@ class FakeEventSource implements EventTarget {
 const LIVE_IDENTITY = {
   authMode: 'none',
   account: { id: 'a1', username: 'me@example.com' },
-  onboardingRequired: false,
 }
 
 function stubIdentity(body: string, status: number) {

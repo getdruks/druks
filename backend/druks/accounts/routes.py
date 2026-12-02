@@ -12,7 +12,6 @@ from druks.accounts.models import Account, PersonalAccessToken
 from druks.accounts.schemas import AccountResponse, IdentityResponse, PatResponse
 from druks.api.dependencies import SessionDep
 from druks.chat.models import Conversation
-from druks.secrets.models import VaultSecret
 from druks.settings import get_settings
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
@@ -30,13 +29,6 @@ async def get_identity(
     return IdentityResponse(
         auth_mode=get_settings().identity.mode,
         account=AccountResponse.model_validate(account),
-        # A provider revocation still counts, so the operator can reach Reconnect.
-        onboarding_required=not (
-            await VaultSecret.list_subscriptions(
-                session, account_id=account.id, include_revoked=True
-            )
-            or await VaultSecret.list_keys(session)
-        ),
         onboarding_conversation_id=onboarding_conversation_id,
         onboarding_steps_done=onboarding_steps_done,
     )
