@@ -3,22 +3,26 @@ import logging
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from dbos import DBOS
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response, status
 from pydantic import ValidationError as OutputValidationError
-from sqlalchemy import select
+from sqlalchemy import select, text
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.accounts.dependencies import current_session_account
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.agents import schemas
-from druks.agents.constants import DRAFT_PROMPT, IMPROVE_INSTRUCTIONS_PROMPT
+from druks.agents.constants import DRAFT_PROMPT, IMPROVE_INSTRUCTIONS_PROMPT, PRIVATE_AGENT_MESSAGE
 from druks.agents.models import Agent
 from druks.api.dependencies import SessionDep
 from druks.chat import service as chat_service
 from druks.chat.channels.base import Channel
 from druks.chat.channels.slack.channel import SlackChannel
 from druks.chat.exceptions import ChatError
+from druks.chat.models import Conversation
+from druks.chat.schemas import ConversationDetailResponse
 from druks.durable.models import Run
 from druks.durable.reads import list_run_responses
 from druks.durable.schemas import RunPageResponse, RunResponse
@@ -28,6 +32,9 @@ from druks.files.routes import get_file
 from druks.harnesses.exceptions import HarnessError
 from druks.harnesses.models import ProviderCatalog
 from druks.harnesses.registry import get_harnesses
+from druks.locks import lock
+from druks.sandbox.client import sandbox_client
+from druks.sandbox.models import SandboxIdentity
 from druks.schedules.models import Schedule
 from druks.schedules.schemas import AgentScheduleResponse
 from druks.services.exceptions import ServiceNotConnectedError
@@ -36,6 +43,138 @@ from druks.skills.models import Skill
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/agents", tags=["agents"])
 media_router = APIRouter(prefix="/media", tags=["media"])
+
+
+@router.get("/tests/{draft_key}", response_model=ConversationDetailResponse | None)
+async def get_agent_test(
+    draft_key: str,
+    session: SessionDep,
+    agent_id: str | None = Query(None, alias="agentId"),
+    owner_id: str | None = Query(None, alias="ownerId"),
+    is_private: bool = Query(False, alias="isPrivate"),
+    account: Account = Depends(current_session_account),
+) -> ConversationDetailResponse | None:
+    if agent_id:
+        agent = await Agent.get_for_account(session, agent_id, account)
+        if not account.can_edit(agent):
+            raise PermissionDenied("Only the agent's owner or an admin can test it.")
+        if not account.can_talk_to(agent):
+            raise PermissionDenied(PRIVATE_AGENT_MESSAGE)
+    if not account.can_talk_to(Agent(owner_id=owner_id or account.id, is_private=is_private)):
+        raise PermissionDenied(PRIVATE_AGENT_MESSAGE)
+    conversation = await Conversation.get_test(session, account, draft_key)
+    if conversation:
+        await session.refresh(conversation, ["messages", "cost_usd"])
+        return ConversationDetailResponse.from_conversation(conversation)
+
+
+@router.delete("/tests/{draft_key}", status_code=204)
+async def delete_agent_test(
+    draft_key: str, session: SessionDep, account: Account = Depends(current_session_account)
+) -> None:
+    conversation = await Conversation.get_test(session, account, draft_key)
+    if conversation:
+        if conversation.agent_id:
+            raise ValidationError("Use Start over to clear a saved agent's test.")
+        await conversation.delete()
+        await session.commit()
+        async with lock(f"chat:account:{account.id}"):
+            identity = await SandboxIdentity.lookup(
+                session, account_id=account.id, run_id=None, scoped_to=conversation.sandbox_scope
+            )
+            if identity:
+                await sandbox_client.release(host_id=identity.host_id)
+
+
+@router.put("/tests/{draft_key}", response_model=ConversationDetailResponse)
+async def test_agent(
+    draft_key: str,
+    session: SessionDep,
+    draft: schemas.AgentTestRequest,
+    agent_id: str | None = Body(None, alias="agentId"),
+    body: str = Body(""),
+    start_over: bool = Body(False, alias="startOver"),
+    account: Account = Depends(current_session_account),
+) -> ConversationDetailResponse:
+    if not draft_key or len(draft_key) > 200:
+        raise ValidationError("The draft key is invalid. Reload the editor.")
+    owner_id = account.id
+    if agent_id:
+        agent = await Agent.get_for_account(session, agent_id, account)
+        if not account.can_edit(agent):
+            raise PermissionDenied("Only the agent's owner or an admin can test it.")
+        if not account.can_talk_to(agent):
+            raise PermissionDenied(PRIVATE_AGENT_MESSAGE)
+        if draft_key != agent_id:
+            raise ValidationError("Use the agent id as the draft key for Edit.")
+        owner_id = agent.owner_id
+    if draft.owner_id != owner_id and not account.is_admin:
+        raise PermissionDenied("Only an admin can change an agent's owner.")
+    owner = await session.get(Account, draft.owner_id)
+    if not owner or owner.kind != AccountKind.OPERATOR:
+        raise ValidationError("Choose an operator account as the owner.")
+    candidate = Agent(**draft.model_dump())
+    if not account.can_talk_to(candidate):
+        raise PermissionDenied(PRIVATE_AGENT_MESSAGE)
+    if start_over and body.strip():
+        raise ValidationError("Start over makes an empty test. Send your message after it starts.")
+    if not start_over:
+        await Agent._check_harness(
+            session, candidate.harness, candidate.model, candidate.is_private
+        )
+        candidate.skills = await Agent._get_skills(session, candidate.skills)
+    values = {**draft.model_dump(), "skills": candidate.skills}
+    if agent_id:
+        # Match deletion's lock order. Release all locks before starting delivery.
+        agent = await session.scalar(
+            select(Agent)
+            .where(Agent.id == agent_id, Agent.deleted_at.is_(None))
+            .with_for_update(read=True)
+            .execution_options(populate_existing=True)
+        )
+        if not agent or not account.can_edit(agent) or not account.can_talk_to(agent):
+            raise PermissionDenied("The agent is no longer available for this test.")
+    await session.execute(
+        insert(Conversation)
+        .values(account_id=account.id, agent_id=agent_id, draft_key=draft_key, draft=values)
+        .on_conflict_do_nothing(
+            index_elements=["account_id", "draft_key"],
+            index_where=text("draft_key IS NOT NULL AND deleted_at IS NULL"),
+        )
+    )
+    conversation = await session.scalar(
+        select(Conversation)
+        .where(
+            Conversation.account_id == account.id,
+            Conversation.draft_key == draft_key,
+            Conversation.deleted_at.is_(None),
+        )
+        .with_for_update(of=Conversation)
+        .execution_options(populate_existing=True)
+    )
+    if conversation.agent_id != agent_id:
+        raise ValidationError("This test belongs to another draft. Reload the editor.")
+    if start_over:
+        await conversation.delete()
+        conversation = Conversation(
+            account_id=account.id, agent_id=agent_id, draft_key=draft_key, draft=values
+        )
+        session.add(conversation)
+        await session.flush()
+    elif await conversation.get_unanswered_message(session):
+        raise HTTPException(409, "The test is answering. Stop it or wait before sending again.")
+    conversation.draft = values
+    await session.flush()
+    if body.strip():
+        await conversation.create_message(session, body)
+    await session.commit()
+    if body.strip():
+        await DBOS.start_workflow_async(chat_service.deliver, conversation.id)
+    await session.refresh(
+        conversation,
+        ["messages", "message_count", "active_message_id", "last_message_at", "cost_usd"],
+    )
+    return ConversationDetailResponse.from_conversation(conversation)
 
 
 async def require_agent_editor(

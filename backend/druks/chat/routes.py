@@ -35,6 +35,7 @@ from druks.services.exceptions import OauthPageError
 
 from .blocks import parse_blocks
 from .channels.whatsapp.exceptions import NumberNotOnWhatsAppError, WahaError
+from .dependencies import require_regular_conversation
 from .enums import MessageState
 from .exceptions import (
     ChannelHasNoThreadsError,
@@ -110,7 +111,14 @@ async def create_conversation(
     await DBOS.start_workflow_async(deliver, conversation.id)
     await session.refresh(
         conversation,
-        ["messages", "message_count", "active_message_id", "last_message_at", "agent"],
+        [
+            "messages",
+            "message_count",
+            "active_message_id",
+            "last_message_at",
+            "saved_agent",
+            "cost_usd",
+        ],
     )
     return conversation
 
@@ -126,6 +134,7 @@ async def get_conversation(
     conversation = await Conversation.get_for_account(session, conversation_id, account)
     if not conversation:
         raise HTTPException(404, "Conversation not found.")
+    await session.refresh(conversation, ["cost_usd"])
     if not conversation.deleted_at:
         await session.refresh(conversation, ["messages"])
     return ConversationDetailResponse.from_conversation(conversation)
@@ -210,6 +219,8 @@ async def create_message(
         raise HTTPException(422, "Write a message.")
     if conversation.is_internal:
         raise HTTPException(409, "A schedule reports in this chat. Write in another chat.")
+    if conversation.is_test:
+        raise HTTPException(409, "Send this test's message from the agent editor with its draft.")
     message = await conversation.create_message(session, body)
     await session.commit()
     await publish(conversation.id, {"type": "messages"})
@@ -233,6 +244,8 @@ async def retry_message(
     if not conversation or conversation.deleted_at:
         raise HTTPException(404, "Conversation not found.")
     original_message = await conversation.get_message(session, message_id)
+    if conversation.is_test:
+        raise HTTPException(409, "Send this test's message from the agent editor with its draft.")
     if not original_message:
         raise HTTPException(404, "Message not found.")
     if original_message.state not in (
@@ -496,6 +509,7 @@ async def run_instruction(
 @router.post(
     "/connection/conversations",
     operation_id="start_conversation",
+    dependencies=[Depends(require_regular_conversation)],
     status_code=201,
     tags=["agent"],
     response_model=ConversationResponse,
@@ -534,6 +548,7 @@ async def start_conversation(
 @router.post(
     "/reminders",
     operation_id="create_reminder",
+    dependencies=[Depends(require_regular_conversation)],
     status_code=201,
     tags=["agent", "bot"],
     response_model=ReminderResponse,
@@ -571,6 +586,8 @@ async def create_reminder(
     conversation = await Conversation.get_for_account(session, conversation_id, account)
     if not conversation or conversation.deleted_at:
         raise HTTPException(404, "Conversation not found. Choose one from chat_list_conversations.")
+    if conversation.is_test:
+        raise HTTPException(409, "A reminder cannot send to a test conversation.")
     try:
         reminder = Reminder.create(
             session,

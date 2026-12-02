@@ -1,9 +1,11 @@
 from datetime import UTC, datetime
 
 from dbos import DBOS, StepOptions
+from sqlalchemy import select
 
 from druks.accounts.models import Account
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
+from druks.agents.models import Agent
 from druks.db import db_session
 from druks.durable.engine import step_session
 from druks.exceptions import PermissionDenied
@@ -24,11 +26,20 @@ class RunInstruction(Workflow):
     async def run(self, instruction: str) -> dict[str, str]:
         conversation = await Conversation.get_or_none(db_session(), self.conversation_id)
         if not conversation:
-            raise FatalError("The conversation was deleted with its agent.")
+            deleted_with_agent = await db_session().scalar(
+                select(Agent.deleted_at)
+                .join(Conversation, Conversation.agent_id == Agent.id)
+                .where(Conversation.id == self.conversation_id)
+            )
+            if deleted_with_agent:
+                raise FatalError("The conversation was deleted with its agent.")
+            raise FatalError("The conversation was deleted.")
         # The agent can change owner or turn private after the conversation began.
         if conversation.agent and not conversation.account.can_talk_to(conversation.agent):
             raise PermissionDenied(PRIVATE_AGENT_MESSAGE)
-        answer = await Chat.run_instruction(agent_id=conversation.agent_id, instruction=instruction)
+        answer = await Chat.run_instruction(
+            conversation_id=conversation.id, instruction=instruction
+        )
         # A schedule starts the run outside any turn, so the chat holds no call that names
         # this run. The task in the result tells the agent which ask the answer is for.
         return {"task": instruction, "answer": answer}

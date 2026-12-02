@@ -11,15 +11,11 @@ from sqlalchemy.orm import Mapped, mapped_column
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.agents.constants import PICTURE_CONTENT_TYPES
-from druks.chat.constants import CANCEL_TURNS_WORKFLOW
-from druks.chat.enums import MessageRole, MessageState
+from druks.chat.enums import MessageRole
 from druks.chat.models import Conversation, Message
 from druks.core.models import Uuid7Pk
-from druks.durable.constants import TASK_QUEUE
-from druks.durable.engine import enqueue_in_transaction
-from druks.durable.enums import ACTIVE_STATES, RunState, WorkflowEvent
+from druks.durable.enums import ACTIVE_STATES, RunState
 from druks.durable.models import AgentCall, Run
-from druks.events.models import Event
 from druks.exceptions import ObjectNotFound, PermissionDenied, ValidationError
 from druks.files import File, FileField
 from druks.files.models import FileRecord
@@ -28,7 +24,6 @@ from druks.harnesses.exceptions import AgentConfigError, HarnessNotConnectedErro
 from druks.harnesses.providers import provider_label
 from druks.harnesses.registry import get_harnesses
 from druks.models import Model
-from druks.notifications.outbox import close_questions
 from druks.schedules.models import Schedule
 from druks.settings import get_settings
 from druks.skills.models import Skill
@@ -263,36 +258,16 @@ class Agent(Model, Uuid7Pk):
             raise ObjectNotFound("agent", {"id": self.id})
         conversations = list(
             await session.scalars(
-                select(Conversation).where(
-                    Conversation.agent_id == self.id, Conversation.deleted_at.is_(None)
-                )
+                select(Conversation)
+                .where(Conversation.agent_id == self.id, Conversation.deleted_at.is_(None))
+                .order_by(Conversation.id)
+                .with_for_update(of=Conversation)
             )
         )
         self.deleted_at = self.utc_now()
         self.channel_id = None
         for conversation in conversations:
-            conversation.deleted_at = self.deleted_at
-        # Marking the chats waits for admitted run starts to commit before the run read.
-        await session.flush()
-        for conversation in conversations:
-            await session.execute(
-                sqlalchemy.update(Message)
-                .where(
-                    Message.conversation_id == conversation.id,
-                    Message.state.in_((MessageState.PENDING, MessageState.DEFERRED)),
-                )
-                .values(state=MessageState.CANCELLED)
-            )
-            await close_questions(session, conversation.id)
-            await enqueue_in_transaction(
-                session,
-                {
-                    "workflow_name": CANCEL_TURNS_WORKFLOW,
-                    "queue_name": TASK_QUEUE,
-                    "workflow_id": f"{CANCEL_TURNS_WORKFLOW}:{conversation.id}",
-                },
-                conversation.id,
-            )
+            await conversation.delete()
         for schedule in await session.scalars(
             select(Schedule)
             .where(
@@ -302,27 +277,9 @@ class Agent(Model, Uuid7Pk):
             .order_by(Schedule.created_at.desc(), Schedule.id.desc())
         ):
             await schedule.stop(session)
-        for run in await session.scalars(
-            select(Run).where(
-                Run.conversation_id.in_([conversation.id for conversation in conversations]),
-                Run.state.in_(ACTIVE_STATES),
-            )
-        ):
-            subject = await run.get_subject()
-            # cancel() expires this computed column, so read it before the flush.
-            key = run.subject_key
-            await run.cancel(failure="The agent was deleted.")
-            if subject:
-                await Event.emit(
-                    session,
-                    type=WorkflowEvent.CANCELLED,
-                    subject=subject,
-                    key=key,
-                    run=run.id,
-                    kind=run.kind,
-                    facts={"failure": "The agent was deleted."},
-                    app=run.workflow.app if run.workflow else None,
-                )
+        for conversation in conversations:
+            if not conversation.is_test:
+                await conversation.cancel_runs(failure="The agent was deleted.")
 
     async def get_payer(self, session: AsyncSession) -> dict:
         await self._check_harness(session, self.harness, self.model, self.is_private)
@@ -347,7 +304,9 @@ class Agent(Model, Uuid7Pk):
                 ).where(
                     Run.conversation_id.in_(
                         select(Conversation.id).where(
-                            Conversation.agent_id == self.id, Conversation.deleted_at.is_(None)
+                            Conversation.agent_id == self.id,
+                            Conversation.deleted_at.is_(None),
+                            Conversation.draft_key.is_(None),
                         )
                     ),
                     Run.state.in_(ACTIVE_STATES),
@@ -358,7 +317,11 @@ class Agent(Model, Uuid7Pk):
             "conversations": list(
                 await session.scalars(
                     select(Conversation)
-                    .where(Conversation.agent_id == self.id, Conversation.deleted_at.is_(None))
+                    .where(
+                        Conversation.agent_id == self.id,
+                        Conversation.deleted_at.is_(None),
+                        Conversation.draft_key.is_(None),
+                    )
                     .order_by(Conversation.created_at, Conversation.id)
                 )
             ),
@@ -385,6 +348,7 @@ class Agent(Model, Uuid7Pk):
             .where(
                 Conversation.agent_id.in_(agent_ids),
                 Conversation.deleted_at.is_(None),
+                Conversation.draft_key.is_(None),
                 Run.kind.in_(kinds),
                 Run.created_at >= since,
             )
@@ -400,6 +364,7 @@ class Agent(Model, Uuid7Pk):
             .where(
                 Conversation.agent_id.in_(agent_ids),
                 Conversation.deleted_at.is_(None),
+                Conversation.draft_key.is_(None),
                 Message.role == MessageRole.USER,
                 Message.is_internal.is_(False),
                 Message.created_at >= since,

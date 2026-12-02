@@ -3254,7 +3254,7 @@ async def test_an_agent_turn_runs_on_the_agents_harness_in_the_agents_box(druks_
     conversation = await Conversation.create(
         druks_db, account_id=owner.id, body="Review this", agent_id=agent.id
     )
-    await druks_db.refresh(conversation, ["account", "agent"])
+    await druks_db.refresh(conversation, ["account", "saved_agent"])
     get_sandbox = AsyncMock(side_effect=ChatSandboxGone("stop at the box"))
     monkeypatch.setattr(service, "get_sandbox", get_sandbox)
 
@@ -3316,7 +3316,7 @@ async def test_an_agent_box_holds_only_the_agents_enabled_skills(
     agent_conversation = await Conversation.create(
         druks_db, account_id=conversation.account_id, body="Review this", agent_id=agent.id
     )
-    await druks_db.refresh(agent_conversation, ["account", "agent"])
+    await druks_db.refresh(agent_conversation, ["account", "saved_agent"])
     folder = "/home/druks/.claude/skills"
     files = {}
     removed = []
@@ -3371,7 +3371,7 @@ async def test_a_public_agent_turn_runs_on_the_unattended_subscription_in_the_as
         conversation = await Conversation.create(
             druks_db, account_id=asker.id, body="Review this", agent_id=agent.id
         )
-        await druks_db.refresh(conversation, ["account", "agent"])
+        await druks_db.refresh(conversation, ["account", "saved_agent"])
         with pytest.raises(ChatSandboxGone):
             await service.deliver_pending(druks_db, conversation)
 
@@ -3393,7 +3393,7 @@ async def test_a_public_agent_turn_runs_on_the_install_api_key(druks_db, monkeyp
     conversation = await Conversation.create(
         druks_db, account_id=owner.id, body="Review this", agent_id=agent.id
     )
-    await druks_db.refresh(conversation, ["account", "agent"])
+    await druks_db.refresh(conversation, ["account", "saved_agent"])
     get_sandbox = AsyncMock(side_effect=ChatSandboxGone("stop at the box"))
     monkeypatch.setattr(service, "get_sandbox", get_sandbox)
 
@@ -3617,7 +3617,7 @@ async def test_a_task_run_does_the_task_as_the_chats_agent(druks_db, monkeypatch
         "answer": "The blue kettle costs 40 euros.",
     }
     kwargs = run_instruction.await_args.kwargs
-    assert (kwargs["agent_id"], kwargs["instruction"]) == (
-        agent.id,
+    assert (kwargs["conversation_id"], kwargs["instruction"]) == (
+        conversation.id,
         "Get the price of the blue kettle.",
     )
