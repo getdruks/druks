@@ -12,7 +12,7 @@ from druks.agents.models import Agent
 from druks.agents.routes import check_channel, list_agent_details
 from druks.chat.channels.slack.channel import SlackChannel
 from druks.chat.constants import CONVERSATION_HEADER
-from druks.chat.enums import ConversationSource
+from druks.chat.enums import ConversationKind, ConversationSource
 from druks.chat.models import Conversation
 from druks.core.apis.slack import SlackClient
 from druks.durable.reads import list_subject_timeline
@@ -224,7 +224,7 @@ async def test_slack_validation_is_live_while_agent_displays_cache_channel_names
 
 @pytest.mark.parametrize("is_private", [False, True])
 @pytest.mark.parametrize("viewer_name", ["owner", "member", "admin"])
-@pytest.mark.parametrize("is_internal", [False, True])
+@pytest.mark.parametrize("kind", [ConversationKind.DEFAULT, ConversationKind.SCHEDULE])
 async def test_agent_reads_keep_other_accounts_conversation_and_schedule_content_private(
     tmp_path: Path,
     druks_db,
@@ -232,7 +232,7 @@ async def test_agent_reads_keep_other_accounts_conversation_and_schedule_content
     monkeypatch,
     is_private: bool,
     viewer_name: str,
-    is_internal: bool,
+    kind: ConversationKind,
 ):
     agent, owner = page_agent
     owner.role = "member"
@@ -244,7 +244,7 @@ async def test_agent_reads_keep_other_accounts_conversation_and_schedule_content
     conversation = await Conversation.create(
         druks_db, account_id=owner.id, body="Private title", agent_id=agent.id
     )
-    conversation.is_internal = is_internal
+    conversation.kind = kind
     schedule = await Schedule.create(
         druks_db,
         account=owner,
@@ -415,7 +415,7 @@ async def test_schedules_keep_their_source_without_slack_or_an_instruction(
         druks_db, account_id=owner.id, body="Private DM", agent_id=agent.id
     )
     conversation.source = ConversationSource.SLACK
-    conversation.is_internal = is_room
+    conversation.kind = ConversationKind.SCHEDULE if is_room else ConversationKind.DEFAULT
     conversation.thread_id = "C1" if is_room else "D1:123"
     if is_room:
         conversation.title = "#security"

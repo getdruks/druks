@@ -36,7 +36,7 @@ from druks.services.exceptions import OauthPageError
 from .blocks import parse_blocks
 from .channels.whatsapp.exceptions import NumberNotOnWhatsAppError, WahaError
 from .dependencies import require_regular_conversation
-from .enums import MessageState
+from .enums import ConversationKind, MessageState
 from .exceptions import (
     ChannelHasNoThreadsError,
     ChannelStartsNoConversationsError,
@@ -217,10 +217,12 @@ async def create_message(
         raise HTTPException(404, "Conversation not found.")
     if not body.strip():
         raise HTTPException(422, "Write a message.")
-    if conversation.is_internal:
+    if conversation.kind == ConversationKind.SCHEDULE:
         raise HTTPException(409, "A schedule reports in this chat. Write in another chat.")
-    if conversation.is_test:
-        raise HTTPException(409, "Send this test's message from the agent editor with its draft.")
+    if conversation.kind == ConversationKind.PREVIEW:
+        raise HTTPException(
+            409, "Send this preview's message from the agent editor with its draft."
+        )
     message = await conversation.create_message(session, body)
     await session.commit()
     await publish(conversation.id, {"type": "messages"})
@@ -244,8 +246,10 @@ async def retry_message(
     if not conversation or conversation.deleted_at:
         raise HTTPException(404, "Conversation not found.")
     original_message = await conversation.get_message(session, message_id)
-    if conversation.is_test:
-        raise HTTPException(409, "Send this test's message from the agent editor with its draft.")
+    if conversation.kind == ConversationKind.PREVIEW:
+        raise HTTPException(
+            409, "Send this preview's message from the agent editor with its draft."
+        )
     if not original_message:
         raise HTTPException(404, "Message not found.")
     if original_message.state not in (
@@ -586,8 +590,8 @@ async def create_reminder(
     conversation = await Conversation.get_for_account(session, conversation_id, account)
     if not conversation or conversation.deleted_at:
         raise HTTPException(404, "Conversation not found. Choose one from chat_list_conversations.")
-    if conversation.is_test:
-        raise HTTPException(409, "A reminder cannot send to a test conversation.")
+    if conversation.kind == ConversationKind.PREVIEW:
+        raise HTTPException(409, "A reminder cannot send to a preview.")
     try:
         reminder = Reminder.create(
             session,

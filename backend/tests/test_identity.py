@@ -12,6 +12,7 @@ from druks.accounts.dependencies import resolve_single_operator
 from druks.accounts.enums import AccountKind, Role
 from druks.accounts.exceptions import AuthConfigurationError
 from druks.accounts.models import Account, PersonalAccessToken
+from druks.chat.enums import ConversationKind
 from druks.chat.models import Conversation
 from druks.harnesses import providers
 from druks.harnesses.providers import AnthropicProvider, OpenAiProvider
@@ -244,7 +245,7 @@ async def test_only_the_request_that_enrolls_an_operator_starts_set_up_druks(tmp
 
     new = await Account.get_for_username(druks_db, "new@example.com")
     [onboarding] = await Conversation.list_for_account(druks_db, new)
-    assert (onboarding.title, onboarding.is_onboarding) == ("Set up Druks", True)
+    assert (onboarding.title, onboarding.kind) == ("Set up Druks", ConversationKind.ONBOARDING)
     assert first["onboardingConversationId"] == again["onboardingConversationId"] == onboarding.id
     assert not known["onboardingConversationId"]
     for account in (existing, bot):

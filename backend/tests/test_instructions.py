@@ -14,6 +14,7 @@ from druks.agents.models import Agent
 from druks.apps import App
 from druks.browser import BrowserClient, BrowserSession
 from druks.browser.agent_browsers import AgentBrowser
+from druks.chat.enums import ConversationKind
 from druks.chat.models import Conversation
 from druks.chat.service import report_quota_resume, report_quota_wait
 from druks.db import db_session
@@ -357,6 +358,7 @@ async def test_a_call_as_an_agent_runs_its_model_with_its_skills(
     if draft:
         conversation = Conversation(
             account_id=agent.owner_id,
+            kind=ConversationKind.PREVIEW,
             draft_key="instruction-test",
             draft={
                 "name": "Draft",

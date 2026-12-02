@@ -155,24 +155,24 @@ It runs as you, in a sandbox for you and this draft, apart from your other chats
 The panel says who pays and shows the cost of its chat turns as they run.
 There is no cost cap. Send one message at a time; the next message uses your edits.
 
-Only the person who made the test can open it. Try it is off when you cannot
+Only the person who made the preview can open it. Try it is off when you cannot
 talk to the saved agent or the draft. This includes an admin who edits another
 person's private agent. The panel gives the reason.
 
-Leaving the editor keeps the test. Edit restores your test for that agent.
-For New agent and each copy, the browser keeps a test key with the draft.
+Leaving the editor keeps the preview. Edit restores your preview for that agent.
+For New agent and each copy, the browser keeps a preview key with the draft.
 **Start over** marks the old conversation deleted, stops its live turn and active
 runs, and starts an empty conversation in the same sandbox. **Create agent** and
-**Discard draft** delete a New agent test and release its sandbox. Saving or
-discarding changes to a saved agent keeps its test.
+**Discard draft** delete a New agent preview and release its sandbox. Saving or
+discarding changes to a saved agent keeps its preview.
 
-The test uses Chat's messages, tools, questions, and run reports.
+The preview uses Chat's messages, tools, questions, and run reports.
 `create_schedule`, `change_schedule`, `create_reminder`, and `start_conversation`
 are hidden and refused by the server. Other tools run as in Chat.
-The test stays out of Chat's list, agent activity and weekly cost, the agent
+The preview stays out of Chat's list, agent activity and weekly cost, the agent
 page's runs and waiting work, access warnings, delete counts, channel routing,
 and reminders. Its turns still have cost records. Its runs can report into the
-test and remain in Activity and the Dashboard.
+preview and remain in Activity and the Dashboard.
 
 ### Save or delete an agent
 

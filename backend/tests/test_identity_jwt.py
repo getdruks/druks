@@ -6,6 +6,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from druks.accounts import jwt as assertion
 from druks.accounts.models import Account, PersonalAccessToken
+from druks.chat.enums import ConversationKind
 from druks.chat.models import Conversation
 from druks.testing import configure_app_for_test, make_settings
 from fastapi.testclient import TestClient
@@ -77,7 +78,7 @@ async def test_a_valid_assertion_open_enrolls_its_subject(tmp_path, druks_db):
     # Each subject starts on Set up Druks of its own, and a second sign-in starts none.
     for account in operators:
         [onboarding] = await Conversation.list_for_account(druks_db, account)
-        assert onboarding.is_onboarding
+        assert onboarding.kind == ConversationKind.ONBOARDING
     assert again.json()["onboardingConversationId"] == response.json()["onboardingConversationId"]
 
 

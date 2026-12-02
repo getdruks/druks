@@ -20,6 +20,7 @@ from druks.api.dependencies import SessionDep
 from druks.chat import service as chat_service
 from druks.chat.channels.base import Channel
 from druks.chat.channels.slack.channel import SlackChannel
+from druks.chat.enums import ConversationKind
 from druks.chat.exceptions import ChatError
 from druks.chat.models import Conversation
 from druks.chat.schemas import ConversationDetailResponse
@@ -45,8 +46,8 @@ router = APIRouter(prefix="/api/agents", tags=["agents"])
 media_router = APIRouter(prefix="/media", tags=["media"])
 
 
-@router.get("/tests/{draft_key}", response_model=ConversationDetailResponse | None)
-async def get_agent_test(
+@router.get("/previews/{draft_key}", response_model=ConversationDetailResponse | None)
+async def get_agent_preview(
     draft_key: str,
     session: SessionDep,
     agent_id: str | None = Query(None, alias="agentId"),
@@ -57,25 +58,25 @@ async def get_agent_test(
     if agent_id:
         agent = await Agent.get_for_account(session, agent_id, account)
         if not account.can_edit(agent):
-            raise PermissionDenied("Only the agent's owner or an admin can test it.")
+            raise PermissionDenied("Only the agent's owner or an admin can preview it.")
         if not account.can_talk_to(agent):
             raise PermissionDenied(PRIVATE_AGENT_MESSAGE)
     if not account.can_talk_to(Agent(owner_id=owner_id or account.id, is_private=is_private)):
         raise PermissionDenied(PRIVATE_AGENT_MESSAGE)
-    conversation = await Conversation.get_test(session, account, draft_key)
+    conversation = await Conversation.get_preview(session, account, draft_key)
     if conversation:
         await session.refresh(conversation, ["messages", "cost_usd"])
         return ConversationDetailResponse.from_conversation(conversation)
 
 
-@router.delete("/tests/{draft_key}", status_code=204)
-async def delete_agent_test(
+@router.delete("/previews/{draft_key}", status_code=204)
+async def delete_agent_preview(
     draft_key: str, session: SessionDep, account: Account = Depends(current_session_account)
 ) -> None:
-    conversation = await Conversation.get_test(session, account, draft_key)
+    conversation = await Conversation.get_preview(session, account, draft_key)
     if conversation:
         if conversation.agent_id:
-            raise ValidationError("Use Start over to clear a saved agent's test.")
+            raise ValidationError("Use Start over to clear a saved agent's preview.")
         await conversation.delete()
         await session.commit()
         async with lock(f"chat:account:{account.id}"):
@@ -86,11 +87,11 @@ async def delete_agent_test(
                 await sandbox_client.release(host_id=identity.host_id)
 
 
-@router.put("/tests/{draft_key}", response_model=ConversationDetailResponse)
-async def test_agent(
+@router.put("/previews/{draft_key}", response_model=ConversationDetailResponse)
+async def preview_agent(
     draft_key: str,
     session: SessionDep,
-    draft: schemas.AgentTestRequest,
+    draft: schemas.AgentPreviewRequest,
     agent_id: str | None = Body(None, alias="agentId"),
     body: str = Body(""),
     start_over: bool = Body(False, alias="startOver"),
@@ -102,7 +103,7 @@ async def test_agent(
     if agent_id:
         agent = await Agent.get_for_account(session, agent_id, account)
         if not account.can_edit(agent):
-            raise PermissionDenied("Only the agent's owner or an admin can test it.")
+            raise PermissionDenied("Only the agent's owner or an admin can preview it.")
         if not account.can_talk_to(agent):
             raise PermissionDenied(PRIVATE_AGENT_MESSAGE)
         if draft_key != agent_id:
@@ -117,7 +118,9 @@ async def test_agent(
     if not account.can_talk_to(candidate):
         raise PermissionDenied(PRIVATE_AGENT_MESSAGE)
     if start_over and body.strip():
-        raise ValidationError("Start over makes an empty test. Send your message after it starts.")
+        raise ValidationError(
+            "Start over makes an empty preview. Send your message after it starts."
+        )
     if not start_over:
         await Agent._check_harness(
             session, candidate.harness, candidate.model, candidate.is_private
@@ -133,10 +136,16 @@ async def test_agent(
             .execution_options(populate_existing=True)
         )
         if not agent or not account.can_edit(agent) or not account.can_talk_to(agent):
-            raise PermissionDenied("The agent is no longer available for this test.")
+            raise PermissionDenied("The agent is no longer available for this preview.")
     await session.execute(
         insert(Conversation)
-        .values(account_id=account.id, agent_id=agent_id, draft_key=draft_key, draft=values)
+        .values(
+            account_id=account.id,
+            agent_id=agent_id,
+            kind=ConversationKind.PREVIEW,
+            draft_key=draft_key,
+            draft=values,
+        )
         .on_conflict_do_nothing(
             index_elements=["account_id", "draft_key"],
             index_where=text("draft_key IS NOT NULL AND deleted_at IS NULL"),
@@ -153,16 +162,20 @@ async def test_agent(
         .execution_options(populate_existing=True)
     )
     if conversation.agent_id != agent_id:
-        raise ValidationError("This test belongs to another draft. Reload the editor.")
+        raise ValidationError("This preview belongs to another draft. Reload the editor.")
     if start_over:
         await conversation.delete()
         conversation = Conversation(
-            account_id=account.id, agent_id=agent_id, draft_key=draft_key, draft=values
+            account_id=account.id,
+            agent_id=agent_id,
+            kind=ConversationKind.PREVIEW,
+            draft_key=draft_key,
+            draft=values,
         )
         session.add(conversation)
         await session.flush()
     elif await conversation.get_unanswered_message(session):
-        raise HTTPException(409, "The test is answering. Stop it or wait before sending again.")
+        raise HTTPException(409, "The agent is answering. Stop it or wait before sending again.")
     conversation.draft = values
     await session.flush()
     if body.strip():

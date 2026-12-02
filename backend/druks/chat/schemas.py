@@ -7,7 +7,7 @@ from druks.schemas import Schema
 from druks.ui.blocks import Block, FileSummary, Stack
 from druks.ui.fields import Field as FormField
 
-from .enums import ConversationSource, MessageRole, MessageState
+from . import enums
 
 if TYPE_CHECKING:
     from .models import Conversation
@@ -27,11 +27,8 @@ class ConversationResponse(Schema):
     id: str
     title: str | None
     is_pinned: bool
-    # Druks made the conversation for reports. Its person cannot write in it.
-    is_internal: bool
-    # Set up Druks, the conversation that Druks started for its person.
-    is_onboarding: bool
-    source: ConversationSource
+    kind: enums.ConversationKind
+    source: enums.ConversationSource
     user_id: str | None
     user_name: str
     # The group or room of the conversation. Empty for a direct chat.
@@ -75,12 +72,12 @@ class MessageResponse(Schema):
     model_config = ConfigDict(from_attributes=True)
 
     id: str
-    role: MessageRole
+    role: enums.MessageRole
     body: str
     blocks: list[ReplyBlockResponse]
     shown_page: str | None
     reply_to: str | None
-    state: MessageState | None
+    state: enums.MessageState | None
     tool_calls: list[dict]
     question: QuestionResponse | None
     is_internal: bool
@@ -101,7 +98,6 @@ class MessageResponse(Schema):
 
 class ConversationDetailResponse(ConversationResponse):
     deleted_at: datetime | None
-    is_test: bool
     cost_usd: float
     messages: list[MessageResponse]
 
@@ -110,7 +106,6 @@ class ConversationDetailResponse(ConversationResponse):
         return cls(
             **ConversationResponse.model_validate(conversation).model_dump(),
             deleted_at=conversation.deleted_at,
-            is_test=conversation.is_test,
             cost_usd=conversation.cost_usd,
             messages=[] if conversation.deleted_at else conversation.messages,
         )

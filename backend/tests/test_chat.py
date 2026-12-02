@@ -46,7 +46,7 @@ from druks.chat.constants import (
     USAGE_LIMIT_INTERRUPTED_MESSAGE,
     WELCOME_MESSAGE,
 )
-from druks.chat.enums import ConversationSource, MessageRole, MessageState
+from druks.chat.enums import ConversationKind, ConversationSource, MessageRole, MessageState
 from druks.chat.exceptions import (
     ChatBridgeError,
     ChatBridgeUnavailable,
@@ -2309,11 +2309,11 @@ async def test_set_up_druks_opens_on_the_welcome_of_druks_and_starts_no_turn(dru
 
     await service.deliver_pending(druks_db, onboarding)
 
-    assert (onboarding.title, onboarding.source, onboarding.is_pinned, onboarding.is_internal) == (
+    assert (onboarding.title, onboarding.source, onboarding.is_pinned, onboarding.kind) == (
         "Set up Druks",
         ConversationSource.WEB,
         True,
-        False,
+        ConversationKind.ONBOARDING,
     )
     [welcome] = await list_messages(druks_db, onboarding)
     # The welcome shows the model card, the page that GET /api/chat/pages/model reads.
@@ -2395,15 +2395,15 @@ async def test_the_reads_mark_the_onboarding_and_the_identity_counts_its_steps(d
         )
 
     def get_mark(conversation: dict) -> tuple:
-        return conversation["id"], conversation["isOnboarding"]
+        return conversation["id"], conversation["kind"]
 
     assert identity["onboardingStepsDone"] == 0
-    assert get_mark(created.json()) == (ordinary.id, False)
+    assert get_mark(created.json()) == (ordinary.id, "default")
     assert [get_mark(conversation) for conversation in listed.json()] == [
-        (ordinary.id, False),
-        (onboarding_id, True),
+        (ordinary.id, "default"),
+        (onboarding_id, "onboarding"),
     ]
-    assert get_mark(detail.json()) == get_mark(unpinned.json()) == (onboarding_id, True)
+    assert get_mark(detail.json()) == get_mark(unpinned.json()) == (onboarding_id, "onboarding")
     assert not unpinned.json()["isPinned"]
 
 
@@ -2411,7 +2411,7 @@ async def test_set_up_druks_runs_the_chat_bot_with_the_onboarding_instruction(dr
     owner = await Account.get_or_create(druks_db, "owner@example.com")
     onboarding = await Conversation.create_onboarding(druks_db, account_id=owner.id)
     ordinary = await Conversation.create(druks_db, account_id=owner.id, body="Hi")
-    # Druks reads the flag, never the title.
+    # Druks reads the kind, never the title.
     onboarding.title, ordinary.title = "My first steps", "Set up Druks"
     for conversation in (onboarding, ordinary):
         await druks_db.refresh(conversation, ["account"])

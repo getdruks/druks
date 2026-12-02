@@ -219,7 +219,7 @@ function OnboardingProgress({ stepsDone }: { stepsDone: number }) {
   </div>
 }
 
-export function ConversationThread({ id, summary, onPin, pinPending = false, draft, onDraft, agentId = '', onAgent, onCreated, test }: {
+export function ConversationThread({ id, summary, onPin, pinPending = false, draft, onDraft, agentId = '', onAgent, onCreated, preview }: {
   id?: string
   summary?: ConversationSummary
   onPin?: (conversation: ConversationSummary) => void
@@ -229,7 +229,7 @@ export function ConversationThread({ id, summary, onPin, pinPending = false, dra
   agentId?: string
   onAgent?: (agentId: string) => void
   onCreated?: (conversation: Conversation, submitted: string) => void
-  test?: {
+  preview?: {
     name: string
     disabledReason: string
     send: (body: string) => Promise<Conversation>
@@ -247,13 +247,13 @@ export function ConversationThread({ id, summary, onPin, pinPending = false, dra
   const draftRef = useRef(draft)
   const composer = useRef<HTMLTextAreaElement>(null)
   const format = useFormatters()
-  const apps = useQuery({ queryKey: ['apps'], queryFn: api.listApps, enabled: !id && !test, staleTime: 60_000 })
+  const apps = useQuery({ queryKey: ['apps'], queryFn: api.listApps, enabled: !id && !preview, staleTime: 60_000 })
   // Only Set up Druks shows the steps, so no other thread reads the identity.
-  const identity = useQuery({ queryKey: ['identity'], queryFn: identityApi.me, enabled: Boolean(state.conversation?.isOnboarding) })
-  const agents = useQuery({ queryKey: ['agents'], queryFn: api.agents, enabled: !id && !test })
+  const identity = useQuery({ queryKey: ['identity'], queryFn: identityApi.me, enabled: state.conversation?.kind === 'onboarding' })
+  const agents = useQuery({ queryKey: ['agents'], queryFn: api.agents, enabled: !id && !preview })
   const talkableAgents = agents.data ?? []
   const chosenAgent = talkableAgents.find((agent) => agent.id === agentId)
-  const waitingForAgent = !test && !id && Boolean(agentId) && !agents.isSuccess
+  const waitingForAgent = !preview && !id && Boolean(agentId) && !agents.isSuccess
   // A run's state sends no events. The page reads its active runs again.
   const activeRuns = useQuery({ queryKey: ['chat', 'active-runs', id], queryFn: () => chatApi.listActiveRuns(id!), enabled: Boolean(id) && !state.conversation?.deletedAt, refetchInterval: 2_000 })
   // A report sends no events either. The page reads the run statuses again.
@@ -279,18 +279,18 @@ export function ConversationThread({ id, summary, onPin, pinPending = false, dra
     function receive(action: ConversationAction) {
       if (!active) return
       dispatch(action)
-      if (action.type === 'snapshot' && !action.isTest) {
+      if (action.type === 'snapshot' && action.kind !== 'preview') {
         const summary: ConversationSummary = {
           id: action.id, title: action.title, source: action.source, userId: action.userId,
           userName: action.userName, createdAt: action.createdAt,
-          isPinned: action.isPinned, isInternal: action.isInternal, isOnboarding: action.isOnboarding, lastMessageAt: action.lastMessageAt,
+          isPinned: action.isPinned, kind: action.kind, lastMessageAt: action.lastMessageAt,
           messageCount: action.messageCount, activeMessageId: action.activeMessageId,
           agentId: action.agentId, agentName: action.agentName,
         }
         queryClient.setQueryData<ConversationSummary[]>(conversationListKey, (current = []) =>
           [...current.filter((item) => item.id !== summary.id), ...(action.deletedAt ? [] : [summary])].sort(compareConversations),
         )
-        if (summary.isOnboarding) {
+        if (summary.kind === 'onboarding') {
           // The identity counts the steps of Set up Druks, and a new message can follow a run that it started.
           void queryClient.invalidateQueries({ queryKey: ['identity'] })
           // A sign-in of its model card ends in another window or in a workflow, which sends only this snapshot.
@@ -348,12 +348,12 @@ export function ConversationThread({ id, summary, onPin, pinPending = false, dra
   }, [id, queryClient])
 
   async function send(body = draft, originalMessage?: Message) {
-    if ((!body.trim() && !originalMessage) || sending || waitingForAgent || test?.disabledReason || (test && state.conversation?.messages.some((message) => message.state === 'pending' || message.state === 'delivered'))) return
+    if ((!body.trim() && !originalMessage) || sending || waitingForAgent || preview?.disabledReason || (preview && state.conversation?.messages.some((message) => message.state === 'pending' || message.state === 'delivered'))) return
     setSending(true)
     setError('')
     try {
-      if (test) {
-        const conversation = await test.send(body)
+      if (preview) {
+        const conversation = await preview.send(body)
         if (!mounted.current) return
         dispatch({ type: 'snapshot', ...conversation })
         if (!originalMessage && draftRef.current === body) onDraft('')
@@ -394,9 +394,9 @@ export function ConversationThread({ id, summary, onPin, pinPending = false, dra
   const conversation = state.conversation
   const messages = conversation?.messages ?? []
   const cost = (conversation?.costUsd ?? 0) + Object.values(state.turnCosts).reduce((sum, value) => sum + value, 0)
-  const onCost = test?.onCost
+  const onCost = preview?.onCost
   useEffect(() => { onCost?.(cost) }, [cost, onCost])
-  const onDeleted = test?.onDeleted
+  const onDeleted = preview?.onDeleted
   useEffect(() => {
     if (conversation?.deletedAt) onDeleted?.()
   }, [conversation?.deletedAt, onDeleted])
@@ -409,18 +409,18 @@ export function ConversationThread({ id, summary, onPin, pinPending = false, dra
   const unansweredMessage = userMessages.findLast((message) => message.state === 'delivered')
     ?? userMessages.find((message) => message.state === 'pending')
   // Set up Druks has no agent to answer until a model connects.
-  const isWaitingForModel = Boolean(conversation?.isOnboarding) && identity.data?.onboardingStepsDone === 0
+  const isWaitingForModel = conversation?.kind === 'onboarding' && identity.data?.onboardingStepsDone === 0
   let placeholder = `Message ${chosenAgent?.name ?? 'Druks'}…`
   if (isWaitingForModel) placeholder = 'Connect a model to start chatting'
   else if (id) placeholder = `Reply, or ask ${conversation?.agentName ?? 'Druks'} to do something…`
 
-  if (conversation?.deletedAt && !test) return <section className="chat-thread" aria-label="Conversation">
+  if (conversation?.deletedAt && !preview) return <section className="chat-thread" aria-label="Conversation">
     <p className="chat-notice" role="status">This agent was deleted. Start a new chat with another agent.</p>
     <Link href="/chat" className="druks-button">Back to conversations</Link>
   </section>
 
   return <section className={`chat-thread${id ? ' is-conversation' : ' is-new'}`} aria-label="Conversation">
-    {id && !test && <header className="chat-thread-head">
+    {id && !preview && <header className="chat-thread-head">
       <Link href="/chat" className="chat-back druks-button druks-button--compact druks-button--icon-only" aria-label="Back to conversations"><ArrowLeft size={16} /></Link>
       <div className="chat-thread-title">
         {id && <h3>{conversation ? conversationTitle(conversation) : 'Conversation'}</h3>}
@@ -429,12 +429,12 @@ export function ConversationThread({ id, summary, onPin, pinPending = false, dra
           {lastReply && <> <span aria-hidden="true">/</span> last reply <time dateTime={lastReply.createdAt} title={format.absTime(lastReply.createdAt)}>{format.absTimeCompact(lastReply.createdAt)}</time></>}
         </p>}
       </div>
-      {conversation?.isOnboarding && identity.data && <OnboardingProgress stepsDone={identity.data.onboardingStepsDone!} />}
+      {conversation?.kind === 'onboarding' && identity.data && <OnboardingProgress stepsDone={identity.data.onboardingStepsDone!} />}
       {id && connection === 'reconnecting' && <span className="chat-connection" role="status">Reconnecting…</span>}
       {conversation && onPin && <PinButton conversation={summary ?? conversation} onPin={onPin} disabled={pinPending} />}
     </header>}
-    {test && id && connection === 'reconnecting' && <p className="chat-notice" role="status">Reconnecting…</p>}
-    {!id && !test && <div className="chat-intro">
+    {preview && id && connection === 'reconnecting' && <p className="chat-notice" role="status">Reconnecting…</p>}
+    {!id && !preview && <div className="chat-intro">
       <Link href="/chat" className="chat-back druks-button druks-button--compact druks-button--icon-only" aria-label="Back to conversations"><ArrowLeft size={16} /></Link>
       <header className="chat-intro-heading">
         <h2>What should Druks do?</h2>
@@ -448,14 +448,14 @@ export function ConversationThread({ id, summary, onPin, pinPending = false, dra
       </label>}
       {chosenAgent && <p>{chosenAgent.description}</p>}
     </div>}
-    {!id && !test && <div className="chat-starters" role="group" aria-label="Suggested messages">
+    {!id && !preview && <div className="chat-starters" role="group" aria-label="Suggested messages">
       {['What needs my attention?', 'What failed in the last 24 hours?', 'Compare usage this week with last week.'].map((prompt) => <Button key={prompt} variant="quiet" onClick={() => { onDraft(prompt); composer.current?.focus() }}>
         {prompt}
       </Button>)}
     </div>}
-    <div className="chat-messages" ref={scrollRef} role="log" aria-label="Messages" aria-live="polite" hidden={!id && !test}>
+    <div className="chat-messages" ref={scrollRef} role="log" aria-label="Messages" aria-live="polite" hidden={!id && !preview}>
       <div className="chat-messages-content" ref={contentRef}>
-        {test && !id && <p className="chat-notice">Message the draft to try it before you save.</p>}
+        {preview && !id && <p className="chat-notice">Message the draft to try it before you save.</p>}
         {id && !conversation && connection === 'opening' && <p className="chat-notice" role="status">Loading conversation…</p>}
         {threadRows(messages, statuses.data ?? []).map((row) => {
           if (row.type === 'status') return <article className="chat-turn" key={row.status.id} aria-label="Run status">
@@ -514,13 +514,13 @@ export function ConversationThread({ id, summary, onPin, pinPending = false, dra
                   <Reply rows={rows} />
                   {reply && <ReplyBlocks blocks={reply.blocks} />}
                   {reply?.shownPage && <ShownPage address={reply.shownPage} />}
-                  {reply?.question && <ReplyQuestion key={reply.id} question={reply.question} answer={questionAnswer(messages, reply)} sending={sending || Boolean(test?.disabledReason) || Boolean(test && unansweredMessage)} onAnswer={(body) => void send(body)} />}
+                  {reply?.question && <ReplyQuestion key={reply.id} question={reply.question} answer={questionAnswer(messages, reply)} sending={sending || Boolean(preview?.disabledReason) || Boolean(preview && unansweredMessage)} onAnswer={(body) => void send(body)} />}
                   {isWaiting && <p className="chat-waiting" role="status"><span className="chat-activity-dot" />{message.state === 'delivered' ? `${conversation?.agentName ?? 'Agent'} is replying…` : 'Connecting…'}</p>}
                   {stoppedTurn && <div className="chat-interrupted" role="status">
                     <p>{stoppedTurn.detail}</p>
                     <div className="chat-interrupted-actions">
                       <span>Druks never resends by itself.</span>
-                      <button className="druks-button druks-button--compact" onClick={() => void send(message.body, message)} disabled={sending || Boolean(test?.disabledReason) || Boolean(test && unansweredMessage)}>Send again</button>
+                      <button className="druks-button druks-button--compact" onClick={() => void send(message.body, message)} disabled={sending || Boolean(preview?.disabledReason) || Boolean(preview && unansweredMessage)}>Send again</button>
                     </div>
                   </div>}
                 </div>
@@ -541,11 +541,11 @@ export function ConversationThread({ id, summary, onPin, pinPending = false, dra
     {waitingForAgent && (agents.isError
       ? <p role="alert">Could not load agents. <Button onClick={() => void agents.refetch()}>Try again</Button></p>
       : <p role="status">Loading agent…</p>)}
-    {test?.disabledReason && <p className="chat-notice" role="status">{test.disabledReason}</p>}
+    {preview?.disabledReason && <p className="chat-notice" role="status">{preview.disabledReason}</p>}
     {(error || state.error) && <div className="chat-error" role="alert">
       <p>{error || state.error?.detail}</p>
     </div>}
-    {conversation?.isInternal
+    {conversation?.kind === 'schedule'
       ? <p className="chat-notice">A schedule reports here. You cannot write in this chat.</p>
       : <form className="chat-composer" onSubmit={(event) => { event.preventDefault(); void send() }}>
       <div className="chat-composer-controls">
@@ -553,8 +553,8 @@ export function ConversationThread({ id, summary, onPin, pinPending = false, dra
           ref={composer}
           aria-label="Message"
           aria-describedby="chat-send-help"
-          disabled={Boolean(test?.disabledReason) || isWaitingForModel}
-          placeholder={test ? `Message ${test.name || 'the draft'}…` : placeholder}
+          disabled={Boolean(preview?.disabledReason) || isWaitingForModel}
+          placeholder={preview ? `Message ${preview.name || 'the draft'}…` : placeholder}
           rows={1}
           value={draft}
           onChange={(event) => { draftRef.current = event.target.value; onDraft(event.target.value) }}
@@ -567,11 +567,11 @@ export function ConversationThread({ id, summary, onPin, pinPending = false, dra
         />
         <div className="chat-composer-actions">
           {unansweredMessage && !state.error && <button type="button" className="druks-button druks-button--compact" onClick={() => void stop(unansweredMessage.id)} disabled={stopping}>{stopping ? 'Stopping…' : 'Stop'}</button>}
-          <button type="submit" className="druks-button druks-button--primary druks-button--compact druks-button--icon-only" aria-label={sending ? 'Sending…' : 'Send'} title="Send" disabled={!draft.trim() || sending || waitingForAgent || Boolean(test?.disabledReason) || Boolean(test && unansweredMessage) || (Boolean(id) && !conversation) || isWaitingForModel}><ArrowUp size={18} aria-hidden="true" /></button>
+          <button type="submit" className="druks-button druks-button--primary druks-button--compact druks-button--icon-only" aria-label={sending ? 'Sending…' : 'Send'} title="Send" disabled={!draft.trim() || sending || waitingForAgent || Boolean(preview?.disabledReason) || Boolean(preview && unansweredMessage) || (Boolean(id) && !conversation) || isWaitingForModel}><ArrowUp size={18} aria-hidden="true" /></button>
         </div>
       </div>
       <div className="chat-composer-meta">
-        {!id && !test && apps.isSuccess && <p className="chat-apps">{apps.data.length} installed {apps.data.length === 1 ? 'app' : 'apps'}{apps.data.length > 0 && <> · {apps.data.map((app) => appLabel(app.name)).join(', ')}</>}</p>}
+        {!id && !preview && apps.isSuccess && <p className="chat-apps">{apps.data.length} installed {apps.data.length === 1 ? 'app' : 'apps'}{apps.data.length > 0 && <> · {apps.data.map((app) => appLabel(app.name)).join(', ')}</>}</p>}
         <p id="chat-send-help">Enter to send · Shift + Enter for a new line</p>
       </div>
     </form>}
