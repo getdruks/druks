@@ -9,6 +9,7 @@ records:
       - {name: summary, type: text}
       - {name: tier, choices: [free, team, enterprise]}
   - name: Vendor
+    description: A company whose plans the team compares.
     fields:
       - {name: repo, type: repository, key: true}
       - {name: profile, type: markdown}
