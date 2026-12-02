@@ -102,6 +102,18 @@ key. Druks changes the defaults only when the settings of every instruction and 
 still fit them, as a change in **Settings → Instructions** does. A member's connect
 never changes the shared defaults.
 
+### Choose a first job
+
+The agent asks **What should Druks do first?** as a [question](#questions). The
+question has one choice for each app that you can use, such as **Set up Software
+Factory**. Each choice shows a first task that a tool of the app starts. The question
+also has **Start with one task**, for a task of your own: "Ask for one thing. Druks sets
+up only what it needs."
+
+A question has at most four choices, so the agent offers at most three apps. When you
+can use no app, the agent does not ask the question, because a question needs two
+choices. It asks in its reply for the one task that you want.
+
 ## Start a conversation
 
 1. Open **Chat** in the dashboard sidebar.

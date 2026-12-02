@@ -3046,8 +3046,9 @@ async def test_the_chat_prompt_offers_only_the_apps_the_member_can_use(druks_db)
 
     _, prompt, _ = await service.get_agent(druks_db, conversation)
 
-    assert "- " + FieldNotes.description not in prompt
-    assert SoftwareFactory.description in prompt
+    # Only the refusal lists field_notes.
+    assert prompt.count(f"- field_notes: {FieldNotes.description}") == 1
+    assert f"- software_factory: {SoftwareFactory.description}" in prompt
 
 
 async def test_the_chat_prompt_tells_the_agent_to_refuse_an_app_the_member_cannot_use(druks_db):
