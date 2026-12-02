@@ -135,7 +135,8 @@ async def change_schedule(
 ) -> ScheduleResponse:
     """Change one of your schedules. Give all three: the tool, its arguments, and the cron.
     They replace the old ones."""
-    schedule = await Schedule.get_for_account(session, schedule_id, account.id)
+    # The row lock makes a delete wait until this change has applied its DBOS schedule.
+    schedule = await Schedule.get_for_account(session, schedule_id, account.id, for_update=True)
     if not schedule:
         raise HTTPException(404, "Schedule not found. Choose one from list_schedules.")
     schedule.change(
