@@ -20,7 +20,7 @@ from druks.durable import FatalError
 from druks.services import Service
 from druks.workflows import Instruction, InstructionOutput, Workflow
 
-from . import schemas
+from . import actions, schemas
 
 # The length of a value of each type that gives no ``maxLength``.
 MAX_LENGTHS = {"markdown": 64_000, "text": 2_000, "repository": 140}
@@ -91,7 +91,16 @@ def declare_app(manifest: schemas.App, step_files: dict[str, schemas.Step]) -> N
             ModuleSpec(package, None, is_package=True)
         )
     described = manifest.model_dump(include={"name", "icon", "description"}, exclude_none=True)
-    app = type(manifest.name, (App,), {**described, "package": package, "has_app_file": True})
+    app = type(
+        manifest.name,
+        (App,),
+        {
+            **described,
+            "package": package,
+            "has_app_file": True,
+            "_get_action_routes": classmethod(lambda app: actions.get_routes(app, manifest)),
+        },
+    )
     instructions = declare_instructions(
         manifest.instructions,
         workflows=manifest.workflows,
