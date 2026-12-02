@@ -11,6 +11,7 @@ import { Menu } from '../components/Menu'
 import { Page } from '../components/Page'
 import { PageHeading } from '../components/PageHeading'
 import { RelTime } from '../components/RelTime'
+import { agentExamples } from '../lib/agents'
 import { initials, money } from '../lib/format'
 import { harnessLabel, subscriptionPlan } from '../lib/harnessDisplay'
 import '../agents.css'
@@ -57,6 +58,7 @@ export function AgentsPage({ account }: { account: Account }) {
           <h2>No agents yet</h2>
           <p>An agent is a teammate with its own instructions, skills and model. Make one, then talk to it in Chat or in Slack.</p>
           <Link className="druks-button druks-button--primary" href="/agents/new"><Plus size={16} aria-hidden="true" />New agent</Link>
+          <div className="ag-examples">Or start from an example: {agentExamples.map((example) => <Link key={example.label} className="druks-button druks-button--compact" href={`/agents/new?description=${encodeURIComponent(example.description)}`}>{example.label}</Link>)}</div>
         </div>
       )}
       {agents.length > 0 && matches.length === 0 && <p role="status">No agents match your search.</p>}
