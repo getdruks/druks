@@ -338,6 +338,7 @@ migrate without the installer, run `docker compose run --rm web druks init-db`.
 
 A new or changed App file in `<DRUKS_DATA_DIR>/manifests/` needs
 `docker compose run --rm web druks init-db`, then `docker compose restart web`.
+Until `druks init-db` has run for the new or changed file, `web` does not start.
 See [Install an App file](writing-an-app.md#install-an-app-file).
 
 After a deploy without the installer, such as a rollback, build the sandbox

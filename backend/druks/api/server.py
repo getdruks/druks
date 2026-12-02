@@ -45,6 +45,7 @@ from druks.exceptions import ObjectNotFound, PermissionDenied, ValidationError
 from druks.files.routes import router as files_router
 from druks.harnesses.exceptions import AgentConfigError, CatalogError
 from druks.harnesses.routes import router as providers_router
+from druks.manifests.tables import check_file_tables
 from druks.mcp.catalog import load_mcp_catalog
 from druks.mcp.gateway import exceptions as gate_errors
 from druks.mcp.gateway.routes import router as gateway_router
@@ -110,6 +111,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # This runs before DBOS launches, because a recovered workflow reads a card at once.
         async with session_scope(app.state.engine) as session:
             await Service.sync_configuration(session)
+        # Before DBOS launches: a recovered run must not read a table that does not
+        # match its App file. web changes no table; only druks init-db does.
+        async with app.state.engine.connect() as connection:
+            await connection.run_sync(check_file_tables)
         # DBOS runs embedded here. This process serves HTTP and also executes
         # durable workflows. Tests pre-populate app.state.engine and never reach
         # here. They drive DBOS through their own fixtures.
