@@ -76,6 +76,28 @@ class SlackChannel(Channel):
         return sorted(await client.list_member_channels(), key=lambda room: room["name"])
 
     @classmethod
+    async def list_channel_names(cls) -> dict[str, str]:
+        """Display names by channel id, kept in Redis for five minutes per Slack team."""
+        connection = await Slack.get()
+        key = f"slack:team:{connection.identity['team_id']}:channel_names"
+        if names := await get_client().get(key):
+            return json.loads(names)
+        names = {room["id"]: room["name"] for room in await cls.list_rooms()}
+        await get_client().set(key, json.dumps(names), ex=5 * 60)
+        return names
+
+    @classmethod
+    async def list_conversation_rooms(cls, conversations: list[Conversation]) -> dict[str, str]:
+        rooms = {}
+        if any(conversation.thread_id for conversation in conversations):
+            rooms = await cls.list_channel_names()
+        return {
+            conversation.id: f"#{rooms[room_id]}"
+            for conversation in conversations
+            if (room_id := conversation.thread_id.partition(":")[0]) in rooms
+        }
+
+    @classmethod
     async def lookup_account(
         cls, session: AsyncSession, row: VaultSecret, message: dict
     ) -> Account | None:

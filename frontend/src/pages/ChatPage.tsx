@@ -5,7 +5,7 @@ import {
   ArrowDown, ArrowLeft, ArrowUp, Bot, Check, ChevronRight, MessageSquare, Pin, Plus, Search, Settings, X,
 } from 'lucide-react'
 import { useStickToBottom } from 'use-stick-to-bottom'
-import { Link, useLocation } from 'wouter'
+import { Link, useLocation, useSearch } from 'wouter'
 
 import { api, ApiError, identityApi, UnauthorizedError } from '../api/client'
 import type { Account, Field } from '../api/types'
@@ -42,7 +42,14 @@ export function ChatPage({ id, account }: { id?: string; account: Account }) {
   const [, navigate] = useLocation()
   const queryClient = useQueryClient()
   const [drafts, setDrafts] = useState<Record<string, string>>({})
-  const [agentId, setAgentId] = useState('')
+  const searchParams = new URLSearchParams(useSearch())
+  const agentId = searchParams.get('agent') ?? ''
+  function setAgentId(value: string) {
+    if (value) searchParams.set('agent', value)
+    else searchParams.delete('agent')
+    const query = searchParams.toString()
+    navigate(`${id ? `/chat/${id}` : '/chat/new'}${query ? `?${query}` : ''}`, { replace: true })
+  }
   const [search, setSearch] = useState('')
   const [now, setNow] = useState(() => new Date())
   const list = useQuery({ queryKey: conversationListKey, queryFn: chatApi.list, refetchInterval: 10_000 })
@@ -111,7 +118,7 @@ export function ChatPage({ id, account }: { id?: string; account: Account }) {
 
   return (
     <Page
-      className={`page-chat${id ? ' has-conversation' : ''}`}
+      className={`page-chat${id || agentId ? ' has-conversation' : ''}`}
       scroll="internal"
       inset
       header={
@@ -182,7 +189,6 @@ export function ChatPage({ id, account }: { id?: string; account: Account }) {
             [conversation.id]: current[draftKey] === submitted ? '' : current[draftKey] ?? '',
             [draftKey]: '',
           }))
-          setAgentId('')
           navigate(`/chat/${conversation.id}`)
         }}
       />
@@ -240,6 +246,7 @@ function ConversationThread({ id, summary, onPin, pinPending, draft, onDraft, ag
   const agents = useQuery({ queryKey: ['agents'], queryFn: api.agents, enabled: !id })
   const talkableAgents = agents.data ?? []
   const chosenAgent = talkableAgents.find((agent) => agent.id === agentId)
+  const waitingForAgent = !id && Boolean(agentId) && !agents.isSuccess
   // A run's state sends no events. The page reads its active runs again.
   const activeRuns = useQuery({ queryKey: ['chat', 'active-runs', id], queryFn: () => chatApi.listActiveRuns(id!), enabled: Boolean(id), refetchInterval: 2_000 })
   // A report sends no events either. The page reads the run statuses again.
@@ -334,7 +341,7 @@ function ConversationThread({ id, summary, onPin, pinPending, draft, onDraft, ag
   }, [id, queryClient])
 
   async function send(body = draft, originalMessage?: Message) {
-    if ((!body.trim() && !originalMessage) || sending) return
+    if ((!body.trim() && !originalMessage) || sending || waitingForAgent) return
     setSending(true)
     setError('')
     try {
@@ -406,7 +413,7 @@ function ConversationThread({ id, summary, onPin, pinPending, draft, onDraft, ag
         <p>Ask about activity, usage, or schedules. Tell Druks what to do next.</p>
       </header>
       {talkableAgents.length > 0 && <label className="chat-agent-picker">Talk to
-        <Select value={agentId} onChange={(event) => onAgent(event.target.value)}>
+        <Select value={chosenAgent?.id ?? ''} onChange={(event) => onAgent(event.target.value)}>
           <option value="">Druks</option>
           {talkableAgents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
         </Select>
@@ -502,6 +509,9 @@ function ConversationThread({ id, summary, onPin, pinPending, draft, onDraft, ag
     {!isAtBottom && messages.length > 0 && <div className="chat-jump">
       <button className="druks-button druks-button--compact" onClick={() => void scrollToBottom()}><ArrowDown size={16} aria-hidden="true" /> Latest message</button>
     </div>}
+    {waitingForAgent && (agents.isError
+      ? <p role="alert">Could not load agents. <Button onClick={() => void agents.refetch()}>Try again</Button></p>
+      : <p role="status">Loading agent…</p>)}
     {(error || state.error) && <div className="chat-error" role="alert">
       <p>{error || state.error?.detail}</p>
     </div>}
@@ -527,7 +537,7 @@ function ConversationThread({ id, summary, onPin, pinPending, draft, onDraft, ag
         />
         <div className="chat-composer-actions">
           {unansweredMessage && !state.error && <button type="button" className="druks-button druks-button--compact" onClick={() => void stop(unansweredMessage.id)} disabled={stopping}>{stopping ? 'Stopping…' : 'Stop'}</button>}
-          <button type="submit" className="druks-button druks-button--primary druks-button--compact druks-button--icon-only" aria-label={sending ? 'Sending…' : 'Send'} title="Send" disabled={!draft.trim() || sending || (Boolean(id) && !conversation) || isWaitingForModel}><ArrowUp size={18} aria-hidden="true" /></button>
+          <button type="submit" className="druks-button druks-button--primary druks-button--compact druks-button--icon-only" aria-label={sending ? 'Sending…' : 'Send'} title="Send" disabled={!draft.trim() || sending || waitingForAgent || (Boolean(id) && !conversation) || isWaitingForModel}><ArrowUp size={18} aria-hidden="true" /></button>
         </div>
       </div>
       <div className="chat-composer-meta">

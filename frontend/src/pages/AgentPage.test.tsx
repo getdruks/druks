@@ -1,187 +1,182 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { Router } from 'wouter'
 
 import { api } from '../api/client'
-import type { Account, AgentSchedule, RunSummary } from '../api/types'
+import type { Account, AgentListEntry, AgentSchedule, RunSummary } from '../api/types'
 import { UserPreferencesProvider } from '../lib/preferences'
 import { AgentPage } from './AgentPage'
 
-const admin: Account = { id: 'admin', username: 'admin@example.com', isDefault: true, role: 'admin' }
-const member: Account = {
-  id: 'member',
-  username: 'member@example.com',
-  isDefault: false,
-  role: 'member',
+const admin: Account = { id: 'admin', username: 'Sam Lee', role: 'admin', isDefault: true }
+const member: Account = { id: 'member', username: 'Mei Chen', role: 'member', isDefault: false }
+const agent: AgentListEntry = {
+  id: 'agent-1', name: 'Security engineer', description: 'Reviews pull requests and dependencies for vulnerabilities',
+  instructions: 'Read the diff.\nName each risk.', skills: ['code-quality'], harness: 'claude', model: 'anthropic/opus',
+  isPrivate: false, ownerId: admin.id, channelId: 'C1', picture: null, owner: admin, modelLabel: 'Claude Opus 4.5',
+  activity: { runs: 14, costUsd: 6.1, people: 5, lastAskAt: '2026-11-20T10:00:00Z' }, channelName: 'security',
+  payer: { billing: 'api_key', providerLabel: 'Anthropic', account: null },
 }
-
-function schedule(id: string, accountId: string, room: string | null = null): AgentSchedule {
+const schedule: AgentSchedule = {
+  id: 'sweep', accountId: admin.id, accountUsername: admin.username, tool: 'chat_run_instruction',
+  instruction: 'Sweep the dependencies', cron: '0 9 * * 1', timezone: 'UTC',
+  nextRunAt: '2026-11-23T09:00:00Z', isEnabled: true, room: '#security', source: 'slack',
+}
+function run(id: string): RunSummary {
   return {
-    id,
-    accountId,
-    conversationId: `chat-${id}`,
-    tool: `scan_${id}`,
-    arguments: { repo: 'payments' },
-    cron: '0 9 * * *',
-    nextRunAt: '2026-11-21T09:00:00Z',
-    room,
-    lastRun: { run: `due-${id}`, status: 'ERROR', createdAt: '2026-11-20T09:00:00Z', startedAt: null, finishedAt: null },
+    id, app: 'chat', kind: 'chat.run_instruction', label: 'Run instruction', instruction: `Review ${id}`,
+    retryFrom: null, state: 'finished', gate: null, createdAt: '2026-11-20T10:00:00Z', updatedAt: '2026-11-20T10:05:00Z',
+    accountUsername: member.username, source: 'web', scheduleId: null, room: null, agentCalls: [],
   }
 }
-
-function run(id: string, costs: number[]): RunSummary {
-  return {
-    id,
-    app: 'field_notes',
-    kind: 'field_notes.summarize',
-    label: `Summarize ${id}`,
-    retryFrom: null,
-    state: 'finished',
-    gate: null,
-    createdAt: '2026-11-20T10:00:00Z',
-    updatedAt: '2026-11-20T10:05:00Z',
-    accountUsername: 'member@example.com',
-    agentCalls: costs.map((costUsd, index) => ({
-      id: `${id}-call-${index}`,
-      agent: 'summarize',
-      label: 'Summarize',
-      accountUsername: null,
-      status: 'succeeded',
-      startedAt: '2026-11-20T10:00:00Z',
-      costUsd,
-    })),
-  }
-}
-
-function renderPage(account: Account, timezone?: string) {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  const page = <AgentPage id="agent-1" account={account} />
+function mount(account = admin, path = '/agents/agent-1', timezone?: string) {
+  window.history.replaceState(null, '', path)
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const page = <Router><AgentPage id="agent-1" account={account} /></Router>
   if (timezone) vi.spyOn(api, 'getPersonalSettings').mockResolvedValue({ timezone, theme: 'system', notificationChannelId: null })
-  render(
-    <QueryClientProvider client={queryClient}>
-      {timezone ? <UserPreferencesProvider accountId={account.id}>{page}</UserPreferencesProvider> : page}
-    </QueryClientProvider>,
-  )
+  render(<QueryClientProvider client={client}>{timezone ? <UserPreferencesProvider accountId={account.id}>{page}</UserPreferencesProvider> : page}</QueryClientProvider>)
 }
-
 beforeEach(() => {
-  vi.spyOn(api, 'agent').mockResolvedValue({
-    id: 'agent-1',
-    name: 'Reviewer',
-    description: 'Reviews pull requests',
-    instructions: 'Be brief.',
-    skills: [],
-    harness: 'claude',
-    model: 'claude-opus',
-    isPrivate: false,
-    ownerId: 'admin',
-    channelId: null,
-    picture: null,
-  })
-  vi.spyOn(api, 'accounts').mockResolvedValue([admin, member])
-  vi.spyOn(api, 'agentSchedules').mockResolvedValue([
-    schedule('mine', 'member'),
-    schedule('theirs', 'admin'),
-  ])
-  vi.spyOn(api, 'agentRuns').mockResolvedValue([])
-  vi.spyOn(api, 'agentCost').mockResolvedValue({ costUsd: 0 })
+  vi.spyOn(api, 'agent').mockResolvedValue(agent)
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  vi.spyOn(api, 'agentSchedules').mockResolvedValue([schedule])
+  vi.spyOn(api, 'agentRuns').mockResolvedValue({ runs: [], nextCursor: null })
+  vi.spyOn(api, 'agentWaiting').mockResolvedValue([])
 })
-
-afterEach(() => {
-  cleanup()
-  vi.useRealTimers()
-  vi.restoreAllMocks()
-})
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
 describe('AgentPage', () => {
-  it("shows the agent's harness and model", async () => {
-    renderPage(member)
-
-    expect(await screen.findByText('claude · claude-opus')).toBeTruthy()
+  it('shows the owner header and setup, with Chat and a Delete menu', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const remove = vi.spyOn(api, 'deleteAgent').mockResolvedValue()
+    mount()
+    expect((await screen.findByRole('link', { name: 'Chat' })).getAttribute('href')).toBe('/chat?agent=agent-1')
+    expect(await screen.findByText('Claude Opus 4.5')).toBeTruthy()
+    expect(screen.getByText('in Claude Code · paid with the shared Anthropic API key')).toBeTruthy()
+    expect(screen.getByText('code-quality')).toBeTruthy()
+    expect(screen.getByText('Sam Lee (you)')).toBeTruthy()
+    expect(screen.getByText('$6.10')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'More' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(remove).toHaveBeenCalledWith(agent.id))
+    await waitFor(() => expect(window.location.pathname).toBe('/agents'))
   })
 
-  it('lets a member stop only their own schedule', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
+  it('loads older runs in place and shows a waiting run beyond the first page', async () => {
+    const old = { ...run('old'), state: 'parked' as const, inputRequest: { presentation: 'in_app' as const, label: 'Open a fix?' } }
+    const first = Array.from({ length: 5 }, (_, index) => run(String(index)))
+    first[0] = { ...first[0]!, source: 'slack', room: '#security' }
+    first[1] = { ...first[1]!, scheduleId: 'sweep', scheduleCron: '0 9 * * 1', state: 'scheduled' }
+    vi.mocked(api.agentRuns).mockImplementation(async (_id, before) => before ? { runs: [old], nextCursor: null } : { runs: first, nextCursor: '4' })
+    vi.mocked(api.agentWaiting).mockResolvedValue([old])
+    mount(member)
+    const answer = await screen.findByRole('link', { name: 'Answer' })
+    expect(answer.getAttribute('href')).toBe('/runs/old')
+    expect(screen.queryByRole('link', { name: 'Review old' })).toBeNull()
+    expect(await screen.findByText(/asked by you in #security/)).toBeTruthy()
+    expect(screen.getByText(/Queued · on its Monday schedule/)).toBeTruthy()
+    expect(screen.getByText(/Friday \d\d:00/)).toBeTruthy()
+    expect(screen.queryByRole('main')).toBeNull()
+    expect(screen.getByRole('region', { name: 'Recent runs' }).compareDocumentPosition(screen.getByRole('complementary')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Show more' }))
+    expect(await screen.findByRole('link', { name: 'Review old' })).toBeTruthy()
+    expect(api.agentRuns).toHaveBeenLastCalledWith(agent.id, '4')
+    expect(screen.getByRole('link', { name: 'Review 0' })).toBeTruthy()
+    expect(window.location.pathname).toBe('/agents/agent-1')
+    expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull()
+  })
+
+  it('shows a coworker the owner and controls only on their own schedules', async () => {
+    vi.mocked(api.agentSchedules).mockResolvedValue([schedule, { ...schedule, id: 'mine', accountId: member.id, accountUsername: member.username, instruction: 'Check the gate' }])
+    mount(member)
+    expect(await screen.findByText('Owned by Sam Lee')).toBeTruthy()
+    expect(screen.queryByRole('link', { name: 'Edit' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'More' })).toBeNull()
+    expect(await screen.findByRole('switch', { name: 'Run Check the gate on its schedule' })).toBeTruthy()
+    expect(screen.getAllByRole('switch')).toHaveLength(1)
+    expect(screen.queryByRole('button', { name: 'Delete the schedule Sweep the dependencies' })).toBeNull()
+  })
+
+  it('pauses, reloads, resumes, and deletes a schedule', async () => {
+    let saved = { ...schedule }
+    vi.mocked(api.agentSchedules).mockImplementation(async () => [saved])
+    const change = vi.spyOn(api, 'setScheduleEnabled').mockImplementation(async (_id, enabled) => {
+      saved = { ...saved, isEnabled: enabled, nextRunAt: enabled ? schedule.nextRunAt : null }
+      return { isEnabled: enabled }
+    })
     const stop = vi.spyOn(api, 'stopSchedule').mockResolvedValue()
-
-    renderPage(member)
-    const table = await screen.findByRole('table', { name: 'Schedules' })
-    const mine = within(table).getByRole('row', { name: /scan_mine/ })
-    const theirs = within(table).getByRole('row', { name: /scan_theirs/ })
-    expect(within(mine).getByText(/^Failed /)).toBeTruthy()
-    expect(within(theirs).queryByRole('button', { name: 'Stop' })).toBeNull()
-    fireEvent.click(within(mine).getByRole('button', { name: 'Stop' }))
-
-    await waitFor(() => expect(stop).toHaveBeenCalledWith('mine'))
-  })
-
-  it('shows the room that a schedule reports in, and the chat of its owner when it has none', async () => {
-    vi.spyOn(api, 'agentSchedules').mockResolvedValue([
-      schedule('brief', 'member', '#eng'),
-      schedule('private', 'member'),
-    ])
-
-    renderPage(member)
-    const table = await screen.findByRole('table', { name: 'Schedules' })
-
-    expect(within(within(table).getByRole('row', { name: /scan_brief/ })).getByText('#eng')).toBeTruthy()
-    expect(
-      within(within(table).getByRole('row', { name: /scan_private/ })).getByText('The chat of its owner'),
-    ).toBeTruthy()
-  })
-
-  it('says why a stop failed and shows the schedules as they are now', async () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true)
-    vi.spyOn(api, 'stopSchedule').mockRejectedValue(new Error('Schedule not found.'))
-
-    renderPage(member)
-    const table = await screen.findByRole('table', { name: 'Schedules' })
-    fireEvent.click(within(table).getByRole('button', { name: 'Stop' }))
-
-    expect((await screen.findByRole('alert')).textContent).toBe('Schedule not found.')
-    await waitFor(() => expect(api.agentSchedules).toHaveBeenCalledTimes(2))
+    mount()
+    fireEvent.click(await screen.findByRole('switch'))
+    await waitFor(() => expect(change).toHaveBeenCalledWith('sweep', false))
+    await screen.findByText(/set by you · Paused/)
+    cleanup()
+    mount()
+    expect(await screen.findByRole('switch')).toHaveProperty('checked', false)
+    fireEvent.click(screen.getByRole('switch'))
+    await waitFor(() => expect(change).toHaveBeenLastCalledWith('sweep', true))
+    await waitFor(() => expect(screen.getByRole('switch')).toHaveProperty('checked', true))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete the schedule Sweep the dependencies' }))
+    await waitFor(() => expect(stop).toHaveBeenCalledWith('sweep'))
   })
 
-  it('offers to try again when the schedules cannot load', async () => {
-    vi.spyOn(api, 'agentSchedules').mockRejectedValueOnce(new Error('Server error'))
-
-    renderPage(member)
-    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }))
-
-    expect(await screen.findByRole('table', { name: 'Schedules' })).toBeTruthy()
+  it('disables Chat with a reason when an admin opens another owner’s private agent', async () => {
+    vi.mocked(api.agent).mockResolvedValue({ ...agent, isPrivate: true, ownerId: member.id, owner: member })
+    mount()
+    expect(await screen.findByRole('button', { name: 'Chat' })).toHaveProperty('disabled', true)
+    expect(screen.getByText('Only the owner can talk to this private agent.')).toBeTruthy()
+    expect(screen.getByText('Only Mei Chen')).toBeTruthy()
+    expect(screen.getAllByRole('link', { name: 'Edit' })).toHaveLength(2)
   })
 
-  it('lets an admin stop any schedule', async () => {
-    renderPage(admin)
-    const table = await screen.findByRole('table', { name: 'Schedules' })
-
-    expect(within(table).getAllByRole('button', { name: 'Stop' })).toHaveLength(2)
+  it('keeps the page usable without Slack and after a secondary read fails', async () => {
+    vi.mocked(api.agent).mockResolvedValue({ ...agent, channelName: null, payer: null })
+    vi.mocked(api.agentSchedules).mockRejectedValueOnce(new Error('Server error'))
+    mount()
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toContain('Could not load the schedules.')
+    expect(screen.getByRole('link', { name: 'Chat' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Instructions' })).toBeTruthy()
+    expect(screen.queryByText('security', { exact: true })).toBeNull()
+    fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByRole('switch')).toBeTruthy()
   })
 
-  it("lists the agent's runs with their cost and shows this week's cost", async () => {
-    vi.useFakeTimers({ toFake: ['Date'] })
-    // Sunday 22:00 in New York is Monday in UTC.
-    vi.setSystemTime(new Date('2026-11-23T03:00:00Z'))
-    vi.spyOn(api, 'agentRuns').mockResolvedValue([run('a', [1.25, 0.5])])
-    vi.spyOn(api, 'agentCost').mockResolvedValue({ costUsd: 3.75 })
-
-    renderPage(member, 'America/New_York')
-    const table = await screen.findByRole('table', { name: 'Runs' })
-
-    expect(within(table).getByRole('link', { name: 'Summarize a' }).getAttribute('href')).toBe('/runs/a')
-    expect(within(table).getByText('$1.75')).toBeTruthy()
-    expect(await screen.findByText('$3.75')).toBeTruthy()
-    await waitFor(() =>
-      expect(api.agentCost).toHaveBeenCalledWith('agent-1', '2026-11-16T05:00:00.000Z'),
-    )
+  it('shows the created state without a history flag and copies the Slack handle', async () => {
+    const clipboard = { writeText: vi.fn().mockResolvedValue(undefined) }
+    vi.stubGlobal('navigator', { ...navigator, clipboard })
+    vi.mocked(api.agent).mockResolvedValue({ ...agent, activity: { runs: 0, costUsd: 0, people: 0, lastAskAt: null } })
+    vi.mocked(api.agentSchedules).mockResolvedValue([])
+    mount(admin, '/agents/agent-1?created=1')
+    expect(await screen.findByText('Security engineer is ready')).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Chat now' }).getAttribute('href')).toBe('/chat?agent=agent-1')
+    expect(await screen.findByText('No schedules yet. In a chat, ask it to do a task every day or every week.')).toBeTruthy()
+    expect(screen.getByText('No runs yet. Ask it something in Chat, or tag it in Slack.')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Show all' })).toBeNull()
+    expect(window.location.search).toBe('')
+    fireEvent.click(screen.getByRole('button', { name: 'Copy @Druks Security engineer' }))
+    await waitFor(() => expect(clipboard.writeText).toHaveBeenCalledWith('@Druks Security engineer'))
   })
 
-  it('shows only the error when the agent cannot load', async () => {
-    vi.spyOn(api, 'agent').mockRejectedValue(new Error('No agent with id agent-1.'))
+  it('unfolds instructions only when text is clipped', async () => {
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(200)
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(100)
+    mount()
+    fireEvent.click(await screen.findByRole('button', { name: 'Show all' }))
+    expect(document.getElementById('agent-instruction-text')?.classList.contains('ag-clamp')).toBe(false)
+    expect(screen.queryByRole('button', { name: 'Show all' })).toBeNull()
+  })
 
-    renderPage(member)
+  it('names a different schedule timezone and distinguishes a Slack DM from Chat', async () => {
+    vi.mocked(api.agentSchedules).mockResolvedValue([{ ...schedule, room: null, timezone: 'Asia/Singapore' }])
+    mount(admin, '/agents/agent-1', 'Europe/Athens')
+    expect(await screen.findByText(/Every Monday at 09:00 \(Asia\/Singapore\) · reports to you in Slack/)).toBeTruthy()
+  })
 
-    expect((await screen.findByRole('alert')).textContent).toBe('No agent with id agent-1.')
-    expect(screen.queryByRole('heading', { name: 'Schedules' })).toBeNull()
+  it('does not offer an empty page after exactly five runs', async () => {
+    vi.mocked(api.agentRuns).mockResolvedValue({ runs: Array.from({ length: 5 }, (_, index) => run(String(index))), nextCursor: null })
+    mount()
+    await screen.findByRole('link', { name: 'Review 4' })
+    expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull()
   })
 })

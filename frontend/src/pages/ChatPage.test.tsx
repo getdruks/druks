@@ -336,14 +336,40 @@ describe('Chat page', () => {
       reviewer,
       { ...reviewer, id: 'agent-2', name: 'Writer', isPrivate: false, ownerId: 'member' },
     ])
-    mount('/chat/new')
+    mount('/chat?agent=agent-1')
+    expect(document.querySelector('.page-chat')?.classList.contains('has-conversation')).toBe(true)
     const picker = await screen.findByRole('combobox', { name: 'Talk to' })
     expect(within(picker).getAllByRole('option').map((option) => option.textContent)).toEqual(['Druks', 'Reviewer', 'Writer'])
-    fireEvent.change(picker, { target: { value: reviewer.id } })
+    expect(picker).toHaveProperty('value', reviewer.id)
     expect(screen.getByText(reviewer.description)).toBeTruthy()
+    fireEvent.change(picker, { target: { value: '' } })
+    expect(window.location.pathname).toBe('/chat/new')
+    expect(document.querySelector('.page-chat')?.classList.contains('has-conversation')).toBe(true)
+    fireEvent.change(screen.getByRole('combobox', { name: 'Talk to' }), { target: { value: reviewer.id } })
     fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: message.body } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => expect(chatApi.create).toHaveBeenCalledExactlyOnceWith(message.body, reviewer.id))
+  })
+
+  it('waits for the URL-selected agent to load before sending', async () => {
+    let resolveAgents!: (agents: AgentListEntry[]) => void
+    vi.spyOn(api, 'agents').mockReturnValue(new Promise((resolve) => { resolveAgents = resolve }))
+    mount('/chat?agent=agent-1')
+    fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: message.body } })
+    expect(screen.getByRole('button', { name: 'Send' })).toHaveProperty('disabled', true)
+    expect(chatApi.create).not.toHaveBeenCalled()
+    await act(async () => resolveAgents([reviewer]))
+    fireEvent.click(await screen.findByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(chatApi.create).toHaveBeenCalledExactlyOnceWith(message.body, reviewer.id))
+  })
+
+  it('ignores a URL-selected agent that is not available in the picker', async () => {
+    vi.mocked(api.agents).mockResolvedValue([reviewer])
+    mount('/chat?agent=unavailable')
+    expect(await screen.findByRole('combobox', { name: 'Talk to' })).toHaveProperty('value', '')
+    fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: message.body } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(chatApi.create).toHaveBeenCalledExactlyOnceWith(message.body, undefined))
   })
 
   it('names the agent of a conversation in the list and the header', async () => {

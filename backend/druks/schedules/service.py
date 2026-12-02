@@ -1,5 +1,4 @@
 from datetime import datetime
-from typing import Any
 
 from dbos import DBOS, StepOptions
 from fastmcp import Client
@@ -15,7 +14,7 @@ from druks.mcp.constants import BEARER_PREFIX
 from druks.mcp.exceptions import MissingEndpointError
 from druks.mcp.inbound import get_druks_account_token, get_druks_mcp_server
 
-from .constants import RUN_SCHEDULE_WORKFLOW, SCHEDULE_KEY_NAME
+from .constants import RUN_SCHEDULE_WORKFLOW, SCHEDULE_HEADER, SCHEDULE_KEY_NAME
 from .exceptions import ScheduleSkipped
 from .models import Schedule
 
@@ -37,7 +36,7 @@ async def apply_schedule(schedule: Schedule) -> None:
 
 
 @DBOS.workflow(name=RUN_SCHEDULE_WORKFLOW)
-async def run_schedule(scheduled_at: datetime, context: dict[str, Any]) -> None:
+async def run_schedule(scheduled_at: datetime, context: dict) -> None:
     """Make the schedule's tool call at a due time. When Druks skips the call, the
     conversation hears why, and the due time fails."""
     try:
@@ -82,7 +81,7 @@ async def call_tool(schedule_id: str) -> None:
     try:
         transport = StreamableHttpTransport(
             get_druks_mcp_server(allowed_tools=()).url,
-            headers={CONVERSATION_HEADER: conversation_id},
+            headers={CONVERSATION_HEADER: conversation_id, SCHEDULE_HEADER: schedule_id},
             auth=bearer,
         )
         async with Client(transport) as client:

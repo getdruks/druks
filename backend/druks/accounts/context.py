@@ -19,3 +19,4 @@ current_actor: ContextVar[Actor | None] = ContextVar("current_actor", default=No
 current_conversation_id: ContextVar[str | None] = ContextVar(
     "current_conversation_id", default=None
 )
+current_schedule_id: ContextVar[str | None] = ContextVar("current_schedule_id", default=None)

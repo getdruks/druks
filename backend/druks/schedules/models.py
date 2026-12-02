@@ -130,6 +130,22 @@ class Schedule(Base, Uuid7Pk):
         await DBOS.delete_schedule_async(self.schedule_name)
         await session.delete(self)
 
+    @staticmethod
+    async def list_enabled(schedules: list["Schedule"]) -> dict[str, bool]:
+        """Whether each schedule is active in DBOS, keyed by its DBOS name."""
+        states = {}
+        if schedules:
+            states = {
+                schedule["schedule_name"]: schedule["status"] == "ACTIVE"
+                for schedule in await DBOS.list_schedules_async(
+                    schedule_name_prefix=[schedule.schedule_name for schedule in schedules]
+                )
+            }
+        return {
+            schedule.schedule_name: states.get(schedule.schedule_name, False)
+            for schedule in schedules
+        }
+
     @property
     def schedule_name(self) -> str:
         """The name of the DBOS schedule that fires this schedule's due times."""

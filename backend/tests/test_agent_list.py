@@ -58,9 +58,10 @@ async def test_list_supplies_weekly_facts_without_private_conversation_data(
     clock = Mock(wraps=datetime)
     clock.now.side_effect = lambda timezone: now.astimezone(timezone)
     monkeypatch.setattr("druks.agents.routes.datetime", clock)
-    slack = Mock()
-    slack.list_member_channels = AsyncMock(return_value=[{"id": "C1", "name": "security"}])
-    monkeypatch.setattr("druks.core.services.Slack.get_client", AsyncMock(return_value=slack))
+    monkeypatch.setattr(
+        "druks.chat.channels.slack.channel.SlackChannel.list_channel_names",
+        AsyncMock(return_value={"C1": "security"}),
+    )
     conversations = {}
     for person in (owner, member, run_owner, excluded):
         conversation = Conversation(account_id=person.id, agent_id=agent.id, title="Private title")
@@ -178,7 +179,10 @@ async def test_list_keeps_agents_when_slack_and_payer_are_unavailable(
     )
     druks_db.add_all([agent, private])
     await druks_db.flush()
-    monkeypatch.setattr("druks.core.services.Slack.get_client", AsyncMock(side_effect=error))
+    monkeypatch.setattr(
+        "druks.chat.channels.slack.channel.SlackChannel.list_channel_names",
+        AsyncMock(side_effect=error),
+    )
 
     with header_client(tmp_path) as client:
         response = client.get("/api/agents", headers={IDENTITY_HEADER: member.username})

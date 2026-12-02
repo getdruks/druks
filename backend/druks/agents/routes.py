@@ -3,8 +3,8 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
-from pydantic import AwareDatetime
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.accounts.dependencies import current_session_account
 from druks.accounts.enums import AccountKind
@@ -12,12 +12,11 @@ from druks.accounts.models import Account
 from druks.agents import schemas
 from druks.agents.models import Agent
 from druks.api.dependencies import SessionDep
-from druks.api.schemas import ScheduledRun
+from druks.chat.channels.base import Channel
 from druks.chat.channels.slack.channel import SlackChannel
-from druks.durable.dbos_state import latest_invocations
-from druks.durable.models import AgentCall, Run
-from druks.durable.reads import get_run_response
-from druks.durable.schemas import RunResponse
+from druks.durable.models import Run
+from druks.durable.reads import list_run_responses
+from druks.durable.schemas import RunPageResponse, RunResponse
 from druks.exceptions import PermissionDenied, ValidationError
 from druks.files import File
 from druks.files.routes import get_file
@@ -46,7 +45,18 @@ async def require_agent_editor(
 async def list_agents(
     session: SessionDep, account: Account = Depends(current_session_account)
 ) -> list[dict]:
-    agents = await Agent.list_for_account(session, account)
+    return await list_agent_details(
+        session, await Agent.list_for_account(session, account), account
+    )
+
+
+async def list_agent_details(
+    session: AsyncSession,
+    agents: list[Agent],
+    account: Account,
+    *,
+    include_public_payers: bool = False,
+) -> list[dict]:
     now = datetime.now(ZoneInfo(account.timezone))
     since = (now - timedelta(days=now.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
     kinds = await account.list_usable_kinds()
@@ -65,9 +75,7 @@ async def list_agents(
     channels = {}
     if any(agent.channel_id for agent in agents):
         try:
-            channels = {
-                channel["id"]: channel["name"] for channel in await SlackChannel.list_rooms()
-            }
+            channels = await SlackChannel.list_channel_names()
         except ServiceNotConnectedError:
             pass
         except Exception:
@@ -75,7 +83,7 @@ async def list_agents(
     rows = []
     for agent in agents:
         payer = None
-        if agent.is_private:
+        if agent.is_private or include_public_payers:
             try:
                 payer = await agent.get_payer(session)
             except (HarnessError, ValidationError):
@@ -189,27 +197,42 @@ async def get_agent_usage(
     return {**usage, "channel_id": agent.channel_id, "channel_name": channel_name}
 
 
-@router.get("/{agent_id}", response_model=schemas.AgentResponse, response_model_by_alias=True)
+@router.get("/{agent_id}", response_model=schemas.AgentListResponse, response_model_by_alias=True)
 async def get_agent(
     agent_id: str, session: SessionDep, account: Account = Depends(current_session_account)
-) -> Agent:
-    return await Agent.get_for_account(session, agent_id, account)
+) -> dict:
+    agent = await Agent.get_for_account(session, agent_id, account)
+    [details] = await list_agent_details(session, [agent], account, include_public_payers=True)
+    return details
 
 
-@router.get("/{agent_id}/runs", response_model=list[RunResponse], response_model_by_alias=True)
+@router.get("/{agent_id}/waiting", response_model=list[RunResponse], response_model_by_alias=True)
+async def list_agent_waiting_runs(
+    agent_id: str, session: SessionDep, account: Account = Depends(current_session_account)
+) -> list[RunResponse]:
+    agent = await Agent.get_for_account(session, agent_id, account)
+    runs = await Run.list_for_agent(
+        session, agent.id, kinds=await account.list_usable_kinds(), waiting_for=account
+    )
+    return await list_run_responses(session, runs, account)
+
+
+@router.get("/{agent_id}/runs", response_model=RunPageResponse, response_model_by_alias=True)
 async def list_agent_runs(
     agent_id: str,
     session: SessionDep,
     account: Account = Depends(current_session_account),
-    limit: int = Query(20, ge=1, le=100),
-) -> list[RunResponse]:
+    limit: int = Query(5, ge=1, le=100),
+    before: str | None = None,
+) -> RunPageResponse:
     agent = await Agent.get_for_account(session, agent_id, account)
-    return [
-        await get_run_response(run)
-        for run in await Run.list_for_agent(
-            session, agent.id, kinds=await account.list_usable_kinds(), limit=limit
-        )
-    ]
+    runs = await Run.list_for_agent(
+        session, agent.id, kinds=await account.list_usable_kinds(), limit=limit + 1, before=before
+    )
+    return RunPageResponse(
+        runs=await list_run_responses(session, runs[:limit], account),
+        next_cursor=runs[limit - 1].id if len(runs) > limit else None,
+    )
 
 
 @router.get(
@@ -233,34 +256,21 @@ async def list_agent_schedules(
         for schedule in await Schedule.list_for_agent(session, agent.id)
         if schedule.tool in usable_tools
     ]
-    last_runs = {
-        row.schedule_name: ScheduledRun.model_validate(row)
-        for row in await session.execute(
-            latest_invocations([schedule.schedule_name for schedule in schedules], limit=1)
-        )
-    }
+    states = await Schedule.list_enabled(schedules)
+    rooms = await Channel.list_room_names([schedule.conversation for schedule in schedules])
     return [
         AgentScheduleResponse.from_schedule(
-            schedule, last_run=last_runs.get(schedule.schedule_name)
+            schedule,
+            is_enabled=states[schedule.schedule_name],
+            room=rooms.get(schedule.conversation_id),
+            instruction=(
+                schedule.arguments.get("instruction")
+                if schedule.tool == "chat_run_instruction"
+                else None
+            ),
         )
         for schedule in schedules
     ]
-
-
-@router.get(
-    "/{agent_id}/cost", response_model=schemas.AgentCostResponse, response_model_by_alias=True
-)
-async def get_agent_cost(
-    agent_id: str,
-    session: SessionDep,
-    since: AwareDatetime,
-    account: Account = Depends(current_session_account),
-) -> schemas.AgentCostResponse:
-    agent = await Agent.get_for_account(session, agent_id, account)
-    costs = await AgentCall.list_agent_costs(
-        session, [agent.id], kinds=await account.list_usable_kinds(), since=since
-    )
-    return schemas.AgentCostResponse(cost_usd=costs[agent.id])
 
 
 @router.put(

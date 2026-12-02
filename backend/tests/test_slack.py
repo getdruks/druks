@@ -1509,6 +1509,15 @@ async def test_a_schedule_with_a_room_reports_in_the_rooms_internal_conversation
     druks_db, tmp_path, slack, monkeypatch
 ):
     monkeypatch.setattr("druks.schedules.routes.apply_schedule", AsyncMock())
+    monkeypatch.setattr(
+        "dbos.DBOS.list_schedules_async",
+        AsyncMock(
+            side_effect=lambda **query: [
+                {"schedule_name": name, "status": "ACTIVE"}
+                for name in query["schedule_name_prefix"]
+            ]
+        ),
+    )
     member_rooms(monkeypatch, {"": [ENG], ANA: [ENG]})
     card = await install_slack(druks_db, scopes=("chat:write", "chat:write.customize"))
     ana = await Account.get_or_create(druks_db, "ana@example.com")

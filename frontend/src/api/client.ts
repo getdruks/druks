@@ -357,13 +357,13 @@ export const api = {
   deleteAgent: (agentId: string) =>
     deleteRequest(`/api/agents/${encodeURIComponent(agentId)}`),
   agent: (agentId: string) =>
-    getJSON<Agent>(`/api/agents/${encodeURIComponent(agentId)}`),
-  agentRuns: (agentId: string) =>
-    getJSON<RunSummary[]>(`/api/agents/${encodeURIComponent(agentId)}/runs`),
-  agentCost: (agentId: string, since: string) =>
-    getJSON<{ costUsd: number }>(
-      `/api/agents/${encodeURIComponent(agentId)}/cost?${new URLSearchParams({ since })}`,
-    ),
+    getJSON<AgentListEntry>(`/api/agents/${encodeURIComponent(agentId)}`),
+  agentWaiting: (agentId: string) =>
+    getJSON<RunSummary[]>(`/api/agents/${encodeURIComponent(agentId)}/waiting`),
+  agentRuns: (agentId: string, before?: string) =>
+    getJSON<{ runs: RunSummary[]; nextCursor: string | null }>(`/api/agents/${encodeURIComponent(agentId)}/runs${before ? `?before=${encodeURIComponent(before)}` : ''}`),
+  setScheduleEnabled: (scheduleId: string, isEnabled: boolean) =>
+    postJSON<{ isEnabled: boolean }>(`/api/schedules/${encodeURIComponent(scheduleId)}`, { isEnabled }, 'PATCH'),
   agentSchedules: (agentId: string) =>
     getJSON<AgentSchedule[]>(`/api/agents/${encodeURIComponent(agentId)}/schedules`),
   stopSchedule: (scheduleId: string) =>
