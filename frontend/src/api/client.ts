@@ -61,9 +61,8 @@ import type {
   WahaSession,
 } from './types'
 
-// The request's identity did not resolve: typed to branch on, never converted
-// into onboarding. A 401 from druks broadcasts so the IdentityBootstrap
-// rechecks /api/auth/me.
+// The request's identity did not resolve: typed to branch on. A 401 from druks
+// broadcasts so the IdentityBootstrap rechecks /api/auth/me.
 export class UnauthorizedError extends Error {}
 
 export class ApiError extends Error {

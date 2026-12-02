@@ -13,19 +13,6 @@
   min-width: 0;
 }
 
-.command-center--onboarding {
-  padding-left: 0;
-}
-
-.command-center--onboarding > .command-header,
-.command-center--onboarding > .command-app-navigation {
-  display: none;
-}
-
-.command-center--onboarding > .app-main {
-  overflow: auto;
-}
-
 .command-header {
   display: flex;
   flex: 0 0 auto;

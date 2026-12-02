@@ -63,7 +63,6 @@ beforeEach(() => {
   vi.spyOn(identityApi, 'me').mockResolvedValue({
     authMode: 'none',
     account: { id: 'a', username: 'op', isDefault: true, role: 'admin' },
-    onboardingRequired: false,
     onboardingConversationId: null,
     onboardingStepsDone: null,
   })

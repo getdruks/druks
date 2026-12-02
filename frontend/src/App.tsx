@@ -499,9 +499,6 @@ function AppShell({
       )}
       <main id="main-content" tabIndex={-1} className="app-main" data-app={app ?? undefined}>
         <Switch>
-          <Route path="/onboarding">
-            <Redirect to={chatPath} replace />
-          </Route>
           <Route path="/">
             {isEntry && onboardingPath ? <Redirect to={onboardingPath} replace /> : (
               <DashboardPage

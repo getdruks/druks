@@ -69,7 +69,7 @@ thread share the platform shell. Until the steps of Set up Druks are done, a
 visit that opens at `/` goes to that conversation, and Chat in the sidebar leads
 to it. `/api/auth/me` gives the steps. The shell reads it again every ten seconds
 while a step is left, and the thread reads it again after each snapshot of Set up
-Druks. `/onboarding` leads to Chat. The thread receives ACP events through an
+Druks. The thread receives ACP events through an
 owner-only WebSocket. Its reducer uses the ACP SDK types. The thread reads the
 conversation's active runs again every two seconds, because a run's state
 sends no events. A run's report sends none either, so the thread also reads the
