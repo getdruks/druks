@@ -3000,6 +3000,12 @@ services of the apps that the installation enables and the Service files.
 - A `key` field is not typed with a record, because a key is a value of the
   row itself. A `key` field typed with a service is valid: the key of such a
   record is a sign-in.
+- A field, an input or an output that links to one row of a record holds the
+  key of that row. The check refuses it when the record has no `key` field.
+- The `default` of an input fits the type, the choices and the limits of the
+  input. For an input named like a field, they are those of the field. A
+  number is not a text, such as `"3"`. A time is a text, such as
+  `"2026-12-02T10:00:00Z"`.
 - A record does not take a reserved name: `transcripts`, `pages`, `uploads`
   or `actions`, in any case. Druks keeps these names for its own routes of
   each app. A record also does not take the name of a service, because a
@@ -3139,6 +3145,34 @@ The `key` field must have a value, and no two rows have the same key. The key
 of a listed record is unique only among the rows of one owner row. Each other
 column can be empty. A
 record shows itself by the value of its `key` field.
+
+Druks makes one add action for each record that a workflow of the file works
+on. The action is the route `POST /api/<app>/actions/records/<record>/add`,
+with the record name in snake case, and the tool `<app>_add_<record>` for
+agents. The text of the tool is "Add a Vendor." and then the `description` of
+the record. Each account that can use the app can add a row. A record with
+`saves` has no add action, because only its events add rows. A record with a
+field typed with a service has no add action.
+
+The body of the add holds the `key` field and the inputs of each workflow that
+runs `onRecordAdd` on the record, with the types and the limits of the table
+above. An input that one of these workflows requires is required. An input
+that the call leaves out takes its `default`, or else stays empty. An input
+named like a field gives the value of that field. Druks checks each other
+input and does not keep it. An input that holds rows of a record is not in the
+add.
+
+The value of a field that links to a record is the key of one row of that
+record. When the record lists this record in a `many` field, the new row also
+joins the list of that row. A value outside the choices or the limits, or a
+key that names no row or more than one row, is a 422 that names the field, and
+Druks makes no row. A key that is taken is a 409 that names the key. The key of
+a listed record is taken only among the rows of its owner row.
+The add answers 201 with the `id` and the key of the new row:
+
+```json
+{"id": 12, "key": "getdruks/druks"}
+```
 
 `druks init-db` makes and changes these tables. An App file has no migration
 files: the command compares the tables in the database with each enabled App
