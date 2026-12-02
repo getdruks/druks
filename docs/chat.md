@@ -147,6 +147,35 @@ An unknown skill is left out. An unavailable model falls back to the form's mode
 and access when they can run, or to the first available choice.
 Only **Create agent** or **Save changes** saves the form, with the usual validation.
 
+### Try the draft
+
+**Try it** beside New agent and Edit runs a real chat with the form's current
+instructions, skills, model, and access. It saves no change to the agent.
+It runs as you, in a sandbox for you and this draft, apart from your other chats.
+The panel names the payer and shows the cost of its chat turns as they run.
+There is no cost cap. Send one message at a time; the next message uses your edits.
+
+Only the person who made the test can open it. Try it is off when you cannot
+talk to the saved agent or the draft. This includes an admin who edits another
+person's private agent. The panel gives the reason.
+
+Leaving the editor keeps the test. Edit restores your test for that agent.
+For New agent and each copy, the browser keeps a test key with the draft.
+**Start over** marks the old conversation deleted, stops its live turn and active
+runs, and starts an empty conversation in the same sandbox. **Create agent** and
+**Discard draft** delete a New agent test and release its sandbox. Saving or
+discarding changes to a saved agent keeps its test.
+
+The test uses Chat's messages, tools, questions, and run reports.
+`create_schedule`, `change_schedule`, `create_reminder`, and `start_conversation`
+are hidden and refused by the server. Other tools run as in Chat.
+The test stays out of Chat's list, agent activity and weekly cost, the agent
+page's runs and waiting work, access warnings, delete counts, channel routing,
+and reminders. Its turns still have cost records. Its runs can report into the
+test and remain in Activity and the Dashboard.
+
+### Save or delete an agent
+
 Create opens the agent page with **Chat now**. Its owner or an admin edits and
 deletes it. The delete dialog counts everyone's conversations, schedules, and live runs.
 A delete stops running, waiting, and queued runs, live chat turns, and schedules.
@@ -176,7 +205,7 @@ The list shows the model, access or owner, and the Slack channel when it has one
 **This week** shows runs and the cost of runs plus chat turns since Monday 00:00
 in your timezone. The run count and run cost include only workflows that you can use.
 Two people can thus see different numbers for the same agent. Chat-turn cost includes
-all of the agent's turns. **Used** is the last ask in that period: a person's message,
+all of the agent's turns except Try it. **Used** is the last ask in that period: a person's message,
 including a Slack message, or a run of a workflow that you can use.
 Druks's internal messages do not count as asks. A person counts once when they ask
 in that period. When there is no ask, the row shows no **Used** line.
@@ -585,8 +614,9 @@ the MCP address and edge requirements.
 
 ## Execution and recovery
 
-Each account has one leased sandbox that serves its conversations with the Bot, and one
-more for each agent it talks to. Neither replaces the other. When a sandbox's
+Each account has one leased sandbox for its conversations with the Bot, one for
+each agent it talks to, and one for each draft it tests. Start over reuses the
+draft's sandbox. These sandboxes are separate. When a sandbox's
 credentials change, the next turn replaces that sandbox. A turn
 still running in the old sandbox ends as `interrupted`. A detached
 bridge runs in the sandbox and starts one ACP adapter per conversation. Druks

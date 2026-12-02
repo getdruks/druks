@@ -10,7 +10,7 @@ from fastapi.routing import APIRoute, iter_route_contexts
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.server.auth import AccessToken, TokenVerifier
-from fastmcp.server.dependencies import get_http_request
+from fastmcp.server.dependencies import get_http_headers, get_http_request
 from fastmcp.server.http import StarletteWithLifespan
 from fastmcp.server.middleware import AuthMiddleware, CallNext, Middleware, MiddlewareContext
 from fastmcp.server.providers.openapi import MCPType, OpenAPIProvider, OpenAPITool, RouteMap
@@ -19,6 +19,7 @@ from fastmcp.utilities.authorization import AuthCheck, AuthContext
 from fastmcp.utilities.openapi import HTTPRoute
 from mcp.types import CallToolRequestParams, ToolAnnotations
 
+from druks.accounts.context import current_conversation_id
 from druks.accounts.exceptions import InvalidPatError
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.api.exceptions import (
@@ -28,6 +29,7 @@ from druks.api.exceptions import (
     get_refusal,
 )
 from druks.apps.exceptions import AppBotError
+from druks.chat.constants import CONVERSATION_HEADER
 from druks.database import session_scope
 from druks.mcp.exceptions import InvalidAgentToolError
 from druks.registry import get_app, iter_apps, iter_bots
@@ -277,11 +279,15 @@ def _visible_while(preconditions: list[Callable], app_name: str) -> AuthCheck:
     async def is_visible(context: AuthContext) -> bool:
         # The MCP layer binds no request session.
         async with session_scope() as session:
+            conversation_id = get_http_headers().get(CONVERSATION_HEADER.lower())
+            token = current_conversation_id.set(conversation_id)
             try:
                 for precondition in preconditions:
                     await precondition()
             except ToolNotAvailable:
                 return False
+            finally:
+                current_conversation_id.reset(token)
             if app_name:
                 account = await Account.get(session, id=context.token.claims["account_id"])
                 return await account.can_use_app(get_app(app_name))

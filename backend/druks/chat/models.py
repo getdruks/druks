@@ -12,9 +12,13 @@ from sqlalchemy.orm import Mapped, column_property, mapped_column, relationship
 from druks import ui
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
+from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.core.models import Uuid7Pk, uuid7_str
+from druks.durable.constants import TASK_QUEUE
 from druks.durable.dbos_state import workflow_status
-from druks.exceptions import PermissionDenied
+from druks.durable.enums import ACTIVE_STATES, WorkflowEvent
+from druks.events.models import Event
+from druks.exceptions import ObjectNotFound, PermissionDenied
 from druks.files import FileField
 from druks.files.datastructures import File
 from druks.files.models import FileRecord
@@ -25,6 +29,7 @@ from druks.secrets.models import VaultSecret
 from druks.user_settings.models import InstallationSettings, SettingsOverride
 
 from .constants import (
+    CANCEL_TURNS_WORKFLOW,
     MODEL_CARD_PAGE,
     ONBOARDING_STEPS,
     ONBOARDING_TITLE,
@@ -140,6 +145,19 @@ class Turn(Base):
     cost_usd: Mapped[float]
     created_at: Mapped[datetime]
 
+    @staticmethod
+    def get_cost(status: dict, cost_usd: float | None) -> float:
+        # Harness providers import the chat models through notifications.
+        from druks.harnesses.registry import get_harness  # noqa: PLC0415
+
+        if cost_usd is not None:  # ast-grep-ignore: rule-2 -- Zero is a reported cost.
+            return cost_usd
+        if status["usage"]:
+            return get_harness(status["harness"]).get_token_cost(
+                status["usage"], before=status["usageBefore"]
+            )
+        return 0.0
+
     @classmethod
     def record(
         cls,
@@ -150,15 +168,6 @@ class Turn(Base):
         status: dict,
         cost_usd: float | None,
     ) -> None:
-        # Harness providers import the chat models through notifications.
-        from druks.harnesses.registry import get_harness  # noqa: PLC0415
-
-        if cost_usd is None:  # ast-grep-ignore: rule-2
-            cost_usd = 0.0
-            if status["usage"]:
-                cost_usd = get_harness(status["harness"]).get_token_cost(
-                    status["usage"], before=status["usageBefore"]
-                )
         session.add(
             cls(
                 id=message.id,
@@ -166,7 +175,7 @@ class Turn(Base):
                 agent_id=conversation.agent_id,
                 account_id=conversation.account_id,
                 model=status["model"],
-                cost_usd=cost_usd,
+                cost_usd=cls.get_cost(status, cost_usd),
                 created_at=cls.utc_now(),
             )
         )
@@ -203,6 +212,13 @@ class Conversation(Base, Uuid7Pk):
             unique=True,
             postgresql_where=text("is_onboarding AND deleted_at IS NULL"),
         ),
+        Index(
+            "chat_conversations_draft_idx",
+            "account_id",
+            "draft_key",
+            unique=True,
+            postgresql_where=text("draft_key IS NOT NULL AND deleted_at IS NULL"),
+        ),
     )
 
     account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"))
@@ -234,15 +250,30 @@ class Conversation(Base, Uuid7Pk):
     session_file: Mapped[File | None] = FileField()
     # The saved agent that answers instead of the Bot.
     agent_id: Mapped[str | None] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"))
-    agent: Mapped["Agent | None"] = relationship(
+    saved_agent: Mapped["Agent | None"] = relationship(
         lazy="joined",
         primaryjoin="and_(Conversation.agent_id == Agent.id, Agent.deleted_at.is_(None))",
     )
+    draft_key: Mapped[str | None]
+    draft: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     deleted_at: Mapped[datetime | None]
     created_at: Mapped[datetime] = mapped_column(default=Base.utc_now)
     messages: Mapped[list[Message]] = relationship(
         order_by=(Message.created_at, Message.id), viewonly=True
     )
+
+    @property
+    def is_test(self) -> bool:
+        return bool(self.draft_key)
+
+    @property
+    def agent(self) -> "Agent | None":
+        # Agent imports the conversation models.
+        from druks.agents.models import Agent  # noqa: PLC0415
+
+        if self.is_test:
+            return Agent(**self.draft)
+        return self.saved_agent
 
     @property
     def channel(self) -> "type[Channel] | None":
@@ -251,8 +282,9 @@ class Conversation(Base, Uuid7Pk):
 
     @property
     def sandbox_scope(self) -> str:
-        """A conversation with an agent runs in the box for its person and that agent,
-        apart from their chat box."""
+        """The account's sandbox scope: a draft, a saved agent, or Chat."""
+        if self.is_test:
+            return f"draft:{self.draft_key}"
         return f"agent:{self.agent_id}" if self.agent_id else "chat"
 
     @property
@@ -265,6 +297,8 @@ class Conversation(Base, Uuid7Pk):
     def is_answerable_by(self, account_id: str | None) -> bool:
         """Whether the account may answer a question that the conversation's run asks.
         On a connection with an admin, only its admin may."""
+        if self.is_test:
+            return account_id == self.account_id
         if admin_account_id := self.admin_account_id:
             return account_id == admin_account_id
         return True
@@ -276,7 +310,7 @@ class Conversation(Base, Uuid7Pk):
         statement = select(cls).where(
             cls.id == conversation_id,
             cls.deleted_at.is_(None),
-            sqlalchemy.or_(cls.agent_id.is_(None), cls.agent.has()),
+            sqlalchemy.or_(cls.agent_id.is_(None), cls.saved_agent.has()),
         )
         if for_share:
             statement = statement.with_for_update(read=True, of=cls)
@@ -569,9 +603,95 @@ class Conversation(Base, Uuid7Pk):
     async def get_for_account(
         cls, session: AsyncSession, conversation_id: str, account: Account
     ) -> "Conversation | None":
-        return await session.scalar(
+        conversation = await session.scalar(
             select(cls).where(cls.id == conversation_id, cls._for_account(account))
         )
+        if conversation and conversation.is_test:
+            conversation.check_test_access(account)
+        return conversation
+
+    def check_test_access(self, account: Account) -> None:
+        if self.account_id != account.id:
+            raise PermissionDenied("Only the person who made this test can open it.")
+        if self.agent_id and (not self.saved_agent or not account.can_edit(self.saved_agent)):
+            raise PermissionDenied("Only the agent's owner or an admin can test it.")
+        if (self.saved_agent and not account.can_talk_to(self.saved_agent)) or (
+            not account.can_talk_to(self.agent)
+        ):
+            raise PermissionDenied(PRIVATE_AGENT_MESSAGE)
+
+    @classmethod
+    async def get_test(
+        cls, session: AsyncSession, account: Account, draft_key: str
+    ) -> "Conversation | None":
+        conversation = await session.scalar(
+            select(cls).where(
+                cls.account_id == account.id,
+                cls.draft_key == draft_key,
+                cls.deleted_at.is_(None),
+            )
+        )
+        if conversation:
+            conversation.check_test_access(account)
+        return conversation
+
+    async def delete(self) -> None:
+        # The engine and outbox import Conversation.
+        from druks.durable.engine import enqueue_in_transaction  # noqa: PLC0415
+        from druks.notifications.outbox import close_questions  # noqa: PLC0415
+
+        session = self.session
+        if not await session.scalar(
+            select(Conversation.id)
+            .where(Conversation.id == self.id, Conversation.deleted_at.is_(None))
+            .with_for_update()
+        ):
+            raise ObjectNotFound("conversation", {"id": self.id})
+        self.deleted_at = Base.utc_now()
+        await session.flush()
+        await session.execute(
+            update(Message)
+            .where(
+                Message.conversation_id == self.id,
+                Message.state.in_((MessageState.PENDING, MessageState.DEFERRED)),
+            )
+            .values(state=MessageState.CANCELLED)
+        )
+        await close_questions(session, self.id)
+        await enqueue_in_transaction(
+            session,
+            {
+                "workflow_name": CANCEL_TURNS_WORKFLOW,
+                "queue_name": TASK_QUEUE,
+                "workflow_id": f"{CANCEL_TURNS_WORKFLOW}:{self.id}",
+            },
+            self.id,
+        )
+        if self.is_test:
+            await self.cancel_runs(failure="The test conversation was deleted.")
+
+    async def cancel_runs(self, *, failure: str) -> None:
+        # The durable layer imports the chat models.
+        from druks.durable.models import Run  # noqa: PLC0415
+
+        for run in await self.session.scalars(
+            select(Run).where(Run.conversation_id == self.id, Run.state.in_(ACTIVE_STATES))
+        ):
+            subject = await run.get_subject()
+            # cancel() expires this computed column, so read it before the flush.
+            key = run.subject_key
+            await run.cancel(failure=failure)
+            if subject:
+                await Event.emit(
+                    self.session,
+                    type=WorkflowEvent.CANCELLED,
+                    subject=subject,
+                    key=key,
+                    run=run.id,
+                    kind=run.kind,
+                    facts={"failure": failure},
+                    app=run.workflow.app if run.workflow else None,
+                )
 
     @classmethod
     async def list_for_account(
@@ -580,7 +700,7 @@ class Conversation(Base, Uuid7Pk):
         return list(
             await session.scalars(
                 select(cls)
-                .where(cls._for_account(account), cls.deleted_at.is_(None))
+                .where(cls._for_account(account), cls.deleted_at.is_(None), cls.draft_key.is_(None))
                 .order_by(cls.last_message_at.desc(), cls.id.desc())
             )
         )
@@ -725,6 +845,13 @@ class Conversation(Base, Uuid7Pk):
         self.session_file = file
 
 
+Conversation.cost_usd = column_property(
+    select(func.coalesce(func.sum(Turn.cost_usd), 0.0))
+    .where(Turn.conversation_id == Conversation.id)
+    .correlate_except(Turn)
+    .scalar_subquery(),
+    deferred=True,
+)
 Conversation.message_count = column_property(
     select(func.count(Message.id))
     .where(Message.conversation_id == Conversation.id)

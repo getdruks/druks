@@ -158,6 +158,15 @@ counts. Duplicate opens `/agents/new?duplicate=:id`. See
 [Talk to an agent](../docs/chat.md#talk-to-an-agent) for access, billing,
 drafts, and what Save changes.
 
+`AgentTest` beside the editor reuses Chat's `ConversationThread`. It reads and
+sends tests through `/api/agents/tests/:draftKey`. Edit uses the agent id;
+New and Copy keep separate test keys in browser storage with their drafts.
+Create and Discard delete the New test and release its sandbox. Start over
+keeps the draft key and sandbox. The API supplies access refusal reasons.
+Test snapshots stay out of the Chat list cache. The thread combines recorded
+turn cost with live cost events, then replaces each live cost when the turn ends.
+See [Try the draft](../docs/chat.md#try-the-draft) for access and tool limits.
+
 An agent's name opens its page at `/agents/:id`. One agent read supplies its header,
 activity, and Setup. Waiting runs (`/waiting`), paged runs (`/runs`), and schedules
 (`/schedules`) have independent reads. Each run page holds five rows and a
