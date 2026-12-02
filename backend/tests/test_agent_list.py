@@ -7,7 +7,7 @@ from conftest import IDENTITY_HEADER, header_client, seed_call, seed_note_run
 from druks.accounts.models import Account
 from druks.agents.models import Agent
 from druks.chat.enums import ConversationSource, MessageRole
-from druks.chat.models import Conversation, Turn
+from druks.chat.models import Conversation
 from druks.harnesses.models import ProviderCatalog
 from druks.services.exceptions import ServiceNotConnectedError
 from druks.testing import seed_run
@@ -83,18 +83,7 @@ async def test_list_supplies_weekly_facts_without_private_conversation_data(
             druks_db, "Private message", role=role, is_internal=is_internal
         )
         message.created_at = created_at
-        if role == MessageRole.USER:
-            druks_db.add(
-                Turn(
-                    id=message.id,
-                    conversation_id=conversation.id,
-                    agent_id=agent.id,
-                    account_id=person.id,
-                    model=agent.model,
-                    cost_usd=cost,
-                    created_at=created_at,
-                )
-            )
+        message.cost_usd = cost
     run = await seed_note_run(druks_db, account_id=run_owner.id)
     run.conversation_id = conversations[run_owner.id].id
     run.created_at = monday
@@ -113,7 +102,7 @@ async def test_list_supplies_weekly_facts_without_private_conversation_data(
     statements = []
 
     def record(connection, cursor, statement, parameters, context, executemany):
-        if any(table in statement for table in ("agent_calls", "chat_turns", "chat_messages")):
+        if any(table in statement for table in ("agent_calls", "chat_messages")):
             statements.append(statement)
 
     with header_client(tmp_path) as client:
