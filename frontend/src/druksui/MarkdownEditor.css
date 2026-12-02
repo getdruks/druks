@@ -1,0 +1,14 @@
+.dui-markdown-control { display: grid; gap: 8px; min-width: 0; }
+.dui-markdown-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.dui-markdown-tools { display: flex; gap: 2px; min-width: 0; }
+.dui-markdown-bar [aria-pressed='true']:not(:disabled) { color: var(--druks-color-text-primary); border-color: var(--druks-color-border-control); }
+.dui-markdown-tools button:disabled { background: transparent; }
+.dui-markdown-control .dui-markdown-field { padding: 14px 18px; }
+.dui-markdown-control .dui-markdown-editor { color: var(--druks-color-text-primary); font-size: 15px; line-height: 1.65; overflow-wrap: anywhere; }
+.dui-markdown-control .dui-markdown-editor li > p { margin: 0; }
+.dui-markdown-control .dui-markdown-source { display: block; min-height: calc(var(--dui-markdown-rows) * 1lh + 20px); resize: vertical; font-family: var(--font-mono); font-size: 13px; line-height: 1.65; }
+.dui-markdown-control .dui-markdown-field:focus-within,
+.dui-markdown-source:focus-visible { outline: 2px solid var(--druks-color-accent); outline-offset: 2px; }
+@media (max-width: 649px) {
+  .dui-markdown-control :is(.dui-markdown-editor, .dui-markdown-source) { font-size: 16px; }
+}

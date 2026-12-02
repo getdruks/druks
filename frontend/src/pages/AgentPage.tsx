@@ -7,6 +7,7 @@ import { api } from '../api/client'
 import type { Account, AgentSchedule, RunSummary } from '../api/types'
 import { Button } from '../components/Control'
 import { Menu } from '../components/Menu'
+import { Markdown } from '../components/Markdown'
 import { Page } from '../components/Page'
 import { RelTime } from '../components/RelTime'
 import { scheduleCadence } from '../lib/cron'
@@ -210,7 +211,7 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
       </section>
       <section className="druks-panel ag-card" aria-labelledby="agent-instructions">
         <div className="druks-section-header"><h2 id="agent-instructions">Instructions</h2>{canEdit && <div className="druks-section-header__actions"><Link className="druks-action-link" href={`/agents/${id}/edit`}>Edit</Link></div>}</div>
-        <div ref={instructionText} id="agent-instruction-text" className={`ag-instruction-text${showAll ? '' : ' ag-clamp'}`} data-folded={isFolded}>{agent.instructions}</div>
+        <div ref={instructionText} id="agent-instruction-text" className={`ag-instruction-text${showAll ? '' : ' ag-clamp'}`} data-folded={isFolded}><Markdown source={agent.instructions} /></div>
         {isFolded && !showAll && <p className="ag-more"><button className="druks-action-link" aria-expanded={false} aria-controls="agent-instruction-text" onClick={() => setShowAll(true)}>Show all</button></p>}
       </section>
     </div><aside className="ag-detail-aside">
