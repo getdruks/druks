@@ -168,8 +168,8 @@ async def test_delete_keeps_links_and_stops_runs_turns_schedules_and_reports(
         refused = client.post(f"/api/runs/{runs[-1].id}/retry", headers=headers)
         assert refused.status_code == 409
         assert refused.json() == {
-            "code": "AGENT_DELETED",
-            "message": "This agent was deleted. Start a new run with another agent.",
+            "code": "CONVERSATION_DELETED",
+            "message": "The conversation was deleted. Start a task from another chat.",
             "retryable": False,
         }
         assert client.get(f"/api/runs/{runs[0].id}", headers=headers).status_code == 200
