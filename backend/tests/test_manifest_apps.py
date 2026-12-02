@@ -16,8 +16,8 @@ from druks.accounts.models import Account
 from druks.apps import loader
 from druks.durable.models import Artifact
 from druks.manifests.check import check_manifests
-from druks.manifests.exceptions import ManifestError, TableChangeError
-from druks.manifests.tables import change_file_tables, list_table_changes
+from druks.manifests.exceptions import ManifestError, TableChangeError, TableMismatchError
+from druks.manifests.tables import change_file_tables, check_file_tables, list_table_changes
 from druks.models import Base
 from druks.registry import (
     app_registry,
@@ -273,11 +273,11 @@ workflows:
 """
 
 
-async def load_records(manifests, session, name, records=RECORDS):
+async def load_records(manifests, session, name, records=RECORDS, change_tables=True):
     """Load an App file named ``name`` with ``records``, bring its tables to the file as
-    ``druks init-db`` does, and give the module that holds its classes. A second call
-    with other records changes the file. Each test takes a name of its own, because
-    Python keeps a class after the test."""
+    ``druks init-db`` does unless ``change_tables`` is false, and give the module that
+    holds its classes. A second call with other records changes the file. Each test
+    takes a name of its own, because Python keeps a class after the test."""
 
     if "gmail" not in service_registry:
         declare_gmail()
@@ -288,8 +288,9 @@ async def load_records(manifests, session, name, records=RECORDS):
         Base.metadata.remove(table)
     (manifests / f"{name}.yaml").write_text(APP_FILE.replace("peer_tracker", name) + records)
     loader.load_installed_apps()
-    connection = await session.connection()
-    await connection.run_sync(change_file_tables)
+    if change_tables:
+        connection = await session.connection()
+        await connection.run_sync(change_file_tables)
     return sys.modules[f"druks_manifest_{name}.manifest"]
 
 
@@ -669,7 +670,7 @@ async def test_choices_and_a_change_between_the_text_types_change_no_table(
     connection = await druks_db.connection()
     changes = await connection.run_sync(list_table_changes, get_app("text_types"))
 
-    assert changes == ([], [], [])
+    assert changes == ([], [], [], [])
 
 
 async def test_each_row_of_a_record_that_gets_its_first_workflow_takes_the_time_of_the_change(
@@ -839,7 +840,130 @@ async def test_init_db_makes_the_tables_of_the_app_file_that_druks_test_app_file
 
     for app in app_registry.all():
         if app.has_app_file:
-            assert await connection.run_sync(list_table_changes, app) == ([], [], [])
+            assert await connection.run_sync(list_table_changes, app) == ([], [], [], [])
+
+
+async def test_web_does_not_start_on_an_app_file_whose_tables_druks_init_db_did_not_make(
+    manifests, declared_services, druks_db
+):
+    await load_records(manifests, druks_db, "no_tables", TRACKED, change_tables=False)
+
+    with pytest.raises(TableMismatchError) as refused:
+        await (await druks_db.connection()).run_sync(check_file_tables)
+
+    assert "The tables of the App file 'no_tables' do not match the file." in str(refused.value)
+    assert "Run `druks init-db`" in str(refused.value)
+
+
+async def test_web_starts_after_druks_init_db_made_the_tables(
+    manifests, declared_services, druks_db
+):
+    await load_records(manifests, druks_db, "made_tables", TRACKED)
+
+    await (await druks_db.connection()).run_sync(check_file_tables)
+
+
+async def test_web_does_not_start_on_a_new_field_and_names_its_column(
+    manifests, declared_services, druks_db
+):
+    await load_records(manifests, druks_db, "new_field", TRACKED)
+    await load_records(
+        manifests,
+        druks_db,
+        "new_field",
+        TRACKED.replace("{name: stage, type: text}", "{name: notes, type: text}"),
+        change_tables=False,
+    )
+
+    with pytest.raises(TableMismatchError) as refused:
+        await (await druks_db.connection()).run_sync(check_file_tables)
+
+    assert str(refused.value) == (
+        "The tables of the App file 'new_field' do not match the file. `druks init-db` "
+        "would add the column 'notes' to the table 'new_field_peer'. To start Druks without "
+        "the app, set `enabled = false` under `[apps.new_field]` in druks.toml.\n"
+        "Run `druks init-db`, then start Druks again."
+    )
+
+
+async def test_web_does_not_start_on_a_key_that_moved_and_names_each_change(
+    manifests, declared_services, druks_db
+):
+    await load_records(manifests, druks_db, "moved_key", TRACKED)
+    await load_records(
+        manifests,
+        druks_db,
+        "moved_key",
+        TRACKED.replace(
+            "{name: repo, type: repository, key: true}", "{name: repo, type: repository}"
+        ).replace("{name: website, type: text}", "{name: website, type: text, key: true}"),
+        change_tables=False,
+    )
+
+    with pytest.raises(TableMismatchError) as refused:
+        await (await druks_db.connection()).run_sync(check_file_tables)
+
+    assert str(refused.value) == (
+        "The tables of the App file 'moved_key' do not match the file. `druks init-db` would "
+        "let the column 'repo' of the table 'moved_key_peer' take an empty value; let the "
+        "column 'website' of the table 'moved_key_peer' take no empty value; remove the "
+        "unique rule 'moved_key_peer_repo_key' from the table 'moved_key_peer'; add a "
+        "unique rule on 'website' to the table 'moved_key_peer'. To start Druks without the "
+        "app, set `enabled = false` under `[apps.moved_key]` in druks.toml.\n"
+        "Run `druks init-db`, then start Druks again."
+    )
+
+
+async def test_web_does_not_start_on_a_change_that_druks_init_db_refuses(
+    manifests, declared_services, druks_db
+):
+    await load_records(manifests, druks_db, "refused_type", TRACKED)
+    await load_records(
+        manifests,
+        druks_db,
+        "refused_type",
+        TRACKED.replace("{name: score, type: number}", "{name: score, type: text}"),
+        change_tables=False,
+    )
+
+    with pytest.raises(TableMismatchError) as refused:
+        await (await druks_db.connection()).run_sync(check_file_tables)
+
+    assert str(refused.value) == (
+        "The App file 'refused_type' changes the type of the field 'score' of the record "
+        "'Peer'. The table holds NUMERIC, and the file gives VARCHAR. Put the old type "
+        "back, or give the field a new name. To start Druks without the app, set "
+        "`enabled = false` under `[apps.refused_type]` in druks.toml.\n"
+        "Run `druks init-db`, then start Druks again."
+    )
+
+
+async def test_web_starts_when_a_field_left_the_file_and_its_column_is_kept(
+    manifests, declared_services, druks_db
+):
+    await load_records(manifests, druks_db, "left_field", TRACKED)
+    await load_records(
+        manifests,
+        druks_db,
+        "left_field",
+        TRACKED.replace("      - {name: website, type: text}\n", ""),
+        change_tables=False,
+    )
+
+    await (await druks_db.connection()).run_sync(check_file_tables)
+
+
+async def test_web_starts_when_druks_toml_turns_off_the_app_whose_tables_do_not_match(
+    tmp_path, monkeypatch, manifests, declared_services, druks_db
+):
+    await load_records(manifests, druks_db, "off_mismatch", TRACKED, change_tables=False)
+    configuration = tmp_path / "druks.toml"
+    configuration.write_text("[apps.off_mismatch]\nenabled = false\n")
+    monkeypatch.setenv("DRUKS_CONFIG", str(configuration))
+    configure_settings(Settings().model_copy(update={"data_dir": tmp_path}))
+    loader.load_installed_apps()
+
+    await (await druks_db.connection()).run_sync(check_file_tables)
 
 
 WORK = """
