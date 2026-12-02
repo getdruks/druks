@@ -2067,8 +2067,8 @@ uv run druks makemigrations night_watch -m "add reports"
 uv run druks init-db
 ```
 
-Druks scopes autogeneration to the table prefix. It names the revisions
-`night_watch_0001`, `night_watch_0002`, and so on. It writes the version to
+Druks scopes autogeneration to the tables that the app's package declares. It names
+the revisions `night_watch_0001`, `night_watch_0002`, and so on. It writes the version to
 `alembic_version_night_watch`. Never write a revision manually. The one change
 that Alembic does not detect is a new member of an enum. That change needs one
 `drop_constraint` and one `create_check_constraint`.
