@@ -159,7 +159,9 @@ class Schedule(Base, Uuid7Pk):
             )
         )
 
-    async def stop(self, session: AsyncSession) -> None:
+    async def delete(self) -> None:
+        """Mark the schedule deleted and remove its DBOS schedule. The row stays."""
+        session = self.session
         await session.execute(select(Schedule.id).where(Schedule.id == self.id).with_for_update())
         await DBOS.delete_schedule_async(self.schedule_name)
         self.deleted_at = Base.utc_now()

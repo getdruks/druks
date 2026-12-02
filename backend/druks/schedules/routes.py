@@ -166,7 +166,7 @@ async def stop_schedule(
     schedule = await Schedule.get_or_none(session, schedule_id)
     if not schedule:
         raise HTTPException(404, "Schedule not found. Choose one from list_schedules.")
-    await schedule.stop(session)
+    await schedule.delete()
     await session.commit()
 
 
