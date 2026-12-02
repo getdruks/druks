@@ -86,12 +86,12 @@ class RunNotFailed(AgentApiError):
         super().__init__(f"Run {run_id} did not fail.")
 
 
-class RunAgentDeleted(AgentApiError):
+class ConversationDeleted(AgentApiError):
     status_code = 409
-    code = "AGENT_DELETED"
+    code = "CONVERSATION_DELETED"
 
     def __init__(self) -> None:
-        super().__init__("This agent was deleted. Start a new run with another agent.")
+        super().__init__("The conversation was deleted. Start a task from another chat.")
 
 
 class RunNotLatest(AgentApiError):
