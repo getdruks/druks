@@ -212,7 +212,7 @@ class Agent(Model, Uuid7Pk):
         if becomes_private:
             for schedule in await Schedule.list_for_agent(session, self.id):
                 if schedule.account_id != owner_id:
-                    await schedule.stop(session)
+                    await schedule.delete()
         await session.flush()
 
     async def set_channel(
@@ -276,7 +276,7 @@ class Agent(Model, Uuid7Pk):
             )
             .order_by(Schedule.created_at.desc(), Schedule.id.desc())
         ):
-            await schedule.stop(session)
+            await schedule.delete()
         for conversation in conversations:
             if not conversation.is_test:
                 await conversation.cancel_runs(failure="The agent was deleted.")
