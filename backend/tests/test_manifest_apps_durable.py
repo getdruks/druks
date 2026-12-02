@@ -8,6 +8,8 @@ from unittest.mock import AsyncMock
 import psycopg
 import pytest
 from conftest import connect_provider, make_agent_result, snapshot_apps
+from druks.accounts.dependencies import current_account
+from druks.accounts.enums import Role
 from druks.accounts.models import Account
 from druks.apps import loader
 from druks.database import configure_session, get_session, session_scope
@@ -18,8 +20,9 @@ from druks.models import Base
 from druks.registry import app_registry, get_instruction, get_workflow
 from druks.sandbox.host import Host
 from druks.settings import Settings, configure_settings, get_settings
-from druks.testing import init_db
+from druks.testing import asgi_client, init_db
 from druks.workflows import Workflow
+from fastapi import FastAPI
 from pydantic import ValidationError
 from sqlalchemy import NullPool, create_engine, insert, select
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -51,7 +54,15 @@ records:
         key: true
       - name: stars
         type: number
+  - name: Product
+    fields:
+      - {name: repo, type: text, key: true}
+      - {name: peers, type: Peer, many: true}
 workflows:
+  - name: watch_product
+    record: Product
+    steps:
+      - {name: watch, run: "true"}
   - name: score_peer
     record: Peer
     inputs:
@@ -190,7 +201,7 @@ async def wait_for_the_end(engine, run_id):
     while asyncio.get_event_loop().time() < deadline:
         async with get_session(engine) as session:
             run = await session.get(Run, run_id)
-        if run and run.state in (RunState.FINISHED, RunState.FAILED):
+        if run and run.state in (RunState.FINISHED, RunState.FAILED, RunState.CANCELLED):
             return run
         await asyncio.sleep(0.1)
     raise AssertionError(f"The run {run_id} did not end.")
@@ -228,3 +239,46 @@ async def test_an_instruction_of_an_app_file_runs_and_its_answer_is_a_step_resul
     assert [step["output"] for step in steps if step["function_name"].endswith(".scout")] == [
         answer
     ]
+
+
+async def test_a_remove_cancels_the_live_runs_of_the_row_and_of_its_listed_rows_then_deletes(
+    runtime, monkeypatch
+):
+    async def wait(self, **inputs):
+        await asyncio.Event().wait()
+
+    watch = get_workflow("run_peers.watch_product")
+    monkeypatch.setattr(watch, "run_multistep", wait)
+    monkeypatch.setattr(runtime.workflow, "run_multistep", wait)
+    products = watch.subject.__table__
+    peers = runtime.workflow.subject.__table__
+    async with get_session(runtime.engine) as session:
+        product_id = await session.scalar(
+            insert(products).values(repo="getdruks/druks").returning(products.c.id)
+        )
+        peer_id = await session.scalar(
+            insert(peers)
+            .values(repo="getdruks/drukbox", _product_id=product_id)
+            .returning(peers.c.id)
+        )
+        await session.commit()
+        product = await session.get(watch.subject, product_id)
+        peer = await session.get(runtime.workflow.subject, peer_id)
+    run_ids = [
+        await watch.start(subject=product),
+        await runtime.workflow.start({"title": "Druks"}, subject=peer),
+    ]
+    api = FastAPI()
+    loader.load(api)
+    api.dependency_overrides[current_account] = lambda: Account(role=Role.ADMIN)
+
+    async with asgi_client(api) as client:
+        removed = await client.delete(f"/api/run_peers/actions/records/product/{product_id}")
+
+    runs = [await wait_for_the_end(runtime.engine, run_id) for run_id in run_ids]
+    assert removed.status_code == 204
+    assert [(run.state, run.failure) for run in runs] == [
+        (RunState.CANCELLED, "The Product was removed.")
+    ] * 2
+    async with get_session(runtime.engine) as session:
+        assert not await session.scalar(select(peers.c.id).where(peers.c.id == peer_id))
