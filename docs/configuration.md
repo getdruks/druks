@@ -1077,6 +1077,11 @@ OpenAI connects through Codex device authorization. Before you connect, open
 **Settings → Security** in ChatGPT and enable **device code authorization for
 Codex**. In a managed workspace, an administrator must allow it.
 
+A new person connects a model from the model card of Set up Druks. While the shared
+defaults run on no credential of the installation, the first model that an admin
+connects, in the card or in **Settings → Providers**, becomes the shared default. See
+[Connect a model](chat.md#connect-a-model).
+
 A `claude` sandbox reads its placeholder from `ANTHROPIC_AUTH_TOKEN`. With
 include apps on, the run starts `claude` with the placeholder in
 `CLAUDE_CODE_OAUTH_TOKEN` and the grant's scopes in `CLAUDE_CODE_OAUTH_SCOPES`.

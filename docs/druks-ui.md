@@ -1052,7 +1052,8 @@ route parameters. The shell resolves both against the page table. It shows a
 rest of the page still renders.
 
 An absolute `url` opens in a new tab. A relative `url` stays in this tab. A
-path under `/api/`, such as `/api/oauth/acme/connect`, loads from the server.
+path under `/api/`, such as `/api/oauth/acme/connect`, loads from the server. In a
+page that a chat message shows, it loads in a new tab, so the chat stays open.
 Every other path opens in the shell.
 
 `Link` and `Action` are different public types. Both are blocks. A page can

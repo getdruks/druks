@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
+import httpx
 import jwt as pyjwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -37,6 +38,7 @@ from druks.testing import (
 from druks.workflows import Workflow, current_workflow
 from druks_field_notes.models import Note
 from druks_field_notes.workflows import Summarize
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from fastmcp.server.auth.providers.jwt import JWTVerifier
 from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
@@ -90,9 +92,26 @@ def settings_client(tmp_path: Path) -> TestClient:
     return TestClient(configure_app_for_test(settings=make_settings(tmp_path)))
 
 
+def header_app(tmp_path: Path, **settings: object) -> FastAPI:
+    """The API with the edge's identity header, which enrolls each new person."""
+    identity = {"mode": "header", "header": IDENTITY_HEADER}
+    return configure_app_for_test(
+        settings=make_settings(tmp_path, identity=identity, **settings), authenticated=False
+    )
+
+
 def header_client(tmp_path: Path) -> TestClient:
-    settings = make_settings(tmp_path, identity={"mode": "header", "header": IDENTITY_HEADER})
-    return TestClient(configure_app_for_test(settings=settings, authenticated=False))
+    return TestClient(header_app(tmp_path))
+
+
+async def read_model_card(client: httpx.AsyncClient, username: str) -> dict:
+    """The block that the model card of Set up Druks holds for ``username``: the ways to
+    connect a model, or the connected model."""
+    page = await client.get("/api/chat/pages/model", headers={IDENTITY_HEADER: username})
+    assert page.status_code == 200, page.text
+    [card] = page.json()["blocks"]
+    [block] = card["blocks"]
+    return block
 
 
 async def connect_anthropic_subscription(email: str) -> VaultSecret:

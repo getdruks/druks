@@ -14,3 +14,10 @@ def get_harness(name: str) -> type[Harness] | None:
     for harness in get_harnesses():
         if harness.name == name:
             return harness
+
+
+def get_provider_harness(provider_id: str) -> type[Harness] | None:
+    """The harness that runs only the models of the provider, or None."""
+    for harness in get_harnesses():
+        if harness.provider == provider_id:
+            return harness

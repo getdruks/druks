@@ -5,8 +5,8 @@ from dataclasses import dataclass
 from drukbox_sdk import Secret
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from druks import registry
 from druks.accounts.models import Account
-from druks.registry import get_bot, get_instruction
 from druks.sandbox.constants import MAX_AGENT_TIMEOUT_SECONDS
 from druks.sandbox.models import SecretRef
 from druks.secrets.datastructures import Audience
@@ -105,10 +105,35 @@ async def check_config(
     return harness
 
 
+async def check_agent_configs(session: AsyncSession, settings: InstallationSettings) -> None:
+    await check_config(
+        session, settings.default_harness, settings.default_model, settings.default_billing
+    )
+    for agent in (*registry.iter_instructions(), *registry.iter_bots()):
+        harness = await SettingsOverride.agent_harness(session, agent.id, settings=settings)
+        model = await SettingsOverride.agent_model(session, agent.id, settings=settings)
+        billing = await SettingsOverride.agent_billing(session, agent.id, settings=settings)
+        try:
+            await check_config(session, harness.value, model.value, billing.value)
+        except exceptions.AgentConfigError as error:
+            raise exceptions.AgentConfigError(f"{agent.id}: {error}") from error
+
+
+async def has_credential(
+    session: AsyncSession, model: str, billing: str, *, account_id: str | None = None
+) -> bool:
+    """Whether a live credential runs ``model`` on ``billing``: the installation's key, or
+    a subscription of ``account_id``, or of any account when it is not given."""
+    audience = Audience.provider(model.partition("/")[0])
+    if billing == "api_key":
+        return bool(await VaultSecret.lookup(session, SecretKind.STATIC, audience))
+    return bool(await VaultSecret.list_subscriptions(session, audience, account_id=account_id))
+
+
 async def get_config(session: AsyncSession, agent_name: str, account_id: str | None) -> AgentConfig:
     """Resolve an instruction's or a Bot's shared execution settings and the supplied or
     default account's credential. A missing credential raises."""
-    agent = get_instruction(agent_name) or get_bot(agent_name)
+    agent = registry.get_instruction(agent_name) or registry.get_bot(agent_name)
     if not agent:
         raise KeyError(f"no instruction or bot is registered as {agent_name!r}")
     settings = await InstallationSettings.get_or_create(session)

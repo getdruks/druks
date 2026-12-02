@@ -4,6 +4,13 @@ from datetime import timedelta
 # operator completes it, and the per-subscription SET NX lock that serializes refresh.
 CONNECT_PENDING_PREFIX = "druks:harness:connect:pending:"
 REFRESH_LOCK_PREFIX = "druks:harness:refresh:"
+# A person's sign-in at a provider, one for each person and provider. It outlives its
+# flow, so it can still say why the sign-in ended.
+SIGN_IN_PREFIX = "druks:harness:sign-in:"
+SIGN_IN_TTL = timedelta(days=1)
+# /api/providers publishes this once a connect stores its credential and sets the shared
+# defaults.
+CONNECTED_SIGNAL = "provider.connected"
 # Provider search and details share the Models.dev cache.
 DIRECTORY_CACHE_KEY = "druks:harness:directory"
 DIRECTORY_CACHE_TTL_SECONDS = 24 * 3600

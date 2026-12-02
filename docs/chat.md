@@ -32,8 +32,8 @@ pinned in Chat. No model is connected yet, so Druks writes the first message its
 
 The header of the conversation shows the step that you are on:
 
-1. **Connect a model.** It is done when you have a subscription of your own or the
-   installation has a provider key.
+1. **Connect a model.** It is done when the Chat Bot has a credential for you: your own
+   plan on subscription billing, or the installation's key on API key billing.
 2. **Choose a first job.**
 3. **Connect your tools.**
 4. **Start a first run.** It is done when a run starts from the conversation, also
@@ -46,6 +46,61 @@ Until the last step is done, Druks opens on Set up Druks, and **Chat** in the
 sidebar leads to it. The Dashboard and every other page stay as they are. Set up
 Druks runs on the Chat Bot, with a setup instruction that Druks ships. After the
 last step, it stays in Chat as any other conversation.
+
+### Connect a model
+
+The welcome message shows the model card. The message box stays closed until a model
+connects. The card offers only a connect that lets the Chat Bot run for you:
+
+- While the shared defaults run on no credential of the installation, an admin sees
+  every way below. The connect of that admin sets the shared defaults.
+- Every other person sees the sign-in of the plan that the Chat Bot runs on. On API
+  key billing with no key, the card says that an admin adds the key in **Settings →
+  Providers**.
+
+These are the ways to connect a model:
+
+- **Sign in with Claude** opens claude.ai in a new window. Approve Druks there, and
+  claude.ai shows a code. Paste the code in the card, and select **Connect**. When a
+  code fails, the card says why and keeps the sign-in: paste again, or select
+  **Open claude.ai again**. The sign-in expires after ten minutes. On an installation
+  that signs in to Anthropic with `setup_token`, the card asks for a setup token
+  instead. See [Harnesses](configuration.md#harnesses).
+- **Sign in with ChatGPT** shows a one-time code and a link to the OpenAI page. In
+  ChatGPT, turn on **device code authorization for Codex** under **Settings →
+  Security** first. Then enter the code on the OpenAI page, and approve Druks. A
+  workflow waits for your approval, so the card turns Connected also when you close
+  Druks before you approve. The code expires after 15 minutes.
+- **Add a key** shows only to an admin. A key belongs to the installation, and every
+  person can use it. Choose Anthropic or OpenAI, and paste the key. Druks lists the
+  models of the provider with the key before it stores it. When the provider refuses
+  the key, the card says why, and Druks stores nothing.
+
+The card takes no key of another provider, because an agent on such a provider
+refuses to run: see [Harnesses](configuration.md#harnesses).
+
+**Cancel** ends a sign-in. When a sign-in expires or fails, the card says so and offers
+a new one.
+
+When the Chat Bot has a credential for you, the card shows **Connected**, and the header
+moves to the next step. After your connect, Druks writes a message for the agent that
+names the Chat Bot's model, and the agent's first turn starts with no message from you.
+Druks writes this message once. A connect in **Settings → Providers** does the same.
+
+The credential can also come from another person: for example, you join an installation
+that runs on a key. Then the card shows **Continue**, which starts the agent's first
+turn.
+
+While the shared defaults run on no credential of the installation, the first model of
+an admin becomes the shared default:
+
+- A Claude plan or an Anthropic key sets the `claude` harness and its default model.
+- A ChatGPT plan or an OpenAI key sets the `codex` harness and its default model.
+
+The billing is the billing of the connect: subscription for a plan, and API key for a
+key. Druks changes the defaults only when the settings of every instruction and Bot
+still fit them, as a change in **Settings → Instructions** does. A member's connect
+never changes the shared defaults.
 
 ## Start a conversation
 

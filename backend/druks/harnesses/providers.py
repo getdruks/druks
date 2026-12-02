@@ -36,6 +36,8 @@ from . import exceptions
 from .constants import (
     CONNECT_PENDING_PREFIX,
     REFRESH_LOCK_PREFIX,
+    SIGN_IN_PREFIX,
+    SIGN_IN_TTL,
     SUBSCRIPTION_DISCONNECTED_MESSAGE,
 )
 from .datastructures import (
@@ -76,12 +78,6 @@ _OPENAI_NON_CHAT_MARKERS = (
     "-instruct",
     "-embedding",
 )
-# The connect-flow pending state (PKCE verifier + state) lives in Redis this
-# long — enough to authorize and paste, short enough that an abandoned attempt
-# clears.
-_CONNECT_PENDING_TTL_SECONDS = 600
-# OpenAI expires a device code after 15 minutes.
-_DEVICE_CODE_TTL_SECONDS = 15 * 60
 # How often a fetch asks again while another refresher holds the row lock.
 _LOCK_POLL_SECONDS = 0.5
 
@@ -98,6 +94,10 @@ class Provider:
     label: ClassVar[str]
     # What this provider bills: "subscription", "api_key", or both.
     billing_options: ClassVar[frozenset[str]]
+    # The connect-flow pending state (PKCE verifier + state) lives in Redis this
+    # long — enough to authorize and paste, short enough that an abandoned attempt
+    # clears.
+    connect_ttl: ClassVar[timedelta] = timedelta(minutes=10)
     # OAuth refresh config (set by providers that offer a subscription).
     REFRESH_MARGIN: ClassVar[timedelta]
     _TOKEN_URL: ClassVar[str]
@@ -137,17 +137,20 @@ class Provider:
                 "account_id": account_id,
             }
         )
-        await get_client().set(
-            f"{CONNECT_PENDING_PREFIX}{flow_id}", pending, ex=_CONNECT_PENDING_TTL_SECONDS
-        )
+        await get_client().set(f"{CONNECT_PENDING_PREFIX}{flow_id}", pending, ex=cls.connect_ttl)
         return {"method": "code", "connection_id": flow_id, "authorize_url": url}
 
     @classmethod
-    async def complete_connection(cls, *, flow_id: str, pasted: str) -> CompletedConnect:
-        """Pop the flow's single-use state, parse the paste, exchange the code.
-        Raises :class:`ConnectError` on failure; the state is gone either way,
-        so a retry re-starts cleanly."""
-        pending = await get_client().getdel(f"{CONNECT_PENDING_PREFIX}{flow_id}")  # single-use
+    async def complete_connection(
+        cls, *, flow_id: str, pasted: str, is_single_use: bool = True
+    ) -> CompletedConnect:
+        """Exchange the pasted code with the flow's state, or raise :class:`ConnectError`.
+        A failure also ends a single-use flow. Another flow stays for a new paste."""
+        key = f"{CONNECT_PENDING_PREFIX}{flow_id}"
+        if is_single_use:
+            pending = await get_client().getdel(key)
+        else:
+            pending = await get_client().get(key)
         if not pending:
             raise exceptions.ConnectError("This connect attempt expired — start it again.")
         expected = json.loads(pending)
@@ -160,9 +163,60 @@ class Provider:
                 "That code is from a different connect attempt — start it again."
             )
 
-        return await cls._complete(
+        completed = await cls._complete(
             code=code, verifier=expected["verifier"], account_id=expected["account_id"]
         )
+        await get_client().delete(key)
+        return completed
+
+    @classmethod
+    async def start_sign_in(cls, account_id: str) -> dict:
+        """Start a connect flow as the person's sign-in at the provider. It takes the place
+        of their sign-in before it. Returns the flow's challenge."""
+        challenge = await cls.start_connection(account_id=account_id)
+        sign_in = {
+            "flow_id": challenge["connection_id"],
+            # The provider's page where the person approves Druks.
+            "page": challenge["authorize_url"],
+            # The code that the person enters on that page, for a device flow.
+            "code": challenge.get("user_code", ""),
+            "deadline": (_utc_now() + cls.connect_ttl).isoformat(),
+            "failure": "",
+        }
+        await get_client().set(
+            cls._get_sign_in_key(account_id), json.dumps(sign_in), ex=SIGN_IN_TTL
+        )
+        return challenge
+
+    @classmethod
+    async def get_sign_in(cls, account_id: str) -> dict | None:
+        """The person's sign-in at the provider: its flow, the provider's page, the code to
+        enter there, the flow's deadline, and why it failed. None once it ends."""
+        if sign_in := await get_client().get(cls._get_sign_in_key(account_id)):
+            return json.loads(sign_in)
+
+    @classmethod
+    async def fail_sign_in(cls, account_id: str, flow_id: str, failure: str) -> None:
+        """Keep why the flow ``flow_id`` ended, while it is still the person's sign-in."""
+        sign_in = await cls.get_sign_in(account_id)
+        if sign_in and sign_in["flow_id"] == flow_id:
+            await get_client().set(
+                cls._get_sign_in_key(account_id),
+                json.dumps({**sign_in, "failure": failure}),
+                keepttl=True,
+            )
+
+    @classmethod
+    async def end_sign_in(cls, account_id: str) -> None:
+        """Forget the person's sign-in and the flow that it waits on."""
+        if sign_in := await cls.get_sign_in(account_id):
+            await get_client().delete(
+                cls._get_sign_in_key(account_id), f"{CONNECT_PENDING_PREFIX}{sign_in['flow_id']}"
+            )
+
+    @classmethod
+    def _get_sign_in_key(cls, account_id: str) -> str:
+        return f"{SIGN_IN_PREFIX}{cls.id}:{account_id}"
 
     @classmethod
     async def check_connection(cls, *, flow_id: str) -> CompletedConnect | None:
@@ -585,6 +639,21 @@ class Provider:
             await ProviderCatalog.create(session, cls.id, list(models), label=cls.label)
 
     @classmethod
+    async def check_key(cls, key: str) -> None:
+        """Make one call that ``key`` authenticates: the provider's model list. Raises
+        :class:`KeyCheckError` with the reason."""
+        try:
+            await cls.fetch_catalog(key=key)
+        except exceptions.CatalogError as error:
+            if error.tag in ("unauthorized", "forbidden_scope"):
+                raise exceptions.KeyCheckError(
+                    f"{cls.label} refused the key ({error.tag}). Check the key, and paste it again."
+                ) from error
+            raise exceptions.KeyCheckError(
+                f"Druks could not check the key at {cls.label} ({error.tag}). Try again."
+            ) from error
+
+    @classmethod
     def _catalog_request(cls, subscription: VaultSecret | None, key: str | None) -> ProviderRequest:
         """The request for this provider's model list, authenticated by ``subscription``
         or ``key``."""
@@ -803,9 +872,13 @@ class AnthropicProvider(Provider):
         return await super().start_connection(account_id=account_id)
 
     @classmethod
-    async def complete_connection(cls, *, flow_id: str, pasted: str) -> CompletedConnect:
+    async def complete_connection(
+        cls, *, flow_id: str, pasted: str, is_single_use: bool = True
+    ) -> CompletedConnect:
         cls.check_sign_in("oauth")
-        return await super().complete_connection(flow_id=flow_id, pasted=pasted)
+        return await super().complete_connection(
+            flow_id=flow_id, pasted=pasted, is_single_use=is_single_use
+        )
 
     @classmethod
     def parse_token(cls, token: str) -> tuple[dict, datetime]:
@@ -1077,6 +1150,8 @@ class OpenAiProvider(Provider):
     # Connect-flow (device code): the operator enters a code at auth.openai.com,
     # and Druks polls for the grant.
     redirect_uri = "https://auth.openai.com/deviceauth/callback"
+    # OpenAI expires a device code after 15 minutes.
+    connect_ttl = timedelta(minutes=15)
     # This additional limit is a reserve quota, not a model's own quota.
     reserve_limit_name = "gpt-reserve"
 
@@ -1134,7 +1209,7 @@ class OpenAiProvider(Provider):
             }
         )
         await get_client().set(
-            name=f"{CONNECT_PENDING_PREFIX}{flow_id}", value=pending, ex=_DEVICE_CODE_TTL_SECONDS
+            name=f"{CONNECT_PENDING_PREFIX}{flow_id}", value=pending, ex=cls.connect_ttl
         )
         return {
             "method": "device",

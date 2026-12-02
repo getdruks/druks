@@ -1,6 +1,3 @@
-import logging
-from contextlib import suppress
-
 from fastapi import APIRouter, Body, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -11,9 +8,11 @@ from druks.api.dependencies import SessionDep
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
-from druks.workflows import Instruction
+from druks.signals import publish
 
 from . import directory
+from .connections import connect_key, connect_subscription, connect_token
+from .constants import CONNECTED_SIGNAL
 from .datastructures import CompletedConnect
 from .exceptions import ConnectError
 from .models import ProviderCatalog
@@ -166,20 +165,10 @@ async def sign_in_with_token(
     """The requesting account's subscription from a pasted token."""
     provider = _resolve_provider(provider_id)
     try:
-        credentials, expires_at = provider.parse_token(token)
+        subscription = await connect_token(session, provider, account, token)
     except ConnectError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
-    subscription = await VaultSecret.store(
-        session,
-        SecretKind.SUBSCRIPTION,
-        Audience.provider(provider.id),
-        account_id=account.id,
-        secrets=credentials,
-        # The token names no email, and Druks fetches no profile with it.
-        identity={"email": None},
-        expires_at=expires_at,
-    )
-    await Instruction.wake_runs_waiting_for_quota(session)
+    await publish(CONNECTED_SIGNAL, provider=provider.id, account_id=account.id)
     return subscription
 
 
@@ -196,34 +185,9 @@ async def _store_connection(
             status_code=422,
             detail="This connect was started under a different operator — start it again.",
         )
-    subscription = await VaultSecret.store(
-        session,
-        SecretKind.SUBSCRIPTION,
-        Audience.provider(provider.id),
-        account_id=account.id,
-        secrets=completed.payload,
-        identity={"email": completed.provider_email},
-        expires_at=completed.expires_at,
-        refresh_token_expires_at=completed.refresh_token_expires_at,
-    )
-    # Build the reply, then commit before provider I/O. Flushed rows hold their locks
-    # across an await, and after the commit the reply would need another read.
     response = AccountResponse.model_validate(account)
-    await session.commit()
-    # A woken call reads its reset off the latest scrape, which is keyed by the Druks
-    # account, so the new subscription's own scrape commits with the wake. The catalog
-    # refresh can roll back, so both commit before it.
-    if provider.has_usage(subscription):
-        await provider.poll_usage(session, subscription)
-    await Instruction.wake_runs_waiting_for_quota(session)
-    await session.commit()
-    try:
-        # The flow is already spent, so a failed refresh only logs.
-        await provider.refresh_catalog(session)
-    except Exception:
-        logging.getLogger(__name__).exception("Catalog refresh after connect failed")
-        with suppress(Exception):
-            await session.rollback()
+    await connect_subscription(session, provider, account, completed)
+    await publish(CONNECTED_SIGNAL, provider=provider.id, account_id=completed.account_id)
     return response
 
 
@@ -244,10 +208,8 @@ async def create_key(
     if is_registered(provider_id):
         provider = get_provider(provider_id)
         if "api_key" in provider.billing_options:
-            stored = await VaultSecret.paste(
-                session, Audience.provider(provider.id), key, pasted_by=account
-            )
-            await provider.refresh_catalog(session)
+            stored = await connect_key(session, provider, account, key)
+            await publish(CONNECTED_SIGNAL, provider=provider_id, account_id=account.id)
             return stored
         raise HTTPException(status_code=422, detail=f"{provider.label} does not accept API keys.")
     try:

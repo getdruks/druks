@@ -19,10 +19,17 @@ from druks.files.datastructures import File
 from druks.files.models import FileRecord
 from druks.models import Base, Model
 from druks.notifications.models import Notification
-from druks.registry import channel_registry
+from druks.registry import channel_registry, get_app
 from druks.secrets.models import VaultSecret
+from druks.user_settings.models import InstallationSettings, SettingsOverride
 
-from .constants import ONBOARDING_TITLE, SHOWN_PAGE_ADDRESS, WELCOME_MESSAGE
+from .constants import (
+    MODEL_CARD_PAGE,
+    ONBOARDING_STEPS,
+    ONBOARDING_TITLE,
+    SHOWN_PAGE_ADDRESS,
+    WELCOME_MESSAGE,
+)
 from .enums import ConversationSource, MessageRole, MessageState
 from .exceptions import ReminderError
 
@@ -207,13 +214,15 @@ class Conversation(Base, Uuid7Pk):
     @classmethod
     async def create_onboarding(cls, session: AsyncSession, *, account_id: str) -> "Conversation":
         """Set up Druks for a new operator, pinned in Chat. Druks writes the welcome itself,
-        so no turn starts."""
+        with the model card, so no turn starts."""
         conversation = cls(
             account_id=account_id, title=ONBOARDING_TITLE, is_pinned=True, is_onboarding=True
         )
         session.add(conversation)
         await session.flush()
-        await conversation.create_message(session, WELCOME_MESSAGE, role=MessageRole.ASSISTANT)
+        await conversation.create_message(
+            session, WELCOME_MESSAGE, role=MessageRole.ASSISTANT, shown_page=MODEL_CARD_PAGE
+        )
         return conversation
 
     @classmethod
@@ -227,15 +236,20 @@ class Conversation(Base, Uuid7Pk):
         """How many of the four steps of Set up Druks are done. A step is done when its
         fact holds or a later step is done."""
         # The durable models load the chat package, and so this module, before Run exists.
+        # The harness config loads this module through the notification outbox.
         from druks.durable.models import Run  # noqa: PLC0415
+        from druks.harnesses.config import has_credential  # noqa: PLC0415
 
         # Step 4: a run started from the conversation, in any state. Druks keeps no tools
         # card, so steps 2 and 3 are done only with it.
         if await session.scalar(select(Run.id).where(Run.conversation_id == self.id).limit(1)):
-            return 4
-        # Step 1: the person has a subscription, or the installation has a key.
-        subscriptions = await VaultSecret.list_subscriptions(session, account_id=self.account_id)
-        if subscriptions or await VaultSecret.list_keys(session):
+            return ONBOARDING_STEPS
+        # Step 1: the Chat Bot, the agent of Set up Druks, has a credential for the person.
+        settings = await InstallationSettings.get_or_create(session)
+        bot = get_app("chat").bot
+        model = await SettingsOverride.agent_model(session, bot.id, settings=settings)
+        billing = await SettingsOverride.agent_billing(session, bot.id, settings=settings)
+        if await has_credential(session, model.value, billing.value, account_id=self.account_id):
             return 1
         return 0
 
@@ -474,6 +488,15 @@ class Conversation(Base, Uuid7Pk):
                 Message.conversation_id == self.id,
                 Message.role == MessageRole.USER,
             )
+        )
+
+    async def get_first_internal_message(self, session: AsyncSession) -> Message | None:
+        """The first message that Druks wrote for the agent."""
+        return await session.scalar(
+            select(Message)
+            .where(Message.conversation_id == self.id, Message.is_internal)
+            .order_by(Message.created_at, Message.id)
+            .limit(1)
         )
 
     async def get_unanswered_message(self, session: AsyncSession) -> Message | None:

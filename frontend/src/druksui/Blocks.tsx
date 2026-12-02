@@ -11,8 +11,8 @@ import { Files, Image, Progress, Timeline } from './RunBlocks'
 import {
   HasTextFormContext,
   hrefForLink,
-  isOutbound,
   isServerHref,
+  opensInNewTab,
   PagesContext,
   RegionContext,
 } from './pages'
@@ -256,7 +256,7 @@ function BlockContent({ block }: { block: Block }) {
 }
 
 function CardPanel({ block }: { block: CardBlock }) {
-  const { app, pages } = useContext(PagesContext)
+  const { app, pages, path } = useContext(PagesContext)
   const wrapHref = block.link && !block.controls.length ? hrefForLink(block.link, app, pages) : ''
   const title = block.title && (
     block.link && !wrapHref ? (
@@ -276,7 +276,7 @@ function CardPanel({ block }: { block: CardBlock }) {
     </>
   )
   if (wrapHref && block.link) {
-    if (block.link.url && isOutbound(block.link.url)) {
+    if (opensInNewTab(block.link, wrapHref, path)) {
       return (
         <a className="dui-card" href={wrapHref} target="_blank" rel="noreferrer" draggable={false}>
           {inner}

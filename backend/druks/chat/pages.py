@@ -1,0 +1,230 @@
+from datetime import UTC, datetime
+
+from druks import ui
+from druks.accounts import Account, current_account_id
+from druks.db import db_session
+from druks.harnesses import providers
+from druks.harnesses.config import has_credential
+from druks.registry import get_app
+from druks.user_settings.models import InstallationSettings, SettingsOverride
+
+from .models import Conversation
+
+# What the card calls a subscription at each provider.
+PLANS = {providers.AnthropicProvider.id: "Claude", providers.OpenAiProvider.id: "ChatGPT"}
+# The route that starts a Claude sign-in and opens claude.ai.
+CLAUDE_SIGN_IN_URL = "/api/chat/model/sign-ins/anthropic"
+
+
+@ui.page("/model")
+async def model_card():
+    """The model card of Set up Druks. It says Connected when the Chat Bot, the agent of
+    Set up Druks, has a credential for the person. Else it offers each connect that gives one."""
+    session = db_session()
+    account = await session.get(Account, current_account_id.get())
+    settings = await InstallationSettings.get_or_create(session)
+    bot = get_app("chat").bot
+    model = await SettingsOverride.agent_model(session, bot.id, settings=settings)
+    billing = await SettingsOverride.agent_billing(session, bot.id, settings=settings)
+    provider_id = model.value.partition("/")[0]
+    if await has_credential(session, model.value, billing.value, account_id=account.id):
+        if billing.value == "subscription":
+            text = f"Your {PLANS[provider_id]} plan is connected."
+        else:
+            label = await providers.provider_label(session, provider_id)
+            text = f"Your team's {label} key is connected."
+        controls = []
+        onboarding = await Conversation.get_onboarding(session, account.id)
+        # Only the welcome is there: the credential came from outside the card, so no
+        # connect started the agent's first turn.
+        if onboarding and onboarding.message_count == 1:
+            controls = [
+                ui.Action(label="Continue", operation="continue_onboarding", tone="primary")
+            ]
+        return _get_card(ui.Callout(text, tone="success", title="Connected", controls=controls))
+    sign_in_cards = {
+        providers.AnthropicProvider.id: _get_claude_card,
+        providers.OpenAiProvider.id: _get_chatgpt_card,
+    }
+    # An admin's connect sets the shared defaults while they run on no credential, so that
+    # admin chooses. Everyone else connects what the Chat Bot runs on.
+    if account.is_admin and not await has_credential(
+        session, settings.default_model, settings.default_billing
+    ):
+        cards = [await get_card(account.id) for get_card in sign_in_cards.values()]
+        return _get_card(ui.Cards(cards=[*cards, _get_key_card()], layout="stack"))
+    if billing.value == "subscription":
+        return _get_card(
+            ui.Cards(
+                title=f"Your team runs on {PLANS[provider_id]}",
+                cards=[await sign_in_cards[provider_id](account.id)],
+                layout="stack",
+            )
+        )
+    label = await providers.provider_label(session, provider_id)
+    return _get_card(
+        ui.Callout(
+            f"The agents of your team run on a {label} key, and your team has none. An admin "
+            "adds the key in Settings → Providers.",
+            tone="warning",
+            title="No model yet",
+        )
+    )
+
+
+async def _get_claude_card(account_id: str) -> ui.Card:
+    """The Claude card, in the state of the person's sign-in."""
+    sign_in = await providers.AnthropicProvider.get_sign_in(account_id)
+    if providers.AnthropicProvider().sign_in == "token":
+        return ui.Card(
+            title="Claude",
+            description="Claude Pro or Max plan. Runs Claude Code.",
+            controls=[
+                ui.Action(
+                    label="Paste a setup token",
+                    operation="paste_claude_token",
+                    tone="primary",
+                    fields=[
+                        ui.SecretField(
+                            name="token",
+                            label="Setup token",
+                            help_text="Run claude setup-token, and paste the token that it prints.",
+                            is_required=True,
+                        )
+                    ],
+                )
+            ],
+        )
+    if _is_waiting(sign_in):
+        return ui.Card(
+            title="Sign in with Claude",
+            description="Approve Druks in the claude.ai window. claude.ai then shows a code. "
+            "Paste the code here.",
+            blocks=[
+                ui.Text("Waiting for your approval on claude.ai…"),
+                ui.Form(
+                    fields=[
+                        ui.TextField(
+                            name="code",
+                            label="Code",
+                            placeholder="Paste the code from claude.ai",
+                            is_required=True,
+                        )
+                    ],
+                    action=ui.Action(
+                        label="Connect", operation="finish_claude_sign_in", tone="primary"
+                    ),
+                ),
+            ],
+            controls=[
+                ui.Action(
+                    label="Cancel",
+                    operation="cancel_sign_in",
+                    arguments={"provider_id": providers.AnthropicProvider.id},
+                ),
+                ui.Link("Open claude.ai again", url=sign_in["page"]),
+            ],
+        )
+    return ui.Card(
+        title="Claude",
+        description="Claude Pro or Max plan. Runs Claude Code.",
+        blocks=_get_ending(sign_in),
+        controls=[ui.Link("Sign in with Claude", url=CLAUDE_SIGN_IN_URL)],
+    )
+
+
+async def _get_chatgpt_card(account_id: str) -> ui.Card:
+    """The ChatGPT card, in the state of the person's sign-in."""
+    sign_in = await providers.OpenAiProvider.get_sign_in(account_id)
+    if _is_waiting(sign_in):
+        return ui.Card(
+            title="Sign in with ChatGPT",
+            description="Enter the code on the OpenAI page, and approve Druks. This "
+            "conversation goes on by itself.",
+            blocks=[
+                ui.Callout(
+                    "In ChatGPT, open Settings → Security, and turn on device code "
+                    "authorization for Codex. In a managed workspace, an admin turns it on.",
+                    title="Before you enter the code",
+                ),
+                ui.Facts([ui.Fact("Code", sign_in["code"])]),
+                ui.Text("Waiting for your approval on OpenAI…"),
+            ],
+            controls=[
+                ui.Action(
+                    label="Cancel",
+                    operation="cancel_sign_in",
+                    arguments={"provider_id": providers.OpenAiProvider.id},
+                ),
+                ui.Link("Open OpenAI", url=sign_in["page"]),
+            ],
+        )
+    return ui.Card(
+        title="ChatGPT",
+        description="ChatGPT Plus or Pro plan. Runs Codex.",
+        blocks=_get_ending(sign_in),
+        controls=[
+            ui.Action(
+                label="Sign in with ChatGPT", operation="sign_in_with_chatgpt", tone="primary"
+            )
+        ],
+    )
+
+
+def _get_key_card() -> ui.Card:
+    """The card where an admin adds a key, which belongs to the installation."""
+    return ui.Card(
+        title="An API key",
+        description="An Anthropic or OpenAI key. Druks checks the key before it stores it.",
+        controls=[
+            ui.Action(
+                label="Add a key",
+                operation="add_model_key",
+                fields=[
+                    ui.SelectField(
+                        name="provider",
+                        label="Provider",
+                        options=[
+                            ui.Option(provider.label, value=provider.id)
+                            for provider in (providers.AnthropicProvider, providers.OpenAiProvider)
+                        ],
+                        is_required=True,
+                    ),
+                    ui.SecretField(name="key", label="API key", is_required=True),
+                ],
+            )
+        ],
+    )
+
+
+def _get_card(block: ui.Block) -> ui.Page:
+    """The model card, around ``block``."""
+    return ui.Page(
+        "Connect a model",
+        blocks=[
+            ui.Card(
+                title="Connect a model",
+                description="Your agents run on the model that you connect here. You can add "
+                "more later in Settings → Providers.",
+                blocks=[block],
+            )
+        ],
+    )
+
+
+def _is_waiting(sign_in: dict | None) -> bool:
+    """Whether the person's sign-in waits for their approval: it has not failed, and its
+    flow has not expired."""
+    if sign_in:
+        deadline = datetime.fromisoformat(sign_in["deadline"])
+        return not sign_in["failure"] and deadline > datetime.now(UTC)
+    return False
+
+
+def _get_ending(sign_in: dict | None) -> list[ui.Block]:
+    """Why the person's last sign-in ended: it failed, or it expired."""
+    if sign_in and sign_in["failure"]:
+        return [ui.Callout(sign_in["failure"], tone="danger", title="The sign-in failed")]
+    if sign_in:
+        return [ui.Callout("The sign-in expired. Sign in again.", tone="warning")]
+    return []

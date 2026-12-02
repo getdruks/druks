@@ -3,12 +3,13 @@ import { useContext } from 'react'
 import { Link as RouteLink } from 'wouter'
 
 import type { Link } from '../api/types'
-import { hrefForLink, isOutbound, isServerHref, PagesContext } from './pages'
+import { hrefForLink, isServerHref, opensInNewTab, PagesContext } from './pages'
 
 /** A control that navigates. It is a block of its own, or the link on a value,
     which shows the value's own text. A relative `url` stays in this tab; only
     an absolute http(s) URL is outbound. A `/api/` path is a server route, so it
-    gets a full navigation instead of the router. */
+    gets a full navigation instead of the router, in a new tab from a page that
+    a message shows. */
 export function LinkControl({
   link,
   label = link.label,
@@ -18,9 +19,9 @@ export function LinkControl({
   label?: string
   className?: string
 }) {
-  const { app, pages } = useContext(PagesContext)
+  const { app, pages, path } = useContext(PagesContext)
   const href = hrefForLink(link, app, pages)
-  if (link.url && isOutbound(link.url)) {
+  if (opensInNewTab(link, href, path)) {
     return (
       <a
         className={className}

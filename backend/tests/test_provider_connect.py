@@ -1,13 +1,35 @@
 import base64
+import inspect
 import json
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock, call
+from urllib.parse import parse_qs, urlsplit
 
 import druks.redis
 import httpx
 import pytest
+from conftest import (
+    IDENTITY_HEADER,
+    header_app,
+    read_model_card,
+)
+from dbos import DBOS
+from druks.accounts.models import Account
+from druks.chat import workflows
+from druks.chat.app import Chat
+from druks.chat.constants import MODEL_MESSAGE
+from druks.chat.models import Conversation
+from druks.chat.service import deliver
+from druks.chat.workflows import wait_for_sign_in
 from druks.harnesses import providers as pbase
+from druks.harnesses.connections import set_shared_defaults
 from druks.harnesses.exceptions import ConnectError
 from druks.harnesses.providers import AnthropicProvider, OpenAiProvider
+from druks.secrets.datastructures import Audience
+from druks.secrets.enums import SecretKind
+from druks.secrets.models import VaultSecret
+from druks.testing import asgi_client
+from druks.user_settings.models import InstallationSettings, SettingsOverride
 
 
 def _jwt(claims: dict) -> str:
@@ -219,3 +241,365 @@ async def test_connect_complete_provider_error_clears_pending(monkeypatch, druks
     assert "invalid_grant" in str(error.value)
     # Failure is single-use too — a retry must re-start.
     assert not await _pending(flow_id)
+
+
+async def test_sign_in_with_claude_connects_with_the_code_that_claude_ai_shows(
+    tmp_path, monkeypatch, druks_db
+):
+    async def exchange(cls, *, code, verifier):
+        if code == "spent":
+            raise ConnectError("The provider rejected the connect: invalid_grant")
+        return {"claudeAiOauth": {"accessToken": code, "scopes": ["user:inference"]}}, "a@b.c", None
+
+    monkeypatch.setattr(AnthropicProvider, "exchange", classmethod(exchange))
+    monkeypatch.setattr(AnthropicProvider, "refresh_catalog", AsyncMock())
+    start_workflow = AsyncMock()
+    monkeypatch.setattr(DBOS, "start_workflow_async", start_workflow)
+    headers = {IDENTITY_HEADER: "me@example.com"}
+    code_path = "/api/chat/model/sign-ins/anthropic/code"
+    async with asgi_client(header_app(tmp_path)) as client:
+        # A member's connect leaves the shared defaults as they are.
+        await client.get("/api/auth/me", headers={IDENTITY_HEADER: "admin@example.com"})
+        opened = await client.get("/api/chat/model/sign-ins/anthropic", headers=headers)
+        account = await Account.get_for_username(druks_db, "me@example.com")
+        sign_in = await AnthropicProvider.get_sign_in(account.id)
+        waiting = await read_model_card(client, "me@example.com")
+        refused = await client.post(code_path, json={"code": "spent"}, headers=headers)
+        mismatched = await client.post(code_path, json={"code": "a#another-flow"}, headers=headers)
+        connected = await client.post(code_path, json={"code": "fresh"}, headers=headers)
+        card = await read_model_card(client, "me@example.com")
+        identity = (await client.get("/api/auth/me", headers=headers)).json()
+
+    assert (opened.status_code, opened.headers["location"]) == (302, sign_in["page"])
+    assert parse_qs(urlsplit(sign_in["page"]).query)["redirect_uri"] == [
+        "https://console.anthropic.com/oauth/code/callback"
+    ]
+    claude = waiting["cards"][0]
+    _, form = claude["blocks"]
+    assert [field["name"] for field in form["fields"]] == ["code"]
+    assert [(control["label"], control.get("url")) for control in claude["controls"]] == [
+        ("Cancel", None),
+        ("Open claude.ai again", sign_in["page"]),
+    ]
+    # A failed code keeps the flow, so a later code for it still connects.
+    assert [error.json()["detail"] for error in (refused, mismatched)] == [
+        [{"loc": ["body", "code"], "msg": message, "type": "value_error"}]
+        for message in (
+            "The provider rejected the connect: invalid_grant",
+            "That code is from a different connect attempt — start it again.",
+        )
+    ]
+    assert connected.status_code == 204
+    subscription = await VaultSecret.lookup(
+        druks_db, SecretKind.SUBSCRIPTION, Audience.provider("anthropic"), account.id
+    )
+    assert subscription.secrets["claudeAiOauth"]["accessToken"] == "fresh"
+    assert (card["title"], card["text"]) == ("Connected", "Your Claude plan is connected.")
+    assert identity["onboardingStepsDone"] == 1
+    onboarding = await Conversation.get_onboarding(druks_db, account.id)
+    await druks_db.refresh(onboarding, ["messages"])
+    assert [message.body for message in onboarding.messages if message.is_internal] == [
+        MODEL_MESSAGE.format(model="anthropic/claude-opus-4-7")
+    ]
+    start_workflow.assert_awaited_once_with(deliver, onboarding.id)
+
+
+async def test_an_installation_on_setup_tokens_takes_a_pasted_token_in_the_card(
+    tmp_path, monkeypatch, druks_db
+):
+    start_workflow = AsyncMock()
+    monkeypatch.setattr(DBOS, "start_workflow_async", start_workflow)
+    app = header_app(tmp_path, providers={"anthropic": {"sign_in": "setup_token"}})
+    async with asgi_client(app) as client:
+        # A member's connect leaves the shared defaults as they are.
+        await client.get("/api/auth/me", headers={IDENTITY_HEADER: "admin@example.com"})
+        card = await read_model_card(client, "me@example.com")
+        pasted = await client.post(
+            "/api/chat/model/sign-ins/anthropic/token",
+            json={"token": "sk-ant-oat01-pasted"},
+            headers={IDENTITY_HEADER: "me@example.com"},
+        )
+
+    [paste] = card["cards"][0]["controls"]
+    assert (paste["label"], paste["operation"]) == ("Paste a setup token", "paste_claude_token")
+    assert [(field["field"], field["name"]) for field in paste["fields"]] == [("secret", "token")]
+    assert pasted.status_code == 204
+    account = await Account.get_for_username(druks_db, "me@example.com")
+    subscription = await VaultSecret.lookup(
+        druks_db, SecretKind.SUBSCRIPTION, Audience.provider("anthropic"), account.id
+    )
+    assert subscription.secrets["claudeAiOauth"]["accessToken"] == "sk-ant-oat01-pasted"
+    onboarding = await Conversation.get_onboarding(druks_db, account.id)
+    start_workflow.assert_awaited_once_with(deliver, onboarding.id)
+
+
+async def test_sign_in_with_chatgpt_shows_the_code_and_starts_the_workflow_that_waits(
+    tmp_path, monkeypatch, druks_db
+):
+    monkeypatch.setattr(pbase, "post_token", AsyncMock(return_value=_DEVICE_CODE))
+    start_workflow = AsyncMock()
+    monkeypatch.setattr(DBOS, "start_workflow_async", start_workflow)
+    async with asgi_client(header_app(tmp_path)) as client:
+        started = await client.post(
+            "/api/chat/model/sign-ins/openai", headers={IDENTITY_HEADER: "me@example.com"}
+        )
+        card = await read_model_card(client, "me@example.com")
+
+    assert started.status_code == 204
+    account = await Account.get_for_username(druks_db, "me@example.com")
+    onboarding = await Conversation.get_onboarding(druks_db, account.id)
+    sign_in = await OpenAiProvider.get_sign_in(account.id)
+    start_workflow.assert_awaited_once_with(
+        wait_for_sign_in, account.id, sign_in["flow_id"], onboarding.id, 5
+    )
+    chatgpt = card["cards"][1]
+    setting, code, _ = chatgpt["blocks"]
+    assert "turn on device code authorization for Codex" in setting["text"]
+    assert [fact["value"]["text"] for fact in code["facts"]] == ["ABCD-EFGH"]
+    assert [(control["label"], control.get("url")) for control in chatgpt["controls"]] == [
+        ("Cancel", None),
+        ("Open OpenAI", "https://auth.openai.com/codex/device"),
+    ]
+
+
+_APPROVAL = [
+    _resp(403, ""),
+    _resp(404, ""),
+    _resp(200, {"authorization_code": "thecode", "code_verifier": "theverifier"}),
+    _resp(
+        200,
+        {
+            "access_token": _jwt(
+                {
+                    "https://api.openai.com/auth": {"chatgpt_account_id": "acc-9"},
+                    "https://api.openai.com/profile": {"email": "c@example.com"},
+                    "exp": 4102444800,
+                }
+            ),
+            "refresh_token": "RT",
+            "id_token": "ID",
+        },
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("ending", "answers", "waits", "failure"),
+    [
+        ("approval", _APPROVAL, 2, None),
+        ("cancel", [_resp(400, "expired")], 0, None),
+        ("deadline", [_resp(400, "expired")], 0, ""),
+        (
+            "refusal",
+            [_resp(400, "expired")],
+            0,
+            "OpenAI rejected the device code (HTTP 400). Try again.",
+        ),
+    ],
+)
+async def test_the_workflow_that_waits_stores_only_an_approved_plan(
+    monkeypatch, druks_db, direct_steps, ending, answers, waits, failure
+):
+    account = await Account.get_or_create(druks_db, "me@example.com")
+    onboarding = await Conversation.create_onboarding(druks_db, account_id=account.id)
+    _mock_post(monkeypatch, _resp(200, _DEVICE_CODE), *answers)
+    # A stored plan reads its usage and its models, which would call OpenAI.
+    monkeypatch.setattr(pbase.Provider, "poll_usage", AsyncMock())
+    monkeypatch.setattr(pbase.Provider, "refresh_catalog", AsyncMock())
+    polls = []
+    poll_sign_in = workflows.poll_sign_in
+
+    async def record_poll(*args):
+        polls.append(await poll_sign_in(*args))
+        return polls[-1]
+
+    sleep, publish, start = AsyncMock(), AsyncMock(), AsyncMock()
+    monkeypatch.setattr(workflows, "poll_sign_in", record_poll)
+    monkeypatch.setattr(DBOS, "sleep_async", sleep)
+    monkeypatch.setattr(workflows, "publish", publish)
+    monkeypatch.setattr(DBOS, "start_workflow_async", start)
+    with monkeypatch.context() as clock:
+        if ending == "deadline":
+            clock.setattr(pbase, "_utc_now", lambda: datetime.now(UTC) - timedelta(hours=1))
+        flow_id = (await OpenAiProvider.start_sign_in(account.id))["connection_id"]
+    if ending == "cancel":
+        await OpenAiProvider.end_sign_in(account.id)
+
+    await inspect.unwrap(wait_for_sign_in)(account.id, flow_id, onboarding.id, 5)
+
+    delivered = [onboarding.id] if ending == "approval" else []
+    # DBOS keeps the result of each poll in Postgres, so a poll returns no credential.
+    assert polls == [{"is_waiting": True, "conversation_id": None}] * waits + [
+        {"is_waiting": False, "conversation_id": next(iter(delivered), None)}
+    ]
+    assert sleep.await_args_list == [call(5)] * waits
+    publish.assert_awaited_once_with(onboarding.id, {"type": "messages"})
+    assert start.await_args_list == [call(deliver, conversation) for conversation in delivered]
+    subscriptions = await VaultSecret.list_subscriptions(druks_db)
+    assert [row.identity for row in subscriptions] == [{"email": "c@example.com"}] * len(delivered)
+    sign_in = await OpenAiProvider.get_sign_in(account.id)
+    assert (sign_in and sign_in["failure"]) == failure
+
+
+def _mock_get(monkeypatch, response: httpx.Response) -> list[dict]:
+    calls = []
+
+    async def fake_get(self, url, *, headers=None, **_kwargs):
+        calls.append({"url": url, "headers": headers})
+        return response
+
+    monkeypatch.setattr(pbase.httpx.AsyncClient, "get", fake_get)
+    return calls
+
+
+@pytest.mark.parametrize(
+    ("provider", "label", "url", "header"),
+    [
+        (
+            "anthropic",
+            "Anthropic",
+            "https://api.anthropic.com/v1/models?limit=100",
+            ("x-api-key", "the-key"),
+        ),
+        (
+            "openai",
+            "OpenAI",
+            "https://api.openai.com/v1/models",
+            ("Authorization", "Bearer the-key"),
+        ),
+    ],
+)
+async def test_a_refused_key_makes_one_call_and_stores_nothing(
+    tmp_path, monkeypatch, druks_db, provider, label, url, header
+):
+    calls = _mock_get(monkeypatch, _resp(401, "invalid key"))
+    async with asgi_client(header_app(tmp_path)) as client:
+        response = await client.post(
+            "/api/chat/model/keys",
+            json={"provider": provider, "key": "the-key"},
+            headers={IDENTITY_HEADER: "admin@example.com"},
+        )
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == [
+        {
+            "loc": ["body", "provider"],
+            "msg": f"{label} refused the key (unauthorized). Check the key, and paste it again.",
+            "type": "value_error",
+        }
+    ]
+    name, value = header
+    assert [(call["url"], call["headers"][name]) for call in calls] == [(url, value)]
+    assert await VaultSecret.list_keys(druks_db) == []
+
+
+async def test_a_key_that_passes_its_check_joins_the_installation_for_an_admin(
+    tmp_path, monkeypatch, druks_db
+):
+    monkeypatch.setattr(DBOS, "start_workflow_async", AsyncMock())
+    models = {"data": [{"id": "claude-opus-4-7", "display_name": "Claude Opus 4.7"}]}
+    _mock_get(monkeypatch, _resp(200, models))
+    body = {"provider": "anthropic", "key": " sk-ant-1 "}
+    headers = {IDENTITY_HEADER: "admin@example.com"}
+    async with asgi_client(header_app(tmp_path)) as client:
+        added = await client.post("/api/chat/model/keys", json=body, headers=headers)
+        refused = await client.post(
+            "/api/chat/model/keys", json=body, headers={IDENTITY_HEADER: "member@example.com"}
+        )
+        # No agent runs on the key of another provider, so the card takes none.
+        other = await client.post(
+            "/api/chat/model/keys",
+            json={"provider": "openrouter", "key": "sk-or-1"},
+            headers=headers,
+        )
+
+    assert (added.status_code, refused.status_code, other.status_code) == (204, 403, 422)
+    [key] = await VaultSecret.list_keys(druks_db)
+    assert (key.audience_name, key.secrets["value"]) == ("anthropic", "sk-ant-1")
+
+
+async def _connect(
+    session, email: str, provider: str, billing: str = "subscription"
+) -> VaultSecret:
+    """A model connect of the account ``email``: its subscription at ``provider``, or the
+    installation's key there, which the account pastes."""
+    account = await Account.get_or_create(session, email)
+    if billing == "api_key":
+        return await VaultSecret.paste(
+            session, Audience.provider(provider), "the-key", pasted_by=account
+        )
+    return await VaultSecret.store(
+        session,
+        SecretKind.SUBSCRIPTION,
+        Audience.provider(provider),
+        account_id=account.id,
+        secrets={},
+        identity={"email": email},
+    )
+
+
+async def _get_defaults(session) -> tuple[str, str, str]:
+    settings = await InstallationSettings.get_or_create(session)
+    return settings.default_harness, settings.default_model, settings.default_billing
+
+
+@pytest.mark.parametrize(
+    ("provider", "billing", "defaults"),
+    [
+        ("openai", "subscription", ("codex", "openai/gpt-5.5", "subscription")),
+        ("anthropic", "api_key", ("claude", "anthropic/claude-opus-4-7", "api_key")),
+    ],
+)
+async def test_an_admins_first_model_runs_the_shared_defaults(
+    druks_db, provider, billing, defaults
+):
+    credential = await _connect(druks_db, "admin@example.com", provider, billing)
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+
+    await set_shared_defaults(druks_db, admin, credential)
+
+    assert await _get_defaults(druks_db) == defaults
+
+
+async def test_a_members_model_leaves_the_shared_defaults(druks_db):
+    await Account.get_or_create(druks_db, "admin@example.com")
+    credential = await _connect(druks_db, "member@example.com", "openai")
+    member = await Account.get_or_create(druks_db, "member@example.com")
+
+    await set_shared_defaults(druks_db, member, credential)
+
+    assert await _get_defaults(druks_db) == (
+        "claude",
+        "anthropic/claude-opus-4-7",
+        "subscription",
+    )
+
+
+async def test_a_model_leaves_shared_defaults_that_already_run(druks_db):
+    await _connect(druks_db, "admin@example.com", "anthropic")
+    credential = await _connect(druks_db, "admin@example.com", "openai")
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+
+    await set_shared_defaults(druks_db, admin, credential)
+
+    assert await _get_defaults(druks_db) == (
+        "claude",
+        "anthropic/claude-opus-4-7",
+        "subscription",
+    )
+
+
+async def test_defaults_that_an_agent_refuses_stay_and_the_model_is_kept(druks_db):
+    # Chat's Bot keeps an Anthropic model of its own, which Codex does not run.
+    await SettingsOverride.set_agent_model(druks_db, Chat.bot.id, "anthropic/claude-sonnet-4-6")
+    credential = await _connect(druks_db, "admin@example.com", "openai")
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+
+    await set_shared_defaults(druks_db, admin, credential)
+
+    assert await _get_defaults(druks_db) == (
+        "claude",
+        "anthropic/claude-opus-4-7",
+        "subscription",
+    )
+    assert await VaultSecret.list_subscriptions(druks_db, account_id=admin.id) == [credential]

@@ -111,6 +111,11 @@ class ConnectError(DruksError):
     message is user-facing (surfaced inline in the Settings card)."""
 
 
+class KeyCheckError(DruksError):
+    """An API key did not pass its check: the provider refused it, or did not answer.
+    The message is user-facing."""
+
+
 class HarnessNotConnectedError(HarnessError):
     """The run's provider holds no subscription for the account, so nothing that needs
     auth can run. Settings → Providers is the only credential path."""
