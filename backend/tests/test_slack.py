@@ -22,7 +22,7 @@ from druks.chat.channels.slack.channel import SlackChannel
 from druks.chat.channels.slack.constants import LINK_KEY
 from druks.chat.constants import CONVERSATION_HEADER
 from druks.chat.dependencies import current_conversation
-from druks.chat.enums import ConversationSource, MessageRole
+from druks.chat.enums import ConversationKind, ConversationSource, MessageRole
 from druks.chat.exceptions import ChannelHasNoThreadsError
 from druks.chat.models import Automation, Conversation, Message
 from druks.chat.routes import read_file, read_thread, require_tag
@@ -1542,15 +1542,15 @@ async def test_a_schedule_with_a_room_reports_in_the_rooms_internal_conversation
 
     assert (made.status_code, again.json()["conversationId"]) == (201, room.id)
     assert in_chat.json()["conversationId"] == chat.id
-    assert (room.title, room.thread_id, room.agent_id, room.is_internal) == (
+    assert (room.title, room.thread_id, room.agent_id, room.kind) == (
         "#eng",
         "C1",
         agent.id,
-        True,
+        ConversationKind.SCHEDULE,
     )
-    assert {each["id"]: each["isInternal"] for each in listed.json()} == {
-        room.id: True,
-        chat.id: False,
+    assert {each["id"]: each["kind"] for each in listed.json()} == {
+        room.id: "schedule",
+        chat.id: "default",
     }
     assert written.status_code == 409
     posts = [(sent["channel"], sent.get("thread_ts"), sent.get("username")) for _, sent in slack]

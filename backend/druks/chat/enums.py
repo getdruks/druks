@@ -19,6 +19,18 @@ class ConversationSource(StrEnum):
     CALL = "call"
 
 
+class ConversationKind(StrEnum):
+    DEFAULT = "default"
+    # Druks made it for a schedule's reports, at the top of a room. Its person reads it and
+    # cannot write in it.
+    SCHEDULE = "schedule"
+    # Set up Druks, the conversation that Druks starts for a new operator. The kind marks
+    # it, not its title: another conversation can have the same title.
+    ONBOARDING = "onboarding"
+    # Try it in the agent editor: a chat with the unsaved draft. It stays out of Chat.
+    PREVIEW = "preview"
+
+
 class MessageRole(StrEnum):
     USER = "user"
     ASSISTANT = "assistant"

@@ -9,12 +9,12 @@ import { subscriptionPlan } from '../lib/harnessDisplay'
 import { ConversationThread } from '../pages/ChatPage'
 import { Button } from './Control'
 
-export function AgentTest({ agent, draft, account, testKey, testStored, billing, billingError, disabled, onPendingChange }: {
+export function AgentPreview({ agent, draft, account, previewKey, previewStored, billing, billingError, disabled, onPendingChange }: {
   agent?: Agent
   draft: Omit<Agent, 'id'>
   account: Account
-  testKey: string
-  testStored: boolean
+  previewKey: string
+  previewStored: boolean
   disabled: boolean
   onPendingChange: (pending: boolean) => void
   billing?: AgentBilling
@@ -26,11 +26,11 @@ export function AgentTest({ agent, draft, account, testKey, testStored, billing,
   const [restarting, setRestarting] = useState(false)
   const [sending, setSending] = useState(false)
   const [error, setError] = useState('')
-  const queryKey = ['agentTest', account.id, testKey, draft.ownerId, draft.isPrivate, agent?.isPrivate]
-  const conversation = useQuery({ queryKey, queryFn: () => chatApi.getTest(testKey, draft, agent?.id), retry: false })
+  const queryKey = ['agentPreview', account.id, previewKey, draft.ownerId, draft.isPrivate, agent?.isPrivate]
+  const conversation = useQuery({ queryKey, queryFn: () => chatApi.getPreview(previewKey, draft, agent?.id), retry: false })
   const disabledReason = disabled ? 'Finishing the draft…'
     : restarting ? 'Starting over…'
-      : conversation.isPending ? 'Loading your test…'
+      : conversation.isPending ? 'Loading your preview…'
         : conversation.error?.message || billingError || (!billing ? 'Checking who pays…' : '')
   const values = {
     name: draft.name, description: draft.description, instructions: draft.instructions,
@@ -49,7 +49,7 @@ export function AgentTest({ agent, draft, account, testKey, testStored, billing,
     onPendingChange(true)
     setError('')
     try {
-      const fresh = await chatApi.test(testKey, values, agent?.id, '', true)
+      const fresh = await chatApi.preview(previewKey, values, agent?.id, '', true)
       queryClient.setQueryData(queryKey, fresh)
       setMessage('')
       setCost(0)
@@ -64,22 +64,22 @@ export function AgentTest({ agent, draft, account, testKey, testStored, billing,
   return <section className="druks-panel agents-try" aria-labelledby="try-title">
     <header className="agents-try-head">
       <div><h2 id="try-title">Try it</h2>
-        {paidWith && <p>Runs for real, on {paidWith}. Schedules, reminders and new chats stay off while you test.</p>}
+        {paidWith && <p>Runs for real, on {paidWith}. Schedules, reminders and new chats stay off in the preview.</p>}
       </div>
       <div className="agents-try-head-end">
-        <output className="agents-cost" aria-label="Test cost" title="What this test has cost so far">{money(cost)}</output>
+        <output className="agents-cost" aria-label="Preview cost" title="What this preview has cost so far">{money(cost)}</output>
         <Button variant="quiet" size="compact" aria-label="Start over" title="Start over" disabled={Boolean(disabled || sending || restarting || conversation.isPending || conversation.isError)} onClick={() => void startOver()}><RotateCcw size={16} aria-hidden="true" /></Button>
       </div>
     </header>
     {conversation.isError && <Button onClick={() => void conversation.refetch()}>Try again</Button>}
     {error && <p className="chat-error" role="alert">{error}</p>}
-    {!testStored && <p className="chat-notice" role="alert">The browser could not keep this test. It will not reopen after you leave.</p>}
+    {!previewStored && <p className="chat-notice" role="alert">The browser could not keep this preview. It will not reopen after you leave.</p>}
     <ConversationThread
       key={conversation.data?.id ?? 'empty'}
       id={conversation.data?.id}
       draft={message}
       onDraft={setMessage}
-      test={{
+      preview={{
         name: draft.name,
         disabledReason,
         onCost: setCost,
@@ -93,7 +93,7 @@ export function AgentTest({ agent, draft, account, testKey, testStored, billing,
           setSending(true)
           onPendingChange(true)
           try {
-            const next = await chatApi.test(testKey, values, agent?.id, body)
+            const next = await chatApi.preview(previewKey, values, agent?.id, body)
             queryClient.setQueryData(queryKey, next)
             setMessage((current) => current === body ? '' : current)
             return next
@@ -104,6 +104,6 @@ export function AgentTest({ agent, draft, account, testKey, testStored, billing,
         },
       }}
     />
-    <p className="agents-try-limit">This test stays out of Chat.</p>
+    <p className="agents-try-limit">This preview stays out of Chat.</p>
   </section>
 }

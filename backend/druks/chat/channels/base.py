@@ -3,6 +3,7 @@ from typing import ClassVar
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from druks.chat.enums import ConversationKind
 from druks.chat.exceptions import ChannelHasNoThreadsError, ChannelStartsNoConversationsError
 from druks.chat.models import Conversation, Message
 from druks.notifications.models import Notification
@@ -69,10 +70,14 @@ class Channel:
                     {
                         conversation.id: conversation.title
                         for conversation in found
-                        if conversation.is_internal
+                        if conversation.kind == ConversationKind.SCHEDULE
                     }
                 )
-                found = [conversation for conversation in found if not conversation.is_internal]
+                found = [
+                    conversation
+                    for conversation in found
+                    if conversation.kind != ConversationKind.SCHEDULE
+                ]
             if found:
                 try:
                     names.update(await channel.list_conversation_rooms(found))

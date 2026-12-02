@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 from conftest import IDENTITY_HEADER, header_client, seed_call, seed_note_run
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
+from druks.chat.enums import ConversationKind
 from druks.chat.models import Conversation
 from druks.schedules.models import Schedule
 from druks.skills.datastructures import InstalledSkill
@@ -321,8 +322,8 @@ async def test_an_agent_lists_the_schedules_set_in_its_conversations(
             conversation = await Conversation.create(
                 druks_db, account_id=owner.id, body="Scan payments", agent_id=agent_id
             )
-            # The schedule reports in the internal conversation of a room.
-            conversation.is_internal, conversation.title = True, "#eng"
+            # The schedule reports in its conversation at the top of a room.
+            conversation.kind, conversation.title = ConversationKind.SCHEDULE, "#eng"
             conversation.source, conversation.thread_id = "slack", "C1"
             schedule = await Schedule.create(
                 druks_db,

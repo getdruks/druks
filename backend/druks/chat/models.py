@@ -4,7 +4,7 @@ from zoneinfo import ZoneInfo
 
 import sqlalchemy
 from croniter import croniter
-from sqlalchemy import ForeignKey, Index, func, select, text, tuple_, update
+from sqlalchemy import CheckConstraint, ForeignKey, Index, func, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, column_property, mapped_column, relationship
@@ -36,7 +36,7 @@ from .constants import (
     SHOWN_PAGE_ADDRESS,
     WELCOME_MESSAGE,
 )
-from .enums import ConversationSource, MessageRole, MessageState
+from .enums import ConversationKind, ConversationSource, MessageRole, MessageState
 from .exceptions import ReminderError
 
 if TYPE_CHECKING:
@@ -155,7 +155,7 @@ class Conversation(Base, Uuid7Pk):
             "chat_conversations_onboarding_idx",
             "account_id",
             unique=True,
-            postgresql_where=text("is_onboarding AND deleted_at IS NULL"),
+            postgresql_where=text("kind = 'onboarding' AND deleted_at IS NULL"),
         ),
         Index(
             "chat_conversations_draft_idx",
@@ -163,6 +163,10 @@ class Conversation(Base, Uuid7Pk):
             "draft_key",
             unique=True,
             postgresql_where=text("draft_key IS NOT NULL AND deleted_at IS NULL"),
+        ),
+        CheckConstraint(
+            "(kind = 'preview') = (draft_key IS NOT NULL)",
+            name="chat_conversations_draft_key_check",
         ),
     )
 
@@ -186,12 +190,9 @@ class Conversation(Base, Uuid7Pk):
     is_pinned: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
     # Off when the person asked that their untagged replies in the thread reach its agent.
     is_tag_required: Mapped[bool] = mapped_column(default=True, server_default=text("true"))
-    # On when Druks made the conversation for reports, such as a schedule's at the top of
-    # a room. Its person reads it and cannot write in it.
-    is_internal: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
-    # On for Set up Druks, the conversation that Druks starts for a new operator. The flag
-    # marks it, not its title: another conversation can have the same title.
-    is_onboarding: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
+    kind: Mapped[str] = mapped_column(
+        default=ConversationKind.DEFAULT, server_default=text("'default'")
+    )
     session_file: Mapped[File | None] = FileField()
     # The saved agent that answers instead of the Bot.
     agent_id: Mapped[str | None] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"))
@@ -208,15 +209,11 @@ class Conversation(Base, Uuid7Pk):
     )
 
     @property
-    def is_test(self) -> bool:
-        return bool(self.draft_key)
-
-    @property
     def agent(self) -> "Agent | None":
         # Agent imports the conversation models.
         from druks.agents.models import Agent  # noqa: PLC0415
 
-        if self.is_test:
+        if self.kind == ConversationKind.PREVIEW:
             return Agent(**self.draft)
         return self.saved_agent
 
@@ -228,7 +225,7 @@ class Conversation(Base, Uuid7Pk):
     @property
     def sandbox_scope(self) -> str:
         """The account's sandbox scope: a draft, a saved agent, or Chat."""
-        if self.is_test:
+        if self.kind == ConversationKind.PREVIEW:
             return f"draft:{self.draft_key}"
         return f"agent:{self.agent_id}" if self.agent_id else "chat"
 
@@ -242,7 +239,7 @@ class Conversation(Base, Uuid7Pk):
     def is_answerable_by(self, account_id: str | None) -> bool:
         """Whether the account may answer a question that the conversation's run asks.
         On a connection with an admin, only its admin may."""
-        if self.is_test:
+        if self.kind == ConversationKind.PREVIEW:
             return account_id == self.account_id
         if admin_account_id := self.admin_account_id:
             return account_id == admin_account_id
@@ -290,7 +287,10 @@ class Conversation(Base, Uuid7Pk):
         """Set up Druks for a new operator, pinned in Chat. Druks writes the welcome itself,
         with the model card, so no turn starts."""
         conversation = cls(
-            account_id=account_id, title=ONBOARDING_TITLE, is_pinned=True, is_onboarding=True
+            account_id=account_id,
+            title=ONBOARDING_TITLE,
+            is_pinned=True,
+            kind=ConversationKind.ONBOARDING,
         )
         session.add(conversation)
         await session.flush()
@@ -304,7 +304,9 @@ class Conversation(Base, Uuid7Pk):
         """The account's Set up Druks."""
         return await session.scalar(
             select(cls).where(
-                cls.account_id == account_id, cls.is_onboarding, cls.deleted_at.is_(None)
+                cls.account_id == account_id,
+                cls.kind == ConversationKind.ONBOARDING,
+                cls.deleted_at.is_(None),
             )
         )
 
@@ -551,22 +553,22 @@ class Conversation(Base, Uuid7Pk):
         conversation = await session.scalar(
             select(cls).where(cls.id == conversation_id, cls._for_account(account))
         )
-        if conversation and conversation.is_test:
-            conversation.check_test_access(account)
+        if conversation and conversation.kind == ConversationKind.PREVIEW:
+            conversation.check_preview_access(account)
         return conversation
 
-    def check_test_access(self, account: Account) -> None:
+    def check_preview_access(self, account: Account) -> None:
         if self.account_id != account.id:
-            raise PermissionDenied("Only the person who made this test can open it.")
+            raise PermissionDenied("Only the person who made this preview can open it.")
         if self.agent_id and (not self.saved_agent or not account.can_edit(self.saved_agent)):
-            raise PermissionDenied("Only the agent's owner or an admin can test it.")
+            raise PermissionDenied("Only the agent's owner or an admin can preview it.")
         if (self.saved_agent and not account.can_talk_to(self.saved_agent)) or (
             not account.can_talk_to(self.agent)
         ):
             raise PermissionDenied(PRIVATE_AGENT_MESSAGE)
 
     @classmethod
-    async def get_test(
+    async def get_preview(
         cls, session: AsyncSession, account: Account, draft_key: str
     ) -> "Conversation | None":
         conversation = await session.scalar(
@@ -577,7 +579,7 @@ class Conversation(Base, Uuid7Pk):
             )
         )
         if conversation:
-            conversation.check_test_access(account)
+            conversation.check_preview_access(account)
         return conversation
 
     async def delete(self) -> None:
@@ -612,8 +614,8 @@ class Conversation(Base, Uuid7Pk):
             },
             self.id,
         )
-        if self.is_test:
-            await self.cancel_runs(failure="The test conversation was deleted.")
+        if self.kind == ConversationKind.PREVIEW:
+            await self.cancel_runs(failure="The preview was deleted.")
 
     async def cancel_runs(self, *, failure: str) -> None:
         # The durable layer imports the chat models.
@@ -645,7 +647,11 @@ class Conversation(Base, Uuid7Pk):
         return list(
             await session.scalars(
                 select(cls)
-                .where(cls._for_account(account), cls.deleted_at.is_(None), cls.draft_key.is_(None))
+                .where(
+                    cls._for_account(account),
+                    cls.deleted_at.is_(None),
+                    cls.kind != ConversationKind.PREVIEW,
+                )
                 .order_by(cls.last_message_at.desc(), cls.id.desc())
             )
         )

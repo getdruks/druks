@@ -6,10 +6,7 @@ export interface ConversationSummary {
   id: string
   title: string | null
   isPinned: boolean
-  /** Druks made the conversation for reports. Its person cannot write in it. */
-  isInternal: boolean
-  /** Set up Druks, the conversation that Druks started for its person. */
-  isOnboarding: boolean
+  kind: 'default' | 'schedule' | 'onboarding' | 'preview'
   source: 'web' | 'whatsapp' | 'slack' | 'github'
   userId: string | null
   userName: string
@@ -86,7 +83,6 @@ export interface RunStatus {
 
 export interface Conversation extends ConversationSummary {
   deletedAt: string | null
-  isTest: boolean
   costUsd: number
   messages: Message[]
 }
@@ -125,10 +121,10 @@ export const initialConversation: ConversationState = { conversation: null, turn
 /** The steps of Set up Druks, in order. Druks counts the steps that are done. */
 export const onboardingSteps = ['Connect a model', 'Choose a first job', 'Connect your tools', 'Start a first run']
 
-// A channel's conversation can have no title. Then the page shows the person's name. An
-// internal conversation holds the reports of the schedules of its room.
+// A channel's conversation can have no title. Then the page shows the person's name. A
+// schedule's conversation holds the reports of the schedules of its room.
 export function conversationTitle(conversation: ConversationSummary): string {
-  if (conversation.isInternal) return `Schedule reports in ${conversation.title}`
+  if (conversation.kind === 'schedule') return `Schedule reports in ${conversation.title}`
   return conversation.title ?? (conversation.userName || conversation.userId || 'New conversation')
 }
 
