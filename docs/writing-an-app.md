@@ -3047,7 +3047,8 @@ peer-tracker.yaml: workflows.0.steps.1.run: Line 1: ruff F401: `os` imported but
 
 ## Install an App file
 
-Put the App file in `<DRUKS_DATA_DIR>/manifests/` and restart Druks. Druks reads
+Put the App file in `<DRUKS_DATA_DIR>/manifests/`, run `druks init-db`, and
+restart Druks. Druks reads
 every `*.yaml` file of the folder when it starts, and makes one app for each
 App file. The app has the `name`, the `icon` and the `description` of the file.
 Druks makes nothing from a Step or Watcher file yet.
@@ -3140,7 +3141,28 @@ The `key` field must have a value, and no two rows have the same key. The key
 of a listed record is unique only among the rows of one owner row. Each other
 column can be empty. A
 record shows itself by the value of its `key` field.
-Druks does not make the tables in the database yet.
+
+`druks init-db` makes and changes these tables. An App file has no migration
+files: the command compares the tables in the database with each enabled App
+file, after the migrations of Druks and of each Python app. The changes of one
+run are one transaction, so a refusal changes no table:
+
+| Change of the file | What `druks init-db` does |
+| --- | --- |
+| A new record | Makes its table. |
+| A new field | Adds its column. |
+| A removed field | Keeps the column and its data. The column can be empty and is not unique. Each run logs the column. |
+| A removed record | Keeps the table and its data. Each run logs the table. |
+| Another type, such as `number` to `text`, or a plain type to `many` | Refuses the change. Put the old type back, or give the field a new name. |
+| A field that links another record | Refuses the change. Put the old record back, or give the field a new name. |
+| A record field that changes between one value and `many` | Keeps the old column, as for a removed field, and adds the new one. |
+| `choices`, or a change between `text`, `markdown`, `slug` and `repository` | Changes nothing, because each is a text column. |
+| Another `key` field | Moves the unique rule to the new key. |
+| A workflow for a record that had none | Adds `created_at` and `updated_at`, or makes the kept ones required again. Each row with no time takes the time of the change. |
+
+When the rows do not fit a change, such as a new `key` field on a table with
+rows, `druks init-db` changes nothing. The error names the app, the record and
+the column. Change the rows, or put the file back.
 
 A record cannot take the name of a subject of an installed Python app. Druks
 then does not start, and the error names the file and the record.
@@ -3154,8 +3176,8 @@ remove it.
 An App file cannot take the name of an installed Python app. To turn an App
 file off, set `[apps.<name>] enabled = false` in `druks.toml`. See
 [Disabled apps and services](configuration.md#disabled-apps-and-services).
-Druks reads the folder only when it starts, so restart Druks after you change
-a file.
+Druks reads the folder only when it starts. After you change a file, run
+`druks init-db` and restart Druks.
 
 ### Python code of an App file
 

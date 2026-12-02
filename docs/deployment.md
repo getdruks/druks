@@ -339,6 +339,10 @@ Then the installer pulls the images, starts the stack, builds the sandbox
 images, and runs `druks doctor`. Compose replaces only changed services. To
 migrate without the installer, run `docker compose run --rm web druks init-db`.
 
+A new or changed App file in `<DRUKS_DATA_DIR>/manifests/` needs
+`docker compose run --rm web druks init-db`, then `docker compose restart web`.
+See [Install an App file](writing-an-app.md#install-an-app-file).
+
 After a deploy without the installer, such as a rollback, build the sandbox
 images:
 
