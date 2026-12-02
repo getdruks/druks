@@ -22,9 +22,9 @@ EXEMPT_API_PATHS = {
 
 # Capability management admits only the session identity, never a PAT.
 SESSION_ONLY_API_ROUTES = {
-    ("GET", "/api/agents/tests/{draft_key}"),
-    ("PUT", "/api/agents/tests/{draft_key}"),
-    ("DELETE", "/api/agents/tests/{draft_key}"),
+    ("GET", "/api/agents/previews/{draft_key}"),
+    ("PUT", "/api/agents/previews/{draft_key}"),
+    ("DELETE", "/api/agents/previews/{draft_key}"),
     ("POST", "/api/chat/conversations"),
     ("GET", "/api/chat/conversations/{conversation_id}"),
     ("GET", "/api/chat/conversations/{conversation_id}/active-runs"),

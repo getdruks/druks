@@ -11,7 +11,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.agents.constants import PICTURE_CONTENT_TYPES
-from druks.chat.enums import MessageRole
+from druks.chat.enums import ConversationKind, MessageRole
 from druks.chat.models import Conversation, Message
 from druks.core.models import Uuid7Pk
 from druks.durable.enums import ACTIVE_STATES, RunState
@@ -278,7 +278,7 @@ class Agent(Model, Uuid7Pk):
         ):
             await schedule.delete()
         for conversation in conversations:
-            if not conversation.is_test:
+            if conversation.kind != ConversationKind.PREVIEW:
                 await conversation.cancel_runs(failure="The agent was deleted.")
 
     async def get_billing(self, session: AsyncSession) -> dict:
@@ -306,7 +306,7 @@ class Agent(Model, Uuid7Pk):
                         select(Conversation.id).where(
                             Conversation.agent_id == self.id,
                             Conversation.deleted_at.is_(None),
-                            Conversation.draft_key.is_(None),
+                            Conversation.kind != ConversationKind.PREVIEW,
                         )
                     ),
                     Run.state.in_(ACTIVE_STATES),
@@ -320,7 +320,7 @@ class Agent(Model, Uuid7Pk):
                     .where(
                         Conversation.agent_id == self.id,
                         Conversation.deleted_at.is_(None),
-                        Conversation.draft_key.is_(None),
+                        Conversation.kind != ConversationKind.PREVIEW,
                     )
                     .order_by(Conversation.created_at, Conversation.id)
                 )
@@ -348,7 +348,7 @@ class Agent(Model, Uuid7Pk):
             .where(
                 Conversation.agent_id.in_(agent_ids),
                 Conversation.deleted_at.is_(None),
-                Conversation.draft_key.is_(None),
+                Conversation.kind != ConversationKind.PREVIEW,
                 Run.kind.in_(kinds),
                 Run.created_at >= since,
             )
@@ -364,7 +364,7 @@ class Agent(Model, Uuid7Pk):
             .where(
                 Conversation.agent_id.in_(agent_ids),
                 Conversation.deleted_at.is_(None),
-                Conversation.draft_key.is_(None),
+                Conversation.kind != ConversationKind.PREVIEW,
                 Message.role == MessageRole.USER,
                 Message.is_internal.is_(False),
                 Message.created_at >= since,

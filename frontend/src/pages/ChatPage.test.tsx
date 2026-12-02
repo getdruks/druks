@@ -27,10 +27,10 @@ class Socket {
 const message: Message = { id: '10', role: 'user', body: 'Check the active runs', blocks: [], shownPage: null, state: 'delivered', replyTo: null, toolCalls: [], question: null, isInternal: false, file: null, transcript: '', createdAt: '2026-09-18T10:24:00Z', deliveredAt: '2026-09-18T10:24:01Z' }
 const conversation: Conversation = {
   deletedAt: null,
-  isTest: false, costUsd: 0,
+  costUsd: 0,
   id: '01995a3c-0000-7000-8000-000000000001', title: message.body, source: 'web', userId: null, userName: '', createdAt: message.createdAt,
   messageCount: 1, activeMessageId: '10', messages: [message],
-  isPinned: false, isInternal: false, isOnboarding: false, lastMessageAt: message.createdAt, agentId: null, agentName: null,
+  isPinned: false, kind: 'default', lastMessageAt: message.createdAt, agentId: null, agentName: null,
 }
 const admin: Account = { id: 'admin', username: 'admin@example.com', isDefault: true, role: 'admin' }
 const identity: Identity = { authMode: 'none', account: admin, onboardingConversationId: null, onboardingStepsDone: null }
@@ -270,10 +270,10 @@ describe('Chat page', () => {
     expect(screen.getByRole('button', { name: 'Pin Alex' })).toBeTruthy()
   })
 
-  it('shows an internal conversation by what reports in it, with no message box', async () => {
-    const internal = { ...conversation, title: '#eng', isInternal: true }
-    vi.mocked(chatApi.list).mockResolvedValue([internal])
-    vi.mocked(chatApi.get).mockResolvedValue(internal)
+  it('shows a schedule\'s conversation by what reports in it, with no message box', async () => {
+    const schedule: Conversation = { ...conversation, title: '#eng', kind: 'schedule' }
+    vi.mocked(chatApi.list).mockResolvedValue([schedule])
+    vi.mocked(chatApi.get).mockResolvedValue(schedule)
     mount()
     await connected()
     expect(screen.getByRole('link', { name: /Schedule reports in #eng/ })).toBeTruthy()
@@ -392,7 +392,7 @@ describe('Chat page', () => {
     [1, 'Step 2 of 4 · Choose a first job'],
     [4, 'All 4 steps done'],
   ])('shows the step of Set up Druks with %i steps done, and none in another conversation', async (onboardingStepsDone, step) => {
-    const onboarding = { ...conversation, id: '01995a3c-0000-7000-8000-000000000002', title: 'Set up Druks', isOnboarding: true }
+    const onboarding: Conversation = { ...conversation, id: '01995a3c-0000-7000-8000-000000000002', title: 'Set up Druks', kind: 'onboarding' }
     // Another conversation can have the title.
     const ordinary = { ...conversation, title: 'Set up Druks' }
     vi.mocked(chatApi.list).mockResolvedValue([onboarding, ordinary])
@@ -410,7 +410,7 @@ describe('Chat page', () => {
 
   it('reads the model card and the steps of Set up Druks again after a snapshot of it', async () => {
     const welcome: Message = { ...message, id: '1', role: 'assistant', body: 'Welcome to Druks.', state: null, shownPage: '/chat/model' }
-    const onboarding = { ...conversation, title: 'Set up Druks', isOnboarding: true, messages: [welcome] }
+    const onboarding: Conversation = { ...conversation, title: 'Set up Druks', kind: 'onboarding', messages: [welcome] }
     vi.mocked(chatApi.list).mockResolvedValue([onboarding])
     vi.mocked(chatApi.get).mockResolvedValue(onboarding)
     vi.mocked(identityApi.me).mockResolvedValue({ ...identity, onboardingConversationId: onboarding.id, onboardingStepsDone: 0 })
@@ -431,14 +431,14 @@ describe('Chat page', () => {
     expect(await screen.findByText(stepLine('Step 2 of 4 · Choose a first job'))).toBeTruthy()
     expect(await screen.findByText('Your ChatGPT plan is connected.')).toBeTruthy()
     expect(readPage).toHaveBeenLastCalledWith('chat', '/model')
-    expect(client.getQueryData<Conversation[]>(['chat', 'conversations'])?.[0]?.isOnboarding).toBe(true)
+    expect(client.getQueryData<Conversation[]>(['chat', 'conversations'])?.[0]?.kind).toBe('onboarding')
   })
 
   it.each([
     [0, true, 'Connect a model to start chatting'],
     [1, false, 'Reply, or ask Druks to do something…'],
   ])('keeps the message box of Set up Druks closed until a model connects: %i steps done', async (onboardingStepsDone, isDisabled, placeholder) => {
-    const onboarding = { ...conversation, title: 'Set up Druks', isOnboarding: true }
+    const onboarding: Conversation = { ...conversation, title: 'Set up Druks', kind: 'onboarding' }
     vi.mocked(chatApi.list).mockResolvedValue([onboarding])
     vi.mocked(chatApi.get).mockResolvedValue(onboarding)
     vi.mocked(identityApi.me).mockResolvedValue({ ...identity, onboardingConversationId: onboarding.id, onboardingStepsDone })

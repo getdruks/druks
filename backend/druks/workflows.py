@@ -61,6 +61,7 @@ from druks.browser.agent_browsers import AgentBrowser
 from druks.browser.enums import BrowserClient
 from druks.chat.bots.service import ask_for_answer, request_approval
 from druks.chat.constants import REFUSED_FIELDS
+from druks.chat.enums import ConversationKind
 from druks.chat.models import Conversation
 from druks.chat.service import (
     deliver,
@@ -2245,8 +2246,8 @@ class Instruction:
             conversation = await Conversation.get_or_none(session, conversation_id)
             if not conversation:
                 raise FatalError("The conversation was deleted. Start a task from another chat.")
-            if conversation.is_test:
-                conversation.check_test_access(conversation.account)
+            if conversation.kind == ConversationKind.PREVIEW:
+                conversation.check_preview_access(conversation.account)
             return conversation.agent
         if agent_id:
             return await Agent.get(session, id=agent_id)

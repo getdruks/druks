@@ -12,7 +12,7 @@ from druks.accounts.models import Account
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.agents.models import Agent
 from druks.chat.channels.base import Channel
-from druks.chat.enums import ConversationSource
+from druks.chat.enums import ConversationKind, ConversationSource
 from druks.chat.exceptions import ChannelHasNoThreadsError, FileNotInThreadError, FormError
 from druks.chat.models import Automation, Conversation, Message
 from druks.chat.service import deliver
@@ -399,7 +399,7 @@ class SlackChannel(Channel):
             agent_id=conversation.agent_id,
         )
         created.title = f"#{found_room['name']}"
-        created.is_internal = True
+        created.kind = ConversationKind.SCHEDULE
         return created
 
     @classmethod

@@ -41,7 +41,7 @@ class AgentUpdateRequest(AgentRequest):
     picture: NonBlank | None
 
 
-class AgentTestRequest(AgentDraft):
+class AgentPreviewRequest(AgentDraft):
     name: str
     owner_id: str = Field(alias="ownerId")
 

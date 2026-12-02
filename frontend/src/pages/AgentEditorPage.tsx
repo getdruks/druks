@@ -7,7 +7,7 @@ import { api } from '../api/client'
 import { chatApi } from '../chat/api'
 import type { Account, Agent, AgentBilling, SkillCollection } from '../api/types'
 import { AgentDeleteDialog } from '../components/AgentDeleteDialog'
-import { AgentTest } from '../components/AgentTest'
+import { AgentPreview } from '../components/AgentPreview'
 import { Button, Select } from '../components/Control'
 import { Page } from '../components/Page'
 import { ModelChooser } from '../components/SettingsPanes'
@@ -88,19 +88,19 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
   const [, navigate] = useLocation()
   const queryClient = useQueryClient()
   const storageKey = agentDraftKey(account.id, agent?.id, duplicate?.id)
-  const [test] = useState(() => {
+  const [preview] = useState(() => {
     if (agent) return { key: agent.id, stored: true }
     const key = crypto.randomUUID()
     try {
-      const saved = localStorage.getItem(`${storageKey}:test`)
+      const saved = localStorage.getItem(`${storageKey}:preview`)
       if (saved) return { key: saved, stored: true }
-      localStorage.setItem(`${storageKey}:test`, key)
+      localStorage.setItem(`${storageKey}:preview`, key)
       return { key, stored: true }
     } catch {
       return { key, stored: false }
     }
   })
-  const [testPending, setTestPending] = useState(false)
+  const [previewPending, setPreviewPending] = useState(false)
   const [original] = useState<AgentDraft>(() => agent ? {
     name: agent.name, description: agent.description, instructions: agent.instructions,
     skills: agent.skills, harness: agent.harness, model: agent.model, isPrivate: agent.isPrivate,
@@ -134,7 +134,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
   const [assistance, setAssistance] = useState<'draft' | 'instructions' | null>(null)
   const [improvement, setImprovement] = useState<{ instructions: string } | null>(null)
   const [copyOpen, setCopyOpen] = useState(false)
-  const busy = saving || testPending || Boolean(assistance)
+  const busy = saving || previewPending || Boolean(assistance)
   const [error, setError] = useState<string | null>(null)
   const [storageError, setStorageError] = useState(false)
   const [deleting, setDeleting] = useState(false)
@@ -222,7 +222,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
     setSaving(true)
     setError(null)
     try {
-      if (!agent) await chatApi.deleteTest(test.key)
+      if (!agent) await chatApi.deletePreview(preview.key)
       setDraft(original)
       setJob('')
       setIsDrafted(false)
@@ -230,7 +230,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
       setImprovement(null)
       storeDraft(original, '', false)
       if (!agent) {
-        try { localStorage.removeItem(`${storageKey}:test`) } catch { setStorageError(true) }
+        try { localStorage.removeItem(`${storageKey}:preview`) } catch { setStorageError(true) }
         navigate('/agents')
       }
     } catch (caught) {
@@ -306,10 +306,10 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
     try {
       const { ownerId, ...input } = { ...draft, picture: draft.picture?.id ?? null, channelId: draft.isPrivate ? null : draft.channelId }
       const saved = agent ? await api.updateAgent(agent.id, { ...input, ownerId }) : await api.createAgent(input)
-      if (!agent) void chatApi.deleteTest(test.key).catch(() => {})
+      if (!agent) void chatApi.deletePreview(preview.key).catch(() => {})
       storeDraft(original, '', false)
       if (!agent) {
-        try { localStorage.removeItem(`${storageKey}:test`) } catch { setStorageError(true) }
+        try { localStorage.removeItem(`${storageKey}:preview`) } catch { setStorageError(true) }
       }
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['agents'] }),
@@ -520,7 +520,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
         </section>
         {agent && <section className="druks-panel agents-danger" aria-labelledby="s-delete"><div><h2 id="s-delete">Delete this agent</h2><p>Its runs and schedules stop, and its conversations are deleted.</p></div><Button variant="danger" disabled={busy} onClick={() => setDeleting(true)}>Delete agent</Button></section>}
       </form>
-      <AgentTest agent={agent} draft={draft} account={account} testKey={test.key} testStored={test.stored} disabled={saving} onPendingChange={setTestPending} billing={billingQuery.data} billingError={billingQuery.error?.message ?? ''} />
+      <AgentPreview agent={agent} draft={draft} account={account} previewKey={preview.key} previewStored={preview.stored} disabled={saving} onPendingChange={setPreviewPending} billing={billingQuery.data} billingError={billingQuery.error?.message ?? ''} />
       </div>
       <div className="settings-save-bar agents-save-bar">
         <div className="agents-save-state" aria-live="polite">

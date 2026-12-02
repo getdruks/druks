@@ -97,7 +97,7 @@ from .constants import (
     USAGE_LIMIT_INTERRUPTED_MESSAGE,
     VOICE_NOTE_MARKER,
 )
-from .enums import MessageRole, MessageState
+from .enums import ConversationKind, MessageRole, MessageState
 from .exceptions import (
     ChatAgentRefusedError,
     ChatBridgeError,
@@ -179,7 +179,7 @@ async def get_agent(
         prompt = f"{prompt}\n\n{THREAD_PROMPT}"
     if conversation.agent:
         prompt = f"{prompt}\n\n{conversation.agent.instructions}"
-    if conversation.is_onboarding:
+    if conversation.kind == ConversationKind.ONBOARDING:
         prompt = f"{prompt}\n\n{await render_prompt(ONBOARDING_PROMPT)}"
     return bot.id, f"{prompt}\n\n{INTERNAL_MESSAGES_PROMPT}", get_agent_tools(conversation)
 
@@ -542,9 +542,9 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
     while await Conversation.get_or_none(session, conversation.id) and (
         message := await conversation.get_unanswered_message(session)
     ):
-        if conversation.is_test:
+        if conversation.kind == ConversationKind.PREVIEW:
             try:
-                conversation.check_test_access(conversation.account)
+                conversation.check_preview_access(conversation.account)
             except PermissionDenied as error:
                 raise ChatAgentRefusedError(f"The agent cannot answer: {error}") from error
         if message.state == MessageState.PENDING:
@@ -928,7 +928,7 @@ async def follow_turn(
         position = json.loads(saved) if saved else {}
         after = position["sequence"] if position.get("epoch") == status["epoch"] else 0
         events = await bridge.events(conversation.id, after)
-        if conversation.is_test:
+        if conversation.kind == ConversationKind.PREVIEW:
             reported_cost = None
             if status["cost"] or status["costBefore"]:
                 reported_cost = status["cost"] - status["costBefore"]

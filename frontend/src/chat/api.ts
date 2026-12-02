@@ -5,11 +5,11 @@ import type { ActiveRun, Conversation, ConversationSummary, Message, RunStatus }
 const conversations = '/api/chat/conversations'
 
 export const chatApi = {
-  getTest: (key: string, draft: Pick<Agent, 'ownerId' | 'isPrivate'>, agentId?: string) =>
-    getJSON<Conversation | null>(`/api/agents/tests/${encodeURIComponent(key)}?${new URLSearchParams({ ownerId: draft.ownerId, isPrivate: String(draft.isPrivate), ...(agentId ? { agentId } : {}) })}`),
-  deleteTest: (key: string) => deleteRequest(`/api/agents/tests/${encodeURIComponent(key)}`),
-  test: (key: string, draft: Omit<Agent, 'id' | 'picture' | 'channelId'>, agentId?: string, body = '', startOver = false) =>
-    postJSON<Conversation>(`/api/agents/tests/${encodeURIComponent(key)}`, { draft, agentId, body, startOver }, 'PUT'),
+  getPreview: (key: string, draft: Pick<Agent, 'ownerId' | 'isPrivate'>, agentId?: string) =>
+    getJSON<Conversation | null>(`/api/agents/previews/${encodeURIComponent(key)}?${new URLSearchParams({ ownerId: draft.ownerId, isPrivate: String(draft.isPrivate), ...(agentId ? { agentId } : {}) })}`),
+  deletePreview: (key: string) => deleteRequest(`/api/agents/previews/${encodeURIComponent(key)}`),
+  preview: (key: string, draft: Omit<Agent, 'id' | 'picture' | 'channelId'>, agentId?: string, body = '', startOver = false) =>
+    postJSON<Conversation>(`/api/agents/previews/${encodeURIComponent(key)}`, { draft, agentId, body, startOver }, 'PUT'),
   list: () => getJSON<ConversationSummary[]>(conversations),
   get: (id: string) => getJSON<Conversation>(`${conversations}/${id}`),
   listActiveRuns: (id: string) => getJSON<ActiveRun[]>(`${conversations}/${id}/active-runs`),

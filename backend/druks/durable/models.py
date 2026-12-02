@@ -24,6 +24,7 @@ from sqlalchemy.orm import Mapped, column_property, mapped_column, relationship,
 
 from druks.accounts.models import Account
 from druks.chat.constants import POST_CANCEL_WORKFLOW
+from druks.chat.enums import ConversationKind
 from druks.core.models import Uuid7Pk
 from druks.database import get_session
 from druks.durable.constants import NOTIFICATIONS_QUEUE, RUN_QUEUE, TASK_QUEUE
@@ -279,7 +280,7 @@ class Run(Base):
             .where(
                 Conversation.agent_id == agent_id,
                 Conversation.deleted_at.is_(None),
-                Conversation.draft_key.is_(None),
+                Conversation.kind != ConversationKind.PREVIEW,
                 cls.kind.in_(kinds),
             )
             .order_by(cls.created_at.desc(), cls.id.desc())
@@ -901,7 +902,7 @@ class AgentCall(Base, Uuid7Pk):
             .where(
                 Conversation.agent_id.in_(agent_ids),
                 Conversation.deleted_at.is_(None),
-                Conversation.draft_key.is_(None),
+                Conversation.kind != ConversationKind.PREVIEW,
                 Run.kind.in_(kinds),
                 Run.created_at >= since,
             )
@@ -913,7 +914,7 @@ class AgentCall(Base, Uuid7Pk):
             .where(
                 Conversation.agent_id.in_(agent_ids),
                 Conversation.deleted_at.is_(None),
-                Conversation.draft_key.is_(None),
+                Conversation.kind != ConversationKind.PREVIEW,
                 Message.created_at >= since,
             )
             .group_by(Conversation.agent_id)
