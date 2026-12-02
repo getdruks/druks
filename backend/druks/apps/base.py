@@ -107,8 +107,8 @@ class App:
     name: ClassVar[str]
     # The names of the tables that this app owns start with ``<name>_``, which comes
     # from ``name``. The prefix is the SQLAlchemy equivalent of a Django ``app_label``.
-    # The platform scopes the app's autogenerate to this prefix. It tracks the app's
-    # history in ``alembic_version_<name>``.
+    # The platform scopes the app's autogenerate to the tables that its package
+    # declares. It tracks the app's history in ``alembic_version_<name>``.
     table_prefix: ClassVar[str]
     # Whether this app's tables must carry the ``<name>_`` prefix. It is True for an
     # app that ships normally. The schema of such an app thus cannot collide with core
