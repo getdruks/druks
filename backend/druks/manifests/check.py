@@ -234,6 +234,20 @@ class Installation:
                 f"'{entry.type}' names no type, no record of the app and no service. Use "
                 f"{', '.join(schemas.TYPES)}, or the name of a record or a service.",
             )
+        elif (
+            entry.type in records
+            # A record named like a service is refused by its name.
+            and entry.type not in self.secret_fields
+            and not entry.many
+            and not any(field.key for field in records[entry.type].fields)
+        ):
+            # A value that links to one row holds the key of the row.
+            yield (
+                f"{key}.type",
+                f"'{entry.name}' links to the record '{entry.type}', and '{entry.type}' has "
+                "no key, so no value names one of its rows. Give "
+                f"'{entry.type}' a field with 'key: true'.",
+            )
         elif entry.type in self.secret_fields and entry.type not in self.sign_in_services:
             yield (
                 f"{key}.type",
@@ -388,8 +402,7 @@ class Installation:
         records = {record.name: record for record in app.records}
         listers = {}
         for number, record in enumerate(app.records):
-            # Druks also keeps "actions", for the actions of a record.
-            if snake_name(record.name) in RESERVED_SEGMENTS | {"actions"}:
+            if snake_name(record.name) in RESERVED_SEGMENTS:
                 yield (
                     f"records.{number}.name",
                     f"A record cannot take the name '{record.name}'. Druks keeps that "
@@ -561,14 +574,6 @@ class Installation:
                         f"{loss} A workflow works on '{listed.name}', so a person adds "
                         f"rows that the answer deletes. {fix}",
                     )
-                for holder in app.records:
-                    for link in holder.fields:
-                        if link.type == listed.name and not link.many:
-                            yield (
-                                key,
-                                f"{loss} The field '{link.name}' of '{holder.name}' links "
-                                f"to one of these rows, and the answer deletes it. {fix}",
-                            )
                 for each in listed.fields:
                     if each.editable:
                         yield (
@@ -676,6 +681,26 @@ class Installation:
                     f"The input '{entry.name}' has only a name, and the workflow has no "
                     "field of a record with that name. Give the input a 'type'.",
                 )
+            elif "default" in entry.model_fields_set:
+                # The loader imports druks.workflows, which imports the loader of the apps,
+                # which imports this module.
+                from .loader import value_type  # noqa: PLC0415
+
+                # The add writes the default of an input named like a field to the field.
+                declaration = fields.get(entry.name, entry)
+                # The file gives a default as JSON. Strict JSON takes a time as a text,
+                # and refuses a number as a text.
+                try:
+                    pydantic.TypeAdapter(value_type(declaration, records) | None).validate_json(
+                        json.dumps(entry.default), strict=True
+                    )
+                except pydantic.ValidationError:
+                    yield (
+                        f"{place}inputs.{index}.default",
+                        f"The default {json.dumps(entry.default)} of the input '{entry.name}' "
+                        "does not fit its type, its choices or its limits. Give a default "
+                        "that fits, or remove it.",
+                    )
         for name in workflow.runs.on_record_change:
             if name not in records:
                 yield (

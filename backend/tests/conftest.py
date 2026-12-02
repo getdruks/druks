@@ -1,5 +1,6 @@
 import base64
 import json
+import sys
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -287,6 +288,21 @@ def declared_apps():
     restore = snapshot_apps()
     yield
     restore()
+
+
+@pytest.fixture
+def manifests(tmp_path, tmp_data_dir, registered_apps):
+    """The manifests folder of an installation whose data directory is the test's."""
+    folder = tmp_path / "manifests"
+    folder.mkdir()
+    restore_apps = snapshot_apps()
+    tables = set(Base.metadata.tables)
+    yield folder
+    restore_apps()
+    for name in set(Base.metadata.tables) - tables:
+        Base.metadata.remove(Base.metadata.tables[name])
+    for name in [name for name in sys.modules if name.startswith("druks_manifest_")]:
+        del sys.modules[name]
 
 
 # These modules manage their own engine and database, and commit for real. Each DBOS
