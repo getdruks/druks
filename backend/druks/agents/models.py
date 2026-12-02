@@ -281,11 +281,11 @@ class Agent(Model, Uuid7Pk):
             if not conversation.is_test:
                 await conversation.cancel_runs(failure="The agent was deleted.")
 
-    async def get_payer(self, session: AsyncSession) -> dict:
+    async def get_billing(self, session: AsyncSession) -> dict:
         await self._check_harness(session, self.harness, self.model, self.is_private)
         config = await self.get_config(session)
         return {
-            "billing": config.billing,
+            "method": config.billing,
             "provider_label": await provider_label(session, self.model.partition("/")[0]),
             "account": (
                 await session.get(Account, config.charged_account_id)

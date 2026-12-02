@@ -15,11 +15,11 @@ const reviewer: AgentListEntry = {
   id: 'agent-1', name: 'Security engineer', description: 'Reviews pull requests and dependencies for vulnerabilities',
   instructions: '', skills: [], harness: 'claude', model: 'anthropic/opus', modelLabel: 'Claude Opus 4.5',
   ownerId: member.id, owner: member, channelId: 'C1', channelName: 'security', picture: null, isPrivate: false,
-  activity: { runs: 14, costUsd: 6.1, people: 2, lastAskAt: '2026-11-17T10:00:00Z' }, payer: null,
+  activity: { runs: 14, costUsd: 6.1, people: 2, lastAskAt: '2026-11-17T10:00:00Z' }, billing: null,
 }
 const inbox: AgentListEntry = {
   ...reviewer, id: 'agent-2', name: 'Inbox helper', description: 'Drafts replies to my mail in my own voice',
-  isPrivate: true, channelId: null, channelName: null, payer: { billing: 'subscription', providerLabel: 'Anthropic', account: member },
+  isPrivate: true, channelId: null, channelName: null, billing: { method: 'subscription', providerLabel: 'Anthropic', account: member },
   activity: { runs: 5, costUsd: 1.2, people: 1, lastAskAt: '2026-11-16T10:00:00Z' },
 }
 const writer: AgentListEntry = {

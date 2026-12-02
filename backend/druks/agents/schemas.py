@@ -62,10 +62,10 @@ class AgentResponse(Schema):
     picture: FileSummary | None
 
 
-class AgentPayerResponse(Schema):
+class AgentBillingResponse(Schema):
     model_config = ConfigDict(from_attributes=True)
 
-    billing: str
+    method: str
     provider_label: str
     account: AccountResponse | None
 
@@ -83,7 +83,7 @@ class AgentListResponse(AgentResponse):
     owner: AccountResponse
     model_label: str
     activity: AgentActivityResponse
-    payer: AgentPayerResponse | None
+    billing: AgentBillingResponse | None
     channel_name: str | None
 
 

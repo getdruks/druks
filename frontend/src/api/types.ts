@@ -690,8 +690,8 @@ export interface AgentInput {
   picture: string | null
 }
 
-export interface AgentPayer {
-  billing: Billing
+export interface AgentBilling {
+  method: Billing
   providerLabel: string
   account: Account | null
 }
@@ -720,7 +720,7 @@ export interface AgentListEntry extends Agent {
   owner: Account
   modelLabel: string
   activity: { runs: number; costUsd: number; people: number; lastAskAt: string | null }
-  payer: AgentPayer | null
+  billing: AgentBilling | null
   channelName: string | null
 }
 

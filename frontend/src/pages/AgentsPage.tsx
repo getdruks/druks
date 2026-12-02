@@ -91,8 +91,8 @@ export function AgentsPage({ account }: { account: Account }) {
                       <span className="ag-person"><span className="ag-narrow-only">Owner</span><i aria-hidden="true">{initials(agent.owner.username)}</i><span>{agent.owner.username}</span></span>
                     )}
                     {agent.channelName && <small>Answers in #{agent.channelName}</small>}
-                    {agent.isPrivate && agent.payer && (
-                      <small>Runs on your {subscriptionPlan(agent.payer.providerLabel)} plan</small>
+                    {agent.isPrivate && agent.billing && (
+                      <small>Runs on your {subscriptionPlan(agent.billing.providerLabel)} plan</small>
                     )}
                   </div>
                   <div className="ag-cell">

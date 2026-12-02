@@ -37,7 +37,7 @@ const identity: Identity = { authMode: 'none', account: admin, onboardingConvers
 const reviewer: AgentListEntry = {
   id: 'agent-1', name: 'Reviewer', description: 'Reviews pull requests', instructions: 'Be brief.',
   skills: [], harness: 'claude', model: 'claude-opus', isPrivate: true, ownerId: 'admin', channelId: null, picture: null,
-  owner: admin, modelLabel: 'Claude Opus', activity: { runs: 0, costUsd: 0, people: 0, lastAskAt: null }, payer: null, channelName: null,
+  owner: admin, modelLabel: 'Claude Opus', activity: { runs: 0, costUsd: 0, people: 0, lastAskAt: null }, billing: null, channelName: null,
 }
 
 function mount(path = `/chat/${conversation.id}`, timezone?: string, account = admin) {

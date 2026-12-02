@@ -50,7 +50,7 @@ SESSION_ONLY_API_ROUTES = {
     ("GET", "/api/agents/{agent_id}/waiting"),
     ("PATCH", "/api/schedules/{schedule_id}"),
     ("GET", "/api/agents/{agent_id}/schedules"),
-    ("GET", "/api/agents/payer"),
+    ("GET", "/api/agents/billing"),
     ("GET", "/api/agents/channels"),
     ("GET", "/api/agents/{agent_id}/usage"),
     ("GET", "/api/chat/services/waha/sessions"),

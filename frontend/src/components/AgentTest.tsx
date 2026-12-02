@@ -2,14 +2,14 @@ import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { RotateCcw } from 'lucide-react'
 
-import type { Account, Agent, AgentPayer } from '../api/types'
+import type { Account, Agent, AgentBilling } from '../api/types'
 import { chatApi } from '../chat/api'
 import { money } from '../lib/format'
 import { subscriptionPlan } from '../lib/harnessDisplay'
 import { ConversationThread } from '../pages/ChatPage'
 import { Button } from './Control'
 
-export function AgentTest({ agent, draft, account, testKey, testStored, payer, payerError, disabled, onPendingChange }: {
+export function AgentTest({ agent, draft, account, testKey, testStored, billing, billingError, disabled, onPendingChange }: {
   agent?: Agent
   draft: Omit<Agent, 'id'>
   account: Account
@@ -17,8 +17,8 @@ export function AgentTest({ agent, draft, account, testKey, testStored, payer, p
   testStored: boolean
   disabled: boolean
   onPendingChange: (pending: boolean) => void
-  payer?: AgentPayer
-  payerError: string
+  billing?: AgentBilling
+  billingError: string
 }) {
   const queryClient = useQueryClient()
   const [message, setMessage] = useState('')
@@ -31,17 +31,17 @@ export function AgentTest({ agent, draft, account, testKey, testStored, payer, p
   const disabledReason = disabled ? 'Finishing the draft…'
     : restarting ? 'Starting over…'
       : conversation.isPending ? 'Loading your test…'
-        : conversation.error?.message || payerError || (!payer ? 'Checking who pays…' : '')
+        : conversation.error?.message || billingError || (!billing ? 'Checking who pays…' : '')
   const values = {
     name: draft.name, description: draft.description, instructions: draft.instructions,
     skills: draft.skills, harness: draft.harness, model: draft.model,
     isPrivate: draft.isPrivate, ownerId: draft.ownerId,
   }
-  let billing = ''
-  if (payer && conversation.isSuccess && !disabled) {
-    billing = payer.billing === 'api_key'
-      ? `the shared ${payer.providerLabel} API key`
-      : `${payer.account!.id === account.id ? 'your' : `${payer.account!.username}'s`} ${subscriptionPlan(payer.providerLabel)} plan`
+  let paidWith = ''
+  if (billing && conversation.isSuccess && !disabled) {
+    paidWith = billing.method === 'api_key'
+      ? `the shared ${billing.providerLabel} API key`
+      : `${billing.account!.id === account.id ? 'your' : `${billing.account!.username}'s`} ${subscriptionPlan(billing.providerLabel)} plan`
   }
 
   async function startOver() {
@@ -64,7 +64,7 @@ export function AgentTest({ agent, draft, account, testKey, testStored, payer, p
   return <section className="druks-panel ag-try" aria-labelledby="try-title">
     <header className="ag-try-head">
       <div><h2 id="try-title">Try it</h2>
-        {billing && <p>Runs for real, on {billing}. Schedules, reminders and new chats stay off while you test.</p>}
+        {paidWith && <p>Runs for real, on {paidWith}. Schedules, reminders and new chats stay off while you test.</p>}
       </div>
       <div className="ag-try-head-end">
         <output className="ag-cost" aria-label="Test cost" title="What this test has cost so far">{money(cost)}</output>

@@ -15,7 +15,7 @@ const agent: AgentListEntry = {
   instructions: 'Read the diff.\nName each risk.', skills: ['code-quality'], harness: 'claude', model: 'anthropic/opus',
   isPrivate: false, ownerId: admin.id, channelId: 'C1', picture: null, owner: admin, modelLabel: 'Claude Opus 4.5',
   activity: { runs: 14, costUsd: 6.1, people: 5, lastAskAt: '2026-11-20T10:00:00Z' }, channelName: 'security',
-  payer: { billing: 'api_key', providerLabel: 'Anthropic', account: null },
+  billing: { method: 'api_key', providerLabel: 'Anthropic', account: null },
 }
 const schedule: AgentSchedule = {
   id: 'sweep', accountId: admin.id, accountUsername: admin.username, tool: 'chat_run_instruction',
@@ -145,7 +145,7 @@ describe('AgentPage', () => {
   })
 
   it('keeps the page usable without Slack and after a secondary read fails', async () => {
-    vi.mocked(api.agent).mockResolvedValue({ ...agent, channelName: null, payer: null })
+    vi.mocked(api.agent).mockResolvedValue({ ...agent, channelName: null, billing: null })
     vi.mocked(api.agentSchedules).mockRejectedValueOnce(new Error('Server error'))
     mount()
     const alert = await screen.findByRole('alert')

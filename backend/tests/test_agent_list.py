@@ -49,10 +49,10 @@ async def test_list_supplies_weekly_facts_without_private_conversation_data(
     await ProviderCatalog.create(
         druks_db, "anthropic", [{"id": agent.model, "label": "Claude Opus 4.7"}], label="Anthropic"
     )
-    payer = AsyncMock(
-        return_value={"billing": "subscription", "provider_label": "Anthropic", "account": member}
+    billing = AsyncMock(
+        return_value={"method": "subscription", "provider_label": "Anthropic", "account": member}
     )
-    monkeypatch.setattr(Agent, "get_payer", payer)
+    monkeypatch.setattr(Agent, "get_billing", billing)
     monday = datetime(2026, 11, 15, 10, tzinfo=UTC)
     now = datetime(2026, 11, 17, 12, tzinfo=UTC)
     clock = Mock(wraps=datetime)
@@ -125,7 +125,7 @@ async def test_list_supplies_weekly_facts_without_private_conversation_data(
 
     assert response.status_code == 200
     assert len(statements) == 3
-    assert payer.await_count == 1
+    assert billing.await_count == 1
     rows = {row["id"]: row for row in response.json()}
     row = rows[agent.id]
     assert row["activity"] == {
@@ -137,8 +137,8 @@ async def test_list_supplies_weekly_facts_without_private_conversation_data(
     assert row["owner"]["id"] == owner.id
     assert row["modelLabel"] == "Claude Opus 4.7"
     assert row["channelName"] == "security"
-    assert not row["payer"]
-    assert rows[quiet.id]["payer"]["account"]["id"] == member.id
+    assert not row["billing"]
+    assert rows[quiet.id]["billing"]["account"]["id"] == member.id
     assert rows[quiet.id]["activity"] == {"runs": 0, "costUsd": 0.0, "people": 0, "lastAskAt": None}
     for private_value in (
         "Private title",
@@ -151,7 +151,7 @@ async def test_list_supplies_weekly_facts_without_private_conversation_data(
 
 
 @pytest.mark.parametrize("error", [ServiceNotConnectedError("slack"), RuntimeError("Slack failed")])
-async def test_list_keeps_agents_when_slack_and_payer_are_unavailable(
+async def test_list_keeps_agents_when_slack_and_billing_are_unavailable(
     tmp_path: Path, druks_db, monkeypatch, error: Exception
 ):
     owner = await Account.get_or_create(druks_db, "owner@example.com")
@@ -190,4 +190,4 @@ async def test_list_keeps_agents_when_slack_and_payer_are_unavailable(
     assert response.status_code == 200
     rows = {row["id"]: row for row in response.json()}
     assert not rows[agent.id]["channelName"]
-    assert not rows[private.id]["payer"]
+    assert not rows[private.id]["billing"]
