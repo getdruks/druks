@@ -3,6 +3,7 @@ import re
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from functools import partial
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Literal
 
@@ -22,6 +23,7 @@ from druks.accounts.models import Account, PersonalAccessToken
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.agents.models import Agent
 from druks.api.server import mcp_app
+from druks.apps import loader
 from druks.browser.constants import BROWSER_TOOLS
 from druks.chat.channels.whatsapp.constants import WAHA_AUDIENCE
 from druks.chat.constants import CONVERSATION_HEADER, REFUSED_MESSAGE
@@ -1034,3 +1036,41 @@ async def test_a_schedule_whose_call_cannot_reach_druks_says_why(account, druks_
 
     with pytest.raises(ScheduleSkipped, match="Druks could not reach its own tools:"):
         await call_tool(schedule.id)
+
+
+async def test_an_app_file_gives_its_add_tool_to_the_accounts_that_can_use_the_app(
+    manifests, druks_db
+):
+    # Each test takes an app name of its own, because Python keeps a class after the test.
+    vendors = (Path(__file__).parent / "vendor-review.yaml").read_text()
+    (manifests / "vendor-tools.yaml").write_text(vendors.replace("vendor_review", "vendor_tools"))
+    loader.load_installed_apps()
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    member = await Account.get_or_create(druks_db, "member@example.com")
+    await Team.create(druks_db, name="Vendors", member_ids=[], apps=["vendor_tools"])
+    _, admin_token = await PersonalAccessToken.create(druks_db, account_id=admin.id, name="a")
+    _, member_token = await PersonalAccessToken.create(druks_db, account_id=member.id, name="m")
+    held: dict[str, object] = {}
+
+    @asynccontextmanager
+    async def lifespan(scope_app):
+        async with held["mcp"].lifespan(scope_app):
+            yield
+
+    api = FastAPI(lifespan=lifespan)
+    loader.load(api)
+    held["mcp"] = create_mcp_app(api)
+    api.router.routes.append(
+        Route("/mcp", held["mcp"], methods=["POST", "DELETE"], include_in_schema=False)
+    )
+
+    async with live(api):
+        async with _client(api, admin_token) as client:
+            tools = {tool.name: tool for tool in await client.list_tools()}
+        async with _client(api, member_token) as client:
+            hidden = {tool.name for tool in await client.list_tools()}
+
+    assert tools["vendor_tools_add_vendor"].description == (
+        "Add a Vendor. A company whose plans the team compares."
+    )
+    assert "vendor_tools_add_vendor" not in hidden
