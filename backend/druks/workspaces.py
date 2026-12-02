@@ -1,7 +1,7 @@
 import functools
 import logging
 import subprocess
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, ClassVar
 from urllib.parse import urlsplit
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,6 +23,7 @@ from druks.sandbox.client import sandbox_client
 from druks.sandbox.datastructures import (
     AgentResult,
     McpServer,
+    Sandbox,
     SandboxMcpServer,
     SandboxSecret,
 )
@@ -39,18 +40,18 @@ logger = logging.getLogger(__name__)
 
 
 class Workspace:
-    """The place an agent works: a box, what must be in it before the agent
-    starts, and how the agent is run there. The classmethods answer what the box
-    is from the subject alone, before it exists; ``prepare()`` readies it."""
+    """The place where an agent works: a box, what must be in it before the agent starts,
+    and how Druks runs the agent there. The classmethods answer what the box is from the
+    subject alone, before it exists. ``prepare()`` readies it."""
 
-    def __init__(self, subject: Any) -> None:
-        # What the run is about; None for a workflow about nothing.
+    def __init__(self, subject) -> None:
+        # What the run is about. It is None for a workflow about nothing.
         self.subject = subject
         self._host: Host | None = None
 
     @classmethod
-    async def get_skills(cls, subject: Any) -> tuple[str, ...]:
-        # The skills the box gets beside the enabled catalog; the manifest records them.
+    async def get_skills(cls, subject) -> tuple[str, ...]:
+        # The skills that the box gets beside the enabled catalog. The manifest records them.
         return ()
 
     async def prepare(self) -> None:
@@ -59,10 +60,10 @@ class Workspace:
 
     @property
     def host(self) -> "Host":
-        # Core sets it once the box is up; author code never does.
-        if not self._host:
-            raise WorkflowError("the box is not up yet: act on it in prepare()")
-        return self._host
+        # Core sets it once the box is up. Author code never does.
+        if self._host:
+            return self._host
+        raise WorkflowError("the box is not up yet: act on it in prepare()")
 
     @host.setter
     def host(self, host: "Host") -> None:
@@ -72,28 +73,35 @@ class Workspace:
     def host_id(self) -> str:
         return self.host.id
 
-    def get_agent_run_kwargs(self, **kwargs: Any) -> dict[str, Any]:
+    def get_agent_run_kwargs(self, **kwargs) -> dict:
         # Override to add what the run needs on this workspace, such as add_dirs.
         return kwargs
 
     def get_env(self) -> dict[str, str]:
-        """Environment variables every agent call on this workspace gets."""
+        """The environment variables that every agent call on this workspace gets."""
         return {}
 
     @classmethod
-    async def get_mcp_servers(cls, subject: Any) -> tuple[SandboxMcpServer, ...]:
-        # Override to declare this workspace's servers and the vault row each
-        # one issues through. Read before the box exists. Base: none.
+    async def get_mcp_servers(cls, subject) -> tuple[SandboxMcpServer, ...]:
+        # Override to declare this workspace's servers and the vault row that each one
+        # issues through. Druks reads them before the box exists. Base: none.
         return ()
 
     @classmethod
-    async def get_secrets(cls, subject: Any) -> list[SandboxSecret]:
-        # The secrets a box of this workspace fetches, beyond its profile's.
-        # Read before the box exists, so from the subject alone. Base: none.
+    async def get_rig(cls, subject) -> Sandbox | None:
+        # The rig of the subject: a second, bigger box that an agent of an instruction
+        # with ``allow_rig=True`` can ask for, to run heavy commands on. Its setup script
+        # installs what the commands need. Its cpu and memory_gb give its size. Base: none.
+        return None
+
+    @classmethod
+    async def get_secrets(cls, subject) -> list[SandboxSecret]:
+        # The secrets that a box of this workspace fetches, beyond its profile's. Druks reads
+        # them from the subject alone, before the box exists. Base: none.
         return []
 
     @classmethod
-    async def get_secret_refs(cls, subject: Any) -> list[SecretRef]:
+    async def get_secret_refs(cls, subject) -> list[SecretRef]:
         return [
             SecretRef(
                 name=secret.name,
@@ -118,7 +126,7 @@ class Workspace:
         timeout: int,
         identity: dict | None,
         include_apps: bool,
-        **kwargs: Any,
+        **kwargs,
     ) -> AgentResult:
         run_kwargs = self.get_agent_run_kwargs(extra_env=self.get_env(), **kwargs)
         return await self.host.run_agent(
@@ -134,23 +142,23 @@ class Workspace:
     async def get_all_mcp_servers(
         cls,
         session: AsyncSession,
-        subject: Any,
+        subject,
         account_id: str | None,
         *,
         skip_unauthenticated: bool = False,
     ) -> tuple[tuple[McpServer, ...], list[SecretRef]]:
-        """The MCP servers a box of this workspace reaches, as the harness names
-        them, and the secret refs for the box's entries, one per bearer and per
-        secret header. The workspace's servers come first and own their names:
-        a same-named registry entry is neither resolved nor delivered. A registry
-        server that cannot authenticate fails here, before the box, unless each
-        account keys or connects it for itself or ``skip_unauthenticated`` leaves
+        """Return the MCP servers that a box of this workspace reaches, as the harness names
+        them. Also return the secret refs of the box's entries, one for each bearer and
+        secret header. The workspace's servers come first and own their names. Druks
+        neither resolves nor delivers a registry entry of the same name. A registry server
+        that cannot authenticate fails here, before the box exists. It does not fail when
+        each account keys or connects it for itself, or when ``skip_unauthenticated`` leaves
         it out."""
         workspace_servers = await cls.get_mcp_servers(subject)
         workspace_names = {server.name for server in workspace_servers}
         if len(workspace_names) != len(workspace_servers):
-            # One config key per name in the emitted harness config — a dupe
-            # would break the VM's config parse mid-run.
+            # The emitted harness config has one key for each name. A duplicate name breaks
+            # the parse of the VM's config in the middle of the run.
             raise ValueError(f"duplicate workspace MCP server names: {sorted(workspace_names)}")
         servers = []
         refs = []
@@ -211,14 +219,14 @@ class Workspace:
                 )
             elif access.credential != Credential.HEADERS:
                 if access.identity_mode == IdentityMode.PER_USER:
-                    # The account has connected no grant of its own; its box goes
-                    # without, and the call's manifest records the server as
-                    # declared but not delivered.
+                    # The account has connected no grant of its own. Its box goes without the
+                    # server. The call's manifest records the server as declared but not
+                    # delivered.
                     continue
                 raise MissingGrantError(name, run_account)
             elif not secret_headers:
                 if access.identity_mode == IdentityMode.PER_USER:
-                    # The account has set no key of its own; its box goes without.
+                    # The account has set no key of its own. Its box goes without the server.
                     continue
                 raise MissingTokenError(name)
             env_headers = {}
@@ -239,18 +247,18 @@ class Workspace:
 
 
 class RepoWorkspace(Workspace):
-    """A VM with the subject's ``repo`` cloned at its ``ref``, the default branch
-    when None, re-cloned before every agent call. The box holds a placeholder in
-    ``GH_TOKEN``, and Drukbox points git and ``gh`` at it; the Druks issuer
-    answers the token of the GitHub identity this workspace names."""
+    """A VM with the subject's ``repo`` cloned at its ``ref``, or at the default branch when
+    the ref is None. Druks clones it again before every agent call. Drukbox points git and
+    ``gh`` at the placeholder that the box holds in ``GH_TOKEN``. The Druks issuer answers
+    with the token of the GitHub identity that this workspace names."""
 
-    # The GitHub identity the box's git and gh act as: a connected service.
+    # The GitHub identity that the box's git and gh act as: a connected service.
     github: ClassVar[type[Github]] = Github
 
     @classmethod
-    async def get_secrets(cls, subject: Any) -> list[SandboxSecret]:
-        # The identity's vault row and the repo: the whole selection the
-        # issuer reads. A service that is not connected fails here, before the box.
+    async def get_secrets(cls, subject) -> list[SandboxSecret]:
+        # The identity's vault row and the repo: the whole selection that the issuer reads. A
+        # service that is not connected fails here, before the box exists.
         return [
             SandboxSecret(
                 name=cls.github.slug,
@@ -277,9 +285,9 @@ class RepoWorkspace(Workspace):
         try:
             await ensure()
         except ExecFailed as error:
-            # GitHub's answer to a token that no longer reaches the repo. The vault and
-            # each box's exchange keep that token until it expires, so drop both and
-            # try once with a new one.
+            # GitHub's answer to a token that no longer reaches the repo. The vault and each
+            # box's exchange keep that token until it expires. Drop both, then try once with
+            # a new token.
             if "Repository not found" not in str(error):
                 raise
             # The token swap is one unit of work.
@@ -293,9 +301,9 @@ class RepoWorkspace(Workspace):
                     # GitHub hides the repo from every token of an App that cannot read code.
                     raise FatalError(
                         f"The GitHub App {installation.app_slug} lacks the Contents permission "
-                        f"on {repo}, so git cannot clone it. Give the App the Contents "
-                        "permission on GitHub under Developer settings → GitHub Apps → "
-                        "Permissions & events, then accept the change on the installed account."
+                        f"on {repo}. Git cannot clone the repo without it. Give the App the "
+                        "Contents permission on GitHub under Developer settings → GitHub Apps "
+                        "→ Permissions & events, then accept the change on the installed account."
                     ) from error
             try:
                 await ensure()
@@ -320,15 +328,11 @@ class RepoWorkspace(Workspace):
         return await self.host.exec(command, cwd=self.repo_path, timeout=timeout)
 
     async def get_diff(self, *, binary: bool = False) -> str:
-        """The checkout's changes since it diverged from the default branch,
-        including untracked files.
-
-        `binary` includes the contents of changed binary files so that
-        `git apply` can apply the diff to another checkout. By default,
-        binary content is omitted to keep the prompt small.
-        """
+        """The checkout's changes since it diverged from the default branch, untracked files
+        included. ``binary`` adds the content of changed binary files, so that ``git apply``
+        can apply the diff to another checkout."""
         flags = "--binary " if binary else ""
-        # A scratch index, so the agent's own index stays as it is.
+        # A scratch index keeps the agent's own index as it is.
         script = (
             'index=$(mktemp) && cp "$(git rev-parse --git-path index)" "$index" && '
             'GIT_INDEX_FILE="$index" git add --intent-to-add --all && '
@@ -345,11 +349,11 @@ class RepoWorkspace(Workspace):
         return result.stdout
 
     async def set_git_identity(self) -> None:
-        """Commits in the repo are authored as the operator's bot user, with a
-        prepare-commit-msg hook crediting the GitHub user of the dispatcher's
-        first sign-in. Druks rewrites both before every agent call, so a reused
-        warm host follows the current run's dispatcher. A system dispatch, or a
-        dispatcher with no GitHub sign-in, carries no hook and credits nobody."""
+        """Make the operator's bot user the author of the repo's commits. A
+        prepare-commit-msg hook credits the GitHub user of the dispatcher's first sign-in.
+        Druks writes both again before every agent call. A reused warm host then follows the
+        dispatcher of the current run. A system dispatch, or a dispatcher with no GitHub
+        sign-in, gets no hook and credits nobody."""
         author = await self.github.get_bot_git_author()
         dispatcher = None
         if account_id := current_account_id.get():

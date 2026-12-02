@@ -134,7 +134,7 @@ async def test_prepare_templates_labels_each_module_and_script(monkeypatch):
         "site_builder.workflows:sandboxes/build.sh",
         "site_builder.workflows:sandboxes/preview.sh",
     ]
-    assert all(call.kwargs["base_image"] is None for call in create_template.await_args_list)
+    assert not any(call.kwargs["base_image"] for call in create_template.await_args_list)
 
     create_template.reset_mock()
     await templates.prepare_sandbox_templates(
@@ -363,11 +363,12 @@ async def test_warm_lease_uses_workflow_template(monkeypatch):
         template="template-1",
         identity=None,
         lease_seconds=WORKFLOW_HOST_LEASE_SECONDS,
+        env=None,
     )
 
 
-async def test_ephemeral_lease_uses_workflow_template(monkeypatch):
-    sandbox = Sandbox(setup="sandboxes/setup.sh")
+async def test_ephemeral_lease_uses_workflow_template_and_env(monkeypatch):
+    sandbox = Sandbox(setup="sandboxes/setup.sh", env={"DATABASE_URL": "postgres://localhost"})
     calls = []
     box = SimpleNamespace(id="host-1")
 
@@ -402,6 +403,7 @@ async def test_ephemeral_lease_uses_workflow_template(monkeypatch):
             "template": "template-1",
             "identity": None,
             "lease_seconds": WORKFLOW_HOST_LEASE_SECONDS,
+            "env": {"DATABASE_URL": "postgres://localhost"},
         }
     ]
 

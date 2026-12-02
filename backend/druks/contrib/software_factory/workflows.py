@@ -1,7 +1,6 @@
 import logging
 import time
 from collections.abc import Sequence
-from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -61,12 +60,19 @@ class BuildWorkspace(RepoWorkspace):
         return get_work_root(self.host.ssh_username)
 
     @classmethod
-    async def get_skills(cls, subject: Any) -> tuple[str, ...]:
+    async def get_skills(cls, subject) -> tuple[str, ...]:
         project_repo = await ProjectRepo.get_for_repo(subject.repo, raise_on_missing=True)
         return tuple(project_repo.effective_profile.get("recommended_skills", []))
 
     @classmethod
-    async def get_secrets(cls, subject: Any) -> list[SandboxSecret]:
+    async def get_rig(cls, subject) -> Sandbox | None:
+        project_repo = await ProjectRepo.get_for_repo(subject.repo, raise_on_missing=True)
+        if rig := project_repo.effective_profile.get("rig"):
+            return Sandbox(**rig)
+        return None
+
+    @classmethod
+    async def get_secrets(cls, subject) -> list[SandboxSecret]:
         return [
             SandboxSecret(
                 name=cls.github.slug,
@@ -77,7 +83,7 @@ class BuildWorkspace(RepoWorkspace):
         ]
 
     @classmethod
-    async def get_mcp_servers(cls, subject: Any) -> tuple[SandboxMcpServer, ...]:
+    async def get_mcp_servers(cls, subject) -> tuple[SandboxMcpServer, ...]:
         github = SandboxMcpServer(
             name=GITHUB_MCP_NAME,
             url=GITHUB_MCP_URL,
@@ -94,7 +100,7 @@ class BuildWorkspace(RepoWorkspace):
         await self.host.exec(["mkdir", "-p", related_root], timeout=10.0)
         await super().prepare()
 
-    def get_agent_run_kwargs(self, **kwargs: Any) -> dict[str, Any]:
+    def get_agent_run_kwargs(self, **kwargs) -> dict:
         # Never the repo cwd. Claude hangs with no output on ``--add-dir <cwd>``.
         kwargs = super().get_agent_run_kwargs(**kwargs)
         kwargs["add_dirs"] = (get_related_root(self.host.ssh_username),)
@@ -151,7 +157,7 @@ class Build(Workflow):
     @classmethod
     async def dispatch(cls, *, ticket: dict) -> str:
         # A ticket at the trigger status, or an agent's start, opens a build. An active
-        # build announces nothing again, so the ticket takes its status here.
+        # build announces nothing again. The ticket takes its status here.
         item = await WorkItem.get_for_ticket_key(
             source=ticket["source"], ticket_key=ticket["identifier"]
         )
@@ -211,8 +217,8 @@ class Build(Workflow):
     ) -> dict[str, str | int] | None:
         """Return the pull request that the build delivered. A build that delivers none
         returns nothing."""
-        # Steps read the policy, the profile, the settings, and the blockers, so replay
-        # reuses them.
+        # Steps read the policy, the profile, the settings, and the blockers. A replay
+        # then reuses what they read.
         resolved = await self._load_policy_and_profile()
         self._policy = RepoPolicy.model_validate(resolved["policy"])
         self._profile = resolved["profile"]
@@ -243,9 +249,7 @@ class Build(Workflow):
         requested_changes: Sequence[str] = (),
         new_tickets: Sequence[str] = (),
     ) -> None:
-        """Show the status of the build: the ticket, the steps with ``step`` in progress,
-        the changes that a person requested, the tickets that a split created, what Druks
-        does next, and the links to the pull request and the ticket."""
+        """Show the status of the build, with ``step`` in progress."""
         work_item = await self.subject
         # A build that divided its ticket does no step after the plan.
         steps = BUILD_STEPS[:1] if new_tickets else BUILD_STEPS
@@ -276,7 +280,7 @@ class Build(Workflow):
             blocks.append(ui.Link("Ticket", url=work_item.ticket_url))
         await self.report(blocks)
 
-    async def get_prompt_context(self, **context: Any) -> dict[str, Any]:
+    async def get_prompt_context(self, **context) -> dict:
         work_item = await self.subject
         project_repo = await ProjectRepo.get_for_repo(work_item.repo, raise_on_missing=True)
         endpoint = get_settings().urls.endpoint.rstrip("/")
@@ -306,7 +310,7 @@ class Build(Workflow):
         }
 
     @step
-    async def _load_policy_and_profile(self) -> dict[str, Any]:
+    async def _load_policy_and_profile(self) -> dict:
         repo = (await self.subject).repo
         policy = await RepoPolicy.resolve(repo)
         project_repo = await ProjectRepo.get_for_repo(repo, raise_on_missing=True)
@@ -336,7 +340,7 @@ class Build(Workflow):
         return blockers
 
     async def _plan_phase(self) -> bool:
-        """Return True when the plan is approved for implementation."""
+        """Return True when the machine reviewer or a person approves the plan."""
         plan_gate = self._policy.plan_approval_gate(self._settings.plan_gate)
         answered_questions: list[dict[str, str]] = []
         operator_note = ""
@@ -352,17 +356,17 @@ class Build(Workflow):
                 reviewer_notes=critique,
             )
             # The planner could not read the ticket or the repo. No review can fix missing
-            # access, so the run fails here with the planner's reason.
+            # access. The run fails here with the planner's reason.
             if plan.status == "blocked":
                 raise FatalError(plan.plan_markdown)
-            # Only the Linear planner is asked for a split, and only Linear can write one.
+            # Druks asks only the Linear planner for a split. Only Linear can write one.
             if plan.tickets and (await self.subject).source != "linear":
                 raise FatalError(
-                    "The planner proposed a split, but only a Linear ticket can split. Move the "
-                    "ticket to the trigger status again for a new plan."
+                    "The planner proposed a split. Druks refuses it, because only a Linear ticket "
+                    "can split. Move the ticket to the trigger status again for a new plan."
                 )
             critique = ""
-            # A split writes tickets to the tracker, so only a person approves it.
+            # A split writes tickets to the tracker. Only a person approves it.
             if not plan.questions and not plan.tickets:
                 if plan_gate != "human" and not reviewed:
                     # The machine reviewer gets one pass per run. A critique goes into
@@ -382,7 +386,7 @@ class Build(Workflow):
                         return True
                 elif plan_gate == "machine":
                     return True
-            # Druks says what the build waits for, so this report has no message.
+            # Druks says what the build waits for. This report has no message of its own.
             await self._report_step("Plan", requested_changes=requested_changes)
             operator_reply = await self.review(questions=plan.questions)
             if plan.is_confirmed_by(operator_reply):
@@ -398,16 +402,15 @@ class Build(Workflow):
 
     @step
     async def _split(self) -> dict[str, str]:
-        """Create the approved tickets under the spike with their "blocked by" links, then
-        put the spike at rest: the tickets carry the work now. Return the key of each new
-        ticket by its repo."""
+        """Create the approved tickets under the spike, then put the spike at rest, because
+        the tickets now carry the work. Return the key of each new ticket by its repo."""
         spike = await self.subject
         tickets = self.journal.plan.tickets
         async with await SoftwareFactory.get_tracker() as tracker:
             parent = await tracker.get_ticket(spike.ticket_key)
             keys = {}
             for ticket in tickets:
-                # A repo's name routes a ticket to it, so the label is the name after the owner.
+                # A repo's name routes a ticket to it. The label is the name after the owner.
                 keys[ticket.repo] = await tracker.create_ticket(
                     f"{spike.source}:{spike.ticket_key}:{ticket.repo}",
                     team=parent["team"],
@@ -439,8 +442,8 @@ class Build(Workflow):
             can_revise = (
                 self.journal.implementation_revision < self._settings.max_implementation_revisions
             )
-            # The implementer pushes nothing when no red check is its diff's, and CI on
-            # that head has already been read.
+            # The implementer pushes nothing when no red check comes from its diff. Druks
+            # has already read CI on that head.
             if not previous_delivery or delivery.head_sha != previous_delivery.head_sha:
                 await self._report_step(
                     "Draft pull request", message="Druks waits for CI on the pull request."
@@ -452,13 +455,13 @@ class Build(Workflow):
             review = await self._review_work()
             if review.decision == "request_changes" and can_revise:
                 continue
-            # Druks says what the build waits for, so this report has no message.
+            # Druks says what the build waits for. This report has no message of its own.
             await self._report_step("Review")
             if await self._work_gate():
                 return
 
     async def _wait_for_ci(self, head_sha: str) -> CiReport:
-        """Wait until CI has finished on ``head_sha``, and return its verdict."""
+        """Wait until CI finishes on ``head_sha``. Return its verdict."""
         started_at = await self._now()
         while not (ci_report := await self._read_ci(head_sha, started_at)):
             await self.sleep(CI_POLL_SECONDS, label="Waiting for CI", until="check.completed")
@@ -469,8 +472,8 @@ class Build(Workflow):
     async def _now(self) -> float:
         return time.time()
 
-    # The read runs about once a minute for up to an hour, so it rides out a short
-    # network error.
+    # The read runs about once a minute for up to an hour. It rides out a short network
+    # error.
     @step(retries=3)
     async def _read_ci(self, head_sha: str, started_at: float) -> CiReport | None:
         """CI's verdict on ``head_sha``, or None while it can still change."""
@@ -485,7 +488,7 @@ class Build(Workflow):
 
     async def _review_work(self) -> ReviewReport:
         """Hand the pull request to the standalone review and wait for its decision."""
-        # The body starts the child run, so a replay gets back the review it started.
+        # The body starts the child run. A replay then gets back the review that it started.
         await PullRequestReview.dispatch(
             repo=(await self.subject).repo, pr_number=self.pr_number, account=self.account
         )
@@ -518,7 +521,7 @@ class Build(Workflow):
         if decision.action == "merged":
             return True
         if decision.action == "approve":
-            # A person's approval stands over CI, and GitHub merges no draft.
+            # A person's approval stands over CI. GitHub merges no draft.
             if self._policy.on_approval == "merge":
                 await self._clear_draft()
             return await self._approved_work()
@@ -555,19 +558,19 @@ class Build(Workflow):
         return await self._work_gate()
 
     # Body code, never @step. The agent calls inside memoize themselves and write the
-    # journal. On replay a @step would skip them, and the journal would stay empty.
+    # journal. A @step skips them on replay, which leaves the journal empty.
     async def implement(self) -> ImplementationOutput:
         delivery = await SoftwareFactory.implement()
         # The implementer found a contradiction in the binding requirements and stopped.
-        # The run fails with that reason, so the dashboard shows it.
+        # The run fails with that reason, which the dashboard then shows.
         if delivery.status == "needs_clarification":
             raise FatalError(f"implementation needs clarification: {delivery.summary}")
         return delivery
 
     @step
     async def _create_branch(self) -> None:
-        # Replay keeps the branch: GitHub holds it, and a second pass would create the
-        # next number.
+        # GitHub holds the branch. A second create on replay makes a branch with the next
+        # number.
         await (await self.subject).create_branch()
 
     @step
@@ -578,7 +581,7 @@ class Build(Workflow):
         return await github.merge_when_ready(repo, self.pr_number)
 
     # The PR comes from the first delivery. Before it, this is None. Rework deliveries
-    # reuse the PR, so a later delivery with another value must not change this read.
+    # reuse the PR. A later delivery with another value must not change this read.
     @property
     def pr_number(self) -> int | None:
         implementations = self.journal.implementations
@@ -597,7 +600,7 @@ class Build(Workflow):
                 await github.request_pull_request_reviewers(repo, self.pr_number, [login])
             except Exception:  # noqa: BLE001 — a missed ping must not fail the park
                 logger.warning(
-                    "could not request review from %s on %s#%s",
+                    "Could not request review from %s on %s#%s.",
                     login,
                     repo,
                     self.pr_number,
@@ -638,13 +641,13 @@ class Profile(Workflow):
         else:
             profile = await SoftwareFactory.repo_profiler(repo=project_repo.full_name)
             baseline = profile["baseline"]
-            # A purpose someone typed stays. Someone can save one while the profiler runs,
-            # so read it again.
+            # A purpose that someone typed stays. Someone can save one while the profiler
+            # runs. The refresh reads it again.
             await db_session().refresh(project_repo, ["purpose"])
             if not project_repo.purpose:
                 project_repo.purpose = profile["purpose"]
-            # A skill can be disabled after the prompt renders, so read the enabled
-            # skills again.
+            # Someone can disable a skill after the prompt renders. The filter reads the
+            # enabled skills again.
             enabled = {skill.name for skill in await Skill.list_enabled(db_session())}
             baseline["recommended_skills"] = [
                 name for name in baseline["recommended_skills"] if name in enabled
@@ -656,25 +659,23 @@ class Profile(Workflow):
             effective["verification"] = policy.verification.get_commands(
                 detected=baseline.get("verification") or {}
             )
-        if environment := policy.environment:
+        if rig := policy.rig:
             repo = project_repo.full_name
-            scripts = {
-                path: await fetch_file(repo=repo, path=path)
-                for path in (environment.setup, environment.start)
-                if path
-            }
-            if missing := [path for path, script in scripts.items() if not script]:
+            if not (script := await fetch_file(repo=repo, path=rig.setup)):
                 raise AppConfigError(
-                    f"{repo} has no {missing[0]} in its default branch. Add the script, or "
-                    "remove it from `environment` in .druks/software_factory/config.yml."
+                    f"{repo} has no {rig.setup} in its default branch. Add the script, or "
+                    "remove `rig` from .druks/software_factory/config.yml."
                 )
-            template = await Sandbox(
-                setup=environment.setup, script=scripts[environment.setup]
-            ).build(label=f"{repo}:{environment.setup}")
-            effective["environment_template"] = template.id
+            # The setup script comes from the default branch and stays in the profile. A pull
+            # request then cannot change the image of the rig that its own build uses.
+            sandbox = {"setup": rig.setup, "script": script, "env": dict(rig.env)}
+            if rig.size:
+                sandbox |= {"cpu": rig.size.cpu, "memory_gb": rig.size.memory_gb}
+            await Sandbox(**sandbox).build(label=f"{repo}:{rig.setup}")
+            effective["rig"] = sandbox
         await project_repo.set_profile(baseline=baseline, effective=effective)
 
-    async def get_prompt_context(self, **context: Any) -> dict[str, Any]:
+    async def get_prompt_context(self, **context) -> dict:
         return {
             "repo": (await ProjectRepo.get_or_none(id=self.input.repo_id)).full_name,
             "skills_catalog": [
@@ -689,8 +690,8 @@ class ReviewWorkspace(RepoWorkspace):
     # A checkout of the default branch, with room beside it for siblings. The reviewer
     # checks out the PR itself. The add_dirs grant needs the directory to exist.
     @classmethod
-    async def get_secrets(cls, subject: Any) -> list[SandboxSecret]:
-        # The review is authored under the review actor's identity.
+    async def get_secrets(cls, subject) -> list[SandboxSecret]:
+        # The review goes out under the review actor's identity.
         actor = await get_review_actor()
         return [
             SandboxSecret(
@@ -702,7 +703,7 @@ class ReviewWorkspace(RepoWorkspace):
         ]
 
     @classmethod
-    async def get_mcp_servers(cls, subject: Any) -> tuple[SandboxMcpServer, ...]:
+    async def get_mcp_servers(cls, subject) -> tuple[SandboxMcpServer, ...]:
         actor = await get_review_actor()
         return (
             SandboxMcpServer(
@@ -721,7 +722,7 @@ class ReviewWorkspace(RepoWorkspace):
         await self.host.exec(["mkdir", "-p", self.related_root], timeout=10.0)
         await super().prepare()
 
-    def get_agent_run_kwargs(self, **kwargs: Any) -> dict[str, Any]:
+    def get_agent_run_kwargs(self, **kwargs) -> dict:
         kwargs = super().get_agent_run_kwargs(**kwargs)
         kwargs["add_dirs"] = (self.related_root,)
         return kwargs
@@ -745,14 +746,14 @@ class PullRequestReview(Workflow):
         )
 
     async def run_multistep(self, note: str = "") -> ReviewReport:
-        # The finished event carries this, so a build waiting on the review reads it there.
+        # The finished event carries this. A build that waits on the review reads it there.
         return await SoftwareFactory.review_pull_request()
 
-    async def get_prompt_context(self, **context: Any) -> dict[str, Any]:
+    async def get_prompt_context(self, **context) -> dict:
         project_repo = await ProjectRepo.get_for_repo(
             (await self.subject).repo, raise_on_missing=True
         )
-        # The reviewer writes on GitHub, so the requester goes by their GitHub login.
+        # The reviewer writes on GitHub. The requester goes by their GitHub login there.
         sign_ins = await Github.list_for_account(self.account.id)
         requested_by = sign_ins[0].identity["login"] if sign_ins else self.account.username
         return {

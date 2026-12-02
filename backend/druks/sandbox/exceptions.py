@@ -1,8 +1,10 @@
+from druks.api.exceptions import AgentApiError
 from druks.exceptions import DruksError
 
 
 class SandboxError(DruksError):
-    """Base for everything ``druks.sandbox`` raises out of its layer."""
+    """Base for everything ``druks.sandbox`` raises out of its layer, except the refusals of
+    the rig tool. Those are wire errors of the agent surface."""
 
 
 class SandboxDownloadError(SandboxError):
@@ -26,13 +28,8 @@ class TemplateUnavailable(SandboxError):
 
 
 class SandboxUnreachable(SandboxError):
-    """The SSH connection to the VM cannot be (re-)established.
-
-    Raised by the runner's tail loop after exhausting the reconnect
-    window. Callers should treat this as terminal for the affected
-    run — the orchestrator marks it ABANDONED and either reaps the
-    host or leaves it for housekeeping.
-    """
+    """SSH cannot reach the VM again. The runner's tail loop raises it at the end of its
+    reconnect window, which ends the run."""
 
 
 class ExecFailed(SandboxError):
@@ -50,16 +47,35 @@ class StaleSecretError(SandboxError):
 
 
 class HostGone(SandboxError):
-    """The provider says this host no longer exists.
+    """The provider says that the host no longer exists, which no retry heals.
+    ``Client.attach`` raises it for a host id that Druks still holds."""
 
-    Raised by :meth:`druks.sandbox.client.Client.attach` when the sandbox
-    SDK returns ``SandboxNotFoundError`` for a host id Druks still has
-    a stale reference to (typically on agent_calls.sandbox_host_id).
-    The caller should drop the dead host_id and either re-acquire
-    (PR-scoped path) or surface this as a run failure (ephemeral path).
 
-    Distinct from :class:`SandboxUnreachable` — that's "I can't reach
-    the VM via SSH but the provider thinks it's there"; this is "the
-    provider has told me the VM is gone". ``SandboxUnreachable`` may
-    self-heal on retry, ``HostGone`` requires re-provisioning.
-    """
+class AgentRigGoneError(AgentApiError):
+    """No running call holds the key, or the box or the rig is gone."""
+
+    status_code = 410
+    code = "RIG_GONE"
+    retryable = True
+
+    def __init__(self) -> None:
+        super().__init__("The rig is gone. Call provision_rig again to get a new one.")
+
+
+class RigUnavailableError(AgentApiError):
+    """Drukbox has no free machine for the rig, or it failed."""
+
+    status_code = 503
+    code = "RIG_UNAVAILABLE"
+    retryable = True
+
+    def __init__(self) -> None:
+        super().__init__("No rig is available now. Call provision_rig again in a few minutes.")
+
+
+class RigBindError(AgentApiError):
+    """A step that binds a call's box to the rig failed on one of the two boxes."""
+
+    status_code = 502
+    code = "RIG_BIND_FAILED"
+    retryable = True

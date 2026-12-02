@@ -14,13 +14,13 @@ from druks.mcp.server import _TOOL_TAGS
 from druks.registry import iter_apps
 from fastapi.routing import APIRoute, _IncludedRouter
 
-# Every /api path allowed to skip the identity gate; additions are deliberate.
+# Every /api path that can skip the identity gate. Each addition is deliberate.
 EXEMPT_API_PATHS = {
     "/api/secrets/{identity_id}/{name}",  # a box's identity bearer, nothing else
     "/api/{path:path}",  # the JSON-404 catch-all
 }
 
-# Capability management admits the session identity only — never a PAT.
+# Capability management admits only the session identity, never a PAT.
 SESSION_ONLY_API_ROUTES = {
     ("POST", "/api/chat/conversations"),
     ("GET", "/api/chat/conversations/{conversation_id}"),
@@ -131,6 +131,7 @@ TOKEN_WRITE_API_ROUTES = {
     ("POST", "/api/mcp-servers/{name}/connect/me"),
     ("PUT", "/api/mcp-servers/{name}/headers/me"),
     ("POST", "/api/notifications/read"),
+    ("POST", "/api/rig/provision"),
     ("POST", "/api/runs/{run}/cancel"),
     ("POST", "/api/runs/{run}/resume"),
     ("POST", "/api/runs/{run}/retry"),
@@ -140,8 +141,8 @@ TOKEN_WRITE_API_ROUTES = {
     ("PATCH", "/api/settings/personal"),
 }
 
-# Session-gated routes that also sit behind their router's identity gate —
-# the route-level session dependency is the stricter of the two.
+# Session-gated routes that also sit behind the identity gate of their router. The
+# session dependency of the route is the stricter of the two.
 DUAL_GATED_API_PATHS = {
     "/api/chat/conversations",
     "/api/chat/conversations/{conversation_id}",
@@ -172,8 +173,8 @@ DUAL_GATED_API_PATHS = {
 
 
 def _walk(routes):
-    # FastAPI 0.139 defers include_router into _IncludedRouter nodes; only
-    # effective_candidates() shows the include-time dependencies (the gate).
+    # FastAPI 0.139 defers include_router into _IncludedRouter nodes. Only
+    # effective_candidates() shows the include-time dependencies, such as the gate.
     for route in routes:
         if isinstance(route, _IncludedRouter):
             yield from _walk(route.effective_candidates())
@@ -222,14 +223,14 @@ def test_every_internal_api_route_sits_behind_the_identity_gate(api_routes):
         and not _gated_by(route, current_account)
     ]
     assert unguarded == []
-    # The sweep only covers the stream families if they exist; pin that.
+    # The sweep covers the stream families only if they exist. The test pins them.
     paths = {route.path for route in api_routes}
     assert "/api/events/stream" in paths
     assert any(path.endswith("/transcripts/{call_id}/stream") for path in paths)
 
 
 def test_the_exemptions_are_exactly_the_enumerated_ones(api_routes):
-    # The other direction: nothing exempt or outside /api carries the gate.
+    # The other direction. Nothing exempt or outside /api carries the gate.
     for route in api_routes:
         if route.path in EXEMPT_API_PATHS or not route.path.startswith("/api/"):
             assert not _gated_by(route, current_account), route.path

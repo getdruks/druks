@@ -39,11 +39,21 @@ class Summarize(Workflow):
         return await cls.start(subject=note)
 
 
+class SurveyWorkspace(RepoWorkspace):
+    """The repository, and a rig for its heavy commands."""
+
+    rig = Sandbox(setup="sandboxes/setup.sh", cpu=4, memory_gb=8)
+
+    @classmethod
+    async def get_rig(cls, subject):
+        return cls.rig
+
+
 class Survey(Workflow):
     """Reads one repository, cloned into the VM by the workspace, and writes its gist."""
 
     subject = Repository
-    workspace_class = RepoWorkspace
+    workspace_class = SurveyWorkspace
 
     async def run(self) -> None:
         repository = await self.subject

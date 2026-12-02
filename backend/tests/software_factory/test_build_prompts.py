@@ -13,7 +13,7 @@ from druks.contrib.software_factory.contracts import (
 from druks.contrib.software_factory.enums import HumanFeedbackAction
 from druks.contrib.software_factory.journal import BuildJournal
 from druks.contrib.software_factory.models import Project, ProjectRepo
-from druks.contrib.software_factory.policy import RepoPolicy
+from druks.contrib.software_factory.policy import RepoPolicy, Rig
 from druks.contrib.software_factory.prompt_context import BuildPromptContext
 from druks.prompts import render_prompt
 from druks.workflows import FatalError
@@ -33,8 +33,8 @@ _CALL_KWARGS = {
 
 
 def _build() -> SimpleNamespace:
-    """A stand-in BuildPromptContext exposing the fields the templates read —
-    identity facts faked, the journal real and empty."""
+    """A stand-in BuildPromptContext with the fields that the templates read. The identity
+    facts are fake. The journal is real and empty."""
     return SimpleNamespace(
         repo="acme/widget",
         work_item_url="https://druks.test/work-items/1",
@@ -140,6 +140,17 @@ async def test_verification_profile_renders_ci_provenance_per_command():
         "**Tests:**",
         "- `pytest`",
     ]
+
+
+async def test_the_rig_lines_run_the_start_script_then_the_tests_on_the_latest_work():
+    folder = ".druks/software_factory"
+    policy = RepoPolicy(rig=Rig(setup=f"{folder}/setup.sh", start=f"{folder}/start.sh"))
+
+    block = await policy.verification_block(profile={}, repo=None)
+
+    # The rig holds no work until a push. `~/rig run` copies the latest work first.
+    assert f"After each call of `provision_rig`, run `~/rig run 'sh {folder}/start.sh'`" in block
+    assert "with `~/rig run '<command>'`" in block
 
 
 async def test_implement_prompt_renders_the_prior_review():
@@ -250,18 +261,17 @@ async def test_only_a_linear_planner_proposes_a_split():
     assert "`blocked_by`" not in prompts["github"]
 
 
-def test_build_prompt_context_covers_template_attrs():
-    # Every build prompt reads build.<attr>; assert BuildPromptContext carries them
-    # all, so a template ref can never outrun the context contract.
+def test_build_prompt_context_covers_template_attributes():
+    # Every build prompt reads build.<attribute>. BuildPromptContext must carry each one.
+    # A template reference then never outruns the context contract.
     prompts_dir = Path(software_factory.__file__).parent / "templates/build"
     templates = sorted(prompts_dir.glob("*.md"))
     assert templates, f"no build prompts under {prompts_dir}"
-    attrs: set[str] = set()
+    attributes: set[str] = set()
     for template in templates:
-        attrs |= set(re.findall(r"\bbuild\.([a-z_]+)", template.read_text()))
-    fields = set(BuildPromptContext.__dataclass_fields__)
-    missing = sorted(a for a in attrs if a not in fields)
-    assert not missing, f"BuildPromptContext missing template attrs: {missing}"
+        attributes |= set(re.findall(r"\bbuild\.([a-z_]+)", template.read_text()))
+    missing = sorted(attributes - set(BuildPromptContext.__dataclass_fields__))
+    assert not missing, f"BuildPromptContext misses template attributes: {missing}"
 
 
 async def test_get_for_repo_returns_the_repo(druks_db):
@@ -271,8 +281,8 @@ async def test_get_for_repo_returns_the_repo(druks_db):
 
 
 async def test_get_for_repo_raises_when_the_repo_was_transferred(druks_db):
-    # Registered under the new name; a run still holding the old name must fail
-    # with the reason, not an opaque NoneType crash.
+    # Druks knows the repo under its new name. A run that still holds the old name must
+    # fail with the reason, never with an opaque NoneType crash.
     project = await Project.create(name="czpython/druks")
     await ProjectRepo.create(project_id=project.id, full_name="czpython/druks")
     with pytest.raises(FatalError, match="renamed or transferred"):

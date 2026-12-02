@@ -231,9 +231,14 @@ not name provider images.
 A script that is not a file beside a module, such as one that a repository
 holds, goes in `script`: `Sandbox(setup=".druks/night_watch/setup.sh",
 script=text)`. `setup` then names where the script came from.
-`await sandbox.build(label=...)` returns the template, and the run waits in the
+`await sandbox.build(label=...)` returns the template. The run waits in the
 sandbox-building phase while Drukbox builds it. A build that fails raises
 `TemplateUnavailable`.
+
+`env` sets variables when the box boots, as in `Sandbox(setup="sandboxes/build.sh",
+env={"NODE_ENV": "test"})`. Its values are not secrets. The agent's box has the same size
+for every workflow. Thus, Druks refuses a workflow whose sandbox sets `cpu` or
+`memory_gb`. Only a [rig](#give-an-instruction-a-rig) takes a size.
 
 Use provider idempotency keys for writes. An interrupted operation can run again.
 DBOS reuses completed checkpoints on recovery. Keep decisions in replayable
@@ -576,19 +581,19 @@ It refuses a call that has no login, before any sandbox work. Then it
 provisions or attaches a sandbox, runs the CLI, validates the structured
 output, and records the call.
 
-A workflow can call an instruction more than once in a run, for example to send
-a review's findings back to the agent that wrote the change. Each later call is
-the next round of the same task, so the agent continues the conversation of the
-call before it: Druks sends the rendered prompt as its next message. The agent
-still has what it read and did in the earlier calls. Druks keeps the session of
-each call that finished, so the later call works on any sandbox, and it records
-only its own cost.
+A workflow can call an instruction more than once in a run. For example, it can
+send the findings of a review back to the agent that wrote the change. Each later
+call is the next round of the same task. The agent continues the conversation of
+the call before it. Druks sends the rendered prompt as its next message. The
+agent still has what it read and did in the earlier calls. Druks keeps the
+session of each call that finished. Thus, the later call works on any sandbox.
+The later call records only its own cost.
 
-Druks prepares the workspace before every call, so keep work that must stay in
-a place that the preparation does not reset, such as a pushed branch. Write the
-prompt so that it holds for every round and for a call that cannot continue:
-only Claude Code keeps a session, and with another CLI every call starts a new
-one. To give work a conversation of its own, start it as its own run.
+Druks prepares the workspace before every call. Keep work that must stay in a
+place that the preparation does not reset, such as a pushed branch. Write the
+prompt so that it holds for every round and for a call that cannot continue.
+Only Claude Code keeps a session. With another CLI, every call starts a new one.
+To give work a conversation of its own, start it as its own run.
 
 Override `InstructionOutput.to_result()` to map
 the strict output contract to a domain value. Override `to_artifact()` to
@@ -1217,6 +1222,73 @@ starts no browser. An interrupted call borrows the browser again. The call gets
 prompt context only. Druks opens no page for it. `BrowserClient.PINCHTAB` is the
 only client that an instruction can use.
 
+### Give an instruction a rig
+
+A rig is a second, bigger box. An agent asks for it when it must run a heavy command,
+such as a test suite. The agent's own box keeps the same size for every workflow. The
+workspace says which rig a subject has. The instruction says that its agent can ask for
+it:
+
+```python
+from druks.apps import App
+from druks.sandbox import Sandbox
+from druks.workflows import Instruction, InstructionOutput
+from druks.workspaces import RepoWorkspace
+
+
+class Fix(InstructionOutput):
+    summary: str
+
+
+class NightWatchWorkspace(RepoWorkspace):
+    rig = Sandbox(setup="sandboxes/rig.sh", cpu=8, memory_gb=16)
+
+    @classmethod
+    async def get_rig(cls, subject):
+        return cls.rig
+
+
+class NightWatch(App):
+    name = "night_watch"
+
+    fix = Instruction(prompt="night_watch/fix.md", contract=Fix, allow_rig=True)
+```
+
+`get_rig` returns a `Sandbox`, or `None` for a subject with no rig. `setup`, `script`, and
+`env` work as they do for a workflow's sandbox. Druks builds the image when a call with
+`allow_rig=True` starts, once for each version of the script. `cpu` and `memory_gb` set
+the size of the rig.
+
+The call gets the tool `provision_rig`. Druks creates the rig when the agent calls the
+tool, not before. A run has one rig at most. One call of a run can use it at a time.
+Druks then binds the agent's box to the rig. The rig holds no work until the agent copies
+it there. The prompt tells the agent when to use the rig, and what to start on it first:
+
+```markdown
+Call provision_rig. Start the database with `~/rig run 'docker compose up -d'`. Then run
+the test suite with `~/rig run 'make test'`.
+```
+
+On its own box the agent has `ssh rig '<command>'` and three commands that copy work:
+
+- `~/rig push` sends the repository to the rig, uncommitted and untracked files included.
+- `~/rig pull` brings back the files that a command changed.
+- `~/rig run '<command>'` pushes, runs the command on the rig, and pulls.
+
+Ignored files stay where they are. Thus, the caches that a command builds stay on the
+rig. On the rig, the repository is one commit at a detached `HEAD`, with no history and
+no tags.
+
+The rig holds none of the workspace's secrets. It can open no connection to the agent's
+box. The agent can run any command on the rig. Thus, the prompt's list of commands is
+advice. Druks removes the rig when the run waits at a gate or a sleep, and when the run
+ends.
+
+Both boxes download the pinned `tailcat` release from GitHub for the tunnel. The first
+contact between them goes through Tailscale's public relays. A box thus needs outbound
+internet access. It also needs `curl`, `git`, `jq`, and `ssh`, which the platform images
+have.
+
 ## Wait for input
 
 The gate fields form the reply schema. `name` fixes the durable gate identity.
@@ -1290,10 +1362,10 @@ reply = await self.review(
 )
 ```
 
-The dashboard draws the blocks as a page draws them. Slack draws the facts,
-metrics, dividers, links, tables, charts, progress steps, timelines, images,
-image galleries, cards, sections, columns, and stacks of an approval with its
-own blocks. It shows the other blocks as their
+The dashboard draws the blocks as a page draws them. Slack draws some blocks of
+an approval with its own blocks. These are the facts, metrics, dividers, links,
+tables, charts, progress steps, timelines, images, image galleries, cards,
+sections, columns, and stacks. Slack shows the other blocks as their
 [text forms](druks-ui.md#text-forms). See
 [Approvals in Slack](druks-ui.md#approvals-in-slack).
 
@@ -1471,12 +1543,12 @@ post the message a second time.
   direct message of that chat.
 - A workflow that a web chat started shows its status in that conversation on the
   Chat page, at the place where the workflow started. Each report replaces the
-  status there, and the status stays after the workflow ends or fails. The page
+  status there. The status stays after the workflow ends or fails. The page
   reads the status again every two seconds. A workflow that does not report shows
   only a line below the messages while it is active. See
   [Read replies and tool calls](chat.md#read-replies-and-tool-calls).
 - A workflow that no chat started shows its status where its account's
-  notifications go: the Slack channel that its account chose, else the
+  notifications go. That is the Slack channel that its account chose, else the
   account's direct message. See [Notifications](configuration.md#notifications).
 - A web chat keeps the status in Druks. So does a chat on a channel that cannot
   edit a message, such as WhatsApp. So does an account with no Slack channel and
@@ -1982,8 +2054,8 @@ uv run druks makemigrations night_watch -m "add reports"
 uv run druks init-db
 ```
 
-Druks scopes autogeneration to the table prefix, names the revisions
-`night_watch_0001`, `night_watch_0002`, and so on, and writes the version to
+Druks scopes autogeneration to the table prefix. It names the revisions
+`night_watch_0001`, `night_watch_0002`, and so on. It writes the version to
 `alembic_version_night_watch`. Never write a revision manually. The one change
 that Alembic does not detect is a new member of an enum. That change needs one
 `drop_constraint` and one `create_check_constraint`.

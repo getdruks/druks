@@ -196,6 +196,9 @@ for argument; do case "$argument" in
   POST) method=POST ;;
   *"/session?"*) echo '{"id": "ses-1"}'; exit 0 ;;
   *"/children") cat "$DRUKS_RUN_DIR/children.answer"; exit 0 ;;
+  *"/message") if [ "$method" = GET ]; then
+    id=${argument%/message}; printf '[{"info": {"sessionID": "%s"}}]' "${id##*/}"; exit 0
+  fi ;;
   @*) cat "${argument#@}" >> "$DRUKS_RUN_DIR/sent.jsonl" ;;
 esac; done
 if [ "$method" = GET ]; then cat "$DRUKS_RUN_DIR/session.answer"; exit 0; fi
@@ -294,6 +297,15 @@ async def test_the_wrapper_sends_each_turn_without_node(tmp_path: Path) -> None:
             "cache_creation_tokens": 22,
         },
     }
+
+
+async def test_the_wrapper_saves_the_messages_of_the_session_and_of_its_subagents(
+    tmp_path: Path,
+) -> None:
+    await _run_wrapper(tmp_path, message=_response(structured={}), message_status=0)
+
+    lines = (tmp_path / "run" / "messages.jsonl").read_text().splitlines()
+    assert [json.loads(line)["info"]["sessionID"] for line in lines] == ["ses-1", "ses-2"]
 
 
 async def test_the_wrapper_records_the_spend_of_a_call_that_hits_the_deadline(

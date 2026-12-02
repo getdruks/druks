@@ -30,8 +30,8 @@ logger = logging.getLogger(__name__)
 
 
 async def check_tracker_identity() -> CheckResult:
-    """Whether the selected tracker is connected. No tracker is a choice, and a
-    selected tracker that is not connected is pending setup."""
+    """Whether the selected tracker is connected. No tracker is a choice. A selected
+    tracker that is not connected waits for setup."""
     settings = await SoftwareFactory.settings()
     if settings.tracker == "none":
         return CheckResult(name="tracker", ok=True, detail="trackerless by choice")
@@ -40,7 +40,7 @@ async def check_tracker_identity() -> CheckResult:
     service = {
         "linear": services.Linear,
         "jira": services.Jira,
-        # The GitHub tracker acts as the operator App, so it needs no credential of its own.
+        # The GitHub tracker acts as the operator App. It needs no credential of its own.
         "github": services.Github,
     }[settings.tracker]
     if await service.is_connected():
@@ -49,8 +49,8 @@ async def check_tracker_identity() -> CheckResult:
         name="tracker",
         ok=False,
         pending=True,
-        detail=f"tracker is {settings.tracker} but it is not connected — "
-        "connect it in Settings → Connections → Services.",
+        detail=f"The tracker is {settings.tracker}, which is not connected. "
+        "Connect it in Settings → Connections → Services.",
     )
 
 
@@ -66,15 +66,15 @@ async def list_tracker_status_choices() -> list[dict[str, str]]:
 
 
 async def check_review_identity() -> CheckResult:
-    """Connected or not, both healthy: no reviewer is comment mode by design."""
+    """Healthy, connected or not. No reviewer means comment mode, by design."""
     if await GithubReviewer.is_connected():
         return CheckResult(
             name="review_identity",
             ok=True,
-            detail="connected — reviews approve as the reviewer App",
+            detail="Connected. Reviews approve as the reviewer App.",
         )
     return CheckResult(
-        name="review_identity", ok=True, detail="unset — reviews publish as operator comments"
+        name="review_identity", ok=True, detail="Unset. Reviews publish as operator comments."
     )
 
 
@@ -84,7 +84,7 @@ class SoftwareFactory(App):
     prefix_tables = False
     icon = "factory"
     description = (
-        "Turns a ticket into a pull request — it plans the change, builds it, and "
+        "Turns a ticket into a pull request. It plans the change, builds it, and "
         "gates on you before shipping. Reviews a pull request when asked."
     )
     # The factory comments on a ticket and moves it as the person who signed in to Linear.
@@ -136,7 +136,7 @@ class SoftwareFactory(App):
         resting_status: Annotated[str, Choices(list_tracker_status_choices)] = Field(
             default="Backlog",
             title="Resting status",
-            description="The status of a ticket after druks stops work on it. "
+            description="The status of a ticket after Druks stops work on it. "
             "Empty leaves the ticket where it is.",
             json_schema_extra={
                 "section": "Statuses",
@@ -145,9 +145,9 @@ class SoftwareFactory(App):
         )
 
         def clean(self) -> dict[str, str]:
-            # A cancel writes the resting status, and the trigger status opens a build,
-            # so the same status would restart every build an operator stops.
-            # The druks and none trackers hide both fields and read neither.
+            # A cancel writes the resting status. The trigger status opens a build. One
+            # status for both restarts every build that an operator stops. The druks and
+            # none trackers hide both fields and read neither.
             if (
                 self.tracker in ("linear", "jira", "github")
                 and self.resting_status
@@ -213,6 +213,7 @@ class SoftwareFactory(App):
         description="plan → diff, in a drukbox",
         prompt="software_factory/build/implement.md",
         contract=ImplementationOutput,
+        allow_rig=True,
     )
     triage_human_feedback = Instruction(
         description="routes a human's PR feedback back into the workflow",

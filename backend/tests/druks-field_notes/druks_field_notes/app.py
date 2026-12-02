@@ -102,6 +102,7 @@ class FieldNotes(App):
         description="reads a cloned repository and writes its one-line gist",
         prompt="field_notes/survey.md",
         contract=GistOutput,
+        allow_rig=True,
     )
     # Answers the app's WhatsApp numbers with the routes tagged bot.
     bot = Bot(prompt="field_notes/bot.md", user_tools=("jot_note",))

@@ -4,11 +4,16 @@ from types import SimpleNamespace
 
 import druks.workflows as sdk
 import pytest
+from conftest import connect_provider
 from drukbox_sdk import Secret
 from druks.accounts.models import Account
 from druks.db import db_session
+from druks.harnesses.providers import AnthropicProvider
 from druks.sandbox.constants import WORKFLOW_HOST_LEASE_SECONDS
+from druks.sandbox.models import SandboxIdentity, SecretRef
+from druks.testing import seed_run
 from druks.workflows import Workflow
+from druks_field_notes.workflows import Summarize
 
 
 def _config(secrets: dict[str, Secret], secrets_hash: str = "") -> SimpleNamespace:
@@ -50,10 +55,11 @@ class _FakeSandboxClient:
         template: str | None,
         identity: object = None,
         lease_seconds: int,
+        env: dict[str, str] | None = None,
     ) -> _FakeSandbox:
         assert lease_seconds == WORKFLOW_HOST_LEASE_SECONDS
-        assert template is None
-        assert identity is None
+        assert not template
+        assert not identity
         self.provisions.append(idempotency_key)
         self.secrets.append(secrets)
         host_id = f"host-{len(self.provisions)}"
@@ -68,11 +74,12 @@ class _FakeSandboxClient:
 
 
 def _warm_workflow(*, reuse: bool = True) -> Workflow:
-    # __new__ skips __init__/__init_subclass__ so the host logic can be exercised
-    # without standing up DBOS; we set only what _lease_host reads.
+    # __new__ skips __init__ and __init_subclass__. The test then runs the host logic
+    # without DBOS. It sets only what _lease_host reads.
     flow = Workflow.__new__(Workflow)
     flow.steps_reuse_sandbox = reuse
     flow._host = None
+    flow._rig = None
     flow._subject = None
     flow._workflow_id = "wf-1"
     flow.account_id = None
@@ -81,7 +88,8 @@ def _warm_workflow(*, reuse: bool = True) -> Workflow:
 
 @pytest.mark.asyncio
 async def test_warm_host_reused_while_lease_covers_another_call(monkeypatch):
-    """A warm host with lease to spare is reused across calls, never re-provisioned."""
+    """Each call reuses a warm host with lease to spare. The workflow never provisions it
+    again."""
     fake = _FakeSandboxClient()
     monkeypatch.setattr(sdk, "sandbox_client", fake)
     flow = _warm_workflow()
@@ -110,7 +118,7 @@ async def test_warm_host_near_expiry_stays_available_for_renewal(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_warm_host_keeps_its_entries_across_calls(monkeypatch):
-    """Calls with the same entries keep the host created with those entries."""
+    """A call with the same entries keeps the host that holds those entries."""
     fake = _FakeSandboxClient()
     monkeypatch.setattr(sdk, "sandbox_client", fake)
     flow = _warm_workflow()
@@ -126,7 +134,7 @@ async def test_warm_host_keeps_its_entries_across_calls(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_warm_host_rotates_when_a_call_needs_other_entries(monkeypatch):
-    """A host holds only the entries it was created with. A call that needs other
+    """A host holds only the entries that it started with. A call that needs other
     entries gets a fresh host under a new provisioning key."""
     fake = _FakeSandboxClient()
     monkeypatch.setattr(sdk, "sandbox_client", fake)
@@ -163,25 +171,19 @@ async def test_provisioning_key_names_the_pasted_key(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_no_warm_host_when_reuse_disabled(monkeypatch):
-    """Without steps_reuse_sandbox, each call gets its own throwaway VM, so the
-    workflow never provisions or holds one."""
+    """Without steps_reuse_sandbox, each call gets its own throwaway VM. The workflow
+    never provisions or holds one."""
     fake = _FakeSandboxClient()
     monkeypatch.setattr(sdk, "sandbox_client", fake)
     flow = _warm_workflow(reuse=False)
 
-    assert await flow._lease_host(_NONE, []) is None
+    assert not await flow._lease_host(_NONE, [])
     assert fake.provisions == []
 
 
 async def test_a_replay_finds_the_warm_box_through_its_identity(
     monkeypatch: pytest.MonkeyPatch, druks_db
 ) -> None:
-    from conftest import connect_provider
-    from druks.harnesses.providers import AnthropicProvider
-    from druks.sandbox.models import SandboxIdentity, SecretRef
-    from druks.testing import seed_run
-    from druks_field_notes.workflows import Summarize
-
     await seed_run(db_session(), kind=Summarize.kind, run_id="wf-1")
     subscription = await connect_provider(
         AnthropicProvider, {"claudeAiOauth": {"accessToken": "test-token"}}

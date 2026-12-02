@@ -36,9 +36,9 @@ async def cancelled_build_settles_the_item(*, subject: WorkItem, **_: object) ->
 
 @subscribe("pr.opened", payload__is_fork=False)
 async def pr_open_fills_the_item(*, repo: str, pr_number: int, payload: dict) -> None:
-    """GitHub announcing the PR the implementer opened on the branch Build created. A fork
-    can use any branch name, so a fork's PR never fills the item. Webhook routing by repo
-    and PR keys off the stored number, so a redelivery finds it and stops."""
+    """GitHub announces the PR that the implementer opened on the build's branch. A fork's
+    PR never fills the item, because a fork can use any branch name. A redelivery finds
+    the stored number and stops."""
     item = await WorkItem.get_for_branch(repo=repo, branch=payload["branch"])
     if item and not item.pr_number:
         async with atomic():
@@ -50,7 +50,7 @@ async def pr_open_fills_the_item(*, repo: str, pr_number: int, payload: dict) ->
 async def build_start_marks_ticket_in_progress(
     *, subject: WorkItem, result: dict | None = None, **_: object
 ) -> None:
-    # A merged reply ends the build, and the merge already moved the ticket to Done.
+    # A merged reply ends the build. The merge already moved the ticket to Done.
     if not result or result["action"] != "merged":
         await subject.set_ticket_status(TicketStatus.IN_PROGRESS)
 
@@ -68,8 +68,8 @@ async def review_park_marks_ticket_in_review(*, subject: WorkItem, **_: object) 
 async def finished_review_answers_the_build(
     *, subject: PullRequest, result: dict, **_: object
 ) -> None:
-    """The build that handed over the pull request waits for the decision. A review a person
-    asked for has no build waiting, and answers no one."""
+    """The build that handed over the pull request waits for the decision. A review that a
+    person asked for has no build that waits. It answers no one."""
     if item := await WorkItem.get_for_pr(repo=subject.repo, pr_number=subject.number):
         await Build.answer(item, "review.completed", **result)
 
@@ -87,15 +87,15 @@ async def stopped_review_fails_the_build(
 @subscribe("repo.pushed", to_default_branch=True)
 async def policy_push_reprofiles_the_repo(*, repo: str, paths: list, **_: object) -> None:
     # The operator edited the repo's build policy, or a script that the policy names. The
-    # profile applies the policy again and builds the image of a changed environment.
+    # profile applies the policy again and builds the image of a changed rig.
     if any(path.startswith(CONFIG_FOLDER) for path in paths):
         project_repo = await ProjectRepo.get_for_repo(repo)
-
         if project_repo:
             await Profile.dispatch(project_repo, refresh_only=True)
 
 
-# A review GitHub recorded on an older commit says nothing about the head a merge takes.
+# A review that GitHub recorded on an older commit says nothing about the head that a merge
+# takes.
 @subscribe("pr.review_submitted", payload__author_can_write=True, payload__is_latest_commit=True)
 async def pr_review_answers_the_gate(*, repo: str, pr_number: int, payload: dict) -> None:
     item = await WorkItem.get_for_pr(repo=repo, pr_number=pr_number)
@@ -114,8 +114,8 @@ async def pr_review_answers_the_gate(*, repo: str, pr_number: int, payload: dict
 @subscribe("commit.check_suite_completed")
 @subscribe("commit.status_updated", payload__is_pending=False)
 async def finished_check_wakes_the_build(*, repo: str, payload: dict) -> None:
-    """A build waiting on CI reads it again. A pending status cannot finish CI, and a
-    commit no build delivered wakes no one."""
+    """A build that waits on CI reads it again. A pending status cannot finish CI. A commit
+    that no build delivered wakes no one."""
     for branch in payload["branches"]:
         if item := await WorkItem.get_for_branch(repo=repo, branch=branch):
             await Build.answer(item, "check.completed")
@@ -123,8 +123,8 @@ async def finished_check_wakes_the_build(*, repo: str, payload: dict) -> None:
 
 @subscribe("pr.closed")
 async def pr_close_settles_the_item(*, repo: str, pr_number: int, payload: dict) -> None:
-    """GitHub announcing the verdict on a PR druks owns — one path for every merge,
-    druks's own included. A stored verdict makes a redelivery a no-op. GitHub's verdict
+    """GitHub announces the verdict on a PR that Druks owns. Every merge takes this path, a
+    merge by Druks included. A stored verdict makes a redelivery a no-op. GitHub's verdict
     replaces an operator's cancel, because the PR can merge after Druks stops."""
     item = await WorkItem.get_for_pr(repo=repo, pr_number=pr_number)
     if item and item.resolution in (None, Resolution.CANCELLED):
@@ -134,19 +134,19 @@ async def pr_close_settles_the_item(*, repo: str, pr_number: int, payload: dict)
 
 @subscribe("issue.labeled")
 async def issue_label_transitions_the_ticket(*, repo: str, number: int, payload: dict) -> None:
-    """GitHub has no status field, so a label is the status of a GitHub ticket."""
+    """GitHub has no status field. A label is the status of a GitHub ticket."""
     assignee_id = payload["assignee_id"]
     await publish(
         "ticket.transitioned",
         payload={
             "source": "github",
             "ticket_id": str(payload["issue_id"]),
-            # Issue numbers repeat across repos, so the key carries the repo.
+            # Issue numbers repeat across repos. The key carries the repo.
             "identifier": f"{repo}#{number}",
             "status": payload["label"],
             "title": payload["title"],
             "url": payload["url"],
-            # The issue's own repo is the build's repo, so no label routes it elsewhere.
+            # The issue's own repo is the build's repo. No label routes it elsewhere.
             "project_name": repo,
             "labels": [],
             "actor_id": str(payload["actor_id"]),
@@ -174,8 +174,8 @@ async def ticket_transition_drives_the_funnel(*, payload: dict) -> None:
             TicketNotRoutable,
             ServiceNotConnectedError,
         ) as error:
-            # The delivery succeeded. A raise would answer 5xx, and the tracker would deliver
-            # the same ticket again.
+            # The delivery succeeded. A raise answers 5xx. The tracker then delivers the same
+            # ticket again.
             logger.info("Ticket %s opens no build: %s", payload["identifier"], error)
 
 

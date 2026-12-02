@@ -53,6 +53,7 @@ from druks.notifications.routes import external_router as notifications_external
 from druks.notifications.routes import router as notifications_router
 from druks.redis import close_client
 from druks.registry import iter_apps
+from druks.sandbox.routes import agent_rig_router
 from druks.sandbox.routes import router as secrets_router
 from druks.schedules.routes import router as schedules_router
 from druks.services.base import Service
@@ -83,7 +84,7 @@ def configure_state(app: FastAPI, settings: Settings) -> None:
     # Bind the ambient (``scoped_session``) factory to this engine so
     # request handlers can use ``db_session()`` without per-call setup.
     configure_session(app.state.engine)
-    # Steps run on the serving loop, so they share the request pool.
+    # Steps run on the serving loop. They share the request pool.
     configure_engine(app.state.engine)
 
 
@@ -96,26 +97,27 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         settings = get_settings()
         configure_state(app, settings)
         created_engine = app.state.engine
-        # The default-server catalog mounts before DBOS launches — recovered
-        # workflows may deliver MCP servers immediately. A bad catalog stops
-        # boot here, loudly. (The suite loads it from a conftest fixture.)
+        # The default-server catalog mounts before DBOS launches, because a recovered
+        # workflow can deliver MCP servers at once. A bad catalog stops boot here,
+        # loudly. (The suite loads it from a conftest fixture.)
         load_mcp_catalog(settings.mcp_catalog_path)
         if settings.identity.mode == "none":
             # A drifted none-mode install (more than one operator account) must
-            # refuse at boot, not per request; the per-request resolver repeats
-            # the check for drift that happens while running.
+            # refuse at boot, not per request. The per-request resolver repeats
+            # the check for drift that happens while Druks runs.
             async with session_scope(app.state.engine) as session:
                 await resolve_single_operator(session)
-        # Before DBOS launches: a recovered workflow reads a card at once.
+        # This runs before DBOS launches, because a recovered workflow reads a card at once.
         async with session_scope(app.state.engine) as session:
             await Service.sync_configuration(session)
-        # DBOS runs embedded here: this process both serves HTTP and executes
-        # durable workflows. Tests pre-populate app.state.engine and never
-        # reach here — they drive DBOS through their own fixtures.
+        # DBOS runs embedded here. This process serves HTTP and also executes
+        # durable workflows. Tests pre-populate app.state.engine and never reach
+        # here. They drive DBOS through their own fixtures.
         init_dbos()
         await launch()
         # Each app converges its own runtime state (e.g. schedules) here, after
-        # DBOS is live. A failing hook is logged, not fatal — one app can't wedge boot.
+        # DBOS is live. Druks logs a failing hook and goes on. One app cannot stop the
+        # boot.
         for registered_app in iter_apps():
             try:
                 await registered_app.on_startup()
@@ -134,18 +136,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 def _mcp_lifespan(app: FastAPI) -> AbstractAsyncContextManager:
-    # FastAPI never runs a plain route's lifespan; the endpoint's builds its
-    # session manager. Late-bound: the endpoint derives from the assembled
-    # app further down.
+    # FastAPI never runs the lifespan of a plain route. The lifespan of the endpoint
+    # builds its session manager. The binding is late, because the endpoint derives
+    # from the assembled app further down.
     return mcp_app.lifespan(app)
 
 
 settings = load_settings()
 configure_settings(settings)
 # uvicorn configures its loggers before it imports this module and logs the start of
-# the server after, so the web process takes them over here.
+# the server after. The web process takes them over here.
 setup_logging(settings)
-# Before DBOS launches: DBOS spans its workflows on the provider that this sets.
+# This runs before DBOS launches. DBOS spans its workflows on the provider that this sets.
 init_tracing(settings)
 load_installed_apps()
 
@@ -158,130 +160,134 @@ instrument_app(app)
 
 
 @app.exception_handler(HTTPException)
-async def _http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:
+async def _http_exception_handler(request: Request, error: HTTPException) -> JSONResponse:
     return JSONResponse(
-        status_code=exc.status_code,
-        content={"error": f"HTTP_{exc.status_code}", "detail": exc.detail},
-        headers=exc.headers,
+        status_code=error.status_code,
+        content={"error": f"HTTP_{error.status_code}", "detail": error.detail},
+        headers=error.headers,
     )
 
 
-# The agent surface's one error shape. Messages are authored for the caller —
-# the handler never serializes tracebacks or internals.
+# The one error shape of the agent surface. The messages are for the caller. The
+# handler never serializes tracebacks or internals.
 @app.exception_handler(AgentApiError)
-async def _agent_api_error_handler(request: Request, exc: AgentApiError) -> JSONResponse:
+async def _agent_api_error_handler(request: Request, error: AgentApiError) -> JSONResponse:
     return JSONResponse(
-        status_code=exc.status_code,
-        content={"code": exc.code, "message": str(exc), "retryable": exc.retryable},
+        status_code=error.status_code,
+        content={"code": error.code, "message": str(error), "retryable": error.retryable},
     )
 
 
-# The engine reports a missing agent call in its own vocabulary; here it
-# becomes the agent surface's wire error, serialized like every other one.
+# The engine reports a missing agent call in its own words. Here it becomes the
+# wire error of the agent surface, serialized like every other one.
 @app.exception_handler(AgentCallNotFound)
-async def _agent_call_not_found_handler(request: Request, exc: AgentCallNotFound) -> JSONResponse:
-    return await _agent_api_error_handler(request, gate_errors.AgentCallNotFound(exc.agent_call_id))
+async def _agent_call_not_found_handler(request: Request, error: AgentCallNotFound) -> JSONResponse:
+    return await _agent_api_error_handler(
+        request, gate_errors.AgentCallNotFound(error.agent_call_id)
+    )
 
 
 # A missing subject is a 404 here, as it is on the platform's own subject reads.
 @app.exception_handler(ObjectNotFound)
-async def _object_not_found_handler(request: Request, exc: ObjectNotFound) -> JSONResponse:
-    return await _http_exception_handler(request, HTTPException(404, str(exc)))
+async def _object_not_found_handler(request: Request, error: ObjectNotFound) -> JSONResponse:
+    return await _http_exception_handler(request, HTTPException(404, str(error)))
 
 
 @app.exception_handler(ValidationError)
-async def _validation_error_handler(request: Request, exc: ValidationError) -> JSONResponse:
-    return await _http_exception_handler(request, HTTPException(422, str(exc)))
+async def _validation_error_handler(request: Request, error: ValidationError) -> JSONResponse:
+    return await _http_exception_handler(request, HTTPException(422, str(error)))
 
 
 @app.exception_handler(PermissionDenied)
-async def _permission_denied_handler(request: Request, exc: PermissionDenied) -> JSONResponse:
-    return await _http_exception_handler(request, HTTPException(403, str(exc)))
+async def _permission_denied_handler(request: Request, error: PermissionDenied) -> JSONResponse:
+    return await _http_exception_handler(request, HTTPException(403, str(error)))
 
 
 @app.exception_handler(PageReadError)
-async def _page_read_error_handler(request: Request, exc: PageReadError) -> JSONResponse:
-    logging.getLogger(__name__).exception("page read failed: %s", exc)
-    return JSONResponse(status_code=500, content={"error": "PAGE_FAILED", "detail": str(exc)})
+async def _page_read_error_handler(request: Request, error: PageReadError) -> JSONResponse:
+    logging.getLogger(__name__).exception("page read failed: %s", error)
+    return JSONResponse(status_code=500, content={"error": "PAGE_FAILED", "detail": str(error)})
 
 
 # Auth-mode drift (e.g. none mode grew a second operator account) is an
-# operator problem, not a caller problem: log it loudly, answer 503.
+# operator problem, not a caller problem. The handler logs it loudly and answers 503.
 @app.exception_handler(AuthConfigurationError)
 async def _auth_configuration_handler(
-    request: Request, exc: AuthConfigurationError
+    request: Request, error: AuthConfigurationError
 ) -> JSONResponse:
-    logging.getLogger(__name__).error("auth configuration failure: %s", exc)
-    return JSONResponse(status_code=503, content={"error": "HTTP_503", "detail": str(exc)})
+    logging.getLogger(__name__).error("auth configuration failure: %s", error)
+    return JSONResponse(status_code=503, content={"error": "HTTP_503", "detail": str(error)})
 
 
-# Any route that resolves a service identity it hasn't connected — directly or
-# through a workflow dispatch — raises this. Map it once so no entry point has
-# to carry its own catch to turn it into a 409.
+# A route that resolves a service identity that is not connected raises this,
+# directly or through a workflow dispatch. One map here turns it into a 409. No entry
+# point carries its own catch.
 @app.exception_handler(ServiceNotConnectedError)
 async def _service_not_connected_handler(
-    request: Request, exc: ServiceNotConnectedError
+    request: Request, error: ServiceNotConnectedError
 ) -> JSONResponse:
-    return JSONResponse(status_code=409, content={"error": "HTTP_409", "detail": str(exc)})
+    return JSONResponse(status_code=409, content={"error": "HTTP_409", "detail": str(error)})
 
 
 @app.exception_handler(ServiceManagedError)
-async def _service_managed_handler(request: Request, exc: ServiceManagedError) -> JSONResponse:
-    return JSONResponse(status_code=409, content={"error": "HTTP_409", "detail": str(exc)})
+async def _service_managed_handler(request: Request, error: ServiceManagedError) -> JSONResponse:
+    return JSONResponse(status_code=409, content={"error": "HTTP_409", "detail": str(error)})
 
 
-# The connect and callback doors are reached by full-page browser navigation,
-# so a failure renders an operator page, not the JSON envelope every fetch gets.
+# A full-page browser navigation reaches the connect and callback doors. A failure
+# there renders an operator page, not the JSON envelope that every fetch gets.
 @app.exception_handler(OauthPageError)
-async def _oauth_page_error_handler(request: Request, exc: OauthPageError) -> HTMLResponse:
-    return render_page("service_oauth_error.html", message=str(exc), status_code=exc.status_code)
+async def _oauth_page_error_handler(request: Request, error: OauthPageError) -> HTMLResponse:
+    return render_page(
+        "service_oauth_error.html", message=str(error), status_code=error.status_code
+    )
 
 
 @app.exception_handler(WhatsAppLinkError)
-async def _whatsapp_link_handler(request: Request, exc: WhatsAppLinkError) -> JSONResponse:
-    return JSONResponse(status_code=409, content={"error": "HTTP_409", "detail": str(exc)})
+async def _whatsapp_link_handler(request: Request, error: WhatsAppLinkError) -> JSONResponse:
+    return JSONResponse(status_code=409, content={"error": "HTTP_409", "detail": str(error)})
 
 
 @app.exception_handler(WahaError)
-async def _waha_error_handler(request: Request, exc: WahaError) -> JSONResponse:
-    return JSONResponse(status_code=502, content={"error": "HTTP_502", "detail": str(exc)})
+async def _waha_error_handler(request: Request, error: WahaError) -> JSONResponse:
+    return JSONResponse(status_code=502, content={"error": "HTTP_502", "detail": str(error)})
 
 
 @app.exception_handler(CallsLinkError)
-async def _calls_link_handler(request: Request, exc: CallsLinkError) -> JSONResponse:
-    return JSONResponse(status_code=409, content={"error": "HTTP_409", "detail": str(exc)})
+async def _calls_link_handler(request: Request, error: CallsLinkError) -> JSONResponse:
+    return JSONResponse(status_code=409, content={"error": "HTTP_409", "detail": str(error)})
 
 
 @app.exception_handler(TwilioError)
-async def _twilio_error_handler(request: Request, exc: TwilioError) -> JSONResponse:
-    return JSONResponse(status_code=502, content={"error": "HTTP_502", "detail": str(exc)})
+async def _twilio_error_handler(request: Request, error: TwilioError) -> JSONResponse:
+    return JSONResponse(status_code=502, content={"error": "HTTP_502", "detail": str(error)})
 
 
 @app.exception_handler(CatalogError)
-async def _catalog_error_handler(request: Request, exc: CatalogError) -> JSONResponse:
-    detail = f"The provider directory is unreachable: {exc.tag}."
+async def _catalog_error_handler(request: Request, error: CatalogError) -> JSONResponse:
+    detail = f"The provider directory is unreachable: {error.tag}."
     return JSONResponse(status_code=503, content={"error": "HTTP_503", "detail": detail})
 
 
 @app.exception_handler(AgentConfigError)
-async def _profile_settings_handler(request: Request, exc: AgentConfigError) -> JSONResponse:
-    return JSONResponse(status_code=422, content={"error": "HTTP_422", "detail": str(exc)})
+async def _profile_settings_handler(request: Request, error: AgentConfigError) -> JSONResponse:
+    return JSONResponse(status_code=422, content={"error": "HTTP_422", "detail": str(error)})
 
 
-# Browser routes raise their typed error and let this name the status, so no
-# route hand-maps one.
+# Browser routes raise their typed error and let this name the status. No route
+# maps a status by hand.
 @app.exception_handler(BrowserApiError)
-async def _browser_api_error_handler(request: Request, exc: BrowserApiError) -> JSONResponse:
+async def _browser_api_error_handler(request: Request, error: BrowserApiError) -> JSONResponse:
     return JSONResponse(
-        status_code=exc.status_code,
-        content={"error": f"HTTP_{exc.status_code}", "detail": str(exc)},
+        status_code=error.status_code,
+        content={"error": f"HTTP_{error.status_code}", "detail": str(error)},
     )
 
 
 @app.exception_handler(RequestValidationError)
 async def _validation_exception_handler(
     request: Request,
-    exc: RequestValidationError,
+    error: RequestValidationError,
 ) -> JSONResponse:
     return JSONResponse(
         status_code=422,
@@ -289,11 +295,11 @@ async def _validation_exception_handler(
             "error": "VALIDATION_ERROR",
             "detail": [
                 {
-                    "loc": list(err.get("loc", [])),
-                    "msg": err.get("msg", ""),
-                    "type": err.get("type", ""),
+                    "loc": list(problem.get("loc", [])),
+                    "msg": problem.get("msg", ""),
+                    "type": problem.get("type", ""),
                 }
-                for err in exc.errors()
+                for problem in error.errors()
             ],
         },
     )
@@ -302,11 +308,11 @@ async def _validation_exception_handler(
 @app.exception_handler(Exception)
 async def _unhandled_exception_handler(
     request: Request,
-    exc: Exception,
+    error: Exception,
 ) -> JSONResponse:
-    # Never leak internal error text in the body — log it and return a
-    # generic envelope. Operators read the traceback from the process
-    # log; clients get a stable, scannable code.
+    # Never leak internal error text in the body. Log it and return a generic
+    # envelope. Operators read the traceback from the process log. Clients get a
+    # stable, scannable code.
     logging.getLogger(__name__).exception(
         "Unhandled exception in %s %s",
         request.method,
@@ -318,17 +324,18 @@ async def _unhandled_exception_handler(
     )
 
 
-# Platform-core routers, mounted by hand at their own prefixes. App routers
-# (core, software_factory, usage, …) are discovered and mounted under /api/<app> by load().
-# /api sits behind the identity gate except the identity/connection surface and the
-# health probe; /_external routes carry their own authentication, and /media serves
-# agent pictures at a public address. The boundary test pins the split. The auth and
-# harness-connection routers mount ungated because each of their routes carries its
+# Platform-core routers, mounted by hand at their own prefixes. load() finds the app
+# routers (core, software_factory, usage, …) and mounts them under /api/<app>. /api
+# sits behind the identity gate, except the identity and connection surface and the
+# health probe. /_external routes carry their own authentication. /media serves agent
+# pictures at a public address. The boundary test pins the split. The auth and
+# harness-connection routers mount ungated, because each of their routes carries its
 # own resolver (capability management admits only the session identity). The secrets
 # router authenticates a box's grant bearer and nothing else.
 _identity_gate = [Depends(current_account), Depends(current_conversation)]
 app.include_router(health_router)
-# Before the webhook catch-all ({hook_path:path}): declaration order is match order.
+# This goes before the webhook catch-all ({hook_path:path}), because the declaration
+# order is the match order.
 app.include_router(notifications_external_router)
 app.include_router(webhooks_router)
 app.include_router(auth_router)
@@ -339,6 +346,7 @@ app.include_router(providers_router)
 app.include_router(secrets_router)
 app.include_router(browser_sessions_router)
 app.include_router(agent_browser_router, dependencies=_identity_gate)
+app.include_router(agent_rig_router, dependencies=_identity_gate)
 app.include_router(settings_router, dependencies=_identity_gate)
 app.include_router(apps_router, dependencies=_identity_gate)
 app.include_router(service_identities_router, dependencies=_identity_gate)
@@ -357,12 +365,12 @@ app.include_router(files_router, dependencies=_identity_gate)
 app.include_router(chat_sockets_router)
 load(app)
 
-# Tools derive from every route tagged "agent", so the endpoint composes
-# after load() — an app's tagged routes join tools/list too.
+# Tools derive from every route tagged "agent". The endpoint composes after load().
+# The tagged routes of an app then join tools/list too.
 from druks.mcp.server import create_mcp_app  # noqa: E402
 
-# A bare Route at exactly /mcp (a Mount would 307 the no-slash path); PATs
-# authenticate it, so it sits outside the identity gate.
+# A bare Route at exactly /mcp, because a Mount answers 307 to the no-slash path.
+# PATs authenticate it. It sits outside the identity gate.
 mcp_app = create_mcp_app(app)
 app.router.routes.append(
     Route("/mcp", mcp_app, methods=["POST", "DELETE"], include_in_schema=False)
@@ -379,8 +387,8 @@ async def api_not_found(path: str) -> None:
     raise HTTPException(status_code=404, detail=f"Unknown API path: /api/{path}")
 
 
-# The edge forwards /mcp/* but the endpoint owns only the exact path; an
-# unowned subpath must not fall through to the SPA's index.html.
+# The edge forwards /mcp/*. The endpoint owns only the exact path. A subpath that no
+# route owns must not fall through to the SPA's index.html.
 @app.api_route(
     "/mcp/{path:path}",
     methods=["GET", "POST", "PATCH", "PUT", "DELETE"],
@@ -390,8 +398,8 @@ async def mcp_not_found(path: str) -> None:
     raise HTTPException(status_code=404, detail=f"Unknown MCP path: /mcp/{path}")
 
 
-# Repo root in a checkout, /app in the backend image — both put the built SPA
-# at <root>/dist (vite's outDir).
+# The repo root in a checkout, /app in the backend image. Both put the built SPA at
+# <root>/dist (vite's outDir).
 _SPA_DIST = Path(__file__).resolve().parents[3] / "dist"
 
 
@@ -407,16 +415,15 @@ def serve_spa(app: FastAPI, dist: Path = _SPA_DIST) -> None:
 
 
 class SpaCacheControl:
-    """Cache policy for the served frontends (the SPA, an app's dist/) —
-    it lives with their server, not the edge proxy. Vite fingerprints every
-    asset filename (index-<hash>.js), so an asset URL's content never changes:
-    cache it forever. index.html is the un-fingerprinted entry point that
-    references the current hashed assets — without an explicit ``no-cache`` the
-    browser heuristically caches it and keeps loading old bundles after a
-    deploy (the "I deployed but the UI didn't change" trap). ``no-cache`` =
-    cache but always revalidate; the ETag makes that a cheap 304.
+    """Cache policy for the served frontends, the SPA and an app's dist/. It lives
+    with their server, not the edge proxy. Vite fingerprints every asset filename
+    (index-<hash>.js). The content of an asset URL never changes. The browser caches
+    it forever. index.html is the entry point with no fingerprint. Without
+    ``no-cache``, the browser caches it by heuristics and keeps old bundles after a
+    deploy. ``no-cache`` caches and always revalidates. The ETag makes that a cheap
+    304.
 
-    Pure ASGI, not BaseHTTPMiddleware, so the SSE streams pass through
+    The class is pure ASGI, not BaseHTTPMiddleware. The SSE streams then pass through
     untouched."""
 
     def __init__(self, app: ASGIApp) -> None:
@@ -427,8 +434,8 @@ class SpaCacheControl:
             await self.app(scope, receive, send)
             return
         path = scope["path"]
-        # The SPA's /assets/* and an app's /app/<name>/assets/* — never
-        # /api/*, whose responses must not inherit frontend cache policy.
+        # The SPA's /assets/* and an app's /app/<name>/assets/*. Never /api/*, whose
+        # responses must not inherit the cache policy of a frontend.
         fingerprinted = path.startswith("/assets/") or (
             path.startswith("/app/") and "/assets/" in path
         )
@@ -440,9 +447,10 @@ class SpaCacheControl:
                 if fingerprinted:
                     headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
                 elif html or path.startswith("/app/"):
-                    # Like index.html, an app dist's entry.js and style.css keep
-                    # their names across upgrades — the name is the shell's import
-                    # contract — while their content changes: always revalidate.
+                    # Like index.html, the entry.js and style.css of an app dist keep
+                    # their names across upgrades, because the name is the import
+                    # contract of the shell. Their content changes. The browser
+                    # always revalidates them.
                     headers.setdefault("Cache-Control", "no-cache")
             await send(message)
 

@@ -3,8 +3,13 @@ from types import SimpleNamespace
 import pytest
 from druks.apps.config import resolve_app_config
 from druks.apps.exceptions import AppConfigError
+from druks.apps.fetcher import fetch_file
+from druks.contrib.software_factory.models import Project, ProjectRepo
 from druks.contrib.software_factory.policy import RepoPolicy
+from druks.contrib.software_factory.workflows import Build
 from druks.core.apis.exceptions import GitHubAppNotInstalledError
+from druks.durable.engine import configure_engine
+from druks.prompts.resolver import _resolve_override
 from druks.testing import make_settings
 from pydantic import ValidationError
 
@@ -13,8 +18,8 @@ ORG_DRUKS = "acme/.druks"
 
 
 def _fake_fetch(monkeypatch, files: dict[tuple[str, str], str]):
-    """Patch the resolver's fetch with an in-memory remote; returns the
-    (repo, path) call log so tests can assert resolution order."""
+    """Patch the resolver's fetch with an in-memory remote. Return the log of the
+    (repo, path) calls, in the order of the fetches."""
     calls: list[tuple[str, str]] = []
 
     async def fetch(*, repo: str, path: str) -> str | None:
@@ -27,7 +32,7 @@ def _fake_fetch(monkeypatch, files: dict[tuple[str, str], str]):
 
 class TestResolveAppConfig:
     async def test_only_the_repo_tier_is_fetched(self, monkeypatch):
-        """No org-wide .druks tier — one repo, one file, one fetch."""
+        """The config has no org-wide .druks tier. One repo gives one file and one fetch."""
         calls = _fake_fetch(
             monkeypatch,
             {(REPO, ".druks/software_factory/config.yml"): "sandbox:\n  image: repo-image\n"},
@@ -37,7 +42,7 @@ class TestResolveAppConfig:
         assert calls == [(REPO, ".druks/software_factory/config.yml")]
 
     async def test_unknown_key_fails_loudly(self, monkeypatch):
-        """A typo'd key is a AppConfigError at resolution, not a silent no-op."""
+        """A misspelled key raises AppConfigError at resolution. Druks never ignores it."""
         _fake_fetch(
             monkeypatch, {(REPO, ".druks/software_factory/config.yml"): "verficiation: {}\n"}
         )
@@ -56,7 +61,7 @@ class TestResolveAppConfig:
 
 
 class TestFetchFile:
-    """The shared ``.druks`` fetcher: 404-as-empty caching, errors propagate."""
+    """The shared ``.druks`` fetcher caches a 404 as no file. Other errors propagate."""
 
     def _wire(self, monkeypatch, tmp_path, github):
         settings = make_settings(tmp_path)
@@ -68,8 +73,6 @@ class TestFetchFile:
         monkeypatch.setattr("druks.core.services.Github.get_client", _client)
 
     async def test_404_is_cached_as_empty(self, monkeypatch, tmp_path):
-        from druks.apps.fetcher import fetch_file
-
         fetches = []
 
         class _GitHub:
@@ -83,8 +86,6 @@ class TestFetchFile:
         assert len(fetches) == 1
 
     async def test_fetch_error_propagates(self, monkeypatch, tmp_path):
-        from druks.apps.fetcher import fetch_file
-
         class _GitHub:
             async def get_file_content(self, repo, path):
                 raise RuntimeError("github down")
@@ -94,9 +95,7 @@ class TestFetchFile:
             await fetch_file(repo=REPO, path=".druks/software_factory/config.yml")
 
     async def test_a_repo_the_app_cannot_reach_has_no_file(self, monkeypatch, tmp_path):
-        # The prompt-override lookup probes ``<owner>/.druks``, which may not exist.
-        from druks.apps.fetcher import fetch_file
-
+        # The prompt-override lookup probes ``<owner>/.druks``. An org can have no such repo.
         settings = make_settings(tmp_path)
         monkeypatch.setattr("druks.apps.fetcher.get_settings", lambda: settings)
 
@@ -114,8 +113,6 @@ class TestAppPromptOverridePaths:
     async def test_repo_app_dir_checked_before_org(self, monkeypatch):
         """``software_factory/build/*`` resolves via the repo's
         ``.druks/software_factory/prompts/...`` first, then the org's app dir."""
-        from druks.prompts.resolver import _resolve_override
-
         calls: list[tuple[str, str]] = []
 
         async def fetch(*, repo: str, path: str) -> str | None:
@@ -131,8 +128,6 @@ class TestAppPromptOverridePaths:
         ]
 
     async def test_repo_app_dir_wins(self, monkeypatch):
-        from druks.prompts.resolver import _resolve_override
-
         async def fetch(*, repo: str, path: str) -> str | None:
             if (repo, path) == (REPO, ".druks/software_factory/prompts/build/implement.md"):
                 return "tuned"
@@ -143,48 +138,36 @@ class TestAppPromptOverridePaths:
 
 
 class TestLoadPolicyAndProfile:
-    """The build run resolves its policy + profile once, live — the repo's
-    config plus its profiled facts. Pins ``_load_policy_and_profile`` in
-    isolation; the @step runs through a pass-through so no DBOS runtime is
-    needed."""
+    """The build resolves its policy and profile once, live, from the repo's config and
+    its profiled facts. The @step runs through a pass-through. The test then needs no
+    DBOS runtime."""
 
     @pytest.fixture(autouse=True)
     async def _passthrough_step(self, monkeypatch, druks_db):
-        from druks.durable.engine import configure_engine
-
         configure_engine(await druks_db.connection())
 
-        async def _run_step(_options, fn):
-            return await fn()
+        async def _run_step(_options, function):
+            return await function()
 
         monkeypatch.setattr("druks.workflows.DBOS.run_step_async", _run_step)
         yield
         configure_engine(None)
 
-    def _flow(self, *, repo):
-        from druks.contrib.software_factory.workflows import Build
-
-        flow = Build()
-        flow.input = Build._run_input_model()
-        flow.subject = SimpleNamespace(repo=repo)
-        return flow
-
     async def test_resolves_live(self, druks_db, monkeypatch):
-        from druks.contrib.software_factory.models import Project, ProjectRepo
-
         async def _live(cls, repo):
             return RepoPolicy.model_validate({"sandbox": {"image": "live"}})
 
         monkeypatch.setattr(RepoPolicy, "resolve", classmethod(_live))
-
-        # A build only runs for a registered repo; seed it so live resolution
-        # reads its (as-yet-empty) profile.
+        # A build runs only for a registered repo. The new repo has no profile yet.
         project = await Project.create(name="Acme")
         await ProjectRepo.create(project_id=project.id, full_name=REPO)
+        flow = Build()
+        flow.input = Build._run_input_model()
+        flow.subject = SimpleNamespace(repo=REPO)
 
-        resolved = await self._flow(repo=REPO)._load_policy_and_profile()
+        resolved = await flow._load_policy_and_profile()
         assert RepoPolicy.model_validate(resolved["policy"]).sandbox.image == "live"
-        assert resolved["profile"] == {}  # registered but not yet profiled
+        assert resolved["profile"] == {}
 
 
 class TestPolicyKeysParsing:
@@ -201,7 +184,7 @@ class TestPolicyKeysParsing:
                     "delete_branch: false\n"
                     "verification:\n"
                     "  test_commands: [make test]\n"
-                    "environment:\n"
+                    "rig:\n"
                     "  setup: .druks/software_factory/setup.sh\n"
                     "  start: .druks/software_factory/start.sh\n"
                     "  env: {DATABASE_URL: postgres://localhost/test}\n"
@@ -210,7 +193,7 @@ class TestPolicyKeysParsing:
             },
         )
         policy = await RepoPolicy.resolve(REPO)
-        assert policy.environment.model_dump() == {
+        assert policy.rig.model_dump() == {
             "setup": ".druks/software_factory/setup.sh",
             "start": ".druks/software_factory/start.sh",
             "env": {"DATABASE_URL": "postgres://localhost/test"},
@@ -260,7 +243,7 @@ class TestPolicyKeysParsing:
             monkeypatch, {(REPO, ".druks/software_factory/config.yml"): "on_approval: none\n"}
         )
         policy = await RepoPolicy.resolve(REPO)
-        assert policy.verification is None
+        assert not policy.verification
 
     async def test_unknown_gate_value_fails_loudly(self, monkeypatch):
         _fake_fetch(
@@ -279,7 +262,7 @@ class TestPolicyKeysParsing:
         """Absent gates use the workflow plan setting and human implementation approval."""
         _fake_fetch(monkeypatch, {})
         policy = await RepoPolicy.resolve(REPO)
-        assert policy.gates.plan_approval is None
+        assert not policy.gates.plan_approval
         assert policy.implementation_approval_gate() == "human"
         assert policy.plan_approval_gate("human") == "human"
         assert policy.plan_approval_gate("machine") == "machine"
@@ -287,7 +270,7 @@ class TestPolicyKeysParsing:
 
 
 @pytest.mark.parametrize(
-    "environment",
+    "rig",
     [
         {"start": ".druks/software_factory/start.sh"},
         {"setup": "scripts/setup.sh"},
@@ -296,6 +279,10 @@ class TestPolicyKeysParsing:
         {"setup": ".druks/software_factory/setup.sh", "size": {"cpu": 8}},
     ],
 )
-def test_an_environment_that_druks_cannot_build_is_refused(environment):
-    with pytest.raises(ValidationError):
-        RepoPolicy.model_validate({"environment": environment})
+def test_a_rig_that_druks_cannot_build_is_refused(rig):
+    with pytest.raises(ValidationError) as raised:
+        RepoPolicy.model_validate({"rig": rig})
+    # The policy knows the rig key. The error names a field inside the rig.
+    [error] = raised.value.errors()
+    assert error["loc"][0] == "rig"
+    assert len(error["loc"]) > 1

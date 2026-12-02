@@ -35,6 +35,7 @@ from druks.harnesses.exceptions import (
     Retry,
 )
 from druks.harnesses.providers import AnthropicProvider
+from druks.sandbox import Sandbox
 from druks.sandbox.client import sandbox_client
 from druks.sandbox.datastructures import McpServer
 from druks.sandbox.exceptions import SandboxDownloadError
@@ -46,7 +47,7 @@ from druks.secrets.models import VaultSecret
 from druks.services import Resource, Service
 from druks.skills.datastructures import InstalledSkill
 from druks.skills.models import Skill, SkillCollection
-from druks.testing import seed_run
+from druks.testing import make_settings, seed_run
 from druks.usage.models import UsageScrape
 from druks.user_settings.models import SettingsOverride
 from druks.workspaces import Workspace
@@ -63,7 +64,7 @@ class FileOutput(workflows.InstructionOutput):
     image: File
 
 
-# Declared outside an app class, so the session joins no registry.
+# This session sits outside an app class. It joins no registry.
 ATLAS = BrowserSession(site="atlas.example", read_only=True)
 
 
@@ -103,12 +104,12 @@ async def _seed_run_for_record(druks_db):
 @pytest.fixture(autouse=True)
 async def _connected_claude(druks_db):
     # A run refuses to dispatch on an unconnected harness. The tests here resolve to
-    # Claude models, so this fixture connects Claude once.
+    # Claude models. This fixture connects Claude once.
     await connect_provider(AnthropicProvider, {"claudeAiOauth": {"accessToken": "test-token"}})
 
 
 def _patch_runtime(monkeypatch, tmp_path, payload):
-    """Pin the settings and the prompt, and return a fake sandbox that captures the run_agent
+    """Pin the settings and the prompt. Return a fake sandbox that captures the run_agent
     call. The agent's model, effort, and timeout resolve through the override store in the
     test ``druks_db``."""
 
@@ -144,7 +145,7 @@ async def _identities(run_id: str) -> list[SandboxIdentity]:
 
 def _patch_ephemeral(monkeypatch, box):
     # Without a warm context, the runner's VM comes from ephemeral(). The fake yields the
-    # box, so the base Workspace wraps it and calls its run_agent.
+    # box. The base Workspace then wraps it and calls its run_agent.
     @asynccontextmanager
     async def ephemeral(self, *, idempotency_key=None, **_kwargs):
         yield box
@@ -167,8 +168,8 @@ async def current_run():
 
 @pytest.fixture
 def _inline_agent_steps(monkeypatch, direct_steps):
-    """Return the options of each step that ran in place, and the durable sleep, which
-    returns at once."""
+    """Return the options of each step that ran in place. Also return the durable sleep,
+    which returns at once."""
     sleep = AsyncMock()
     monkeypatch.setattr(workflows.DBOS, "sleep_async", sleep)
     return direct_steps, sleep
@@ -246,6 +247,39 @@ async def test_an_agent_browser_gets_its_own_box_and_the_browser_server(
     assert kwargs["mcp_servers"] == (other, BROWSER_SERVER)
 
 
+async def test_every_call_holds_the_rig_key_of_the_run_and_only_allow_rig_gets_the_tool(
+    druks_db, tmp_path, monkeypatch, current_run
+):
+    """A warm box comes from the first call of a run. Every call then presents the run's
+    key for the rig tool. A retried call presents the same key, which finds its box again."""
+    sandbox = _patch_runtime(monkeypatch, tmp_path, {"ok": True})
+    _patch_ephemeral(monkeypatch, sandbox)
+    settings = make_settings(
+        tmp_path, urls={"webhook_host": "druks.example", "mcp_url": "http://100.64.0.5/mcp"}
+    )
+    monkeypatch.setattr("druks.mcp.inbound.get_settings", lambda: settings)
+    monkeypatch.setattr(Sandbox, "build", AsyncMock(return_value=SimpleNamespace(id="tpl")))
+
+    class RigWorkspace(Workspace):
+        @classmethod
+        async def get_rig(cls, subject):
+            return Sandbox(setup="setup.sh", script="apt-get install -y redis")
+
+    monkeypatch.setattr(current_run, "workspace_class", RigWorkspace)
+    rig_instruction = declare(prompt="dummy/agent.md", contract=DummyOutput, allow_rig=True)
+
+    await DUMMY_INSTRUCTION._run(workflow_id="wf-9")
+    await rig_instruction._run(workflow_id="wf-9")
+
+    plain, allowed = await _identities("wf-9")
+    [plain_key] = [ref.secret_id for ref in plain.secret_refs if ref.name == "mcp_rig_token"]
+    [allowed_key] = [ref.secret_id for ref in allowed.secret_refs if ref.name == "mcp_rig_token"]
+    assert plain_key == allowed_key
+    plain_call, allowed_call = sandbox.run_agent.await_args_list
+    assert [server.name for server in plain_call.kwargs["mcp_servers"]] == []
+    assert [server.name for server in allowed_call.kwargs["mcp_servers"]] == ["rig"]
+
+
 async def test_a_replayed_call_starts_no_browser(monkeypatch, current_run, lent_browser):
     async def replay(options, function, *_args):
         return DummyOutput(ok=True)
@@ -262,7 +296,7 @@ async def test_run_outside_workflow_raises():
 
 
 async def test_run_refuses_an_instruction_with_no_id():
-    # No App holds this instruction, so its call would name nobody.
+    # No App holds this instruction. Its call names nobody.
     loose = workflows.Instruction(prompt="dummy/agent.md", contract=DummyOutput)
     with pytest.raises(WorkflowError, match="runs under its own id"):
         await loose(repo="acme/widget")
@@ -304,7 +338,7 @@ async def test_declaration_drives_run_agent_call(druks_db, tmp_path, monkeypatch
         db_session(), agent_name=DUMMY_INSTRUCTION.id, account_id=current_run.account_id
     )
     harness, manifest = sandbox.run_agent.await_args.args
-    assert isinstance(harness, ClaudeHarness)
+    assert harness.name == "claude"
     assert harness.model == config.model
     assert manifest.harness == "claude"
     kwargs = sandbox.run_agent.await_args.kwargs
@@ -444,7 +478,7 @@ async def test_an_instruction_holds_its_declared_service_secrets(
             SecretRef.identity_id == identity.id, SecretRef.name.like("%_api_key")
         )
     )
-    # The optional service is not connected, so its secret stays out.
+    # The optional service is not connected. Its secret stays out.
     [ref] = list(refs)
     assert (ref.name, ref.secret_id, ref.host) == ("acme_api_key", card.id, "api.acme.test")
     assert await ref.secret.issue_token(tuple(ref.resources), name=ref.name) == ("key-1", None)
@@ -610,8 +644,8 @@ async def test_ephemeral_acquisition_keys_idempotency_to_workflow_step(
 async def test_running_call_visible_then_finished(
     druks_db, tmp_path, monkeypatch, current_run, billing
 ):
-    """The AgentCall is RUNNING on its host while the agent runs, so the live transcript has
-    a row to stream onto. The call finishes the row once the agent returns."""
+    """The AgentCall is RUNNING on its host while the agent runs. The live transcript then
+    has a row to stream onto. The call finishes the row once the agent returns."""
     sandbox = _patch_runtime(monkeypatch, tmp_path, {"ok": True})
     await installation_key()
     await SettingsOverride.set_agent_billing(druks_db, name=DUMMY_INSTRUCTION.id, billing=billing)
@@ -831,9 +865,9 @@ async def test_file_output_reaches_the_next_agents_input(
 async def test_a_carried_failure_is_raised_with_its_code(
     druks_db, tmp_path, monkeypatch, current_run
 ):
-    """The sandbox captures a harness failure on the result, so the call can record its
-    cost. The agent call then raises that same error again, and the row keeps the code
-    that a retry decides on."""
+    """The sandbox captures a harness failure on the result. The call can then record its
+    cost. The agent call raises that same error again. The row keeps the code that a retry
+    decides on."""
     sandbox = _patch_runtime(monkeypatch, tmp_path, {"ok": True})
     overloaded = HarnessOverloadedError("claude exited with 1. API Error: 529 Overloaded.")
 
@@ -843,10 +877,10 @@ async def test_a_carried_failure_is_raised_with_its_code(
     sandbox.run_agent = _run_agent
     _patch_ephemeral(monkeypatch, sandbox)
 
-    with pytest.raises(HarnessOverloadedError) as excinfo:
+    with pytest.raises(HarnessOverloadedError) as raised:
         await DUMMY_INSTRUCTION._run(workflow_id="wf-9")
 
-    assert excinfo.value is overloaded
+    assert raised.value is overloaded
     [call] = await AgentCall.list_for_run(db_session(), "wf-9")
     assert call.status == "failed"
     assert call.failure_code == "overloaded"
@@ -908,11 +942,11 @@ async def test_body_level_first_byte_retries_immediately_then_reraises(
     current_run._reap_run = AsyncMock()
     _, sleep = _inline_agent_steps
 
-    with pytest.raises(HarnessFirstByteTimeoutError) as excinfo:
+    with pytest.raises(HarnessFirstByteTimeoutError) as raised:
         await DUMMY_INSTRUCTION()
 
-    assert excinfo.value is failures[-1]
-    assert excinfo.value.code == "first_byte"
+    assert raised.value is failures[-1]
+    assert raised.value.code == "first_byte"
     assert [awaited.args[0] for awaited in sleep.await_args_list] == [0.0, 0.0]
     current_run._reap_run.assert_not_awaited()
     calls = await AgentCall.list_for_run(db_session(), "wf-9")
@@ -928,12 +962,12 @@ async def test_body_level_invalid_output_retries_once_then_reraises(
     current_run._reap_run = AsyncMock()
     _, sleep = _inline_agent_steps
 
-    with pytest.raises(HarnessInvalidOutputError) as excinfo:
+    with pytest.raises(HarnessInvalidOutputError) as raised:
         await DUMMY_INSTRUCTION()
 
     assert sandbox.run_agent.await_count == 2
-    # Both attempts return the same payload, so they fail with the same message.
-    assert str(excinfo.value) in sandbox.run_agent.await_args.kwargs["prompt"]
+    # Both attempts return the same payload. They fail with the same message.
+    assert str(raised.value) in sandbox.run_agent.await_args.kwargs["prompt"]
     sleep.assert_awaited_once_with(0.0)
     current_run._reap_run.assert_not_awaited()
     calls = await AgentCall.list_for_run(db_session(), "wf-9")
@@ -1002,10 +1036,10 @@ async def test_body_level_quota_waits_for_the_reset_once(
     current_run.sleep = AsyncMock(return_value=False)
     checkpoints, _sleep = _inline_agent_steps
 
-    with pytest.raises(HarnessRateLimitError) as excinfo:
+    with pytest.raises(HarnessRateLimitError) as raised:
         await DUMMY_INSTRUCTION()
 
-    assert excinfo.value is failures[-1]
+    assert raised.value is failures[-1]
     current_run.sleep.assert_awaited_once_with(
         60 * 60 + 90.0, label="waiting_for_quota", until="agents.quota"
     )
@@ -1133,10 +1167,10 @@ async def test_a_switched_account_retries_now_and_waits_out_its_own_limit_once(
     current_run.sleep = AsyncMock(side_effect=switch_on_the_first_sleep)
     checkpoints, _sleep = _inline_agent_steps
 
-    with pytest.raises(HarnessRateLimitError) as excinfo:
+    with pytest.raises(HarnessRateLimitError) as raised:
         await DUMMY_INSTRUCTION()
 
-    assert excinfo.value is failures[-1]
+    assert raised.value is failures[-1]
     assert current_run.sleep.await_count == 2
     assert sandbox.run_agent.await_count == 3
     assert [options["name"] for options in checkpoints] == [
@@ -1174,10 +1208,10 @@ async def test_body_level_quota_reset_over_six_hours_reraises_without_sleeping(
     )
     current_run.sleep = AsyncMock(return_value=False)
 
-    with pytest.raises(HarnessUsageLimitError) as excinfo:
+    with pytest.raises(HarnessUsageLimitError) as raised:
         await DUMMY_INSTRUCTION()
 
-    assert excinfo.value is failure
+    assert raised.value is failure
     current_run.sleep.assert_not_awaited()
     current_run._reap_run.assert_not_awaited()
     [call] = await AgentCall.list_for_run(db_session(), "wf-9")
@@ -1197,10 +1231,10 @@ async def test_body_level_never_retry_errors_run_once(
     current_run._reap_run = AsyncMock()
     checkpoints, sleep = _inline_agent_steps
 
-    with pytest.raises(error_class) as excinfo:
+    with pytest.raises(error_class) as raised:
         await DUMMY_INSTRUCTION()
 
-    assert excinfo.value is failure
+    assert raised.value is failure
     assert failure.retry is Retry.NEVER
     assert [options["name"] for options in checkpoints] == [f"test.agent.{DUMMY_INSTRUCTION.id}"]
     sleep.assert_not_awaited()
@@ -1247,10 +1281,10 @@ async def test_in_step_quota_reraises_without_sleeping(monkeypatch, current_run)
     monkeypatch.setattr(workflows.asyncio, "sleep", memory_sleep)
     monkeypatch.setattr(workflows.DBOS, "sleep_async", durable_sleep)
 
-    with pytest.raises(HarnessRateLimitError) as excinfo:
+    with pytest.raises(HarnessRateLimitError) as raised:
         await DUMMY_INSTRUCTION()
 
-    assert excinfo.value is failure
+    assert raised.value is failure
     memory_sleep.assert_not_awaited()
     durable_sleep.assert_not_awaited()
 
@@ -1301,7 +1335,7 @@ async def test_provisioning_failure_recovers_through_durable_retry(
         f"wf-9:{DUMMY_INSTRUCTION.id}:{first.id}",
         f"wf-9:{DUMMY_INSTRUCTION.id}:{second.id}",
     ]
-    # A 60s wait is under the reap-before threshold, so the run reaps nothing between
+    # A 60s wait is under the reap-before threshold. The run reaps nothing between
     # attempts. It never acquired a VM.
     current_run._reap_run.assert_not_awaited()
     # Both attempts are separate durable steps under the agent's step name.
@@ -1346,9 +1380,9 @@ async def test_provisioning_failure_recovers_in_step_retry(
 
 
 async def test_reused_host_retry_presents_a_stable_idempotency_key(monkeypatch, current_run):
-    """A warm workflow that reuses its sandbox re-provisions the host on the
-    same logical acquire with an unchanged idempotency key, so an ambiguous
-    create timeout resolves to the existing host instead of leaking a duplicate."""
+    """A warm workflow that reuses its sandbox provisions the host again with an unchanged
+    idempotency key. An ambiguous create timeout then resolves to the existing host. It
+    never leaks a duplicate."""
     current_run.steps_reuse_sandbox = True
     keys: list[str | None] = []
     host = MagicMock()
@@ -1375,9 +1409,9 @@ async def test_reused_host_retry_presents_a_stable_idempotency_key(monkeypatch, 
 async def test_provisioning_failure_exhausts_retries_with_classified_code(
     druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps
 ):
-    """When transient provisioning retries exhaust, the propagated error still
-    carries ``code=sandbox_provisioning`` — the classification survives to the
-    run's failure record instead of falling back to an empty code."""
+    """When the transient provisioning retries run out, the error still carries
+    ``code=sandbox_provisioning``. The classification reaches the failure record of the
+    run. The code never falls back to empty."""
     sandbox = _patch_runtime(monkeypatch, tmp_path, {"ok": True})
     failures = [HarnessSandboxProvisioningError(f"provider down {i}") for i in range(3)]
     monkeypatch.setattr(
@@ -1388,14 +1422,14 @@ async def test_provisioning_failure_exhausts_retries_with_classified_code(
     current_run._reap_run = AsyncMock()
     _, sleep = _inline_agent_steps
 
-    with pytest.raises(HarnessSandboxProvisioningError) as excinfo:
+    with pytest.raises(HarnessSandboxProvisioningError) as raised:
         await DUMMY_INSTRUCTION()
 
-    assert excinfo.value is failures[-1]
-    assert excinfo.value.code == "sandbox_provisioning"
+    assert raised.value is failures[-1]
+    assert raised.value.code == "sandbox_provisioning"
     # One sleep per inherited delay. Past the schedule, the failure stands.
     assert [awaited.args[0] for awaited in sleep.await_args_list] == [60.0, 300.0]
-    # The 300s wait is over the reap-before threshold, so the run reaps once.
+    # The 300s wait is over the reap-before threshold. The run reaps once.
     assert current_run._reap_run.await_count == 1
 
 
@@ -1403,7 +1437,7 @@ async def test_api_key_billing_hands_claude_a_placeholder(
     druks_db, tmp_path, monkeypatch, current_run
 ):
     """Under api_key billing, the call creates the VM with the key as a Drukbox entry. The
-    config that the sandbox runs carries no key, and the durable call records none."""
+    config that the sandbox runs carries no key. The durable call records none."""
     pasted = await installation_key()
     key = pasted.secrets["value"]
     await SettingsOverride.set_agent_billing(druks_db, name=DUMMY_INSTRUCTION.id, billing="api_key")
@@ -1454,9 +1488,9 @@ async def test_api_key_billing_hands_claude_a_placeholder(
 async def test_fatal_sdk_error_does_not_trigger_agent_retry(
     druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps, error_class
 ):
-    """A non-transient SDK failure from acquire is not a HarnessError, so it propagates
-    on the first attempt with no retry sleep. Only changed inputs fix a validation or a
-    conflict failure."""
+    """A non-transient SDK failure from acquire is not a HarnessError. It propagates on the
+    first attempt with no retry sleep. Only changed inputs fix a validation or a conflict
+    failure."""
     _patch_runtime(monkeypatch, tmp_path, {"ok": True})
     fatal = error_class("drukbox refused the entries")
     attempts = 0
@@ -1472,10 +1506,10 @@ async def test_fatal_sdk_error_does_not_trigger_agent_retry(
     current_run._reap_run = AsyncMock()
     _, sleep = _inline_agent_steps
 
-    with pytest.raises(error_class) as excinfo:
+    with pytest.raises(error_class) as raised:
         await DUMMY_INSTRUCTION()
 
-    assert excinfo.value is fatal
+    assert raised.value is fatal
     assert attempts == 1
     sleep.assert_not_awaited()
     current_run._reap_run.assert_not_awaited()
@@ -1483,7 +1517,7 @@ async def test_fatal_sdk_error_does_not_trigger_agent_retry(
 
 async def test_recovery_supersedes_the_orphaned_running_call(druks_db):
     """A worker crash leaves a RUNNING row. The recovered step runs again with a fresh id
-    and abandons the orphan, so the timeline shows one live step."""
+    and abandons the orphan. The timeline then shows one live step."""
     engine = _step_engine()
     await AgentCall.start(
         engine,
