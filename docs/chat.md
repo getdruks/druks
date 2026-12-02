@@ -139,6 +139,26 @@ Choose **Only you** for a private agent or **Everyone** for a public agent.
 The editor names who pays, including when an admin edits another owner's agent.
 The browser keeps an unsaved draft through a reload. **Discard draft** on New agent
 and **Discard** on Edit clear it. A change to the saved agent also clears an older draft.
+
+**Describe the job** fills the form from a description. The example buttons fill
+that box on New agent and from the empty Agents list. **Fill in the form** proposes
+a name, description, instructions, enabled skills, model, and access. It changes no
+owner, picture, or Slack channel. The badge marks the drafted form.
+**Change the description** opens the box again.
+If you edited the filled fields, Druks asks before a new draft replaces them.
+
+**Improve with AI** shows an instruction diff. **Accept changes** applies it to the
+form. **Discard changes** keeps the current instructions. Both AI actions use your
+Chat configuration, model, and credential in your Chat box. If that configuration
+cannot run, Druks shows the reason. Usage does not count drafts or instruction
+improvements. Each reply has a three-minute limit.
+
+The draft uses only model and access choices
+with an available payer. Neither action creates an agent, conversation, or run.
+An unknown skill is left out. An unavailable model falls back to the form's model
+and access when they can run, or to the first available choice.
+Only **Create agent** or **Save changes** saves the form, with the usual validation.
+
 Create opens the agent page with **Chat now**. Its owner or an admin edits and
 deletes it. The delete dialog counts everyone's conversations, schedules, and live runs.
 A delete stops running, waiting, and queued runs, live chat turns, and schedules.
@@ -153,6 +173,8 @@ The Slack channel and agent name become free. There is no restore or hard delete
 the name. It copies the description, instructions, skills, harness, and model.
 The copy belongs to you, uses **Only you**, and has no picture or Slack channel.
 The model picker explains when that model cannot run for Only you.
+**Copy an existing agent** on New agent uses the same fields as Duplicate.
+Its picker lists only agents that you can use.
 **Duplicate first** in the delete dialog creates a private copy for you. The dialog
 stays open. **Delete agent** then deletes the original.
 

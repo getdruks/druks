@@ -345,6 +345,10 @@ export const api = {
     postJSON<Team>(`/api/teams/${encodeURIComponent(teamId)}`, body, 'PUT'),
   deleteTeam: (teamId: string) => deleteRequest(`/api/teams/${encodeURIComponent(teamId)}`),
   agents: () => getJSON<AgentListEntry[]>('/api/agents'),
+  draftAgent: (description: string, defaults: Pick<AgentInput, 'harness' | 'model' | 'isPrivate'>) =>
+    postJSON<Pick<AgentInput, 'name' | 'description' | 'instructions' | 'skills' | 'harness' | 'model' | 'isPrivate'>>('/api/agents/draft', { description, ...defaults }),
+  improveAgentInstructions: (instructions: string) =>
+    postJSON<{ instructions: string }>('/api/agents/improve-instructions', { instructions }),
   agentPayer: (input: Pick<AgentInput, 'harness' | 'model' | 'isPrivate' | 'ownerId'>) =>
     getJSON<AgentPayer>(`/api/agents/payer?${new URLSearchParams({ harness: input.harness, model: input.model, isPrivate: String(input.isPrivate), ownerId: input.ownerId })}`),
   agentChannels: () => getJSON<AgentChannel[]>('/api/agents/channels'),

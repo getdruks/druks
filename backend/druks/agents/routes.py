@@ -1,8 +1,10 @@
+import json
 import logging
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response, status
+from pydantic import ValidationError as OutputValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,10 +12,13 @@ from druks.accounts.dependencies import current_session_account
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.agents import schemas
+from druks.agents.constants import DRAFT_PROMPT, IMPROVE_INSTRUCTIONS_PROMPT
 from druks.agents.models import Agent
 from druks.api.dependencies import SessionDep
+from druks.chat import service as chat_service
 from druks.chat.channels.base import Channel
 from druks.chat.channels.slack.channel import SlackChannel
+from druks.chat.exceptions import ChatError
 from druks.durable.models import Run
 from druks.durable.reads import list_run_responses
 from druks.durable.schemas import RunPageResponse, RunResponse
@@ -22,9 +27,11 @@ from druks.files import File
 from druks.files.routes import get_file
 from druks.harnesses.exceptions import HarnessError
 from druks.harnesses.models import ProviderCatalog
+from druks.harnesses.registry import get_harnesses
 from druks.schedules.models import Schedule
 from druks.schedules.schemas import AgentScheduleResponse
 from druks.services.exceptions import ServiceNotConnectedError
+from druks.skills.models import Skill
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/agents", tags=["agents"])
@@ -114,6 +121,104 @@ async def create_agent(
             raise PermissionDenied("Only an admin can set an agent's channel.")
         await check_channel(body.channel_id)
     return await Agent.create(session, owner=account, **body.model_dump())
+
+
+@router.post("/draft", response_model=schemas.AgentDraft, response_model_by_alias=True)
+async def draft_agent(
+    session: SessionDep,
+    description: schemas.NonBlank = Body(..., embed=True),
+    harness: str = Body(...),
+    model: str = Body(...),
+    is_private: bool = Body(..., alias="isPrivate"),
+    account: Account = Depends(current_session_account),
+) -> schemas.AgentDraft:
+    default_choice = {"harness": harness, "model": model, "isPrivate": is_private}
+    choices = []
+    for catalog in await ProviderCatalog.list_all(session):
+        if not catalog.models:
+            continue
+        for installed_harness in get_harnesses():
+            for private_access in (True, False):
+                candidate = Agent(
+                    harness=installed_harness.name,
+                    model=catalog.models[0]["id"],
+                    is_private=private_access,
+                    owner_id=account.id,
+                )
+                try:
+                    await Agent._check_harness(
+                        session, candidate.harness, candidate.model, private_access
+                    )
+                    await candidate.get_config(session)
+                except (HarnessError, ValidationError):
+                    continue
+                choices.extend(
+                    {
+                        "harness": installed_harness.name,
+                        "model": catalog_model["id"],
+                        "isPrivate": private_access,
+                    }
+                    for catalog_model in catalog.models
+                )
+    if not choices:
+        raise ValidationError(
+            "No model can run this agent. Connect a subscription or add a shared API key "
+            "in Settings → Providers."
+        )
+    skills = [
+        {"name": skill.name, "description": skill.description}
+        for skill in await Skill.list_enabled(session)
+    ]
+    prompt = DRAFT_PROMPT.format(
+        skills=json.dumps(skills), choices=json.dumps(choices), description=json.dumps(description)
+    )
+    try:
+        reply = await chat_service.get_reply(session, account.id, prompt)
+    except ChatError as error:
+        raise ValidationError(f"Could not draft the agent: {error}") from error
+    decoder = json.JSONDecoder()
+    draft_fields = {field.alias or name for name, field in schemas.AgentDraft.model_fields.items()}
+    for start in (index for index, character in enumerate(reply) if character == "{"):
+        try:
+            values, _ = decoder.raw_decode(reply, start)
+        except json.JSONDecodeError:
+            continue
+        if draft_fields <= values.keys():
+            break
+    else:
+        raise ValidationError("The model returned an invalid draft. Try again.")
+    try:
+        draft = schemas.AgentDraft.model_validate(values)
+    except OutputValidationError as error:
+        raise ValidationError("The model returned an invalid draft. Try again.") from error
+    choice = {"harness": draft.harness, "model": draft.model, "isPrivate": draft.is_private}
+    if choice not in choices:
+        fallback = default_choice if default_choice in choices else choices[0]
+        draft.harness = fallback["harness"]
+        draft.model = fallback["model"]
+        draft.is_private = fallback["isPrivate"]
+    await Agent._check_harness(session, draft.harness, draft.model, draft.is_private)
+    enabled = {skill["name"] for skill in skills}
+    draft.skills = await Agent._get_skills(
+        session, [name for name in draft.skills if name in enabled]
+    )
+    return draft
+
+
+@router.post("/improve-instructions")
+async def improve_agent_instructions(
+    session: SessionDep,
+    instructions: str = Body(..., embed=True),
+    account: Account = Depends(current_session_account),
+) -> dict[str, str]:
+    if not instructions.strip():
+        raise ValidationError("The instructions are empty. Write instructions first.")
+    prompt = IMPROVE_INSTRUCTIONS_PROMPT.format(instructions=json.dumps(instructions))
+    try:
+        improved = await chat_service.get_reply(session, account.id, prompt)
+    except ChatError as error:
+        raise ValidationError(f"Could not improve the instructions: {error}") from error
+    return {"instructions": improved}
 
 
 async def check_channel(channel_id: str) -> None:
