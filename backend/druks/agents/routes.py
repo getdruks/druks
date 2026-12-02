@@ -201,7 +201,7 @@ async def list_agent_details(
     agents: list[Agent],
     account: Account,
     *,
-    include_public_payers: bool = False,
+    include_public_billing: bool = False,
 ) -> list[dict]:
     now = datetime.now(ZoneInfo(account.timezone))
     since = (now - timedelta(days=now.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
@@ -228,19 +228,19 @@ async def list_agent_details(
             logger.warning("Could not read the agents' Slack channel names", exc_info=True)
     rows = []
     for agent in agents:
-        payer = None
-        if agent.is_private or include_public_payers:
+        billing = None
+        if agent.is_private or include_public_billing:
             try:
-                payer = await agent.get_payer(session)
+                billing = await agent.get_billing(session)
             except (HarnessError, ValidationError):
-                logger.warning("Could not read the agent's payer: %s", agent.id, exc_info=True)
+                logger.warning("Could not read the agent's billing: %s", agent.id, exc_info=True)
         rows.append(
             {
                 **schemas.AgentResponse.model_validate(agent).model_dump(),
                 "owner": owners[agent.owner_id],
                 "model_label": labels.get(agent.model, agent.model.partition("/")[2]),
                 "activity": activity[agent.id],
-                "payer": payer,
+                "billing": billing,
                 "channel_name": channels.get(agent.channel_id),
             }
         )
@@ -368,8 +368,8 @@ async def check_channel(channel_id: str) -> None:
         )
 
 
-@router.get("/payer", response_model=schemas.AgentPayerResponse, response_model_by_alias=True)
-async def get_agent_payer(
+@router.get("/billing", response_model=schemas.AgentBillingResponse, response_model_by_alias=True)
+async def get_agent_billing(
     session: SessionDep,
     harness: str,
     model: str,
@@ -384,7 +384,7 @@ async def get_agent_payer(
         raise ValidationError("Choose an operator account as the owner.")
     agent = Agent(harness=harness, model=model, is_private=is_private, owner_id=owner_id)
     try:
-        return await agent.get_payer(session)
+        return await agent.get_billing(session)
     except HarnessError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
 
@@ -449,7 +449,7 @@ async def get_agent(
     agent_id: str, session: SessionDep, account: Account = Depends(current_session_account)
 ) -> dict:
     agent = await Agent.get_for_account(session, agent_id, account)
-    [details] = await list_agent_details(session, [agent], account, include_public_payers=True)
+    [details] = await list_agent_details(session, [agent], account, include_public_billing=True)
     return details
 
 

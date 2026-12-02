@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-import type { Account, Agent, AgentPayer } from '../api/types'
+import type { Account, Agent, AgentBilling } from '../api/types'
 import { chatApi } from '../chat/api'
 import type { Conversation, ConversationAction, Message } from '../chat/state'
 import { AgentTest } from './AgentTest'
@@ -21,12 +21,12 @@ const account: Account = { id: 'owner', username: 'owner@example.com', role: 'me
 const agent: Agent = { id: 'saved-agent', name: 'Reviewer', description: 'Reviews code', instructions: 'Draft instructions', skills: ['review'], harness: 'claude', model: 'anthropic/sonnet', ownerId: account.id, isPrivate: false, picture: null, channelId: null }
 const message: Message = { id: 'ask', role: 'user', body: 'Hello', blocks: [], shownPage: null, state: 'delivered', replyTo: null, toolCalls: [], question: null, isInternal: false, file: null, transcript: '', createdAt: '2026-12-01T10:00:00Z', deliveredAt: '2026-12-01T10:00:01Z' }
 const conversation: Conversation = { id: 'test-1', title: null, isPinned: false, isInternal: false, isOnboarding: false, source: 'web', userId: null, userName: '', createdAt: message.createdAt, lastMessageAt: message.createdAt, messageCount: 1, activeMessageId: message.id, agentId: null, agentName: agent.name, deletedAt: null, isTest: true, costUsd: 0, messages: [message] }
-const payer: AgentPayer = { billing: 'api_key', providerLabel: 'Anthropic', account: null }
+const billing: AgentBilling = { method: 'api_key', providerLabel: 'Anthropic', account: null }
 
-function mount(savedAgent?: Agent, editor = account, testKey = 'new', payerError = '') {
+function mount(savedAgent?: Agent, editor = account, testKey = 'new', billingError = '') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const view = (draft: Agent) => <QueryClientProvider client={client}>
-    <AgentTest agent={savedAgent} draft={draft} account={editor} testKey={testKey} testStored disabled={false} onPendingChange={() => {}} payer={payer} payerError={payerError} />
+    <AgentTest agent={savedAgent} draft={draft} account={editor} testKey={testKey} testStored disabled={false} onPendingChange={() => {}} billing={billing} billingError={billingError} />
   </QueryClientProvider>
   const rendered = render(view(savedAgent ?? agent))
   return { ...rendered, client, change: (draft: Agent) => rendered.rerender(view(draft)) }

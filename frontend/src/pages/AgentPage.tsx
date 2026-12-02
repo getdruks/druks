@@ -214,9 +214,9 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
       <section className="druks-panel ag-about" aria-labelledby="agent-setup">
         <h2 id="agent-setup">Setup</h2>
         <dl className="druks-description-list">
-          <div className="druks-description-list__item"><dt>Runs on</dt><dd>{agent.modelLabel}<small>in {harnessLabel(agent.harness)}{agent.payer && (agent.payer.billing === 'api_key'
-            ? ` · paid with the shared ${agent.payer.providerLabel} API key`
-            : ` · paid with ${agent.payer.account?.id === account.id ? 'your' : `${agent.payer.account?.username}'s`} ${subscriptionPlan(agent.payer.providerLabel)} plan`)}</small>{!agent.payer && <small>Could not read who pays.</small>}</dd></div>
+          <div className="druks-description-list__item"><dt>Runs on</dt><dd>{agent.modelLabel}<small>in {harnessLabel(agent.harness)}{agent.billing && (agent.billing.method === 'api_key'
+            ? ` · paid with the shared ${agent.billing.providerLabel} API key`
+            : ` · paid with ${agent.billing.account?.id === account.id ? 'your' : `${agent.billing.account?.username}'s`} ${subscriptionPlan(agent.billing.providerLabel)} plan`)}</small>{!agent.billing && <small>Could not read who pays.</small>}</dd></div>
           <div className="druks-description-list__item"><dt>Skills</dt><dd><span className="ag-chips">{agent.skills.map((skill) => <span className="druks-badge druks-badge--tinted" key={skill}><code>{skill}</code></span>)}</span>{agent.skills.length === 0 && 'No skills'}</dd></div>
           <div className="druks-description-list__item"><dt>Owner</dt><dd><span className="ag-person"><i aria-hidden="true">{initials(agent.owner.username)}</i><span>{agent.owner.username}{agent.ownerId === account.id && ' (you)'}</span></span></dd></div>
         </dl>

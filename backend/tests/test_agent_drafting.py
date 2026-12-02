@@ -95,7 +95,7 @@ async def chat_reply(druks_db, monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("billing", ["subscription", "api_key"])
-async def test_draft_uses_chat_payer_and_catalog_without_saving(
+async def test_draft_uses_chat_billing_and_catalog_without_saving(
     tmp_path: Path, druks_db, chat_reply, billing
 ):
     account, subscription, host, sandbox = chat_reply
@@ -195,7 +195,7 @@ async def test_invalid_model_output_is_refused(tmp_path, druks_db, chat_reply, o
         ("improve-instructions", {"instructions": "Review code"}),
     ],
 )
-async def test_missing_chat_payer_refuses_before_the_model(
+async def test_missing_chat_billing_refuses_before_the_model(
     tmp_path, druks_db, chat_reply, route, body
 ):
     account, subscription, host, sandbox = chat_reply

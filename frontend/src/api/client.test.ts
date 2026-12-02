@@ -20,7 +20,7 @@ function failWith(status: number, statusText: string, body: string) {
 
 afterEach(() => vi.unstubAllGlobals())
 
-it('keeps the agent draft out of the payer URL', async () => {
+it('keeps the agent draft out of the billing URL', async () => {
   const fetchMock = vi.fn(async () => new Response('{}'))
   vi.stubGlobal('fetch', fetchMock)
   const draft = {
@@ -28,10 +28,10 @@ it('keeps the agent draft out of the payer URL', async () => {
     name: 'Private agent', instructions: 'Private instructions', skills: ['review'], picture: 'upload',
   }
 
-  await api.agentPayer(draft)
+  await api.agentBilling(draft)
 
   expect(fetchMock).toHaveBeenLastCalledWith(
-    '/api/agents/payer?harness=claude&model=anthropic%2Fopus&isPrivate=true&ownerId=owner',
+    '/api/agents/billing?harness=claude&model=anthropic%2Fopus&isPrivate=true&ownerId=owner',
     expect.anything(),
   )
 })

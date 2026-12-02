@@ -5,7 +5,7 @@ import { Link, useLocation, useSearch } from 'wouter'
 
 import { api } from '../api/client'
 import { chatApi } from '../chat/api'
-import type { Account, Agent, AgentPayer, SkillCollection } from '../api/types'
+import type { Account, Agent, AgentBilling, SkillCollection } from '../api/types'
 import { AgentDeleteDialog } from '../components/AgentDeleteDialog'
 import { AgentTest } from '../components/AgentTest'
 import { Button, Select } from '../components/Control'
@@ -27,17 +27,17 @@ const FIELD_LABELS: Record<keyof AgentDraft, string> = {
   ownerId: 'owner', channelId: 'Slack channel',
 }
 
-function payerText(payer: AgentPayer, isPrivate: boolean, viewerId: string, becomesPrivate: boolean) {
-  if (payer.billing === 'api_key') return `Everyone can use it, so it runs on the shared ${payer.providerLabel} API key.`
-  const plan = subscriptionPlan(payer.providerLabel)
+function billingText(billing: AgentBilling, isPrivate: boolean, viewerId: string, becomesPrivate: boolean) {
+  if (billing.method === 'api_key') return `Everyone can use it, so it runs on the shared ${billing.providerLabel} API key.`
+  const plan = subscriptionPlan(billing.providerLabel)
   if (isPrivate) {
-    const owner = payer.account!.id === viewerId ? 'you' : payer.account!.username
-    const possessive = payer.account!.id === viewerId ? 'your own' : `${owner}'s`
+    const owner = billing.account!.id === viewerId ? 'you' : billing.account!.username
+    const possessive = billing.account!.id === viewerId ? 'your own' : `${owner}'s`
     return becomesPrivate
       ? `Only ${owner} will use it, so it will run on ${possessive} ${plan} plan.`
       : `Only ${owner} can use it, so it runs on ${possessive} ${plan} plan.`
   }
-  return `There is no shared API key. It runs on the unattended account's ${plan} plan (${payer.account!.username}).`
+  return `There is no shared API key. It runs on the unattended account's ${plan} plan (${billing.account!.username}).`
 }
 
 export function AgentEditorPage({ id, account }: { id?: string; account: Account }) {
@@ -157,23 +157,23 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
   const channelsQuery = useQuery({
     queryKey: ['agentChannels'], queryFn: api.agentChannels, enabled: !draft.isPrivate, retry: false,
   })
-  const payerQuery = useQuery({
-    queryKey: ['agentPayer', draft.harness, draft.model, draft.isPrivate, draft.ownerId],
-    queryFn: () => api.agentPayer({ harness: draft.harness, model: draft.model, isPrivate: draft.isPrivate, ownerId: draft.ownerId }), enabled: Boolean(draft.harness && draft.model), retry: false,
+  const billingQuery = useQuery({
+    queryKey: ['agentBilling', draft.harness, draft.model, draft.isPrivate, draft.ownerId],
+    queryFn: () => api.agentBilling({ harness: draft.harness, model: draft.model, isPrivate: draft.isPrivate, ownerId: draft.ownerId }), enabled: Boolean(draft.harness && draft.model), retry: false,
   })
   const modelChoices = harnesses.flatMap((harness) => catalog.modelsOf(harness, 'api_key').map((model) => ({
     ...model, harness, harnessLabel: harnessLabel(harness),
     harnessDescription: harness === 'opencode' ? 'Any provider, on an API key' : `${model.providerLabel} models`,
   })))
-  const payerChoices = [...new Map(modelChoices.map((choice) => [`${choice.harness}/${choice.provider}`, choice])).values()]
-  const modelPayers = useQueries({ queries: payerChoices.map((choice) => ({
-    queryKey: ['agentModelPayer', choice.harness, choice.provider, draft.isPrivate, draft.ownerId],
-    queryFn: () => api.agentPayer({ harness: choice.harness, model: choice.id, isPrivate: draft.isPrivate, ownerId: draft.ownerId }),
+  const billingChoices = [...new Map(modelChoices.map((choice) => [`${choice.harness}/${choice.provider}`, choice])).values()]
+  const billingQueries = useQueries({ queries: billingChoices.map((choice) => ({
+    queryKey: ['agentModelBilling', choice.harness, choice.provider, draft.isPrivate, draft.ownerId],
+    queryFn: () => api.agentBilling({ harness: choice.harness, model: choice.id, isPrivate: draft.isPrivate, ownerId: draft.ownerId }),
     enabled: modelsOpen, retry: false, staleTime: 30_000,
   })) })
   const choices = modelChoices.map((choice) => {
-    const payer = modelPayers[payerChoices.findIndex((entry) => entry.harness === choice.harness && entry.provider === choice.provider)]!
-    return { ...choice, enabled: payer.isSuccess, unavailableReason: payer.error?.message ?? 'Checking who pays…' }
+    const billing = billingQueries[billingChoices.findIndex((entry) => entry.harness === choice.harness && entry.provider === choice.provider)]!
+    return { ...choice, enabled: billing.isSuccess, unavailableReason: billing.error?.message ?? 'Checking who pays…' }
   })
   const skills = collections.flatMap((collection) => collection.skills).filter((skill) => skill.enabled)
   const changedFields = (Object.keys(FIELD_LABELS) as (keyof AgentDraft)[]).filter((field) => JSON.stringify(draft[field]) !== JSON.stringify(original[field]))
@@ -404,8 +404,8 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
             <p className="ag-note" role="status">
               <Info size={16} aria-hidden="true" />
               <span>
-                {payerQuery.error?.message ?? (payerQuery.data ? payerText(payerQuery.data, draft.isPrivate, account.id, becomesPrivate) : 'Checking who pays…')}
-                {payerQuery.isError && <Button size="compact" onClick={() => void payerQuery.refetch()}>Try again</Button>}
+                {billingQuery.error?.message ?? (billingQuery.data ? billingText(billingQuery.data, draft.isPrivate, account.id, becomesPrivate) : 'Checking who pays…')}
+                {billingQuery.isError && <Button size="compact" onClick={() => void billingQuery.refetch()}>Try again</Button>}
               </span>
             </p>
           )}
@@ -500,7 +500,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
                       </li>
                     ))}
                     {usageQuery.data.channelId && <li>In #{usageQuery.data.channelName}, @Druks answers as plain Druks again.</li>}
-                    <li>{payerQuery.error?.message ?? (payerQuery.data ? <>It runs on {payerQuery.data.account!.id === account.id ? 'your' : `${payerQuery.data.account!.username}'s`} {subscriptionPlan(payerQuery.data.providerLabel)} plan, not the shared key.</> : 'Checking who pays after this change…')}</li>
+                    <li>{billingQuery.error?.message ?? (billingQuery.data ? <>It runs on {billingQuery.data.account!.id === account.id ? 'your' : `${billingQuery.data.account!.username}'s`} {subscriptionPlan(billingQuery.data.providerLabel)} plan, not the shared key.</> : 'Checking who pays after this change…')}</li>
                   </ul>
                 )}
               </div>
@@ -520,7 +520,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
         </section>
         {agent && <section className="druks-panel ag-danger" aria-labelledby="s-delete"><div><h2 id="s-delete">Delete this agent</h2><p>Its runs and schedules stop, and its conversations are deleted.</p></div><Button variant="danger" disabled={busy} onClick={() => setDeleting(true)}>Delete agent</Button></section>}
       </form>
-      <AgentTest agent={agent} draft={draft} account={account} testKey={test.key} testStored={test.stored} disabled={saving} onPendingChange={setTestPending} payer={payerQuery.data} payerError={payerQuery.error?.message ?? ''} />
+      <AgentTest agent={agent} draft={draft} account={account} testKey={test.key} testStored={test.stored} disabled={saving} onPendingChange={setTestPending} billing={billingQuery.data} billingError={billingQuery.error?.message ?? ''} />
       </div>
       <div className="settings-save-bar ag-save-bar">
         <div className="ag-save-state" aria-live="polite">

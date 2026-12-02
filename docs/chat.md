@@ -154,7 +154,7 @@ cannot run, Druks shows the reason. Usage does not count drafts or instruction
 improvements. Each reply has a three-minute limit.
 
 The draft uses only model and access choices
-with an available payer. Neither action creates an agent, conversation, or run.
+that a plan or an API key can pay for. Neither action creates an agent, conversation, or run.
 An unknown skill is left out. An unavailable model falls back to the form's model
 and access when they can run, or to the first available choice.
 Only **Create agent** or **Save changes** saves the form, with the usual validation.
@@ -164,7 +164,7 @@ Only **Create agent** or **Save changes** saves the form, with the usual validat
 **Try it** beside New agent and Edit runs a real chat with the form's current
 instructions, skills, model, and access. It saves no change to the agent.
 It runs as you, in a sandbox for you and this draft, apart from your other chats.
-The panel names the payer and shows the cost of its chat turns as they run.
+The panel says who pays and shows the cost of its chat turns as they run.
 There is no cost cap. Send one message at a time; the next message uses your edits.
 
 Only the person who made the test can open it. Try it is off when you cannot
@@ -232,7 +232,7 @@ or a public agent turns private, the next turn of everyone but its current owner
 fails.
 Before a change from **Everyone** to **Only you**, the editor lists the other
 accounts with conversations or schedules, the schedules that stop, the Slack
-channel that is removed, and the new payer. Save removes that channel and stops
+channel that is removed, and who pays after the change. Save removes that channel and stops
 the schedules of accounts other than the owner. The owner or an admin can make
 this change. The conversations stay.
 Each turn adds the agent's instructions to the Chat prompt. The turn runs on
@@ -269,7 +269,7 @@ A scheduled run keeps the schedule's id after the schedule stops. **Show more**
 loads older runs on this page.
 
 The page also shows [schedules](#schedules), folded agent instructions, a Slack
-handle to copy, and Setup with the model, payer, skills, and owner. **Show all**
+handle to copy, and Setup with the model, who pays, the skills, and the owner. **Show all**
 opens the full instructions. A failed run or schedule read leaves the rest
 of the page available and offers a retry.
 
