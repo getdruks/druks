@@ -9,6 +9,7 @@ import { Button, Select } from '../components/Control'
 import { Page } from '../components/Page'
 import { ModelChooser } from '../components/SettingsPanes'
 import { buildCatalog, knownProviders, type Catalog } from '../components/settings'
+import { MarkdownEditor } from '../druksui/MarkdownEditor'
 import { initials } from '../lib/format'
 import { harnessLabel, subscriptionPlan } from '../lib/harnessDisplay'
 import '../agents.css'
@@ -280,8 +281,17 @@ function AgentEditor({ agent, account, accounts, collections, harnesses, catalog
         </section>
         <section className="druks-panel ag-section" aria-labelledby="s-instructions">
           <div className="druks-section-header ag-section-head"><div><h2 id="s-instructions">Instructions</h2><p>The agent reads these before every message.</p></div></div>
-          <label className="druks-field ag-instructions"><textarea aria-label="Instructions" placeholder="Say who the agent is, how it works, and what it must never do." rows={17} value={draft.instructions} disabled={busy} onChange={(event) => change({ instructions: event.target.value })} /></label>
-          <div className="ag-md-foot"><span>Type # for a heading or - for a list. Druks keeps it as markdown.</span><span>{draft.instructions.length} characters</span></div>
+          <MarkdownEditor
+            id="agent-instructions"
+            field={{ field: 'text_area', name: 'instructions', label: 'Instructions', value: draft.instructions, placeholder: 'Say who the agent is, how it works, and what it must never do.', rows: 17, isRequired: false, helpText: '' }}
+            value={draft.instructions}
+            onChange={(_, instructions) => change({ instructions })}
+            describedBy="agent-instructions-help"
+            isInvalid={false}
+            disabled={busy}
+            toolbar
+          />
+          <div className="ag-md-foot" id="agent-instructions-help"><span>Type # for a heading or - for a list. Druks keeps it as markdown.</span><span>{draft.instructions.length} characters</span></div>
         </section>
         <section className="druks-panel ag-section" aria-labelledby="s-skills">
           <div className="druks-section-header ag-section-head"><div><h2 id="s-skills">Skills <span className="ag-count">· {draft.skills.length} of {skills.length}</span></h2><p>Know-how the agent loads when a task needs it.</p></div><Button size="compact" onClick={() => setSkillsOpen(true)} disabled={busy}><Plus size={16} aria-hidden="true" />Add skills</Button></div>

@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import type { TiptapEditorHTMLElement } from '@tiptap/core'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { Router } from 'wouter'
 import { memoryLocation } from 'wouter/memory-location'
@@ -158,12 +159,15 @@ it('marks taken channels and warns the member before a private save clears the c
 it('keeps unsaved fields through a remount and clears the draft on discard', async () => {
   const first = renderEditor()
   fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Unsaved helper' } })
-  fireEvent.change(screen.getByRole('textbox', { name: 'Instructions' }), { target: { value: '# Keep this\n- Every word' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Markdown' }))
+  fireEvent.change(screen.getByRole('textbox', { name: 'Instructions in markdown' }), { target: { value: '# Keep this\n- Every word' } })
   expect(screen.getByText(/Draft saved at/)).toBeTruthy()
   first.unmount()
   const second = renderEditor()
   expect((await screen.findByLabelText('Name') as HTMLInputElement).value).toBe('Unsaved helper')
-  expect((screen.getByRole('textbox', { name: 'Instructions' }) as HTMLTextAreaElement).value).toBe('# Keep this\n- Every word')
+  expect(await screen.findByRole('heading', { name: 'Keep this' })).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Markdown' }))
+  expect(screen.getByRole('textbox', { name: 'Instructions in markdown' })).toHaveProperty('value', '# Keep this\n- Every word')
   fireEvent.click(screen.getByRole('button', { name: 'Discard draft' }))
   expect(localStorage.length).toBe(0)
   second.unmount()
@@ -285,9 +289,124 @@ it('starts New with a model and the screen copy', async () => {
   renderEditor()
   expect(await screen.findByRole('button', { name: 'Model: Claude Opus · Claude Code' })).toBeTruthy()
   expect(await screen.findByText('Only you can use it, so it runs on your own Claude plan.')).toBeTruthy()
-  expect(screen.getByPlaceholderText('Say who the agent is, how it works, and what it must never do.')).toBeTruthy()
+  expect(screen.getByRole('textbox', { name: 'Instructions' }).querySelector('[data-placeholder]')?.getAttribute('data-placeholder')).toBe('Say who the agent is, how it works, and what it must never do.')
   expect(screen.getByText('Type # for a heading or - for a list. Druks keeps it as markdown.')).toBeTruthy()
   expect(screen.getByRole('button', { name: 'Cancel' })).toBeTruthy()
+})
+
+it('keeps the exact source through view switches and an unrelated save', async () => {
+  const instructions = '\nTitle\n=====\n\n[Guide][guide]\n\n[guide]: https://example.com\n\n*   Keep **every** word.\n\n'
+  vi.mocked(api.agent).mockResolvedValue({ ...agent, instructions })
+  const update = vi.spyOn(api, 'updateAgent').mockResolvedValue({ ...agent, instructions })
+  renderEditor(member, agent.id)
+  expect(await screen.findByRole('heading', { name: 'Title' })).toBeTruthy()
+  const editor = (screen.getByRole('textbox', { name: 'Instructions' }) as TiptapEditorHTMLElement).editor!
+  act(() => { editor.commands.focus('end', { scrollIntoView: false }) })
+  act(() => { editor.commands.blur() })
+  fireEvent.click(screen.getByRole('button', { name: 'Markdown' }))
+  expect(screen.getByRole('textbox', { name: 'Instructions in markdown' })).toHaveProperty('value', instructions)
+  fireEvent.click(screen.getByRole('button', { name: 'Markdown' }))
+  expect(localStorage.length).toBe(0)
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Renamed' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() => expect(update).toHaveBeenCalledWith(agent.id, expect.objectContaining({ instructions })))
+})
+
+it('saves formatted edits as markdown and reopens them unchanged', async () => {
+  const create = vi.spyOn(api, 'createAgent').mockImplementation(async (input) => ({ ...agent, ...input, picture: null }))
+  const first = renderEditor()
+  fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Helper' } })
+  const editor = screen.getByRole('textbox', { name: 'Instructions' })
+  fireEvent.input(editor, { target: { innerHTML: '<h2>Review</h2><p>Be <strong>brief</strong>.</p>' } })
+  await screen.findByText('## Review\n\nBe **brief**.'.length + ' characters')
+  fireEvent.click(screen.getByRole('button', { name: 'Markdown' }))
+  const instructions = '## Review\n\nBe **brief**.'
+  expect(screen.getByRole('textbox', { name: 'Instructions in markdown' })).toHaveProperty('value', instructions)
+  fireEvent.click(screen.getByRole('button', { name: 'Create agent' }))
+  await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({ instructions })))
+  first.unmount()
+  vi.mocked(api.agent).mockResolvedValue({ ...agent, instructions })
+  renderEditor(member, agent.id)
+  expect(await screen.findByRole('heading', { name: 'Review' })).toBeTruthy()
+  expect(screen.getByText('brief').tagName).toBe('STRONG')
+  fireEvent.click(screen.getByRole('button', { name: 'Markdown' }))
+  expect(screen.getByRole('textbox', { name: 'Instructions in markdown' })).toHaveProperty('value', instructions)
+  expect(localStorage.length).toBe(0)
+})
+
+it('saves source edits and drafts without changing a table, role tags or a deep heading', async () => {
+  const instructions = 'Edit here.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n<role>\nYou are X.\n</role>\n\n#### Deep heading\n'
+  vi.mocked(api.agent).mockResolvedValue({ ...agent, instructions })
+  const update = vi.spyOn(api, 'updateAgent').mockResolvedValue({ ...agent, instructions: `X${instructions}` })
+  renderEditor(member, agent.id)
+  const source = await screen.findByRole('textbox', { name: 'Instructions in markdown' })
+  expect(source).toHaveProperty('value', instructions)
+  expect(source.getAttribute('aria-describedby')).toBe('agent-instructions-help agent-instructions-markdown-help')
+  expect(document.getElementById('agent-instructions-markdown-help')?.textContent).toBe('This text has parts that the formatted view cannot show. Edit it as Markdown.')
+  expect(localStorage.length).toBe(0)
+  fireEvent.change(source, { target: { value: `X${instructions}` } })
+  expect(localStorage.getItem('druks:agent-draft:member:agent-1')).toContain(JSON.stringify(`X${instructions}`))
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() => expect(update).toHaveBeenCalledWith(agent.id, expect.objectContaining({ instructions: `X${instructions}` })))
+})
+
+it('clears the draft and save state after typing and deleting one letter', async () => {
+  const instructions = '## Instructions\nBe brief.\n\n## Rules\n*   Keep the source.\n'
+  vi.mocked(api.agent).mockResolvedValue({ ...agent, instructions })
+  renderEditor(member, agent.id)
+  const editor = (await screen.findByRole('textbox', { name: 'Instructions' }) as TiptapEditorHTMLElement).editor!
+  act(() => { editor.view.dispatch(editor.state.tr.insertText('X', 1)) })
+  expect(localStorage.length).toBe(1)
+  act(() => { editor.view.dispatch(editor.state.tr.delete(1, 2)) })
+  expect(screen.getByText('No unsaved changes')).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Save changes' })).toHaveProperty('disabled', true)
+  expect(localStorage.length).toBe(0)
+  fireEvent.click(screen.getByRole('button', { name: 'Markdown' }))
+  expect(screen.getByRole('textbox', { name: 'Instructions in markdown' })).toHaveProperty('value', instructions)
+})
+
+it('saves typed instruction text exactly and reopens hard breaks without new blocks', async () => {
+  const text = 'Wrap the answer in <answer> tags. Use GITHUB_TOKEN & R&D. Path C:\\tmp. 1 < 2 > 0.'
+  const create = vi.spyOn(api, 'createAgent').mockImplementation(async (input) => ({ ...agent, ...input, picture: null }))
+  const first = renderEditor()
+  fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Helper' } })
+  const editor = (screen.getByRole('textbox', { name: 'Instructions' }) as TiptapEditorHTMLElement).editor!
+  act(() => { editor.commands.insertContent({ type: 'text', text }) })
+  fireEvent.click(screen.getByRole('button', { name: 'Markdown' }))
+  expect(screen.getByRole('textbox', { name: 'Instructions in markdown' })).toHaveProperty('value', text)
+  fireEvent.click(screen.getByRole('button', { name: 'Markdown' }))
+  act(() => {
+    editor.commands.splitBlock()
+    editor.commands.insertContent('Options:')
+    editor.commands.setHardBreak()
+    editor.commands.insertContent({ type: 'text', text: '- one' })
+    editor.commands.setHardBreak()
+    editor.commands.insertContent({ type: 'text', text: '# not a heading' })
+  })
+  const document = editor.state.doc.toJSON()
+  const instructions = `${text}\n\nOptions:  \n\\- one  \n\\# not a heading`
+  fireEvent.click(screen.getByRole('button', { name: 'Create agent' }))
+  await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({ instructions })))
+  first.unmount()
+  vi.mocked(api.agent).mockResolvedValue({ ...agent, instructions })
+  renderEditor(member, agent.id)
+  const reopened = (await screen.findByRole('textbox', { name: 'Instructions' }) as TiptapEditorHTMLElement).editor!
+  expect(reopened.state.doc.toJSON()).toEqual(document)
+})
+
+it('shows source edits as formatted text and restores the saved instructions on discard', async () => {
+  renderEditor(member, agent.id)
+  fireEvent.click(await screen.findByRole('button', { name: 'Markdown' }))
+  const instructions = '# New heading\n\n- New item\n'
+  fireEvent.change(screen.getByRole('textbox', { name: 'Instructions in markdown' }), { target: { value: instructions } })
+  fireEvent.click(screen.getByRole('button', { name: 'Markdown' }))
+  expect(screen.getByRole('heading', { name: 'New heading', level: 1 })).toBeTruthy()
+  expect(within(screen.getByRole('textbox', { name: 'Instructions' })).getByRole('listitem').textContent).toBe('New item')
+  fireEvent.click(screen.getByRole('button', { name: 'Discard' }))
+  expect(screen.getByRole('textbox', { name: 'Instructions' }).textContent).toBe(agent.instructions)
+  fireEvent.click(screen.getByRole('button', { name: 'Markdown' }))
+  expect(screen.getByRole('textbox', { name: 'Instructions in markdown' })).toHaveProperty('value', agent.instructions)
+  expect(localStorage.length).toBe(0)
 })
 
 it.each(['create', 'save', 'discard', 'delete'])('finishes %s when browser storage is blocked', async (action) => {

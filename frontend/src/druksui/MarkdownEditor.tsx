@@ -1,7 +1,9 @@
-import { useEffect, useRef, type CSSProperties, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import {
   Bold,
   Code,
+  FileCode,
+  Heading,
   Italic,
   Link as LinkIcon,
   List,
@@ -10,29 +12,51 @@ import {
   Strikethrough,
 } from 'lucide-react'
 import { Markdown } from '@tiptap/markdown'
+import CodeBlock from '@tiptap/extension-code-block'
 import Placeholder from '@tiptap/extension-placeholder'
-import { EditorContent, useEditor, useEditorState } from '@tiptap/react'
+import { EditorContent, useEditor, useEditorState, type MarkdownParseHelpers, type MarkdownToken } from '@tiptap/react'
 import { BubbleMenu } from '@tiptap/react/menus'
 import StarterKit from '@tiptap/starter-kit'
 
 import type { Field } from '../api/types'
-import { Select } from '../components/Control'
+import { Button, Select } from '../components/Control'
+import { MarkdownSource } from './MarkdownSource'
+import './MarkdownEditor.css'
+
+const InstructionMarkdown = Markdown.extend({
+  markdownTokenName: 'html',
+  parseMarkdown(token: MarkdownToken, helpers: MarkdownParseHelpers) {
+    // XML tags are prompt text, including names that HTML also uses.
+    return token.block ? helpers.createNode('paragraph', undefined, [{ type: 'text', text: token.raw!.replace(/[\r\n]+$/, '') }]) : null
+  },
+})
+
+const FencedCodeBlock = CodeBlock.extend({
+  renderMarkdown(node, helpers) {
+    const text = helpers.renderChildren(node.content ?? [])
+    const fence = '`'.repeat(Math.max(2, ...Array.from(text.matchAll(/`+/g), (match) => match[0].length)) + 1)
+    return `${fence}${node.attrs?.language || ''}\n${text}\n${fence}`
+  },
+})
 
 function MarkButton({
   pressed,
   label,
   onClick,
   children,
+  disabled,
 }: {
   pressed: boolean
   label: string
   onClick: () => void
   children: ReactNode
+  disabled?: boolean
 }) {
   return (
     <button
       type="button"
       aria-label={label}
+      disabled={disabled}
       aria-pressed={pressed}
       className="dui-markdown-mark druks-button druks-button--quiet druks-button--compact druks-button--icon-only"
       onMouseDown={(event) => event.preventDefault()}
@@ -51,41 +75,50 @@ export function MarkdownEditor({
   onBlur,
   describedBy,
   isInvalid,
+  toolbar = false,
+  disabled = false,
 }: {
   field: Extract<Field, { field: 'text_area' }>
   id: string
   value: string
-  onChange: (name: string, value: unknown) => void
+  onChange: (name: string, value: string) => void
   onBlur?: () => void
   describedBy?: string
   isInvalid: boolean
+  toolbar?: boolean
+  disabled?: boolean
 }) {
+  const [isSource, setIsSource] = useState(false)
+  const sourceRef = useRef<MarkdownSource | null>(null)
   const onChangeRef = useRef(onChange)
   const onBlurRef = useRef(onBlur)
   const valueRef = useRef(value)
   useEffect(() => {
     onChangeRef.current = onChange
     onBlurRef.current = onBlur
-    valueRef.current = value
+    if (!toolbar) valueRef.current = value
   })
 
   const editor = useEditor({
-    immediatelyRender: false,
+    ...(!toolbar ? { immediatelyRender: false } : {}),
+    editable: !disabled,
     extensions: [
       StarterKit.configure({
         underline: false,
-        heading: { levels: [1, 2, 3] },
+        ...(toolbar ? { trailingNode: false as const, codeBlock: false as const } : {}),
+        heading: { levels: toolbar ? [1, 2, 3, 4, 5, 6] : [1, 2, 3] },
         link: { openOnClick: false },
       }),
-      Markdown,
+      ...(toolbar ? [FencedCodeBlock] : []),
+      toolbar ? InstructionMarkdown : Markdown,
       Placeholder.configure({ placeholder: field.placeholder }),
     ],
-    content: value,
+    content: toolbar ? '' : value,
     contentType: 'markdown',
     editorProps: {
       attributes: {
         id,
-        class: 'dui-markdown-editor markdown-content dui-markdown',
+        class: `dui-markdown-editor markdown-content ${toolbar ? 'druks-prose' : 'dui-markdown'}`,
         role: 'textbox',
         'aria-label': field.label,
         'aria-multiline': 'true',
@@ -99,19 +132,73 @@ export function MarkdownEditor({
           return false
         },
       },
+      handleTextInput: (view, from, to, text) => {
+        const position = view.state.doc.resolve(from)
+        if (sourceRef.current?.isLiteralParagraph(position.parent.toJSON()) || sourceRef.current?.isLiteralParagraph(position.parent.cut(position.parentOffset).toJSON())) {
+          view.dispatch(view.state.tr.insertText(text, from, to))
+          return true
+        }
+        return false
+      },
+      handleKeyDown: (view, event) => {
+        if (event.key === 'Enter' && sourceRef.current?.isLiteralParagraph(view.state.selection.$from.parent.toJSON())) {
+          view.dispatch(view.state.tr.insertText('\n').scrollIntoView())
+          return true
+        }
+        return false
+      },
     },
     onUpdate: ({ editor: current }) => {
-      const markdown = current.getMarkdown()
-      if (markdown.trim() === valueRef.current.trim()) return
-      onChangeRef.current(field.name, markdown)
+      if (!toolbar) {
+        const markdown = current.getMarkdown()
+        if (markdown.trim() !== valueRef.current.trim()) onChangeRef.current(field.name, markdown)
+      } else if (sourceRef.current) {
+        const transaction = current.state.tr
+        current.state.doc.descendants((node, position) => {
+          if (node.type.name === 'paragraph' && sourceRef.current!.isLiteralParagraph(node.toJSON())) transaction.removeMark(position + 1, position + node.nodeSize - 1)
+        })
+        if (transaction.docChanged) {
+          current.view.dispatch(transaction)
+          return
+        }
+        const markdown = sourceRef.current.serialize(current.state.doc)
+        if (markdown === valueRef.current) return
+        valueRef.current = markdown
+        onChangeRef.current(field.name, markdown)
+      }
     },
   })
+
+  useEffect(() => {
+    if (toolbar && editor && (!sourceRef.current || value !== valueRef.current)) {
+      try {
+        const source = new MarkdownSource(editor, value)
+        sourceRef.current = source
+        editor.commands.setContent(source.document.toJSON(), { emitUpdate: false })
+      } catch (error) {
+        if (!(error instanceof RangeError)) throw error
+        sourceRef.current = null
+        editor.commands.setContent('', { emitUpdate: false })
+      }
+      valueRef.current = value
+    }
+  }, [editor, value, toolbar])
+
+  useEffect(() => {
+    if (toolbar) editor?.setEditable(!disabled, false)
+  }, [editor, disabled, toolbar])
 
   const marks = useEditorState({
     editor,
     selector: ({ editor: current }) => {
       if (!current) return null
+      let literal = false
+      current.state.doc.nodesBetween(current.state.selection.from, current.state.selection.to, (node) => {
+        if (node.type.name === 'paragraph' && sourceRef.current?.isLiteralParagraph(node.toJSON())) literal = true
+      })
       return {
+        canFormat: !toolbar || !!sourceRef.current,
+        literal,
         bold: current.isActive('bold'),
         italic: current.isActive('italic'),
         strike: current.isActive('strike'),
@@ -120,6 +207,7 @@ export function MarkdownEditor({
         bullet: current.isActive('bulletList'),
         ordered: current.isActive('orderedList'),
         quote: current.isActive('blockquote'),
+        heading: current.isActive('heading'),
         block: current.isActive('heading', { level: 1 })
           ? '1'
           : current.isActive('heading', { level: 2 })
@@ -131,12 +219,42 @@ export function MarkdownEditor({
     },
   })
 
+  const showSource = toolbar && (isSource || !marks?.canFormat)
+
+  function toggleLink() {
+    if (editor!.isActive('link')) {
+      editor!.chain().focus().extendMarkRange('link').unsetLink().run()
+      return
+    }
+    const href = window.prompt('Link URL', 'https://')
+    if (href?.trim()) {
+      const link = { href: href.trim() }
+      if (editor!.state.selection.empty) {
+        editor!.chain().focus().insertContent({ type: 'text', text: link.href, marks: [{ type: 'link', attrs: link }] }).run()
+      } else {
+        editor!.chain().focus().extendMarkRange('link').setLink(link).run()
+      }
+    }
+  }
+
   return (
     <div
-      className="dui-input dui-markdown-field"
+      className={toolbar ? 'dui-markdown-control' : 'dui-input dui-markdown-field'}
       style={{ '--dui-markdown-rows': field.rows } as CSSProperties}
     >
-      {editor && marks ? (
+      {toolbar && editor && marks && (
+        <div className="dui-markdown-bar">
+          <div className="dui-markdown-tools" role="toolbar" aria-label="Formatting">
+            <MarkButton disabled={disabled || showSource || marks.literal} pressed={marks.heading} label="Heading" onClick={() => marks.heading ? editor.chain().focus().setParagraph().run() : editor.chain().focus().setHeading({ level: 2 }).run()}><Heading size={16} aria-hidden="true" /></MarkButton>
+            <MarkButton disabled={disabled || showSource || marks.literal} pressed={marks.bold} label="Bold" onClick={() => editor.chain().focus().toggleBold().run()}><Bold size={16} aria-hidden="true" /></MarkButton>
+            <MarkButton disabled={disabled || showSource || marks.literal} pressed={marks.bullet} label="List" onClick={() => editor.chain().focus().toggleBulletList().run()}><List size={16} aria-hidden="true" /></MarkButton>
+            <MarkButton disabled={disabled || showSource || marks.literal} pressed={marks.code} label="Code" onClick={() => editor.chain().focus().toggleCode().run()}><Code size={16} aria-hidden="true" /></MarkButton>
+            <MarkButton disabled={disabled || showSource || marks.literal} pressed={marks.link} label="Link" onClick={toggleLink}><LinkIcon size={16} aria-hidden="true" /></MarkButton>
+          </div>
+          <Button variant="quiet" size="compact" aria-pressed={showSource} aria-describedby={!marks.canFormat ? `${id}-markdown-help` : undefined} disabled={disabled || !marks.canFormat} onClick={() => setIsSource(!showSource)}><FileCode size={16} aria-hidden="true" />Markdown</Button>
+        </div>
+      )}
+      {!toolbar && !disabled && editor && marks ? (
         <BubbleMenu
           editor={editor}
           className="dui-markdown-bubble"
@@ -234,7 +352,27 @@ export function MarkdownEditor({
           </MarkButton>
         </BubbleMenu>
       ) : null}
-      <EditorContent editor={editor} />
+      {toolbar ? (
+        <div hidden={showSource}>
+          <div className="dui-input dui-markdown-field"><EditorContent editor={editor} /></div>
+        </div>
+      ) : <EditorContent editor={editor} />}
+      {showSource && (
+        <textarea
+          className="dui-input dui-markdown-source"
+          aria-label={`${field.label} in markdown`}
+          aria-describedby={[describedBy, !marks?.canFormat ? `${id}-markdown-help` : undefined].filter(Boolean).join(' ') || undefined}
+          aria-invalid={isInvalid || undefined}
+          required={field.isRequired}
+          placeholder={field.placeholder}
+          rows={field.rows}
+          value={value}
+          disabled={disabled}
+          onChange={(event) => { setIsSource(true); onChangeRef.current(field.name, event.target.value) }}
+          onBlur={onBlur}
+        />
+      )}
+      {toolbar && marks && !marks.canFormat && <span className="druks-field-help" id={`${id}-markdown-help`}>This text has parts that the formatted view cannot show. Edit it as Markdown.</span>}
     </div>
   )
 }
