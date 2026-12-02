@@ -56,9 +56,10 @@ if TYPE_CHECKING:
 NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 
 # The platform serves these segments under ``/api/<name>`` for every app: the
-# agent-call reads, the page snapshots, and the upload route. Neither a subject type
-# nor an app router can take one. An app thus never shadows a platform read.
-RESERVED_SEGMENTS = frozenset({"transcripts", "pages", "uploads"})
+# agent-call reads, the page snapshots, the upload route, and the actions of an App
+# file. Neither a subject type nor an app router can take one. An app thus never
+# shadows a platform read.
+RESERVED_SEGMENTS = frozenset({"transcripts", "pages", "uploads", "actions"})
 
 
 # A settings field of the secret kind. An unset field is an empty ``SecretStr``, which
@@ -455,9 +456,10 @@ class App:
         modules declare, and the generic read-sides that Druks gives every app. These are
         always ``/transcripts``, ``/pages`` and ``/uploads``, and one subject read-side
         for each subject that its workflows declare. A subject read-side,
-        ``/<subject_type>``, serves the status, the timeline and a live stream. The
-        platform's routers come first, because those segments are its own. Override it to
-        add a router that you build outside a ``routes`` module."""
+        ``/<subject_type>``, serves the status, the timeline and a live stream. The app
+        of an App file also has ``/actions``. The platform's routers come first, because
+        those segments are its own. Override it to add a router that you build outside a
+        ``routes`` module."""
         # Each platform router holds only its own segment. Druks matches them first. That
         # costs an app nothing anywhere else. It also leaves the app no way to take a read
         # that the platform serves, not even with a catch-all.
@@ -466,6 +468,7 @@ class App:
             cls._get_page_routes(),
             cls._get_upload_routes(),
             *(cls._get_subject_routes(subject) for subject in cls.subjects()),
+            cls._get_action_routes(),
             *cls._declared_routers(modules),
         ]
 
@@ -506,10 +509,10 @@ class App:
     @classmethod
     def operations(cls) -> "dict[str, Operation]":
         """Every route that this app declares with an ``operation_id``, keyed by that
-        id. An ``Action`` names one. The shell resolves it here, so that an author does
-        not write a URL twice."""
+        id, and each action that Druks makes from its App file. An ``Action`` names one.
+        The shell resolves it here, so that an author does not write a URL twice."""
         found: dict[str, Operation] = {}
-        for router in cls._declared_routers(cls.discover()):
+        for router in [cls._get_action_routes(), *cls._declared_routers(cls.discover())]:
             for route in router.routes:
                 # Starlette route kinds differ. Only an API route carries these.
                 name = getattr(route, "operation_id", None)
@@ -840,6 +843,15 @@ class App:
             return FileSummary.model_validate(stored)
 
         return router
+
+    @classmethod
+    def _get_action_routes(cls) -> "APIRouter":
+        """The actions that Druks makes from the App file of the app. Each one is a
+        route and a tool for agents. An app of Python has none, and the app of an App
+        file overrides this."""
+        from fastapi import APIRouter
+
+        return APIRouter(prefix="/actions")
 
     @classmethod
     async def _list_summaries(
