@@ -721,11 +721,6 @@ def add_features_by_hand(manifest):
     )
 
 
-def link_one_feature(manifest):
-    list_features(manifest)
-    fields(manifest).append({"name": "best", "type": "Feature"})
-
-
 def edit_a_feature(manifest):
     list_features(manifest)
     manifest["records"][2]["fields"][1].update(editable=True)
@@ -749,12 +744,6 @@ def answer_from_the_instruction(manifest):
             "The record 'Feature' has no key, so an answer named 'features' replaces all "
             "its rows. A workflow works on 'Feature', so a person adds rows that the "
             "answer deletes. Give 'Feature' a field with 'key: true'.",
-        ),
-        (
-            link_one_feature,
-            "The record 'Feature' has no key, so an answer named 'features' replaces all "
-            "its rows. The field 'best' of 'Peer' links to one of these rows, and the "
-            "answer deletes it. Give 'Feature' a field with 'key: true'.",
         ),
         (
             edit_a_feature,
@@ -891,6 +880,14 @@ def read_a_loop_value_in_a_prompt(manifest):
     )
 
 
+def give_a_time_input_a_default(manifest):
+    inputs(manifest).append({"name": "due", "optional": True, "default": "2026-12-02T10:00:00Z"})
+
+
+def give_an_input_an_empty_default(manifest):
+    inputs(manifest).append({"name": "note", "type": "text", "optional": True, "default": None})
+
+
 @pytest.mark.parametrize(
     "change",
     [
@@ -904,6 +901,9 @@ def read_a_loop_value_in_a_prompt(manifest):
         name_an_instruction_discover,
         give_an_input_an_optional_part,
         read_the_answers_in_a_prompt_that_two_steps_use,
+        give_a_time_input_a_default,
+        give_an_input_an_empty_default,
+        list_features,
     ],
 )
 def test_the_check_accepts_each_shape_of_the_format(tmp_path, change):
@@ -1158,6 +1158,58 @@ def inputs(manifest):
 def test_the_check_refuses_a_name_that_the_app_of_the_file_cannot_hold(
     tmp_path, change, key, reason
 ):
+    paths = write_installation(tmp_path, "peer-tracker.yaml", change)
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests(paths)
+
+    assert str(refused.value) == f"{tmp_path / 'peer-tracker.yaml'}: {key}: {reason}"
+
+
+def link_a_record_with_no_key(manifest):
+    add_a_record(manifest, "Memo")
+    fields(manifest).append({"name": "memo", "type": "Memo"})
+
+
+def give_an_input_a_link_to_a_record_with_no_key(manifest):
+    add_a_record(manifest, "Memo")
+    inputs(manifest).append({"name": "memo", "type": "Memo", "optional": True})
+
+
+@pytest.mark.parametrize(
+    ("change", "key", "reason"),
+    [
+        (
+            link_a_record_with_no_key,
+            "records.0.fields.5.type",
+            "'memo' links to the record 'Memo', and 'Memo' has no key, so no value names "
+            "one of its rows. Give 'Memo' a field with 'key: true'.",
+        ),
+        (
+            give_an_input_a_link_to_a_record_with_no_key,
+            "workflows.0.inputs.1.type",
+            "'memo' links to the record 'Memo', and 'Memo' has no key, so no value names "
+            "one of its rows. Give 'Memo' a field with 'key: true'.",
+        ),
+        (
+            lambda manifest: inputs(manifest).append(
+                {"name": "count", "type": "number", "optional": True, "default": "3"}
+            ),
+            "workflows.0.inputs.1.default",
+            "The default \"3\" of the input 'count' does not fit its type, its choices "
+            "or its limits. Give a default that fits, or remove it.",
+        ),
+        (
+            lambda manifest: inputs(manifest).append(
+                {"name": "due", "optional": True, "default": "soon"}
+            ),
+            "workflows.0.inputs.1.default",
+            "The default \"soon\" of the input 'due' does not fit its type, its choices "
+            "or its limits. Give a default that fits, or remove it.",
+        ),
+    ],
+)
+def test_the_check_refuses_a_value_that_an_add_cannot_write(tmp_path, change, key, reason):
     paths = write_installation(tmp_path, "peer-tracker.yaml", change)
 
     with pytest.raises(ManifestError) as refused:
