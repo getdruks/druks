@@ -117,7 +117,6 @@ async def test_turns_keep_their_cost_and_increase_the_agents_weekly_cost(
             "messageId": message.id,
             "harness": "codex",
             "archivePath": "",
-            "model": "openai/gpt-5-mini",
             "costBefore": cost_before,
             "error": "",
         }
@@ -149,14 +148,14 @@ async def test_turns_keep_their_cost_and_increase_the_agents_weekly_cost(
 
 
 @pytest.mark.parametrize(
-    ("harness", "model", "expected"),
+    ("harness", "expected"),
     [
-        ("codex", "openai/gpt-5.5", 0.046875),
-        ("claude", "anthropic/claude-opus-4-7", 0.0),
+        ("codex", 0.046875),
+        ("claude", 0.0),
     ],
     ids=["codex-tokens", "claude-stopped-before-output"],
 )
-async def test_turns_without_cost_updates_finish(druks_db, harness, model, expected):
+async def test_turns_without_cost_updates_finish(druks_db, harness, expected):
     person = await Account.get_or_create(druks_db, "person@example.com")
     conversation = await Conversation.create(druks_db, account_id=person.id, body="Find the facts")
     message = await conversation.get_unanswered_message(druks_db)
@@ -166,7 +165,6 @@ async def test_turns_without_cost_updates_finish(druks_db, harness, model, expec
     status = {
         "status": "replied" if harness == "codex" else "cancelled",
         "harness": harness,
-        "model": model,
         "archivePath": "",
         "usageBefore": {
             "main.jsonl": {

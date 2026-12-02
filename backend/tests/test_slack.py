@@ -340,15 +340,7 @@ async def test_a_reply_with_blocks_goes_out_as_one_message_of_its_text_and_slack
     monkeypatch.setattr(Conversation, "is_held", AsyncMock(return_value=False))
 
     await service.finish_turn(
-        druks_db,
-        conversation,
-        message,
-        Bridge(None),
-        {
-            "model": "anthropic/claude-opus-4-7",
-            "status": "replied",
-            "archivePath": "",
-        },
+        druks_db, conversation, message, Bridge(None), {"status": "replied", "archivePath": ""}
     )
 
     [(method, sent)] = slack
