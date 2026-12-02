@@ -35,6 +35,7 @@ function mount(account = admin, path = '/agents/agent-1', timezone?: string) {
   const page = <Router><AgentPage id="agent-1" account={account} /></Router>
   if (timezone) vi.spyOn(api, 'getPersonalSettings').mockResolvedValue({ timezone, theme: 'system', notificationChannelId: null })
   render(<QueryClientProvider client={client}>{timezone ? <UserPreferencesProvider accountId={account.id}>{page}</UserPreferencesProvider> : page}</QueryClientProvider>)
+  return client
 }
 beforeEach(() => {
   vi.spyOn(api, 'agent').mockResolvedValue(agent)
@@ -42,10 +43,21 @@ beforeEach(() => {
   vi.spyOn(api, 'agentSchedules').mockResolvedValue([schedule])
   vi.spyOn(api, 'agentRuns').mockResolvedValue({ runs: [], nextCursor: null })
   vi.spyOn(api, 'agentWaiting').mockResolvedValue([])
+  vi.spyOn(api, 'agentUsage').mockResolvedValue({ runs: { running: 0, waiting: 0, waitingForYou: 0 }, conversations: [], schedules: [], channelId: null, channelName: null })
 })
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
 describe('AgentPage', () => {
+  it('removes a deleted agent from an already open page', async () => {
+    const client = mount()
+    await screen.findByRole('heading', { name: agent.name })
+    vi.mocked(api.agent).mockRejectedValue(new Error('Agent not found.'))
+    await client.invalidateQueries({ queryKey: ['agents', agent.id] })
+    expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'Agent not found. Try again')
+    expect(screen.queryByRole('heading', { name: agent.name })).toBeNull()
+    expect(screen.queryByRole('link', { name: 'Chat' })).toBeNull()
+  })
+
   it('shows the owner header and setup, with Chat and a Delete menu', async () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true)
     const remove = vi.spyOn(api, 'deleteAgent').mockResolvedValue()
@@ -58,6 +70,8 @@ describe('AgentPage', () => {
     expect(screen.getByText('$6.10')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'More' }))
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    await screen.findByText(/Its 0 conversations are deleted/)
+    fireEvent.click(screen.getByRole('button', { name: 'Delete agent' }))
     await waitFor(() => expect(remove).toHaveBeenCalledWith(agent.id))
     await waitFor(() => expect(window.location.pathname).toBe('/agents'))
   })
@@ -92,6 +106,7 @@ describe('AgentPage', () => {
     expect(await screen.findByText('Owned by Sam Lee')).toBeTruthy()
     expect(screen.queryByRole('link', { name: 'Edit' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'More' })).toBeNull()
+    expect(screen.getByRole('link', { name: 'Duplicate' }).getAttribute('href')).toBe('/agents/new?duplicate=agent-1')
     expect(await screen.findByRole('switch', { name: 'Run Check the gate on its schedule' })).toBeTruthy()
     expect(screen.getAllByRole('switch')).toHaveLength(1)
     expect(screen.queryByRole('button', { name: 'Delete the schedule Sweep the dependencies' })).toBeNull()

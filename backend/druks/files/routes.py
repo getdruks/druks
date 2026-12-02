@@ -1,7 +1,10 @@
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import FileResponse
+from sqlalchemy import select
 
 from druks.api.dependencies import SessionDep
+from druks.chat.models import Conversation, Message
+from druks.files import File
 from druks.files.constants import INLINE_CONTENT_TYPES
 from druks.files.models import FileRecord
 from druks.files.storage import get_file_storage
@@ -14,6 +17,18 @@ router = APIRouter(prefix="/api/files", tags=["files"])
 async def get_file(session: SessionDep, file_id: str, request: Request) -> Response:
     record = await session.get(FileRecord, file_id)
     if not record or record.deleted_at:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "file not found")
+    if await session.scalar(
+        select(Conversation.id)
+        .where(
+            Conversation.deleted_at.is_not(None),
+            (Conversation.session_file == File(id=file_id))
+            | Conversation.id.in_(
+                select(Message.conversation_id).where(Message.file == File(id=file_id))
+            ),
+        )
+        .limit(1)
+    ):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "file not found")
     path = get_file_storage().path(record.id)
     if not path.is_file():

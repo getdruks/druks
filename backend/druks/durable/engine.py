@@ -4,7 +4,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import datetime
 from functools import cache
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from dbos import DBOS, DBOSClient, DBOSConfig, EnqueueOptions
 from dbos._error import DBOSQueueDeduplicatedError
@@ -77,14 +77,10 @@ def init_dbos() -> None:
     _initialized = True
 
 
-def register_schedule(
-    workflow: "type[Workflow]", run: Callable[[dict[str, Any]], Awaitable[Any]]
-) -> None:
+def register_schedule(workflow: "type[Workflow]", run: Callable[[dict], Awaitable[object]]) -> None:
     # DBOS requires the scheduled time and context in this signature.
     @DBOS.workflow(name=f"{workflow.kind}.scheduled")
-    async def scheduled_workflow(
-        _scheduled_at: datetime, context: dict[str, Any] | None = None
-    ) -> None:
+    async def scheduled_workflow(_scheduled_at: datetime, context: dict | None = None) -> None:
         await run(context or {})
 
     _workflow_schedules.append((workflow, scheduled_workflow))
@@ -111,7 +107,7 @@ async def apply_schedules(session: AsyncSession) -> None:
         await DBOS.delete_schedule_async(name)
     account_timezones = {
         schedule.schedule_name: schedule.account.local_timezone
-        for schedule in await session.scalars(select(Schedule))
+        for schedule in await session.scalars(select(Schedule).where(Schedule.deleted_at.is_(None)))
     }
     # Evaluate in the installation timezone so daily cadence follows DST.
     # A person's timezone must not move a shared schedule.
@@ -237,7 +233,9 @@ def get_dbos_client() -> DBOSClient:
     return DBOSClient(system_database_url=url, dbos_system_schema=DBOS_SYSTEM_SCHEMA, lazy=True)
 
 
-async def enqueue_in_transaction(session: AsyncSession, options: EnqueueOptions, *args: Any) -> str:
+async def enqueue_in_transaction(
+    session: AsyncSession, options: EnqueueOptions, *args: object
+) -> str:
     """Enqueue a workflow in the session's transaction: it enters the queue when the
     transaction commits, and a rollback drops it. Returns the workflow that holds the
     deduplication slot: this one, or the live one."""

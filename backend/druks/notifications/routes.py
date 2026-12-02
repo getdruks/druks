@@ -67,7 +67,12 @@ async def get_notification(
         notification.account_id == account.id
         or (
             notification.conversation_id
-            and await Conversation.get_for_account(session, notification.conversation_id, account)
+            and (
+                conversation := await Conversation.get_for_account(
+                    session, notification.conversation_id, account
+                )
+            )
+            and not conversation.deleted_at
         )
     ):
         raise HTTPException(status_code=404, detail=f"Notification {notification_id!r} not found")

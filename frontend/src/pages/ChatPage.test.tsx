@@ -26,6 +26,7 @@ class Socket {
 
 const message: Message = { id: '10', role: 'user', body: 'Check the active runs', blocks: [], shownPage: null, state: 'delivered', replyTo: null, toolCalls: [], question: null, isInternal: false, file: null, transcript: '', createdAt: '2026-09-18T10:24:00Z', deliveredAt: '2026-09-18T10:24:01Z' }
 const conversation: Conversation = {
+  deletedAt: null,
   id: '01995a3c-0000-7000-8000-000000000001', title: message.body, source: 'web', userId: null, userName: '', createdAt: message.createdAt,
   messageCount: 1, activeMessageId: '10', messages: [message],
   isPinned: false, isInternal: false, isOnboarding: false, lastMessageAt: message.createdAt, agentId: null, agentName: null,
@@ -983,4 +984,15 @@ describe('Chat blocks', () => {
     expect(turn.getByRole('button', { name: 'Build 7' })).toBeTruthy()
     expect(screen.queryByRole('alert')).toBeNull()
   })
+})
+
+it('replaces an open chat with the deletion notice and removes it from the list', async () => {
+  mount()
+  const socket = await connected()
+  socket.receive({ type: 'snapshot', ...conversation, deletedAt: '2026-12-02T10:00:00Z' })
+  expect(await screen.findByText('This agent was deleted. Start a new chat with another agent.')).toBeTruthy()
+  expect(screen.queryByRole('textbox', { name: 'Message' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Send again' })).toBeNull()
+  expect(screen.queryByRole('link', { name: conversation.title! })).toBeNull()
+  expect(chatApi.retry).not.toHaveBeenCalled()
 })

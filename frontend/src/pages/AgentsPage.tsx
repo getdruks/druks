@@ -1,10 +1,11 @@
 import { useState } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import { Bot, Ellipsis, Lock, Plus, Search, Users } from 'lucide-react'
 import { Link } from 'wouter'
 
 import { api } from '../api/client'
 import type { Account, Agent } from '../api/types'
+import { AgentDeleteDialog } from '../components/AgentDeleteDialog'
 import { Button } from '../components/Control'
 import { Menu } from '../components/Menu'
 import { Page } from '../components/Page'
@@ -15,12 +16,10 @@ import { harnessLabel, subscriptionPlan } from '../lib/harnessDisplay'
 import '../agents.css'
 
 export function AgentsPage({ account }: { account: Account }) {
-  const queryClient = useQueryClient()
   const agentsQuery = useQuery({ queryKey: ['agents'], queryFn: api.agents })
   const [search, setSearch] = useState('')
   const [menu, setMenu] = useState<{ agent: Agent; anchor: HTMLButtonElement } | null>(null)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [deleting, setDeleting] = useState<Agent | null>(null)
   const agents = agentsQuery.data ?? []
   const query = search.trim().toLocaleLowerCase()
   const matches = agents.filter((agent) => `${agent.name}\n${agent.description}`.toLocaleLowerCase().includes(query))
@@ -33,23 +32,6 @@ export function AgentsPage({ account }: { account: Account }) {
     menu?.anchor.focus()
     setMenu(null)
   }
-
-  async function deleteAgent(agent: Agent) {
-    closeMenu()
-    if (window.confirm(`Delete agent ${agent.name}? This also deletes every conversation with it and stops their schedules.`)) {
-      setBusy(true)
-      setError(null)
-      try {
-        await api.deleteAgent(agent.id)
-        await queryClient.invalidateQueries({ queryKey: ['agents'] })
-      } catch (caught) {
-        setError(caught instanceof Error ? caught.message : String(caught))
-      } finally {
-        setBusy(false)
-      }
-    }
-  }
-
   return (
     <Page inset>
       <PageHeading
@@ -69,7 +51,6 @@ export function AgentsPage({ account }: { account: Account }) {
       />
       {agentsQuery.isPending && <p role="status">Loading agents…</p>}
       {agentsQuery.isError && <p role="alert">Could not load agents. <Button onClick={() => void agentsQuery.refetch()}>Try again</Button></p>}
-      {error && <p className="mcp-error" role="alert">{error}</p>}
       {agentsQuery.isSuccess && agents.length === 0 && (
         <div className="druks-empty-state ag-empty">
           <span className="druks-avatar druks-avatar--large" aria-hidden="true"><Bot size={26} /></span>
@@ -118,15 +99,16 @@ export function AgentsPage({ account }: { account: Account }) {
                   </div>
                 </div>
                 <div className="ag-actions">
-                  {(account.role === 'admin' || agent.ownerId === account.id) && (
-                    <Button variant="quiet" size="compact" iconOnly aria-label={`More for ${agent.name}`} title="More" aria-expanded={menu?.agent.id === agent.id} disabled={busy} onClick={(event) => setMenu(menu?.agent.id === agent.id ? null : { agent, anchor: event.currentTarget })}>
-                      <Ellipsis size={16} aria-hidden="true" />
-                    </Button>
-                  )}
+                  <Button variant="quiet" size="compact" iconOnly aria-label={`More for ${agent.name}`} title="More" aria-expanded={menu?.agent.id === agent.id} onClick={(event) => setMenu(menu?.agent.id === agent.id ? null : { agent, anchor: event.currentTarget })}>
+                    <Ellipsis size={16} aria-hidden="true" />
+                  </Button>
                   {menu?.agent.id === agent.id && (
                     <Menu anchor={menu.anchor} onClose={closeMenu} className="ag-menu">
-                      <Link className="druks-button druks-button--quiet" href={`/agents/${agent.id}/edit`} onClick={closeMenu}>Edit</Link>
-                      <Button variant="danger" onClick={() => void deleteAgent(agent)}>Delete</Button>
+                      <Link className="druks-button druks-button--quiet" href={`/agents/new?duplicate=${encodeURIComponent(agent.id)}`} onClick={closeMenu}>Duplicate</Link>
+                      {(account.role === 'admin' || agent.ownerId === account.id) && <>
+                        <Link className="druks-button druks-button--quiet" href={`/agents/${agent.id}/edit`} onClick={closeMenu}>Edit</Link>
+                        <Button variant="danger" onClick={() => { closeMenu(); setDeleting(agent) }}>Delete</Button>
+                      </>}
                     </Menu>
                   )}
                 </div>
@@ -135,6 +117,7 @@ export function AgentsPage({ account }: { account: Account }) {
           </ul>
         </section>
       ))}
+      {deleting && <AgentDeleteDialog agent={deleting} account={account} onClose={() => setDeleting(null)} onDeleted={() => setDeleting(null)} />}
     </Page>
   )
 }

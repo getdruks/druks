@@ -39,7 +39,7 @@ async def resume_conversation(
     """Let the bot answer a chat again, before the pause ends by itself, after a person
     answered it from the connection's phone. Only the connection's admin can resume its
     chats."""
-    conversation = await session.get(Conversation, conversation_id)
+    conversation = await Conversation.get_or_none(session, conversation_id)
     if conversation and conversation.admin_account_id == account.id:
         result = "resumed" if await resume(session, conversation) else "not_paused"
         return ResumeConversationResponse(conversation=conversation.id, result=result)

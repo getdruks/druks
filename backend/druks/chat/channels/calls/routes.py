@@ -128,7 +128,7 @@ async def list_calls(session: SessionDep, number_id: str) -> list[Row]:
 )
 async def list_lines(session: SessionDep, number_id: str, call_id: str) -> list[Row]:
     """A call's transcript: what the caller and the assistant said, in order."""
-    call = await session.get(Conversation, call_id)
+    call = await Conversation.get_or_none(session, call_id)
     if call and call.source == ConversationSource.CALL and call.connection_id == number_id:
         return await CallsChannel.list_lines(session, call_id)
     raise HTTPException(404, "The call does not exist. Choose one of the calls of the number.")

@@ -158,7 +158,10 @@ async def list_agent_channels(
     agents = {
         agent.channel_id: agent
         for agent in await session.scalars(
-            select(Agent).where(Agent.channel_id.in_([channel["id"] for channel in channels]))
+            select(Agent).where(
+                Agent.deleted_at.is_(None),
+                Agent.channel_id.in_([channel["id"] for channel in channels]),
+            )
         )
     }
     return [
@@ -182,7 +185,7 @@ async def get_agent_usage(
     agent_id: str, session: SessionDep, account: Account = Depends(current_session_account)
 ) -> dict:
     agent = await Agent.get_for_account(session, agent_id, account)
-    usage = await agent.get_usage(session)
+    usage = await agent.get_usage(session, account)
     channel_name = None
     if agent.channel_id:
         try:
@@ -298,9 +301,6 @@ async def delete_agent(
     agent_id: str, session: SessionDep, account: Account = Depends(current_session_account)
 ) -> None:
     agent = await Agent.get_for_account(session, agent_id, account)
-    for schedule in await Schedule.list_for_agent(session, agent.id):
-        await schedule.stop(session)
-    await session.flush()
     await agent.delete()
 
 
@@ -308,6 +308,8 @@ async def delete_agent(
 async def get_picture(session: SessionDep, file_id: str, request: Request) -> Response:
     """A channel's servers fetch an agent's picture at a public address, with no sign-in.
     Only a file that is an agent's picture answers here."""
-    if not await session.scalar(select(Agent.id).where(Agent.picture == File(id=file_id))):
+    if not await session.scalar(
+        select(Agent.id).where(Agent.deleted_at.is_(None), Agent.picture == File(id=file_id))
+    ):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "picture not found")
     return await get_file(session, file_id, request)

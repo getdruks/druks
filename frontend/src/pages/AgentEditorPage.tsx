@@ -1,15 +1,17 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, BookOpen, Image, Info, Lock, Plus, Search, TriangleAlert, Upload, Users, X } from 'lucide-react'
-import { Link, useLocation } from 'wouter'
+import { Link, useLocation, useSearch } from 'wouter'
 
 import { api } from '../api/client'
 import type { Account, Agent, AgentPayer, SkillCollection } from '../api/types'
+import { AgentDeleteDialog } from '../components/AgentDeleteDialog'
 import { Button, Select } from '../components/Control'
 import { Page } from '../components/Page'
 import { ModelChooser } from '../components/SettingsPanes'
 import { buildCatalog, knownProviders, type Catalog } from '../components/settings'
 import { MarkdownEditor } from '../druksui/MarkdownEditor'
+import { agentDraftKey, copyAgent } from '../lib/agents'
 import { initials } from '../lib/format'
 import { harnessLabel, subscriptionPlan } from '../lib/harnessDisplay'
 import '../agents.css'
@@ -37,16 +39,18 @@ function payerText(payer: AgentPayer, isPrivate: boolean, viewerId: string, beco
 }
 
 export function AgentEditorPage({ id, account }: { id?: string; account: Account }) {
-  const agentQuery = useQuery({ queryKey: ['agents', id], queryFn: () => api.agent(id!), enabled: Boolean(id) })
+  const search = useSearch()
+  const sourceId = id ?? new URLSearchParams(search).get('duplicate')
+  const agentQuery = useQuery({ queryKey: ['agents', sourceId], queryFn: () => api.agent(sourceId!), enabled: Boolean(sourceId) })
   const accountsQuery = useQuery({ queryKey: ['accounts'], queryFn: api.accounts })
   const skillsQuery = useQuery({ queryKey: ['skills'], queryFn: api.skillCollections })
   const harnessesQuery = useQuery({ queryKey: ['harnesses'], queryFn: api.harnesses })
   const providersQuery = useQuery({ queryKey: ['providers'], queryFn: api.providers })
   const catalogsQuery = useQuery({ queryKey: ['providerCatalogs'], queryFn: api.providerCatalogs })
-  const queries = [accountsQuery, skillsQuery, harnessesQuery, providersQuery, catalogsQuery, ...(id ? [agentQuery] : [])]
+  const queries = [accountsQuery, skillsQuery, harnessesQuery, providersQuery, catalogsQuery, ...(sourceId ? [agentQuery] : [])]
   if (queries.some((query) => query.isError)) return <Page inset><p role="alert">Could not load the agent editor. <Button onClick={() => queries.forEach((query) => void query.refetch())}>Try again</Button></p></Page>
   if (queries.some((query) => query.isPending)) return <Page inset><p role="status">Loading the agent editor…</p></Page>
-  if (agentQuery.data && account.role !== 'admin' && agentQuery.data.ownerId !== account.id) return <Page inset><p role="alert">Only the owner or an admin can edit this agent.</p></Page>
+  if (id && agentQuery.data && account.role !== 'admin' && agentQuery.data.ownerId !== account.id) return <Page inset><p role="alert">Only the owner or an admin can edit this agent.</p></Page>
   const catalogs = catalogsQuery.data!
   const harnesses = harnessesQuery.data!
   const catalog = buildCatalog(harnesses, knownProviders(providersQuery.data!, catalogs), catalogs, [], [])
@@ -54,8 +58,9 @@ export function AgentEditorPage({ id, account }: { id?: string; account: Account
     .flatMap((harness) => catalog.modelsOf(harness.name, 'subscription').map((model) => ({ harness: harness.name, model: model.id })))[0]
   return (
     <AgentEditor
-      key={agentQuery.data ? JSON.stringify(agentQuery.data) : 'new'}
-      agent={agentQuery.data}
+      key={sourceId ? `${id ? 'edit' : 'copy'}:${JSON.stringify(agentQuery.data)}` : 'new'}
+      agent={id ? agentQuery.data : undefined}
+      duplicate={!id ? agentQuery.data : undefined}
       account={account}
       accounts={accountsQuery.data!}
       collections={skillsQuery.data!}
@@ -66,8 +71,9 @@ export function AgentEditorPage({ id, account }: { id?: string; account: Account
   )
 }
 
-function AgentEditor({ agent, account, accounts, collections, harnesses, catalog, initialModel }: {
+function AgentEditor({ agent, duplicate, account, accounts, collections, harnesses, catalog, initialModel }: {
   agent?: Agent
+  duplicate?: Agent
   account: Account
   accounts: Account[]
   collections: SkillCollection[]
@@ -77,11 +83,13 @@ function AgentEditor({ agent, account, accounts, collections, harnesses, catalog
 }) {
   const [, navigate] = useLocation()
   const queryClient = useQueryClient()
-  const storageKey = `druks:agent-draft:${account.id}:${agent?.id ?? 'new'}`
+  const storageKey = agentDraftKey(account.id, agent?.id, duplicate?.id)
   const [original] = useState<AgentDraft>(() => agent ? {
     name: agent.name, description: agent.description, instructions: agent.instructions,
     skills: agent.skills, harness: agent.harness, model: agent.model, isPrivate: agent.isPrivate,
     ownerId: agent.ownerId, channelId: agent.channelId, picture: agent.picture,
+  } : duplicate ? {
+    ...copyAgent(duplicate), ownerId: account.id, picture: null,
   } : {
     name: '', description: '', instructions: '', skills: [], harness: initialModel?.harness ?? '', model: initialModel?.model ?? '',
     isPrivate: true, ownerId: account.id, channelId: null, picture: null,
@@ -91,7 +99,7 @@ function AgentEditor({ agent, account, accounts, collections, harnesses, catalog
       const saved = localStorage.getItem(storageKey)
       if (saved) {
         const parsed = JSON.parse(saved)
-        if (!agent || JSON.stringify(parsed.original) === JSON.stringify(original)) return parsed
+        if ((!agent && !duplicate) || JSON.stringify(parsed.original) === JSON.stringify(original)) return parsed
         localStorage.removeItem(storageKey)
       }
     } catch {
@@ -104,6 +112,7 @@ function AgentEditor({ agent, account, accounts, collections, harnesses, catalog
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [storageError, setStorageError] = useState(false)
+  const [deleting, setDeleting] = useState(false)
   const [skillsOpen, setSkillsOpen] = useState(false)
   const [modelsOpen, setModelsOpen] = useState(false)
   const pictureInput = useRef<HTMLInputElement>(null)
@@ -205,24 +214,6 @@ function AgentEditor({ agent, account, accounts, collections, harnesses, catalog
       setBusy(false)
     }
   }
-
-  async function deleteAgent() {
-    if (agent && window.confirm(`Delete agent ${agent.name}? This also deletes every conversation with it and stops their schedules.`)) {
-      setBusy(true)
-      setError(null)
-      try {
-        await api.deleteAgent(agent.id)
-        storeDraft(original)
-        await queryClient.invalidateQueries({ queryKey: ['agents'] })
-        navigate('/agents')
-      } catch (caught) {
-        setError(caught instanceof Error ? caught.message : String(caught))
-      } finally {
-        setBusy(false)
-      }
-    }
-  }
-
   return (
     <Page inset className="agent-editor-page">
       <Link className="ag-crumb" href={agent ? `/agents/${agent.id}` : '/agents'}><ArrowLeft size={16} aria-hidden="true" />{agent?.name ?? 'Agents'}</Link>
@@ -382,7 +373,7 @@ function AgentEditor({ agent, account, accounts, collections, harnesses, catalog
             </div>
           )}
         </section>
-        {agent && <section className="druks-panel ag-danger" aria-labelledby="s-delete"><div><h2 id="s-delete">Delete this agent</h2><p>Its conversations are deleted, and their schedules stop.</p></div><Button variant="danger" disabled={busy} onClick={() => void deleteAgent()}>Delete agent</Button></section>}
+        {agent && <section className="druks-panel ag-danger" aria-labelledby="s-delete"><div><h2 id="s-delete">Delete this agent</h2><p>Its runs and schedules stop, and its conversations are deleted.</p></div><Button variant="danger" disabled={busy} onClick={() => setDeleting(true)}>Delete agent</Button></section>}
       </form>
       <div className="settings-save-bar ag-save-bar">
         <div className="ag-save-state" aria-live="polite">
@@ -397,6 +388,7 @@ function AgentEditor({ agent, account, accounts, collections, harnesses, catalog
           </Button>
         </div>
       </div>
+      {deleting && agent && <AgentDeleteDialog agent={agent} account={account} onClose={() => setDeleting(false)} onDeleted={() => navigate('/agents')} />}
       {skillsOpen && <SkillsDialog collections={collections} chosen={draft.skills} name={draft.name || 'The agent'} onChange={(skills) => change({ skills })} onClose={() => setSkillsOpen(false)} />}
     </Page>
   )

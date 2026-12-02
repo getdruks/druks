@@ -104,7 +104,7 @@ async def update_personal_settings(
     if "timezone" in fields:
         # Move the account's schedules to the new timezone immediately, not at the next launch.
         for schedule in await Schedule.list_for_account(session, account.id):
-            await apply_schedule(schedule)
+            await apply_schedule(session, schedule)
         # A reminder holds its next time, which the old timezone gave.
         for reminder in await Reminder.list_for_account(session, account.id):
             if reminder.cron:

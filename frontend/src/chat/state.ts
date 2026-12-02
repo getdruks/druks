@@ -85,6 +85,7 @@ export interface RunStatus {
 }
 
 export interface Conversation extends ConversationSummary {
+  deletedAt: string | null
   messages: Message[]
 }
 

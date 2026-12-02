@@ -24,7 +24,7 @@ async def require_schedule_stopper(
 ) -> None:
     """The caller must be the schedule's owner or an admin. The route itself answers a
     request for an unknown schedule."""
-    schedule = await session.get(Schedule, request.path_params["schedule_id"])
+    schedule = await Schedule.get_or_none(session, request.path_params["schedule_id"])
     if schedule and not account.can_stop(schedule):
         raise PermissionDenied(
             "Only the schedule's owner or an admin can pause, resume, or stop it."
@@ -68,11 +68,12 @@ async def create_schedule(
     conversation_id = current_conversation_id.get()
     if not conversation_id:
         raise HTTPException(422, "This call comes from no chat. Make a schedule from a chat.")
+    conversation = await Conversation.get_or_none(session, conversation_id)
+    if not conversation:
+        raise HTTPException(404, "Conversation not found.")
     if room:
         (channel,) = [channel for channel in channel_registry.all() if channel.has_room_messaging]
-        conversation = await channel.create_room_conversation(
-            session, await session.get(Conversation, conversation_id), room=room
-        )
+        conversation = await channel.create_room_conversation(session, conversation, room=room)
         conversation_id = conversation.id
     schedule = await Schedule.create(
         session,
@@ -83,7 +84,7 @@ async def create_schedule(
         cron=cron,
         tool_names=request.app.state.agent_tools.values(),
     )
-    await apply_schedule(schedule)
+    await apply_schedule(session, schedule)
     await session.commit()
     await session.refresh(schedule)
     states = await Schedule.list_enabled([schedule])
@@ -140,7 +141,7 @@ async def change_schedule(
         cron=cron,
         tool_names=request.app.state.agent_tools.values(),
     )
-    await apply_schedule(schedule)
+    await apply_schedule(session, schedule)
     await session.commit()
     await session.refresh(schedule)
     states = await Schedule.list_enabled([schedule])
@@ -159,7 +160,7 @@ async def stop_schedule(
     schedule_id: Annotated[str, Path(description="A schedule from list_schedules.")],
 ) -> None:
     """Stop one of your schedules. The runs its calls already started go on."""
-    schedule = await session.get(Schedule, schedule_id)
+    schedule = await Schedule.get_or_none(session, schedule_id)
     if not schedule:
         raise HTTPException(404, "Schedule not found. Choose one from list_schedules.")
     await schedule.stop(session)
@@ -175,7 +176,7 @@ async def set_schedule_enabled(
     schedule_id: str,
     is_enabled: bool = Body(..., embed=True, alias="isEnabled"),
 ) -> dict[str, bool]:
-    schedule = await session.get(Schedule, schedule_id)
+    schedule = await Schedule.get_or_none(session, schedule_id)
     if not schedule:
         raise HTTPException(404, "Schedule not found. Reload the agent page.")
     if not await DBOS.get_schedule_async(schedule.schedule_name):

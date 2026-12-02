@@ -161,6 +161,15 @@ async def get_action_request(
     notification = await Notification.get_for_token(session, token)
     if not notification:
         raise UnknownTokenError()
+    conversation = None
+    if notification.conversation_id:
+        conversation = await Conversation.get_or_none(
+            session, notification.conversation_id, for_share=True
+        )
+        if not conversation:
+            raise AnswerNotAllowedError(
+                "This agent was deleted. Start a new chat with another agent."
+            )
     action = notification.get_action_at(position)
     if notification.is_acknowledged:
         raise AlreadyAcknowledgedError()
@@ -169,13 +178,11 @@ async def get_action_request(
     run = await session.get(Run, notification.run_id, populate_existing=True)
     if run.state != RunState.PARKED.value or run.input_requested_at != notification.run_parked_at:
         raise StaleRoundError()
-    if notification.conversation_id:
-        conversation = await session.get(Conversation, notification.conversation_id)
-        if user_id != conversation.user_id:
-            raise AnswerNotAllowedError(
-                "Only the person of this conversation can run its actions. Ask that person "
-                "to run this action."
-            )
+    if conversation and user_id != conversation.user_id:
+        raise AnswerNotAllowedError(
+            "Only the person of this conversation can run its actions. Ask that person "
+            "to run this action."
+        )
     if not run.workflow:
         raise ObjectNotFound("run", {"id": run.id})
     app = get_app(run.app)
@@ -259,8 +266,8 @@ async def validate_in_app_answer(
         if not (account and run.is_answerable_by(account)):
             raise AnswerNotAllowedError(APPROVER_ONLY_MESSAGE.format(approver=approver))
     elif run.conversation_id:
-        conversation = await session.get(Conversation, run.conversation_id)
-        if not conversation.is_answerable_by(account_id):
+        conversation = await Conversation.get_or_none(session, run.conversation_id)
+        if not conversation or not conversation.is_answerable_by(account_id):
             raise AnswerNotAllowedError(
                 "Only the admin of the number that started this run can answer it. Ask that "
                 "admin to answer it."
@@ -337,6 +344,15 @@ async def respond_to_notification(
     notification = await Notification.get_for_token(session, token)
     if not notification:
         raise UnknownTokenError()
+    conversation = None
+    if notification.conversation_id:
+        conversation = await Conversation.get_or_none(
+            session, notification.conversation_id, for_share=True
+        )
+        if not conversation:
+            raise AnswerNotAllowedError(
+                "This agent was deleted. Start a new chat with another agent."
+            )
     if notification.is_acknowledged:
         raise AlreadyAcknowledgedError()
     run, ask = None, {}
@@ -364,8 +380,7 @@ async def respond_to_notification(
             "choice or a field."
         )
     control = choice["control"]
-    if notification.conversation_id:
-        conversation = await session.get(Conversation, notification.conversation_id)
+    if conversation:
         # A link names nobody. It thus answers no chat.
         if not user_id or user_id != conversation.user_id:
             raise AnswerNotAllowedError(

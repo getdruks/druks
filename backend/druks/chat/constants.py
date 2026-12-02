@@ -125,6 +125,7 @@ REFUSED_MESSAGE = (
 REFUSED_RUN_MESSAGE = "Your run {run} {outcome}. The agent does not tell you itself: {reason}"
 # The workflow that posts a cancelled run's report to its chat, by the name a run queues it.
 POST_CANCEL_WORKFLOW = "chat.post_cancel"
+CANCEL_TURNS_WORKFLOW = "chat.cancel_turns"
 # A channel turn that ends with no answer gets this once; the next empty turn fails.
 NO_ANSWER_MESSAGE = (
     "[Internal: Your turn ended with no answer for the person. Write the answer now from "

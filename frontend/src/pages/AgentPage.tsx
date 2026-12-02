@@ -5,6 +5,7 @@ import { Link, useLocation, useSearch } from 'wouter'
 
 import { api } from '../api/client'
 import type { Account, AgentSchedule, RunSummary } from '../api/types'
+import { AgentDeleteDialog } from '../components/AgentDeleteDialog'
 import { Button } from '../components/Control'
 import { Menu } from '../components/Menu'
 import { Markdown } from '../components/Markdown'
@@ -47,6 +48,7 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [menu, setMenu] = useState<HTMLButtonElement | null>(null)
+  const [deleting, setDeleting] = useState(false)
   const [showAll, setShowAll] = useState(false)
   const [copied, setCopied] = useState(false)
   const [isFolded, setIsFolded] = useState(false)
@@ -85,23 +87,6 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
     setMenu(null)
   }
 
-  async function deleteAgent() {
-    closeMenu()
-    if (agent && window.confirm(`Delete agent ${agent.name}? This also deletes every conversation with it and stops their schedules.`)) {
-      setBusy('agent')
-      setError(null)
-      try {
-        await api.deleteAgent(id)
-        await queryClient.invalidateQueries({ queryKey: ['agents'] })
-        navigate('/agents')
-      } catch (caught) {
-        setError(caught instanceof Error ? caught.message : String(caught))
-      } finally {
-        setBusy(null)
-      }
-    }
-  }
-
   async function changeSchedule(schedule: AgentSchedule, action: 'switch' | 'delete') {
     if (action === 'delete' && !window.confirm(`Delete the schedule ${schedule.instruction ?? schedule.tool}?`)) return
     setBusy(schedule.id)
@@ -126,7 +111,7 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
     }
   }
 
-  if (!agent) return <Page inset>
+  if (!agent || agentQuery.isError) return <Page inset>
     <Link className="ag-crumb" href="/agents"><ArrowLeft size={16} aria-hidden="true" />Agents</Link>
     {agentQuery.isPending && <p role="status">Loading agent…</p>}
     {agentQuery.isError && <p role="alert">{agentQuery.error.message} <Button onClick={() => void agentQuery.refetch()}>Try again</Button></p>}
@@ -152,7 +137,11 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
           <Link className="druks-button" href={`/agents/${id}/edit`}><Pencil size={16} aria-hidden="true" />Edit</Link>
           <Button variant="quiet" iconOnly aria-label="More" title="More" aria-expanded={Boolean(menu)} disabled={Boolean(busy)} onClick={(event) => setMenu(menu ? null : event.currentTarget)}><Ellipsis size={16} aria-hidden="true" /></Button>
         </>}
-        {menu && <Menu anchor={menu} onClose={closeMenu} className="ag-menu"><Button variant="danger" onClick={() => void deleteAgent()}>Delete</Button></Menu>}
+        {!canEdit && <Link className="druks-button" href={`/agents/new?duplicate=${encodeURIComponent(id)}`}><Copy size={16} aria-hidden="true" />Duplicate</Link>}
+        {menu && <Menu anchor={menu} onClose={closeMenu} className="ag-menu">
+          <Link className="druks-button druks-button--quiet" href={`/agents/new?duplicate=${encodeURIComponent(id)}`} onClick={closeMenu}>Duplicate</Link>
+          <Button variant="danger" onClick={() => { closeMenu(); setDeleting(true) }}>Delete</Button>
+        </Menu>}
       </div>
     </header>
     {!canChat && <p id="chat-reason" className="ag-about-note">Only the owner can talk to this private agent.</p>}
@@ -231,8 +220,9 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
           <div className="druks-description-list__item"><dt>Skills</dt><dd><span className="ag-chips">{agent.skills.map((skill) => <span className="druks-badge druks-badge--tinted" key={skill}><code>{skill}</code></span>)}</span>{agent.skills.length === 0 && 'No skills'}</dd></div>
           <div className="druks-description-list__item"><dt>Owner</dt><dd><span className="ag-person"><i aria-hidden="true">{initials(agent.owner.username)}</i><span>{agent.owner.username}{agent.ownerId === account.id && ' (you)'}</span></span></dd></div>
         </dl>
-        {!canEdit && <p className="ag-about-note">Only {agent.owner.username} and the admins can change it.</p>}
+        {!canEdit && <p className="ag-about-note">Only {agent.owner.username} and the admins can change it. Duplicate it to make your own version.</p>}
       </section>
     </aside></div>
+    {deleting && <AgentDeleteDialog agent={agent} account={account} onClose={() => setDeleting(false)} onDeleted={() => navigate('/agents')} />}
   </Page>
 }

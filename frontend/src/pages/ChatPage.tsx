@@ -248,9 +248,9 @@ function ConversationThread({ id, summary, onPin, pinPending, draft, onDraft, ag
   const chosenAgent = talkableAgents.find((agent) => agent.id === agentId)
   const waitingForAgent = !id && Boolean(agentId) && !agents.isSuccess
   // A run's state sends no events. The page reads its active runs again.
-  const activeRuns = useQuery({ queryKey: ['chat', 'active-runs', id], queryFn: () => chatApi.listActiveRuns(id!), enabled: Boolean(id), refetchInterval: 2_000 })
+  const activeRuns = useQuery({ queryKey: ['chat', 'active-runs', id], queryFn: () => chatApi.listActiveRuns(id!), enabled: Boolean(id) && !state.conversation?.deletedAt, refetchInterval: 2_000 })
   // A report sends no events either. The page reads the run statuses again.
-  const statuses = useQuery({ queryKey: ['chat', 'statuses', id], queryFn: () => chatApi.listStatuses(id!), enabled: Boolean(id), refetchInterval: 2_000 })
+  const statuses = useQuery({ queryKey: ['chat', 'statuses', id], queryFn: () => chatApi.listStatuses(id!), enabled: Boolean(id) && !state.conversation?.deletedAt, refetchInterval: 2_000 })
   const { scrollRef, contentRef, isAtBottom, scrollToBottom } = useStickToBottom({ initial: 'instant', resize: 'instant' })
 
   useEffect(() => {
@@ -281,7 +281,7 @@ function ConversationThread({ id, summary, onPin, pinPending, draft, onDraft, ag
           agentId: action.agentId, agentName: action.agentName,
         }
         queryClient.setQueryData<ConversationSummary[]>(conversationListKey, (current = []) =>
-          [...current.filter((item) => item.id !== summary.id), summary].sort(compareConversations),
+          [...current.filter((item) => item.id !== summary.id), ...(action.deletedAt ? [] : [summary])].sort(compareConversations),
         )
         if (summary.isOnboarding) {
           // The identity counts the steps of Set up Druks, and a new message can follow a run that it started.
@@ -391,6 +391,11 @@ function ConversationThread({ id, summary, onPin, pinPending, draft, onDraft, ag
   let placeholder = `Message ${chosenAgent?.name ?? 'Druks'}…`
   if (isWaitingForModel) placeholder = 'Connect a model to start chatting'
   else if (id) placeholder = `Reply, or ask ${conversation?.agentName ?? 'Druks'} to do something…`
+
+  if (conversation?.deletedAt) return <section className="chat-thread" aria-label="Conversation">
+    <p className="chat-notice" role="status">This agent was deleted. Start a new chat with another agent.</p>
+    <Link href="/chat" className="druks-button">Back to conversations</Link>
+  </section>
 
   return <section className={`chat-thread${id ? ' is-conversation' : ' is-new'}`} aria-label="Conversation">
     {id && <header className="chat-thread-head">

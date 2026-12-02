@@ -1,5 +1,6 @@
 from collections.abc import Sequence
 from datetime import datetime
+from typing import Self
 
 import sqlalchemy
 from sqlalchemy import ForeignKey, func, literal, select
@@ -10,10 +11,15 @@ from sqlalchemy.orm import Mapped, mapped_column
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.agents.constants import PICTURE_CONTENT_TYPES
-from druks.chat.enums import MessageRole
+from druks.chat.constants import CANCEL_TURNS_WORKFLOW
+from druks.chat.enums import MessageRole, MessageState
 from druks.chat.models import Conversation, Message
 from druks.core.models import Uuid7Pk
+from druks.durable.constants import TASK_QUEUE
+from druks.durable.engine import enqueue_in_transaction
+from druks.durable.enums import ACTIVE_STATES, RunState, WorkflowEvent
 from druks.durable.models import AgentCall, Run
+from druks.events.models import Event
 from druks.exceptions import ObjectNotFound, PermissionDenied, ValidationError
 from druks.files import File, FileField
 from druks.files.models import FileRecord
@@ -22,6 +28,7 @@ from druks.harnesses.exceptions import AgentConfigError, HarnessNotConnectedErro
 from druks.harnesses.providers import provider_label
 from druks.harnesses.registry import get_harnesses
 from druks.models import Model
+from druks.notifications.outbox import close_questions
 from druks.schedules.models import Schedule
 from druks.settings import get_settings
 from druks.skills.models import Skill
@@ -34,6 +41,7 @@ class Agent(Model, Uuid7Pk):
 
     __tablename__ = "agents"
 
+    deleted_at: Mapped[datetime | None]
     name: Mapped[str]
     description: Mapped[str]
     instructions: Mapped[str]
@@ -52,7 +60,10 @@ class Agent(Model, Uuid7Pk):
         return list(
             await session.scalars(
                 select(cls)
-                .where(sqlalchemy.or_(cls.is_private.is_(False), cls.owner_id == account.id))
+                .where(
+                    cls.deleted_at.is_(None),
+                    sqlalchemy.or_(cls.is_private.is_(False), cls.owner_id == account.id),
+                )
                 .order_by(cls.name)
             )
         )
@@ -64,6 +75,7 @@ class Agent(Model, Uuid7Pk):
         agent = await session.scalar(
             select(cls).where(
                 cls.id == agent_id,
+                cls.deleted_at.is_(None),
                 sqlalchemy.or_(
                     account.is_admin, cls.is_private.is_(False), cls.owner_id == account.id
                 ),
@@ -77,12 +89,17 @@ class Agent(Model, Uuid7Pk):
     async def get_for_name(cls, session: AsyncSession, name: str) -> "Agent | None":
         """The agent with this name in any case."""
         return await session.scalar(
-            select(cls).where(sqlalchemy.func.lower(cls.name) == sqlalchemy.func.lower(name))
+            select(cls).where(
+                cls.deleted_at.is_(None),
+                sqlalchemy.func.lower(cls.name) == sqlalchemy.func.lower(name),
+            )
         )
 
     @classmethod
     async def get_for_channel(cls, session: AsyncSession, channel_id: str) -> "Agent | None":
-        return await session.scalar(select(cls).where(cls.channel_id == channel_id))
+        return await session.scalar(
+            select(cls).where(cls.deleted_at.is_(None), cls.channel_id == channel_id)
+        )
 
     @classmethod
     async def lookup(cls, session: AsyncSession, text: str) -> "Agent | None":
@@ -98,6 +115,7 @@ class Agent(Model, Uuid7Pk):
         return await session.scalar(
             select(cls)
             .where(
+                cls.deleted_at.is_(None),
                 sqlalchemy.func.starts_with(lower_text, lower_name),
                 # "Security engineers" does not name "Security engineer".
                 next_character.op("!~")("[[:alnum:]]"),
@@ -105,6 +123,10 @@ class Agent(Model, Uuid7Pk):
             .order_by(sqlalchemy.func.length(cls.name).desc())
             .limit(1)
         )
+
+    @classmethod
+    def _select_matching(cls, fields: dict[str, object]) -> sqlalchemy.Select[tuple[Self]]:
+        return super()._select_matching(fields).where(cls.deleted_at.is_(None))
 
     @classmethod
     async def create(
@@ -159,6 +181,12 @@ class Agent(Model, Uuid7Pk):
     ) -> None:
         """Set every field. Making an agent private removes its channel and stops other
         accounts' schedules. Only an admin assigns an owner or a channel."""
+        if not await session.scalar(
+            select(Agent.id)
+            .where(Agent.id == self.id, Agent.deleted_at.is_(None))
+            .with_for_update()
+        ):
+            raise ObjectNotFound("agent", {"id": self.id})
         if owner_id != self.owner_id:
             if not editor.is_admin:
                 raise PermissionDenied("Only an admin can change an agent's owner.")
@@ -223,6 +251,79 @@ class Agent(Model, Uuid7Pk):
         elif not picture:
             self.picture = None
 
+    async def delete(self) -> None:
+        session = self.session
+        # Lock agent, chats, messages, questions, then schedules (newest first) to
+        # agree with chat replies and schedule changes and prevent deadlocks.
+        if not await session.scalar(
+            select(Agent.id)
+            .where(Agent.id == self.id, Agent.deleted_at.is_(None))
+            .with_for_update()
+        ):
+            raise ObjectNotFound("agent", {"id": self.id})
+        conversations = list(
+            await session.scalars(
+                select(Conversation).where(
+                    Conversation.agent_id == self.id, Conversation.deleted_at.is_(None)
+                )
+            )
+        )
+        self.deleted_at = self.utc_now()
+        self.channel_id = None
+        for conversation in conversations:
+            conversation.deleted_at = self.deleted_at
+        # Marking the chats waits for admitted run starts to commit before the run read.
+        await session.flush()
+        for conversation in conversations:
+            await session.execute(
+                sqlalchemy.update(Message)
+                .where(
+                    Message.conversation_id == conversation.id,
+                    Message.state.in_((MessageState.PENDING, MessageState.DEFERRED)),
+                )
+                .values(state=MessageState.CANCELLED)
+            )
+            await close_questions(session, conversation.id)
+            await enqueue_in_transaction(
+                session,
+                {
+                    "workflow_name": CANCEL_TURNS_WORKFLOW,
+                    "queue_name": TASK_QUEUE,
+                    "workflow_id": f"{CANCEL_TURNS_WORKFLOW}:{conversation.id}",
+                },
+                conversation.id,
+            )
+        for schedule in await session.scalars(
+            select(Schedule)
+            .where(
+                Schedule.conversation_id.in_([conversation.id for conversation in conversations]),
+                Schedule.deleted_at.is_(None),
+            )
+            .order_by(Schedule.created_at.desc(), Schedule.id.desc())
+        ):
+            await schedule.stop(session)
+        for run in await session.scalars(
+            select(Run).where(
+                Run.conversation_id.in_([conversation.id for conversation in conversations]),
+                Run.state.in_(ACTIVE_STATES),
+            )
+        ):
+            subject = await run.get_subject()
+            # cancel() expires this computed column, so read it before the flush.
+            key = run.subject_key
+            await run.cancel(failure="The agent was deleted.")
+            if subject:
+                await Event.emit(
+                    session,
+                    type=WorkflowEvent.CANCELLED,
+                    subject=subject,
+                    key=key,
+                    run=run.id,
+                    kind=run.kind,
+                    facts={"failure": "The agent was deleted."},
+                    app=run.workflow.app if run.workflow else None,
+                )
+
     async def get_payer(self, session: AsyncSession) -> dict:
         await self._check_harness(session, self.harness, self.model, self.is_private)
         config = await self.get_config(session)
@@ -236,16 +337,33 @@ class Agent(Model, Uuid7Pk):
             ),
         }
 
-    async def get_usage(self, session: AsyncSession) -> dict:
+    async def get_usage(self, session: AsyncSession, account: Account) -> dict:
+        counts = (
+            await session.execute(
+                select(
+                    func.count().filter(Run.state == RunState.RUNNING).label("running"),
+                    func.count().filter(Run.state == RunState.PARKED).label("waiting"),
+                    func.count().filter(Run.needs_answer_from(account)).label("waiting_for_you"),
+                ).where(
+                    Run.conversation_id.in_(
+                        select(Conversation.id).where(
+                            Conversation.agent_id == self.id, Conversation.deleted_at.is_(None)
+                        )
+                    ),
+                    Run.state.in_(ACTIVE_STATES),
+                )
+            )
+        ).one()
         return {
             "conversations": list(
                 await session.scalars(
                     select(Conversation)
-                    .where(Conversation.agent_id == self.id)
+                    .where(Conversation.agent_id == self.id, Conversation.deleted_at.is_(None))
                     .order_by(Conversation.created_at, Conversation.id)
                 )
             ),
             "schedules": await Schedule.list_for_agent(session, self.id),
+            "runs": counts,
         }
 
     @classmethod
@@ -265,7 +383,10 @@ class Agent(Model, Uuid7Pk):
             )
             .join(Conversation, Conversation.id == Run.conversation_id)
             .where(
-                Conversation.agent_id.in_(agent_ids), Run.kind.in_(kinds), Run.created_at >= since
+                Conversation.agent_id.in_(agent_ids),
+                Conversation.deleted_at.is_(None),
+                Run.kind.in_(kinds),
+                Run.created_at >= since,
             )
         )
         messages = (
@@ -278,6 +399,7 @@ class Agent(Model, Uuid7Pk):
             .join(Message, Message.conversation_id == Conversation.id)
             .where(
                 Conversation.agent_id.in_(agent_ids),
+                Conversation.deleted_at.is_(None),
                 Message.role == MessageRole.USER,
                 Message.is_internal.is_(False),
                 Message.created_at >= since,
@@ -391,4 +513,9 @@ class Agent(Model, Uuid7Pk):
         return list(dict.fromkeys(names))
 
 
-sqlalchemy.Index("agents_name_lower_key", sqlalchemy.func.lower(Agent.name), unique=True)
+sqlalchemy.Index(
+    "agents_name_lower_key",
+    sqlalchemy.func.lower(Agent.name),
+    unique=True,
+    postgresql_where=Agent.deleted_at.is_(None),
+)

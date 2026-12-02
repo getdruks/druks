@@ -704,6 +704,7 @@ export interface AgentChannel {
 }
 
 export interface AgentUsage {
+  runs: { running: number; waiting: number; waitingForYou: number }
   conversations: { account: Account }[]
   schedules: { id: string; tool: string; cron: string; account: Account }[]
   channelId: string | null

@@ -189,18 +189,6 @@ class SlackChannel(Channel):
         Bot, for its place, and start its turn. Each file that the message carries is a Druks
         file: the first on the message, each further one on a message of its own. A
         message with no text and no file gives the agent nothing to read."""
-        conversation = await Conversation.get_or_create_for_user(
-            session,
-            row,
-            account_id=account.id,
-            source=ConversationSource.SLACK,
-            # A workflow's post has no user, so its bot ID stands for the person.
-            user_id=message.get("user") or message["bot_id"],
-            user_name="",
-            user_phone="",
-            thread_id=get_thread_id(message),
-            agent_id=agent_id,
-        )
         client = SlackClient(token=await Slack.get_bot_token())
         shares = message.get("files", [])
         # Every download first: a failed one then leaves no file on disk.
@@ -215,6 +203,18 @@ class SlackChannel(Channel):
             )
             for shared, content in zip(shares, contents, strict=True)
         ]
+        conversation = await Conversation.get_or_create_for_user(
+            session,
+            row,
+            account_id=account.id,
+            source=ConversationSource.SLACK,
+            # A workflow's post has no user, so its bot ID stands for the person.
+            user_id=message.get("user") or message["bot_id"],
+            user_name="",
+            user_phone="",
+            thread_id=get_thread_id(message),
+            agent_id=agent_id,
+        )
         # Else the agent takes the bot's own mention for the person that it answers.
         text = message["text"].replace(f"<@{row.identity['bot_user_id']}>", "").strip()
         source_id = f"{message['channel']}:{message['ts']}"

@@ -3,13 +3,15 @@ from datetime import datetime
 from dbos import DBOS, StepOptions
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.chat import service as chat_service
 from druks.chat.constants import CONVERSATION_HEADER, REFUSED_MESSAGE, SKIPPED_MESSAGE
 from druks.chat.enums import MessageRole
-from druks.chat.models import Conversation
 from druks.durable.engine import step_session
+from druks.exceptions import ValidationError
 from druks.mcp.constants import BEARER_PREFIX
 from druks.mcp.exceptions import MissingEndpointError
 from druks.mcp.inbound import get_druks_account_token, get_druks_mcp_server
@@ -19,9 +21,15 @@ from .exceptions import ScheduleSkipped
 from .models import Schedule
 
 
-async def apply_schedule(schedule: Schedule) -> None:
+async def apply_schedule(session: AsyncSession, schedule: Schedule) -> None:
     """Make or replace the DBOS schedule that fires the schedule's due times, in the
     timezone of its account. A time that passes while Druks is down does not fire later."""
+    if not await session.scalar(
+        select(Schedule.id)
+        .where(Schedule.id == schedule.id, Schedule.deleted_at.is_(None))
+        .with_for_update()
+    ):
+        raise ValidationError("The schedule was deleted. Create another schedule.")
     await DBOS.apply_schedules_async(
         [
             {
@@ -59,10 +67,10 @@ async def call_tool(schedule_id: str) -> None:
     """Call the schedule's tool through Druks' own MCP server, as its conversation's agent
     calls it. Raises ``ScheduleSkipped`` when the call cannot be made or the tool refuses."""
     async with step_session() as session:
-        schedule = await session.get(Schedule, schedule_id)
+        schedule = await Schedule.get_or_none(session, schedule_id)
         if not schedule:
             return
-        conversation = await session.get(Conversation, schedule.conversation_id)
+        conversation = schedule.conversation
         # The agent can change owner or turn private after the schedule was made.
         if conversation.agent and not conversation.account.can_talk_to(conversation.agent):
             raise ScheduleSkipped(PRIVATE_AGENT_MESSAGE)
@@ -100,10 +108,10 @@ async def report_skip(schedule_id: str, reason: str) -> str | None:
     conversation to deliver. A schedule that a person stopped since gets no report. When
     the agent no longer answers the owner, Druks says why itself and no turn runs."""
     async with step_session() as session:
-        schedule = await session.get(Schedule, schedule_id)
+        schedule = await Schedule.get_or_none(session, schedule_id)
         if not schedule:
             return
-        conversation = await session.get(Conversation, schedule.conversation_id)
+        conversation = schedule.conversation
         if conversation.agent and not conversation.account.can_talk_to(conversation.agent):
             notice = await conversation.create_message(
                 session,
