@@ -3152,7 +3152,9 @@ with the record name in snake case, and the tool `<app>_add_<record>` for
 agents. The text of the tool is "Add a Vendor." and then the `description` of
 the record. Each account that can use the app can add a row. A record with
 `saves` has no add action, because only its events add rows. A record with a
-field typed with a service has no add action.
+field typed with a service has no action: no add, no edit, and no remove. A
+record that lists such a record, at any level, has no remove, because the
+remove would delete those rows too.
 
 The body of the add holds the `key` field and the inputs of each workflow that
 runs `onRecordAdd` on the record, with the types and the limits of the table
@@ -3173,6 +3175,32 @@ The add answers 201 with the `id` and the key of the new row:
 ```json
 {"id": 12, "key": "getdruks/druks"}
 ```
+
+Druks makes one edit action for each record with an `editable` field. A
+`many` field that lists a record is not in the edit. The
+action is the route `POST /api/<app>/actions/records/<record>/<row_id>/edit` and
+the tool `<app>_edit_<record>`, with the text "Edit a Vendor." and then the
+`description` of the record. The `row_id` is the id of the row. The body
+holds only the `editable` fields, and each one is optional. A field that the
+call leaves out keeps its value. A field given as null becomes empty, except a
+key. Druks writes only the columns of the fields that the call gives. A link
+field takes a key, as in the add, and the row moves to the list of the row that
+the key names. A key that a row of that list has is a 409. The tool drops
+an argument that is null, so an agent cannot empty a field with the tool.
+A field that is not `editable`, or a value that the add would
+refuse, is a 422. An `id` that names no row is a 404. The edit answers 200 with
+the `id`. A step can write the same field later, and the last write wins.
+
+Druks makes one remove action for each record that a workflow of the file
+works on, a record with `saves` included. The action is the route
+`DELETE /api/<app>/actions/records/<record>/<row_id>` and the tool
+`<app>_remove_<record>`, with the text "Remove a Vendor." and then the
+`description` of the record. The remove first cancels the live run of the row
+for each workflow of the record, and the live runs of each row that Postgres
+deletes with it: the rows that the row lists, and the rows that they list. Then
+it deletes the row, and Postgres empties each link to it. DBOS cancels a run at
+once, outside the transaction of the delete, so a run stays cancelled when the
+delete fails. The remove answers 204.
 
 `druks init-db` makes and changes these tables. An App file has no migration
 files: the command compares the tables in the database with each enabled App

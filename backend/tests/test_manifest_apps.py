@@ -37,7 +37,7 @@ from druks.testing import asgi_client, configure_app_for_test, make_settings, se
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
-from sqlalchemy import insert, inspect, select, text
+from sqlalchemy import insert, inspect, select, text, update
 from sqlalchemy.exc import IntegrityError
 
 
@@ -1491,9 +1491,13 @@ records:
   - name: Book
     fields:
       - {name: title, type: text, key: true}
-      - {name: stage, choices: [new, read]}
+      - {name: stage, choices: [new, read], editable: true}
       - {name: due, type: time}
-      - {name: shelf, type: Shelf}
+      - {name: shelf, type: Shelf, editable: true}
+  - name: Loan
+    fields:
+      - {name: reader, type: slug, key: true}
+      - {name: book, type: Book}
 workflows:
   - name: read_book
     record: Book
@@ -1610,15 +1614,39 @@ async def test_a_field_that_the_add_leaves_out_takes_the_default_of_its_input(
     assert tuple(book) == ("new", datetime(2026, 12, 2, 10, tzinfo=UTC))
 
 
-def test_a_record_with_a_field_typed_with_a_service_has_no_add(manifests, declared_services):
+SIGNED_IN = """
+records:
+  - name: Crew
+    fields:
+      - {name: code, type: slug, key: true}
+      - {name: members, type: Member, many: true}
+  - name: Member
+    fields:
+      - {name: handle, type: slug, key: true, editable: true}
+      - {name: mailbox, type: gmail}
+workflows:
+  - name: check_crew
+    record: Crew
+    steps:
+      - {name: check, run: "true"}
+  - name: check_member
+    record: Member
+    steps:
+      - {name: check, run: "true"}
+"""
+
+
+def test_a_record_with_a_sign_in_has_no_action_and_one_that_lists_it_has_no_remove(
+    manifests, declared_services
+):
     declare_gmail()
     (manifests / "signed-in.yaml").write_text(
-        APP_FILE.replace("peer_tracker", "add_signed_in") + RECORDS
+        APP_FILE.replace("peer_tracker", "add_signed_in") + SIGNED_IN
     )
 
     loader.load_installed_apps()
 
-    assert not get_app("add_signed_in").operations()
+    assert list(get_app("add_signed_in").operations()) == ["add_crew"]
 
 
 async def test_a_person_who_cannot_use_the_app_cannot_add_a_row(
@@ -1632,6 +1660,138 @@ async def test_a_person_who_cannot_use_the_app_cannot_add_a_row(
     async with asgi_client(mount_app_files(member)) as client:
         with pytest.raises(PermissionDenied):
             await client.post("/api/add_access/actions/records/shelf/add", json={"code": "a1"})
+
+
+async def test_an_edit_writes_only_the_fields_that_it_gives_and_moves_updated_at(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "edit_given", SHELVES)
+    table = records.Book.__table__
+
+    async with asgi_client(mount_app_files()) as client:
+        shelf = await client.post("/api/edit_given/actions/records/shelf/add", json={"code": "a1"})
+        book = await client.post(
+            "/api/edit_given/actions/records/book/add", json={"title": "Dune", "shelf": "a1"}
+        )
+        # Druks keeps whole seconds, so the row takes an older time first.
+        await druks_db.execute(update(table).values(updated_at=datetime(2026, 1, 1, tzinfo=UTC)))
+        edited = await client.post(
+            f"/api/edit_given/actions/records/book/{book.json()['id']}/edit",
+            json={"stage": "read"},
+        )
+
+    row = (
+        await druks_db.execute(
+            select(table.c.title, table.c.stage, table.c.shelf, table.c.updated_at)
+        )
+    ).one()
+    assert edited.json() == {"id": book.json()["id"]}
+    assert tuple(row[:3]) == ("Dune", "read", shelf.json()["id"])
+    assert row.updated_at > datetime(2026, 1, 1, tzinfo=UTC)
+
+
+async def test_an_edit_moves_a_row_to_the_list_that_its_link_names_and_null_empties_the_link(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "edit_links", SHELVES)
+    table = records.Book.__table__
+
+    async with asgi_client(mount_app_files()) as client:
+        await client.post("/api/edit_links/actions/records/shelf/add", json={"code": "a1"})
+        other = await client.post("/api/edit_links/actions/records/shelf/add", json={"code": "b2"})
+        book = await client.post(
+            "/api/edit_links/actions/records/book/add", json={"title": "Dune", "shelf": "a1"}
+        )
+        edit = f"/api/edit_links/actions/records/book/{book.json()['id']}/edit"
+        await client.post(edit, json={"shelf": "b2"})
+        moved = (await druks_db.execute(select(table.c.shelf, table.c["_shelf_id"]))).one()
+        await client.post(edit, json={"shelf": None})
+
+    emptied = (await druks_db.execute(select(table.c.shelf, table.c["_shelf_id"]))).one()
+    assert tuple(moved) == (other.json()["id"], other.json()["id"])
+    assert tuple(emptied) == (None, None)
+
+
+async def test_an_edit_that_moves_a_row_to_a_list_that_has_its_key_is_refused(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "edit_taken", SHELVES)
+    table = records.Book.__table__
+
+    async with asgi_client(mount_app_files()) as client:
+        for code in ["a1", "b2"]:
+            await client.post("/api/edit_taken/actions/records/shelf/add", json={"code": code})
+            book = await client.post(
+                "/api/edit_taken/actions/records/book/add", json={"title": "Dune", "shelf": code}
+            )
+        refused = await client.post(
+            f"/api/edit_taken/actions/records/book/{book.json()['id']}/edit", json={"shelf": "a1"}
+        )
+
+    assert refused.status_code == 409
+    assert refused.json()["detail"] == (
+        "The list that the edit moves the Book to has a Book with the key 'Dune'. Link "
+        "another row, or give another key."
+    )
+    assert await druks_db.scalar(select(table.c.shelf).where(table.c.id == book.json()["id"]))
+
+
+async def test_an_edit_refuses_a_field_that_is_not_editable(manifests, declared_services, druks_db):
+    records = await load_records(manifests, druks_db, "edit_refused", SHELVES)
+
+    async with asgi_client(mount_app_files()) as client:
+        book = await client.post(
+            "/api/edit_refused/actions/records/book/add", json={"title": "Dune"}
+        )
+        refused = await client.post(
+            f"/api/edit_refused/actions/records/book/{book.json()['id']}/edit",
+            json={"title": "Emma"},
+        )
+
+    assert refused.status_code == 422
+    assert refused.json()["detail"][0]["loc"] == ["body", "title"]
+    assert (await druks_db.scalars(select(records.Book.__table__.c.title))).all() == ["Dune"]
+
+
+async def test_an_edit_and_a_remove_refuse_an_id_that_names_no_row(
+    manifests, declared_services, druks_db
+):
+    await load_records(manifests, druks_db, "unknown_row", SHELVES)
+
+    async with asgi_client(mount_app_files()) as client:
+        edited = await client.post(
+            "/api/unknown_row/actions/records/book/7/edit", json={"stage": "read"}
+        )
+        removed = await client.delete("/api/unknown_row/actions/records/book/7")
+
+    assert (
+        edited.json()["detail"]
+        == removed.json()["detail"]
+        == ("Druks has no Book with the id 7. Give the id of a row.")
+    )
+
+
+async def test_a_remove_deletes_the_row_and_the_rows_it_lists_and_empties_a_link_to_them(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "remove_rows", SHELVES)
+    books = records.Book.__table__
+    loans = records.Loan.__table__
+
+    async with asgi_client(mount_app_files()) as client:
+        shelf = await client.post("/api/remove_rows/actions/records/shelf/add", json={"code": "a1"})
+        book = await client.post(
+            "/api/remove_rows/actions/records/book/add", json={"title": "Dune", "shelf": "a1"}
+        )
+        await druks_db.execute(insert(loans).values(reader="ana", book=book.json()["id"]))
+        removed = await client.delete(
+            f"/api/remove_rows/actions/records/shelf/{shelf.json()['id']}"
+        )
+
+    assert removed.status_code == 204
+    assert not (await druks_db.scalars(select(records.Shelf.__table__.c.id))).all()
+    assert not (await druks_db.scalars(select(books.c.id))).all()
+    assert (await druks_db.execute(select(loans.c.reader, loans.c.book))).all() == [("ana", None)]
 
 
 SAVED_PINGS = """
@@ -1660,14 +1820,16 @@ workflows:
 """
 
 
-def test_a_record_that_events_save_or_that_no_workflow_works_on_has_no_add(manifests, pinger):
+def test_a_record_that_events_save_has_no_add_and_one_that_no_workflow_works_on_has_none(
+    manifests, pinger
+):
     (manifests / "hosts.yaml").write_text(
         APP_FILE.replace("peer_tracker", "add_routes") + SAVED_PINGS
     )
 
     loader.load_installed_apps()
 
-    assert list(get_app("add_routes").operations()) == ["add_host"]
+    assert list(get_app("add_routes").operations()) == ["add_host", "remove_host", "remove_ping"]
 
 
 @pytest.mark.skipif(
@@ -1692,7 +1854,8 @@ async def test_a_peer_added_with_its_product_shows_among_the_peers_of_the_produc
             json={"repo": "getdruks/drukbox", "product": "getdruks/druks"},
         )
 
-    assert {"add_peer", "add_product"} <= set(app.operations())
+    assert {"add_peer", "add_product", "edit_product"} <= set(app.operations())
+    assert "edit_peer" not in app.operations()
     table = sys.modules[f"{app.package}.manifest"].Peer.__table__
     owner = await druks_db.scalar(
         select(table.c["_product_id"]).where(table.c.id == peer.json()["id"])
