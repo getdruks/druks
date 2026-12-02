@@ -47,6 +47,7 @@ from druks.durable.enums import (
 )
 from druks.durable.exceptions import AgentCallNotFound, ArtifactContentMissing
 from druks.events.models import Event
+from druks.exceptions import PermissionDenied
 from druks.harnesses.artifacts import normalize_token_usage
 from druks.models import Base
 from druks.notifications.constants import CLOSE_WORKFLOW, REFRESH_STATUS_WORKFLOW
@@ -276,7 +277,11 @@ class Run(Base):
         stmt = (
             select(cls)
             .join(Conversation, Conversation.id == cls.conversation_id)
-            .where(Conversation.agent_id == agent_id, cls.kind.in_(kinds))
+            .where(
+                Conversation.agent_id == agent_id,
+                Conversation.deleted_at.is_(None),
+                cls.kind.in_(kinds),
+            )
             .order_by(cls.created_at.desc(), cls.id.desc())
             .options(selectinload(cls.agent_calls))
         )
@@ -613,6 +618,13 @@ class Run(Base):
             )
 
     async def retry(self) -> str:
+        # Chat models import the durable package.
+        from druks.chat.models import Conversation  # noqa: PLC0415
+
+        if self.conversation_id and not await Conversation.get_or_none(
+            self.session, self.conversation_id, for_share=True
+        ):
+            raise PermissionDenied("This agent was deleted. Start a new run with another agent.")
         steps = await DBOS.list_workflow_steps_async(self.id)
         # A failed attempt does not choose the start when a later attempt of the same step
         # finished. The body can refuse a step's result, and then no step failed. The fork
@@ -894,13 +906,21 @@ class AgentCall(Base, Uuid7Pk):
             .join(Run, Run.id == cls.run_id)
             .join(Conversation, Conversation.id == Run.conversation_id)
             .where(
-                Conversation.agent_id.in_(agent_ids), Run.kind.in_(kinds), Run.created_at >= since
+                Conversation.agent_id.in_(agent_ids),
+                Conversation.deleted_at.is_(None),
+                Run.kind.in_(kinds),
+                Run.created_at >= since,
             )
             .group_by(Conversation.agent_id)
         )
         turns = (
             select(Turn.agent_id, func.coalesce(func.sum(Turn.cost_usd), 0.0))
-            .where(Turn.agent_id.in_(agent_ids), Turn.created_at >= since)
+            .join(Conversation, Conversation.id == Turn.conversation_id)
+            .where(
+                Turn.agent_id.in_(agent_ids),
+                Turn.created_at >= since,
+                Conversation.deleted_at.is_(None),
+            )
             .group_by(Turn.agent_id)
         )
         costs = dict.fromkeys(agent_ids, 0.0)

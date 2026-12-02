@@ -15,8 +15,8 @@ const other: Account = { id: 'other', username: 'ana@example.com', isDefault: fa
 const agent: AgentListEntry = { id: 'agent-1', name: 'Reviewer', description: 'Reviews code', instructions: 'Be brief.', skills: ['review'], harness: 'claude', model: 'anthropic/opus', isPrivate: false, ownerId: member.id, channelId: 'C1', picture: null, owner: member, modelLabel: 'Claude Opus', activity: { runs: 0, costUsd: 0, people: 0, lastAskAt: null }, payer: null, channelName: null }
 const picture = { id: 'picture', name: 'face.png', contentType: 'image/png', size: 3, url: '/api/files/picture' }
 
-function renderEditor(account = member, id?: string) {
-  const location = memoryLocation({ path: id ? `/agents/${id}/edit` : '/agents/new', record: true })
+function renderEditor(account = member, id?: string, search = '') {
+  const location = memoryLocation({ path: id ? `/agents/${id}/edit` : `/agents/new${search}`, record: true })
   const rendered = render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><Router hook={location.hook}><AgentEditorPage account={account} id={id} /></Router></QueryClientProvider>)
   return { ...rendered, location }
 }
@@ -55,6 +55,7 @@ beforeEach(() => {
     { id: 'C3', name: 'sales', agentId: null, agentName: null },
   ])
   vi.spyOn(api, 'agentUsage').mockResolvedValue({
+    runs: { running: 0, waiting: 0, waitingForYou: 0 },
     conversations: [{ account: member }, { account: other }],
     schedules: [{ id: 'own', tool: 'own_review', cron: '0 9 * * *', account: member }, { id: 'theirs', tool: 'daily_review', cron: '0 8 * * *', account: other }],
     channelId: 'C1', channelName: 'security',
@@ -419,6 +420,10 @@ it.each(['create', 'save', 'discard', 'delete'])('finishes %s when browser stora
   const { location } = renderEditor(member, action === 'create' ? undefined : agent.id)
   fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Changed' } })
   fireEvent.click(screen.getByRole('button', { name: { create: 'Create agent', save: 'Save changes', discard: 'Discard', delete: 'Delete agent' }[action] }))
+  if (action === 'delete') {
+    await screen.findByText(/Its 2 conversations are deleted/)
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete agent' }))
+  }
   if (action === 'discard') {
     expect(screen.getByLabelText('Name')).toHaveProperty('value', agent.name)
   } else {
@@ -426,4 +431,45 @@ it.each(['create', 'save', 'discard', 'delete'])('finishes %s when browser stora
     if (action === 'create') expect(create).toHaveBeenCalledTimes(1)
   }
   expect(screen.queryByRole('alert')).toBeNull()
+})
+
+it('copies a coworker agent into New agent with private access and no picture or channel', async () => {
+  vi.mocked(api.agent).mockResolvedValue({ ...agent, picture })
+  const create = vi.spyOn(api, 'createAgent').mockResolvedValue({ ...agent, id: 'copy' })
+  renderEditor(other, undefined, '?duplicate=agent-1')
+  expect(await screen.findByLabelText('Name')).toHaveProperty('value', 'Copy of Reviewer')
+  expect(screen.getByLabelText('Description')).toHaveProperty('value', agent.description)
+  expect(screen.getByRole('textbox', { name: 'Instructions' }).textContent).toBe(agent.instructions)
+  expect(screen.getByRole('radio', { name: /^Only you/ })).toHaveProperty('checked', true)
+  expect(screen.queryByRole('button', { name: 'Remove picture' })).toBeNull()
+  expect(screen.queryByLabelText('Owner')).toBeNull()
+  await waitFor(() => expect(api.agentPayer).toHaveBeenCalledWith({ harness: agent.harness, model: agent.model, isPrivate: true, ownerId: other.id }))
+  fireEvent.click(screen.getByRole('button', { name: 'Create agent' }))
+  await waitFor(() => expect(create).toHaveBeenCalledExactlyOnceWith({
+    name: 'Copy of Reviewer', description: agent.description, instructions: agent.instructions,
+    skills: agent.skills, harness: agent.harness, model: agent.model, isPrivate: true, picture: null, channelId: null,
+  }))
+})
+
+it('explains why a copied model cannot run for Only you', async () => {
+  vi.mocked(api.agent).mockResolvedValue({ ...agent, harness: 'opencode' })
+  renderEditor(member, undefined, '?duplicate=agent-1')
+  expect(await screen.findByText('OpenCode runs on an API key only. Choose Everyone or another harness.')).toBeTruthy()
+  expect(screen.getByRole('radio', { name: /^Only you/ })).toHaveProperty('checked', true)
+})
+
+it('keeps new and copied drafts apart and restores each in its own form', async () => {
+  const fresh = renderEditor()
+  fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'New draft' } })
+  const savedNew = localStorage.getItem('druks:agent-draft:member:new')
+  fresh.unmount()
+  const copy = renderEditor(member, undefined, '?duplicate=agent-1')
+  fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Copy draft' } })
+  expect(localStorage.getItem('druks:agent-draft:member:new')).toBe(savedNew)
+  copy.unmount()
+  const restoredNew = renderEditor()
+  expect(await screen.findByLabelText('Name')).toHaveProperty('value', 'New draft')
+  restoredNew.unmount()
+  renderEditor(member, undefined, '?duplicate=agent-1')
+  expect(await screen.findByLabelText('Name')).toHaveProperty('value', 'Copy draft')
 })

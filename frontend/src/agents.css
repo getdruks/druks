@@ -190,3 +190,11 @@
   .ag-item-end { grid-column: 2 / -1; justify-content: flex-end; }
   .ag-handle code { white-space: normal; overflow-wrap: anywhere; }
 }
+
+.ag-dialog--small { width: min(480px, calc(100vw - 32px)); }
+.ag-consequences { display: grid; gap: 12px; margin: 0; padding: 16px; list-style: none; background: var(--druks-color-surface-subtle); border-radius: 8px; }
+.ag-consequences li { display: flex; align-items: flex-start; gap: 10px; }
+.ag-consequences svg { flex: 0 0 16px; margin-top: 3px; }
+@media (max-width: 500px) {
+  .ag-dialog--small .ag-dialog-foot { flex-wrap: wrap; gap: 12px; }
+}

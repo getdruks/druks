@@ -76,9 +76,18 @@ class AgentConversationResponse(Schema):
     account: AccountResponse
 
 
+class AgentRunUsageResponse(Schema):
+    model_config = ConfigDict(from_attributes=True)
+
+    running: int
+    waiting: int
+    waiting_for_you: int
+
+
 class AgentUsageResponse(Schema):
     model_config = ConfigDict(from_attributes=True)
 
+    runs: AgentRunUsageResponse
     conversations: list[AgentConversationResponse]
     schedules: list[AgentScheduleUsageResponse]
     channel_id: str | None

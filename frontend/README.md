@@ -128,7 +128,8 @@ The Agents page at `/agents` lists only the agents that you can use, admins incl
 your own agents under **Yours**, and other people's public agents under **From coworkers**.
 Search matches names and descriptions in both groups. Each group has its own
 headers. Only **From coworkers** shows the owner. Rows open the agent page.
-The row menu offers Edit and Delete to its owner or an admin.
+The row menu offers Duplicate to everyone who can see the agent.
+It also offers Edit and Delete to its owner or an admin.
 Empty groups stay hidden. A search with no match shows one message.
 At phone width, rows stack and names wrap.
 
@@ -140,8 +141,9 @@ A missing payer or Slack connection does not block the list. See
 
 New agent at
 `/agents/new` and Edit at `/agents/:id/edit` share `AgentEditorPage`.
-Its browser draft is keyed by account and agent. It expires when the saved agent
-changes. Only an admin changes its owner.
+Its browser draft is keyed by account and agent. A copy has a separate draft keyed
+by its source agent. A draft expires when its source changes. Only an admin changes
+an agent's owner.
 
 The model picker groups choices by harness and keeps both the harness and
 model. Settings keeps its provider groups. `/api/agents/payer` resolves the
@@ -151,7 +153,8 @@ the assigned agent to each Slack channel. The skill dialog reads
 
 When an agent changes from Everyone to Only you, `/api/agents/:id/usage`
 supplies accounts per conversation and the affected schedules. It does not expose
-conversation ids or titles. See
+conversation ids or titles. The delete dialog uses the same read, with live run
+counts. Duplicate opens `/agents/new?duplicate=:id`. See
 [Talk to an agent](../docs/chat.md#talk-to-an-agent) for access, billing,
 drafts, and what Save changes.
 

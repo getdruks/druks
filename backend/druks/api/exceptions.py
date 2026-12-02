@@ -86,6 +86,14 @@ class RunNotFailed(AgentApiError):
         super().__init__(f"Run {run_id} did not fail.")
 
 
+class RunAgentDeleted(AgentApiError):
+    status_code = 409
+    code = "AGENT_DELETED"
+
+    def __init__(self) -> None:
+        super().__init__("This agent was deleted. Start a new run with another agent.")
+
+
 class RunNotLatest(AgentApiError):
     status_code = 409
     code = "RUN_NOT_LATEST"

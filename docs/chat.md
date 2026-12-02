@@ -140,14 +140,28 @@ The editor names who pays, including when an admin edits another owner's agent.
 The browser keeps an unsaved draft through a reload. **Discard draft** on New agent
 and **Discard** on Edit clear it. A change to the saved agent also clears an older draft.
 Create opens the agent page with **Chat now**. Its owner or an admin edits and
-deletes it. A delete also deletes every conversation with the agent and stops
-their schedules.
+deletes it. The delete dialog counts everyone's conversations, schedules, and live runs.
+A delete stops running, waiting, and queued runs, live chat turns, and schedules.
+The agent, its conversations, and its schedules keep their rows and links with a
+`deleted_at` timestamp. They leave all lists and lookups. Reminders send nothing
+into a deleted conversation. Runs stay in Activity. Their reports start no chat turn.
+Druks refuses new messages and run retries for a deleted conversation. An open Chat
+page shows that the agent was deleted. Its messages and files are no longer available.
+The Slack channel and agent name become free. There is no restore or hard delete.
+
+**Duplicate**, on the list and the agent page, opens New agent with `Copy of` before
+the name. It copies the description, instructions, skills, harness, and model.
+The copy belongs to you, uses **Only you**, and has no picture or Slack channel.
+The model picker explains when that model cannot run for Only you.
+**Duplicate first** in the delete dialog creates a private copy for you. The dialog
+stays open. **Delete agent** then deletes the original.
 
 The Agents page lists only the agents that you can use, admins included:
 your own agents under **Yours**, and other people's public agents under **From coworkers**.
 An admin can still open another account's private agent from its link.
 Search matches names and descriptions.
-Each row opens the agent page. Its menu offers Edit and Delete when you can change it.
+Each row opens the agent page. Its menu offers Duplicate to everyone who can see it.
+It also offers Edit and Delete when you can change it.
 The list shows the model, access or owner, and the Slack channel when it has one.
 **This week** shows runs and the cost of runs plus chat turns since Monday 00:00
 in your timezone. The run count and run cost include only workflows that you can use.
@@ -731,7 +745,9 @@ A `chat_run_instruction` schedule shows its instruction to everyone who can open
 the agent page. Other rows show the tool's name. Other arguments and conversation
 titles stay private. A timezone that differs from yours appears beside the cadence.
 A person sees the schedules whose tool belongs to an app that they can use.
-The setter and admins can pause, resume, or delete a schedule. The switch reads
+The setter and admins can pause, resume, or delete a schedule.
+A stopped schedule keeps its row and links with a `deleted_at` timestamp. It leaves
+all schedule lists and cannot resume. Runs that it already started continue. The switch reads
 its state from DBOS, so a paused schedule stays paused after a page reload.
 
 ## Tasks

@@ -6,6 +6,7 @@ from sqlalchemy.orm import selectinload
 from druks.accounts.context import current_account_id, current_conversation_id
 from druks.api.dependencies import SessionDep
 from druks.api.exceptions import (
+    RunAgentDeleted,
     RunNotActive,
     RunNotFailed,
     RunNotFound,
@@ -24,6 +25,7 @@ from druks.durable.enums import RunState, WorkflowEvent
 from druks.durable.models import Run
 from druks.durable.reads import get_run_response
 from druks.events.models import Event
+from druks.exceptions import PermissionDenied
 from druks.notifications.exceptions import AnswerNotAllowedError, InvalidChoiceError
 from druks.notifications.services import validate_in_app_answer
 from druks.sandbox.models import IssuedSandboxSecret
@@ -148,6 +150,7 @@ async def cancel_run(
     responses=agent_error_responses(
         RunNotFound("run-123"),
         RunNotFailed("run-123"),
+        RunAgentDeleted(),
         SubjectBusy("run-456"),
         RunNotLatest("run-123", "run-456"),
     ),
@@ -175,7 +178,10 @@ async def retry_run(
         if latest.id != run.id:
             raise RunNotLatest(run_id, latest.id)
 
-    return RetryRunResponse(run=await run.retry())
+    try:
+        return RetryRunResponse(run=await run.retry())
+    except PermissionDenied as error:
+        raise RunAgentDeleted() from error
 
 
 @router.get(

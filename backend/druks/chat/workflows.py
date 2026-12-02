@@ -22,7 +22,7 @@ class RunInstruction(Workflow):
     run reports the task and its answer to the chat."""
 
     async def run(self, instruction: str) -> dict[str, str]:
-        conversation = await db_session().get(Conversation, self.conversation_id)
+        conversation = await Conversation.get_or_none(db_session(), self.conversation_id)
         if not conversation:
             raise FatalError("The conversation was deleted with its agent.")
         # The agent can change owner or turn private after the conversation began.

@@ -190,14 +190,19 @@ async def list_run_responses(
     conversations = {
         conversation.id: conversation
         for conversation in await session.scalars(
-            select(Conversation).where(Conversation.id.in_([run.conversation_id for run in runs]))
+            select(Conversation).where(
+                Conversation.deleted_at.is_(None),
+                Conversation.id.in_([run.conversation_id for run in runs]),
+            )
         )
     }
     rooms = await Channel.list_room_names(list(conversations.values()))
     schedules = {
         schedule.id: schedule
         for schedule in await session.scalars(
-            select(Schedule).where(Schedule.id.in_([run.schedule_id for run in runs]))
+            select(Schedule).where(
+                Schedule.deleted_at.is_(None), Schedule.id.in_([run.schedule_id for run in runs])
+            )
         )
     }
     requests = {}

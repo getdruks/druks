@@ -34,13 +34,29 @@ class Schedule(Base, Uuid7Pk):
     )
     # Where the runs that its calls start report: the chat where the person asked, or
     # the internal conversation of a room.
-    conversation: Mapped[Conversation] = relationship(lazy="joined")
+    conversation: Mapped[Conversation] = relationship(
+        lazy="joined",
+        primaryjoin=(
+            "and_(Schedule.conversation_id == Conversation.id, Conversation.deleted_at.is_(None))"
+        ),
+    )
     # The tool's name and arguments, as the agent calls it.
     tool: Mapped[str]
     arguments: Mapped[dict] = mapped_column(JSONB)
     # A cron in the account's timezone.
     cron: Mapped[str]
+    deleted_at: Mapped[datetime | None]
     created_at: Mapped[datetime] = mapped_column(default=Base.utc_now)
+
+    @classmethod
+    async def get_or_none(cls, session: AsyncSession, schedule_id: str) -> "Schedule | None":
+        return await session.scalar(
+            select(cls).where(
+                cls.id == schedule_id,
+                cls.deleted_at.is_(None),
+                cls.conversation.has(Conversation.deleted_at.is_(None)),
+            )
+        )
 
     @classmethod
     async def create(
@@ -56,6 +72,10 @@ class Schedule(Base, Uuid7Pk):
     ) -> "Schedule":
         cls._check_tool(tool, tool_names)
         cls._check_cron(cron)
+        if not await Conversation.get_or_none(session, conversation_id, for_share=True):
+            raise ValidationError(
+                "The conversation was deleted. Create a schedule in another chat."
+            )
         schedule = cls(
             account=account,
             conversation_id=conversation_id,
@@ -101,7 +121,11 @@ class Schedule(Base, Uuid7Pk):
         return list(
             await session.scalars(
                 select(cls)
-                .where(cls.account_id == account_id)
+                .where(
+                    cls.account_id == account_id,
+                    cls.deleted_at.is_(None),
+                    cls.conversation.has(Conversation.deleted_at.is_(None)),
+                )
                 .order_by(cls.created_at.desc(), cls.id.desc())
             )
         )
@@ -111,7 +135,12 @@ class Schedule(Base, Uuid7Pk):
         cls, session: AsyncSession, schedule_id: str, account_id: str
     ) -> "Schedule | None":
         return await session.scalar(
-            select(cls).where(cls.id == schedule_id, cls.account_id == account_id)
+            select(cls).where(
+                cls.id == schedule_id,
+                cls.account_id == account_id,
+                cls.deleted_at.is_(None),
+                cls.conversation.has(Conversation.deleted_at.is_(None)),
+            )
         )
 
     @classmethod
@@ -121,14 +150,20 @@ class Schedule(Base, Uuid7Pk):
             await session.scalars(
                 select(cls)
                 .join(Conversation, Conversation.id == cls.conversation_id)
-                .where(Conversation.agent_id == agent_id)
+                .where(
+                    Conversation.agent_id == agent_id,
+                    Conversation.deleted_at.is_(None),
+                    cls.deleted_at.is_(None),
+                )
                 .order_by(cls.created_at.desc(), cls.id.desc())
             )
         )
 
     async def stop(self, session: AsyncSession) -> None:
+        await session.execute(select(Schedule.id).where(Schedule.id == self.id).with_for_update())
         await DBOS.delete_schedule_async(self.schedule_name)
-        await session.delete(self)
+        self.deleted_at = Base.utc_now()
+        await session.flush()
 
     @staticmethod
     async def list_enabled(schedules: list["Schedule"]) -> dict[str, bool]:

@@ -38,7 +38,8 @@ async def conversation_socket(websocket: WebSocket, conversation_id: str) -> Non
             return
         await session.commit()
     await websocket.accept()
-    await DBOS.start_workflow_async(deliver, conversation_id)
+    if not conversation.deleted_at:
+        await DBOS.start_workflow_async(deliver, conversation_id)
     try:
         async with asyncio.TaskGroup() as group:
             streaming = group.create_task(stream_conversation(websocket, conversation_id, account))
@@ -62,8 +63,9 @@ async def stream_conversation(websocket: WebSocket, conversation_id: str, accoun
                     if not conversation:
                         await websocket.close(code=1008)
                         return
-                    await session.refresh(conversation, ["messages"])
-                    snapshot = ConversationDetailResponse.model_validate(conversation)
+                    if not conversation.deleted_at:
+                        await session.refresh(conversation, ["messages"])
+                    snapshot = ConversationDetailResponse.from_conversation(conversation)
                     await session.commit()
                 await websocket.send_json({"type": "snapshot", **jsonable_encoder(snapshot)})
             else:

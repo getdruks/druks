@@ -14,6 +14,7 @@ from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.core.models import Uuid7Pk, uuid7_str
 from druks.durable.dbos_state import workflow_status
+from druks.exceptions import PermissionDenied
 from druks.files import FileField
 from druks.files.datastructures import File
 from druks.files.models import FileRecord
@@ -41,7 +42,10 @@ if TYPE_CHECKING:
 
 class Message(Base, Uuid7Pk):
     __tablename__ = "chat_messages"
-    __table_args__ = (Index("chat_messages_conversation_idx", "conversation_id", "created_at"),)
+    __table_args__ = (
+        Index("chat_messages_conversation_idx", "conversation_id", "created_at"),
+        Index("chat_messages_file_idx", "file", postgresql_where=text("file IS NOT NULL")),
+    )
 
     conversation_id: Mapped[str] = mapped_column(
         ForeignKey("chat_conversations.id", ondelete="CASCADE")
@@ -95,6 +99,9 @@ class Message(Base, Uuid7Pk):
             .where(
                 Message.id == self.id,
                 Message.state.in_((MessageState.PENDING, MessageState.DEFERRED)),
+                Message.conversation_id.in_(
+                    select(Conversation.id).where(Conversation.deleted_at.is_(None))
+                ),
             )
             .values(state=MessageState.DELIVERED, delivered_at=Base.utc_now())
             .returning(Message.id)
@@ -170,6 +177,11 @@ class Conversation(Base, Uuid7Pk):
     __table_args__ = (
         Index("chat_conversations_account_idx", "account_id", "created_at"),
         Index(
+            "chat_conversations_session_file_idx",
+            "session_file",
+            postgresql_where=text("session_file IS NOT NULL"),
+        ),
+        Index(
             "chat_conversations_user_idx",
             "connection_id",
             "account_id",
@@ -177,7 +189,7 @@ class Conversation(Base, Uuid7Pk):
             "thread_id",
             "agent_id",
             unique=True,
-            postgresql_where=text("connection_id IS NOT NULL"),
+            postgresql_where=text("connection_id IS NOT NULL AND deleted_at IS NULL"),
             postgresql_nulls_not_distinct=True,
         ),
         Index(
@@ -189,7 +201,7 @@ class Conversation(Base, Uuid7Pk):
             "chat_conversations_onboarding_idx",
             "account_id",
             unique=True,
-            postgresql_where=text("is_onboarding"),
+            postgresql_where=text("is_onboarding AND deleted_at IS NULL"),
         ),
     )
 
@@ -222,7 +234,11 @@ class Conversation(Base, Uuid7Pk):
     session_file: Mapped[File | None] = FileField()
     # The saved agent that answers instead of the Bot.
     agent_id: Mapped[str | None] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"))
-    agent: Mapped["Agent | None"] = relationship(lazy="joined")
+    agent: Mapped["Agent | None"] = relationship(
+        lazy="joined",
+        primaryjoin="and_(Conversation.agent_id == Agent.id, Agent.deleted_at.is_(None))",
+    )
+    deleted_at: Mapped[datetime | None]
     created_at: Mapped[datetime] = mapped_column(default=Base.utc_now)
     messages: Mapped[list[Message]] = relationship(
         order_by=(Message.created_at, Message.id), viewonly=True
@@ -254,10 +270,36 @@ class Conversation(Base, Uuid7Pk):
         return True
 
     @classmethod
+    async def get_or_none(
+        cls, session: AsyncSession, conversation_id: str, *, for_share: bool = False
+    ) -> "Conversation | None":
+        statement = select(cls).where(
+            cls.id == conversation_id,
+            cls.deleted_at.is_(None),
+            sqlalchemy.or_(cls.agent_id.is_(None), cls.agent.has()),
+        )
+        if for_share:
+            statement = statement.with_for_update(read=True, of=cls)
+        # Delivery reuses its session across turns; access and deletion can change between them.
+        return await session.scalar(statement.execution_options(populate_existing=True))
+
+    @classmethod
     async def create(
         cls, session: AsyncSession, *, account_id: str, body: str, agent_id: str | None = None
     ) -> "Conversation":
         """A new conversation and its first message."""
+        if agent_id:
+            # Agent imports the conversation models.
+            from druks.agents.models import Agent  # noqa: PLC0415
+
+            if not await session.scalar(
+                select(Agent.id)
+                .where(Agent.id == agent_id, Agent.deleted_at.is_(None))
+                .with_for_update(read=True)
+            ):
+                raise PermissionDenied(
+                    "This agent was deleted. Start a new chat with another agent."
+                )
         conversation = cls(account_id=account_id, agent_id=agent_id)
         session.add(conversation)
         await session.flush()
@@ -282,7 +324,9 @@ class Conversation(Base, Uuid7Pk):
     async def get_onboarding(cls, session: AsyncSession, account_id: str) -> "Conversation | None":
         """The account's Set up Druks."""
         return await session.scalar(
-            select(cls).where(cls.account_id == account_id, cls.is_onboarding)
+            select(cls).where(
+                cls.account_id == account_id, cls.is_onboarding, cls.deleted_at.is_(None)
+            )
         )
 
     async def get_onboarding_steps_done(self, session: AsyncSession) -> int:
@@ -323,6 +367,18 @@ class Conversation(Base, Uuid7Pk):
         """The one conversation of a person with an agent or with the Bot, in a thread or
         a direct chat on a channel's connection. It belongs to the account that the person
         routes to. It keeps the name that the person shows now."""
+        if agent_id:
+            # Agent imports the conversation models.
+            from druks.agents.models import Agent  # noqa: PLC0415
+
+            if not await session.scalar(
+                select(Agent.id)
+                .where(Agent.id == agent_id, Agent.deleted_at.is_(None))
+                .with_for_update(read=True)
+            ):
+                raise PermissionDenied(
+                    "This agent was deleted. Start a new chat with another agent."
+                )
         await session.execute(
             insert(cls)
             .values(
@@ -339,11 +395,12 @@ class Conversation(Base, Uuid7Pk):
             )
             .on_conflict_do_nothing(
                 index_elements=["connection_id", "account_id", "user_id", "thread_id", "agent_id"],
-                index_where=text("connection_id IS NOT NULL"),
+                index_where=text("connection_id IS NOT NULL AND deleted_at IS NULL"),
             )
         )
         conversation = await session.scalar(
             select(cls).where(
+                cls.deleted_at.is_(None),
                 cls.connection_id == connection.id,
                 cls.account_id == account_id,
                 cls.user_id == user_id,
@@ -373,8 +430,10 @@ class Conversation(Base, Uuid7Pk):
             .join(cls, cls.agent_id == Agent.id)
             .join(Message, Message.conversation_id == cls.id)
             .where(
+                cls.deleted_at.is_(None),
                 cls.connection_id == connection.id,
                 cls.thread_id == thread_id,
+                Agent.deleted_at.is_(None),
                 # Only what a person wrote on the channel has their role and a source
                 # id. An agent's reply has another role. A click on a button, a run's
                 # report and a message from the dashboard have no source id.
@@ -400,6 +459,7 @@ class Conversation(Base, Uuid7Pk):
         has_optional_tag = await session.scalar(
             select(cls.id)
             .where(
+                cls.deleted_at.is_(None),
                 cls.connection_id == connection.id,
                 cls.user_id == user_id,
                 cls.thread_id == thread_id,
@@ -416,6 +476,7 @@ class Conversation(Base, Uuid7Pk):
         await session.execute(
             update(Conversation)
             .where(
+                Conversation.deleted_at.is_(None),
                 Conversation.connection_id == self.connection_id,
                 Conversation.user_id == self.user_id,
                 Conversation.thread_id == self.thread_id,
@@ -436,6 +497,7 @@ class Conversation(Base, Uuid7Pk):
         return await session.scalar(
             select(cls)
             .where(
+                cls.deleted_at.is_(None),
                 cls.connection_id == connection.id,
                 cls.account_id == account_id,
                 cls.thread_id == thread_id,
@@ -449,7 +511,7 @@ class Conversation(Base, Uuid7Pk):
         of everyone who wrote to the number."""
         own = cls.account_id == account.id
         if account.kind == AccountKind.BOT_ADMIN:
-            admin_numbers = select(cls.connection_id).where(own)
+            admin_numbers = select(cls.connection_id).where(own, cls.deleted_at.is_(None))
             direct_chats = sqlalchemy.and_(
                 cls.connection_id.in_(admin_numbers), cls.thread_id == ""
             )
@@ -476,6 +538,8 @@ class Conversation(Base, Uuid7Pk):
         """A message in the conversation. The person's message starts in ``state``:
         pending, or deferred when it waits for a turn that another message starts.
         ``shown_page`` is the address of an app page."""
+        if not await Conversation.get_or_none(session, self.id, for_share=True):
+            raise PermissionDenied("This agent was deleted. Start a new chat with another agent.")
         if shown_page and not SHOWN_PAGE_ADDRESS.fullmatch(shown_page):
             raise ValueError(
                 f"A message cannot show {shown_page!r}. Give the address of an app page, such "
@@ -516,7 +580,7 @@ class Conversation(Base, Uuid7Pk):
         return list(
             await session.scalars(
                 select(cls)
-                .where(cls._for_account(account))
+                .where(cls._for_account(account), cls.deleted_at.is_(None))
                 .order_by(cls.last_message_at.desc(), cls.id.desc())
             )
         )
@@ -528,7 +592,7 @@ class Conversation(Base, Uuid7Pk):
         return list(
             await session.scalars(
                 select(cls)
-                .where(cls.connection_id == connection_id)
+                .where(cls.connection_id == connection_id, cls.deleted_at.is_(None))
                 .order_by(cls.created_at.desc(), cls.id.desc())
             )
         )
@@ -696,7 +760,12 @@ class Reminder(Base, Uuid7Pk):
     conversation_id: Mapped[str] = mapped_column(
         ForeignKey("chat_conversations.id", ondelete="CASCADE")
     )
-    conversation: Mapped[Conversation] = relationship(lazy="joined")
+    conversation: Mapped[Conversation] = relationship(
+        lazy="joined",
+        primaryjoin=(
+            "and_(Reminder.conversation_id == Conversation.id, Conversation.deleted_at.is_(None))"
+        ),
+    )
     # The account that asked for the reminder. Only it lists or cancels the reminder.
     account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"))
     account: Mapped[Account] = relationship(lazy="joined")
@@ -746,12 +815,16 @@ class Reminder(Base, Uuid7Pk):
     @classmethod
     async def list_due(cls, session: AsyncSession) -> list["Reminder"]:
         """The reminders due now. Their rows stay locked until the caller commits. A slow
-        tick and the next one cannot send a reminder twice."""
+        tick and the next one cannot send a reminder twice. Chat order matches agent
+        deletion to prevent deadlocks."""
         return list(
             await session.scalars(
                 select(cls)
-                .where(cls.next_send_at <= Base.utc_now())
-                .order_by(cls.next_send_at)
+                .where(
+                    cls.next_send_at <= Base.utc_now(),
+                    cls.conversation.has(Conversation.deleted_at.is_(None)),
+                )
+                .order_by(cls.conversation_id, cls.next_send_at)
                 .with_for_update(of=cls, skip_locked=True)
             )
         )
@@ -761,7 +834,10 @@ class Reminder(Base, Uuid7Pk):
         return list(
             await session.scalars(
                 select(cls)
-                .where(cls.account_id == account_id)
+                .where(
+                    cls.account_id == account_id,
+                    cls.conversation.has(Conversation.deleted_at.is_(None)),
+                )
                 .order_by(cls.created_at.desc(), cls.id.desc())
             )
         )
@@ -771,7 +847,11 @@ class Reminder(Base, Uuid7Pk):
         cls, session: AsyncSession, reminder_id: str, account_id: str
     ) -> "Reminder | None":
         return await session.scalar(
-            select(cls).where(cls.id == reminder_id, cls.account_id == account_id)
+            select(cls).where(
+                cls.id == reminder_id,
+                cls.account_id == account_id,
+                cls.conversation.has(Conversation.deleted_at.is_(None)),
+            )
         )
 
     @property
