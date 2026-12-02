@@ -274,9 +274,9 @@ async def test_agent_reads_keep_other_accounts_conversation_and_schedule_content
     )
     monkeypatch.setattr(
         Agent,
-        "get_payer",
+        "get_billing",
         AsyncMock(
-            return_value={"billing": "api_key", "provider_label": "Anthropic", "account": None}
+            return_value={"method": "api_key", "provider_label": "Anthropic", "account": None}
         ),
     )
     await druks_db.flush()

@@ -125,7 +125,7 @@ async def test_private_save_stops_other_accounts_schedules_and_clears_the_channe
     assert remaining.json()["conversations"] == usage.json()["conversations"]
 
 
-async def test_payer_read_matches_execution_for_owner_shared_key_and_unattended_plan(
+async def test_billing_read_matches_execution_for_owner_shared_key_and_unattended_plan(
     tmp_path: Path, druks_db
 ):
     admin = await Account.get_or_create(druks_db, "admin@example.com")
@@ -140,20 +140,20 @@ async def test_payer_read_matches_execution_for_owner_shared_key_and_unattended_
     headers = {IDENTITY_HEADER: admin.username}
     with header_client(tmp_path) as client:
         private = client.get(
-            "/api/agents/payer", params={**query, "isPrivate": True}, headers=headers
+            "/api/agents/billing", params={**query, "isPrivate": True}, headers=headers
         )
         public = client.get(
-            "/api/agents/payer", params={**query, "isPrivate": False}, headers=headers
+            "/api/agents/billing", params={**query, "isPrivate": False}, headers=headers
         )
         await VaultSecret.paste(
             druks_db, Audience.provider("anthropic"), "test-key", pasted_by=admin
         )
         shared = client.get(
-            "/api/agents/payer", params={**query, "isPrivate": False}, headers=headers
+            "/api/agents/billing", params={**query, "isPrivate": False}, headers=headers
         )
 
     assert private.json() == {
-        "billing": "subscription",
+        "method": "subscription",
         "providerLabel": "Anthropic",
         "account": {
             "id": owner.id,
@@ -163,10 +163,10 @@ async def test_payer_read_matches_execution_for_owner_shared_key_and_unattended_
         },
     }
     assert public.json()["account"]["id"] == admin.id
-    assert shared.json() == {"billing": "api_key", "providerLabel": "Anthropic", "account": None}
+    assert shared.json() == {"method": "api_key", "providerLabel": "Anthropic", "account": None}
 
 
-async def test_payer_read_explains_missing_credentials_and_private_key_only_harness(
+async def test_billing_read_explains_missing_credentials_and_private_key_only_harness(
     tmp_path: Path, druks_db
 ):
     admin = await Account.get_or_create(druks_db, "admin@example.com")
@@ -174,12 +174,12 @@ async def test_payer_read_explains_missing_credentials_and_private_key_only_harn
     query = {"harness": "claude", "model": AGENT["model"], "ownerId": owner.id, "isPrivate": True}
     with header_client(tmp_path) as client:
         headers = {IDENTITY_HEADER: admin.username}
-        missing = client.get("/api/agents/payer", params=query, headers=headers)
+        missing = client.get("/api/agents/billing", params=query, headers=headers)
         key_only = client.get(
-            "/api/agents/payer", params={**query, "harness": "opencode"}, headers=headers
+            "/api/agents/billing", params={**query, "harness": "opencode"}, headers=headers
         )
         forbidden = client.get(
-            "/api/agents/payer",
+            "/api/agents/billing",
             params={**query, "ownerId": admin.id},
             headers={IDENTITY_HEADER: owner.username},
         )
