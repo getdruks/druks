@@ -59,6 +59,13 @@ def make_app_migration(app_name: str, message: str, database_url: str) -> None:
 
     import_app_models()
     app = get_app(app_name)
+    if app.builtin or not app.prefix_tables:
+        raise ValueError(
+            f"The migrations of Druks hold the tables of the app {app_name!r}, so it has "
+            "no migrations of its own. Change them with: uv run alembic -c "
+            'backend/druks/alembic.ini revision --autogenerate -m "describe change" '
+            "(docs/development.md, Database changes)."
+        )
     package_dir = app.package_dir()
     if not package_dir:
         raise ValueError(f"app {app_name!r} ships no package to write migrations into")
