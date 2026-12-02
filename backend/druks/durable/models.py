@@ -280,6 +280,7 @@ class Run(Base):
             .where(
                 Conversation.agent_id == agent_id,
                 Conversation.deleted_at.is_(None),
+                Conversation.draft_key.is_(None),
                 cls.kind.in_(kinds),
             )
             .order_by(cls.created_at.desc(), cls.id.desc())
@@ -908,6 +909,7 @@ class AgentCall(Base, Uuid7Pk):
             .where(
                 Conversation.agent_id.in_(agent_ids),
                 Conversation.deleted_at.is_(None),
+                Conversation.draft_key.is_(None),
                 Run.kind.in_(kinds),
                 Run.created_at >= since,
             )
@@ -920,6 +922,7 @@ class AgentCall(Base, Uuid7Pk):
                 Turn.agent_id.in_(agent_ids),
                 Turn.created_at >= since,
                 Conversation.deleted_at.is_(None),
+                Conversation.draft_key.is_(None),
             )
             .group_by(Turn.agent_id)
         )

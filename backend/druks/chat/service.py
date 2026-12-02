@@ -24,6 +24,7 @@ from druks.accounts.enums import AccountKind
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.durable.engine import step_session
 from druks.durable.models import Run
+from druks.exceptions import PermissionDenied
 from druks.files.constants import MAX_UPLOAD_BYTES
 from druks.files.datastructures import File
 from druks.files.storage import get_file_storage
@@ -541,6 +542,11 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
     while await Conversation.get_or_none(session, conversation.id) and (
         message := await conversation.get_unanswered_message(session)
     ):
+        if conversation.is_test:
+            try:
+                conversation.check_test_access(conversation.account)
+            except PermissionDenied as error:
+                raise ChatAgentRefusedError(f"The agent cannot answer: {error}") from error
         if message.state == MessageState.PENDING:
             if await conversation.is_held(session):
                 return
@@ -883,6 +889,7 @@ async def follow_turn(
     conversation gets its name as soon as the harness's naming call answers."""
     redis = get_client()
     position_key = f"chat:{conversation.id}:position"
+    last_cost = None
     while True:
         status = await bridge.request("status", conversationId=conversation.id)
         if status["messageId"] != message.id and status["status"] in BRIDGE_SETTLED_STATUSES:
@@ -916,6 +923,17 @@ async def follow_turn(
         position = json.loads(saved) if saved else {}
         after = position["sequence"] if position.get("epoch") == status["epoch"] else 0
         events = await bridge.events(conversation.id, after)
+        if conversation.is_test:
+            reported_cost = None
+            if status["cost"] or status["costBefore"]:
+                reported_cost = status["cost"] - status["costBefore"]
+            cost = Turn.get_cost(status, reported_cost)
+            if cost != last_cost:
+                await publish(
+                    conversation.id,
+                    {"type": "cost", "messageId": message.id, "costUsd": cost},
+                )
+                last_cost = cost
         if events:
             position = {"epoch": status["epoch"], "sequence": events[-1]["sequence"]}
             async with redis.pipeline(transaction=True) as transaction:

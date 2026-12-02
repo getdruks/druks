@@ -6,10 +6,21 @@ from druks.accounts.context import current_conversation_id, current_schedule_id
 from druks.accounts.dependencies import current_account
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
+from druks.api.exceptions import ToolNotAvailable
+from druks.database import session_scope
 from druks.schedules.constants import SCHEDULE_HEADER
 
 from .constants import CONVERSATION_HEADER
 from .models import Conversation
+
+
+async def require_regular_conversation() -> None:
+    conversation_id = current_conversation_id.get()
+    if conversation_id:
+        async with session_scope() as session:
+            conversation = await Conversation.get_or_none(session, conversation_id)
+            if conversation and conversation.is_test:
+                raise ToolNotAvailable("This tool is off in Try it. Use it in a regular chat.")
 
 
 async def current_conversation(

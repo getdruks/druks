@@ -7,6 +7,7 @@ import { memoryLocation } from 'wouter/memory-location'
 
 import { api } from '../api/client'
 import type { Account, AgentListEntry } from '../api/types'
+import { chatApi } from '../chat/api'
 import { agentExamples } from '../lib/agents'
 import { AgentEditorPage } from './AgentEditorPage'
 
@@ -24,6 +25,9 @@ function renderEditor(account = member, id?: string, search = '') {
 
 beforeEach(() => {
   localStorage.clear()
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  vi.spyOn(chatApi, 'getTest').mockResolvedValue(null)
+  vi.spyOn(chatApi, 'deleteTest').mockResolvedValue(undefined)
   vi.spyOn(api, 'agent').mockResolvedValue(agent)
   vi.spyOn(api, 'accounts').mockResolvedValue([admin, member, other])
   vi.spyOn(api, 'skillCollections').mockResolvedValue([{ id: 'skills', name: 'Team skills', source: 'https://example.com/skills', updatedAt: '', skills: [
@@ -62,7 +66,7 @@ beforeEach(() => {
     channelId: 'C1', channelName: 'security',
   })
 })
-afterEach(() => { cleanup(); vi.restoreAllMocks() })
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
 it('fills the form from a description, keeps a browser draft, and saves only on Create', async () => {
   const proposal = {
@@ -97,6 +101,43 @@ it('fills the form from a description, keeps a browser draft, and saves only on 
     picture: null, channelId: null,
   }))
   expect(localStorage.length).toBe(0)
+  expect(chatApi.deleteTest).toHaveBeenCalledWith(vi.mocked(chatApi.getTest).mock.calls[0]![0])
+  expect(vi.mocked(chatApi.deleteTest).mock.invocationCallOrder[0]).toBeGreaterThan(create.mock.invocationCallOrder[0]!)
+})
+
+it('keeps the test and browser draft when Create fails', async () => {
+  vi.spyOn(api, 'createAgent').mockRejectedValue(new Error('An agent with this name already exists.'))
+  const editor = renderEditor(member, undefined, '?duplicate=agent-1')
+  await screen.findByDisplayValue('Copy of Reviewer')
+  const key = localStorage.getItem('druks:agent-draft:member:copy:agent-1:test')
+  fireEvent.click(screen.getByRole('button', { name: 'Create agent' }))
+  await screen.findByText('An agent with this name already exists.')
+  expect(chatApi.deleteTest).not.toHaveBeenCalled()
+  expect(localStorage.getItem('druks:agent-draft:member:copy:agent-1:test')).toBe(key)
+  expect(screen.getByLabelText('Name')).toHaveProperty('value', 'Copy of Reviewer')
+  expect(editor.location.history.at(-1)).toBe('/agents/new?duplicate=agent-1')
+})
+
+it.each(['pending', 'failed'])('finishes Create while test cleanup is %s', async (cleanupState) => {
+  let finishCleanup!: () => void
+  if (cleanupState === 'pending') {
+    vi.mocked(chatApi.deleteTest).mockReturnValue(new Promise<void>((resolve) => { finishCleanup = resolve }))
+  } else {
+    vi.mocked(chatApi.deleteTest).mockRejectedValue(new Error('The cleanup failed.'))
+  }
+  let finishCreate!: (saved: AgentListEntry) => void
+  vi.spyOn(api, 'createAgent').mockReturnValue(new Promise((resolve) => { finishCreate = resolve }))
+  const editor = renderEditor(member, undefined, '?duplicate=agent-1')
+  await screen.findByDisplayValue('Copy of Reviewer')
+  const key = localStorage.getItem('druks:agent-draft:member:copy:agent-1:test')
+  fireEvent.click(screen.getByRole('button', { name: 'Create agent' }))
+  expect(chatApi.deleteTest).not.toHaveBeenCalled()
+  await act(async () => { finishCreate(agent) })
+  await waitFor(() => expect(editor.location.history.at(-1)).toBe(`/agents/${agent.id}?created=1`))
+  expect(chatApi.deleteTest).toHaveBeenCalledWith(key)
+  expect(localStorage.getItem('druks:agent-draft:member:copy:agent-1:test')).toBeNull()
+  expect(screen.queryByText('The cleanup failed.')).toBeNull()
+  if (cleanupState === 'pending') await act(async () => { finishCleanup() })
 })
 
 it('fills the description from examples on New and from the empty list link', async () => {
@@ -322,7 +363,7 @@ it('keeps unsaved fields through a remount and clears the draft on discard', asy
   fireEvent.click(screen.getByRole('button', { name: 'Markdown' }))
   expect(screen.getByRole('textbox', { name: 'Instructions in markdown' })).toHaveProperty('value', '# Keep this\n- Every word')
   fireEvent.click(screen.getByRole('button', { name: 'Discard draft' }))
-  expect(localStorage.length).toBe(0)
+  await waitFor(() => expect(localStorage.length).toBe(0))
   second.unmount()
   renderEditor()
   expect((await screen.findByLabelText('Name') as HTMLInputElement).value).toBe('')
@@ -346,7 +387,7 @@ it.each(['private', 'rename'])('saves a %s change when the payer cannot run', as
   vi.mocked(api.agentPayer).mockRejectedValue(new Error('Connect your Claude subscription.'))
   const update = vi.spyOn(api, 'updateAgent').mockResolvedValue(agent)
   renderEditor(member, agent.id)
-  await screen.findByText('Connect your Claude subscription.')
+  await screen.findAllByText('Connect your Claude subscription.')
   if (change === 'private') {
     fireEvent.click(screen.getByRole('radio', { name: /^Only you/ }))
     await screen.findByText(/1 coworker who uses it loses it/)
@@ -582,7 +623,7 @@ it.each(['create', 'save', 'discard', 'delete'])('finishes %s when browser stora
     await waitFor(() => expect(location.history).toContain(action === 'create' ? '/agents/created?created=1' : action === 'save' ? `/agents/${agent.id}` : '/agents'))
     if (action === 'create') expect(create).toHaveBeenCalledTimes(1)
   }
-  expect(screen.queryByRole('alert')).toBeNull()
+  expect(screen.queryAllByRole('alert').every((alert) => alert.textContent === 'The browser could not keep this test. It will not reopen after you leave.')).toBe(true)
 })
 
 it('copies a coworker agent into New agent with private access and no picture or channel', async () => {
@@ -606,7 +647,7 @@ it('copies a coworker agent into New agent with private access and no picture or
 it('explains why a copied model cannot run for Only you', async () => {
   vi.mocked(api.agent).mockResolvedValue({ ...agent, harness: 'opencode' })
   renderEditor(member, undefined, '?duplicate=agent-1')
-  expect(await screen.findByText('OpenCode runs on an API key only. Choose Everyone or another harness.')).toBeTruthy()
+  expect(await screen.findAllByText('OpenCode runs on an API key only. Choose Everyone or another harness.')).toHaveLength(2)
   expect(screen.getByRole('radio', { name: /^Only you/ })).toHaveProperty('checked', true)
 })
 
@@ -624,4 +665,34 @@ it('keeps new and copied drafts apart and restores each in its own form', async 
   restoredNew.unmount()
   renderEditor(member, undefined, '?duplicate=agent-1')
   expect(await screen.findByLabelText('Name')).toHaveProperty('value', 'Copy draft')
+})
+
+
+it('keeps each browser draft test and deletes it on New Discard', async () => {
+  const first = renderEditor()
+  await waitFor(() => expect(chatApi.getTest).toHaveBeenCalled())
+  const key = vi.mocked(chatApi.getTest).mock.calls[0]![0]
+  first.unmount()
+  const second = renderEditor()
+  await waitFor(() => expect(chatApi.getTest).toHaveBeenCalledTimes(2))
+  expect(chatApi.getTest).toHaveBeenLastCalledWith(key, expect.any(Object), undefined)
+  second.unmount()
+  const copy = renderEditor(member, undefined, '?duplicate=agent-1')
+  await waitFor(() => expect(chatApi.getTest).toHaveBeenCalledTimes(3))
+  const copyKey = vi.mocked(chatApi.getTest).mock.calls[2]![0]
+  expect(copyKey).not.toBe(key)
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'My copy' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Discard draft' }))
+  await waitFor(() => expect(copy.location.history.at(-1)).toBe('/agents'))
+  expect(chatApi.deleteTest).toHaveBeenCalledWith(copyKey)
+  expect(localStorage.getItem('druks:agent-draft:member:copy:agent-1:test')).toBeNull()
+})
+
+it('keeps a saved agent test on Discard', async () => {
+  renderEditor(member, agent.id)
+  fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Changed' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Discard' }))
+  await waitFor(() => expect(screen.getByLabelText('Name')).toHaveProperty('value', agent.name))
+  expect(chatApi.getTest).toHaveBeenCalledWith(agent.id, expect.any(Object), agent.id)
+  expect(chatApi.deleteTest).not.toHaveBeenCalled()
 })

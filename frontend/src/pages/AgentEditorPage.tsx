@@ -4,8 +4,10 @@ import { ArrowLeft, BookOpen, Image, Info, Lock, Plus, Search, Sparkles, Triangl
 import { Link, useLocation, useSearch } from 'wouter'
 
 import { api } from '../api/client'
+import { chatApi } from '../chat/api'
 import type { Account, Agent, AgentPayer, SkillCollection } from '../api/types'
 import { AgentDeleteDialog } from '../components/AgentDeleteDialog'
+import { AgentTest } from '../components/AgentTest'
 import { Button, Select } from '../components/Control'
 import { Page } from '../components/Page'
 import { ModelChooser } from '../components/SettingsPanes'
@@ -86,6 +88,19 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
   const [, navigate] = useLocation()
   const queryClient = useQueryClient()
   const storageKey = agentDraftKey(account.id, agent?.id, duplicate?.id)
+  const [test] = useState(() => {
+    if (agent) return { key: agent.id, stored: true }
+    const key = crypto.randomUUID()
+    try {
+      const saved = localStorage.getItem(`${storageKey}:test`)
+      if (saved) return { key: saved, stored: true }
+      localStorage.setItem(`${storageKey}:test`, key)
+      return { key, stored: true }
+    } catch {
+      return { key, stored: false }
+    }
+  })
+  const [testPending, setTestPending] = useState(false)
   const [original] = useState<AgentDraft>(() => agent ? {
     name: agent.name, description: agent.description, instructions: agent.instructions,
     skills: agent.skills, harness: agent.harness, model: agent.model, isPrivate: agent.isPrivate,
@@ -119,7 +134,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
   const [assistance, setAssistance] = useState<'draft' | 'instructions' | null>(null)
   const [improvement, setImprovement] = useState<{ instructions: string } | null>(null)
   const [copyOpen, setCopyOpen] = useState(false)
-  const busy = saving || Boolean(assistance)
+  const busy = saving || testPending || Boolean(assistance)
   const [error, setError] = useState<string | null>(null)
   const [storageError, setStorageError] = useState(false)
   const [deleting, setDeleting] = useState(false)
@@ -203,15 +218,26 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
     storeDraft(next)
   }
 
-  function discard() {
-    setDraft(original)
-    setJob('')
-    setIsDrafted(false)
-    setLastFilled(original)
-    setImprovement(null)
-    storeDraft(original, '', false)
+  async function discard() {
+    setSaving(true)
     setError(null)
-    if (!agent) navigate('/agents')
+    try {
+      if (!agent) await chatApi.deleteTest(test.key)
+      setDraft(original)
+      setJob('')
+      setIsDrafted(false)
+      setLastFilled(original)
+      setImprovement(null)
+      storeDraft(original, '', false)
+      if (!agent) {
+        try { localStorage.removeItem(`${storageKey}:test`) } catch { setStorageError(true) }
+        navigate('/agents')
+      }
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught))
+    } finally {
+      setSaving(false)
+    }
   }
 
   function describe(value: string) {
@@ -280,7 +306,11 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
     try {
       const { ownerId, ...input } = { ...draft, picture: draft.picture?.id ?? null, channelId: draft.isPrivate ? null : draft.channelId }
       const saved = agent ? await api.updateAgent(agent.id, { ...input, ownerId }) : await api.createAgent(input)
+      if (!agent) void chatApi.deleteTest(test.key).catch(() => {})
       storeDraft(original, '', false)
+      if (!agent) {
+        try { localStorage.removeItem(`${storageKey}:test`) } catch { setStorageError(true) }
+      }
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['agents'] }),
         queryClient.invalidateQueries({ queryKey: ['agents', saved.id] }),
@@ -305,6 +335,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
           <button type="button" className="druks-action-link" disabled={busy} onClick={() => { setDescribeOpen(true); requestAnimationFrame(() => jobInput.current?.focus()) }}>Change the description</button>
         </>}
       </div>
+      <div className="ag-editor">
       <form className="ag-form" id="agent-editor" aria-label={agent ? 'Edit agent' : 'New agent'} onSubmit={(event) => void save(event)}>
         {!agent && describeOpen && <section className="druks-panel ag-section ag-describe" aria-labelledby="s-describe">
           <div className="druks-section-header ag-section-head"><div><h2 id="s-describe">Describe the job</h2><p>Druks fills in the form below. You check it, try it, then save.</p></div></div>
@@ -489,6 +520,8 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
         </section>
         {agent && <section className="druks-panel ag-danger" aria-labelledby="s-delete"><div><h2 id="s-delete">Delete this agent</h2><p>Its runs and schedules stop, and its conversations are deleted.</p></div><Button variant="danger" disabled={busy} onClick={() => setDeleting(true)}>Delete agent</Button></section>}
       </form>
+      <AgentTest agent={agent} draft={draft} account={account} testKey={test.key} testStored={test.stored} disabled={saving} onPendingChange={setTestPending} payer={payerQuery.data} payerError={payerQuery.error?.message ?? ''} />
+      </div>
       <div className="settings-save-bar ag-save-bar">
         <div className="ag-save-state" aria-live="polite">
           <span>{agent ? changedFields.length ? `Unsaved ${changedFields.length === 1 ? 'change' : 'changes'}: ${changedFields.map((field) => FIELD_LABELS[field]).join(', ')}` : 'No unsaved changes' : savedAt ? `Draft saved at ${new Date(savedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : 'A name and a model are enough to create it'}</span>
@@ -496,7 +529,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
           {error && <span className="mcp-error" role="alert">{error}</span>}
         </div>
         <div>
-          <Button disabled={busy} onClick={discard}>{agent ? 'Discard' : savedAt ? 'Discard draft' : 'Cancel'}</Button>
+          <Button disabled={busy} onClick={() => void discard()}>{agent ? 'Discard' : savedAt ? 'Discard draft' : 'Cancel'}</Button>
           <Button variant="primary" type="submit" form="agent-editor" disabled={busy || !draft.name.trim() || !draft.model || (becomesPrivate && !usageQuery.isSuccess) || Boolean(agent && !changedFields.length)}>
             {saving ? 'Saving…' : agent ? 'Save changes' : 'Create agent'}
           </Button>

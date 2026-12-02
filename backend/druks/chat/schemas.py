@@ -101,6 +101,8 @@ class MessageResponse(Schema):
 
 class ConversationDetailResponse(ConversationResponse):
     deleted_at: datetime | None
+    is_test: bool
+    cost_usd: float
     messages: list[MessageResponse]
 
     @classmethod
@@ -108,6 +110,8 @@ class ConversationDetailResponse(ConversationResponse):
         return cls(
             **ConversationResponse.model_validate(conversation).model_dump(),
             deleted_at=conversation.deleted_at,
+            is_test=conversation.is_test,
+            cost_usd=conversation.cost_usd,
             messages=[] if conversation.deleted_at else conversation.messages,
         )
 

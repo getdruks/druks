@@ -27,6 +27,7 @@ class Socket {
 const message: Message = { id: '10', role: 'user', body: 'Check the active runs', blocks: [], shownPage: null, state: 'delivered', replyTo: null, toolCalls: [], question: null, isInternal: false, file: null, transcript: '', createdAt: '2026-09-18T10:24:00Z', deliveredAt: '2026-09-18T10:24:01Z' }
 const conversation: Conversation = {
   deletedAt: null,
+  isTest: false, costUsd: 0,
   id: '01995a3c-0000-7000-8000-000000000001', title: message.body, source: 'web', userId: null, userName: '', createdAt: message.createdAt,
   messageCount: 1, activeMessageId: '10', messages: [message],
   isPinned: false, isInternal: false, isOnboarding: false, lastMessageAt: message.createdAt, agentId: null, agentName: null,

@@ -86,6 +86,8 @@ export interface RunStatus {
 
 export interface Conversation extends ConversationSummary {
   deletedAt: string | null
+  isTest: boolean
+  costUsd: number
   messages: Message[]
 }
 
@@ -107,6 +109,7 @@ interface LiveTurn {
 export interface ConversationState {
   conversation: Conversation | null
   turns: Record<string, LiveTurn>
+  turnCosts: Record<string, number>
   error: { detail: string } | null
 }
 
@@ -115,8 +118,9 @@ export type ConversationAction =
   | { type: 'event'; messageId: string; sequence: number; epoch: string; notification: SessionNotification }
   | { type: 'error'; detail: string }
   | { type: 'saved'; message: Message }
+  | { type: 'cost'; messageId: string; costUsd: number }
 
-export const initialConversation: ConversationState = { conversation: null, turns: {}, error: null }
+export const initialConversation: ConversationState = { conversation: null, turns: {}, turnCosts: {}, error: null }
 
 /** The steps of Set up Druks, in order. Druks counts the steps that are done. */
 export const onboardingSteps = ['Connect a model', 'Choose a first job', 'Connect your tools', 'Start a first run']
@@ -238,7 +242,10 @@ export function conversationReducer(state: ConversationState, action: Conversati
       const turns = Object.fromEntries(Object.entries(state.turns).filter(([id]) =>
         action.messages.some((message) => message.id === id && message.state !== 'replied' && message.state !== 'cancelled' && message.state !== 'failed'),
       ))
-      return { conversation: action, turns, error: null }
+      const turnCosts = Object.fromEntries(Object.entries(state.turnCosts).filter(([id]) =>
+        action.messages.some((message) => message.id === id && (message.state === 'pending' || message.state === 'delivered')),
+      ))
+      return { conversation: action, turns, turnCosts, error: null }
     }
     case 'saved': {
       const conversation = state.conversation
@@ -253,6 +260,9 @@ export function conversationReducer(state: ConversationState, action: Conversati
     }
     case 'error':
       return { ...state, error: { detail: action.detail } }
+    case 'cost':
+      if (state.conversation?.messages.some((message) => message.id === action.messageId && message.state !== 'pending' && message.state !== 'delivered')) return state
+      return { ...state, turnCosts: { ...state.turnCosts, [action.messageId]: action.costUsd } }
     case 'event': {
       if (state.conversation?.messages.some((message) => message.id === action.messageId && (message.state === 'replied' || message.state === 'cancelled' || message.state === 'failed'))) return state
       const previous = state.turns[action.messageId]

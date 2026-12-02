@@ -8,6 +8,7 @@ from druks.accounts.context import current_conversation_id
 from druks.accounts.dependencies import current_account, current_session_account
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
+from druks.chat.dependencies import require_regular_conversation
 from druks.chat.models import Conversation
 from druks.exceptions import PermissionDenied
 from druks.registry import channel_registry
@@ -34,6 +35,7 @@ async def require_schedule_stopper(
 @router.post(
     "",
     operation_id="create_schedule",
+    dependencies=[Depends(require_regular_conversation)],
     status_code=201,
     tags=["agent"],
     response_model=ScheduleResponse,
@@ -114,6 +116,7 @@ async def list_schedules(
 @router.put(
     "/{schedule_id}",
     operation_id="change_schedule",
+    dependencies=[Depends(require_regular_conversation)],
     tags=["agent"],
     response_model=ScheduleResponse,
     response_model_by_alias=True,

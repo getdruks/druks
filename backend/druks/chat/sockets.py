@@ -9,6 +9,7 @@ from druks.accounts.dependencies import require_operator
 from druks.accounts.models import Account
 from druks.browser.login import is_same_origin
 from druks.database import get_session
+from druks.exceptions import PermissionDenied
 from druks.redis import get_client
 
 from .models import Conversation
@@ -29,10 +30,10 @@ async def conversation_socket(websocket: WebSocket, conversation_id: str) -> Non
     async with get_session(engine) as session:
         try:
             account = await require_operator(session, websocket)
-        except HTTPException:
+            conversation = await Conversation.get_for_account(session, conversation_id, account)
+        except (HTTPException, PermissionDenied):
             await websocket.close(code=1008)
             return
-        conversation = await Conversation.get_for_account(session, conversation_id, account)
         if not conversation:
             await websocket.close(code=1008)
             return
@@ -57,12 +58,17 @@ async def stream_conversation(websocket: WebSocket, conversation_id: str, accoun
         for event in events:
             if event["type"] == "messages":
                 async with get_session(websocket.app.state.engine) as session:
-                    conversation = await Conversation.get_for_account(
-                        session, conversation_id, account
-                    )
+                    try:
+                        conversation = await Conversation.get_for_account(
+                            session, conversation_id, account
+                        )
+                    except PermissionDenied:
+                        await websocket.close(code=1008)
+                        return
                     if not conversation:
                         await websocket.close(code=1008)
                         return
+                    await session.refresh(conversation, ["cost_usd"])
                     if not conversation.deleted_at:
                         await session.refresh(conversation, ["messages"])
                     snapshot = ConversationDetailResponse.from_conversation(conversation)
