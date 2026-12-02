@@ -91,7 +91,7 @@ def declare_app(manifest: schemas.App, step_files: dict[str, schemas.Step]) -> N
             ModuleSpec(package, None, is_package=True)
         )
     described = manifest.model_dump(include={"name", "icon", "description"}, exclude_none=True)
-    app = type(manifest.name, (App,), {**described, "package": package})
+    app = type(manifest.name, (App,), {**described, "package": package, "has_app_file": True})
     instructions = declare_instructions(
         manifest.instructions,
         workflows=manifest.workflows,
