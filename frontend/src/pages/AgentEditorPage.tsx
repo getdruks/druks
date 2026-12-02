@@ -327,26 +327,26 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
   }
   return (
     <Page inset className="agent-editor-page">
-      <Link className="ag-crumb" href={agent ? `/agents/${agent.id}` : '/agents'}><ArrowLeft size={16} aria-hidden="true" />{agent?.name ?? 'Agents'}</Link>
-      <div className="ag-title">
+      <Link className="agents-crumb" href={agent ? `/agents/${agent.id}` : '/agents'}><ArrowLeft size={16} aria-hidden="true" />{agent?.name ?? 'Agents'}</Link>
+      <div className="agents-title">
         <h1>{agent ? `Edit ${agent.name}` : 'New agent'}</h1>
         {!agent && isDrafted && <>
           <span className="druks-badge druks-badge--accent druks-badge--tinted"><Sparkles size={14} aria-hidden="true" />Drafted from your description</span>
           <button type="button" className="druks-action-link" disabled={busy} onClick={() => { setDescribeOpen(true); requestAnimationFrame(() => jobInput.current?.focus()) }}>Change the description</button>
         </>}
       </div>
-      <div className="ag-editor">
-      <form className="ag-form" id="agent-editor" aria-label={agent ? 'Edit agent' : 'New agent'} onSubmit={(event) => void save(event)}>
-        {!agent && describeOpen && <section className="druks-panel ag-section ag-describe" aria-labelledby="s-describe">
-          <div className="druks-section-header ag-section-head"><div><h2 id="s-describe">Describe the job</h2><p>Druks fills in the form below. You check it, try it, then save.</p></div></div>
+      <div className="agents-editor">
+      <form className="agents-form" id="agent-editor" aria-label={agent ? 'Edit agent' : 'New agent'} onSubmit={(event) => void save(event)}>
+        {!agent && describeOpen && <section className="druks-panel agents-section agents-describe" aria-labelledby="s-describe">
+          <div className="druks-section-header agents-section-head"><div><h2 id="s-describe">Describe the job</h2><p>Druks fills in the form below. You check it, try it, then save.</p></div></div>
           <span className="druks-field"><textarea ref={jobInput} aria-labelledby="s-describe" rows={3} value={job} disabled={busy} placeholder="For example: review our pull requests for security problems, and post what you find in #security." onChange={(event) => describe(event.target.value)} /></span>
-          <div className="ag-describe-actions">
+          <div className="agents-describe-actions">
             <Button variant="primary" size="compact" disabled={busy || !job.trim()} onClick={() => {
               const fields = ['name', 'description', 'instructions', 'skills', 'harness', 'model', 'isPrivate'] as const
               if (fields.some((field) => JSON.stringify(draft[field]) !== JSON.stringify(lastFilled[field]))) replaceDialog.current!.showModal()
               else void fillForm()
             }}><Sparkles size={16} aria-hidden="true" />{assistance === 'draft' ? 'Filling in the form…' : 'Fill in the form'}</Button>
-            <span className="ag-examples">Or: {agentExamples.filter((example) => example.description !== job).map((example) => <Button key={example.label} size="compact" disabled={busy} onClick={() => { describe(example.description); jobInput.current!.focus() }}>{example.label}</Button>)}</span>
+            <span className="agents-examples">Or: {agentExamples.filter((example) => example.description !== job).map((example) => <Button key={example.label} size="compact" disabled={busy} onClick={() => { describe(example.description); jobInput.current!.focus() }}>{example.label}</Button>)}</span>
             <button type="button" className="druks-action-link" disabled={busy} onClick={() => setCopyOpen(!copyOpen)}>Copy an existing agent</button>
           </div>
           {copyOpen && <div className="druks-field-group">
@@ -359,10 +359,10 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
             </Select>}
           </div>}
         </section>}
-        <section className="druks-panel ag-section" aria-labelledby="s-who">
-          <div className="druks-section-header ag-section-head"><div><h2 id="s-who">Who it is</h2><p>People pick an agent by its name, in Chat and in Slack.</p></div></div>
-          <div className="ag-identity">
-            <div className="ag-picture">
+        <section className="druks-panel agents-section" aria-labelledby="s-who">
+          <div className="druks-section-header agents-section-head"><div><h2 id="s-who">Who it is</h2><p>People pick an agent by its name, in Chat and in Slack.</p></div></div>
+          <div className="agents-identity">
+            <div className="agents-picture">
               <button type="button" className="druks-avatar druks-avatar--large druks-avatar--upload" aria-label="Upload a picture" disabled={busy} onClick={() => pictureInput.current!.click()}>
                 {draft.picture ? <img src={draft.picture.url} alt="" /> : <span aria-hidden="true">{initials(draft.name) || <Image size={24} />}</span>}
                 <span className="druks-avatar__badge" aria-hidden="true"><Upload /></span>
@@ -374,18 +374,18 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
               }} />
               {draft.picture && <Button variant="quiet" size="compact" onClick={() => change({ picture: null })} disabled={busy}>Remove picture</Button>}
             </div>
-            <div className="ag-identity-fields">
-              <div className="druks-field-group ag-field"><label htmlFor="agent-name">Name</label><span className="druks-field"><input id="agent-name" required value={draft.name} placeholder="For example: Security engineer" disabled={busy} onChange={(event) => change({ name: event.target.value })} /></span></div>
-              <div className="druks-field-group ag-field"><label htmlFor="agent-description">Description</label><span className="druks-field"><input id="agent-description" value={draft.description} placeholder="What it does, in one line" disabled={busy} onChange={(event) => change({ description: event.target.value })} /></span>
+            <div className="agents-identity-fields">
+              <div className="druks-field-group agents-field"><label htmlFor="agent-name">Name</label><span className="druks-field"><input id="agent-name" required value={draft.name} placeholder="For example: Security engineer" disabled={busy} onChange={(event) => change({ name: event.target.value })} /></span></div>
+              <div className="druks-field-group agents-field"><label htmlFor="agent-description">Description</label><span className="druks-field"><input id="agent-description" value={draft.description} placeholder="What it does, in one line" disabled={busy} onChange={(event) => change({ description: event.target.value })} /></span>
                 <span className="druks-field-help">{draft.description ? 'One line on what it does, so people know when to pick it. This is how Chat lists it:' : 'One line on what it does, so people know when to pick it in Chat and Slack.'}</span>
-                {draft.description && <span className="ag-listing" aria-hidden="true"><span className="druks-avatar druks-avatar--small">{draft.picture ? <img src={draft.picture.url} alt="" /> : initials(draft.name) || <Image size={14} />}</span><strong>{draft.name}</strong><span>{draft.description}</span></span>}
+                {draft.description && <span className="agents-listing" aria-hidden="true"><span className="druks-avatar druks-avatar--small">{draft.picture ? <img src={draft.picture.url} alt="" /> : initials(draft.name) || <Image size={14} />}</span><strong>{draft.name}</strong><span>{draft.description}</span></span>}
               </div>
             </div>
           </div>
         </section>
-        <section className="druks-panel ag-section" aria-labelledby="s-runs">
-          <div className="druks-section-header ag-section-head"><div><h2 id="s-runs">What it runs on</h2><p>Each model sits under the tool that runs it: Claude Code, Codex or OpenCode.</p></div></div>
-          <div className="druks-field-group ag-field">
+        <section className="druks-panel agents-section" aria-labelledby="s-runs">
+          <div className="druks-section-header agents-section-head"><div><h2 id="s-runs">What it runs on</h2><p>Each model sits under the tool that runs it: Claude Code, Codex or OpenCode.</p></div></div>
+          <div className="druks-field-group agents-field">
             <span className="druks-control-label">Model</span>
             <ModelChooser
               value={draft.model || null}
@@ -401,7 +401,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
             />
           </div>
           {draft.model && (
-            <p className="ag-note" role="status">
+            <p className="agents-note" role="status">
               <Info size={16} aria-hidden="true" />
               <span>
                 {billingQuery.error?.message ?? (billingQuery.data ? billingText(billingQuery.data, draft.isPrivate, account.id, becomesPrivate) : 'Checking who pays…')}
@@ -410,8 +410,8 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
             </p>
           )}
         </section>
-        <section className="druks-panel ag-section" aria-labelledby="s-instructions">
-          <div className="druks-section-header ag-section-head"><div><h2 id="s-instructions">Instructions</h2><p>The agent reads these before every message.</p></div><Button size="compact" disabled={busy || Boolean(improvement) || !draft.instructions.trim()} onClick={() => void improveInstructions()}><Sparkles size={16} aria-hidden="true" />{assistance === 'instructions' ? 'Improving instructions…' : 'Improve with AI'}</Button></div>
+        <section className="druks-panel agents-section" aria-labelledby="s-instructions">
+          <div className="druks-section-header agents-section-head"><div><h2 id="s-instructions">Instructions</h2><p>The agent reads these before every message.</p></div><Button size="compact" disabled={busy || Boolean(improvement) || !draft.instructions.trim()} onClick={() => void improveInstructions()}><Sparkles size={16} aria-hidden="true" />{assistance === 'instructions' ? 'Improving instructions…' : 'Improve with AI'}</Button></div>
           <MarkdownEditor
             id="agent-instructions"
             field={{ field: 'text_area', name: 'instructions', label: 'Instructions', value: draft.instructions, placeholder: 'Say who the agent is, how it works, and what it must never do.', rows: 17, isRequired: false, helpText: '' }}
@@ -422,21 +422,21 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
             disabled={busy || Boolean(improvement)}
             toolbar
           />
-          <div className="ag-md-foot" id="agent-instructions-help"><span>Type # for a heading or - for a list. Druks keeps it as markdown.</span><span>{draft.instructions.length} characters</span></div>
-          {improvement && <section className="ag-diff" aria-labelledby="instructions-diff-title">
+          <div className="agents-md-foot" id="agent-instructions-help"><span>Type # for a heading or - for a list. Druks keeps it as markdown.</span><span>{draft.instructions.length} characters</span></div>
+          {improvement && <section className="agents-diff" aria-labelledby="instructions-diff-title">
             <h3 id="instructions-diff-title">Review the changes</h3>
             {instructionDiff.length ? <><p>− Removed lines. + Added lines.</p><pre tabIndex={0}>{instructionDiff.map((line) => `${line.prefix}${line.text}`).join('\n')}</pre></> : <p>No changes suggested.</p>}
-            <div className="ag-describe-actions"><Button disabled={busy} onClick={() => setImprovement(null)}>Discard changes</Button><Button variant="primary" disabled={busy || !instructionDiff.length} onClick={() => { change({ instructions: improvement.instructions }); setImprovement(null) }}>Accept changes</Button></div>
+            <div className="agents-describe-actions"><Button disabled={busy} onClick={() => setImprovement(null)}>Discard changes</Button><Button variant="primary" disabled={busy || !instructionDiff.length} onClick={() => { change({ instructions: improvement.instructions }); setImprovement(null) }}>Accept changes</Button></div>
           </section>}
         </section>
-        <section className="druks-panel ag-section" aria-labelledby="s-skills">
-          <div className="druks-section-header ag-section-head"><div><h2 id="s-skills">Skills <span className="ag-count">· {draft.skills.length} of {skills.length}</span></h2><p>Know-how the agent loads when a task needs it.</p></div><Button size="compact" onClick={() => setSkillsOpen(true)} disabled={busy}><Plus size={16} aria-hidden="true" />Add skills</Button></div>
+        <section className="druks-panel agents-section" aria-labelledby="s-skills">
+          <div className="druks-section-header agents-section-head"><div><h2 id="s-skills">Skills <span className="agents-count">· {draft.skills.length} of {skills.length}</span></h2><p>Know-how the agent loads when a task needs it.</p></div><Button size="compact" onClick={() => setSkillsOpen(true)} disabled={busy}><Plus size={16} aria-hidden="true" />Add skills</Button></div>
           {draft.skills.length ? (
-            <ul className="ag-skill-list">
+            <ul className="agents-skill-list">
               {draft.skills.map((name) => (
-                <li className="ag-skill" key={name}>
+                <li className="agents-skill" key={name}>
                   <BookOpen size={16} aria-hidden="true" />
-                  <span className="ag-skill-text">
+                  <span className="agents-skill-text">
                     <code>{name}</code>
                     <span>{skills.find((skill) => skill.name === name)?.description ?? 'Not enabled in Settings → Skills. Remove it to save.'}</span>
                   </span>
@@ -446,13 +446,13 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
                 </li>
               ))}
             </ul>
-          ) : <p className="ag-skill-empty">{agent ? 'No skills yet. Add some.' : 'No skills yet. Add some, or let Druks pick them from your description.'}</p>}
+          ) : <p className="agents-skill-empty">{agent ? 'No skills yet. Add some.' : 'No skills yet. Add some, or let Druks pick them from your description.'}</p>}
           <span className="druks-field-help">An admin adds more skills in Settings → Skills.</span>
         </section>
-        <section className="druks-panel ag-section" aria-labelledby="s-access">
-          <div className="druks-section-header ag-section-head"><div><h2 id="s-access">Who can use it</h2><p>This also decides who pays for its runs.</p></div></div>
-          <fieldset className="ag-choices" disabled={busy}>
-            <legend className="ag-sr">Who can use it</legend>
+        <section className="druks-panel agents-section" aria-labelledby="s-access">
+          <div className="druks-section-header agents-section-head"><div><h2 id="s-access">Who can use it</h2><p>This also decides who pays for its runs.</p></div></div>
+          <fieldset className="agents-choices" disabled={busy}>
+            <legend className="agents-sr">Who can use it</legend>
             <label className="druks-choice-card">
               <input type="radio" name="access" value="private" checked={draft.isPrivate} onChange={() => change({ isPrivate: true })} />
               <Lock aria-hidden="true" />
@@ -467,8 +467,8 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
             </label>
           </fieldset>
           {!draft.isPrivate && (
-            <div className="druks-field-group ag-field">
-              <label htmlFor="agent-channel">Slack channel <span className="ag-optional">· optional, set by an admin</span></label>
+            <div className="druks-field-group agents-field">
+              <label htmlFor="agent-channel">Slack channel <span className="agents-optional">· optional, set by an admin</span></label>
               {isAdmin ? (
                 <Select id="agent-channel" value={draft.channelId ?? ''} disabled={busy || channelsQuery.isPending || channelsQuery.isError} onChange={(event) => change({ channelId: event.target.value || null })}>
                   <option value="">No channel</option>
@@ -485,7 +485,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
             </div>
           )}
           {becomesPrivate && (
-            <div className="druks-callout druks-callout--warning ag-callout" role="status">
+            <div className="druks-callout druks-callout--warning agents-callout" role="status">
               <TriangleAlert size={20} aria-hidden="true" />
               <div>
                 <strong>What changes when only you can use it</strong>
@@ -507,7 +507,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
             </div>
           )}
           {agent && (
-            <div className="druks-field-group ag-field">
+            <div className="druks-field-group agents-field">
               <label htmlFor="agent-owner">Owner</label>
               {isAdmin ? (
                 <Select id="agent-owner" value={draft.ownerId} disabled={busy} onChange={(event) => change({ ownerId: event.target.value })}>
@@ -518,12 +518,12 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
             </div>
           )}
         </section>
-        {agent && <section className="druks-panel ag-danger" aria-labelledby="s-delete"><div><h2 id="s-delete">Delete this agent</h2><p>Its runs and schedules stop, and its conversations are deleted.</p></div><Button variant="danger" disabled={busy} onClick={() => setDeleting(true)}>Delete agent</Button></section>}
+        {agent && <section className="druks-panel agents-danger" aria-labelledby="s-delete"><div><h2 id="s-delete">Delete this agent</h2><p>Its runs and schedules stop, and its conversations are deleted.</p></div><Button variant="danger" disabled={busy} onClick={() => setDeleting(true)}>Delete agent</Button></section>}
       </form>
       <AgentTest agent={agent} draft={draft} account={account} testKey={test.key} testStored={test.stored} disabled={saving} onPendingChange={setTestPending} billing={billingQuery.data} billingError={billingQuery.error?.message ?? ''} />
       </div>
-      <div className="settings-save-bar ag-save-bar">
-        <div className="ag-save-state" aria-live="polite">
+      <div className="settings-save-bar agents-save-bar">
+        <div className="agents-save-state" aria-live="polite">
           <span>{agent ? changedFields.length ? `Unsaved ${changedFields.length === 1 ? 'change' : 'changes'}: ${changedFields.map((field) => FIELD_LABELS[field]).join(', ')}` : 'No unsaved changes' : savedAt ? `Draft saved at ${new Date(savedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : 'A name and a model are enough to create it'}</span>
           {storageError && <span>The browser could not keep this draft. Save before you reload.</span>}
           {error && <span className="mcp-error" role="alert">{error}</span>}
@@ -535,9 +535,9 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
           </Button>
         </div>
       </div>
-      <dialog ref={replaceDialog} className="druks-dialog ag-dialog ag-dialog--small" role="alertdialog" aria-labelledby="replace-draft-title">
-        <div className="ag-dialog-body"><p id="replace-draft-title">Replace your edits with a new draft?</p></div>
-        <footer className="ag-dialog-foot"><Button autoFocus onClick={() => replaceDialog.current!.close()}>Keep my changes</Button><Button variant="primary" onClick={() => { replaceDialog.current!.close(); void fillForm() }}>Replace</Button></footer>
+      <dialog ref={replaceDialog} className="druks-dialog agents-dialog agents-dialog--small" role="alertdialog" aria-labelledby="replace-draft-title">
+        <div className="agents-dialog-body"><p id="replace-draft-title">Replace your edits with a new draft?</p></div>
+        <footer className="agents-dialog-foot"><Button autoFocus onClick={() => replaceDialog.current!.close()}>Keep my changes</Button><Button variant="primary" onClick={() => { replaceDialog.current!.close(); void fillForm() }}>Replace</Button></footer>
       </dialog>
       {deleting && agent && <AgentDeleteDialog agent={agent} account={account} onClose={() => setDeleting(false)} onDeleted={() => navigate('/agents')} />}
       {skillsOpen && <SkillsDialog collections={collections} chosen={draft.skills} name={draft.name || 'The agent'} onChange={(skills) => change({ skills })} onClose={() => setSkillsOpen(false)} />}
@@ -585,21 +585,21 @@ function SkillsDialog({ collections, chosen, name, onChange, onClose }: {
     finish()
   }
   return (
-    <dialog ref={dialog} className="druks-dialog ag-dialog" aria-labelledby="skills-title" onCancel={(event) => { event.preventDefault(); cancel() }}>
-      <header className="ag-dialog-head">
+    <dialog ref={dialog} className="druks-dialog agents-dialog" aria-labelledby="skills-title" onCancel={(event) => { event.preventDefault(); cancel() }}>
+      <header className="agents-dialog-head">
         <div><h2 id="skills-title">Add skills</h2><p>{name} loads a skill only when a task needs it.</p></div>
         <Button variant="quiet" size="compact" iconOnly aria-label="Close" title="Close" onClick={cancel}><X size={16} aria-hidden="true" /></Button>
       </header>
-      <div className="ag-dialog-body">
+      <div className="agents-dialog-body">
         <label className="druks-field druks-field--compact">
           <Search size={16} aria-hidden="true" />
           <input ref={searchInput} autoFocus type="search" aria-label="Search skills" placeholder={`Search ${skills.length} skills`} value={search} onChange={(event) => setSearch(event.target.value)} />
         </label>
         {visible.filter((group) => group.skills.length).map((group) => (
-          <section className="ag-pick-group" key={group.id} aria-label={group.name}>
+          <section className="agents-pick-group" key={group.id} aria-label={group.name}>
             <h3>{group.name}<span>{group.skills.length}{group.id === 'chosen' ? '' : ' more'}</span></h3>
             {group.skills.map((skill) => (
-              <label className="ag-pick" key={skill.name}>
+              <label className="agents-pick" key={skill.name}>
                 <input
                   className="druks-checkbox"
                   type="checkbox"
@@ -617,7 +617,7 @@ function SkillsDialog({ collections, chosen, name, onChange, onClose }: {
         ))}
         {!visible.some((group) => group.skills.length) && <p role="status">No skills match this search.</p>}
       </div>
-      <footer className="ag-dialog-foot">
+      <footer className="agents-dialog-foot">
         <span>{chosen.length} chosen</span>
         <div><Button onClick={cancel}>Cancel</Button><Button variant="primary" onClick={finish}>Done</Button></div>
       </footer>

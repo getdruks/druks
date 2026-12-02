@@ -185,7 +185,7 @@ describe('AgentPage', () => {
     expect(within(instructions).getByText('git diff').tagName).toBe('CODE')
     expect(within(instructions).getByRole('link', { name: 'Guide' }).getAttribute('href')).toBe('https://example.com')
     fireEvent.click(await screen.findByRole('button', { name: 'Show all' }))
-    expect(document.getElementById('agent-instruction-text')?.classList.contains('ag-clamp')).toBe(false)
+    expect(document.getElementById('agent-instruction-text')?.classList.contains('agents-clamp')).toBe(false)
     expect(screen.queryByRole('button', { name: 'Show all' })).toBeNull()
   })
 
