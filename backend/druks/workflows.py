@@ -42,7 +42,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from uuid_utils import uuid7
 
 from druks import ui
-from druks.accounts.context import current_account_id, current_actor, current_conversation_id
+from druks.accounts.context import (
+    current_account_id,
+    current_actor,
+    current_conversation_id,
+    current_schedule_id,
+)
 from druks.accounts.models import Account
 from druks.agents.models import Agent
 from druks.apps.loader import resolve_app
@@ -197,10 +202,11 @@ _QUOTA_TOPIC = "agents.quota"
 
 _in_after_agent: ContextVar[bool] = ContextVar("_in_after_agent", default=False)
 
-# Druks reserves these keys, so that the arity of _entry and the old checkpoints stay the
-# same. A body parameter must not take either name.
+# Identity travels with the durable arguments, separate from the body's parameters.
+# A body parameter must not use these reserved names.
 _ACCOUNT_INPUT_KEY = "__account_id__"
 _CONVERSATION_INPUT_KEY = "__conversation_id__"
+_SCHEDULE_INPUT_KEY = "__schedule_id__"
 
 # The DBOS event that names what a run waits on: a topic, or the reset of its quota.
 _WAITING_ON_EVENT = "waiting_on"
@@ -530,6 +536,7 @@ async def _park(
             # The step keeps its recorded name. A parked run then replays it.
             await _post_to_chat(workflow.workflow_id, name="chat.ask_admin", post=ask_for_answer)
     payload = await DBOS.recv_async(gate.name, timeout_seconds=ttl_seconds)
+    # ast-grep-ignore: rule-2 -- An empty reply is valid; None means the wait expired.
     if payload is None:
         raise GateTimeout(gate.name)
     reply = gate.model_validate(payload)
@@ -683,9 +690,10 @@ async def _post_to_chat(workflow_id: str, name: str, post: Callable) -> None:
 
 def step(method: Callable | None = None, *, name: str | None = None, retries: int = 0) -> Callable:
     """Mark a helper method of ``run_multistep()`` as a durable step that replays safely.
-    Its body runs once. Druks memoizes its return for recovery. `name=` pins the durable
-    name of the step, independent of the name of the method. `retries=` sets the retries
-    after the first attempt. A leading `_` is only Python privacy."""
+    Completed steps return their saved result during replay. An interrupted step can run
+    again. `name=` pins the durable name of the step, independent of the method's name.
+    `retries=` sets the retries after the first attempt. A leading `_` is only Python
+    privacy."""
 
     def stamp(function: Callable) -> Callable:
         function._durable_step = True  # type: ignore[attr-defined]
@@ -977,6 +985,7 @@ async def _execute_run(
     body: Callable,
     *,
     conversation_id: str | None = None,
+    schedule_id: str | None = None,
 ):
     # This creates the row. It then runs the body between its running event and its
     # finished or failed event. The create is idempotent. A scheduled run with no start()
@@ -992,6 +1001,7 @@ async def _execute_run(
             kind=kind,
             account_id=account_id,
             conversation_id=conversation_id,
+            schedule_id=schedule_id,
         )
     await _emit_run_event(workflow_id, RunState.RUNNING, subject=subject)
 
@@ -1281,6 +1291,7 @@ class Workflow:
         await set_run_phase(label)
         facts = await DBOS.recv_async(topic, timeout_seconds=ttl_seconds)
         await DBOS.set_event_async(_WAITING_ON_EVENT, value="")
+        # ast-grep-ignore: rule-2 -- Empty facts are an answer; None means the wait expired.
         if facts is None:
             raise WaitTimeout(topic)
         if failure := facts.get("failure"):
@@ -1298,7 +1309,7 @@ class Workflow:
         if until:
             answer = await DBOS.recv_async(until, timeout_seconds=seconds)
             await DBOS.set_event_async(_WAITING_ON_EVENT, value="")
-            # An answer with no facts is an empty dict.
+            # ast-grep-ignore: rule-2 -- An empty dict is an answer; None means no answer.
             return answer is not None
         await DBOS.sleep_async(seconds)
         return False
@@ -1512,11 +1523,13 @@ class Workflow:
         422. Druks checks the two schedule settings here and not against ``Settings``,
         because they are beside ``every``."""
         if cls.every and field in ("schedule", "schedule_enabled"):
+            # ast-grep-ignore: rule-2 -- None removes the override; an empty cron is invalid.
             if field == "schedule" and value is not None and not croniter.is_valid(str(value)):
                 raise ValueError(
                     f"Druks cannot read the cron expression {value!r}. Write a cron such as "
                     "'0 9 * * 1'."
                 )
+            # ast-grep-ignore: rule-2 -- None removes the override; False pauses the schedule.
             if field == "schedule_enabled" and value is not None and not isinstance(value, bool):
                 raise ValueError(
                     f"schedule_enabled must be a bool, not {value!r}. Send true or false."
@@ -1525,6 +1538,7 @@ class Workflow:
             raise ValueError(
                 f"{cls.kind} has no setting {field!r}. Set a field that its Settings declares."
             )
+        # ast-grep-ignore: rule-2 -- None removes an override; false or empty values can set it.
         elif value is not None:
             value = coerce_setting_value(cls.Settings, field=field, value=value)
             validate_setting_override(
@@ -1668,6 +1682,9 @@ class Workflow:
             conversation_id = current_conversation_id.get()
             if conversation_id:
                 arguments[_CONVERSATION_INPUT_KEY] = conversation_id
+            schedule_id = current_schedule_id.get()
+            if schedule_id:
+                arguments[_SCHEDULE_INPUT_KEY] = schedule_id
             workflow_id = str(uuid7())
             options: EnqueueOptions = {
                 "workflow_name": cls.kind,
@@ -1724,6 +1741,7 @@ class Workflow:
                 kind=cls.kind,
                 account_id=account_id,
                 conversation_id=conversation_id,
+                schedule_id=schedule_id,
             )
             if subject:
                 await Event.emit(
@@ -1819,6 +1837,7 @@ def _bind_instance(
     instance.account = account
     instance.account_id = account.id
     instance.conversation_id = input_.pop(_CONVERSATION_INPUT_KEY, None)
+    input_.pop(_SCHEDULE_INPUT_KEY, None)
     # The body's input validates again from its wire dict. A cron fires with no input. A
     # scheduled workflow must then give every parameter a default. Druks also sets the
     # validated input on the instance, for templates and derived properties.
@@ -1856,6 +1875,7 @@ async def _run_instance(cls: type[Workflow], subject: dict | None, input_: dict)
             account_id=instance.account_id,
             body=lambda: getattr(instance, cls._body_method)(**run_kwargs),
             conversation_id=instance.conversation_id,
+            schedule_id=input_.get(_SCHEDULE_INPUT_KEY),
         )
     finally:
         current_account_id.reset(account_token)

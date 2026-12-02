@@ -13,8 +13,13 @@ from conftest import capture_spans, make_agent_result, reset_tracing
 from dbos import DBOS, DBOSClient
 from dbos._error import DBOSQueueDeduplicatedError
 from druks import exceptions, registry
-from druks.accounts.context import Actor, current_account_id, current_actor, current_conversation_id
-from druks.accounts.dependencies import current_session_account
+from druks.accounts.context import (
+    Actor,
+    current_account_id,
+    current_actor,
+    current_conversation_id,
+)
+from druks.accounts.dependencies import current_account, current_session_account
 from druks.accounts.enums import Role
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.agents.models import Agent
@@ -2469,12 +2474,19 @@ async def test_a_person_makes_their_schedule_in_a_chat_and_only_they_change_it(
     api.add_exception_handler(PermissionDenied, _permission_denied_handler)
     api.add_exception_handler(exceptions.ValidationError, _validation_error_handler)
     api.include_router(schedules_router, dependencies=[Depends(current_conversation)])
+    api.include_router(agents_router)
+    api.dependency_overrides[current_session_account] = current_account
     # The MCP surface names the tools that a schedule can call.
     create_mcp_app(api)
     owner_id = await _get_or_create_account_id(runtime.engine, "planner@example.com")
     other_id = await _get_or_create_account_id(runtime.engine, "other@example.com")
     async with get_session(runtime.engine) as session:
-        chat = await Conversation.create(session, account_id=owner_id, body="Scan payments")
+        agent = await Agent.create(
+            session, owner=await session.get(Account, owner_id), name="Planner", **AGENT
+        )
+        chat = await Conversation.create(
+            session, account_id=owner_id, body="Scan payments", agent_id=agent.id
+        )
         _, owner_token = await PersonalAccessToken.create(session, account_id=owner_id, name="o")
         _, other_token = await PersonalAccessToken.create(session, account_id=other_id, name="x")
         await session.commit()
@@ -2501,6 +2513,19 @@ async def test_a_person_makes_their_schedule_in_a_chat_and_only_they_change_it(
         refused = await client.put(f"/api/schedules/{schedule_id}", json=change, headers=other)
         changed = await client.put(f"/api/schedules/{schedule_id}", json=change, headers=owner)
         changed_in_dbos = await DBOS.get_schedule_async(name)
+        paused = await client.patch(
+            f"/api/schedules/{schedule_id}", json={"isEnabled": False}, headers=owner
+        )
+        paused_in_dbos = await DBOS.get_schedule_async(name)
+        paused_tools = await client.get("/api/schedules", headers=owner)
+        changed_while_paused = await client.put(
+            f"/api/schedules/{schedule_id}", json=scan, headers=owner
+        )
+        reloaded = await client.get(f"/api/agents/{agent.id}/schedules", headers=owner)
+        resumed = await client.patch(
+            f"/api/schedules/{schedule_id}", json={"isEnabled": True}, headers=owner
+        )
+        resumed_in_dbos = await DBOS.get_schedule_async(name)
         kept = await client.delete(f"/api/schedules/{schedule_id}", headers=other)
         stopped = await client.delete(f"/api/schedules/{schedule_id}", headers=owner)
 
@@ -2518,6 +2543,16 @@ async def test_a_person_makes_their_schedule_in_a_chat_and_only_they_change_it(
         "0 9 * * *",
     )
     assert stopped.status_code == 204
+    assert (paused.status_code, resumed.status_code) == (200, 200)
+    assert paused_in_dbos["status"] == "PAUSED"
+    assert not paused_tools.json()[0]["isEnabled"]
+    assert not paused_tools.json()[0]["nextRunAt"]
+    assert not changed_while_paused.json()["isEnabled"]
+    assert not changed_while_paused.json()["nextRunAt"]
+    assert made.json()["isEnabled"]
+    assert changed.json()["isEnabled"]
+    assert not reloaded.json()[0]["isEnabled"]
+    assert resumed_in_dbos["status"] == "ACTIVE"
     assert not await DBOS.get_schedule_async(name)
     async with get_session(runtime.engine) as session:
         assert not await session.get(Schedule, schedule_id)

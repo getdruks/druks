@@ -5,13 +5,13 @@ import { Router } from 'wouter'
 import { memoryLocation } from 'wouter/memory-location'
 
 import { api } from '../api/client'
-import type { Account, Agent } from '../api/types'
+import type { Account, AgentListEntry } from '../api/types'
 import { AgentEditorPage } from './AgentEditorPage'
 
 const admin: Account = { id: 'admin', username: 'admin@example.com', isDefault: true, role: 'admin' }
 const member: Account = { id: 'member', username: 'member@example.com', isDefault: false, role: 'member' }
 const other: Account = { id: 'other', username: 'ana@example.com', isDefault: false, role: 'member' }
-const agent: Agent = { id: 'agent-1', name: 'Reviewer', description: 'Reviews code', instructions: 'Be brief.', skills: ['review'], harness: 'claude', model: 'anthropic/opus', isPrivate: false, ownerId: member.id, channelId: 'C1', picture: null }
+const agent: AgentListEntry = { id: 'agent-1', name: 'Reviewer', description: 'Reviews code', instructions: 'Be brief.', skills: ['review'], harness: 'claude', model: 'anthropic/opus', isPrivate: false, ownerId: member.id, channelId: 'C1', picture: null, owner: member, modelLabel: 'Claude Opus', activity: { runs: 0, costUsd: 0, people: 0, lastAskAt: null }, payer: null, channelName: null }
 const picture = { id: 'picture', name: 'face.png', contentType: 'image/png', size: 3, url: '/api/files/picture' }
 
 function renderEditor(account = member, id?: string) {
@@ -77,7 +77,7 @@ it('creates with a picture, an admin channel and a harness/model pair, then open
   fireEvent.click(within(opencode).getByRole('button', { name: /Claude Opus/ }))
   fireEvent.click(screen.getByRole('button', { name: 'Create agent' }))
   await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({ name: 'Helper', harness: 'opencode', model: 'anthropic/opus', picture: picture.id, channelId: 'C3', isPrivate: false })))
-  await waitFor(() => expect(location.history).toContain('/agents/created'))
+  await waitFor(() => expect(location.history).toContain('/agents/created?created=1'))
   expect(localStorage.length).toBe(0)
 })
 
@@ -303,7 +303,7 @@ it.each(['create', 'save', 'discard', 'delete'])('finishes %s when browser stora
   if (action === 'discard') {
     expect(screen.getByLabelText('Name')).toHaveProperty('value', agent.name)
   } else {
-    await waitFor(() => expect(location.history).toContain(action === 'create' ? '/agents/created' : action === 'save' ? `/agents/${agent.id}` : '/agents'))
+    await waitFor(() => expect(location.history).toContain(action === 'create' ? '/agents/created?created=1' : action === 'save' ? `/agents/${agent.id}` : '/agents'))
     if (action === 'create') expect(create).toHaveBeenCalledTimes(1)
   }
   expect(screen.queryByRole('alert')).toBeNull()

@@ -42,8 +42,9 @@ SESSION_ONLY_API_ROUTES = {
     ("PUT", "/api/agents/{agent_id}"),
     ("DELETE", "/api/agents/{agent_id}"),
     ("GET", "/api/agents/{agent_id}/runs"),
+    ("GET", "/api/agents/{agent_id}/waiting"),
+    ("PATCH", "/api/schedules/{schedule_id}"),
     ("GET", "/api/agents/{agent_id}/schedules"),
-    ("GET", "/api/agents/{agent_id}/cost"),
     ("GET", "/api/agents/payer"),
     ("GET", "/api/agents/channels"),
     ("GET", "/api/agents/{agent_id}/usage"),
@@ -146,6 +147,7 @@ TOKEN_WRITE_API_ROUTES = {
 # Session-gated routes that also sit behind their router's identity gate —
 # the route-level session dependency is the stricter of the two.
 DUAL_GATED_API_PATHS = {
+    "/api/schedules/{schedule_id}",
     "/api/chat/conversations",
     "/api/chat/conversations/{conversation_id}",
     "/api/chat/conversations/{conversation_id}/active-runs",

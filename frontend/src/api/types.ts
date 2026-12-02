@@ -182,6 +182,12 @@ export interface RunSummary {
   createdAt: string
   updatedAt: string
   accountUsername: string
+  approver?: string | null
+  instruction?: string | null
+  source?: string | null
+  room?: string | null
+  scheduleId?: string | null
+  scheduleCron?: string | null
   agentCalls: AgentCallSummary[]
 }
 
@@ -717,19 +723,18 @@ export interface AgentListEntry extends Agent {
   channelName: string | null
 }
 
-// A schedule that the agent set in one of its conversations. ``lastRun`` is the run of its
-// newest due time.
 export interface AgentSchedule {
   id: string
   accountId: string
-  conversationId: string
+  accountUsername: string
   tool: string
-  arguments: Record<string, unknown>
+  instruction: string | null
   cron: string
-  nextRunAt: string
-  // The title of the group or the room that the schedule reports in.
+  timezone: string
+  nextRunAt: string | null
+  isEnabled: boolean
   room: string | null
-  lastRun: ScheduledRun | null
+  source: string
 }
 
 /** What /api/auth/me answers. It tells how this deployment authenticates, and which

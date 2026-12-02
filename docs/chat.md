@@ -127,7 +127,7 @@ Choose **Only you** for a private agent or **Everyone** for a public agent.
 The editor names who pays, including when an admin edits another owner's agent.
 The browser keeps an unsaved draft through a reload. **Discard draft** on New agent
 and **Discard** on Edit clear it. A change to the saved agent also clears an older draft.
-Create opens the agent page. Its owner or an admin edits and
+Create opens the agent page with **Chat now**. Its owner or an admin edits and
 deletes it. A delete also deletes every conversation with the agent and stops
 their schedules.
 
@@ -176,6 +176,25 @@ talks to an agent gets a sandbox of their own for it.
 
 A workflow that an agent starts runs as the person who asks. That person must be
 able to use the workflow's app.
+
+### The agent page
+
+The header shows access, the Slack channel, and the same weekly activity as the
+Agents list. **Chat** opens a new chat with this agent picked. An admin who opens
+another person's private agent sees why Chat is off. Its owner or an admin can
+select **Edit**, or **Delete** in the menu.
+
+Each run that waits for you has an **Answer** link. These use the
+[Dashboard's waiting rule](concepts.md#current-work-on-the-dashboard), and appear
+even when they are older than the recent runs. Recent runs show the instruction
+of a task, or the workflow's name, with the state, person, source, time, and cost.
+A scheduled run keeps the schedule's id after the schedule stops. **Show more**
+loads older runs on this page.
+
+The page also shows [schedules](#schedules), folded agent instructions, a Slack
+handle to copy, and Setup with the model, payer, skills, and owner. **Show all**
+opens the full instructions. A failed run or schedule read leaves the rest
+of the page available and offers a retry.
 
 ## Find and pin conversations
 
@@ -687,14 +706,21 @@ failed run and a question of a run show there too. The chat where you asked
 hears nothing. To report in another place, stop the schedule and make a new one.
 
 `list_schedules` lists the caller's schedules with each one's tool, arguments,
-cron, and next time. `change_schedule` replaces the tool, the arguments, and the
+cron, and whether it is enabled. Only an enabled schedule has a next time.
+`change_schedule` replaces the tool, the arguments, and the
 cron of one of the caller's schedules. `stop_schedule` stops it. The runs its
 calls already started go on. An admin can also stop another person's schedule.
 
-An agent's page lists the schedules that report in the agent's conversations, each
-with its owner, its last run, and how that run ended. A schedule that reports at the
-top of a channel shows the channel's name. A person sees the schedules whose
-tool belongs to an app that they can use.
+An agent's page lists the schedules that report in the agent's conversations.
+Each row shows the cadence, its destination, who set it, and either its next
+time or **Paused**. A cadence that cannot be stated in words shows its cron.
+A schedule that reports at the top of a channel shows the channel's name.
+A `chat_run_instruction` schedule shows its instruction to everyone who can open
+the agent page. Other rows show the tool's name. Other arguments and conversation
+titles stay private. A timezone that differs from yours appears beside the cadence.
+A person sees the schedules whose tool belongs to an app that they can use.
+The setter and admins can pause, resume, or delete a schedule. The switch reads
+its state from DBOS, so a paused schedule stays paused after a page reload.
 
 ## Tasks
 

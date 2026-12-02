@@ -6,7 +6,6 @@ from conftest import IDENTITY_HEADER, header_client, seed_call, seed_note_run
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.chat.models import Conversation
-from druks.durable.dbos_state import workflow_status
 from druks.schedules.models import Schedule
 from druks.skills.datastructures import InstalledSkill
 from druks.skills.models import Skill, SkillCollection
@@ -96,11 +95,6 @@ async def test_another_member_cannot_see_or_change_a_private_agent(tmp_path: Pat
             client.delete(private_url, headers=other_headers),
             client.get(f"{private_url}/runs", headers=other_headers),
             client.get(f"{private_url}/schedules", headers=other_headers),
-            client.get(
-                f"{private_url}/cost",
-                params={"since": "2026-11-16T00:00:00Z"},
-                headers=other_headers,
-            ),
         ]
         public_requests = [
             client.put(public_url, json={**update, "name": "Reviewer"}, headers=other_headers),
@@ -111,7 +105,7 @@ async def test_another_member_cannot_see_or_change_a_private_agent(tmp_path: Pat
     assert [agent["id"] for agent in listed_by_other.json()] == [public["id"]]
     assert [agent["id"] for agent in listed_by_admin.json()] == [public["id"]]
     assert opened_by_admin.json()["id"] == private["id"]
-    assert [response.status_code for response in private_requests] == [404] * 6
+    assert [response.status_code for response in private_requests] == [404] * 5
     assert [response.status_code for response in public_requests] == [403, 403]
     assert deleted_by_owner.status_code == 204
 
@@ -295,34 +289,20 @@ async def test_an_agent_lists_its_runs_that_a_person_can_open(tmp_path: Path, dr
         runs[0].created_at = datetime.now(UTC) - timedelta(days=8)
         await druks_db.flush()
         url = f"/api/agents/{agent['id']}/runs"
-        week = {"since": (datetime.now(UTC) - timedelta(days=7)).isoformat()}
         seen = client.get(url, headers={IDENTITY_HEADER: owner.username})
         hidden = client.get(url, headers={IDENTITY_HEADER: outsider.username})
-        cost_url = f"/api/agents/{agent['id']}/cost"
-        local = client.get(
-            cost_url,
-            params={"since": "2026-11-16T00:00:00"},
-            headers={IDENTITY_HEADER: owner.username},
-        )
-        ever = {"since": "2000-01-01T00:00:00Z"}
-        cost = client.get(cost_url, params=ever, headers={IDENTITY_HEADER: owner.username})
-        week_cost = client.get(cost_url, params=week, headers={IDENTITY_HEADER: owner.username})
-        hidden_cost = client.get(
-            cost_url, params=ever, headers={IDENTITY_HEADER: outsider.username}
-        )
 
-    assert local.status_code == 422
-    assert [(run["id"], run["accountUsername"]) for run in seen.json()] == [
+    assert [(run["id"], run["accountUsername"]) for run in seen.json()["runs"]] == [
         (runs[1].id, owner.username),
         (runs[0].id, owner.username),
     ]
-    assert hidden.json() == []
-    assert cost.json() == {"costUsd": 3.0}
-    assert week_cost.json() == {"costUsd": 2.0}
-    assert hidden_cost.json() == {"costUsd": 0.0}
+    assert hidden.json() == {"runs": [], "nextCursor": None}
+    assert [row["agentCalls"][0]["costUsd"] for row in seen.json()["runs"]] == [2.0, 1.0]
 
 
-async def test_an_agent_lists_the_schedules_set_in_its_conversations(tmp_path: Path, druks_db):
+async def test_an_agent_lists_the_schedules_set_in_its_conversations(
+    tmp_path: Path, druks_db, monkeypatch
+):
     await Account.get_or_create(druks_db, "admin@example.com")
     owner = await Account.get_or_create(druks_db, "owner@example.com")
     member = await Account.get_or_create(druks_db, "member@example.com")
@@ -343,6 +323,7 @@ async def test_an_agent_lists_the_schedules_set_in_its_conversations(tmp_path: P
             )
             # The schedule reports in the internal conversation of a room.
             conversation.is_internal, conversation.title = True, "#eng"
+            conversation.source, conversation.thread_id = "slack", "C1"
             schedule = await Schedule.create(
                 druks_db,
                 account=owner,
@@ -353,16 +334,16 @@ async def test_an_agent_lists_the_schedules_set_in_its_conversations(tmp_path: P
                 tool_names=["field_notes_jot_note"],
             )
             schedules.append(schedule)
-        due_time = int(datetime(2026, 11, 2, 9, tzinfo=UTC).timestamp() * 1000)
-        for index, status in enumerate(["SUCCESS", "ERROR"]):
-            await druks_db.execute(
-                workflow_status.insert().values(
-                    workflow_uuid=f"due-time-{index}",
-                    schedule_name=schedules[0].schedule_name,
-                    status=status,
-                    created_at=due_time + index * 86_400_000,
-                )
-            )
+        monkeypatch.setattr(
+            "dbos.DBOS.list_schedules_async",
+            AsyncMock(
+                return_value=[{"schedule_name": schedules[0].schedule_name, "status": "ACTIVE"}]
+            ),
+        )
+        monkeypatch.setattr(
+            "druks.chat.channels.slack.channel.SlackChannel.list_rooms",
+            AsyncMock(return_value=[{"id": "C1", "name": "eng"}]),
+        )
         url = f"/api/agents/{agent['id']}/schedules"
         listed = client.get(url, headers={IDENTITY_HEADER: member.username})
         hidden = client.get(url, headers={IDENTITY_HEADER: outsider.username})
@@ -374,7 +355,7 @@ async def test_an_agent_lists_the_schedules_set_in_its_conversations(tmp_path: P
         owner.id,
         "#eng",
     )
-    assert (shown["lastRun"]["run"], shown["lastRun"]["status"]) == ("due-time-1", "ERROR")
+    assert shown["isEnabled"]
 
 
 async def test_a_file_answers_publicly_only_while_it_is_an_agents_picture(tmp_path: Path, druks_db):
