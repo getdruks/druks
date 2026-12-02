@@ -8,13 +8,13 @@ from pathlib import Path
 from types import ModuleType
 
 import pytest
-from conftest import snapshot_apps
 from druks import cli
 from druks.accounts.dependencies import current_account
 from druks.accounts.enums import Role
 from druks.accounts.models import Account
 from druks.apps import loader
 from druks.durable.models import Artifact
+from druks.exceptions import PermissionDenied
 from druks.manifests.check import check_manifests
 from druks.manifests.exceptions import ManifestError, TableChangeError, TableMismatchError
 from druks.manifests.tables import change_file_tables, check_file_tables, list_table_changes
@@ -33,7 +33,7 @@ from druks.registry import (
 from druks.services import Service, auth
 from druks.settings import Settings, configure_settings
 from druks.teams.models import Team
-from druks.testing import configure_app_for_test, make_settings, seed_call, seed_run
+from druks.testing import asgi_client, configure_app_for_test, make_settings, seed_call, seed_run
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
@@ -61,21 +61,6 @@ name: peer_tracker
 icon: binoculars
 description: Follows what each peer ships.
 """
-
-
-@pytest.fixture
-def manifests(tmp_path, tmp_data_dir, registered_apps):
-    """The manifests folder of an installation whose data directory is the test's."""
-    folder = tmp_path / "manifests"
-    folder.mkdir()
-    restore_apps = snapshot_apps()
-    tables = set(Base.metadata.tables)
-    yield folder
-    restore_apps()
-    for name in set(Base.metadata.tables) - tables:
-        Base.metadata.remove(Base.metadata.tables[name])
-    for name in [name for name in sys.modules if name.startswith("druks_manifest_")]:
-        del sys.modules[name]
 
 
 def test_an_app_file_in_the_manifests_folder_is_an_app(manifests):
@@ -1495,3 +1480,221 @@ def test_a_record_cannot_take_the_name_of_a_subject_of_an_installed_python_app(m
         f"{path}: records.0.name: The Python app 'field_notes' has a subject of the type "
         "'note'. A record cannot take that name. Give the record another name."
     )
+
+
+SHELVES = """
+records:
+  - name: Shelf
+    fields:
+      - {name: code, type: slug, key: true}
+      - {name: books, type: Book, many: true}
+  - name: Book
+    fields:
+      - {name: title, type: text, key: true}
+      - {name: stage, choices: [new, read]}
+      - {name: due, type: time}
+      - {name: shelf, type: Shelf}
+workflows:
+  - name: read_book
+    record: Book
+    runs:
+      onRecordAdd: true
+    inputs:
+      - {name: stage, type: text, optional: true, default: new}
+      - {name: due, optional: true, default: "2026-12-02T10:00:00+00:00"}
+      - {name: shelf, optional: true}
+    steps:
+      - {name: read, run: "true"}
+  - name: sort_shelf
+    record: Shelf
+    steps:
+      - {name: sort, run: "true"}
+"""
+
+
+def mount_app_files(account=None) -> FastAPI:
+    """The web app with each loaded app, called by ``account``, or else by an admin."""
+    api = FastAPI()
+    loader.load(api)
+    api.dependency_overrides[current_account] = lambda: account or Account(role=Role.ADMIN)
+    return api
+
+
+async def test_an_add_makes_one_row_and_a_second_add_of_its_key_is_refused(manifests, druks_db):
+    # Each test takes an app name of its own, because Python keeps a class after the test.
+    vendors = (Path(__file__).parent / "vendor-review.yaml").read_text()
+    (manifests / "vendor-adds.yaml").write_text(vendors.replace("vendor_review", "vendor_adds"))
+    loader.load_installed_apps()
+    connection = await druks_db.connection()
+    await connection.run_sync(change_file_tables)
+    vendor = {"repo": "getdruks/druks", "subject": "tools"}
+
+    async with asgi_client(mount_app_files()) as client:
+        added = await client.post("/api/vendor_adds/actions/records/vendor/add", json=vendor)
+        again = await client.post("/api/vendor_adds/actions/records/vendor/add", json=vendor)
+
+    table = sys.modules["druks_manifest_vendor_adds.manifest"].Vendor.__table__
+    rows = (await druks_db.execute(select(table.c.id, table.c.repo))).all()
+    assert added.status_code == 201
+    assert rows == [(added.json()["id"], "getdruks/druks")]
+    assert added.json()["key"] == "getdruks/druks"
+    assert again.status_code == 409
+    assert again.json()["detail"] == (
+        "A Vendor with the key 'getdruks/druks' exists. Give another key."
+    )
+
+
+async def test_an_add_refuses_a_value_outside_the_choices_and_makes_no_row(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "add_choices", SHELVES)
+
+    async with asgi_client(mount_app_files()) as client:
+        refused = await client.post(
+            "/api/add_choices/actions/records/book/add", json={"title": "Dune", "stage": "lost"}
+        )
+
+    assert refused.status_code == 422
+    assert refused.json()["detail"][0]["loc"] == ["body", "stage"]
+    assert not (await druks_db.scalars(select(records.Book.__table__.c.title))).all()
+
+
+async def test_a_row_added_with_a_link_joins_the_list_of_the_linked_row(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "add_links", SHELVES)
+
+    async with asgi_client(mount_app_files()) as client:
+        shelf = await client.post("/api/add_links/actions/records/shelf/add", json={"code": "a1"})
+        await client.post(
+            "/api/add_links/actions/records/book/add", json={"title": "Dune", "shelf": "a1"}
+        )
+
+    table = records.Book.__table__
+    book = (await druks_db.execute(select(table.c.shelf, table.c["_shelf_id"]))).one()
+    assert tuple(book) == (shelf.json()["id"], shelf.json()["id"])
+
+
+async def test_an_add_refuses_a_link_whose_key_names_no_row(manifests, declared_services, druks_db):
+    await load_records(manifests, druks_db, "add_unknown_link", SHELVES)
+
+    async with asgi_client(mount_app_files()) as client:
+        refused = await client.post(
+            "/api/add_unknown_link/actions/records/book/add",
+            json={"title": "Dune", "shelf": "b2"},
+        )
+        empty = await client.post(
+            "/api/add_unknown_link/actions/records/book/add", json={"title": "Dune", "shelf": ""}
+        )
+
+    assert refused.status_code == 422
+    assert refused.json()["detail"] == (
+        "The field 'shelf' gives the key 'b2', and it names no row of 'Shelf'. Give the key "
+        "of one row."
+    )
+    assert empty.status_code == 422
+
+
+# Pydantic warns when it writes a default that it did not convert.
+@pytest.mark.filterwarnings("error::UserWarning")
+async def test_a_field_that_the_add_leaves_out_takes_the_default_of_its_input(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "add_default", SHELVES)
+
+    async with asgi_client(mount_app_files()) as client:
+        await client.post("/api/add_default/actions/records/book/add", json={"title": "Dune"})
+
+    table = records.Book.__table__
+    book = (await druks_db.execute(select(table.c.stage, table.c.due))).one()
+    assert tuple(book) == ("new", datetime(2026, 12, 2, 10, tzinfo=UTC))
+
+
+def test_a_record_with_a_field_typed_with_a_service_has_no_add(manifests, declared_services):
+    declare_gmail()
+    (manifests / "signed-in.yaml").write_text(
+        APP_FILE.replace("peer_tracker", "add_signed_in") + RECORDS
+    )
+
+    loader.load_installed_apps()
+
+    assert not get_app("add_signed_in").operations()
+
+
+async def test_a_person_who_cannot_use_the_app_cannot_add_a_row(
+    manifests, declared_services, druks_db
+):
+    await load_records(manifests, druks_db, "add_access", SHELVES)
+    await Account.get_or_create(druks_db, "admin@example.com")
+    member = await Account.get_or_create(druks_db, "member@example.com")
+    await Team.create(druks_db, name="Shelves", member_ids=[], apps=["add_access"])
+
+    async with asgi_client(mount_app_files(member)) as client:
+        with pytest.raises(PermissionDenied):
+            await client.post("/api/add_access/actions/records/shelf/add", json={"code": "a1"})
+
+
+SAVED_PINGS = """
+records:
+  - name: Host
+    fields:
+      - {name: name, type: slug, key: true}
+  - name: Ping
+    fields:
+      - {name: host, type: slug, key: true}
+    saves:
+      onEvent:
+        pinger.pinged: {}
+  - name: Memo
+    fields:
+      - {name: text, type: text, key: true}
+workflows:
+  - name: watch_host
+    record: Host
+    steps:
+      - {name: watch, run: "true"}
+  - name: answer_ping
+    record: Ping
+    steps:
+      - {name: answer, run: "true"}
+"""
+
+
+def test_a_record_that_events_save_or_that_no_workflow_works_on_has_no_add(manifests, pinger):
+    (manifests / "hosts.yaml").write_text(
+        APP_FILE.replace("peer_tracker", "add_routes") + SAVED_PINGS
+    )
+
+    loader.load_installed_apps()
+
+    assert list(get_app("add_routes").operations()) == ["add_host"]
+
+
+@pytest.mark.skipif(
+    not os.environ.get("DRUKS_TEST_APP_FILE"),
+    reason="DRUKS_TEST_APP_FILE names no App file to load",
+)
+async def test_a_peer_added_with_its_product_shows_among_the_peers_of_the_product(
+    manifests, declared_services, druks_db
+):
+    shutil.copy(os.environ["DRUKS_TEST_APP_FILE"], manifests)
+    loader.load_installed_apps()
+    connection = await druks_db.connection()
+    await connection.run_sync(change_file_tables)
+    [app] = [app for app in app_registry.all() if app.has_app_file]
+
+    async with asgi_client(mount_app_files()) as client:
+        product = await client.post(
+            f"/api/{app.name}/actions/records/product/add", json={"repo": "getdruks/druks"}
+        )
+        peer = await client.post(
+            f"/api/{app.name}/actions/records/peer/add",
+            json={"repo": "getdruks/drukbox", "product": "getdruks/druks"},
+        )
+
+    assert {"add_peer", "add_product"} <= set(app.operations())
+    table = sys.modules[f"{app.package}.manifest"].Peer.__table__
+    owner = await druks_db.scalar(
+        select(table.c["_product_id"]).where(table.c.id == peer.json()["id"])
+    )
+    assert owner == product.json()["id"]
