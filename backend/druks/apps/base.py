@@ -114,7 +114,8 @@ class App:
     # app that ships normally. The schema of such an app thus cannot collide with core
     # or with another app. A bundled app from before the prefix convention keeps its
     # tables in the platform's own migration history. Such an app sets this to False.
-    # The boot-time check then skips its tables.
+    # The boot-time check then skips its tables, and ``druks makemigrations`` refuses
+    # the app.
     prefix_tables: ClassVar[bool] = True
     # The rail glyph, by its name in the Lucide set that the frontend bundles, for
     # example "telescope" or "hammer". The UI's APP_ICONS lists the available names. An

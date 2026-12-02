@@ -264,7 +264,7 @@ def x_app(tmp_path, monkeypatch, declared_apps):
     """The folder of the migrations of the app 'x'. Its package holds the models of
     the module 'x.models'."""
     package_dir = tmp_path / "x"
-    (package_dir / "migrations" / "versions").mkdir(parents=True)
+    package_dir.mkdir()
 
     class X(App):
         name = "x"
@@ -292,6 +292,22 @@ def test_an_app_migration_takes_the_tables_that_the_package_of_the_app_declares(
     assert "create_table('x_tag'" in body
     assert "create_table('x_note_tags'" in body
     assert "x_more_note" not in body
+
+
+@pytest.mark.parametrize("flags", [{"builtin": True}, {"prefix_tables": False}])
+def test_an_app_migration_refuses_an_app_whose_tables_are_in_the_migrations_of_druks(
+    tmp_path, monkeypatch, declared_apps, flags
+):
+    package_dir = tmp_path / "y"
+    package_dir.mkdir()
+    Y = type("Y", (App,), {"name": "y", "package": "y", **flags})
+    monkeypatch.setattr(Y, "package_dir", classmethod(lambda cls: package_dir))
+    monkeypatch.setattr("druks.database.get_app", lambda name: Y)
+
+    with pytest.raises(ValueError, match="migrations of Druks hold the tables"):
+        make_app_migration("y", "add notes", TEST_DATABASE_URL)
+
+    assert not (package_dir / "migrations").exists()
 
 
 def test_an_app_migration_refuses_a_table_with_its_prefix_that_no_model_declares(
