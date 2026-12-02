@@ -1027,7 +1027,7 @@ async def test_a_schedule_whose_call_cannot_reach_druks_says_why(account, druks_
         await call_tool(schedule.id)
 
 
-async def test_an_app_file_gives_its_add_tool_to_the_accounts_that_can_use_the_app(
+async def test_an_app_file_gives_its_action_tools_to_the_accounts_that_can_use_the_app(
     manifests, druks_db
 ):
     # Each test takes an app name of its own, because Python keeps a class after the test.
@@ -1059,7 +1059,16 @@ async def test_an_app_file_gives_its_add_tool_to_the_accounts_that_can_use_the_a
         async with _client(api, member_token) as client:
             hidden = {tool.name for tool in await client.list_tools()}
 
-    assert tools["vendor_tools_add_vendor"].description == (
-        "Add a Vendor. A company whose plans the team compares."
-    )
+    assert {
+        name: tools[name].description
+        for name in [
+            "vendor_tools_add_vendor",
+            "vendor_tools_edit_vendor",
+            "vendor_tools_remove_vendor",
+        ]
+    } == {
+        "vendor_tools_add_vendor": "Add a Vendor. A company whose plans the team compares.",
+        "vendor_tools_edit_vendor": "Edit a Vendor. A company whose plans the team compares.",
+        "vendor_tools_remove_vendor": "Remove a Vendor. A company whose plans the team compares.",
+    }
     assert "vendor_tools_add_vendor" not in hidden
