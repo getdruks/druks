@@ -61,13 +61,13 @@ export function AgentTest({ agent, draft, account, testKey, testStored, billing,
     }
   }
 
-  return <section className="druks-panel ag-try" aria-labelledby="try-title">
-    <header className="ag-try-head">
+  return <section className="druks-panel agents-try" aria-labelledby="try-title">
+    <header className="agents-try-head">
       <div><h2 id="try-title">Try it</h2>
         {paidWith && <p>Runs for real, on {paidWith}. Schedules, reminders and new chats stay off while you test.</p>}
       </div>
-      <div className="ag-try-head-end">
-        <output className="ag-cost" aria-label="Test cost" title="What this test has cost so far">{money(cost)}</output>
+      <div className="agents-try-head-end">
+        <output className="agents-cost" aria-label="Test cost" title="What this test has cost so far">{money(cost)}</output>
         <Button variant="quiet" size="compact" aria-label="Start over" title="Start over" disabled={Boolean(disabled || sending || restarting || conversation.isPending || conversation.isError)} onClick={() => void startOver()}><RotateCcw size={16} aria-hidden="true" /></Button>
       </div>
     </header>
@@ -104,6 +104,6 @@ export function AgentTest({ agent, draft, account, testKey, testStored, billing,
         },
       }}
     />
-    <p className="ag-try-limit">This test stays out of Chat.</p>
+    <p className="agents-try-limit">This test stays out of Chat.</p>
   </section>
 }

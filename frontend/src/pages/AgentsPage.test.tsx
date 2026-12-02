@@ -47,7 +47,7 @@ it('loads both groups and their row facts with one request', async () => {
   expect(within(yours).getByText('This week')).toBeTruthy()
   expect(within(yours).queryByText('Owner')).toBeNull()
   expect(within(coworkers).getByText('Runs on')).toBeTruthy()
-  expect(within(coworkers).getByText('Owner', { selector: '.ag-col-label' })).toBeTruthy()
+  expect(within(coworkers).getByText('Owner', { selector: '.agents-col-label' })).toBeTruthy()
   expect(within(coworkers).getByText('This week')).toBeTruthy()
   expect(within(coworkers).getByText('Ravi Patel')).toBeTruthy()
   expect(screen.getByText('Everyone')).toBeTruthy()
