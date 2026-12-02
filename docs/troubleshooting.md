@@ -68,6 +68,33 @@ docker compose up -d
 
 The installer runs the same commands in this order.
 
+### The tables of an App file do not match the file
+
+`web` compares the tables of each enabled App file with the file when it
+starts, and changes no table. When they differ, `web` does not start:
+
+```text
+The tables of the App file 'peer_tracker' do not match the file. `druks init-db` would add the column 'notes' to the table 'peer_tracker_peer'. To start Druks without the app, set `enabled = false` under `[apps.peer_tracker]` in druks.toml.
+Run `druks init-db`, then start Druks again.
+```
+
+The message has one line for each App file that differs, with each difference.
+A new or changed App file needs `druks init-db` before `web` starts:
+
+```bash
+docker compose run --rm web druks init-db
+docker compose restart web
+```
+
+When `druks init-db` refuses the change, such as a field whose type changed,
+the line is the refusal of `druks init-db`. Do what it says, then run
+`druks init-db` again. See
+[Install an App file](writing-an-app.md#install-an-app-file).
+
+To start Druks first and correct the file later, turn that app off in
+`druks.toml` and restart `web`. Druks then does not compare its tables. See
+[Disabled apps and services](configuration.md#disabled-apps-and-services).
+
 ## The dashboard is inaccessible
 
 The edge authenticates the request. Druks maps its asserted identity to an account.

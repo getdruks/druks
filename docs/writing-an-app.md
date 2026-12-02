@@ -3103,7 +3103,9 @@ An App file cannot take the name of an installed Python app. To turn an App
 file off, set `[apps.<name>] enabled = false` in `druks.toml`. See
 [Disabled apps and services](configuration.md#disabled-apps-and-services).
 Druks reads the folder only when it starts. After you change a file, run
-`druks init-db` and restart Druks.
+`druks init-db` and restart Druks. When the tables do not match a file, Druks
+does not start. See
+[The tables of an App file do not match the file](troubleshooting.md#the-tables-of-an-app-file-do-not-match-the-file).
 
 ### Python code of an App file
 
