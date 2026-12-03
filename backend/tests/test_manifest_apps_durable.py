@@ -74,6 +74,39 @@ workflows:
       - name: watch
         outputs:
           - {name: seen, type: text, value: "{{ record.repo }}"}
+      - {name: confirm, ask: [seen]}
+  - name: price_peer
+    record: Peer
+    inputs:
+      - {name: amount, type: number, optional: true}
+      - {name: currency, type: text, optional: true}
+      - {name: tags, type: text, many: true, optional: true}
+      - {name: rating, type: text, optional: true}
+      - {name: is_public, type: boolean, optional: true}
+    outputs:
+      - name: price
+    steps:
+      - name: total
+        outputs:
+          - name: price
+            type: text
+            value: "{{ workflow.amount }} {{ workflow.currency | upper }}"
+          - {name: stars, type: number, value: "{{ workflow.amount }}"}
+          - {name: code, optional: true, value: "{{ workflow.amount }}"}
+          - {name: labels, type: text, many: true, optional: true, value: "{{ workflow.tags }}"}
+          - {name: rank, type: number, optional: true, value: "{{ workflow.rating }}"}
+      - name: publish
+        needs: [is_public, stars]
+        run: cat
+      - name: close
+        run: cat
+  - name: rate_peer
+    record: Peer
+    inputs:
+      - {name: stars, optional: true}
+    steps:
+      - {name: rate, needs: [stars], run: "true"}
+      - {name: stamp, needs: [started_at], run: "true"}
   - name: score_peer
     record: Peer
     inputs:
@@ -420,9 +453,112 @@ async def test_a_step_of_a_kind_that_druks_cannot_run_yet_fails_the_run(runtime)
     run = await wait_for_the_end(runtime.engine, await watch.start(subject=product))
 
     assert run.failure == (
-        "The step 'watch' of the workflow 'run_peers.watch_product' did not run. Druks cannot "
-        "run this kind of step yet."
+        "The step 'confirm' of the workflow 'run_peers.watch_product' did not run. Druks "
+        "cannot run this kind of step yet."
     )
+
+
+async def start_pricing(runtime, repo, **inputs):
+    """Start ``price_peer`` for a new Peer, and give the row and the ended run."""
+    price = get_workflow("run_peers.price_peer")
+    peer = await add_row(runtime.engine, price.subject, repo=repo)
+    run_id = await price.start(inputs, subject=peer)
+    return peer, await wait_for_the_end(runtime.engine, run_id)
+
+
+async def test_a_step_fills_its_value_outputs_with_their_types_and_the_next_step_reads_them(
+    runtime, box
+):
+    box.script = AsyncMock(return_value=printing({}))
+
+    _peer, run = await start_pricing(
+        runtime, "getdruks/price", amount=12, currency="usd", tags=["new", "big"], is_public=True
+    )
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    # The step ``total`` has no script, so the first box is the box of ``publish``.
+    publish, _close = box.script.await_args_list
+    given = json.loads(publish.kwargs["stdin"])
+    assert given["record"]["stars"] == 12
+    # ``code`` has a value and no type, so it is a text.
+    assert {name: given["workflow"][name] for name in ("price", "stars", "code", "labels")} == {
+        "price": "12 USD",
+        "stars": 12,
+        "code": "12",
+        "labels": ["new", "big"],
+    }
+    assert "rank" not in given["workflow"]
+    assert await get_result(runtime.engine, run.id) == {"price": "12 USD"}
+
+
+async def test_a_value_of_a_wrong_type_fails_the_run_and_names_the_step_and_the_output(runtime):
+    _peer, run = await start_pricing(runtime, "getdruks/rank", amount=1, rating="high")
+
+    assert (run.state, run.failure) == (
+        RunState.FAILED,
+        "The step 'total' of the workflow 'run_peers.price_peer' filled a value that does not "
+        "fit its output: rank.int: Input should be a valid integer, unable to parse string as "
+        "an integer; rank.float: Input should be a valid number, unable to parse string as a "
+        "number. Correct the 'value' of the output, or its type.",
+    )
+
+
+async def test_an_empty_value_of_an_output_that_is_not_optional_fails_the_run(runtime):
+    _peer, run = await start_pricing(runtime, "getdruks/no-amount", currency="usd")
+
+    assert (run.state, run.failure) == (
+        RunState.FAILED,
+        "The step 'total' of the workflow 'run_peers.price_peer' filled a value that does not "
+        "fit its output: stars: Field required. Correct the 'value' of the output, or its type.",
+    )
+
+
+async def test_a_step_with_an_empty_need_is_skipped_and_the_step_below_runs(runtime, box):
+    box.script = AsyncMock(return_value=printing({}))
+
+    peer, run = await start_pricing(runtime, "getdruks/skip", amount=5)
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    async with get_session(runtime.engine) as session:
+        lines = await session.scalars(
+            select(Event.payload["summary"].astext).where(
+                Event.type == "step.skipped", Event.subject_id == str(peer.id)
+            )
+        )
+        assert lines.all() == ["publish"]
+    # The one box is the box of ``close``, and ``publish`` gave the run no answer.
+    assert box.script.await_count == 1
+
+
+async def test_a_need_reads_the_field_of_the_row_when_the_run_has_no_value_for_it(runtime, box):
+    rate = get_workflow("run_peers.rate_peer")
+    peer = await add_row(runtime.engine, rate.subject, repo="getdruks/rate", stars=3)
+    box.script = AsyncMock(return_value=printing({}))
+
+    await wait_for_the_end(runtime.engine, await rate.start(subject=peer))
+
+    assert [call.args[0] for call in box.script.await_args_list] == [["bash", "-c", "true"]] * 2
+
+
+async def test_a_need_that_names_a_fact_of_the_run_never_skips_its_step(runtime, box):
+    rate = get_workflow("run_peers.rate_peer")
+    peer = await add_row(runtime.engine, rate.subject, repo="getdruks/stamp")
+    box.script = AsyncMock(return_value=printing({}))
+
+    await wait_for_the_end(runtime.engine, await rate.start(subject=peer))
+
+    # ``rate`` needs the empty ``stars``, and ``stamp`` needs ``started_at``.
+    assert box.script.await_count == 1
+
+
+async def test_a_need_that_is_false_skips_the_step_and_the_number_0_does_not(runtime, box):
+    box.script = AsyncMock(return_value=printing({}))
+
+    await start_pricing(runtime, "getdruks/false", amount=5, is_public=False)
+    skipped = box.script.await_count
+    await start_pricing(runtime, "getdruks/zero", amount=0, is_public=True)
+
+    assert (skipped, box.script.await_count - skipped) == (1, 2)
 
 
 async def test_a_run_that_a_chat_starts_reports_the_outputs_of_the_workflow_there(runtime, box):
