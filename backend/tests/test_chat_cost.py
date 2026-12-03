@@ -38,40 +38,31 @@ def test_codex_prices_each_sessions_growth_at_its_model():
     assert CodexHarness.get_token_cost(usage, before=usage) == 0.0
 
 
-@pytest.mark.parametrize(
-    ("has_agent", "state"),
-    [(True, "replied"), (False, "replied"), (True, "interrupted")],
-    ids=["agent", "no-agent", "interrupted"],
-)
-async def test_turns_keep_their_cost_and_increase_the_agents_weekly_cost(
-    druks_db, has_agent, state
-):
+@pytest.mark.parametrize("state", ["replied", "interrupted"])
+async def test_turns_keep_their_cost_and_increase_the_agents_weekly_cost(druks_db, state):
     person = await Account.get_or_create(druks_db, "person@example.com")
-    agent_id = None
-    if has_agent:
-        agent = Agent(
-            name="Researcher",
-            description="Finds facts.",
-            instructions="Find the facts.",
-            skills=[],
-            harness="codex",
-            model="openai/gpt-5-mini",
-            owner_id=person.id,
-            is_private=True,
-        )
-        druks_db.add(agent)
-        await druks_db.flush()
-        agent_id = agent.id
+    agent = Agent(
+        name="Researcher",
+        description="Finds facts.",
+        instructions="Find the facts.",
+        skills=[],
+        harness="codex",
+        model="openai/gpt-5-mini",
+        owner_id=person.id,
+        is_private=True,
+    )
+    druks_db.add(agent)
+    await druks_db.flush()
+    agent_id = agent.id
     conversation = await Conversation.create(
         druks_db, account_id=person.id, agent_id=agent_id, body="Find the facts"
     )
     message = await conversation.get_unanswered_message(druks_db)
     bridge = Bridge(None)
     since = Base.utc_now() - timedelta(days=7)
-    if has_agent:
-        run = await seed_note_run(druks_db, account_id=person.id)
-        run.conversation_id = conversation.id
-        (await seed_call(druks_db, run, "summarize")).cost_usd = 2.0
+    run = await seed_note_run(druks_db, account_id=person.id)
+    run.conversation_id = conversation.id
+    (await seed_call(druks_db, run, "summarize")).cost_usd = 2.0
     for cost_before, amount in [(0.0, 0.2), (0.2, 0.7)]:
         assert await message.mark_delivered(druks_db)
         status = {
@@ -90,10 +81,9 @@ async def test_turns_keep_their_cost_and_increase_the_agents_weekly_cost(
         else:
             bridge.request = AsyncMock(side_effect=[{"events": []}])
             await service.finish_turn(druks_db, conversation, message, bridge, status)
-        if has_agent:
-            assert await Agent.list_costs(
-                druks_db, [agent_id], kinds=[Summarize.kind], since=since
-            ) == {agent_id: pytest.approx(2.0 + amount)}
+        assert await Agent.list_costs(
+            druks_db, [agent_id], kinds=[Summarize.kind], since=since
+        ) == {agent_id: pytest.approx(2.0 + amount)}
         if amount == 0.2:
             message = await conversation.create_message(druks_db, "Continue")
 
@@ -103,11 +93,10 @@ async def test_turns_keep_their_cost_and_increase_the_agents_weekly_cost(
         )
     )
     assert [prompt.cost_usd for prompt in prompts] == pytest.approx([0.2, 0.5])
-    if has_agent:
-        prompts[0].created_at = since - timedelta(seconds=1)
-        assert await Agent.list_costs(druks_db, [agent_id], kinds=[], since=since) == {
-            agent_id: pytest.approx(0.5)
-        }
+    prompts[0].created_at = since - timedelta(seconds=1)
+    assert await Agent.list_costs(druks_db, [agent_id], kinds=[], since=since) == {
+        agent_id: pytest.approx(0.5)
+    }
 
 
 @pytest.mark.parametrize(

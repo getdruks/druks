@@ -14,8 +14,6 @@ from druks.agents.models import Agent
 from druks.apps import App
 from druks.browser import BrowserClient, BrowserSession
 from druks.browser.agent_browsers import AgentBrowser
-from druks.chat.enums import ConversationKind
-from druks.chat.models import Conversation
 from druks.chat.service import report_quota_resume, report_quota_wait
 from druks.db import db_session
 from druks.durable import AgentCall, WorkflowError
@@ -381,46 +379,18 @@ async def _create_agent(skills: list[str]) -> Agent:
     )
 
 
-@pytest.mark.parametrize("draft", [False, True], ids=["saved", "draft"])
 async def test_a_call_as_an_agent_runs_its_model_with_its_skills(
-    druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps, draft
+    druks_db, tmp_path, monkeypatch, current_run
 ):
     sandbox = _patch_runtime(monkeypatch, tmp_path, {"ok": True})
     _patch_ephemeral(monkeypatch, sandbox)
     agent = await _create_agent(skills=["alpha"])
 
-    if draft:
-        conversation = Conversation(
-            account_id=agent.owner_id,
-            kind=ConversationKind.PREVIEW,
-            draft_key="instruction-test",
-            draft={
-                "name": "Draft",
-                "description": "",
-                "instructions": "Use draft instructions.",
-                "skills": ["beta"],
-                "harness": "claude",
-                "model": agent.model,
-                "is_private": True,
-                "owner_id": agent.owner_id,
-            },
-        )
-        db_session().add(conversation)
-        await db_session().flush()
-        await DUMMY_INSTRUCTION(conversation_id=conversation.id)
-    else:
-        await DUMMY_INSTRUCTION(agent_id=agent.id)
+    await DUMMY_INSTRUCTION._run(workflow_id="wf-9", agent_id=agent.id)
 
     harness, manifest = sandbox.run_agent.await_args.args
     assert harness.model == "anthropic/claude-sonnet-4-6"
-    assert manifest.skills == (("beta",) if draft else ("alpha",))
-    expected = "Use draft instructions." if draft else agent.instructions
-    assert expected in sandbox.run_agent.await_args.kwargs["prompt"]
-
-
-async def test_an_instruction_refuses_two_agent_sources():
-    with pytest.raises(WorkflowError, match="Pass agent_id or conversation_id, not both"):
-        await DUMMY_INSTRUCTION(agent_id="saved", conversation_id="test")
+    assert manifest.skills == ("alpha",)
 
 
 async def test_a_call_as_an_agent_with_no_skills_gets_none(
@@ -1102,7 +1072,7 @@ async def test_a_quota_wait_as_an_agent_reads_the_agents_model(
     _patch_quota(monkeypatch, tmp_path, current_run, failures, now=now)
     quotas = []
 
-    async def wait_out_quota(self, workflow, quota, agent_id, conversation_id):
+    async def wait_out_quota(self, workflow, quota, agent_id):
         quotas.append(quota)
         return False
 

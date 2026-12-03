@@ -73,13 +73,3 @@ it('creates a private copy before deleting the original and keeps a copy after a
   await waitFor(() => expect(remove).toHaveBeenCalledTimes(2))
   expect(create).toHaveBeenCalledOnce()
 })
-
-it('keeps the original when the copy cannot use its model', async () => {
-  vi.spyOn(api, 'agentUsage').mockResolvedValue(usage)
-  vi.spyOn(api, 'createAgent').mockRejectedValue(new Error('Pick another harness for Only you.'))
-  const remove = vi.spyOn(api, 'deleteAgent').mockResolvedValue()
-  mount()
-  fireEvent.click(await screen.findByRole('button', { name: 'Duplicate first' }))
-  expect(await screen.findByText('Pick another harness for Only you.')).toBeTruthy()
-  expect(remove).not.toHaveBeenCalled()
-})

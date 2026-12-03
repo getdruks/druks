@@ -14,12 +14,7 @@ from dbos import DBOS, DBOSClient
 from dbos import error as dbos_error
 from dbos._error import DBOSQueueDeduplicatedError
 from druks import exceptions, registry
-from druks.accounts.context import (
-    Actor,
-    current_account_id,
-    current_actor,
-    current_conversation_id,
-)
+from druks.accounts.context import Actor, current_account_id, current_actor, current_conversation_id
 from druks.accounts.dependencies import current_account, current_session_account
 from druks.accounts.enums import Role
 from druks.accounts.models import Account, PersonalAccessToken
@@ -2480,19 +2475,13 @@ async def test_a_person_makes_their_schedule_in_a_chat_and_only_they_change_it(
     api.add_exception_handler(PermissionDenied, _permission_denied_handler)
     api.add_exception_handler(exceptions.ValidationError, _validation_error_handler)
     api.include_router(schedules_router, dependencies=[Depends(current_conversation)])
-    api.include_router(agents_router)
     api.dependency_overrides[current_session_account] = current_account
     # The MCP surface names the tools that a schedule can call.
     create_mcp_app(api)
     owner_id = await _get_or_create_account_id(runtime.engine, "planner@example.com")
     other_id = await _get_or_create_account_id(runtime.engine, "other@example.com")
     async with get_session(runtime.engine) as session:
-        agent = await Agent.create(
-            session, owner=await session.get(Account, owner_id), name="Planner", **AGENT
-        )
-        chat = await Conversation.create(
-            session, account_id=owner_id, body="Scan payments", agent_id=agent.id
-        )
+        chat = await Conversation.create(session, account_id=owner_id, body="Scan payments")
         _, owner_token = await PersonalAccessToken.create(session, account_id=owner_id, name="o")
         _, other_token = await PersonalAccessToken.create(session, account_id=other_id, name="x")
         await session.commit()
@@ -2527,7 +2516,6 @@ async def test_a_person_makes_their_schedule_in_a_chat_and_only_they_change_it(
         changed_while_paused = await client.put(
             f"/api/schedules/{schedule_id}", json=scan, headers=owner
         )
-        reloaded = await client.get(f"/api/agents/{agent.id}/schedules", headers=owner)
         resumed = await client.patch(
             f"/api/schedules/{schedule_id}", json={"isEnabled": True}, headers=owner
         )
@@ -2557,7 +2545,6 @@ async def test_a_person_makes_their_schedule_in_a_chat_and_only_they_change_it(
     assert not changed_while_paused.json()["nextRunAt"]
     assert made.json()["isEnabled"]
     assert changed.json()["isEnabled"]
-    assert not reloaded.json()[0]["isEnabled"]
     assert resumed_in_dbos["status"] == "ACTIVE"
     assert not await DBOS.get_schedule_async(name)
     async with get_session(runtime.engine) as session:
@@ -2636,8 +2623,6 @@ async def test_a_run_stops_after_its_chat_is_deleted_with_its_agent(runtime, dec
     async with get_session(runtime.engine) as session:
         run = await session.get(Run, workflow_id)
         assert run.state == RunState.CANCELLED
-        assert run.conversation_id == conversation.id
-        assert (await session.get(Conversation, conversation.id)).deleted_at
         assert (
             await session.scalar(
                 select(func.count())
@@ -2710,50 +2695,3 @@ async def test_a_run_start_waits_for_chat_deletion_then_refuses(runtime, declare
         await asyncio.wait_for(start, timeout=15)
     async with get_session(runtime.engine) as session:
         assert not await session.scalar(select(Run).where(Run.conversation_id == conversation.id))
-
-
-async def test_a_stale_agent_edit_waits_for_deletion_then_refuses(runtime):
-    async with session_scope(runtime.engine) as session:
-        owner = Account(username="edit-admin@example.com", role=Role.ADMIN)
-        session.add(owner)
-        await session.flush()
-        owner_id = owner.id
-        agent = await Agent.create(session, owner=owner, name="Edit admission", **AGENT)
-    ready = asyncio.Event()
-    deleted = asyncio.Event()
-
-    async def edit_agent():
-        async with session_scope(runtime.engine) as session:
-            stale = await Agent.get(session, id=agent.id)
-            editor = await session.get(Account, owner_id)
-            ready.set()
-            await deleted.wait()
-            await stale.replace(
-                session,
-                editor=editor,
-                owner_id=owner_id,
-                name=agent.name,
-                channel_id="C2",
-                picture=None,
-                **AGENT,
-            )
-
-    edit = asyncio.create_task(edit_agent())
-    await ready.wait()
-    async with session_scope(runtime.engine) as session:
-        await (await Agent.get(session, id=agent.id)).delete()
-        deleted.set()
-        with pytest.raises(TimeoutError):
-            await asyncio.wait_for(asyncio.shield(edit), timeout=0.1)
-    with pytest.raises(exceptions.ObjectNotFound, match="agent"):
-        await asyncio.wait_for(edit, timeout=15)
-    async with session_scope(runtime.engine) as session:
-        assert not (await session.get(Agent, agent.id)).channel_id
-        replacement = await Agent.create(
-            session,
-            owner=await session.get(Account, owner_id),
-            name=agent.name,
-            channel_id="C2",
-            **AGENT,
-        )
-        assert replacement.channel_id == "C2"

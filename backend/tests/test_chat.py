@@ -1109,7 +1109,11 @@ async def test_a_web_reply_keeps_its_question_apart_from_the_agent_s_text(
     await record_question(conversation, message, question=QUESTION)
 
     await service.finish_turn(
-        druks_db, conversation, message, Bridge(None), {"status": status, "archivePath": ""}
+        druks_db,
+        conversation,
+        message,
+        Bridge(None),
+        {"status": status, "archivePath": "", "cost": 0, "costBefore": 0, "usage": {}},
     )
 
     reply = (await list_messages(druks_db, conversation))[-1]
@@ -1249,7 +1253,11 @@ async def test_a_stopped_or_held_turn_sends_no_form(
     await record_question(slack_conversation, message, question=FORM)
 
     await service.finish_turn(
-        druks_db, slack_conversation, message, Bridge(None), {"status": status, "archivePath": ""}
+        druks_db,
+        slack_conversation,
+        message,
+        Bridge(None),
+        {"status": status, "archivePath": "", "cost": 0, "costBefore": 0, "usage": {}},
     )
 
     assert (await list_messages(druks_db, slack_conversation))[-1].body == reply[0]
@@ -3579,7 +3587,7 @@ async def test_a_task_run_does_the_task_as_the_chats_agent(druks_db, monkeypatch
         "answer": "The blue kettle costs 40 euros.",
     }
     kwargs = run_instruction.await_args.kwargs
-    assert (kwargs["conversation_id"], kwargs["instruction"]) == (
-        conversation.id,
+    assert (kwargs["agent_id"], kwargs["instruction"]) == (
+        agent.id,
         "Get the price of the blue kettle.",
     )

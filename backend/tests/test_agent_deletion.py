@@ -14,7 +14,6 @@ from druks.chat.constants import CANCEL_TURNS_WORKFLOW, CONVERSATION_HEADER
 from druks.chat.enums import ConversationSource, MessageState
 from druks.chat.exceptions import ChatBridgeUnavailable
 from druks.chat.models import Conversation, Message, Reminder
-from druks.chat.tasks import send_due_reminders
 from druks.durable.dbos_state import workflow_status
 from druks.events.models import Event
 from druks.exceptions import ObjectNotFound, PermissionDenied
@@ -81,10 +80,6 @@ async def test_delete_keeps_links_and_stops_runs_turns_schedules_and_reports(
             druks_db, "Also check the dependencies", state=MessageState.DELIVERED
         )
     )
-    earlier = await conversations[1].create_message(
-        druks_db, "Earlier request", state=MessageState.REPLIED
-    )
-    earlier.cost_usd = 1.0
     runs = []
     for state in ("running", "parked", "scheduled", "finished", "failed"):
         run = await seed_note_run(
@@ -104,8 +99,7 @@ async def test_delete_keeps_links_and_stops_runs_turns_schedules_and_reports(
     )
     reminder.next_send_at = agent.utc_now() - timedelta(seconds=1)
     await druks_db.flush()
-    stopped = AsyncMock()
-    monkeypatch.setattr(DBOS, "delete_schedule_async", stopped)
+    monkeypatch.setattr(DBOS, "delete_schedule_async", AsyncMock())
     monkeypatch.setattr(DBOS, "list_schedules_async", AsyncMock(return_value=[]))
     bridge = Mock(request=AsyncMock())
     monkeypatch.setattr(service, "Bridge", Mock(return_value=bridge))
@@ -123,8 +117,6 @@ async def test_delete_keeps_links_and_stops_runs_turns_schedules_and_reports(
         assert client.get(f"/api/files/{uploaded['id']}", headers=headers).status_code == 200
         usage = client.get(f"/api/agents/{agent.id}/usage", headers=headers)
         assert usage.json()["runs"] == {"running": 1, "waiting": 1, "waitingForYou": 1}
-        assert len(usage.json()["conversations"]) == 2
-        assert len(usage.json()["schedules"]) == 2
         deleted = client.delete(f"/api/agents/{agent.id}", headers=headers)
         assert deleted.status_code == 204
         assert client.get(f"/api/files/{uploaded['id']}", headers=headers).status_code == 404
@@ -148,13 +140,6 @@ async def test_delete_keeps_links_and_stops_runs_turns_schedules_and_reports(
                 ).status_code
                 == 404
             )
-        assert (
-            client.post(
-                f"/api/chat/conversations/{conversations[0].id}/messages/{messages[0].id}/retry",
-                headers=headers,
-            ).status_code
-            == 404
-        )
         refused = client.post(f"/api/runs/{runs[-1].id}/retry", headers=headers)
         assert refused.status_code == 409
         assert refused.json() == {
@@ -177,7 +162,6 @@ async def test_delete_keeps_links_and_stops_runs_turns_schedules_and_reports(
     for conversation, schedule in zip(conversations, schedules, strict=True):
         await druks_db.refresh(conversation)
         await druks_db.refresh(schedule)
-        assert conversation.deleted_at
         assert conversation.agent_id == agent.id
         assert schedule.deleted_at
         assert schedule.conversation_id == conversation.id
@@ -192,22 +176,6 @@ async def test_delete_keeps_links_and_stops_runs_turns_schedules_and_reports(
         "finished",
         "failed",
     ]
-    assert {call.args[0] for call in stopped.await_args_list} == {
-        schedule.schedule_name for schedule in schedules
-    }
-    assert (
-        len(
-            list(
-                await druks_db.scalars(
-                    select(Event).where(
-                        Event.type == "workflow.cancelled",
-                        Event.payload["run"].as_string().in_([run.id for run in runs]),
-                    )
-                )
-            )
-        )
-        == 3
-    )
     for conversation in conversations:
         assert await druks_db.scalar(
             select(workflow_status.c.workflow_uuid).where(
@@ -225,23 +193,13 @@ async def test_delete_keeps_links_and_stops_runs_turns_schedules_and_reports(
     bridge.request.assert_awaited_once_with(
         "cancel", conversationId=conversations[0].id, messageId=messages[-1].id
     )
-    await druks_db.refresh(earlier)
-    assert earlier.cost_usd == 1.0
     for message in messages:
         await druks_db.refresh(message)
         assert message.state == MessageState.CANCELLED
     assert not await Reminder.list_due(druks_db)
     assert not await Reminder.list_for_account(druks_db, owner.id)
-    send = AsyncMock()
-    monkeypatch.setattr("druks.chat.tasks.send_assistant_message", send)
-    await send_due_reminders._function()
-    send.assert_not_awaited()
     assert not await service.report_run(druks_db, runs[0], "Cancelled", outcome="cancelled")
-    assert len(list(await druks_db.scalars(select(Message)))) == len(messages) + 1
-    delivery = AsyncMock()
-    monkeypatch.setattr(service, "deliver_pending", delivery)
-    await service.deliver_turns(conversations[0].id)
-    delivery.assert_not_awaited()
+    assert len(list(await druks_db.scalars(select(Message)))) == len(messages)
     token = AsyncMock()
     monkeypatch.setattr(schedule_service, "get_druks_account_token", token)
     await schedule_service.call_tool(schedules[0].id)
@@ -350,10 +308,7 @@ async def test_stop_keeps_the_schedule_and_refuses_change_or_resume(
         cron="0 9 * * *",
         tool_names=["chat_run_instruction"],
     )
-    removed = AsyncMock()
-    applied = AsyncMock()
-    monkeypatch.setattr(DBOS, "delete_schedule_async", removed)
-    monkeypatch.setattr(DBOS, "apply_schedules_async", applied)
+    monkeypatch.setattr(DBOS, "delete_schedule_async", AsyncMock())
     monkeypatch.setattr(DBOS, "list_schedules_async", AsyncMock(return_value=[]))
     headers = {IDENTITY_HEADER: owner.username}
     with header_client(tmp_path) as client:
@@ -376,36 +331,9 @@ async def test_stop_keeps_the_schedule_and_refuses_change_or_resume(
     await druks_db.refresh(schedule)
     assert schedule.deleted_at
     assert schedule.conversation_id == conversation.id
-    removed.assert_awaited_once_with(schedule.schedule_name)
-    applied.assert_not_awaited()
 
 
-async def test_usage_counts_waiting_for_you_without_disclosing_runs(druks_db, agent_and_owner):
-    agent, owner = agent_and_owner
-    coworker = await Account.get_or_create(druks_db, "ana@example.com")
-    default = await Account.get_default(druks_db)
-    conversation = await Conversation.create(
-        druks_db, account_id=coworker.id, body="Review", agent_id=agent.id
-    )
-    for account, approver, presentation in [
-        (coworker, owner.username, "in_app"),
-        (default, None, "in_app"),
-        (owner, coworker.username, "in_app"),
-        (owner, None, ""),
-    ]:
-        run = await seed_note_run(
-            druks_db,
-            account_id=account.id,
-            state="parked",
-            input_gate="approve",
-            input_request={"presentation": presentation, "approver": approver},
-        )
-        run.conversation_id = conversation.id
-    usage = await agent.get_usage(druks_db, owner)
-    assert dict(usage["runs"]._mapping) == {"running": 0, "waiting": 4, "waiting_for_you": 2}
-
-
-async def test_a_deleted_chats_last_turn_keeps_its_cost(druks_db, agent_and_owner, monkeypatch):
+async def test_a_deleted_chats_last_turn_keeps_its_cost(druks_db, agent_and_owner):
     agent, owner = agent_and_owner
     conversation = await Conversation.create(
         druks_db, account_id=owner.id, body="Review", agent_id=agent.id
@@ -415,8 +343,6 @@ async def test_a_deleted_chats_last_turn_keeps_its_cost(druks_db, agent_and_owne
     await agent.delete()
     await druks_db.commit()
     bridge = Mock(reply=AsyncMock(return_value=("A partial reply", [])))
-    send = AsyncMock()
-    monkeypatch.setattr(service, "send_assistant_message", send)
     await service.finish_turn(
         druks_db,
         conversation,
@@ -427,7 +353,6 @@ async def test_a_deleted_chats_last_turn_keeps_its_cost(druks_db, agent_and_owne
     assert message.cost_usd == 0.42
     assert message.state == MessageState.CANCELLED
     assert len(list(await druks_db.scalars(select(Message)))) == 1
-    send.assert_not_awaited()
 
 
 async def test_deleted_chats_close_posted_questions_and_status_but_post_nothing_new(

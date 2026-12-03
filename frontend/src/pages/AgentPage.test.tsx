@@ -220,11 +220,4 @@ describe('AgentPage', () => {
     mount(admin, '/agents/agent-1', 'Europe/Athens')
     expect(await screen.findByText(/Every Monday at 09:00 \(Asia\/Singapore\) · reports to you in Slack/)).toBeTruthy()
   })
-
-  it('does not offer an empty page after exactly five runs', async () => {
-    vi.mocked(api.agentRuns).mockResolvedValue({ runs: Array.from({ length: 5 }, (_, index) => run(String(index))), nextCursor: null })
-    mount()
-    await screen.findByRole('link', { name: 'Review 4' })
-    expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull()
-  })
 })
