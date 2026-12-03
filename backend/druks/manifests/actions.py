@@ -1,5 +1,7 @@
-"""The actions that Druks makes for the records of an App file. Each action is a route
-under ``/api/<app>/actions`` and a tool for agents."""
+"""The actions that Druks makes for the records and the workflows of an App file, and
+for each Workflow file. Each action is a route and a tool for agents. The actions of an
+App file are under ``/api/<app>/actions``, and the start of a Workflow file is under
+``/api/workflows``."""
 
 import json
 import sys
@@ -12,9 +14,10 @@ from sqlalchemy import Table, delete, insert, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from druks import models
+from druks import models, registry
 from druks.api.dependencies import SessionDep
 from druks.apps import App
+from druks.workflows import Workflow
 
 from . import loader, schemas
 
@@ -71,7 +74,20 @@ def get_routes(app: type[App], manifest: schemas.App) -> APIRouter:
             declare_remove(router, app, record, records)
     for workflow in manifest.workflows:
         if workflow.runs.on_demand and workflow.record not in signed_in:
-            declare_start(router, app, workflow, records)
+            started = app.workflows.get(f"{app.name}.{workflow.name}")
+            declare_start(router, started, workflow, records)
+    return router
+
+
+def get_workflow_routes() -> APIRouter:
+    """The start of each Workflow file that runs ``onDemand``. A Workflow file belongs to
+    no app, so each account that is signed in can start it."""
+    router = APIRouter(prefix="/api")
+    for started in registry.workflow_registry.all():
+        # A class of Python that names no app is in the registry too, and it has no file.
+        manifest = vars(started).get("manifest")
+        if manifest and manifest.runs.on_demand:
+            declare_start(router, started, manifest, {})
     return router
 
 
@@ -262,15 +278,17 @@ def declare_remove(
 
 def declare_start(
     router: APIRouter,
-    app: type[App],
-    workflow: schemas.AppWorkflow,
+    started: type[Workflow],
+    workflow: schemas.AppWorkflow | schemas.Workflow,
     records: dict[str, schemas.Record],
 ) -> None:
-    """Declare on ``router`` the route that starts a run of ``workflow``, on one row of
-    its record when it has one. The body holds the inputs of the workflow. An input that
-    the call leaves out takes its ``default``. An input named like a field of the record
-    is never required and takes no default, because the row has that field. The start
-    does not write an input to the row.
+    """Declare on ``router`` the route that starts a run of ``started``, the class of
+    ``workflow``, on one row of its record when it has one. The text of the tool is the
+    ``description`` of a Workflow file, and a workflow of an App file has none. The body
+    holds the inputs of the workflow. An input that the call leaves out takes its
+    ``default``. An input named like a field of the record is never required and takes
+    no default, because the row has that field. The start does not write an input to the
+    row.
 
     A ``needs`` of the workflow names an input or a field, also through a link, such as
     ``product.profile``. Before the start, Druks reads each one: the input of the call,
@@ -278,8 +296,9 @@ def declare_start(
     starts. Druks gives ``started_at`` and ``since`` to the run, so a start does not
     read them. A row with a live run of the workflow gets no second run: the start
     answers the id of the live run."""
-    module = sys.modules[f"{app.package}.manifest"]
-    started = app.workflows.get(f"{app.name}.{workflow.name}")
+    # The class of a workflow of an App file is in the module of the tables of its app.
+    # A Workflow file has no table, so the start reads nothing from its module.
+    module = sys.modules[started.__module__]
     record = records[workflow.record] if workflow.record else None
     fields = record.fields if record else []
     field_names = {field.name for field in fields}
@@ -391,7 +410,7 @@ def declare_start(
 
         path = f"/workflows/{workflow.name}/start"
 
-    start.__doc__ = (
+    start.__doc__ = workflow.description or (
         f"Start {workflow.name} on a {record.name}." if record else f"Start {workflow.name}."
     )
     if workflow.inputs:
@@ -401,7 +420,8 @@ def declare_start(
         start,
         methods=["POST"],
         status_code=status.HTTP_202_ACCEPTED,
-        operation_id=f"start_{workflow.name}",
+        # A Workflow file has hyphens in its name, and the name of a tool has none.
+        operation_id=f"start_{workflow.name.replace('-', '_')}",
         tags=["agent"],
     )
 
