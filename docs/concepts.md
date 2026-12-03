@@ -304,6 +304,7 @@ capability manifests expose presence, never secret values.
 
 Druks injects enabled MCP servers through the selected harness. A call receives
 the enabled skills it requests, or every enabled skill when it requests none.
+An instruction that lists its skills receives exactly those.
 A workspace can also require an MCP server and name its vault row. Each MCP
 credential is a sandbox entry that the Druks issuer answers, so no token
 enters the sandbox environment.

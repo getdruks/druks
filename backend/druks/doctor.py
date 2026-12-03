@@ -30,6 +30,7 @@ from .registry import (
     _ROLES,
     autodiscover,
     iter_apps,
+    iter_instructions,
     iter_workflows,
     service_registry,
     webhook_registry,
@@ -42,6 +43,7 @@ from .secrets.enums import SecretKind
 from .secrets.models import VaultSecret
 from .services import Service, ServiceNotConnectedError
 from .settings import Settings, configure_settings, load_settings
+from .skills.models import Skill
 from .user_settings.reads import list_live_choices
 from .webhooks.base import Webhook
 from .workflows import Workflow, _Task
@@ -566,6 +568,24 @@ async def check_apps(settings: Settings) -> list[CheckResult]:
         return results
 
 
+async def check_skills(settings: Settings) -> CheckResult:
+    """Each instruction that lists a skill that no admin added."""
+    async with _check_engine(settings) as engine, session_scope(engine) as session:
+        added = await Skill.installed_names(session)
+    absent = []
+    for instruction in iter_instructions():
+        if missing := sorted(set(instruction.skills or ()) - added):
+            absent.append(f"{instruction.id} ({', '.join(missing)})")
+    if absent:
+        return CheckResult(
+            name="skills",
+            ok=False,
+            pending=True,
+            detail=f"not added: {'; '.join(absent)}. Add them in Settings → Skills.",
+        )
+    return CheckResult(name="skills", ok=True, detail="each listed skill is added")
+
+
 async def _run_app_check(app_name: str, check) -> CheckResult:
     """A check that raises, or returns no ``CheckResult``, becomes a failing
     result."""
@@ -598,6 +618,7 @@ CHECKS = (
     check_drukbox,
     check_capability_modules,
     check_apps,
+    check_skills,
     check_declared_sandboxes,
 )
 
