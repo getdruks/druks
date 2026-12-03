@@ -305,7 +305,18 @@ async def test_preview_cost_and_work_stay_out_of_agent_reads(druks_db, editor, c
     message = await conversation.get_unanswered_message(druks_db)
     assert await message.mark_delivered(druks_db)
     bridge = Bridge(None)
-    bridge.events = AsyncMock(return_value=[])
+    events = [
+        {
+            "sequence": sequence,
+            "messageId": message.id,
+            "notification": {
+                "sessionId": "session",
+                "update": {"sessionUpdate": "usage_update", "used": 100, "size": 200_000},
+            },
+        }
+        for sequence in (1, 2)
+    ]
+    bridge.events = AsyncMock(side_effect=[events[:1], events[1:], events, []])
     status = {
         "harness": "claude",
         "messageId": message.id,
