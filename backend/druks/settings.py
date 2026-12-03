@@ -293,6 +293,9 @@ class Sandbox(BaseModel):
     # The drukbox control plane. An empty service_url turns sandbox execution off.
     service_url: str = ""
     service_token: SecretStr = SecretStr("")
+    # The provider that every box and template of this installation runs on, unless a
+    # sandbox names its own. Empty → drukbox decides.
+    provider: str = ""
     # Empty → drukbox decides.
     image: str = ""
     # The issuer base URL the secrets exchange dials: the web process on the

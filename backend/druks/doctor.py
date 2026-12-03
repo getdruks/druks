@@ -328,7 +328,12 @@ async def check_drukbox(settings: Settings) -> CheckResult:
     finally:
         await api.aclose()
     if report.ok:
-        return CheckResult(name="drukbox", ok=True, detail=f"{report.active_provider} ok")
+        detail = f"{report.active_provider} ok"
+        provider = settings.sandbox.provider
+        if provider and provider != report.active_provider:
+            # Drukbox probes its default provider, which is not the one that the boxes use.
+            detail += f"; boxes run on {provider}, from [sandbox].provider"
+        return CheckResult(name="drukbox", ok=True, detail=detail)
     failed_check = next(check for check in report.checks if check.status != "ok")
     detail = f"{failed_check.name}: {failed_check.detail}"
     if failed_check.hint:
@@ -365,7 +370,9 @@ async def check_declared_sandboxes(settings: Settings) -> CheckResult | list[Che
         name = f"sandbox:{setup_script_hash[:12]}"
         detail = f"{sandbox.setup}; hash {setup_script_hash}"
         try:
-            template = await sandbox_client.get_template(setup_script_hash=setup_script_hash)
+            template = await sandbox_client.get_template(
+                provider=sandbox.provider, setup_script_hash=setup_script_hash
+            )
         except TemplateNotFound:
             result = CheckResult(
                 name=name,

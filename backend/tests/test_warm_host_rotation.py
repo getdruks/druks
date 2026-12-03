@@ -51,6 +51,7 @@ class _FakeSandboxClient:
         self,
         *,
         idempotency_key: str,
+        provider: str | None,
         secrets: dict[str, Secret],
         template: str | None,
         identity: object = None,

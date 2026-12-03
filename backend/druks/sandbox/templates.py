@@ -62,7 +62,9 @@ async def wait_for_build(sandbox: Sandbox, template: SandboxTemplate) -> Sandbox
     while template.status == "building":
         await asyncio.sleep(_TEMPLATE_POLL_SECONDS)
         template = await sandbox_client.get_template(
-            base_image=base_image, setup_script_hash=sandbox.setup_script_hash
+            provider=sandbox.provider,
+            base_image=base_image,
+            setup_script_hash=sandbox.setup_script_hash,
         )
     return template
 
@@ -88,7 +90,7 @@ async def get_template_id(sandbox: Sandbox, *, wait: bool = True) -> str:
     base_image = sandbox.get_base_image()
     try:
         template = await sandbox_client.get_template(
-            base_image=base_image, setup_script_hash=setup_script_hash
+            provider=sandbox.provider, base_image=base_image, setup_script_hash=setup_script_hash
         )
     except TemplateNotFound as error:
         raise TemplateUnavailable(

@@ -128,6 +128,7 @@ def _stub_acquire_settings(
     tmp_path: Path,
     *,
     sandbox_image: str,
+    sandbox_provider: str = "",
 ):
     create_calls: list[dict[str, object]] = []
 
@@ -159,7 +160,9 @@ def _stub_acquire_settings(
             "_S",
             (),
             {
-                "sandbox": type("_Sandbox", (), {"image": sandbox_image})(),
+                "sandbox": type(
+                    "_Sandbox", (), {"image": sandbox_image, "provider": sandbox_provider}
+                )(),
                 "sandbox_keys_dir": tmp_path,
             },
         )(),
@@ -187,6 +190,30 @@ async def test_acquire_sends_the_installation_image(
     async with sc.acquire(idempotency_key="op"):
         pass
     assert calls[0]["image"] == expected
+
+
+@pytest.mark.parametrize(
+    ("setting", "requested", "expected"),
+    [
+        ("exe", None, "exe"),
+        ("", None, None),
+        ("exe", "docker", "docker"),
+    ],
+    ids=["installation_provider", "drukbox_default", "sandbox_provider_wins"],
+)
+async def test_acquire_sends_the_installation_provider(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    setting: str,
+    requested: str | None,
+    expected: str | None,
+):
+    sc, calls = _stub_acquire_settings(
+        monkeypatch, tmp_path, sandbox_image="", sandbox_provider=setting
+    )
+    async with sc.acquire(idempotency_key="op", provider=requested):
+        pass
+    assert calls[0]["provider"] == expected
 
 
 async def test_acquire_persists_private_key_when_returned(
