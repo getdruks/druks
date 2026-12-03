@@ -4,9 +4,10 @@ under ``/api/<app>/actions`` and a tool for agents."""
 import json
 import sys
 from types import ModuleType
+from typing import Annotated
 
 import pydantic
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Body, HTTPException, status
 from sqlalchemy import Table, delete, insert, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -28,8 +29,9 @@ class Edit(pydantic.BaseModel):
 def get_routes(app: type[App], manifest: schemas.App) -> APIRouter:
     """The actions of the App file of ``app``. A record that a workflow of the file works
     on has an add and a remove. A record with ``saves`` has no add, because only its
-    events add rows. A record with an ``editable`` field has an edit. A record with a
-    field typed with a service has no action, because its rows hold a sign-in. A record
+    events add rows. A record with an ``editable`` field has an edit. A workflow that
+    runs ``onDemand`` has a start. A record with a field typed with a service has no
+    action, and a workflow on it has no start, because its rows hold a sign-in. A record
     that lists it has no remove, because the remove would delete those rows too."""
     router = APIRouter(prefix="/actions")
     records = {record.name: record for record in manifest.records}
@@ -67,6 +69,9 @@ def get_routes(app: type[App], manifest: schemas.App) -> APIRouter:
             declare_edit(router, app, record, editable, records)
         if record.name in subjects and not lists_a_sign_in(record):
             declare_remove(router, app, record, records)
+    for workflow in manifest.workflows:
+        if workflow.runs.on_demand and workflow.record not in signed_in:
+            declare_start(router, app, workflow, records)
     return router
 
 
@@ -100,18 +105,20 @@ def declare_add(
             continue
         python_type = loader.value_type(declaration, records)
         same_name = [other for other in entries if other.name == entry.name]
+        default = ...
         if all(other.optional for other in same_name):
-            default = next(
+            python_type = python_type | None
+            file_default = next(
                 (other.default for other in same_name if "default" in other.model_fields_set),
                 None,
             )
             # Pydantic does not convert a default, and the file gives a time as a text.
-            body[entry.name] = (
-                python_type | None,
-                pydantic.TypeAdapter(python_type | None).validate_json(json.dumps(default)),
-            )
-        else:
-            body[entry.name] = (python_type, ...)
+            default = pydantic.TypeAdapter(python_type).validate_json(json.dumps(file_default))
+        if entry.help or declaration.help:
+            python_type = Annotated[
+                python_type, pydantic.Field(description=entry.help or declaration.help)
+            ]
+        body[entry.name] = (python_type, default)
     body_model = loader.create_model(
         f"add_{models.snake_name(record.name)}", body, loader.ManifestInput
     )
@@ -169,12 +176,7 @@ def declare_edit(
     links = [field for field in editable if field.type in records and not field.many]
 
     async def edit(row_id: int, values: body_model, session: SessionDep) -> dict:
-        existing = await session.get(model, row_id)
-        if not existing:
-            raise HTTPException(
-                status.HTTP_404_NOT_FOUND,
-                f"Druks has no {record.name} with the id {row_id}. Give the id of a row.",
-            )
+        existing = await get_row(session, model, record, row_id)
         given = values.model_dump(exclude_unset=True)
         row = given | await get_link_columns(session, module, table, links, records, given)
         old_key = str(existing)
@@ -221,12 +223,7 @@ def declare_remove(
     model = getattr(module, record.name)
 
     async def remove(row_id: int, session: SessionDep) -> None:
-        row = await session.get(model, row_id)
-        if not row:
-            raise HTTPException(
-                status.HTTP_404_NOT_FOUND,
-                f"Druks has no {record.name} with the id {row_id}. Give the id of a row.",
-            )
+        row = await get_row(session, model, record, row_id)
         removed = [(record, [row])]
         # The loop also reads each pair that it adds, so it reaches the rows that a
         # listed row lists.
@@ -263,6 +260,165 @@ def declare_remove(
     )
 
 
+def declare_start(
+    router: APIRouter,
+    app: type[App],
+    workflow: schemas.AppWorkflow,
+    records: dict[str, schemas.Record],
+) -> None:
+    """Declare on ``router`` the route that starts a run of ``workflow``, on one row of
+    its record when it has one. The body holds the inputs of the workflow. An input that
+    the call leaves out takes its ``default``. An input named like a field of the record
+    is never required and takes no default, because the row has that field. The start
+    does not write an input to the row.
+
+    A ``needs`` of the workflow names an input or a field, also through a link, such as
+    ``product.profile``. Before the start, Druks reads each one: the input of the call,
+    or else the field of the row. When one is empty, the start is a 422 and no run
+    starts. Druks gives ``started_at`` and ``since`` to the run, so a start does not
+    read them. A row with a live run of the workflow gets no second run: the start
+    answers the id of the live run."""
+    module = sys.modules[f"{app.package}.manifest"]
+    started = app.workflows.get(f"{app.name}.{workflow.name}")
+    record = records[workflow.record] if workflow.record else None
+    fields = record.fields if record else []
+    field_names = {field.name for field in fields}
+    declarations = {
+        entry.name: schemas.find_declaration(entry, fields) for entry in workflow.inputs
+    }
+    body = {}
+    for entry in workflow.inputs:
+        declaration = declarations[entry.name]
+        python_type = loader.value_type(declaration, records)
+        default = ...
+        if entry.name in field_names:
+            python_type, default = python_type | None, None
+        elif entry.optional:
+            python_type = python_type | None
+            # Pydantic does not convert a default, and the file gives a time as a text.
+            default = pydantic.TypeAdapter(python_type).validate_json(json.dumps(entry.default))
+        if entry.help or declaration.help:
+            python_type = Annotated[
+                python_type, pydantic.Field(description=entry.help or declaration.help)
+            ]
+        body[entry.name] = (python_type, default)
+    body_model = loader.create_model(f"start_{workflow.name}", body, loader.ManifestInput)
+    # A tool call with no arguments sends no body, so a start that requires no input
+    # takes none.
+    body_parameter = (
+        Body()
+        if any(default is ... for _, default in body.values())
+        else Body(default_factory=body_model)
+    )
+    links = [
+        declaration
+        for declaration in declarations.values()
+        if declaration.type in records and not declaration.many
+    ]
+
+    async def read_field(
+        session: AsyncSession, owner: schemas.Record, row_id: int, path: list[str]
+    ):
+        # A link holds the id of a linked row, so the read goes on in that row. A listed
+        # record is no column: its rows link back to the row that lists them.
+        for name in path:
+            field = next(field for field in owner.fields if field.name == name)
+            if field.many and field.type in records:
+                listed = getattr(module, field.type).__table__
+                owner_link = listed.c[f"_{models.snake_name(owner.name)}_id"]
+                return (
+                    await session.scalars(select(listed.c.id).where(owner_link == row_id))
+                ).all()
+            table = getattr(module, owner.name).__table__
+            value = await session.scalar(select(table.c[name]).where(table.c.id == row_id))
+            if field.type not in records or not value:
+                return value
+            owner, row_id = records[field.type], value
+        return row_id
+
+    async def start_run(
+        session: AsyncSession, values: pydantic.BaseModel, row: models.StoredSubject | None
+    ) -> str:
+        inputs = values.model_dump()
+        given = values.model_dump(exclude_none=True)
+        linked = {
+            link.name: await get_linked_row_id(session, module, link, records, given[link.name])
+            for link in links
+            if link.name in given
+        }
+        empty = []
+        for need in workflow.needs:
+            first, *rest = need.split(".")
+            if first in schemas.FACTS:
+                continue
+            value = None
+            if first in linked:
+                value = await read_field(
+                    session, records[declarations[first].type], linked[first], rest
+                )
+            elif first in given:
+                value = given[first]
+            elif row and first in field_names:
+                value = await read_field(session, record, row.id, [first, *rest])
+            # False and 0 are values.
+            # ast-grep-ignore: rule-2
+            if value is None or value in ("", []):
+                empty.append(f"'{need}'")
+        if empty:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                f"The workflow '{workflow.name}' cannot start, because these needs are "
+                f"empty: {', '.join(empty)}. Give each a value in the call"
+                f"{' or in the row' if record else ''}, then start the workflow again.",
+            )
+        return await started.start(inputs, subject=row)
+
+    if record:
+
+        async def start(
+            row_id: int, values: Annotated[body_model, body_parameter], session: SessionDep
+        ) -> str:
+            row = await get_row(session, started.subject, record, row_id)
+            return await start_run(session, values, row)
+
+        path = (
+            f"/records/{models.snake_name(record.name)}/{{row_id}}/workflows/{workflow.name}/start"
+        )
+    else:
+
+        async def start(values: Annotated[body_model, body_parameter], session: SessionDep) -> str:
+            return await start_run(session, values, None)
+
+        path = f"/workflows/{workflow.name}/start"
+
+    start.__doc__ = (
+        f"Start {workflow.name} on a {record.name}." if record else f"Start {workflow.name}."
+    )
+    if workflow.inputs:
+        start.__doc__ += f" Inputs: {', '.join(entry.name for entry in workflow.inputs)}."
+    router.add_api_route(
+        path,
+        start,
+        methods=["POST"],
+        status_code=status.HTTP_202_ACCEPTED,
+        operation_id=f"start_{workflow.name}",
+        tags=["agent"],
+    )
+
+
+async def get_row(
+    session: AsyncSession, model: type[models.Model], record: schemas.Record, row_id: int
+):
+    """The row of ``model`` with the id ``row_id``. An id that names no row is a 404."""
+    row = await session.get(model, row_id)
+    if not row:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND,
+            f"Druks has no {record.name} with the id {row_id}. Give the id of a row.",
+        )
+    return row
+
+
 async def get_link_columns(
     session: AsyncSession,
     module: ModuleType,
@@ -280,25 +436,35 @@ async def get_link_columns(
         # An empty text is a key too, and it names no row.
         # ast-grep-ignore: rule-2
         if row[link.name] is not None:
-            linked = getattr(module, link.type).__table__
-            linked_key = next(field.name for field in records[link.type].fields if field.key)
-            # The key of a listed record is unique only among the rows of one owner row,
-            # so a key can name more than one row.
-            row_ids = (
-                await session.scalars(
-                    select(linked.c.id).where(linked.c[linked_key] == row[link.name]).limit(2)
-                )
-            ).all()
-            if len(row_ids) != 1:
-                found = "more than one row" if row_ids else "no row"
-                raise HTTPException(
-                    status.HTTP_422_UNPROCESSABLE_CONTENT,
-                    f"The field '{link.name}' gives the key '{row[link.name]}', and it "
-                    f"names {found} of '{link.type}'. Give the key of one row.",
-                )
-            row_id = row_ids[0]
+            row_id = await get_linked_row_id(session, module, link, records, row[link.name])
         columns[link.name] = row_id
         owner_link = f"_{models.snake_name(link.type)}_id"
         if owner_link in table.c:
             columns[owner_link] = row_id
     return columns
+
+
+async def get_linked_row_id(
+    session: AsyncSession,
+    module: ModuleType,
+    link: schemas.Entry,
+    records: dict[str, schemas.Record],
+    key: str,
+) -> int:
+    """The id of the row of the record that ``link`` is typed with, and whose key is
+    ``key``. A key that names no row or more than one row is a 422."""
+    linked = getattr(module, link.type).__table__
+    linked_key = next(field.name for field in records[link.type].fields if field.key)
+    # The key of a listed record is unique only among the rows of one owner row, so a
+    # key can name more than one row.
+    row_ids = (
+        await session.scalars(select(linked.c.id).where(linked.c[linked_key] == key).limit(2))
+    ).all()
+    if len(row_ids) != 1:
+        found = "more than one row" if row_ids else "no row"
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            f"'{link.name}' gives the key '{key}', and it names {found} of "
+            f"'{link.type}'. Give the key of one row.",
+        )
+    return row_ids[0]

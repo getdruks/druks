@@ -47,10 +47,8 @@ class UniqueKeyLoader(yaml.SafeLoader):
         return super().construct_mapping(node, deep)
 
 
-# What Druks gives each run under ``workflow``, beside its inputs and its outputs.
-FACTS = {"started_at", "since"}
 # An ``ask`` step gives ``workflow.answers``, so no input takes that name either.
-KEPT_VALUES = FACTS | {"answers"}
+KEPT_VALUES = schemas.FACTS | {"answers"}
 # What a prompt and a value read. Druks gives nothing else.
 ROOTS = {"record", "workflow", "workspace"}
 
@@ -660,7 +658,7 @@ class Installation:
             instruction.name: (number, instruction)
             for number, instruction in enumerate(instructions)
         }
-        values = FACTS | {entry.name for entry in workflow.inputs}
+        values = schemas.FACTS | {entry.name for entry in workflow.inputs}
         outputs = [
             (f"{place}outputs.{index}", output) for index, output in enumerate(workflow.outputs)
         ]
@@ -752,7 +750,8 @@ class Installation:
                 "cron of five fields, such as '0 9 * * *', or the name of a 'time' field.",
             )
         for name in workflow.needs:
-            if not is_given(name, record, records, values):
+            # A start reads a name with a dot through the fields of the record.
+            if name not in values and not (record and has_field(record, name.split("."), records)):
                 yield (
                     f"{place}needs",
                     f"'{name}' names a value that no input and no field gives. Name an "
@@ -836,7 +835,7 @@ class Installation:
                 )
 
     def check_step(self, step):
-        values = FACTS | {entry.name for entry in step.inputs}
+        values = schemas.FACTS | {entry.name for entry in step.inputs}
         for index, entry in enumerate(step.inputs):
             yield from self.check_type(entry, f"inputs.{index}", {})
             yield from self.check_input_name(entry, f"inputs.{index}")
