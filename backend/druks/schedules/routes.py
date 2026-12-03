@@ -86,7 +86,7 @@ async def create_schedule(
         cron=cron,
         tool_names=request.app.state.agent_tools.values(),
     )
-    await apply_schedule(session, schedule)
+    await apply_schedule(schedule)
     await session.commit()
     await session.refresh(schedule)
     states = await Schedule.list_enabled([schedule])
@@ -145,7 +145,7 @@ async def change_schedule(
         cron=cron,
         tool_names=request.app.state.agent_tools.values(),
     )
-    await apply_schedule(session, schedule)
+    await apply_schedule(schedule)
     await session.commit()
     await session.refresh(schedule)
     states = await Schedule.list_enabled([schedule])

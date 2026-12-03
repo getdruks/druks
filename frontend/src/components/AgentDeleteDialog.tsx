@@ -12,7 +12,7 @@ export function AgentDeleteDialog({ agent, account, onClose, onDeleted }: {
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const queryClient = useQueryClient()
-  const usage = useQuery({ queryKey: ['agentUsage', agent.id, account.id], queryFn: () => api.agentUsage(agent.id) })
+  const usage = useQuery({ queryKey: ['agentUsage', agent.id], queryFn: () => api.agentUsage(agent.id) })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   useEffect(() => { dialog.current!.showModal() }, [])
@@ -28,7 +28,7 @@ export function AgentDeleteDialog({ agent, account, onClose, onDeleted }: {
     setError(null)
     try {
       setCopy(await api.createAgent(copyAgent(agent)))
-      await queryClient.invalidateQueries({ queryKey: ['agents'] })
+      await queryClient.invalidateQueries({ queryKey: ['agents'], exact: true })
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught))
     } finally {
@@ -47,7 +47,8 @@ export function AgentDeleteDialog({ agent, account, onClose, onDeleted }: {
         // A stored draft cannot open once its agent is deleted.
       }
       await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['agents'] }),
+        // Only the list is read again. A read of the deleted agent would answer 404 on the page that waits here.
+        queryClient.invalidateQueries({ queryKey: ['agents'], exact: true }),
         queryClient.invalidateQueries({ queryKey: ['chat'] }),
         queryClient.invalidateQueries({ queryKey: ['agentChannels'] }),
       ])

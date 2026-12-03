@@ -98,12 +98,10 @@ class Client:
         memory_gb: int | None = None,
         env: dict[str, str] | None = None,
         wait_seconds: int = SANDBOX_HOST_LEASE_SECONDS,
-        delete_on_cancel: bool = False,
     ) -> AsyncIterator[Host]:
         """Create a host and yield it with SSH connected. Exit closes SSH, not
         the VM. ``identity`` binds to the box, or dies when no box comes.
-        ``wait_seconds`` bounds the wait for a free slot.
-        ``delete_on_cancel`` lets creation finish before deleting a cancelled box."""
+        ``wait_seconds`` bounds the wait for a free slot."""
         key = idempotency_key or str(uuid7())
         api = self._api()
         try:
@@ -121,7 +119,7 @@ class Client:
             try:
                 while True:
                     try:
-                        creation = api.create_host(
+                        record = await api.create_host(
                             cpu=cpu,
                             env=env,
                             expires_at=datetime.now(UTC) + lease,
@@ -132,20 +130,6 @@ class Client:
                             secrets=secrets,
                             template=template,
                         )
-                        if delete_on_cancel:
-                            creation = asyncio.create_task(creation)
-                            try:
-                                record = await asyncio.shield(creation)
-                            except asyncio.CancelledError:
-                                try:
-                                    record = await creation
-                                except (SandboxAPIError, SandboxUnavailableError):
-                                    pass
-                                else:
-                                    await self._best_effort_delete(api, record.id)
-                                raise
-                        else:
-                            record = await creation
                         break
                     except SandboxCapacityError as error:
                         # The provider is at its host limit. Wait for a slot. A restart
@@ -169,19 +153,7 @@ class Client:
                 raise
             logger.info("sandbox host created id=%s", record.id)
             if identity:
-                binding = identity.bind(record.id, lease_seconds=lease_seconds)
-                if delete_on_cancel:
-                    binding = asyncio.create_task(binding)
-                    try:
-                        await asyncio.shield(binding)
-                    except asyncio.CancelledError:
-                        try:
-                            await binding
-                        finally:
-                            await self._best_effort_delete(api, record.id)
-                        raise
-                else:
-                    await binding
+                await identity.bind(record.id, lease_seconds=lease_seconds)
             key_path = settings.sandbox_keys_dir / record.id
             if record.private_key:
                 settings.sandbox_keys_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -303,7 +275,6 @@ class Client:
         memory_gb: int | None = None,
         env: dict[str, str] | None = None,
         wait_seconds: int = SANDBOX_HOST_LEASE_SECONDS,
-        delete_on_cancel: bool = False,
     ) -> Host:
         """Create a host and return a handle that connects lazily. The caller
         owns ``release``."""
@@ -318,7 +289,6 @@ class Client:
             memory_gb=memory_gb,
             env=env,
             wait_seconds=wait_seconds,
-            delete_on_cancel=delete_on_cancel,
         ) as host:
             return host
 

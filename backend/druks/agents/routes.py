@@ -4,42 +4,34 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from dbos import DBOS
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response, status
-from pydantic import ValidationError as OutputValidationError
-from sqlalchemy import select, text
-from sqlalchemy.dialects.postgresql import insert
+from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Request, Response, status
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.accounts.dependencies import current_session_account
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.agents import schemas
-from druks.agents.constants import DRAFT_PROMPT, IMPROVE_INSTRUCTIONS_PROMPT, PRIVATE_AGENT_MESSAGE
+from druks.agents.constants import IMPROVE_INSTRUCTIONS_PROMPT, PRIVATE_AGENT_MESSAGE
 from druks.agents.models import Agent
 from druks.api.dependencies import SessionDep
 from druks.chat import service as chat_service
 from druks.chat.channels.base import Channel
 from druks.chat.channels.slack.channel import SlackChannel
-from druks.chat.enums import ConversationKind
 from druks.chat.exceptions import ChatError
 from druks.chat.models import Conversation
 from druks.chat.schemas import ConversationDetailResponse
+from druks.chat.workflows import RunInstruction
 from druks.durable.models import Run
-from druks.durable.reads import list_run_responses
-from druks.durable.schemas import RunPageResponse, RunResponse
+from druks.durable.schemas import RunResponse
 from druks.exceptions import PermissionDenied, ValidationError
 from druks.files import File
 from druks.files.routes import get_file
 from druks.harnesses.exceptions import HarnessError
 from druks.harnesses.models import ProviderCatalog
-from druks.harnesses.registry import get_harnesses
-from druks.locks import lock
-from druks.sandbox.client import sandbox_client
-from druks.sandbox.models import SandboxIdentity
 from druks.schedules.models import Schedule
 from druks.schedules.schemas import AgentScheduleResponse
 from druks.services.exceptions import ServiceNotConnectedError
-from druks.skills.models import Skill
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/agents", tags=["agents"])
@@ -48,23 +40,12 @@ media_router = APIRouter(prefix="/media", tags=["media"])
 
 @router.get("/previews/{draft_key}", response_model=ConversationDetailResponse | None)
 async def get_agent_preview(
-    draft_key: str,
-    session: SessionDep,
-    agent_id: str | None = Query(None, alias="agentId"),
-    owner_id: str | None = Query(None, alias="ownerId"),
-    is_private: bool = Query(False, alias="isPrivate"),
-    account: Account = Depends(current_session_account),
+    draft_key: str, session: SessionDep, account: Account = Depends(current_session_account)
 ) -> ConversationDetailResponse | None:
-    if agent_id:
-        agent = await Agent.get_for_account(session, agent_id, account)
-        if not account.can_edit(agent):
-            raise PermissionDenied("Only the agent's owner or an admin can preview it.")
-        if not account.can_talk_to(agent):
-            raise PermissionDenied(PRIVATE_AGENT_MESSAGE)
-    if not account.can_talk_to(Agent(owner_id=owner_id or account.id, is_private=is_private)):
-        raise PermissionDenied(PRIVATE_AGENT_MESSAGE)
     conversation = await Conversation.get_preview(session, account, draft_key)
     if conversation:
+        if not account.can_talk_to(conversation.agent):
+            raise PermissionDenied(PRIVATE_AGENT_MESSAGE)
         await session.refresh(conversation, ["messages", "cost_usd"])
         return ConversationDetailResponse.from_conversation(conversation)
 
@@ -75,109 +56,33 @@ async def delete_agent_preview(
 ) -> None:
     conversation = await Conversation.get_preview(session, account, draft_key)
     if conversation:
-        if conversation.agent_id:
-            raise ValidationError("Use Start over to clear a saved agent's preview.")
-        await conversation.delete()
+        await conversation.agent.delete()
         await session.commit()
-        async with lock(f"chat:account:{account.id}"):
-            identity = await SandboxIdentity.lookup(
-                session, account_id=account.id, run_id=None, scoped_to=conversation.sandbox_scope
-            )
-            if identity:
-                await sandbox_client.release(host_id=identity.host_id)
+        await chat_service.release_sandbox(
+            session, account.id, scoped_to=conversation.sandbox_scope
+        )
 
 
-@router.put("/previews/{draft_key}", response_model=ConversationDetailResponse)
+@router.post("/previews/{draft_key}", response_model=ConversationDetailResponse)
 async def preview_agent(
-    draft_key: str,
     session: SessionDep,
     draft: schemas.AgentPreviewRequest,
+    draft_key: str = Path(max_length=200),
     agent_id: str | None = Body(None, alias="agentId"),
     body: str = Body(""),
     start_over: bool = Body(False, alias="startOver"),
     account: Account = Depends(current_session_account),
 ) -> ConversationDetailResponse:
-    if not draft_key or len(draft_key) > 200:
-        raise ValidationError("The draft key is invalid. Reload the editor.")
-    owner_id = account.id
-    if agent_id:
-        agent = await Agent.get_for_account(session, agent_id, account)
-        if not account.can_edit(agent):
-            raise PermissionDenied("Only the agent's owner or an admin can preview it.")
-        if not account.can_talk_to(agent):
-            raise PermissionDenied(PRIVATE_AGENT_MESSAGE)
-        if draft_key != agent_id:
-            raise ValidationError("Use the agent id as the draft key for Edit.")
-        owner_id = agent.owner_id
-    if draft.owner_id != owner_id and not account.is_admin:
-        raise PermissionDenied("Only an admin can change an agent's owner.")
-    owner = await session.get(Account, draft.owner_id)
-    if not owner or owner.kind != AccountKind.OPERATOR:
-        raise ValidationError("Choose an operator account as the owner.")
-    candidate = Agent(**draft.model_dump())
-    if not account.can_talk_to(candidate):
-        raise PermissionDenied(PRIVATE_AGENT_MESSAGE)
-    if start_over and body.strip():
-        raise ValidationError(
-            "Start over makes an empty preview. Send your message after it starts."
-        )
-    if not start_over:
-        await Agent._check_harness(
-            session, candidate.harness, candidate.model, candidate.is_private
-        )
-        candidate.skills = await Agent._get_skills(session, candidate.skills)
-    values = {**draft.model_dump(), "skills": candidate.skills}
-    if agent_id:
-        # Match deletion's lock order. Release all locks before starting delivery.
-        agent = await session.scalar(
-            select(Agent)
-            .where(Agent.id == agent_id, Agent.deleted_at.is_(None))
-            .with_for_update(read=True)
-            .execution_options(populate_existing=True)
-        )
-        if not agent or not account.can_edit(agent) or not account.can_talk_to(agent):
-            raise PermissionDenied("The agent is no longer available for this preview.")
-    await session.execute(
-        insert(Conversation)
-        .values(
-            account_id=account.id,
-            agent_id=agent_id,
-            kind=ConversationKind.PREVIEW,
-            draft_key=draft_key,
-            draft=values,
-        )
-        .on_conflict_do_nothing(
-            index_elements=["account_id", "draft_key"],
-            index_where=text("draft_key IS NOT NULL AND deleted_at IS NULL"),
-        )
+    conversation = await Agent.save_draft(
+        session,
+        editor=account,
+        draft_key=draft_key,
+        published_id=agent_id,
+        start_over=start_over,
+        **draft.model_dump(),
     )
-    conversation = await session.scalar(
-        select(Conversation)
-        .where(
-            Conversation.account_id == account.id,
-            Conversation.draft_key == draft_key,
-            Conversation.deleted_at.is_(None),
-        )
-        .with_for_update(of=Conversation)
-        .execution_options(populate_existing=True)
-    )
-    if conversation.agent_id != agent_id:
-        raise ValidationError("This preview belongs to another draft. Reload the editor.")
-    if start_over:
-        await conversation.delete()
-        conversation = Conversation(
-            account_id=account.id,
-            agent_id=agent_id,
-            kind=ConversationKind.PREVIEW,
-            draft_key=draft_key,
-            draft=values,
-        )
-        session.add(conversation)
-        await session.flush()
-    elif await conversation.get_unanswered_message(session):
+    if await conversation.get_unanswered_message(session):
         raise HTTPException(409, "The agent is answering. Stop it or wait before sending again.")
-    conversation.draft = values
-    await session.flush()
     if body.strip():
         await conversation.create_message(session, body)
     await session.commit()
@@ -276,85 +181,17 @@ async def create_agent(
 
 
 @router.post("/draft", response_model=schemas.AgentDraft, response_model_by_alias=True)
-async def draft_agent(
+async def draft_agent_from_prompt(
     session: SessionDep,
-    description: schemas.NonBlank = Body(..., embed=True),
+    prompt: schemas.NonBlank = Body(...),
     harness: str = Body(...),
     model: str = Body(...),
     is_private: bool = Body(..., alias="isPrivate"),
     account: Account = Depends(current_session_account),
-) -> schemas.AgentDraft:
-    default_choice = {"harness": harness, "model": model, "isPrivate": is_private}
-    choices = []
-    for catalog in await ProviderCatalog.list_all(session):
-        if not catalog.models:
-            continue
-        for installed_harness in get_harnesses():
-            for private_access in (True, False):
-                candidate = Agent(
-                    harness=installed_harness.name,
-                    model=catalog.models[0]["id"],
-                    is_private=private_access,
-                    owner_id=account.id,
-                )
-                try:
-                    await Agent._check_harness(
-                        session, candidate.harness, candidate.model, private_access
-                    )
-                    await candidate.get_config(session)
-                except (HarnessError, ValidationError):
-                    continue
-                choices.extend(
-                    {
-                        "harness": installed_harness.name,
-                        "model": catalog_model["id"],
-                        "isPrivate": private_access,
-                    }
-                    for catalog_model in catalog.models
-                )
-    if not choices:
-        raise ValidationError(
-            "No model can run this agent. Connect a subscription or add a shared API key "
-            "in Settings → Providers."
-        )
-    skills = [
-        {"name": skill.name, "description": skill.description}
-        for skill in await Skill.list_enabled(session)
-    ]
-    prompt = DRAFT_PROMPT.format(
-        skills=json.dumps(skills), choices=json.dumps(choices), description=json.dumps(description)
+) -> Agent:
+    return await Agent.from_prompt(
+        session, account, prompt, harness=harness, model=model, is_private=is_private
     )
-    try:
-        reply = await chat_service.get_reply(session, account.id, prompt)
-    except ChatError as error:
-        raise ValidationError(f"Could not draft the agent: {error}") from error
-    decoder = json.JSONDecoder()
-    draft_fields = {field.alias or name for name, field in schemas.AgentDraft.model_fields.items()}
-    for start in (index for index, character in enumerate(reply) if character == "{"):
-        try:
-            values, _ = decoder.raw_decode(reply, start)
-        except json.JSONDecodeError:
-            continue
-        if draft_fields <= values.keys():
-            break
-    else:
-        raise ValidationError("The model returned an invalid draft. Try again.")
-    try:
-        draft = schemas.AgentDraft.model_validate(values)
-    except OutputValidationError as error:
-        raise ValidationError("The model returned an invalid draft. Try again.") from error
-    choice = {"harness": draft.harness, "model": draft.model, "isPrivate": draft.is_private}
-    if choice not in choices:
-        fallback = default_choice if default_choice in choices else choices[0]
-        draft.harness = fallback["harness"]
-        draft.model = fallback["model"]
-        draft.is_private = fallback["isPrivate"]
-    await Agent._check_harness(session, draft.harness, draft.model, draft.is_private)
-    enabled = {skill["name"] for skill in skills}
-    draft.skills = await Agent._get_skills(
-        session, [name for name in draft.skills if name in enabled]
-    )
-    return draft
 
 
 @router.post("/improve-instructions")
@@ -375,10 +212,7 @@ async def improve_agent_instructions(
 
 async def check_channel(channel_id: str) -> None:
     if channel_id not in [channel["id"] for channel in await SlackChannel.list_rooms()]:
-        raise HTTPException(
-            status_code=422,
-            detail=f"The bot is not in {channel_id}. Invite it to the channel first.",
-        )
+        raise ValidationError(f"The bot is not in {channel_id}. Invite it to the channel first.")
 
 
 @router.get("/billing", response_model=schemas.AgentBillingResponse, response_model_by_alias=True)
@@ -399,7 +233,7 @@ async def get_agent_billing(
     try:
         return await agent.get_billing(session)
     except HarnessError as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
+        raise ValidationError(str(error)) from error
 
 
 @router.get(
@@ -416,7 +250,7 @@ async def list_agent_channels(
         agent.channel_id: agent
         for agent in await session.scalars(
             select(Agent).where(
-                Agent.deleted_at.is_(None),
+                Agent.is_active,
                 Agent.channel_id.in_([channel["id"] for channel in channels]),
             )
         )
@@ -466,10 +300,64 @@ async def get_agent(
     return details
 
 
-@router.get("/{agent_id}/waiting", response_model=list[RunResponse], response_model_by_alias=True)
+async def list_run_responses(
+    session: AsyncSession, runs: list[Run], account: Account
+) -> list[schemas.AgentRunResponse]:
+    """The agent page's runs, from grouped reads. An account sees its own questions,
+    unattended questions, and questions that name it."""
+    conversations = {
+        conversation.id: conversation
+        for conversation in await session.scalars(
+            select(Conversation).where(
+                Conversation.is_active,
+                Conversation.id.in_([run.conversation_id for run in runs]),
+            )
+        )
+    }
+    rooms = await Channel.list_room_names(list(conversations.values()))
+    schedules = {
+        schedule.id: schedule
+        for schedule in await session.scalars(
+            select(Schedule).where(
+                Schedule.is_active, Schedule.id.in_([run.schedule_id for run in runs])
+            )
+        )
+    }
+    inputs = await Run.list_inputs([run.id for run in runs if run.kind == RunInstruction.kind])
+    responses = []
+    for run in runs:
+        request = run.input_request or {}
+        is_shown = (
+            run.account_id == account.id
+            or request.get("approver") == account.username
+            or (run.account.is_default and not request.get("approver"))
+        )
+        conversation = conversations.get(run.conversation_id)
+        schedule = schedules.get(run.schedule_id)
+        responses.append(
+            schemas.AgentRunResponse(
+                **RunResponse.from_run(
+                    run, input_request=run.input_request if is_shown else None
+                ).model_dump(),
+                approver=request.get("approver"),
+                instruction=inputs[run.id]["instruction"] if run.id in inputs else None,
+                source=conversation.source if conversation else None,
+                room=rooms.get(run.conversation_id),
+                schedule_id=run.schedule_id,
+                schedule_cron=schedule.cron if schedule else None,
+            )
+        )
+    return responses
+
+
+@router.get(
+    "/{agent_id}/waiting",
+    response_model=list[schemas.AgentRunResponse],
+    response_model_by_alias=True,
+)
 async def list_agent_waiting_runs(
     agent_id: str, session: SessionDep, account: Account = Depends(current_session_account)
-) -> list[RunResponse]:
+) -> list[schemas.AgentRunResponse]:
     agent = await Agent.get_for_account(session, agent_id, account)
     runs = await Run.list_for_agent(
         session, agent.id, kinds=await account.list_usable_kinds(), waiting_for=account
@@ -477,19 +365,21 @@ async def list_agent_waiting_runs(
     return await list_run_responses(session, runs, account)
 
 
-@router.get("/{agent_id}/runs", response_model=RunPageResponse, response_model_by_alias=True)
+@router.get(
+    "/{agent_id}/runs", response_model=schemas.RunPageResponse, response_model_by_alias=True
+)
 async def list_agent_runs(
     agent_id: str,
     session: SessionDep,
     account: Account = Depends(current_session_account),
     limit: int = Query(5, ge=1, le=100),
     before: str | None = None,
-) -> RunPageResponse:
+) -> schemas.RunPageResponse:
     agent = await Agent.get_for_account(session, agent_id, account)
     runs = await Run.list_for_agent(
         session, agent.id, kinds=await account.list_usable_kinds(), limit=limit + 1, before=before
     )
-    return RunPageResponse(
+    return schemas.RunPageResponse(
         runs=await list_run_responses(session, runs[:limit], account),
         next_cursor=runs[limit - 1].id if len(runs) > limit else None,
     )
@@ -566,7 +456,7 @@ async def get_picture(session: SessionDep, file_id: str, request: Request) -> Re
     """A channel's servers fetch an agent's picture at a public address, with no sign-in.
     Only a file that is an agent's picture answers here."""
     if not await session.scalar(
-        select(Agent.id).where(Agent.deleted_at.is_(None), Agent.picture == File(id=file_id))
+        select(Agent.id).where(Agent.is_active, Agent.picture == File(id=file_id))
     ):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "picture not found")
     return await get_file(session, file_id, request)

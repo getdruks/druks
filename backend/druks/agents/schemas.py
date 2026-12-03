@@ -4,6 +4,7 @@ from typing import Annotated
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from druks.accounts.schemas import AccountResponse
+from druks.durable.schemas import RunResponse
 from druks.schedules.schemas import AgentScheduleUsageResponse
 from druks.schemas import Schema
 from druks.ui import FileSummary
@@ -12,7 +13,9 @@ NonBlank = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)
 
 
 class AgentDraft(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+    model_config = ConfigDict(
+        extra="forbid", strict=True, from_attributes=True, populate_by_name=True
+    )
 
     name: NonBlank
     description: str
@@ -109,6 +112,21 @@ class AgentUsageResponse(Schema):
     schedules: list[AgentScheduleUsageResponse]
     channel_id: str | None
     channel_name: str | None
+
+
+class AgentRunResponse(RunResponse):
+    approver: str | None
+    # The task of a run that an instruction in words started.
+    instruction: str | None
+    source: str | None
+    room: str | None
+    schedule_id: str | None
+    schedule_cron: str | None
+
+
+class RunPageResponse(Schema):
+    runs: list[AgentRunResponse]
+    next_cursor: str | None
 
 
 class AgentChannelResponse(Schema):

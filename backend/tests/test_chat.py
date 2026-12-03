@@ -219,6 +219,9 @@ async def thread_run(druks_db, conversation, sandbox, monkeypatch):
         "epoch": "sandbox-one",
         "sequence": 0,
         "archivePath": "",
+        "cost": 0,
+        "costBefore": 0,
+        "usage": {},
     }
     prompts = []
 
@@ -234,7 +237,7 @@ async def thread_run(druks_db, conversation, sandbox, monkeypatch):
     monkeypatch.setattr(
         Bridge,
         "reply",
-        AsyncMock(return_value=("Done.", [], 0.0)),
+        AsyncMock(return_value=("Done.", [])),
     )
     monkeypatch.setattr(channel_registry.get("slack"), "send_reply", AsyncMock())
     monkeypatch.setattr(Conversation, "is_held", AsyncMock(return_value=False))
@@ -448,6 +451,7 @@ async def test_delivered_turn_is_sent_again_when_the_bridge_never_got_the_prompt
                 epoch="one",
                 sequence=0,
                 archivePath="",
+                cost=0,
                 costBefore=0,
                 usage={},
             )
@@ -541,6 +545,7 @@ async def test_recovery_reads_live_events_then_saves_reply_and_replaces_archive(
             if statuses > 1:
                 assert await get_client().xlen(service.events_key(conversation.id)) == len(events)
             return {
+                "cost": 0,
                 "costBefore": 0,
                 "usage": {},
                 "status": "running" if statuses == 1 else terminal_state,
@@ -618,11 +623,17 @@ async def test_a_channel_turn_with_no_answer_is_asked_once(druks_db, conversatio
             return_value=(
                 "Still running.",
                 tool_calls,
-                0.0,
             )
         ),
     )
-    status = {"status": "replied", "archivePath": "", "harness": "claude"}
+    status = {
+        "status": "replied",
+        "archivePath": "",
+        "harness": "claude",
+        "cost": 0,
+        "costBefore": 0,
+        "usage": {},
+    }
     message = await conversation.get_unanswered_message(druks_db)
     assert await message.mark_delivered(druks_db)
 
@@ -654,6 +665,7 @@ async def _follow_interrupted(druks_db, conversation, monkeypatch, *, error, **s
         if method == "events":
             return {"events": []}
         return {
+            "cost": 0,
             "costBefore": 0,
             "usage": {},
             "status": "interrupted",
@@ -795,6 +807,7 @@ async def test_an_interrupted_turn_that_closed_on_an_internal_note_tells_the_per
         if method == "events":
             return {"events": []}
         return {
+            "cost": 0,
             "costBefore": 0,
             "usage": {},
             "status": "interrupted",
@@ -1041,7 +1054,7 @@ async def test_a_question_goes_out_with_the_reply_as_one_message(
     monkeypatch.setattr(
         Bridge,
         "reply",
-        AsyncMock(return_value=(body, tool_calls, 0.0)),
+        AsyncMock(return_value=(body, tool_calls)),
     )
     message = await slack_conversation.get_unanswered_message(druks_db)
     assert await message.mark_delivered(druks_db)
@@ -1052,7 +1065,7 @@ async def test_a_question_goes_out_with_the_reply_as_one_message(
         slack_conversation,
         message,
         Bridge(None),
-        {"status": "replied", "archivePath": ""},
+        {"status": "replied", "archivePath": "", "cost": 0, "costBefore": 0, "usage": {}},
     )
 
     send_reply.assert_not_awaited()
@@ -1089,7 +1102,7 @@ async def test_a_web_reply_keeps_its_question_apart_from_the_agent_s_text(
     monkeypatch.setattr(
         Bridge,
         "reply",
-        AsyncMock(return_value=(body, tool_calls, 0.0)),
+        AsyncMock(return_value=(body, tool_calls)),
     )
     message = await conversation.get_unanswered_message(druks_db)
     assert await message.mark_delivered(druks_db)
@@ -1109,14 +1122,18 @@ async def test_a_staged_question_with_no_fields_still_ends_its_turn(
     monkeypatch.setattr(
         Bridge,
         "reply",
-        AsyncMock(return_value=("Let me check.", [], 0.0)),
+        AsyncMock(return_value=("Let me check.", [])),
     )
     message = await conversation.get_unanswered_message(druks_db)
     assert await message.mark_delivered(druks_db)
     await record_question(conversation, message, question=CHOICES_CALL)
 
     await service.finish_turn(
-        druks_db, conversation, message, Bridge(None), {"status": "replied", "archivePath": ""}
+        druks_db,
+        conversation,
+        message,
+        Bridge(None),
+        {"status": "replied", "archivePath": "", "cost": 0, "costBefore": 0, "usage": {}},
     )
 
     reply = (await list_messages(druks_db, conversation))[-1]
@@ -1182,7 +1199,7 @@ async def test_a_reply_where_no_inputs_show_ends_with_the_numbered_fields(
     monkeypatch.setattr(
         Bridge,
         "reply",
-        AsyncMock(return_value=(*reply, 0.0)),
+        AsyncMock(return_value=reply),
     )
     message = await slack_conversation.get_unanswered_message(druks_db)
     assert await message.mark_delivered(druks_db)
@@ -1197,7 +1214,7 @@ async def test_a_reply_where_no_inputs_show_ends_with_the_numbered_fields(
         slack_conversation,
         message,
         Bridge(None),
-        {"status": "replied", "archivePath": ""},
+        {"status": "replied", "archivePath": "", "cost": 0, "costBefore": 0, "usage": {}},
     )
 
     saved = (await list_messages(druks_db, slack_conversation))[-1]
@@ -1225,7 +1242,7 @@ async def test_a_stopped_or_held_turn_sends_no_form(
     monkeypatch.setattr(
         Bridge,
         "reply",
-        AsyncMock(return_value=(*reply, 0.0)),
+        AsyncMock(return_value=reply),
     )
     message = await slack_conversation.get_unanswered_message(druks_db)
     assert await message.mark_delivered(druks_db)
@@ -1394,14 +1411,18 @@ async def test_a_reply_reads_its_blocks_apart_or_ends_with_their_text_form(
     monkeypatch.setattr(
         Bridge,
         "reply",
-        AsyncMock(return_value=(body, tool_calls, 0.0)),
+        AsyncMock(return_value=(body, tool_calls)),
     )
     message = await start_turn(druks_db, conversation)
     await record_blocks(conversation, message, blocks=[*FACTS, *CHART])
     await record_question(conversation, message, question=QUESTION)
 
     await service.finish_turn(
-        druks_db, conversation, message, Bridge(None), {"status": "replied", "archivePath": ""}
+        druks_db,
+        conversation,
+        message,
+        Bridge(None),
+        {"status": "replied", "archivePath": "", "cost": 0, "costBefore": 0, "usage": {}},
     )
 
     api = configure_app_for_test(
@@ -1427,11 +1448,15 @@ async def test_a_stopped_turn_shows_no_blocks(druks_db, conversation, monkeypatc
     monkeypatch.setattr(
         Bridge,
         "reply",
-        AsyncMock(return_value=("Stopped.", [], 0.0)),
+        AsyncMock(return_value=("Stopped.", [])),
     )
 
     await service.finish_turn(
-        druks_db, conversation, message, Bridge(None), {"status": "cancelled", "archivePath": ""}
+        druks_db,
+        conversation,
+        message,
+        Bridge(None),
+        {"status": "cancelled", "archivePath": "", "cost": 0, "costBefore": 0, "usage": {}},
     )
 
     reply = (await list_messages(druks_db, conversation))[-1]
@@ -1450,7 +1475,6 @@ async def test_a_question_goes_out_after_the_reply_and_its_blocks_as_one_message
             return_value=(
                 "Let me check.I read both.",
                 tool_calls,
-                0.0,
             )
         ),
     )
@@ -1464,7 +1488,7 @@ async def test_a_question_goes_out_after_the_reply_and_its_blocks_as_one_message
         slack_conversation,
         message,
         Bridge(None),
-        {"status": "replied", "archivePath": ""},
+        {"status": "replied", "archivePath": "", "cost": 0, "costBefore": 0, "usage": {}},
     )
 
     [question] = await druks_db.scalars(select(Notification))
@@ -1595,6 +1619,7 @@ async def test_new_sandbox_restores_archive_and_drains_pending_messages(
                 epoch="new-sandbox",
                 sequence=0,
                 archivePath="/home/druks/work/chat/session.tar.gz",
+                cost=0,
                 costBefore=0,
                 usage={},
             )
@@ -1628,6 +1653,7 @@ async def test_name_arrives_while_the_first_reply_runs(
 ):
     message = await conversation.get_unanswered_message(druks_db)
     state = {
+        "cost": 0,
         "costBefore": 0,
         "usage": {},
         "status": "idle",
@@ -1662,6 +1688,7 @@ async def test_failed_naming_leaves_the_reply_saved_and_the_conversation_unnamed
 ):
     message = await conversation.get_unanswered_message(druks_db)
     state = {
+        "cost": 0,
         "costBefore": 0,
         "usage": {},
         "status": "idle",
@@ -3189,7 +3216,7 @@ async def test_an_agent_turn_runs_on_the_agents_harness_in_the_agents_box(druks_
     conversation = await Conversation.create(
         druks_db, account_id=owner.id, body="Review this", agent_id=agent.id
     )
-    await druks_db.refresh(conversation, ["account", "saved_agent"])
+    await druks_db.refresh(conversation, ["account", "agent"])
     get_sandbox = AsyncMock(side_effect=ChatSandboxGone("stop at the box"))
     monkeypatch.setattr(service, "get_sandbox", get_sandbox)
 
@@ -3251,7 +3278,7 @@ async def test_an_agent_box_holds_only_the_agents_enabled_skills(
     agent_conversation = await Conversation.create(
         druks_db, account_id=conversation.account_id, body="Review this", agent_id=agent.id
     )
-    await druks_db.refresh(agent_conversation, ["account", "saved_agent"])
+    await druks_db.refresh(agent_conversation, ["account", "agent"])
     folder = "/home/druks/.claude/skills"
     files = {}
     removed = []
@@ -3306,7 +3333,7 @@ async def test_a_public_agent_turn_runs_on_the_unattended_subscription_in_the_as
         conversation = await Conversation.create(
             druks_db, account_id=asker.id, body="Review this", agent_id=agent.id
         )
-        await druks_db.refresh(conversation, ["account", "saved_agent"])
+        await druks_db.refresh(conversation, ["account", "agent"])
         with pytest.raises(ChatSandboxGone):
             await service.deliver_pending(druks_db, conversation)
 
@@ -3328,7 +3355,7 @@ async def test_a_public_agent_turn_runs_on_the_install_api_key(druks_db, monkeyp
     conversation = await Conversation.create(
         druks_db, account_id=owner.id, body="Review this", agent_id=agent.id
     )
-    await druks_db.refresh(conversation, ["account", "saved_agent"])
+    await druks_db.refresh(conversation, ["account", "agent"])
     get_sandbox = AsyncMock(side_effect=ChatSandboxGone("stop at the box"))
     monkeypatch.setattr(service, "get_sandbox", get_sandbox)
 
@@ -3520,7 +3547,7 @@ async def test_a_task_run_fails_once_its_chat_is_deleted_with_its_agent(druks_db
     await agent.delete()
     await druks_db.commit()
 
-    with pytest.raises(FatalError, match="deleted with its agent"):
+    with pytest.raises(FatalError, match="The conversation was deleted"):
         await run_workflow(
             RunInstruction,
             account_id=owner.id,

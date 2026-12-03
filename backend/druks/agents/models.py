@@ -1,26 +1,33 @@
+import json
 from collections.abc import Sequence
 from datetime import datetime
 from typing import Self
 
 import sqlalchemy
-from sqlalchemy import ForeignKey, func, literal, select
-from sqlalchemy.dialects.postgresql import JSONB
+from pydantic import ValidationError as OutputValidationError
+from sqlalchemy import ForeignKey, func, literal, select, text
+from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
-from druks.agents.constants import PICTURE_CONTENT_TYPES
+from druks.agents.constants import DRAFT_PROMPT, PICTURE_CONTENT_TYPES, PRIVATE_AGENT_MESSAGE
+from druks.agents.enums import AgentKind
+from druks.agents.schemas import AgentDraft
+from druks.chat import service as chat_service
 from druks.chat.enums import ConversationKind, MessageRole
+from druks.chat.exceptions import ChatError
 from druks.chat.models import Conversation, Message
-from druks.core.models import Uuid7Pk
+from druks.core.models import SoftDelete, Uuid7Pk
 from druks.durable.enums import ACTIVE_STATES, RunState
 from druks.durable.models import AgentCall, Run
 from druks.exceptions import ObjectNotFound, PermissionDenied, ValidationError
 from druks.files import File, FileField
 from druks.files.models import FileRecord
 from druks.harnesses.config import AgentConfig, build_config, check_config
-from druks.harnesses.exceptions import AgentConfigError, HarnessNotConnectedError
+from druks.harnesses.exceptions import AgentConfigError, HarnessError, HarnessNotConnectedError
+from druks.harnesses.models import ProviderCatalog
 from druks.harnesses.providers import provider_label
 from druks.harnesses.registry import get_harnesses
 from druks.models import Model
@@ -30,13 +37,23 @@ from druks.skills.models import Skill
 from druks.user_settings.models import InstallationSettings
 
 
-class Agent(Model, Uuid7Pk):
+class Agent(Model, Uuid7Pk, SoftDelete):
     """An agent a person saves with its own instructions, skills, harness and model.
-    Its owner can use it. Everyone can use it when it is public."""
+    Its owner can use it. Everyone can use it when it is public. A draft is the form of
+    the agent editor, kept so that Try it can run it before a save."""
 
     __tablename__ = "agents"
 
-    deleted_at: Mapped[datetime | None]
+    kind: Mapped[str] = mapped_column(
+        default=AgentKind.PUBLISHED, server_default=text("'published'")
+    )
+    # The published agent that a draft edits. The draft of a new agent has none.
+    published_id: Mapped[str | None] = mapped_column(
+        ForeignKey("agents.id", ondelete="CASCADE"), default=None
+    )
+    published: Mapped["Agent | None"] = relationship(
+        remote_side="Agent.id", lazy="joined", join_depth=1
+    )
     name: Mapped[str]
     description: Mapped[str]
     instructions: Mapped[str]
@@ -56,7 +73,8 @@ class Agent(Model, Uuid7Pk):
             await session.scalars(
                 select(cls)
                 .where(
-                    cls.deleted_at.is_(None),
+                    cls.is_active,
+                    cls.kind == AgentKind.PUBLISHED,
                     sqlalchemy.or_(cls.is_private.is_(False), cls.owner_id == account.id),
                 )
                 .order_by(cls.name)
@@ -70,7 +88,8 @@ class Agent(Model, Uuid7Pk):
         agent = await session.scalar(
             select(cls).where(
                 cls.id == agent_id,
-                cls.deleted_at.is_(None),
+                cls.is_active,
+                cls.kind == AgentKind.PUBLISHED,
                 sqlalchemy.or_(
                     account.is_admin, cls.is_private.is_(False), cls.owner_id == account.id
                 ),
@@ -85,16 +104,15 @@ class Agent(Model, Uuid7Pk):
         """The agent with this name in any case."""
         return await session.scalar(
             select(cls).where(
-                cls.deleted_at.is_(None),
+                cls.is_active,
+                cls.kind == AgentKind.PUBLISHED,
                 sqlalchemy.func.lower(cls.name) == sqlalchemy.func.lower(name),
             )
         )
 
     @classmethod
     async def get_for_channel(cls, session: AsyncSession, channel_id: str) -> "Agent | None":
-        return await session.scalar(
-            select(cls).where(cls.deleted_at.is_(None), cls.channel_id == channel_id)
-        )
+        return await session.scalar(select(cls).where(cls.is_active, cls.channel_id == channel_id))
 
     @classmethod
     async def lookup(cls, session: AsyncSession, text: str) -> "Agent | None":
@@ -110,7 +128,8 @@ class Agent(Model, Uuid7Pk):
         return await session.scalar(
             select(cls)
             .where(
-                cls.deleted_at.is_(None),
+                cls.is_active,
+                cls.kind == AgentKind.PUBLISHED,
                 sqlalchemy.func.starts_with(lower_text, lower_name),
                 # "Security engineers" does not name "Security engineer".
                 next_character.op("!~")("[[:alnum:]]"),
@@ -121,7 +140,7 @@ class Agent(Model, Uuid7Pk):
 
     @classmethod
     def _select_matching(cls, fields: dict[str, object]) -> sqlalchemy.Select[tuple[Self]]:
-        return super()._select_matching(fields).where(cls.deleted_at.is_(None))
+        return super()._select_matching(fields).where(cls.is_active)
 
     @classmethod
     async def create(
@@ -141,12 +160,12 @@ class Agent(Model, Uuid7Pk):
     ) -> "Agent":
         if await cls.get_for_name(session, name):
             raise ValidationError(f"An agent named {name!r} already exists.")
-        await cls._check_harness(session, harness, model, is_private)
+        await cls.check_harness(session, harness, model, is_private)
         agent = cls(
             name=name,
             description=description,
             instructions=instructions,
-            skills=await cls._get_skills(session, skills),
+            skills=await cls.get_skills(session, skills),
             harness=harness,
             model=model,
             owner_id=owner.id,
@@ -177,18 +196,12 @@ class Agent(Model, Uuid7Pk):
         """Set every field. Making an agent private removes its channel and stops other
         accounts' schedules. Only an admin assigns an owner or a channel."""
         if not await session.scalar(
-            select(Agent.id)
-            .where(Agent.id == self.id, Agent.deleted_at.is_(None))
-            .with_for_update()
+            select(Agent.id).where(Agent.id == self.id, Agent.is_active).with_for_update()
         ):
             raise ObjectNotFound("agent", {"id": self.id})
-        if owner_id != self.owner_id:
-            if not editor.is_admin:
-                raise PermissionDenied("Only an admin can change an agent's owner.")
-            if not await session.scalar(
-                select(Account).where(Account.id == owner_id, Account.kind == AccountKind.OPERATOR)
-            ):
-                raise ValidationError(f"Account {owner_id!r} is not an operator account.")
+        await self.check_owner(
+            session, editor=editor, owner_id=owner_id, current_owner_id=self.owner_id
+        )
         becomes_private = not self.is_private and is_private
         if becomes_private:
             channel_id = None
@@ -198,13 +211,13 @@ class Agent(Model, Uuid7Pk):
         other = await Agent.get_for_name(session, name)
         if other and other.id != self.id:
             raise ValidationError(f"An agent named {name!r} already exists.")
-        await self._check_harness(session, harness, model, is_private)
+        await self.check_harness(session, harness, model, is_private)
         await self.set_picture(session, editor=editor, picture=picture)
         self.owner_id = owner_id
         self.name = name
         self.description = description
         self.instructions = instructions
-        self.skills = await self._get_skills(session, skills)
+        self.skills = await self.get_skills(session, skills)
         self.harness = harness
         self.model = model
         self.is_private = is_private
@@ -214,6 +227,196 @@ class Agent(Model, Uuid7Pk):
                 if schedule.account_id != owner_id:
                     await schedule.delete()
         await session.flush()
+
+    @classmethod
+    async def from_prompt(
+        cls,
+        session: AsyncSession,
+        account: Account,
+        prompt: str,
+        *,
+        harness: str,
+        model: str,
+        is_private: bool,
+    ) -> "Agent":
+        """A draft that the account's Chat model writes from the prompt. Druks does not
+        save it. The draft names only enabled skills, and a harness, model and access
+        that can run. A choice that cannot run becomes the given one, or else the first
+        that can."""
+        choices = []
+        for catalog in await ProviderCatalog.list_all(session):
+            if not catalog.models:
+                continue
+            for installed_harness in get_harnesses():
+                for private_access in (True, False):
+                    candidate = cls(
+                        harness=installed_harness.name,
+                        model=catalog.models[0]["id"],
+                        is_private=private_access,
+                        owner_id=account.id,
+                    )
+                    try:
+                        await cls.check_harness(
+                            session, candidate.harness, candidate.model, private_access
+                        )
+                        await candidate.get_config(session)
+                    except (HarnessError, ValidationError):
+                        continue
+                    choices.extend(
+                        {
+                            "harness": installed_harness.name,
+                            "model": catalog_model["id"],
+                            "isPrivate": private_access,
+                        }
+                        for catalog_model in catalog.models
+                    )
+        if not choices:
+            raise ValidationError(
+                "No model can run this agent. Connect a subscription or add a shared API key "
+                "in Settings → Providers."
+            )
+        skills = [
+            {"name": skill.name, "description": skill.description}
+            for skill in await Skill.list_enabled(session)
+        ]
+        try:
+            reply = await chat_service.get_reply(
+                session,
+                account.id,
+                DRAFT_PROMPT.format(
+                    skills=json.dumps(skills),
+                    choices=json.dumps(choices),
+                    prompt=json.dumps(prompt),
+                ),
+            )
+        except ChatError as error:
+            raise ValidationError(f"Could not draft the agent: {error}") from error
+        # A model can write prose around the object, so each brace is a candidate start.
+        decoder = json.JSONDecoder()
+        draft_fields = {field.alias or name for name, field in AgentDraft.model_fields.items()}
+        for start in (index for index, character in enumerate(reply) if character == "{"):
+            try:
+                values, _ = decoder.raw_decode(reply, start)
+            except json.JSONDecodeError:
+                continue
+            if draft_fields <= values.keys():
+                break
+        else:
+            raise ValidationError("The model returned an invalid draft. Try again.")
+        try:
+            draft = AgentDraft.model_validate(values)
+        except OutputValidationError as error:
+            raise ValidationError("The model returned an invalid draft. Try again.") from error
+        choice = {"harness": draft.harness, "model": draft.model, "isPrivate": draft.is_private}
+        if choice not in choices:
+            given = {"harness": harness, "model": model, "isPrivate": is_private}
+            choice = given if given in choices else choices[0]
+        await cls.check_harness(session, choice["harness"], choice["model"], choice["isPrivate"])
+        enabled = {skill["name"] for skill in skills}
+        return cls(
+            kind=AgentKind.DRAFT,
+            owner_id=account.id,
+            name=draft.name,
+            description=draft.description,
+            instructions=draft.instructions,
+            skills=await cls.get_skills(
+                session, [name for name in draft.skills if name in enabled]
+            ),
+            harness=choice["harness"],
+            model=choice["model"],
+            is_private=choice["isPrivate"],
+        )
+
+    @classmethod
+    async def save_draft(
+        cls,
+        session: AsyncSession,
+        *,
+        editor: Account,
+        draft_key: str,
+        published_id: str | None,
+        start_over: bool,
+        owner_id: str,
+        name: str,
+        description: str,
+        instructions: str,
+        skills: list[str],
+        harness: str,
+        model: str,
+        is_private: bool,
+    ) -> Conversation:
+        """Keep the form of the agent editor as a draft, and return the preview
+        conversation that runs it. ``start_over`` puts an empty conversation in its
+        place. The draft must be able to run before it answers a message, so only a
+        start over takes a harness or a skill that cannot run."""
+        published = None
+        if published_id:
+            # Deletion locks the published agent first, so this does too.
+            published = await session.scalar(
+                select(cls)
+                .where(cls.id == published_id, cls.is_active, cls.kind == AgentKind.PUBLISHED)
+                .with_for_update(read=True, of=cls)
+                .execution_options(populate_existing=True)
+            )
+            if not published:
+                raise ObjectNotFound("agent", {"id": published_id})
+            if not editor.can_edit(published):
+                raise PermissionDenied("Only the agent's owner or an admin can preview it.")
+        await cls.check_owner(
+            session,
+            editor=editor,
+            owner_id=owner_id,
+            current_owner_id=published.owner_id if published else editor.id,
+        )
+        await session.execute(
+            insert(Conversation)
+            .values(account_id=editor.id, kind=ConversationKind.PREVIEW, draft_key=draft_key)
+            .on_conflict_do_nothing(
+                index_elements=["account_id", "draft_key"],
+                index_where=text("draft_key IS NOT NULL AND deleted_at IS NULL"),
+            )
+        )
+        conversation = await Conversation.get_preview(session, editor, draft_key, for_update=True)
+        draft = conversation.agent or cls(
+            kind=AgentKind.DRAFT, published_id=published_id, published=published
+        )
+        if draft.published_id != published_id:
+            raise ValidationError("This preview belongs to another draft. Reload the editor.")
+        draft.owner_id = owner_id
+        draft.name = name
+        draft.description = description
+        draft.instructions = instructions
+        draft.skills = skills
+        draft.harness = harness
+        draft.model = model
+        draft.is_private = is_private
+        if not editor.can_talk_to(draft):
+            raise PermissionDenied(PRIVATE_AGENT_MESSAGE)
+        if not start_over:
+            await cls.check_harness(session, harness, model, is_private)
+            draft.skills = await cls.get_skills(session, skills)
+        session.add(draft)
+        await session.flush()
+        if start_over:
+            await conversation.delete()
+            conversation = Conversation(
+                account_id=editor.id, kind=ConversationKind.PREVIEW, draft_key=draft_key
+            )
+            session.add(conversation)
+        conversation.agent = draft
+        await session.flush()
+        return conversation
+
+    @staticmethod
+    async def check_owner(
+        session: AsyncSession, *, editor: Account, owner_id: str, current_owner_id: str
+    ) -> None:
+        """Only an admin gives an agent another owner. The owner is an operator account."""
+        if owner_id != current_owner_id and not editor.is_admin:
+            raise PermissionDenied("Only an admin can change an agent's owner.")
+        owner = await session.get(Account, owner_id)
+        if not owner or owner.kind != AccountKind.OPERATOR:
+            raise ValidationError("Choose an operator account as the owner.")
 
     async def set_channel(
         self, session: AsyncSession, *, editor: Account, channel_id: str | None
@@ -251,15 +454,13 @@ class Agent(Model, Uuid7Pk):
         # Lock agent, chats, messages, questions, then schedules (newest first) to
         # agree with chat replies and schedule changes and prevent deadlocks.
         if not await session.scalar(
-            select(Agent.id)
-            .where(Agent.id == self.id, Agent.deleted_at.is_(None))
-            .with_for_update()
+            select(Agent.id).where(Agent.id == self.id, Agent.is_active).with_for_update()
         ):
             raise ObjectNotFound("agent", {"id": self.id})
         conversations = list(
             await session.scalars(
                 select(Conversation)
-                .where(Conversation.agent_id == self.id, Conversation.deleted_at.is_(None))
+                .where(Conversation.agent_id == self.id, Conversation.is_active)
                 .order_by(Conversation.id)
                 .with_for_update(of=Conversation)
             )
@@ -272,7 +473,7 @@ class Agent(Model, Uuid7Pk):
             select(Schedule)
             .where(
                 Schedule.conversation_id.in_([conversation.id for conversation in conversations]),
-                Schedule.deleted_at.is_(None),
+                Schedule.is_active,
             )
             .order_by(Schedule.created_at.desc(), Schedule.id.desc())
         ):
@@ -280,9 +481,13 @@ class Agent(Model, Uuid7Pk):
         for conversation in conversations:
             if conversation.kind != ConversationKind.PREVIEW:
                 await conversation.cancel_runs(failure="The agent was deleted.")
+        for draft in await session.scalars(
+            select(Agent).where(Agent.published_id == self.id, Agent.is_active).order_by(Agent.id)
+        ):
+            await draft.delete()
 
     async def get_billing(self, session: AsyncSession) -> dict:
-        await self._check_harness(session, self.harness, self.model, self.is_private)
+        await self.check_harness(session, self.harness, self.model, self.is_private)
         config = await self.get_config(session)
         return {
             "method": config.billing,
@@ -305,8 +510,7 @@ class Agent(Model, Uuid7Pk):
                     Run.conversation_id.in_(
                         select(Conversation.id).where(
                             Conversation.agent_id == self.id,
-                            Conversation.deleted_at.is_(None),
-                            Conversation.kind != ConversationKind.PREVIEW,
+                            Conversation.is_active,
                         )
                     ),
                     Run.state.in_(ACTIVE_STATES),
@@ -319,8 +523,7 @@ class Agent(Model, Uuid7Pk):
                     select(Conversation)
                     .where(
                         Conversation.agent_id == self.id,
-                        Conversation.deleted_at.is_(None),
-                        Conversation.kind != ConversationKind.PREVIEW,
+                        Conversation.is_active,
                     )
                     .order_by(Conversation.created_at, Conversation.id)
                 )
@@ -328,6 +531,44 @@ class Agent(Model, Uuid7Pk):
             "schedules": await Schedule.list_for_agent(session, self.id),
             "runs": counts,
         }
+
+    @classmethod
+    async def list_costs(
+        cls,
+        session: AsyncSession,
+        agent_ids: Sequence[str],
+        *,
+        kinds: Sequence[str],
+        since: datetime,
+    ) -> dict[str, float]:
+        """Each agent's chat and run cost since ``since``. Runs must match ``kinds``."""
+        runs = (
+            select(Conversation.agent_id, func.coalesce(func.sum(AgentCall.cost_usd), 0.0))
+            .join(Run, Run.id == AgentCall.run_id)
+            .join(Conversation, Conversation.id == Run.conversation_id)
+            .where(
+                Conversation.agent_id.in_(agent_ids),
+                Conversation.is_active,
+                Run.kind.in_(kinds),
+                Run.created_at >= since,
+            )
+            .group_by(Conversation.agent_id)
+        )
+        turns = (
+            select(Conversation.agent_id, func.coalesce(func.sum(Message.cost_usd), 0.0))
+            .join(Message, Message.conversation_id == Conversation.id)
+            .where(
+                Conversation.agent_id.in_(agent_ids),
+                Conversation.is_active,
+                Message.created_at >= since,
+            )
+            .group_by(Conversation.agent_id)
+        )
+        costs = dict.fromkeys(agent_ids, 0.0)
+        for statement in (runs, turns):
+            for agent_id, cost in await session.execute(statement):
+                costs[agent_id] += cost
+        return costs
 
     @classmethod
     async def list_activity(
@@ -347,8 +588,7 @@ class Agent(Model, Uuid7Pk):
             .join(Conversation, Conversation.id == Run.conversation_id)
             .where(
                 Conversation.agent_id.in_(agent_ids),
-                Conversation.deleted_at.is_(None),
-                Conversation.kind != ConversationKind.PREVIEW,
+                Conversation.is_active,
                 Run.kind.in_(kinds),
                 Run.created_at >= since,
             )
@@ -363,15 +603,14 @@ class Agent(Model, Uuid7Pk):
             .join(Message, Message.conversation_id == Conversation.id)
             .where(
                 Conversation.agent_id.in_(agent_ids),
-                Conversation.deleted_at.is_(None),
-                Conversation.kind != ConversationKind.PREVIEW,
+                Conversation.is_active,
                 Message.role == MessageRole.USER,
                 Message.is_internal.is_(False),
                 Message.created_at >= since,
             )
         )
         asks = messages.union_all(runs).subquery()
-        costs = await AgentCall.list_agent_costs(session, agent_ids, kinds=kinds, since=since)
+        costs = await cls.list_costs(session, agent_ids, kinds=kinds, since=since)
         activity = {
             agent_id: {"runs": 0, "people": 0, "last_ask_at": None, "cost_usd": costs[agent_id]}
             for agent_id in agent_ids
@@ -445,7 +684,7 @@ class Agent(Model, Uuid7Pk):
         )
 
     @staticmethod
-    async def _check_harness(
+    async def check_harness(
         session: AsyncSession, harness: str, model: str, is_private: bool
     ) -> None:
         """The harness must run the model, and Chat must run on it. A private agent also
@@ -467,7 +706,7 @@ class Agent(Model, Uuid7Pk):
             )
 
     @staticmethod
-    async def _get_skills(session: AsyncSession, names: list[str]) -> list[str]:
+    async def get_skills(session: AsyncSession, names: list[str]) -> list[str]:
         """The names, each one time. Each skill must be enabled in Settings → Skills."""
         enabled = {skill.name for skill in await Skill.list_enabled(session)}
         for name in names:
@@ -482,5 +721,5 @@ sqlalchemy.Index(
     "agents_name_lower_key",
     sqlalchemy.func.lower(Agent.name),
     unique=True,
-    postgresql_where=Agent.deleted_at.is_(None),
+    postgresql_where=text("deleted_at IS NULL AND kind = 'published'"),
 )

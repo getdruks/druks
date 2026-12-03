@@ -1,7 +1,7 @@
-"""Keep agent tests with their unsaved drafts."""
+"""Keep each agent preview with its unsaved draft."""
 
-from alembic import op
 import sqlalchemy as sa
+from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision = "71e8a4c926df"
@@ -10,7 +10,7 @@ branch_labels = None
 depends_on = None
 
 
-def upgrade():
+def upgrade() -> None:
     op.add_column("chat_conversations", sa.Column("draft_key", sa.String(), nullable=True))
     op.add_column(
         "chat_conversations", sa.Column("draft", postgresql.JSONB(none_as_null=True), nullable=True)
@@ -24,7 +24,7 @@ def upgrade():
     )
 
 
-def downgrade():
+def downgrade() -> None:
     op.drop_index("chat_conversations_draft_idx", table_name="chat_conversations")
     op.drop_column("chat_conversations", "draft")
     op.drop_column("chat_conversations", "draft_key")

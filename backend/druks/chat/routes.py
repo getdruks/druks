@@ -116,7 +116,7 @@ async def create_conversation(
             "message_count",
             "active_message_id",
             "last_message_at",
-            "saved_agent",
+            "agent",
             "cost_usd",
         ],
     )
@@ -131,11 +131,13 @@ async def create_conversation(
 async def get_conversation(
     conversation_id: str, session: SessionDep, account: Account = Depends(current_session_account)
 ) -> ConversationDetailResponse:
-    conversation = await Conversation.get_for_account(session, conversation_id, account)
+    conversation = await Conversation.get_for_account(
+        session, conversation_id, account, include_deleted=True
+    )
     if not conversation:
         raise HTTPException(404, "Conversation not found.")
     await session.refresh(conversation, ["cost_usd"])
-    if not conversation.deleted_at:
+    if conversation.is_active:
         await session.refresh(conversation, ["messages"])
     return ConversationDetailResponse.from_conversation(conversation)
 
@@ -149,7 +151,7 @@ async def list_active_runs(
     conversation_id: str, session: SessionDep, account: Account = Depends(current_session_account)
 ) -> list[ActiveRunResponse]:
     conversation = await Conversation.get_for_account(session, conversation_id, account)
-    if not conversation or conversation.deleted_at:
+    if not conversation:
         raise HTTPException(404, "Conversation not found.")
     return await list_active_runs_for_conversation(session, conversation.id)
 
@@ -163,7 +165,7 @@ async def list_statuses(
     conversation_id: str, session: SessionDep, account: Account = Depends(current_session_account)
 ) -> list[RunStatusResponse]:
     conversation = await Conversation.get_for_account(session, conversation_id, account)
-    if not conversation or conversation.deleted_at:
+    if not conversation:
         raise HTTPException(404, "Conversation not found.")
     statuses = []
     for status, run in await Notification.list_statuses(session, conversation.id):
@@ -192,7 +194,7 @@ async def set_conversation_pinned(
     account: Account = Depends(current_session_account),
 ) -> Conversation:
     conversation = await Conversation.get_for_account(session, conversation_id, account)
-    if not conversation or conversation.deleted_at:
+    if not conversation:
         raise HTTPException(404, "Conversation not found.")
     conversation.is_pinned = is_pinned
     await session.commit()
@@ -213,7 +215,7 @@ async def create_message(
     account: Account = Depends(current_session_account),
 ) -> Message:
     conversation = await Conversation.get_for_account(session, conversation_id, account)
-    if not conversation or conversation.deleted_at:
+    if not conversation:
         raise HTTPException(404, "Conversation not found.")
     if not body.strip():
         raise HTTPException(422, "Write a message.")
@@ -243,7 +245,7 @@ async def retry_message(
     account: Account = Depends(current_session_account),
 ) -> Message:
     conversation = await Conversation.get_for_account(session, conversation_id, account)
-    if not conversation or conversation.deleted_at:
+    if not conversation:
         raise HTTPException(404, "Conversation not found.")
     original_message = await conversation.get_message(session, message_id)
     if conversation.kind == ConversationKind.PREVIEW:
@@ -282,7 +284,7 @@ async def cancel(
     account: Account = Depends(current_session_account),
 ) -> None:
     conversation = await Conversation.get_for_account(session, conversation_id, account)
-    if not conversation or conversation.deleted_at:
+    if not conversation:
         raise HTTPException(404, "Conversation not found.")
     message = await conversation.get_message(session, message_id)
     if not message:
@@ -588,7 +590,7 @@ async def create_reminder(
     if not conversation_id:
         raise HTTPException(422, "This call comes from no chat. Give conversation_id.")
     conversation = await Conversation.get_for_account(session, conversation_id, account)
-    if not conversation or conversation.deleted_at:
+    if not conversation:
         raise HTTPException(404, "Conversation not found. Choose one from chat_list_conversations.")
     if conversation.kind == ConversationKind.PREVIEW:
         raise HTTPException(409, "A reminder cannot send to a preview.")

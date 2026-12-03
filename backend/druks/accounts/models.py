@@ -98,8 +98,14 @@ class Account(Model, Uuid7Pk, ordering=("created_at", "id")):
         return self.is_admin or agent.owner_id == self.id
 
     def can_talk_to(self, agent: "Agent") -> bool:
-        """Whether this account can talk to the agent: only its owner talks to a private one."""
-        return not agent.is_private or agent.owner_id == self.id
+        """Whether this account can talk to the agent: only its owner talks to a private one.
+        A draft of a published agent is also for those who can change and talk to that one."""
+        if agent.is_private and agent.owner_id != self.id:
+            return False
+        if agent.published_id:
+            published = agent.published
+            return published.is_active and self.can_edit(published) and self.can_talk_to(published)
+        return True
 
     def can_stop(self, schedule: "Schedule") -> bool:
         """Whether this account can stop the schedule: its owner or an admin can."""

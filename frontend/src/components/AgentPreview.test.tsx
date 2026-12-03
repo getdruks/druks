@@ -68,8 +68,6 @@ it('sends the unsaved form, draws Chat replies and live cost, and keeps previews
   expect(await screen.findByText('The draft answers.')).toBeTruthy()
   expect(screen.getByLabelText('Preview cost').textContent).toBe('$0.13')
   expect(rendered.client.getQueryData(['chat', 'conversations'])).toBeUndefined()
-  vi.mocked(chatApi.getPreview).mockResolvedValue(replied)
-  vi.mocked(chatApi.get).mockResolvedValue(replied)
   rendered.change({ ...agent, instructions: 'Edited again', skills: [], isPrivate: true })
   await waitFor(() => expect(screen.getByLabelText('Message')).toHaveProperty('disabled', false))
   fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'Again' } })
@@ -84,7 +82,7 @@ it('restores a preview and Start over replaces it with an empty chat', async () 
   first.unmount()
   vi.mocked(chatApi.getPreview).mockResolvedValue(conversation)
   mount(undefined, account, 'new', 'Connect your Claude subscription.')
-  await waitFor(() => expect(chatApi.getPreview).toHaveBeenLastCalledWith(key, expect.any(Object), undefined))
+  await waitFor(() => expect(chatApi.getPreview).toHaveBeenLastCalledWith(key))
   await screen.findByText('Hello')
   expect(screen.getByLabelText('Message')).toHaveProperty('disabled', true)
   expect(screen.getByRole('button', { name: 'Start over' })).toHaveProperty('disabled', false)
@@ -99,15 +97,36 @@ it('restores a preview and Start over replaces it with an empty chat', async () 
 })
 
 it('turns Try it off for an admin editing another person’s private agent', async () => {
-  vi.mocked(chatApi.getPreview).mockRejectedValue(new Error("Only the agent's owner can talk to a private agent."))
   mount({ ...agent, isPrivate: true }, { ...account, id: 'admin', role: 'admin' })
-  expect(await screen.findByText("Only the agent's owner can talk to a private agent.")).toBeTruthy()
+  await waitFor(() => expect(chatApi.getPreview).toHaveBeenCalled())
+  expect(screen.getByText('Only the owner can talk to this private agent.')).toBeTruthy()
   expect(screen.queryByText(/Runs for real/)).toBeNull()
   expect(screen.getByLabelText('Message')).toHaveProperty('disabled', true)
   expect(screen.getByRole('button', { name: 'Start over' })).toHaveProperty('disabled', true)
   expect(chatApi.preview).not.toHaveBeenCalled()
 })
 
+it('gives the reason for a private draft of another owner before the preview read answers', async () => {
+  vi.mocked(chatApi.getPreview).mockReturnValue(new Promise(() => {}))
+  const rendered = mount()
+  rendered.change({ ...agent, isPrivate: true, ownerId: 'other' })
+  expect(screen.getByText('Only the owner can talk to this private agent.')).toBeTruthy()
+  expect(screen.getByLabelText('Message')).toHaveProperty('disabled', true)
+})
+
+it('shows why the preview read failed', async () => {
+  vi.mocked(chatApi.getPreview).mockRejectedValue(new Error('You can no longer use this preview.'))
+  mount()
+  expect(await screen.findByText('You can no longer use this preview.')).toBeTruthy()
+  expect(screen.getByLabelText('Message')).toHaveProperty('disabled', true)
+})
+
+it('asks for a model before the draft can be tried', async () => {
+  const rendered = mount()
+  rendered.change({ ...agent, model: '' })
+  expect(await screen.findByText('Choose a model to try it.')).toBeTruthy()
+  expect(screen.getByLabelText('Message')).toHaveProperty('disabled', true)
+})
 
 it('starts an empty preview when another tab deleted its conversation', async () => {
   vi.mocked(chatApi.getPreview).mockResolvedValue(conversation)

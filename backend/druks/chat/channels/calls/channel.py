@@ -27,7 +27,7 @@ class CallsChannel(Channel):
                 last_line_at.label("last_line_at"),
             )
             .outerjoin(Message, is_line)
-            .where(Conversation.connection_id == number_id, Conversation.deleted_at.is_(None))
+            .where(Conversation.connection_id == number_id, Conversation.is_active)
             .group_by(Conversation.id)
             .order_by(Conversation.created_at.desc(), Conversation.id.desc())
         )

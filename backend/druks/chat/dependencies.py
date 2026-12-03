@@ -35,7 +35,7 @@ async def current_conversation(
     conversation_id = request.headers.get(CONVERSATION_HEADER)
     if conversation_id:
         conversation = await Conversation.get_for_account(session, conversation_id, account)
-        if not conversation or conversation.deleted_at:
+        if not conversation:
             raise HTTPException(
                 status_code=403, detail=f"Conversation {conversation_id} is not this account's."
             )

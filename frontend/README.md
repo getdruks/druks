@@ -142,11 +142,12 @@ A missing payer or Slack connection does not block the list. See
 New agent at
 `/agents/new` and Edit at `/agents/:id/edit` share `AgentEditorPage`.
 Its browser draft is keyed by account and agent. A copy has a separate draft keyed
-by its source agent. A draft expires when its source changes. Only an admin changes
-an agent's owner.
+by its source agent. A draft expires when its source changes. A later read of the
+source that changes only its activity, or that fails, keeps the open editor. Only an
+admin changes an agent's owner.
 
 The model picker groups choices by harness and keeps both the harness and
-model. Settings keeps its provider groups. `/api/agents/payer` resolves the
+model. Settings keeps its provider groups. `/api/agents/billing` resolves the
 payer with the same configuration as execution. `/api/agents/channels` adds
 the assigned agent to each Slack channel. The skill dialog reads
 `api.skillCollections`. Its choices are the skills enabled in Settings → Skills.
@@ -158,17 +159,21 @@ counts. Duplicate opens `/agents/new?duplicate=:id`. See
 [Talk to an agent](../docs/chat.md#talk-to-an-agent) for access, billing,
 drafts, and what Save changes.
 
-`AgentPreview` beside the editor reuses Chat's `ConversationThread`. It reads and
-sends previews through `/api/agents/previews/:draftKey`. Edit uses the agent id;
+`AgentPreview` beside the editor reuses Chat's `ConversationThread`. It reads the
+stored preview with `GET /api/agents/previews/:draftKey`, which takes no query, and
+sends the form with `POST` to the same path. Edit uses the agent id;
 New and Copy keep separate preview keys in browser storage with their drafts.
 Create and Discard delete the New preview and release its sandbox. Start over
-keeps the draft key and sandbox. The API supplies access refusal reasons.
+keeps the draft key and sandbox. The panel reads from the form whether the viewer
+can talk to the draft, with `canTalkToAgent`. The read refuses only a stored preview
+that the account can no longer use, and gives the reason.
 Preview snapshots stay out of the Chat list cache. The thread combines recorded
 turn cost with live cost events, then replaces each live cost when the turn ends.
 See [Try the draft](../docs/chat.md#try-the-draft) for access and tool limits.
 
 An agent's name opens its page at `/agents/:id`. One agent read supplies its header,
-activity, and Setup. Waiting runs (`/waiting`), paged runs (`/runs`), and schedules
+activity, and Setup. A failed refresh of that read keeps the page and shows a message.
+A 404 removes the page. Waiting runs (`/waiting`), paged runs (`/runs`), and schedules
 (`/schedules`) have independent reads. Each run page holds five rows and a
 `nextCursor` for the `before` parameter. A null cursor means there are no older runs.
 The waiting read has no page limit. Both it and the Dashboard use

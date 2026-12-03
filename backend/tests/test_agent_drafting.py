@@ -42,7 +42,7 @@ DRAFT = {
 }
 
 REQUEST = {
-    "description": "Review code",
+    "prompt": "Review code",
     "harness": "claude",
     "model": "anthropic/claude-sonnet-4-6",
     "isPrivate": True,
@@ -328,9 +328,7 @@ async def test_reply_deadline_cancels_provisioning_and_revokes_its_identity(
     )
 
     async def get_box(*args, **kwargs):
-        host = await service.sandbox_client.provision(
-            identity=identity, delete_on_cancel=kwargs["delete_on_cancel"]
-        )
+        host = await service.sandbox_client.provision(identity=identity)
         return host, identity
 
     sandbox.side_effect = get_box

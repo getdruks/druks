@@ -23,7 +23,7 @@ from druks.chat.models import Conversation, Reminder
 from druks.chat.workflows import RunInstruction
 from druks.database import session_scope
 from druks.durable.dbos_state import workflow_status
-from druks.durable.models import AgentCall, Run
+from druks.durable.models import Run
 from druks.events.models import Event
 from druks.models import Base
 from druks.redis import close_client
@@ -38,7 +38,6 @@ from druks_field_notes.workflows import Summarize
 from sqlalchemy import func, select
 from starlette.websockets import WebSocket
 from test_agents import AGENT
-from test_chat_cost import usage_events
 from test_mcp_endpoint import _client, live
 
 
@@ -99,12 +98,13 @@ async def test_a_real_turn_uses_the_draft_and_keeps_the_saved_agent_unchanged(
         "model": "anthropic/claude-sonnet-4-6",
         "isPrivate": private,
     }
-    started = await client.put(
+    started = await client.post(
         f"/api/agents/previews/{key}", json={"draft": draft, "agentId": agent_id, "body": "Hello"}
     )
     assert started.status_code == 200
     conversation = await Conversation.get_or_none(druks_db, started.json()["id"])
-    assert conversation.sandbox_scope == f"draft:{key}"
+    assert (conversation.agent.kind, conversation.agent.published_id) == ("draft", agent_id)
+    assert conversation.sandbox_scope == f"agent:{conversation.agent_id}"
     identity, _ = await SandboxIdentity.create(
         druks_db,
         account_id=editor.id,
@@ -158,6 +158,7 @@ async def test_a_real_turn_uses_the_draft_and_keeps_the_saved_agent_unchanged(
                 "harness": "claude",
                 "status": "replied",
                 "archivePath": "",
+                "cost": 0,
                 "costBefore": 0,
                 "usage": {},
             },
@@ -180,11 +181,10 @@ async def test_a_real_turn_uses_the_draft_and_keeps_the_saved_agent_unchanged(
     assert thread["messages"][-1]["body"] == "marmalade"
     assert (await client.get(f"/api/agents/previews/{key}")).json()["id"] == conversation.id
     assert (await client.get("/api/chat/conversations")).json() == []
+    listed = (await client.get("/api/agents")).json()
+    assert [each["id"] for each in listed] == ([agent_id] if saved else [])
     if saved:
-        saved_agent = (await client.get(f"/api/agents/{agent_id}")).json()
-        assert {field: saved_agent[field] for field in AGENT} == AGENT
-    else:
-        assert await druks_db.scalar(select(func.count()).select_from(Agent)) == 0
+        assert {field: listed[0][field] for field in AGENT} == AGENT
 
 
 async def test_access_requires_the_creator_and_talk_access_to_both_saved_agent_and_draft(
@@ -193,7 +193,7 @@ async def test_access_requires_the_creator_and_talk_access_to_both_saved_agent_a
     agent = (await client.post("/api/agents", json={**AGENT, "isPrivate": True})).json()
     draft = {**AGENT, "ownerId": editor.id, "isPrivate": True}
     preview = (
-        await client.put(
+        await client.post(
             f"/api/agents/previews/{agent['id']}", json={"draft": draft, "agentId": agent["id"]}
         )
     ).json()
@@ -210,7 +210,7 @@ async def test_access_requires_the_creator_and_talk_access_to_both_saved_agent_a
                 headers=headers,
             )
         ).status_code == 404
-        refused = await client.put(
+        refused = await client.post(
             f"/api/agents/previews/{agent['id']}",
             json={"draft": {**draft, "isPrivate": False}, "agentId": agent["id"]},
             headers=headers,
@@ -218,29 +218,27 @@ async def test_access_requires_the_creator_and_talk_access_to_both_saved_agent_a
         assert refused.status_code in (403, 404)
     admin = await Account.get(druks_db, username="admin@example.com")
     public = (await client.post("/api/agents", json={**AGENT, "name": "Public"})).json()
-    refused = await client.put(
+    refused = await client.post(
         f"/api/agents/previews/{public['id']}",
         json={"draft": draft, "agentId": public["id"]},
         headers={IDENTITY_HEADER: admin.username},
     )
     assert refused.status_code == 403
     assert PRIVATE_AGENT_MESSAGE in refused.text
-    accepted = await client.put(
+    accepted = await client.post(
         f"/api/agents/previews/{public['id']}",
         json={"draft": {**draft, "isPrivate": False}, "agentId": public["id"], "body": "Hi"},
         headers={IDENTITY_HEADER: admin.username},
     )
     assert accepted.status_code == 200
-    refused_read = await client.get(
-        f"/api/agents/previews/{public['id']}",
-        params={"agentId": public["id"], "ownerId": editor.id, "isPrivate": True},
-        headers={IDENTITY_HEADER: admin.username},
-    )
-    assert refused_read.status_code == 403
-    assert PRIVATE_AGENT_MESSAGE in refused_read.text
     saved = await Agent.get(druks_db, id=public["id"])
     saved.is_private = True
     await druks_db.commit()
+    refused_read = await client.get(
+        f"/api/agents/previews/{public['id']}", headers={IDENTITY_HEADER: admin.username}
+    )
+    assert refused_read.status_code == 403
+    assert PRIVATE_AGENT_MESSAGE in refused_read.text
     conversation = await Conversation.get_or_none(druks_db, accepted.json()["id"])
     with pytest.raises(ChatAgentRefusedError, match=PRIVATE_AGENT_MESSAGE) as refused_turn:
         await service.deliver_pending(druks_db, conversation)
@@ -276,11 +274,11 @@ async def test_a_message_keeps_its_draft_until_the_turn_ends_and_next_message_us
 ):
     draft = {**AGENT, "ownerId": editor.id, "isPrivate": True}
     first = (
-        await client.put("/api/agents/previews/draft", json={"draft": draft, "body": "First"})
+        await client.post("/api/agents/previews/draft", json={"draft": draft, "body": "First"})
     ).json()
     changed = {**draft, "instructions": "A different instruction"}
     assert (
-        await client.put("/api/agents/previews/draft", json={"draft": changed, "body": "Second"})
+        await client.post("/api/agents/previews/draft", json={"draft": changed, "body": "Second"})
     ).status_code == 409
     conversation = await Conversation.get_or_none(druks_db, first["id"])
     assert conversation.agent.instructions == draft["instructions"]
@@ -293,9 +291,9 @@ async def test_a_message_keeps_its_draft_until_the_turn_ends_and_next_message_us
     message.state = MessageState.REPLIED
     await druks_db.commit()
     assert (
-        await client.put("/api/agents/previews/draft", json={"draft": changed, "body": "Second"})
+        await client.post("/api/agents/previews/draft", json={"draft": changed, "body": "Second"})
     ).status_code == 200
-    await druks_db.refresh(conversation)
+    await druks_db.refresh(conversation.agent)
     assert conversation.agent.instructions == changed["instructions"]
 
 
@@ -305,7 +303,7 @@ async def test_clearing_a_preview_stops_its_turn_and_active_runs(
 ):
     draft = {**AGENT, "ownerId": editor.id}
     first = (
-        await client.put("/api/agents/previews/draft", json={"draft": draft, "body": "Hello"})
+        await client.post("/api/agents/previews/draft", json={"draft": draft, "body": "Hello"})
     ).json()
     old = await Conversation.get_or_none(druks_db, first["id"])
     message = await old.get_unanswered_message(druks_db)
@@ -338,7 +336,7 @@ async def test_clearing_a_preview_stops_its_turn_and_active_runs(
     monkeypatch.setattr(service.sandbox_client, "release", release)
     if action == "restart":
         fresh = (
-            await client.put(
+            await client.post(
                 "/api/agents/previews/draft",
                 json={"draft": {**draft, "model": "model-being-edited"}, "startOver": True},
             )
@@ -347,7 +345,7 @@ async def test_clearing_a_preview_stops_its_turn_and_active_runs(
         assert fresh["messages"] == []
         assert fresh["costUsd"] == 0
         conversation = await Conversation.get_or_none(druks_db, fresh["id"])
-        assert conversation.sandbox_scope == old.sandbox_scope == "draft:draft"
+        assert conversation.sandbox_scope == old.sandbox_scope
         release.assert_not_awaited()
     else:
         assert (await client.delete("/api/agents/previews/draft")).status_code == 204
@@ -397,7 +395,7 @@ async def test_preview_cost_and_work_stay_out_of_agent_reads(druks_db, editor, c
     agent = (await client.post("/api/agents", json=AGENT)).json()
     draft = {**AGENT, "ownerId": editor.id}
     preview = (
-        await client.put(
+        await client.post(
             f"/api/agents/previews/{agent['id']}",
             json={"draft": draft, "agentId": agent["id"], "body": "Test"},
         )
@@ -406,13 +404,24 @@ async def test_preview_cost_and_work_stay_out_of_agent_reads(druks_db, editor, c
     message = await conversation.get_unanswered_message(druks_db)
     assert await message.mark_delivered(druks_db)
     bridge = Bridge(None)
-    events = usage_events(message.id, [1.0, 3.5])
+    events = [
+        {
+            "sequence": sequence,
+            "messageId": message.id,
+            "notification": {
+                "sessionId": "session",
+                "update": {"sessionUpdate": "usage_update", "used": 100, "size": 200_000},
+            },
+        }
+        for sequence in (1, 2)
+    ]
     bridge.events = AsyncMock(side_effect=[events[:1], events[1:], events, []])
     status = {
         "harness": "claude",
         "messageId": message.id,
         "epoch": "test",
         "archivePath": "",
+        "cost": 0,
         "costBefore": 0,
         "usage": {},
     }
@@ -455,7 +464,7 @@ async def test_preview_cost_and_work_stay_out_of_agent_reads(druks_db, editor, c
     assert usage["runs"] == {"running": 0, "waiting": 0, "waitingForYou": 0}
     dashboard = (await client.get("/api/dashboard/overview")).json()
     assert [dashboard[name]["total"] for name in ("needsYou", "running", "failed")] == [1, 1, 1]
-    assert await AgentCall.list_agent_costs(
+    assert await Agent.list_costs(
         druks_db, [agent["id"]], kinds=[Summarize.kind], since=Base.utc_now() - timedelta(days=7)
     ) == {agent["id"]: 0}
     assert len(await Run.list_active_for_conversation(druks_db, conversation.id)) == 2
@@ -464,7 +473,7 @@ async def test_preview_cost_and_work_stay_out_of_agent_reads(druks_db, editor, c
 
 async def test_four_tools_are_hidden_and_refused_for_a_preview(tmp_path, druks_db, editor, client):
     preview = (
-        await client.put(
+        await client.post(
             "/api/agents/previews/draft", json={"draft": {**AGENT, "ownerId": editor.id}}
         )
     ).json()

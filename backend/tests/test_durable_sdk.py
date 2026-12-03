@@ -2569,8 +2569,7 @@ async def test_an_admin_stops_another_persons_schedule(runtime):
     api = FastAPI(dependencies=[Depends(request_session)])
     api.include_router(schedules_router)
     schedule = await _make_schedule(runtime)
-    async with session_scope(runtime.engine) as session:
-        await apply_schedule(session, schedule)
+    await apply_schedule(schedule)
     async with get_session(runtime.engine) as session:
         admin = Account(username="admin@example.com", role=Role.ADMIN)
         session.add(admin)
@@ -2595,8 +2594,7 @@ async def test_deleting_an_agent_stops_the_schedules_set_in_its_conversations(ru
         owner = await session.get(Account, owner_id)
         agent = await Agent.create(session, owner=owner, name="Payments scanner", **AGENT)
     schedule = await _make_schedule(runtime, agent_id=agent.id)
-    async with session_scope(runtime.engine) as session:
-        await apply_schedule(session, schedule)
+    await apply_schedule(schedule)
     assert await DBOS.get_schedule_async(schedule.schedule_name)
     api.dependency_overrides[current_session_account] = lambda: owner
 

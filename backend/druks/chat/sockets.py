@@ -9,7 +9,6 @@ from druks.accounts.dependencies import require_operator
 from druks.accounts.models import Account
 from druks.browser.login import is_same_origin
 from druks.database import get_session
-from druks.exceptions import PermissionDenied
 from druks.redis import get_client
 
 from .models import Conversation
@@ -30,16 +29,18 @@ async def conversation_socket(websocket: WebSocket, conversation_id: str) -> Non
     async with get_session(engine) as session:
         try:
             account = await require_operator(session, websocket)
-            conversation = await Conversation.get_for_account(session, conversation_id, account)
-        except (HTTPException, PermissionDenied):
+        except HTTPException:
             await websocket.close(code=1008)
             return
+        conversation = await Conversation.get_for_account(
+            session, conversation_id, account, include_deleted=True
+        )
         if not conversation:
             await websocket.close(code=1008)
             return
         await session.commit()
     await websocket.accept()
-    if not conversation.deleted_at:
+    if conversation.is_active:
         await DBOS.start_workflow_async(deliver, conversation_id)
     try:
         async with asyncio.TaskGroup() as group:
@@ -58,18 +59,14 @@ async def stream_conversation(websocket: WebSocket, conversation_id: str, accoun
         for event in events:
             if event["type"] == "messages":
                 async with get_session(websocket.app.state.engine) as session:
-                    try:
-                        conversation = await Conversation.get_for_account(
-                            session, conversation_id, account
-                        )
-                    except PermissionDenied:
-                        await websocket.close(code=1008)
-                        return
+                    conversation = await Conversation.get_for_account(
+                        session, conversation_id, account, include_deleted=True
+                    )
                     if not conversation:
                         await websocket.close(code=1008)
                         return
                     await session.refresh(conversation, ["cost_usd"])
-                    if not conversation.deleted_at:
+                    if conversation.is_active:
                         await session.refresh(conversation, ["messages"])
                     snapshot = ConversationDetailResponse.from_conversation(conversation)
                     await session.commit()
