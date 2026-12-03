@@ -515,7 +515,6 @@ async def run_instruction(
 @router.post(
     "/connection/conversations",
     operation_id="start_conversation",
-    dependencies=[Depends(require_regular_conversation)],
     status_code=201,
     tags=["agent"],
     response_model=ConversationResponse,

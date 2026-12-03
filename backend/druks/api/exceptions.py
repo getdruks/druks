@@ -114,8 +114,8 @@ class SubjectBusy(AgentApiError):
 
 
 class ToolNotAvailable(AgentApiError):
-    # A route precondition raises it while its tool is off in this configuration.
-    # The MCP server lists the tool only while the precondition does not.
+    # A route dependency raises it while its tool is off. The MCP server hides the tool
+    # while a precondition, a dependency with no parameters, raises it.
     status_code = 404
     code = "TOOL_NOT_AVAILABLE"
 

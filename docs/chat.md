@@ -180,9 +180,10 @@ runs, and starts an empty conversation in the same sandbox. **Create agent** and
 **Discard draft** delete a New agent preview and release its sandbox. Saving or
 discarding changes to a saved agent keeps its preview.
 
-The preview uses Chat's messages, tools, questions, and run reports.
-`create_schedule`, `change_schedule`, `create_reminder`, and `start_conversation`
-are hidden and refused by the server. Other tools run as in Chat.
+The preview uses Chat's messages, tools, questions, and run reports. The agent
+sees the same tools as in Chat. The server refuses `create_schedule`,
+`change_schedule`, and `create_reminder` in a preview, and a preview has no number
+for `start_conversation`. Other tools run as in Chat.
 The preview stays out of Chat's list, agent activity and weekly cost, the agent
 page's runs and waiting work, access warnings, delete counts, channel routing,
 and reminders. Its turns still have cost records. Its runs can report into the
