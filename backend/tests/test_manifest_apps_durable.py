@@ -5,9 +5,11 @@ import shutil
 import subprocess
 import sys
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from zoneinfo import ZoneInfo
 
 import psycopg
 import pytest
@@ -35,7 +37,7 @@ from druks.testing import asgi_client, init_db
 from druks.workflows import Workflow
 from fastapi import FastAPI
 from pydantic import ValidationError
-from sqlalchemy import NullPool, create_engine, insert, select
+from sqlalchemy import NullPool, create_engine, insert, select, update
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.orm import Session
 
@@ -119,6 +121,14 @@ workflows:
     steps:
       - {name: rate, needs: [stars], run: "true"}
       - {name: stamp, needs: [started_at], run: "true"}
+  - name: track_peer
+    record: Peer
+    inputs:
+      - {name: stars, default: 5}
+      - name: rival
+    steps:
+      - {name: rate, needs: [rival.stars], run: "true"}
+      - {name: tell, run: cat}
   - name: score_peer
     record: Peer
     inputs:
@@ -251,7 +261,8 @@ async def runtime(tmp_path_factory):
     schema_engine = create_engine(URL)
     init_db(schema_engine)
     with Session(schema_engine, expire_on_commit=False) as session:
-        session.add(Account(username="op@example.com", is_default=True))
+        # A run gives its times in the time zone of its account.
+        session.add(Account(username="op@example.com", is_default=True, timezone="Asia/Kolkata"))
         session.execute(insert(workflow.subject.__table__).values(repo="getdruks/druks"))
         peer = session.scalar(select(workflow.subject))
         session.commit()
@@ -357,6 +368,14 @@ async def add_row(engine, model, **values):
         return await session.get(model, row_id)
 
 
+async def get_times(engine, run_id: str) -> dict:
+    """The times that Druks gives to the run, when no run on its row finished before."""
+    async with get_session(engine) as session:
+        run = await session.get(Run, run_id)
+    zone = ZoneInfo(run.account.local_timezone)
+    return {"started_at": run.created_at.astimezone(zone).isoformat(), "since": None}
+
+
 async def get_result(engine, run_id: str):
     """The result of the run, as its finished event holds it, once DBOS ends the run."""
     await (await get_dbos_client().retrieve_workflow_async(run_id)).get_result()
@@ -382,7 +401,7 @@ async def test_a_run_step_reads_its_row_on_stdin_and_the_run_returns_the_outputs
     assert box.script.await_args.args[0] == ["bash", "-c", "echo '{\"plans\": []}'\n"]
     assert json.loads(box.script.await_args.kwargs["stdin"]) == {
         "record": {"name": "acme", "plans": [{"code": "team", "summary": None, "tier": "team"}]},
-        "workflow": {},
+        "workflow": await get_times(runtime.engine, run_id),
     }
     assert await get_result(runtime.engine, run_id) == {"plans": []}
 
@@ -409,7 +428,8 @@ async def test_a_later_step_reads_an_answer_and_an_answer_named_like_a_field_goe
             "stars": None,
             "rival": {"repo": "getdruks/rival", "stars": 3, "rival": first.id},
         },
-        "workflow": {"title": "Druks", "stars": None, "depth": None, "subject": "Plans"},
+        "workflow": {"title": "Druks", "stars": None, "depth": None, "subject": "Plans"}
+        | await get_times(runtime.engine, run_id),
     }
     assert score.args[0] == ["python3", "-c", "print('{\"stars\": 12}')\n"]
     assert json.loads(score.kwargs["stdin"])["workflow"]["note"] == "busy"
@@ -437,7 +457,7 @@ async def test_a_step_with_no_outputs_of_a_workflow_file_reads_no_record_and_pri
     assert (run.state, run.failure) == (RunState.FINISHED, None)
     assert json.loads(box.script.await_args.kwargs["stdin"]) == {
         "record": None,
-        "workflow": {"floor": "low"},
+        "workflow": {"floor": "low"} | await get_times(runtime.engine, run_id),
     }
 
 
@@ -604,6 +624,164 @@ async def test_a_need_that_names_a_fact_of_the_run_never_skips_its_step(runtime,
     assert box.script.await_count == 1
 
 
+async def track(runtime, box, repo, start=None, **fields):
+    """Run ``track_peer`` on a new Peer with ``fields``, and ``start`` as the inputs. Give
+    the row as it is after the run, its feed lines of written fields, and the values that
+    the step read."""
+    tracking = get_workflow("run_peers.track_peer")
+    table = tracking.subject.__table__
+    peer = await add_row(runtime.engine, tracking.subject, repo=repo, **fields)
+    box.script = AsyncMock(return_value=printing({}))
+    await wait_for_the_end(runtime.engine, await tracking.start(start, subject=peer))
+    async with get_session(runtime.engine) as session:
+        row = (await session.execute(select(table).where(table.c.id == peer.id))).mappings().one()
+        lines = await session.scalars(
+            select(Event.payload["summary"].astext).where(
+                Event.type == "fields.written", Event.subject_id == str(peer.id)
+            )
+        )
+        return row, lines.all(), json.loads(box.script.await_args.kwargs["stdin"])["workflow"]
+
+
+async def test_a_run_reads_an_input_that_the_start_left_out_from_the_field_of_the_row(runtime, box):
+    _, _, values = await track(runtime, box, "getdruks/left-out", stars=7)
+
+    assert values["stars"] == 7
+
+
+async def test_a_run_writes_an_input_of_the_start_to_the_row_and_the_feed_shows_it(runtime, box):
+    # The number 0 is an input that the start gave.
+    row, feed, values = await track(runtime, box, "getdruks/given", {"stars": 0}, stars=7)
+
+    assert (values["stars"], row["stars"], feed) == (0, 0, ["inputs: stars"])
+
+
+async def test_a_run_writes_no_input_that_the_row_holds_already(runtime, box):
+    row, feed, _ = await track(runtime, box, "getdruks/same", {"stars": 7}, stars=7)
+
+    assert (row["stars"], feed) == (7, [])
+
+
+async def test_a_default_fills_an_input_named_like_a_field_when_the_field_is_empty_too(
+    runtime, box
+):
+    row, _, values = await track(runtime, box, "getdruks/default")
+
+    assert (values["stars"], row["stars"]) == (5, None)
+
+
+async def test_a_link_input_reads_the_key_of_the_linked_row_and_writes_the_id_of_a_row(
+    runtime, box
+):
+    model = get_workflow("run_peers.track_peer").subject
+    old_rival = await add_row(runtime.engine, model, repo="getdruks/old-rival", stars=3)
+    new_rival = await add_row(runtime.engine, model, repo="getdruks/new-rival")
+
+    _, _, read = await track(runtime, box, "getdruks/linked", rival=old_rival.id)
+    # ``rate`` needs ``rival.stars``, and it reads them through the link of the row.
+    boxes = box.script.await_count
+    row, feed, _ = await track(
+        runtime, box, "getdruks/relinked", {"rival": "getdruks/new-rival"}, rival=old_rival.id
+    )
+
+    # The new rival has no stars, so ``rate`` did not run for it.
+    assert (boxes, box.script.await_count, read["rival"], row["rival"], feed) == (
+        2,
+        1,
+        "getdruks/old-rival",
+        new_rival.id,
+        ["inputs: rival"],
+    )
+
+
+async def test_a_link_input_whose_key_names_no_row_fails_the_run_with_the_reason(runtime, box):
+    tracking = get_workflow("run_peers.track_peer")
+    peer = await add_row(runtime.engine, tracking.subject, repo="getdruks/no-rival")
+
+    run_id = await tracking.start({"rival": "getdruks/nobody"}, subject=peer)
+    run = await wait_for_the_end(runtime.engine, run_id)
+
+    assert (run.state, run.failure) == (
+        RunState.FAILED,
+        "The inputs of the workflow 'run_peers.track_peer' wrote no field: 'rival' gives the "
+        "key 'getdruks/nobody', and it names no row of 'Peer'. Give the key of one row.",
+    )
+
+
+async def test_a_retry_keeps_the_values_that_the_run_first_read(runtime, box):
+    tracking = get_workflow("run_peers.track_peer")
+    table = tracking.subject.__table__
+    peer = await add_row(runtime.engine, tracking.subject, repo="getdruks/retry", stars=7)
+    box.script = AsyncMock(
+        side_effect=[subprocess.CompletedProcess([], 1, stdout="", stderr=""), printing({})]
+    )
+
+    first_id = await tracking.start(subject=peer)
+    await wait_for_the_end(runtime.engine, first_id)
+    async with session_scope(runtime.engine) as session:
+        await session.execute(update(table).where(table.c.id == peer.id).values(stars=9))
+        retry_id = await (await session.get(Run, first_id)).retry()
+    await wait_for_the_end(runtime.engine, retry_id)
+
+    # The step reads the row again, and the values of the run are those of the first run.
+    read = json.loads(box.script.await_args.kwargs["stdin"])
+    assert (read["record"]["stars"], read["workflow"]) == (
+        9,
+        {"stars": 7, "rival": None} | await get_times(runtime.engine, first_id),
+    )
+
+
+async def test_a_recovered_run_keeps_its_started_at_in_the_time_zone_of_its_account(runtime, box):
+    tracking = get_workflow("run_peers.track_peer")
+    peer = await add_row(runtime.engine, tracking.subject, repo="getdruks/started")
+    box.script = AsyncMock(side_effect=[asyncio.CancelledError(), printing({})])
+
+    run_id = await tracking.start(subject=peer)
+    # The process stops in the step. Recovery runs the body again.
+    deadline = asyncio.get_event_loop().time() + 15
+    while box.script.await_count < 1 and asyncio.get_event_loop().time() < deadline:
+        await asyncio.sleep(0.1)
+    times = await get_times(runtime.engine, run_id)
+    # A body that read the time again would now read another one.
+    async with get_session(runtime.engine) as session:
+        run = await session.get(Run, run_id)
+        run.created_at -= timedelta(hours=1)
+        await session.commit()
+    await DBOS.resume_workflow_async(run_id)
+    await wait_for_the_end(runtime.engine, run_id)
+
+    assert times["started_at"].endswith("+05:30")
+    assert [
+        json.loads(call.kwargs["stdin"])["workflow"]["started_at"]
+        for call in box.script.await_args_list
+    ] == [times["started_at"]] * 2
+
+
+async def test_since_is_the_started_at_of_the_last_run_on_the_row_that_finished(runtime, box):
+    tracking = get_workflow("run_peers.track_peer")
+    peer = await add_row(runtime.engine, tracking.subject, repo="getdruks/since")
+
+    async def run_once(script, hours_ago):
+        """Run the workflow on the row to its end, as a run that started ``hours_ago``.
+        Give the run and the ``since`` that its step read."""
+        box.script = AsyncMock(return_value=script)
+        run = await wait_for_the_end(runtime.engine, await tracking.start(subject=peer))
+        started_at = run.created_at - timedelta(hours=hours_ago)
+        async with get_session(runtime.engine) as session:
+            await session.execute(update(Run).where(Run.id == run.id).values(created_at=started_at))
+            await session.commit()
+        since = json.loads(box.script.await_args.kwargs["stdin"])["workflow"]["since"]
+        return started_at.astimezone(ZoneInfo(run.account.local_timezone)).isoformat(), since
+
+    first_started_at, first_since = await run_once(printing({}), hours_ago=3)
+    _, second_since = await run_once(
+        subprocess.CompletedProcess([], 1, stdout="", stderr=""), hours_ago=2
+    )
+    _, third_since = await run_once(printing({}), hours_ago=1)
+
+    assert (first_since, second_since, third_since) == (None, first_started_at, first_started_at)
+
+
 async def test_a_need_that_is_false_skips_the_step_and_the_number_0_does_not(runtime, box):
     box.script = AsyncMock(return_value=printing({}))
 
@@ -695,7 +873,7 @@ SECOND_ANSWER = {"questions": [], "stars": 9, "report": None}
 
 
 async def test_an_instruction_step_fills_its_prompt_and_a_later_step_reads_its_answer(runtime, box):
-    await review(runtime, box, "getdruks/prompt", FIRST_ANSWER, SECOND_ANSWER)
+    _, run_id = await review(runtime, box, "getdruks/prompt", FIRST_ANSWER, SECOND_ANSWER)
 
     first, second = [call.kwargs["prompt"] for call in box.run_agent.await_args_list]
     assert first == "Review getdruks/prompt for Druks."
@@ -708,7 +886,7 @@ async def test_an_instruction_step_fills_its_prompt_and_a_later_step_reads_its_a
         "stars": 9,
         "report": "# Druks",
         "asked": 0,
-    }
+    } | await get_times(runtime.engine, run_id)
 
 
 async def test_two_steps_on_one_instruction_are_two_checkpoints_in_one_session_and_two_boxes(

@@ -689,6 +689,20 @@ class Installation:
                     f"The input '{entry.name}' has only a name, and the workflow has no "
                     "field of a record with that name. Give the input a 'type'.",
                 )
+            # An entry with only choices is a text.
+            elif (
+                entry.is_typed
+                and entry.name in fields
+                and (entry.type or "text", bool(entry.many))
+                != (fields[entry.name].type or "text", bool(fields[entry.name].many))
+            ):
+                yield (
+                    f"{place}inputs.{index}",
+                    f"The input '{entry.name}' has the name of a field of the record, and "
+                    "its 'type' or its 'many' is not that of the field. A run writes the "
+                    "input to the field. Remove the 'type' of the input, or give the input "
+                    "another name.",
+                )
             elif "default" in entry.model_fields_set:
                 # The loader imports druks.workflows, which imports the loader of the apps,
                 # which imports this module.

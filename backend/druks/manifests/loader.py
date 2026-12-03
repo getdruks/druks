@@ -368,8 +368,8 @@ def declare_workflow(
     ``attributes`` in its body. Its input model holds the inputs of the file. An
     optional input that a start leaves out is empty: a ``default`` fills only the start
     action. An input named like a field of the record is never required, because the
-    row has that field. ``instructions`` and ``step_files`` are those that the workflow
-    can name, by name."""
+    row has that field, and the run reads it there. ``instructions`` and ``step_files``
+    are those that the workflow can name, by name."""
     fields = records[workflow.record].fields if workflow.record else []
     field_names = {field.name for field in fields}
     inputs = {}
