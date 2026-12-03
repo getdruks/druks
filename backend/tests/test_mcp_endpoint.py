@@ -1075,10 +1075,20 @@ async def test_an_app_file_gives_its_action_tools_to_the_accounts_that_can_use_t
             "vendor_tools_add_vendor",
             "vendor_tools_edit_vendor",
             "vendor_tools_remove_vendor",
+            "vendor_tools_start_research_vendor",
+            "vendor_tools_start_shortlist",
         ]
     } == {
         "vendor_tools_add_vendor": "Add a Vendor. A company whose plans the team compares.",
         "vendor_tools_edit_vendor": "Edit a Vendor. A company whose plans the team compares.",
         "vendor_tools_remove_vendor": "Remove a Vendor. A company whose plans the team compares.",
+        "vendor_tools_start_research_vendor": (
+            "Start research_vendor on a Vendor. Inputs: subject, from, count, brief."
+        ),
+        "vendor_tools_start_shortlist": "Start shortlist on a Buyer.",
     }
+    assert {
+        tools[name].inputSchema["properties"]["count"]["description"]
+        for name in ["vendor_tools_add_vendor", "vendor_tools_start_research_vendor"]
+    } == {"How many plans to read."}
     assert "vendor_tools_add_vendor" not in hidden

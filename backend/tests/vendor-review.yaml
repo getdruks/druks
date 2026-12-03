@@ -47,7 +47,7 @@ workflows:
     inputs:
       - {name: subject, type: text, maxLength: 5}
       - {name: from, type: text, optional: true}
-      - {name: count, type: number, maximum: 5, optional: true, default: 3}
+      - {name: count, type: number, maximum: 5, optional: true, default: 3, help: How many plans to read.}
       - name: brief
         optional: true
         fields:
