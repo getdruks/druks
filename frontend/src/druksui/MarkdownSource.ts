@@ -167,25 +167,19 @@ export class MarkdownSource {
     return [{ ...node, content }]
   }
 
-  private keepsLiteralText(source: string, text = source, node?: JSONContent, separator = ' '): boolean {
+  private keepsLiteralText(source: string, text = source, node?: JSONContent): boolean {
     // Surrounding words test inline syntax without interpreting it as a block marker.
     for (const mark of node?.marks ?? []) {
       const delimiter = { bold: '**', italic: '*', strike: '~~' }[mark.type]
       if (delimiter) source = `${delimiter}${source}${delimiter}`
       if (mark.type === 'link') source = `[${source}](https://example.com)`
     }
-    const probe = this.editor.schema.nodeFromJSON(this.editor.storage.markdown.manager.parse(`before${separator}${source}${separator}after`))
-    return probe.textContent === `before${separator}${text}${separator}after`
+    const probe = this.editor.schema.nodeFromJSON(this.editor.storage.markdown.manager.parse(`before ${source} after`))
+    return probe.textContent === `before ${text} after`
   }
 
   private encodeText(text: string, node: JSONContent, parent?: JSONContent): string {
-    if ((parent && this.isLiteralParagraph(parent)) || parent?.type === 'codeBlock') return text
-    if (node.marks?.some((mark) => mark.type === 'code')) {
-      // The code mark writes one backtick on each side. A run of backticks in the text needs a longer fence.
-      const fence = '`'.repeat(Math.max(0, ...Array.from(text.matchAll(/`+/g), (match) => match[0].length)))
-      const padding = /^`|`$/.test(text) ? ' ' : ''
-      return `${fence}${padding}${text}${padding}${fence}`
-    }
+    if ((parent && this.isLiteralParagraph(parent)) || parent?.type === 'codeBlock' || node.marks?.some((mark) => mark.type === 'code')) return text
     const manager = this.editor.storage.markdown.manager
     const tokens = manager.instance.Lexer.lexInline(text, manager.instance.defaults)
     let encoded = ''
@@ -206,11 +200,7 @@ export class MarkdownSource {
       let literal = token.raw
         .replace(/\\(?=[!"#$%&'()*+,\-./:;<=>?@[\]\\^_`{|}~])/g, '\\\\')
         .replace(/&(?=(?:#\d+|#x[\da-f]+|[a-z][a-z\d]+);)/gi, '\\&')
-        .replace(/<(?=[!?])|<\/?[a-z][^>]*>/gi, (tag, offset: number, raw: string) => {
-          // A tag that starts a line can open an HTML block there, which splits the paragraph on reopen.
-          const startsLine = text.includes('\n') && /(?:^|\n)[ \t]*$/.test(encoded + raw.slice(0, offset))
-          return tag !== '<' && this.keepsLiteralText(tag) && (!startsLine || this.keepsLiteralText(tag, tag, undefined, '\n')) ? tag : `\\${tag}`
-        })
+        .replace(/<(?=[!?])|<\/?[a-z][^>]*>/gi, (tag) => tag !== '<' && !text.includes('\n') && this.keepsLiteralText(tag) ? tag : `\\${tag}`)
       for (let index = 0; index < literal.length && !this.keepsLiteralText(literal, token.raw, node); index += 1) {
         if ('*_~`[]'.includes(literal[index]!)) {
           literal = literal.slice(0, index) + '\\' + literal.slice(index)
