@@ -288,7 +288,7 @@ def declare_start(
     holds the inputs of the workflow. An input that the call leaves out takes its
     ``default``. An input named like a field of the record is never required and takes
     no default, because the row has that field. The start does not write an input to the
-    row.
+    row: the run does, in its first checkpoint.
 
     A ``needs`` of the workflow names an input or a field, also through a link, such as
     ``product.profile``. Before the start, Druks reads each one: the input of the call,
