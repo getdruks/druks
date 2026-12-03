@@ -368,6 +368,20 @@ def fields(manifest):
             "secrets",
             "A Service file has no secret",
         ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: step(manifest, "compare").update(needs=["product.profile.title"]),
+            "workflows.0.steps.0.needs",
+            "'product.profile.title' reads through more than one link",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: manifest["workflows"][0]["outputs"][0].update(
+                value="{{ record.repo }}"
+            ),
+            "workflows.0.outputs.0.value",
+            "The output 'url' of the workflow has a 'value'. Only an output of a step takes one",
+        ),
     ],
 )
 def test_the_check_refuses_a_broken_copy_with_its_file_and_key(tmp_path, name, change, key, reason):
