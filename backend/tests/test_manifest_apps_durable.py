@@ -30,6 +30,7 @@ from druks.events.models import Event
 from druks.harnesses.providers import AnthropicProvider
 from druks.manifests import actions
 from druks.models import Base
+from druks.notifications.services import get_rendered_ask, validate_in_app_answer
 from druks.registry import app_registry, get_instruction, get_workflow
 from druks.sandbox.host import Host
 from druks.settings import Settings, configure_settings, get_settings
@@ -109,7 +110,35 @@ workflows:
       - name: watch
         outputs:
           - {name: seen, type: text, value: "{{ record.repo }}"}
-      - {name: confirm, ask: [seen]}
+      - {name: confirm, ask: [seen, peers]}
+      - {name: tell, run: cat}
+  - name: deploy_product
+    record: Product
+    steps:
+      - {name: deploy, uses: check-a-peer}
+  - name: ask_peer
+    record: Peer
+    inputs:
+      - {name: brief, type: markdown, optional: true}
+      - {name: questions, type: text, many: true, optional: true}
+    steps:
+      - {name: clarify, ask: [brief, questions]}
+      - {name: tell, run: cat}
+  - name: ask_after_review
+    record: Peer
+    inputs:
+      - {name: title, type: text}
+    steps:
+      - {name: first, instruction: review}
+      - {name: clarify, ask: [questions]}
+  - name: ask_peer_twice
+    record: Peer
+    inputs:
+      - {name: questions, type: text, many: true}
+    steps:
+      - {name: clarify, ask: [questions]}
+      - {name: confirm, ask: [questions]}
+      - {name: tell, run: cat}
   - name: price_peer
     record: Peer
     inputs:
@@ -241,6 +270,12 @@ outputs:
 steps:
   - {name: pick, instruction: suggest}
 """
+STEP_FILE = """
+apiVersion: druks/v1
+kind: Step
+name: check-a-peer
+run: "true"
+"""
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -261,6 +296,7 @@ async def runtime(tmp_path_factory):
     (data_dir / "manifests" / "run-peers.yaml").write_text(APP_FILE)
     (data_dir / "manifests" / "count-open-peers.yaml").write_text(WORKFLOW_FILE)
     (data_dir / "manifests" / "name-a-peer.yaml").write_text(INSTRUCTION_WORKFLOW_FILE)
+    (data_dir / "manifests" / "check-a-peer.yaml").write_text(STEP_FILE)
     shutil.copy(Path(__file__).parent / "vendor-review.yaml", data_dir / "manifests")
     configure_settings(Settings(database_url=URL, data_dir=data_dir))  # pyright: ignore[reportCallIssue]
     loader.load_installed_apps()
@@ -541,13 +577,13 @@ async def test_a_recovered_run_does_not_run_a_finished_step_again(runtime, box):
 
 
 async def test_a_step_of_a_kind_that_druks_cannot_run_yet_fails_the_run(runtime):
-    watch = get_workflow("run_peers.watch_product")
-    product = await add_row(runtime.engine, watch.subject, repo="getdruks/watch")
+    deploy = get_workflow("run_peers.deploy_product")
+    product = await add_row(runtime.engine, deploy.subject, repo="getdruks/deploy")
 
-    run = await wait_for_the_end(runtime.engine, await watch.start(subject=product))
+    run = await wait_for_the_end(runtime.engine, await deploy.start(subject=product))
 
     assert run.failure == (
-        "The step 'confirm' of the workflow 'run_peers.watch_product' did not run. Druks "
+        "The step 'deploy' of the workflow 'run_peers.deploy_product' did not run. Druks "
         "cannot run this kind of step yet."
     )
 
@@ -1369,3 +1405,171 @@ async def test_a_start_with_an_empty_need_is_refused_and_starts_no_run(runtime):
         "again."
     )
     assert after == before
+
+
+async def wait_for_the_ask(engine, run_id, after=None):
+    """The ask that the run waits on, once it parks after the time ``after``."""
+    deadline = asyncio.get_event_loop().time() + 15
+    while asyncio.get_event_loop().time() < deadline:
+        async with get_session(engine) as session:
+            run = await session.get(Run, run_id)
+            if run and run.state == RunState.PARKED and run.input_requested_at != after:
+                return run, await run.get_ask()
+        await asyncio.sleep(0.1)
+    raise AssertionError(f"The run {run_id} did not park.")
+
+
+async def answer_the_ask(engine, run_id, control, answers):
+    """Answer the ask of the parked run as its account, as the resume route does."""
+    async with get_session(engine) as session:
+        run = await session.get(Run, run_id)
+        reply = await validate_in_app_answer(
+            session, run, account_id=run.account_id, control=control, answers=answers, note=""
+        )
+        await run.resume(**reply)
+
+
+async def ask_peer(runtime, box, repo, **inputs):
+    """Start ``ask_peer`` for a new Peer. Its last step prints what it read."""
+    workflow = get_workflow("run_peers.ask_peer")
+    peer = await add_row(runtime.engine, workflow.subject, repo=repo)
+    box.script = AsyncMock(return_value=printing({}))
+    return peer, await workflow.start(inputs, subject=peer)
+
+
+async def test_an_ask_step_parks_the_run_with_its_questions_under_its_markdown(runtime, box):
+    _, run_id = await ask_peer(
+        runtime, box, "getdruks/ask", brief="# Plans", questions=["Which plan?", "Which tier?"]
+    )
+
+    run, ask = await wait_for_the_ask(runtime.engine, run_id)
+
+    assert run.input_gate == "ask"
+    assert ask["label"] == "Clarify"
+    assert ask["context"] == [{"block": "markdown", "text": "# Plans"}]
+    assert ask["questions"] == [
+        {"id": "0", "prompt": "Which plan?", "options": []},
+        {"id": "1", "prompt": "Which tier?", "options": []},
+    ]
+    assert [control["id"] for control in ask["controls"]] == ["continue", "stop"]
+    async with get_session(runtime.engine) as session:
+        message = await get_rendered_ask(session, await session.get(Run, run_id))
+    # A channel with inputs, such as Slack, shows one text input for each question.
+    assert [(field["field"], field["name"]) for field in message["fields"]] == [
+        ("text_area", "question:0"),
+        ("text_area", "question:1"),
+    ]
+    assert [action["id"] for action in message["actions"]] == ["continue", "stop"]
+    await answer_the_ask(runtime.engine, run_id, "stop", {})
+    await wait_for_the_end(runtime.engine, run_id)
+
+
+async def test_an_ask_step_shows_no_document_of_a_step_above(runtime, box):
+    workflow = get_workflow("run_peers.ask_after_review")
+    peer = await add_row(runtime.engine, workflow.subject, repo="getdruks/no-document")
+    box.run_agent = answering(FIRST_ANSWER)
+    run_id = await workflow.start({"title": "Druks"}, subject=peer)
+
+    _, ask = await wait_for_the_ask(runtime.engine, run_id)
+
+    # The report of ``first`` is the last document of the run.
+    assert (ask["label"], ask["artifact_id"]) == ("Clarify", None)
+    await answer_the_ask(runtime.engine, run_id, "stop", {})
+    await wait_for_the_end(runtime.engine, run_id)
+
+
+async def test_continue_gives_the_step_below_an_answer_for_each_question_in_order(runtime, box):
+    _, run_id = await ask_peer(
+        runtime, box, "getdruks/continue", questions=["Which plan?", "Which tier?", "Why?"]
+    )
+    await wait_for_the_ask(runtime.engine, run_id)
+
+    await answer_the_ask(runtime.engine, run_id, "continue", {"1": "Team"})
+
+    run = await wait_for_the_end(runtime.engine, run_id)
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    # A question that the person left empty is an empty text.
+    assert json.loads(box.script.await_args.kwargs["stdin"])["workflow"]["answers"] == [
+        "",
+        "Team",
+        "",
+    ]
+
+
+async def test_a_later_ask_step_replaces_the_answers_of_the_ask_step_above(runtime, box):
+    workflow = get_workflow("run_peers.ask_peer_twice")
+    peer = await add_row(runtime.engine, workflow.subject, repo="getdruks/twice-asked")
+    box.script = AsyncMock(return_value=printing({}))
+    run_id = await workflow.start({"questions": ["Which plan?", "Which tier?"]}, subject=peer)
+    first, _ = await wait_for_the_ask(runtime.engine, run_id)
+    await answer_the_ask(runtime.engine, run_id, "continue", {"0": "Free", "1": "Low"})
+    await wait_for_the_ask(runtime.engine, run_id, after=first.input_requested_at)
+
+    await answer_the_ask(runtime.engine, run_id, "continue", {"0": "Team", "1": "High"})
+
+    await wait_for_the_end(runtime.engine, run_id)
+    assert json.loads(box.script.await_args.kwargs["stdin"])["workflow"]["answers"] == [
+        "Team",
+        "High",
+    ]
+
+
+async def test_stop_ends_the_run_as_finished_and_the_feed_names_the_person(runtime, box):
+    peer, run_id = await ask_peer(runtime, box, "getdruks/stop", questions=["Which plan?"])
+    await wait_for_the_ask(runtime.engine, run_id)
+
+    await answer_the_ask(runtime.engine, run_id, "stop", {})
+
+    run = await wait_for_the_end(runtime.engine, run_id)
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    box.script.assert_not_awaited()
+    async with get_session(runtime.engine) as session:
+        lines = await session.scalars(
+            select(Event.payload["summary"].astext).where(
+                Event.type == "run.stopped", Event.subject_id == str(peer.id)
+            )
+        )
+        assert lines.all() == ["clarify: stopped by op@example.com"]
+
+
+async def test_an_ask_step_with_nothing_to_ask_ends_the_run_and_asks_nobody(runtime, box):
+    peer, run_id = await ask_peer(runtime, box, "getdruks/nothing", questions=[])
+
+    run = await wait_for_the_end(runtime.engine, run_id)
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    box.script.assert_not_awaited()
+    async with get_session(runtime.engine) as session:
+        parks = await session.scalars(
+            select(Event.id).where(
+                Event.type == "workflow.parked", Event.subject_id == str(peer.id)
+            )
+        )
+        assert parks.all() == []
+
+
+async def test_an_ask_step_with_no_question_shows_a_text_and_rows_as_its_context(runtime, box):
+    watch = get_workflow("run_peers.watch_product")
+    product = await add_row(runtime.engine, watch.subject, repo="getdruks/rows")
+    await add_row(
+        runtime.engine,
+        runtime.workflow.subject,
+        repo="getdruks/listed",
+        stars=4,
+        _product_id=product.id,
+    )
+    box.script = AsyncMock(return_value=printing({}))
+    run_id = await watch.start(subject=product)
+
+    _, ask = await wait_for_the_ask(runtime.engine, run_id)
+
+    text, table = ask["context"]
+    assert (text["block"], text["text"]) == ("text", "getdruks/rows")
+    assert [column["label"] for column in table["columns"]] == ["repo", "stars"]
+    assert [[cell["text"] for cell in row["cells"]] for row in table["rows"]] == [
+        ["getdruks/listed", "4"]
+    ]
+    assert ask["questions"] == []
+    await answer_the_ask(runtime.engine, run_id, "continue", {})
+    await wait_for_the_end(runtime.engine, run_id)
+    assert json.loads(box.script.await_args.kwargs["stdin"])["workflow"]["answers"] == []

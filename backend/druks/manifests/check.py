@@ -794,13 +794,23 @@ class Installation:
                             "output of an earlier step.",
                         )
                     # A step reads its record one link deep, so a longer name is always empty.
-                    elif word == "needs" and name.count(".") > 1:
+                    elif name.count(".") > 1:
                         yield (
-                            f"{key}.needs",
+                            f"{key}.{word}",
                             f"'{name}' reads through more than one link. A step reads a "
                             "field of its record or a field of a linked row, such as "
                             "product.profile. Name a value that one link reaches.",
                         )
+                    elif word == "ask":
+                        declaration = schemas.find_asked(name, workflow, records, givers)
+                        if not (declaration and schemas.get_asked_form(declaration, records)):
+                            yield (
+                                f"{key}.ask",
+                                f"'{name}' holds a value that an 'ask' step cannot show. "
+                                "An 'ask' step shows a text, a markdown, rows, and each "
+                                "item of a 'many' text as a question. Name a value of one "
+                                "of these types.",
+                            )
             for secret in step.secrets:
                 yield from self.check_secret(secret, f"{key}.secrets", sign_ins)
             if step.run:
