@@ -1427,11 +1427,12 @@ class Workflow:
                 raise
 
     async def exec(
-        self, command: list[str], *, timeout: float = 600.0
+        self, command: list[str], *, timeout: float = 600.0, stdin: str = ""
     ) -> subprocess.CompletedProcess[str]:
         """Run one command in a VM of this workflow's workspace, then release the VM.
         The VM comes from the workflow's sandbox template and holds the workspace's
-        secrets. Call it from ``run()`` or inside a ``@step``."""
+        secrets. The command reads ``stdin`` to its end. Call it from ``run()`` or
+        inside a ``@step``."""
         async with step_session():
             subject = await self.subject
             refs = await self.workspace_class.get_secret_refs(subject)
@@ -1445,7 +1446,7 @@ class Workflow:
             secrets={},
             secrets_hash=digest,
         ) as workspace:
-            return await workspace.exec(command, timeout=timeout)
+            return await workspace.exec(command, timeout=timeout, stdin=stdin)
 
     async def _lease_host(self, config: AgentConfig, refs: list[SecretRef]) -> str | None:
         # The warm VM. Druks provisions it once for each segment. Git carries the state.
