@@ -329,6 +329,8 @@ class Runs(Part):
 class AppWorkflow(Part):
     name: Slug
     record: str | None = None
+    # Only a Workflow file has a description. The start action reads both alike.
+    description: ClassVar[None] = None
     label: str | None = None
     runs: Runs = Runs()
     needs: list[str] = []
