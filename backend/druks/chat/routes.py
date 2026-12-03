@@ -130,16 +130,14 @@ async def create_conversation(
 )
 async def get_conversation(
     conversation_id: str, session: SessionDep, account: Account = Depends(current_session_account)
-) -> ConversationDetailResponse:
+) -> Conversation:
     conversation = await Conversation.get_for_account(
         session, conversation_id, account, include_deleted=True
     )
     if not conversation:
         raise HTTPException(404, "Conversation not found.")
-    await session.refresh(conversation, ["cost_usd"])
-    if conversation.is_active:
-        await session.refresh(conversation, ["messages"])
-    return ConversationDetailResponse.from_conversation(conversation)
+    await session.refresh(conversation, ["cost_usd", "messages"])
+    return conversation
 
 
 @router.get(

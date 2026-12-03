@@ -131,7 +131,6 @@ async def test_delete_keeps_links_and_stops_runs_turns_schedules_and_reports(
                 f"/api/chat/conversations/{conversation.id}", headers=account_headers
             )
             assert detail.json()["deletedAt"]
-            assert detail.json()["messages"] == []
             assert (
                 client.post(
                     f"/api/chat/conversations/{conversation.id}/messages",

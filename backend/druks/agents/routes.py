@@ -41,11 +41,11 @@ media_router = APIRouter(prefix="/media", tags=["media"])
 @router.get("/previews/{agent_id}", response_model=ConversationDetailResponse | None)
 async def get_agent_preview(
     agent_id: str, session: SessionDep, account: Account = Depends(current_session_account)
-) -> ConversationDetailResponse | None:
+) -> Conversation | None:
     conversation = await Agent.get_preview(session, account, agent_id)
     if conversation:
         await session.refresh(conversation, ["messages", "cost_usd"])
-        return ConversationDetailResponse.from_conversation(conversation)
+    return conversation
 
 
 @router.delete("/previews/{agent_id}", status_code=204)
@@ -70,7 +70,7 @@ async def preview_agent(
     body: str = Body(""),
     start_over: bool = Body(False, alias="startOver"),
     account: Account = Depends(current_session_account),
-) -> ConversationDetailResponse:
+) -> Conversation:
     conversation = await Agent.save_draft(
         session, editor=account, agent_id=agent_id, start_over=start_over, **draft.model_dump()
     )
@@ -85,7 +85,7 @@ async def preview_agent(
         conversation,
         ["messages", "message_count", "active_message_id", "last_message_at", "cost_usd"],
     )
-    return ConversationDetailResponse.from_conversation(conversation)
+    return conversation
 
 
 async def require_agent_editor(
