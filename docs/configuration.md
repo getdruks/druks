@@ -1532,8 +1532,10 @@ repository needs the GitHub App installed on it.
 `<DRUKS_DATA_DIR>/skills`.
 
 A call receives the enabled skills that it requests. If it requests none, it
-receives each enabled skill. A Software Factory build requests the recommended
-set from the repository profile. A call or a chat turn that runs as an agent,
+receives each enabled skill. An instruction that lists its skills, as each
+instruction of a manifest file does, receives exactly those. If one of them is
+not added or is disabled, the call fails before its sandbox starts. A Software
+Factory build requests the recommended set from the repository profile. A call or a chat turn that runs as an agent,
 such as a [task run](chat.md#tasks), receives only the enabled skills that its
 agent picks. It receives none when the agent picks none.
 
