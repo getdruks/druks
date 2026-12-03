@@ -138,7 +138,7 @@ async def test_an_in_app_ask_checks_its_approver(druks_db, direct_steps, monkeyp
 async def test_an_app_cannot_name_who_answered_a_gate(druks_db):
     note = await Note.create(body="A quote")
 
-    with pytest.raises(WorkflowError, match="sets answered_by, and only Druks"):
+    with pytest.raises(WorkflowError, match="takes no answered_by. Only Druks names"):
         await OperatorReply.answer(
             note, workflow=Summarize, action="approve", answered_by="paulo@example.com"
         )

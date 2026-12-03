@@ -25,7 +25,7 @@ Hook = Callable[[], Awaitable[str]]
 
 
 class Profile(BaseModel):
-    """A repo's VM image + env, from ``.druks/<app>/config.yml``."""
+    """A repo's VM image and env, from ``.druks/<app>/config.yml``."""
 
     model_config = {"frozen": True, "extra": "forbid"}
 
@@ -43,6 +43,13 @@ class Sandbox:
     # The setup script itself, for a script that is not a file beside a module, such as one
     # that a repository holds. ``setup`` then names where the script came from.
     script: str = ""
+    # The size of a rig, the second box that a workspace's ``get_rig`` returns. None gives
+    # the provider's default. A workflow's own sandbox takes no size, because the box of an
+    # agent has the same size for every workflow.
+    cpu: int | None = None
+    memory_gb: int | None = None
+    # Set when the box boots. The values are not secrets.
+    env: dict[str, str] = field(default_factory=dict, compare=False)
     module: str = field(init=False, compare=False, default="")
 
     def __set_name__(self, owner: type, attr: str) -> None:
@@ -74,8 +81,9 @@ class Sandbox:
         return get_settings().sandbox.image
 
     async def build(self, *, label: str) -> "SandboxTemplate":
-        """The available template of this sandbox. Drukbox keys a template by its script,
-        so the same script builds once. A build that fails raises ``TemplateUnavailable``."""
+        """The available template of this sandbox. The same script builds once, because
+        Drukbox keys a template by its script. A build that fails raises
+        ``TemplateUnavailable``."""
         # The templates module imports this one.
         from .templates import build_template  # noqa: PLC0415
 
@@ -84,15 +92,15 @@ class Sandbox:
 
 @dataclass(frozen=True)
 class AgentResult:
-    """Result of one agent execution, what ``Host.run_agent`` returns.
-    the agent call records it as an ``AgentCall`` and parses ``output``."""
+    """The result of one agent execution: what ``Host.run_agent`` returns. The agent call
+    records it as an ``AgentCall`` and parses ``output``."""
 
     output: Any
     run_id: str
     sandbox_host_id: str
     model: str
-    # Which agent (registry id) this execution ran for — labels the failure and
-    # the recorded AgentCall.
+    # The agent (registry id) that this execution ran for. It labels the failure and the
+    # recorded AgentCall.
     agent: str
     status: "AgentCallStatus"
     started_at: datetime
@@ -109,8 +117,8 @@ class AgentResult:
 
 @dataclass
 class HarnessRunResult:
-    """Raw outcome of one CLI execution in the VM — what ``Host._start_run``
-    returns and a harness's ``parse`` consumes."""
+    """The raw outcome of one CLI execution in the VM: what ``Host._start_run`` returns and
+    a harness's ``parse`` reads."""
 
     returncode: int
     stdout: bytes
@@ -121,12 +129,10 @@ class HarnessRunResult:
 
 @dataclass(frozen=True)
 class AgentInvocation:
-    """A fully-built CLI invocation, ready for ``Host._start_run``.
-
-    Produced by a harness's ``build_invocation`` — the harness is a pure
-    planner (argv in, parsed payload out) and never touches the live
-    sandbox; the sandbox owns execution. ``env`` values ride the exec
-    environment only — anything secret stays out of ``args``."""
+    """A CLI invocation that is ready for ``Host._start_run``. A harness's
+    ``build_invocation`` makes it. The harness only plans. It never touches the live
+    sandbox that runs the command. ``env`` values go only to the exec environment, which
+    keeps each secret out of ``args``."""
 
     name: str
     args: tuple[str, ...]
@@ -139,24 +145,24 @@ class AgentInvocation:
 
 @dataclass(frozen=True)
 class McpServer:
-    """A streamable-HTTP MCP server the agent talks to. Config-safe by
-    construction: no secret value appears here — the bearer token and every
-    secret header value are box entries behind the named env vars, and the
-    harness reads the placeholders at runtime. Only non-secret declared
-    header values are carried inline."""
+    """A streamable-HTTP MCP server that the agent talks to. It holds no secret value. The
+    bearer token and each secret header value are box entries behind the named environment
+    variables, which the harness reads at runtime. It carries only the declared headers
+    that are not secret."""
 
     name: str
     url: str
-    # "" when the server carries no Authorization bearer — its auth, if any,
-    # rides the declared headers.
+    # "" when the server carries no Authorization bearer. Its auth, if any, is in the
+    # declared headers.
     bearer_token_env_var: str = ""
     # Non-secret declared headers, emitted inline: header name -> value.
     headers: dict[str, str] = field(default_factory=dict)
-    # Secret declared headers: header name -> the env var carrying its value.
+    # Secret declared headers: header name -> the environment variable that holds its value.
     env_headers: dict[str, str] = field(default_factory=dict)
 
     def get_request_headers(self) -> dict[str, str]:
-        """The headers a request to the server carries, each secret one as a ${VAR} placeholder."""
+        """The headers that a request to the server carries, each secret one as a ${VAR}
+        placeholder."""
         headers = dict(self.headers)
         if self.bearer_token_env_var:
             headers["Authorization"] = f"Bearer ${{{self.bearer_token_env_var}}}"
@@ -167,11 +173,11 @@ class McpServer:
 
 @dataclass(frozen=True)
 class SandboxSecret:
-    """A secret a workspace's box holds as a placeholder. ``secret_id`` names the
-    vault row the issuer answers from and ``resources`` what its one token covers. A
-    ``host`` makes it a custom entry: the proxy swaps the placeholder in the
-    request header at that host, and the box reads it from ``name.upper()``.
-    Drukbox knows ``github.com``: that entry is its GitHub service."""
+    """A secret that a workspace's box holds as a placeholder. ``secret_id`` names the vault
+    row that the issuer answers from. ``resources`` names what its one token covers. A
+    ``host`` makes it a custom entry: the proxy swaps the placeholder in the request header
+    at that host. The box reads the placeholder from ``name.upper()``. Drukbox knows
+    ``github.com``, which is its GitHub service."""
 
     name: str
     secret_id: str
@@ -181,11 +187,11 @@ class SandboxSecret:
 
 @dataclass(frozen=True)
 class SandboxMcpServer:
-    """An MCP server a workspace's box reaches. ``secret_id`` names the vault row
-    the box's entry issues from and ``resources`` what its one token covers; no
-    ``secret_id`` names this appliance, whose token Druks mints for the run's
-    account, limited to ``allowed_tools``. It owns its name: a same-named
-    registry entry is not delivered."""
+    """An MCP server that a workspace's box reaches. ``secret_id`` names the vault row that
+    the box's entry issues from. ``resources`` names what its one token covers. A server
+    with no ``secret_id`` is this installation, whose token Druks mints for the run's
+    account, limited to ``allowed_tools``. It owns its name: Druks does not deliver a
+    registry entry of the same name."""
 
     name: str
     url: str
@@ -196,7 +202,8 @@ class SandboxMcpServer:
 
 @dataclass(frozen=True)
 class HomeFile:
-    """Rendered content written at a home-relative path, never staged on the host."""
+    """Rendered content that Druks writes at a home-relative path. It is never staged on
+    the host."""
 
     path: str
     content: str
@@ -207,19 +214,19 @@ class HomeFile:
 
 @dataclass(frozen=True)
 class HomeCopy:
-    """A host file or tree copied to a home-relative path. What the host lacks
-    is skipped: config is optional, and the CLIs mint their own defaults."""
+    """A host file or tree that Druks copies to a home-relative path. Druks skips what the
+    host lacks, because config is optional and the CLIs make their own defaults."""
 
     path: str
     source: Path
-    # None ships the whole tree. A tuple ships only those entries of it, and an
-    # empty tuple only the directory.
+    # None ships the whole tree. A tuple ships only those entries of it. An empty tuple
+    # ships only the directory.
     members: tuple[str, ...] | None = None
 
     async def push(self, host: "Host", home: str) -> None:
         remote = f"{home}/{self.path}"
-        # A Docker bind mount whose host file never existed leaves a directory
-        # at a file's path; is_file() keeps that out.
+        # A Docker bind mount whose host file never existed leaves a directory at a file's
+        # path. is_file() keeps that directory out.
         if self.source.is_file():
             await host.upload_file(local=self.source, remote=remote)
         elif self.source.is_dir():

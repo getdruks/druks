@@ -1,40 +1,43 @@
 import re
 
-# The bearer token for a server rides in an env var derived from its name — only
-# the var name ever lands in emitted config, never the value.
+# A server's bearer token is in an environment variable named after the server. The
+# emitted config holds only the variable's name, never the value.
 TOKEN_ENV_PREFIX = "MCP_"
 TOKEN_ENV_SUFFIX = "_TOKEN"
 
-# A server name is one identifier reused as the MCP config key (a bare TOML path
-# segment for codex, a JSON object key for claude) and the stem of the bearer env
-# var — a lowercase shell/TOML-safe token, letter-led so no rendering breaks and
-# two names never collapse to one env var.
+# A server name is the MCP config key. It is a bare TOML path segment for codex and a
+# JSON object key for claude. It is also the stem of the bearer's environment variable.
+# A letter first, then lowercase letters, digits, and underscores keep the name safe in
+# each format. Two names then never give the same variable.
 NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_]*$")
 
-# A custom secret header name is an HTTP field name (RFC 9110 token): the box
-# sets it verbatim at egress, so a stray space or colon would fail every run.
+# A custom secret header name is an HTTP field name (an RFC 9110 token). The box sends
+# the header with this exact name. A stray space or a colon in it fails every run.
 HEADER_NAME_PATTERN = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 
-# An OAuth scope token (RFC 6749 section 3.3): printable ASCII without a space,
+# An OAuth scope token (RFC 6749 section 3.3) is printable ASCII without a space,
 # a quote, or a backslash.
 SCOPE_PATTERN = re.compile(r"^[\x21\x23-\x5b\x5d-\x7e]+$")
 
-# Druks' own MCP server, as a box names it. Reserved: a registry row may not
-# claim it, or the emitted config would carry two servers under one key.
+# Druks' own MCP server, as a box names it. No registry row can take this name. A row
+# with it puts two servers under one key in the emitted config.
 DRUKS_SERVER_NAME = "druks"
-# The same server, as an agent call with a browser names it: reached with a key
-# that allows the browser tools only. Reserved for the same reason.
+# The same server, as an agent call with a browser names it. The call reaches it with a
+# key that allows only the browser tools. No registry row can take this name either.
 BROWSER_SERVER_NAME = "browser"
+# The same server, as an agent call that can ask for a rig names it. The call reaches it
+# with a key that allows only the rig tool. No registry row can take this name either.
+RIG_SERVER_NAME = "rig"
 
-# The header a server's bearer fills, and its prefix. A secret header keeps
-# its own name and no prefix.
+# The header that a server's bearer fills, with its prefix. A secret header keeps its
+# own name and no prefix.
 BEARER_HEADER = "Authorization"
 BEARER_PREFIX = "Bearer "
 
-# Every dynamically-registered client pins this path as a redirect_uri, so
-# renaming it orphans existing registrations.
+# Every client that registers itself pins this path as a redirect_uri. A new path orphans
+# the registrations that exist.
 OAUTH_CALLBACK_PATH = "/api/mcp-servers/oauth/callback"
 
-# Discovery and client registration together, so a slow provider cannot hold
-# the operator's Connect click for minutes.
+# The deadline of discovery and client registration together. A slow provider then cannot
+# hold the operator's Connect click for minutes.
 OAUTH_CONNECT_DEADLINE_SECONDS = 30

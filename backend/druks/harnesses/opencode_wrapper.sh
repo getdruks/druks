@@ -80,6 +80,13 @@ finish() {
     > "$run_dir/session.json" || exit $?
   curl --fail --silent --show-error "$base_url/session/$session_id/children" \
     > "$run_dir/children.json" || exit $?
+  # The wrapper prints only the last response. The messages of the session are the record
+  # of the commands that the agent ran. A subagent runs its commands in a child session.
+  # OpenCode gives a subagent no task tool, so it starts no session of its own. A failed
+  # fetch loses the record, not the call.
+  for id in "$session_id" $(jq -r '.[].id' "$run_dir/children.json"); do
+    curl --fail --silent --show-error "$base_url/session/$id/message"
+  done | jq -c '.[]' > "$run_dir/messages.jsonl"
   # The deadline leaves no response, only the spend.
   jq -cn --slurpfile session "$run_dir/session.json" --slurpfile children "$run_dir/children.json" \
     --slurpfile response "$run_dir/response.json" '

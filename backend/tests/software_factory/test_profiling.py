@@ -6,8 +6,8 @@ from druks.apps.exceptions import AppConfigError
 from druks.contrib.software_factory import workflows
 from druks.contrib.software_factory.app import SoftwareFactory
 from druks.contrib.software_factory.models import Project, ProjectRepo
-from druks.contrib.software_factory.policy import Environment, RepoPolicy, VerificationProfile
-from druks.contrib.software_factory.workflows import Profile
+from druks.contrib.software_factory.policy import RepoPolicy, Rig, Size, VerificationProfile
+from druks.contrib.software_factory.workflows import BuildWorkspace, Profile
 from druks.db import db_session
 from druks.durable.engine import configure_engine
 from druks.sandbox import Sandbox
@@ -19,12 +19,12 @@ from sqlalchemy import update
 
 @pytest.fixture(autouse=True)
 async def _passthrough_step(monkeypatch, druks_db):
-    # run() is itself a durable step (single-operation workflow) — route it
-    # straight through so the test needs no live DBOS runtime.
+    # run() is itself a durable step of a single-operation workflow. The fixture routes
+    # it straight through. The test then needs no live DBOS runtime.
     configure_engine(await druks_db.connection())
 
-    async def _run_step(_options, fn):
-        return await fn()
+    async def _run_step(_options, function):
+        return await function()
 
     monkeypatch.setattr("druks.workflows.DBOS.run_step_async", _run_step)
     yield
@@ -118,8 +118,8 @@ class TestProfileRun:
         monkeypatch.setattr(RepoPolicy, "resolve", staticmethod(_no_policy))
 
         await Profile().run(repo_id=repo.id)
-        # The step commits on its own session; the identity-mapped `repo` is
-        # stale across that boundary.
+        # The step commits on its own session. The identity-mapped `repo` is stale
+        # across that boundary.
         await db_session().refresh(repo)
 
         assert repo.profile["baseline"]["languages"] == ["python"]
@@ -132,7 +132,7 @@ class TestProfileRun:
         repo = await _seed_repo()
 
         async def _profiler(*, repo: str):
-            # The edit route saves from another session, so the loaded row is not updated.
+            # The edit route saves from another session. The loaded row does not change.
             await db_session().execute(
                 update(ProjectRepo)
                 .where(ProjectRepo.full_name == repo)
@@ -182,12 +182,12 @@ class TestProfileRun:
         await Profile().run(repo_id=repo.id)
         await db_session().refresh(repo)
 
-        # The pin replaces the whole verification section on the effective profile...
+        # The pin replaces the whole verification section on the effective profile.
         assert repo.effective_profile["verification"]["test_commands"] == [
             {"command": "make test", "ci_check": None}
         ]
         assert repo.effective_profile["verification"]["lint_commands"] == []
-        # ...but the detected baseline is preserved underneath it.
+        # The detected baseline stays underneath it.
         assert repo.profile["baseline"]["verification"]["lint_commands"] == [
             {"command": "ruff check .", "ci_check": "Backend / lint"}
         ]
@@ -233,7 +233,7 @@ class TestRefreshOnly:
         await Profile().run(repo_id=repo.id, refresh_only=True)
         await db_session().refresh(repo)
 
-        # Baseline untouched — only the pin re-applies.
+        # The baseline stays as it was. Only the pin applies again.
         assert repo.profile["baseline"]["verification"]["test_commands"] == [
             {"command": "pytest", "ci_check": "Backend / tests"}
         ]
@@ -242,24 +242,26 @@ class TestRefreshOnly:
         ]
 
 
-@pytest.mark.parametrize("has_start_script", [True, False])
-async def test_a_profile_builds_the_image_of_the_environment(
-    druks_db, monkeypatch, has_start_script
-):
-    """The profile builds the image from the setup script of the default branch. A script
-    that the default branch lacks fails the profile before any build."""
+@pytest.mark.parametrize("has_setup_script", [True, False])
+async def test_a_profile_builds_the_image_of_the_rig(druks_db, monkeypatch, has_setup_script):
+    """The profile builds the image from the setup script of the default branch. It keeps
+    the rig that the build agent can ask for. A setup script that the default branch lacks
+    fails the profile before any build. The agent runs the start script from its own work."""
     repo = await _seed_repo()
     baseline = _profiled()["baseline"]
     await repo.set_profile(baseline=baseline, effective=baseline)
     folder = ".druks/software_factory"
-    environment = Environment(setup=f"{folder}/setup.sh", start=f"{folder}/start.sh")
-    scripts = {environment.setup: "apt-get install -y redis"}
-    if has_start_script:
-        scripts[environment.start] = "redis-server --daemonize yes"
+    rig = Rig(
+        setup=f"{folder}/setup.sh",
+        start=f"{folder}/start.sh",
+        env={"DATABASE_URL": "postgres://localhost/test"},
+        size=Size(cpu=8, memory_gb=16),
+    )
+    scripts = {rig.setup: "apt-get install -y redis"} if has_setup_script else {}
     built = []
 
     async def _policy(repo):
-        return RepoPolicy(environment=environment)
+        return RepoPolicy(rig=rig)
 
     async def _fetch_file(*, repo: str, path: str):
         return scripts.get(path)
@@ -272,12 +274,17 @@ async def test_a_profile_builds_the_image_of_the_environment(
     monkeypatch.setattr(workflows, "fetch_file", _fetch_file)
     monkeypatch.setattr(Sandbox, "build", _build)
 
-    if has_start_script:
+    if has_setup_script:
         await Profile().run(repo_id=repo.id, refresh_only=True)
         await db_session().refresh(repo)
         assert built == [("apt-get install -y redis", f"acme/widget:{folder}/setup.sh")]
-        assert repo.effective_profile["environment_template"] == "template-1"
+        assert await BuildWorkspace.get_rig(SimpleNamespace(repo=repo.full_name)) == Sandbox(
+            setup=f"{folder}/setup.sh",
+            script="apt-get install -y redis",
+            cpu=8,
+            memory_gb=16,
+        )
     else:
-        with pytest.raises(AppConfigError, match="start.sh"):
+        with pytest.raises(AppConfigError, match="setup.sh"):
             await Profile().run(repo_id=repo.id, refresh_only=True)
         assert not built

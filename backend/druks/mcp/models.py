@@ -1,5 +1,4 @@
 from datetime import datetime
-from typing import Any
 from urllib.parse import urlsplit
 
 from sqlalchemy import Boolean, String, select
@@ -10,7 +9,13 @@ from sqlalchemy.orm import Mapped, mapped_column
 from druks.accounts.models import Account
 from druks.core.models import Uuid7Pk
 from druks.mcp.catalog import mcp_server_registry
-from druks.mcp.constants import BEARER_HEADER, BROWSER_SERVER_NAME, DRUKS_SERVER_NAME, NAME_PATTERN
+from druks.mcp.constants import (
+    BEARER_HEADER,
+    BROWSER_SERVER_NAME,
+    DRUKS_SERVER_NAME,
+    NAME_PATTERN,
+    RIG_SERVER_NAME,
+)
 from druks.mcp.datastructures import McpServerAccess
 from druks.mcp.enums import Credential, IdentityMode
 from druks.mcp.exceptions import (
@@ -39,7 +44,7 @@ class McpServer(Base, Uuid7Pk):
     is_oauth: Mapped[bool] = mapped_column(Boolean, default=False)
     # The plain declared header values from the server's spec. A secret one,
     # like the bearer itself, is a vault row at the server's audience.
-    headers: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+    headers: Mapped[dict[str, str]] = mapped_column(JSONB, default=dict)
     is_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     # Whose credential a run uses: each account's own (per_user) or one shared.
     identity_mode: Mapped[str | None]
@@ -58,7 +63,7 @@ class McpServer(Base, Uuid7Pk):
 
     @classmethod
     async def _merged(cls, session: AsyncSession) -> dict[str, dict]:
-        # A secret is the vault row itself; its value is read where it enters a run.
+        # A secret is the vault row itself. Druks reads its value where it enters a run.
         rows = {server.name: server for server in await cls.list_all(session)}
         secret_headers: dict[str, dict[str, VaultSecret]] = {}
         for secret in await VaultSecret.list_installation_tokens(session):
@@ -135,15 +140,16 @@ class McpServer(Base, Uuid7Pk):
                 and await service.has_login()
             ):
                 # Only the default account, which runs with no person to act as, falls back
-                # to the service's login; everyone else connects their own grant.
+                # to the service's login. Everyone else connects their own grant.
                 secret = await VaultSecret.lookup(
                     session, service.secret_kind, Audience.service(service.slug)
                 )
                 credential = Credential.SERVICE_LOGIN
+            service_slug = service.slug if service else None
             accesses.append(
                 McpServerAccess(
                     **server | {"secret_headers": secret_headers},
-                    service=service.slug if service else None,
+                    service=service_slug,
                     credential=credential,
                     secret=secret,
                 )
@@ -161,8 +167,8 @@ class McpServer(Base, Uuid7Pk):
     async def store_login(
         cls, session: AsyncSession, name: str, login: VaultSecret, account_id: str | None
     ) -> VaultSecret:
-        """Write a service's login to the account's header row for the server: the
-        issuer answers a header row verbatim, and the service's row holds only its fields."""
+        """Write a service's login to the account's header row for the server. The issuer
+        answers a header row verbatim. The service's row holds only its fields."""
         service = service_registry.get(login.audience_name)
         return await VaultSecret.store(
             session,
@@ -191,8 +197,8 @@ class McpServer(Base, Uuid7Pk):
 
     @classmethod
     async def get_or_create(cls, session: AsyncSession, name: str) -> "McpServer":
-        """The server's row. A built-in has none until an operator sets state on it,
-        so its first one carries the built-in's url and shipped enable state."""
+        """The server's row. A built-in has none until an operator sets state on it. Its
+        first row carries the url and the enable state that the built-in ships with."""
         server = await cls.get_for_name(session, name)
         if server:
             return server
@@ -227,18 +233,19 @@ class McpServer(Base, Uuid7Pk):
         account_id: str | None = None,
     ) -> "McpServer":
         """``account_id`` names the account that holds the secret headers. The server
-        then holds a key per person; None keeps one set for the installation."""
-        if name in (DRUKS_SERVER_NAME, BROWSER_SERVER_NAME):
+        then holds a key per person. None keeps one set for the installation."""
+        if name in (DRUKS_SERVER_NAME, BROWSER_SERVER_NAME, RIG_SERVER_NAME):
             raise ReservedServerNameError(name)
         if not NAME_PATTERN.match(name):
             raise InvalidServerNameError(name)
+        identity_mode = IdentityMode.PER_USER if account_id else None
         server = cls(
             name=name,
             url=url,
             is_oauth=is_oauth,
             headers=headers or {},
             is_enabled=is_enabled,
-            identity_mode=IdentityMode.PER_USER if account_id else None,
+            identity_mode=identity_mode,
         )
         session.add(server)
         await session.flush()
@@ -248,7 +255,8 @@ class McpServer(Base, Uuid7Pk):
     async def set_secret_headers(
         self, account_id: str | None, secret_headers: dict[str, str]
     ) -> None:
-        """Replace the secret headers the account's key replaces; see ``get_key_holder``."""
+        """Replace the secret headers that the account's key replaces. See
+        ``get_key_holder``."""
         await self.remove_secret_headers(account_id)
         holder = self.get_key_holder(account_id)
         for header, value in secret_headers.items():
@@ -268,8 +276,9 @@ class McpServer(Base, Uuid7Pk):
             await secret.revoke("user")
 
     def get_key_holder(self, account_id: str | None) -> str | None:
-        """Whose secret headers a key from ``account_id`` replaces: that account's own on a
-        server that takes a key per person, else the installation's shared set (None)."""
+        """Whose secret headers a key from ``account_id`` replaces. On a server that takes
+        a key per person, it is that account's own. Elsewhere it is the shared set of the
+        installation (None)."""
         return account_id if self.identity_mode == IdentityMode.PER_USER else None
 
     async def delete(self) -> None:

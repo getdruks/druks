@@ -34,27 +34,28 @@ from druks.registry import get_app, iter_apps, iter_bots
 
 _INSTRUCTIONS = """\
 Druks coordinates durable agent runs over shared work items. Start with
-list_open_subjects; each workflow's run and latestAgentCall ids feed the
+list_open_subjects. Each workflow's run and latestAgentCall ids feed the
 id-keyed tools.
 get_gate returns a parked run's ask, a bounded artifact chunk, and parkedAt.
-answer_gate takes the gate only when ask.presentation is in_app; an external
-ask is answered by a person at ask.url, so report where instead of answering.
-answer_gate must echo that parkedAt unchanged — it names the exact question
-being answered, and a repeat answer reports already_answered. get_agent_call
+answer_gate takes the gate only when ask.presentation is in_app. A person
+answers an external ask at ask.url. Report where instead of answering.
+answer_gate must echo that parkedAt unchanged. It names the exact question that
+the answer is for. A repeat answer reports already_answered. get_agent_call
 returns bounded transcript and stderr tails, never full payloads. cancel_run
 records its reason as the run's failure. retry_run reruns a failed run from
 where it stopped. list_run_secrets returns the secrets that the sandboxes of a
-run got from Druks, never a value, and the reason when a sandbox got none.
+run got from Druks, never a value. It also returns the reason when a sandbox
+got none.
 get_usage is the caller's quota and today's spend.
-There is no push channel; poll list_open_subjects at ~30s intervals while
+There is no push channel. Poll list_open_subjects at ~30s intervals while
 waiting. A tool failure is one JSON object, {code, message, retryable}.
 """
 
 
 class PatTokenVerifier(TokenVerifier):
     async def verify_token(self, token: str) -> AccessToken | None:
-        # Auth middleware runs before the request dependency binds a session;
-        # authenticate stamps last_used_at.
+        # Auth middleware runs before the request dependency binds a session. The
+        # authenticate call stamps last_used_at.
         try:
             async with session_scope() as session:
                 pat = await PersonalAccessToken.authenticate(session, token)
@@ -73,8 +74,8 @@ class PatTokenVerifier(TokenVerifier):
 
 
 class CallerPat(httpx2.Auth):
-    # The derivation strips authorization when replaying inbound headers;
-    # the caller's PAT re-enters here, so each route runs as that account.
+    # The derivation strips authorization when it replays inbound headers. The
+    # caller's PAT enters again here. Each route then runs as that account.
     def auth_flow(
         self, request: httpx2.Request
     ) -> Generator[httpx2.Request, httpx2.Response, None]:
@@ -91,7 +92,7 @@ class CallerPat(httpx2.Auth):
 class ToolErrors(Middleware):
     # Every tool failure reaches the agent as the agent routes' JSON body,
     # {code, message, retryable}. fastmcp writes a route's refusal into the error
-    # text as a Python dict, but it keeps the response on the error's cause.
+    # text as a Python dict. It keeps the response on the error's cause.
     async def on_call_tool(
         self,
         context: MiddlewareContext[CallToolRequestParams],
@@ -107,8 +108,8 @@ class ToolErrors(Middleware):
 
 
 class StrictInputValidation(Middleware):
-    # A derived tool drops an argument its route does not declare, so a misnamed
-    # argument reaches the route as absent. fastmcp's strict_input_validation
+    # A derived tool drops an argument that its route does not declare. A misnamed
+    # argument then reaches the route as absent. fastmcp's strict_input_validation
     # covers only function tools.
     async def on_call_tool(
         self,
@@ -121,7 +122,7 @@ class StrictInputValidation(Middleware):
             f"unknown argument {name!r}"
             for name in sorted(arguments.keys() - tool.parameters["properties"].keys())
         ]
-        # The request drops a null argument, so a required one sent as null is missing.
+        # The request drops a null argument. A required one sent as null is missing.
         problems += [
             f"missing argument {name!r}"
             for name in tool.parameters["required"]
@@ -133,23 +134,23 @@ class StrictInputValidation(Middleware):
             return await call_next(context)
         except ToolError as error:
             # A route refusal keeps its response. Without one, fastmcp refused to build
-            # the request from these arguments, and its wrapper holds the reason.
+            # the request from these arguments. Its wrapper holds the reason.
             if isinstance(error.__cause__, httpx2.HTTPStatusError):
                 raise
             raise InvalidToolArguments(tool.name, reason=str(error.__cause__.__cause__)) from error
 
 
-_TOOL_TAGS = frozenset({"agent", "bot", "browser"})
+_TOOL_TAGS = frozenset({"agent", "bot", "browser", "rig"})
 
 
 def _validate_agent_tools(api: FastAPI) -> None:
-    # The provider logs component-fn errors instead of raising, so derived tools
-    # cannot refuse boot; validate the routes before derivation. Inclusion is
-    # deferred (api.routes holds unresolved routers), so the contexts iterator
-    # is the one view with every route's merged tags. Validation owns only the
-    # two demands the author owns — an explicit operation_id and a non-empty
-    # docstring; the app prefix is the framework's to derive, not the
-    # author's to repeat (see _namespace_app_operations).
+    # The provider logs component-fn errors instead of raising them. A derived tool
+    # then cannot refuse boot, which is why this checks the routes before the
+    # derivation. api.routes holds routers that FastAPI has not included yet. The
+    # contexts iterator is the one view with the merged tags of every route. The
+    # check owns only the two demands of the author: an explicit operation_id and a
+    # docstring. The framework derives the app prefix, which the author never
+    # repeats (see _namespace_app_operations).
     mounted_tags: set[str] = set()
     bot_operations: defaultdict[str, set[str]] = defaultdict(set)
     for route in iter_route_contexts(api.routes):
@@ -167,13 +168,13 @@ def _validate_agent_tools(api: FastAPI) -> None:
         if "bot" in route.tags:
             for tag in route.tags:
                 bot_operations[tag].add(route.operation_id)
-    # The loader tags every route of an app with its name, so a Bot's app is mounted
-    # exactly when its name is among the tags.
+    # The loader tags every route of an app with its name. The app of a Bot has its
+    # routes mounted exactly when its name is among the tags.
     for bot in iter_bots():
         unknown_tools = sorted({*bot.user_tools, *bot.admin_tools} - bot_operations[bot.app])
         if bot.app in mounted_tags and unknown_tools:
             raise AppBotError(
-                f"Bot {bot.id} names {', '.join(unknown_tools)}, but no route of app {bot.app!r} "
+                f"Bot {bot.id} names {', '.join(unknown_tools)}. No route of app {bot.app!r} "
                 "tagged bot declares that operation_id. Tag the route with bot, or remove "
                 "the name."
             )
@@ -184,12 +185,12 @@ def _get_app_name(tags: list[str], app_names: set[str]) -> str:
 
 
 def get_tool_name(operation_id: str, tags: list[str], app_names: set[str]) -> str:
-    # An app-owned operation's id is f"{app}_{operation_id}", so the author
-    # never repeats the prefix. The loader tags every app route with its app's
-    # name, so among an operation's tags the one naming an installed app is the
-    # owner; platform operations carry no such tag and keep their declared ids.
-    # Boot refuses an app id that already carries the prefix, so a prefixed id
-    # here is one this derived before, and it passes through unchanged.
+    # The id of an app's operation is f"{app}_{operation_id}". The author never
+    # repeats the prefix. The loader tags every app route with the name of its app.
+    # Among the tags of an operation, the one that names an installed app is the
+    # owner. A platform operation carries no such tag and keeps its declared id.
+    # Boot refuses an app id that already carries the prefix. A prefixed id here is
+    # one that this function derived before. It passes through unchanged.
     app = _get_app_name(tags, app_names)
     if app and not operation_id.startswith(f"{app}_"):
         return f"{app}_{operation_id}"
@@ -197,12 +198,12 @@ def get_tool_name(operation_id: str, tags: list[str], app_names: set[str]) -> st
 
 
 def _namespace_app_operations(spec: dict, app_names: set[str]) -> None:
-    # Rename each app operation to its namespaced id: the provider reads an
-    # agent operation's tool name off the spec. The namespace is what makes the
-    # merged document's operation ids globally unique. A derived id that would
-    # collide with another route's explicit id is rejected: before this
-    # derivation the clash was visible in the author's code, so the framework
-    # must surface it now that it owns the naming.
+    # Rename each app operation to its namespaced id. The provider reads the tool
+    # name of an agent operation from the spec. The namespace makes the operation
+    # ids of the merged document globally unique. This refuses a derived id that
+    # collides with the explicit id of another route. Without the derivation, the
+    # clash shows in the author's code. The framework owns the naming and must show
+    # the clash itself.
     existing_ids = {
         operation["operationId"]
         for operations in spec["paths"].values()
@@ -217,23 +218,22 @@ def _namespace_app_operations(spec: dict, app_names: set[str]) -> None:
                     raise InvalidAgentToolError(
                         path,
                         f"derived operation id {derived!r} collides with existing "
-                        "operation id; rename the conflicting route",
+                        "operation id of another route. Rename that route",
                     )
                 operation["operationId"] = derived
 
 
 def _install_app_namespacing(api: FastAPI, app_names: set[str]) -> None:
-    # The tool name comes from the spec's operation id, so the namespace must
-    # land on the document api.openapi() builds — not on FastAPI's cached, merged
-    # route contexts, which later generation silently discards. Wrap the app's
-    # own generator so the provider here and every later /openapi.json share one
-    # namespaced document: each fresh build (including after the openapi_schema
-    # reset below) re-derives the ids. generate() is the app's own api.openapi,
-    # which already returns the cached schema when it is warm, so namespaced()
-    # need not repeat that guard — and the derivation is idempotent, so running
-    # it on a warm cache leaves the already-prefixed ids untouched.
-    # The identity gate holds a tools-limited token to these routes, found by
-    # the endpoint a request matched.
+    # The tool name comes from the operation id of the spec. The namespace goes on
+    # the document that api.openapi() builds, not on the cached route contexts of
+    # FastAPI, which a later build discards. The wrap of the app's own generator
+    # gives the provider here and every later /openapi.json one namespaced
+    # document. Each fresh build derives the ids again, also after the reset of
+    # openapi_schema below. generate() returns the cached schema when it is warm.
+    # namespaced() then has no guard of its own. The derivation is idempotent. A warm
+    # cache keeps the prefixed ids as they are.
+    # The identity gate holds a tools-limited token to these routes. It finds them
+    # by the endpoint that a request matched.
     api.state.agent_tools = {
         route.endpoint: get_tool_name(route.operation_id, list(route.tags), app_names)
         for route in iter_route_contexts(api.routes)
@@ -259,8 +259,8 @@ def _install_app_namespacing(api: FastAPI, app_names: set[str]) -> None:
 
 def _list_tool_preconditions(api: FastAPI, app_names: set[str]) -> dict[str, list[Callable]]:
     # A coroutine dependency that takes no parameters can only check configuration
-    # and raise, so it is a precondition, not a request resource. The tool it guards
-    # is listed only while it holds.
+    # and raise. It is a precondition, not a request resource. The list of tools
+    # shows the tool that it guards only while it holds.
     return {
         get_tool_name(route.operation_id, list(route.tags), app_names): [
             depends.dependency
@@ -302,10 +302,11 @@ def _annotate(
         destructive_hint=not is_read and route.extensions.get("x-destructive", True),
         idempotent_hint=route.extensions.get("x-idempotent", False),
     )
-    # Claude Code defers every MCP tool until the agent searches for it, and an agent that
-    # never searches denies the tool. This key loads the tool upfront; other clients ignore it.
+    # Claude Code defers every MCP tool until the agent searches for it. An agent that
+    # never searches denies the tool. This key loads the tool upfront. Other clients
+    # ignore it.
     tool.meta = {"anthropic/alwaysLoad": True}
-    # A tool of an app is listed only for an account that can use the app.
+    # Only an account that can use the app sees a tool of the app.
     app_name = _get_app_name(route.tags, app_names)
     preconditions = tool_preconditions[route.operation_id]
     if preconditions or app_name:
@@ -326,9 +327,9 @@ def create_mcp_app(api: FastAPI) -> StarletteWithLifespan:
     app_names = {app.name for app in iter_apps()}
     _install_app_namespacing(api, app_names)
     tool_preconditions = _list_tool_preconditions(api, app_names)
-    # Built directly rather than via from_fastapi, which owns the transport:
-    # raise_app_exceptions=False makes an app crash reach the tool as the
-    # app's sanitized 500, so no masking is needed and the taxonomy travels.
+    # Druks builds the client here and not through from_fastapi, which owns the transport.
+    # raise_app_exceptions=False makes an app crash reach the tool as the app's
+    # sanitized 500. The tool needs no mask. The error codes reach the agent.
     client = httpx2.AsyncClient(
         transport=httpx2.ASGITransport(app=api, raise_app_exceptions=False),
         base_url="http://druks",
@@ -341,6 +342,7 @@ def create_mcp_app(api: FastAPI) -> StarletteWithLifespan:
             RouteMap(tags={"agent"}, mcp_type=MCPType.TOOL),
             RouteMap(tags={"bot"}, mcp_type=MCPType.TOOL),
             RouteMap(tags={"browser"}, mcp_type=MCPType.TOOL),
+            RouteMap(tags={"rig"}, mcp_type=MCPType.TOOL),
             RouteMap(mcp_type=MCPType.EXCLUDE),
         ],
         mcp_component_fn=partial(_annotate, tool_preconditions, app_names),
@@ -353,6 +355,6 @@ def create_mcp_app(api: FastAPI) -> StarletteWithLifespan:
         auth=PatTokenVerifier(),
         middleware=[AuthMiddleware(auth=_is_visible), ToolErrors(), StrictInputValidation()],
     )
-    # Derivation primed app.openapi()'s cache mid-assembly; drop it.
+    # The derivation filled the cache of app.openapi() during the assembly. Drop it.
     api.openapi_schema = None
     return server.http_app(path="/mcp", stateless_http=True, json_response=False)

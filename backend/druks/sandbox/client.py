@@ -51,8 +51,8 @@ _ACQUIRE_SETUP_REACHABILITY_ERRORS = (
 
 
 class Client:
-    """The drukbox control plane. Use the ``sandbox_client`` singleton; each
-    method opens and closes its own ``SandboxAPI``."""
+    """The drukbox control plane. Use the ``sandbox_client`` singleton. Each method opens
+    and closes its own ``SandboxAPI``."""
 
     @asynccontextmanager
     async def ephemeral(
@@ -64,10 +64,10 @@ class Client:
         template: str | None = None,
         identity: SandboxIdentity | None = None,
         lease_seconds: int = SANDBOX_HOST_LEASE_SECONDS,
+        env: dict[str, str] | None = None,
     ) -> AsyncIterator[Host]:
         """Acquire, yield, release: for a sandbox bound to one context manager body."""
-        host_id: str | None = None
-
+        host_id = ""
         try:
             async with self.acquire(
                 idempotency_key=idempotency_key,
@@ -76,6 +76,7 @@ class Client:
                 template=template,
                 identity=identity,
                 lease_seconds=lease_seconds,
+                env=env,
             ) as host:
                 host_id = host.id
                 yield host
@@ -93,9 +94,14 @@ class Client:
         template: str | None = None,
         identity: SandboxIdentity | None = None,
         lease_seconds: int = SANDBOX_HOST_LEASE_SECONDS,
+        cpu: int | None = None,
+        memory_gb: int | None = None,
+        env: dict[str, str] | None = None,
+        wait_seconds: int = SANDBOX_HOST_LEASE_SECONDS,
     ) -> AsyncIterator[Host]:
         """Create a host and yield it with SSH connected. Exit closes SSH, not
-        the VM. ``identity`` binds to the box, or dies when no box comes."""
+        the VM. ``identity`` binds to the box, or dies when no box comes.
+        ``wait_seconds`` bounds the wait for a free slot."""
         key = idempotency_key or str(uuid7())
         api = self._api()
         try:
@@ -105,37 +111,41 @@ class Client:
                 image = None
             else:
                 image = settings.sandbox.image
-            # drukbox reaps the host at lease end, so a dead worker still frees its VM.
+            # Drukbox reaps the host at the end of its lease, which frees the VM of a dead
+            # worker too.
             lease = timedelta(seconds=lease_seconds)
-            # A slot can take long to open; the wait is bounded by the longest lease.
-            deadline = datetime.now(UTC) + timedelta(seconds=SANDBOX_HOST_LEASE_SECONDS)
+            # A slot can take long to open. By default, the longest lease bounds the wait.
+            deadline = datetime.now(UTC) + timedelta(seconds=wait_seconds)
             try:
                 while True:
                     try:
                         record = await api.create_host(
+                            cpu=cpu,
+                            env=env,
                             expires_at=datetime.now(UTC) + lease,
                             idempotency_key=key,
                             image=image or None,
+                            memory_gb=memory_gb,
                             provider=provider,
                             secrets=secrets,
                             template=template,
                         )
                         break
-                    except SandboxCapacityError as exc:
-                        # The provider is at its host limit: wait for a slot. The
-                        # wait holds nothing, so a restart simply waits again.
+                    except SandboxCapacityError as error:
+                        # The provider is at its host limit. Wait for a slot. A restart
+                        # waits again, because the wait holds nothing.
                         if datetime.now(UTC) >= deadline:
                             raise HarnessSandboxProvisioningError(
-                                f"sandbox host provisioning failed: {exc}"
-                            ) from exc
+                                f"sandbox host provisioning failed: {error}"
+                            ) from error
                         await set_run_phase("queued_for_vm")
-                        await asyncio.sleep(exc.retry_after)
-                    except (SandboxProvisioningError, SandboxUnavailableError) as exc:
-                        # A 502 or 503 from the control plane is transient: the run
-                        # retries. Every other SDK error is fatal and passes through.
+                        await asyncio.sleep(error.retry_after)
+                    except (SandboxProvisioningError, SandboxUnavailableError) as error:
+                        # The run retries a 502 or a 503 from the control plane. Every other
+                        # SDK error is fatal and passes through.
                         raise HarnessSandboxProvisioningError(
-                            f"sandbox host provisioning failed: {exc}"
-                        ) from exc
+                            f"sandbox host provisioning failed: {error}"
+                        ) from error
             except BaseException:
                 # The next attempt presents a new identity and a new key.
                 if identity:
@@ -172,7 +182,7 @@ class Client:
             await api.aclose()
 
     async def list_hosts(self) -> list[SandboxHost]:
-        """Every host the control plane has registered, any status."""
+        """Every host that the control plane has registered, in any status."""
         api = self._api()
         try:
             return await api.list_hosts()
@@ -197,19 +207,17 @@ class Client:
         api = self._api()
         try:
             for template in await api.list_templates():
-                if template.setup_script_hash != setup_script_hash:
-                    continue
-                if base_image and template.base_image != base_image:
-                    continue
-                return template
+                if template.setup_script_hash == setup_script_hash and (
+                    not base_image or template.base_image == base_image
+                ):
+                    return template
         finally:
             await api.aclose()
         raise TemplateNotFound(f"sandbox template {setup_script_hash} does not exist")
 
     @staticmethod
     async def _revoke_identity(host_id: str) -> None:
-        """The denial comes first, and its failure must not stop the cleanup
-        behind it."""
+        """The denial comes first. Its failure does not stop the cleanup behind it."""
         try:
             await SandboxIdentity.revoke_for_host(_step_engine(), host_id)
         except Exception:  # noqa: BLE001 — never raises
@@ -227,22 +235,19 @@ class Client:
 
     @asynccontextmanager
     async def attach(self, *, host_id: str) -> AsyncIterator[Host]:
-        """Reattach to an existing host. Raises ``HostGone`` if the VM
-        has been torn down. SSH closes on exit; the VM stays up."""
+        """Reattach to a host that exists. Raises ``HostGone`` when the VM is gone. SSH
+        closes on exit. The VM stays up."""
         api = self._api()
-
         try:
             try:
                 record = await api.get_host(host_id)
-            except SandboxNotFoundError as exc:
-                raise HostGone(
-                    f"sandbox host {host_id} no longer exists",
-                ) from exc
-            except SandboxUnavailableError as exc:
+            except SandboxNotFoundError as error:
+                raise HostGone(f"sandbox host {host_id} no longer exists") from error
+            except SandboxUnavailableError as error:
                 # Transient: the run retries and reattaches once the service recovers.
                 raise HarnessSandboxProvisioningError(
-                    f"sandbox host {host_id} lookup failed: {exc}"
-                ) from exc
+                    f"sandbox host {host_id} lookup failed: {error}"
+                ) from error
             host = Host(record=record)
             try:
                 yield host
@@ -260,6 +265,10 @@ class Client:
         template: str | None = None,
         identity: SandboxIdentity | None = None,
         lease_seconds: int = SANDBOX_HOST_LEASE_SECONDS,
+        cpu: int | None = None,
+        memory_gb: int | None = None,
+        env: dict[str, str] | None = None,
+        wait_seconds: int = SANDBOX_HOST_LEASE_SECONDS,
     ) -> Host:
         """Create a host and return a handle that connects lazily. The caller
         owns ``release``."""
@@ -270,18 +279,22 @@ class Client:
             template=template,
             identity=identity,
             lease_seconds=lease_seconds,
+            cpu=cpu,
+            memory_gb=memory_gb,
+            env=env,
+            wait_seconds=wait_seconds,
         ) as host:
             return host
 
     async def reattach(self, *, host_id: str) -> Host:
-        """The handle of a box a crashed process left behind, found through its
-        identity. A box that is gone loses it, and the retry provisions anew."""
+        """The handle of a box that a crashed process left behind, found through its
+        identity. A box that is gone loses its identity. The retry then provisions a new box."""
         try:
             async with self.attach(host_id=host_id) as host:
                 return host
-        except HostGone as exc:
+        except HostGone as error:
             await self._revoke_identity(host_id)
-            raise HarnessSandboxProvisioningError(f"sandbox host {host_id} is gone") from exc
+            raise HarnessSandboxProvisioningError(f"sandbox host {host_id} is gone") from error
 
     @asynccontextmanager
     async def resume(self, *, host_id: str) -> AsyncIterator[Host]:
@@ -308,9 +321,9 @@ class Client:
 
     async def refresh_sandbox_secrets(self, secret_id: str) -> None:
         """Order a refresh on the live boxes that hold an older value of the secret
-        than the vault row. A box is done when it comes back to the issuer, which
-        records each answer. Raises ``StaleSecretError`` while a box has not, so the
-        caller can ask again. No session is open while Drukbox answers."""
+        than the vault row. A box is done when it comes back to the issuer, which records each
+        answer. Raises ``StaleSecretError`` while a box has not come back. The caller then asks
+        again. No session is open while Drukbox answers."""
         async with step_session() as session:
             boxes = await SandboxIdentity.list_for_secret(session, secret_id, only_stale=True)
         await self._refresh_secrets(boxes)
@@ -366,7 +379,7 @@ class Client:
                 try:
                     await renew()
                 except HarnessSandboxProvisioningError:
-                    # The lease outlasts several missed ticks; the next one tries again.
+                    # The lease outlasts several missed ticks. The next tick tries again.
                     logger.warning("lease renewal of sandbox host %s failed", host_id)
 
         await renew()
@@ -378,11 +391,10 @@ class Client:
             await renewal
 
     async def release(self, *, host_id: str) -> None:
-        """Terminate the VM; never raises. The identity dies first, so the
-        denial never waits on the VM."""
+        """Terminate the VM. It never raises. The identity dies first. The denial then never
+        waits on the VM."""
         api = self._api()
         settings = get_settings()
-
         try:
             await self._revoke_identity(host_id)
             try:
@@ -413,10 +425,10 @@ _IDEMPOTENCY_KEY = re.compile(r"[A-Za-z0-9_\-:.]{1,255}")
 
 
 def provisioning_key(*parts: str) -> str:
-    """The Idempotency-Key of a box: the parts joined with `:`. A key that Drukbox
-    refuses (a DBOS schedule run id carries `+00:00`, and an id can be long) becomes
-    its accepted characters plus a hash of the whole key, so two keys never collide
-    and a retry of the same run still finds its box. An accepted key stays as is."""
+    """The Idempotency-Key of a box, which joins the parts with `:`. Drukbox refuses some
+    keys, such as a DBOS schedule run id with `+00:00` or a long id. Such a key becomes its
+    accepted characters plus a hash of the whole key. Two keys then never collide. A retry of the
+    same run still finds its box. An accepted key stays as it is."""
     key = ":".join(part for part in parts if part)
     if _IDEMPOTENCY_KEY.fullmatch(key):
         return key
@@ -448,6 +460,6 @@ _REFRESH_RETRIES: StepOptions = {
 @DBOS.workflow(name=REFRESH_SANDBOX_SECRETS_WORKFLOW)
 async def refresh_sandbox_secrets(secret_id: str) -> None:
     """Refresh a vault row's secret in the live sandboxes that hold an older value,
-    after a change to the row commits. The step runs again while a sandbox is still
-    stale, and the workflow fails when its attempts run out."""
+    after a change to the row commits. The step runs again while a sandbox is still stale.
+    The workflow fails when its attempts run out."""
     await DBOS.run_step_async(_REFRESH_RETRIES, sandbox_client.refresh_sandbox_secrets, secret_id)

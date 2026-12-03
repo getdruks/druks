@@ -261,7 +261,7 @@ async def test_the_reviewer_app_is_created_with_no_webhook_and_no_sign_in(
 
 async def test_review_identity_check_is_healthy_connected_or_not(druks_db):
     assert (await check_review_identity()).ok
-    assert "unset" in (await check_review_identity()).detail
+    assert "Unset" in (await check_review_identity()).detail
 
     await _connect_reviewer()
 

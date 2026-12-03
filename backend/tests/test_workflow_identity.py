@@ -8,11 +8,12 @@ from druks.durable.models import Run
 from druks.durable.schemas import get_display_label
 from druks.events.models import Event
 from druks.registry import get_app_name, get_workflow
+from druks.sandbox import Sandbox
 from druks.workflows import Gate, Workflow, _log_run_event, step, task
 from druks_field_notes.models import Note
 from sqlalchemy import select
 
-# Every test here defines app classes; the suite keeps seeing only the installed apps.
+# Every test here defines app classes. The fixture keeps them out of the rest of the suite.
 pytestmark = pytest.mark.usefixtures("declared_apps")
 
 
@@ -27,8 +28,8 @@ def _workflow(name: str, module: str, **attrs):
 
 
 def test_a_gate_without_a_pinned_name_raises():
-    # The name is the gate's durable identity (recv channel, the parked run's
-    # gate) — it must survive a class rename, so deriving it is refused.
+    # The name is the durable identity of the gate. It names the recv channel and the
+    # gate of the parked run. A class rename must keep it. Druks refuses to derive it.
     with pytest.raises(WorkflowError, match="must pin"):
 
         class Anonymous(Gate):
@@ -63,8 +64,8 @@ def _task_in(module: str, body, name: str | None = None):
 
 
 def test_duplicate_task_name_is_rejected():
-    # DBOS only warns on a duplicate durable name and lets the last registration
-    # win — enqueues of one task would silently run the other's body.
+    # DBOS only warns on a duplicate durable name and lets the last registration win.
+    # An enqueue of one task then silently runs the body of the other.
     _app("collide", "collide_pkg")
 
     async def clash() -> None: ...
@@ -78,8 +79,8 @@ def test_duplicate_task_name_is_rejected():
 
 
 def test_task_input_is_typed():
-    # The signature is the wire contract — enqueue validates against it and
-    # dumps to JSON, so an unannotated parameter has no wire shape.
+    # The signature is the wire contract. Enqueue validates against it and dumps to
+    # JSON. A parameter without a type has no wire shape.
     _app("untyped", "untyped_pkg")
 
     async def send(recipient) -> None: ...  # noqa: ANN001
@@ -89,9 +90,17 @@ def test_task_input_is_typed():
 
 
 def test_a_workflow_outside_every_app_fails_at_class_definition():
-    # A workflow belongs to the app that owns its module, so one with no app has no kind.
+    # A workflow belongs to the app that owns its module. One with no app has no kind.
     with pytest.raises(WorkflowError, match="outside every app package"):
         _workflow("Orphan", "nowhere.workflows")
+
+
+def test_a_workflow_sandbox_with_a_size_fails_at_class_definition():
+    # The box of an agent has the same size for every workflow. Only a rig takes one.
+    _app("sized", "sized_pkg")
+
+    with pytest.raises(WorkflowError, match="sets cpu or memory_gb"):
+        _workflow("Big", "sized_pkg.workflows", sandbox=Sandbox(setup="setup.sh", cpu=8))
 
 
 def test_declaring_app_namespaces_the_kind():
@@ -119,15 +128,15 @@ def test_dotted_explicit_kind_is_rejected():
 
 
 def test_in_tree_identities_are_stable():
-    # These are durable DBOS names — byte-for-byte pins.
-    assert get_workflow("software_factory.build") is not None
-    assert get_workflow("software_factory.profile") is not None
+    # These are durable DBOS names. The test pins them byte for byte.
+    assert get_workflow("software_factory.build")
+    assert get_workflow("software_factory.profile")
     assert refresh_tokens.name == "core.refresh_tokens"
 
 
 def test_steps_capture_the_namespaced_kind():
-    # _wrap_steps closes over cls.kind after the namespace lands, so durable
-    # step names carry the final kind — the replay identity.
+    # _wrap_steps closes over cls.kind after the namespace lands. The durable step
+    # names then carry the final kind, which is the replay identity.
     _app("alpha", "alpha_pkg")
 
     async def run_multistep(self) -> None:
@@ -147,8 +156,8 @@ def test_steps_capture_the_namespaced_kind():
 
 
 async def test_lifecycle_event_stamps_the_declaring_app(druks_db):
-    # The event's app derives from the run's kind through the registry —
-    # never an argument, never a stored copy on the run.
+    # The registry derives the app of the event from the kind of the run. The app is
+    # never an argument or a stored copy on the run.
     _app("alpha", "alpha_pkg")
     flow = _workflow("Beacon", "alpha_pkg.workflows")
     run = Run(
@@ -173,24 +182,24 @@ def test_display_label_reads_the_local_kind():
 
 
 async def test_a_declared_subject_answers_off_the_workflow_and_off_a_run():
-    # One word, two answers: the workflow says what kind of thing its runs are about,
-    # a run of it says which one.
+    # One word gives two answers. The workflow says what kind of thing its runs are
+    # about. A run of it says which one.
     _app("alpha", "alpha_pkg")
     flow = _workflow("Sweep", "alpha_pkg.workflows", subject=Note)
 
     assert flow.subject is Note
-    assert await flow().subject is None  # a run with no subject has none to resolve
+    assert not await flow().subject  # a run with no subject has none to resolve
 
 
 def test_a_workflow_about_nothing_says_so_by_silence():
     _app("alpha", "alpha_pkg")
-    assert _workflow("Sweep", "alpha_pkg.workflows").subject is None
+    assert not _workflow("Sweep", "alpha_pkg.workflows").subject
 
 
 @pytest.mark.parametrize("declared", ["note", None])
 def test_a_subject_that_is_not_a_subject_class_is_rejected(declared):
-    # ``subject = None`` included: written out it would shadow the declaration with a
-    # permanent None, so a workflow about nothing writes nothing.
+    # The cases include ``subject = None``. Written out, it shadows the declaration with
+    # a permanent None. A workflow about nothing writes nothing.
     _app("alpha", "alpha_pkg")
     with pytest.raises(WorkflowError, match="must be a Subject or StoredSubject"):
         _workflow("Sweep", "alpha_pkg.workflows", subject=declared)

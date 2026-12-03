@@ -1,13 +1,13 @@
 ## Verification profile
 
 {% if sandbox_env_keys -%}
-**VM env** (already set on this box; do not re-export or log values):
+**VM env:** this box already has these variables. Do not export them again or log their values.
 {% for name in sandbox_env_keys -%}
 - `{{ name }}`
 {% endfor %}
 {% endif -%}
 {% if not has_commands -%}
-No lint / typecheck / test / smoke commands are configured for this repo. Take verification conventions from the repo's AGENTS.md if it has one; otherwise verification is acceptance-criteria-driven. Never invent commands (pytest, npm test, …) the project doesn't actually use.
+This repo has no lint, typecheck, test, or smoke commands. Take the verification conventions from the repo's AGENTS.md if it has one. Otherwise, the acceptance criteria drive verification. Never invent commands, such as pytest or npm test, that the project does not use.
 {% else -%}
 {% for section in sections if section.command_entries -%}
 **{{ section.label }}:**
@@ -15,4 +15,10 @@ No lint / typecheck / test / smoke commands are configured for this repo. Take v
 - `{{ entry.command }}`{{ " — CI: `" ~ entry.ci_check ~ "`" if entry.ci_check else "" }}
 {% endfor %}
 {% endfor -%}
+{% endif -%}
+{% if rig -%}
+**Rig:** this repository has a rig, a second and bigger machine for its test commands. If you have the `provision_rig` tool, call it. Then run the test commands above there with `~/rig run '<command>'`. It copies your latest work to the rig first.
+{% if rig.start -%}
+After each call of `provision_rig`, run `~/rig run 'sh {{ rig.start }}'`, which gets the rig ready for the tests.
+{% endif -%}
 {% endif -%}

@@ -160,7 +160,7 @@ class OpenCodeHarness(Harness):
             stdin=prompt.encode("utf-8"),
             credentials=Credentials(),
             env=env,
-            extra_artifact_filenames=("opencode.log",),
+            extra_artifact_filenames=("opencode.log", "messages.jsonl"),
         )
 
     def parse(self, result: HarnessRunResult, *, artifact_dir: Path, run_id: str) -> Any:

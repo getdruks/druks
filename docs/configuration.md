@@ -14,12 +14,12 @@ without replacing the process.
 | Dashboard | personal timezone, the GitHub connection, harness and tracker credentials, workflow and instruction overrides, MCP servers, skills | Postgres |
 
 The installer creates the deployment `.env` from `druks.toml`. Compose, Druks,
-and Drukbox consume this build artifact. Edit `druks.toml`, then run the
+and Drukbox consume this build artifact. Edit `druks.toml`. Then run the
 installer again to apply changes. `druks setup` creates `.env` but does not
 restart services.
 
 Do not edit `.env`, with one exception. Its last section holds the
-[secrets](#secrets), and the installer keeps that section.
+[secrets](#secrets). The installer keeps that section.
 
 The file location determines its format. Repository files such as
 `.druks/software_factory/config.yml` use YAML. Operator files on the host use
@@ -50,10 +50,10 @@ host-run development template for that environment plane.
 | `[providers.anthropic]` | The Claude sign-in method the installation offers |
 | `[env]` | Additional deployment environment settings rendered verbatim |
 
-A blank string means unset, and the installer omits it from `.env`. Use `[env]`
-for settings without another `druks.toml` home, including additional `DRUKS_*`
+A blank string means unset. The installer omits it from `.env`. Use `[env]` for
+settings without another `druks.toml` home, including additional `DRUKS_*`
 settings. The installer reports a key that it already owns as a configuration
-gap, and it keeps the canonical value.
+gap. It keeps the canonical value.
 
 On a remote shape, `[sandbox.<provider>]` accepts the variables that
 [Drukbox](https://github.com/getdruks/drukbox) documents. Druks does not enumerate
@@ -99,8 +99,8 @@ secret from you.
 Druks does not enumerate providers. Put a plain provider variable in
 `[sandbox.<provider>]` and a provider secret in the secrets section. The
 installer reports a variable that is in both places. It moves a known secret
-that it finds in `druks.toml` to the section, so `druks setup ... --set` also
-sets one.
+that it finds in `druks.toml` to the section. `druks setup ... --set` also sets
+one there.
 
 Apply a changed secret with `docker compose up -d`. The exception is
 `DRUKS_POSTGRES_PASSWORD`: Postgres uses it only when it creates the database.
@@ -120,10 +120,10 @@ A file can also set a `Secret` field of an app's settings. Name the file
 `apps.<app>.<field>`, for example `apps.field_notes.sync_token`. When the file
 exists, its content is the value.
 
-The app settings form shows the field as **Managed by configuration**, and nobody
-can change or clear it there. When the file is absent, the field keeps the value
+The app settings form shows the field as **Managed by configuration**. Nobody can
+change or clear it there. When the file is absent, the field keeps the value
 that an admin saved, or stays unset. Plain fields of app settings stay on the
-dashboard. Druks reads the files at startup, so restart Druks after a change.
+dashboard. Druks reads the files at startup. Restart Druks after a change.
 
 Druks does not start when a file `apps.<app>.<field>` names one of these:
 
@@ -139,7 +139,7 @@ settings fails with an error that does not show the value.
 ## Managed services
 
 A `[services.<slug>]` table makes that service managed. `druks.toml` and the
-secret files own its card, and the Services page cannot change or disconnect it.
+secret files own its card. The Services page cannot change or disconnect it.
 The table is for a platform that writes `druks.toml` itself. The installer
 renders nothing from it and writes it back as it is. The table holds the plain
 fields of the card. Each secret field of the card is a file in
@@ -154,9 +154,9 @@ Here the key is the file `services.waha.api_key`. Druks logs and skips a table
 for a service that no installed app declares. Druks does not start when a table
 holds an invalid field. Each managed card shows **Managed by configuration**.
 
-Druks reads the tables at startup, so restart Druks after a change. When you
-remove a table, the card keeps its credentials, and you can change it on the
-Services page again.
+Druks reads the tables at startup. Restart Druks after a change. When you remove
+a table, the card keeps its credentials. You can then change it on the Services
+page again.
 
 ## Disabled apps and services
 
@@ -175,9 +175,9 @@ enabled = false
 ```
 
 `enabled` defaults to true. A disabled app or service does not exist in this
-installation. Druks does not load a disabled app, so its pages, its settings,
-and the services that it declares are absent. A disabled service is absent from
-the Services page and from `druks doctor`.
+installation. Druks does not load a disabled app. Its pages, its settings, and
+the services that it declares are absent. A disabled service is absent from the
+Services page and from `druks doctor`.
 
 An app that uses a disabled service fails as it fails when nobody connected the
 service. Nothing changes stored data. The card and the sign-ins of a disabled
@@ -202,8 +202,8 @@ these defaults. Shared instruction overrides take priority. A declared
 instruction timeout also takes priority over the installation default.
 
 Effort is one of `low`, `medium`, `high`, `xhigh`, and `max`. Claude and Pi
-take the level as it is. Codex's scale ends at `xhigh`, so it runs `max` as
-`xhigh`. OpenCode ignores the level: see [Chat](chat.md).
+take the level as it is. Codex's scale ends at `xhigh`. It runs `max` as `xhigh`.
+OpenCode ignores the level. See [Chat](chat.md).
 
 **Include apps** is off by default. When it is on, a run loads the apps of the
 subscription that it runs on in its sandbox: claude.ai connectors or ChatGPT apps.
@@ -242,11 +242,12 @@ notification destinations. A member can change personal preferences,
 subscriptions, API tokens, and per-person connections and keys. A member can
 also pair a phone with a private Bot's number in **Settings → Phones**.
 
-The installation timezone controls the schedules that workflows declare,
-operational day boundaries, and local time in the chats of a number's bot and bot
-admin accounts. Your personal timezone controls timestamp display and
-local time in your chats: the time that an agent reads, your reminders, and the
-schedules that you ask an agent for. Gate notifications use the
+The installation timezone controls the schedules that workflows declare and the
+operational day boundaries. It also controls local time in the chats of a
+number's bot and bot admin accounts. Your personal timezone controls timestamp
+display and local time in your chats. That local time covers the time that an
+agent reads, your reminders, and the schedules that you ask an agent for. Gate
+notifications use the
 run account's preferences. Unattended runs record the default account.
 Druks refuses to start a run before account setup.
 
@@ -284,23 +285,22 @@ timezone changes.
 | `DRUKS_DATABASE_POOL_SIZE` | `20` | Connections each process keeps open for requests and workflow steps |
 | `DRUKS_DATABASE_MAX_OVERFLOW` | `30` | Extra connections each process opens under load and closes after use |
 | `DRUKS_DBOS_POOL_SIZE` | `20` | Connections each process keeps for DBOS |
-| `DRUKS_TEST_DATABASE_URL` | local `druks_test` Postgres | What the shipped pytest fixtures use — never the runtime's |
+| `DRUKS_TEST_DATABASE_URL` | local `druks_test` Postgres | What the shipped pytest fixtures use, never the runtime's |
 | `DRUKS_TEST_REDIS_URL` | `redis://127.0.0.1:6379/15` | What the shipped pytest fixtures flush |
 | `DRUKS_REDIS_URL` | `redis://127.0.0.1:6379/0` | Short-lived coordination and caches. A [secret](#secrets) |
 | `DRUKS_DATA_DIR` | `/var/lib/druks` | Logs, artifacts, Druks files, installed skills |
 | `DRUKS_HARNESS_CONFIG_ROOT` | `~/.config/druks/harnesses` | Optional harness configuration copied into sandboxes |
 | `DRUKS_LOG_LEVEL` | `INFO` | Python and DBOS log level |
 
-`log_format` sets the format of the log. It is a top-level key of `druks.toml`,
-before the first table, and it has no environment variable:
+`log_format` sets the format of the log. It has no environment variable. Set it
+as a top-level key of `druks.toml`, before the first table:
 
 ```toml
 log_format = "json"
 ```
 
 With the default `text`, each record is one line of text:
-`<time> <level> <logger> <message>`, and a traceback continues on the next
-lines. DBOS, FastMCP, and uvicorn write in their own text formats.
+`<time> <level> <logger> <message>`. A traceback continues on the next lines. DBOS, FastMCP, and uvicorn write in their own text formats.
 
 With `json`, each record is one JSON object on one line, with `time` in UTC,
 `level`, `logger`, `message`, and `exception`. `exception` holds the traceback,
@@ -329,8 +329,8 @@ endpoint = "https://collector.example.com/v1/traces"
 ```
 
 `traces.endpoint` is the full URL of the traces endpoint of your collector,
-with its path. Every collector that takes OTLP works. Only this key enables traces:
-the `OTEL_EXPORTER_OTLP_ENDPOINT` variable of OpenTelemetry does not. The
+with its path. Every collector that takes OTLP works. Only this key enables traces.
+The `OTEL_EXPORTER_OTLP_ENDPOINT` variable of OpenTelemetry does not. The
 headers that the collector requires, such as an API key, are the secret
 `traces.headers`. Set `DRUKS_TRACES_HEADERS` in the
 [secrets](#secrets-of-an-installation) section of `.env`, as `name=value` pairs
@@ -342,7 +342,7 @@ DRUKS_TRACES_HEADERS=x-api-key=<key>,x-team=<team>
 
 Druks sends protobuf over HTTP, never JSON. It ignores
 `OTEL_EXPORTER_OTLP_PROTOCOL` and `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL`. It sends
-the spans in batches, and it sends the last batch when the process stops.
+the spans in batches. It sends the last batch when the process stops.
 
 A trace shows:
 
@@ -361,11 +361,11 @@ A trace shows:
   token counts as `druks.usage.*` and the cost in US dollars as
   `druks.cost_usd`.
 - A span for each request to Druks, each database statement, and each call
-  that Druks makes through httpx. The work in a sandbox has no spans: the span
+  that Druks makes through httpx. The work in a sandbox has no spans. The span
   of the step that waits for it covers it.
 
 Each span names its service, `druks`, as `service.name`. It also names the host
-of the webhook URL as `druks.host`, so a collector can tell one installation
+of the webhook URL as `druks.host`. A collector can then tell one installation
 from another. Druks keeps the trace of every run. A
 [recovered run](concepts.md#durability-and-recovery) shows in a second trace.
 
@@ -380,8 +380,8 @@ traces of the runs:
 - The database polls of an open stream. The request that opens the stream
   sends one span.
 
-Every caller can mark its own request this way, and Druks then sends no span
-for that request. A run always keeps its trace.
+Every caller can mark its own request this way. Druks then sends no span for
+that request. A run always keeps its trace.
 
 With [`log_format = "json"`](#core-process-settings), inside a span that Druks
 sends, a log record carries the `trace_id` of the span's trace. A JSON line then
@@ -454,7 +454,7 @@ order:
 
    The edge controls who can access Druks. Account values are case-insensitive.
 3. **JWT mode (`jwt`).** This mode uses the assertion channel from `header`
-   mode, but its value is a signed JWT. Druks validates the RS256 signature
+   mode. Its value is a signed JWT. Druks validates the RS256 signature
    against `identity.jwks_url`. It caches keys for one hour. A token signed with
    an unknown key ID makes Druks fetch the keys again at once.
 
@@ -495,7 +495,7 @@ accept bare claim names or dot paths.
 
 The selected value must be a nonblank string. Druks removes its outer
 whitespace. A missing path, invalid traversal, or another result shape
-returns a 401, and Druks creates no account. The extraction has no
+returns a 401. Druks then creates no account. The extraction has no
 provider-specific behavior.
 
 A subscription is always one person's. An API key is the installation's:
@@ -516,8 +516,8 @@ identity. The edge must also terminate TLS and set HSTS.
 provenance. A forged value fails signature validation and returns a 401. Thus,
 a bad proxy configuration does not create an impersonated identity.
 
-The shipped Caddy listener is loopback HTTP behind that edge, and the Druks
-web listener itself binds loopback by default. In `none` mode there is no
+The shipped Caddy listener is loopback HTTP behind that edge. The Druks web
+listener itself binds loopback by default. In `none` mode there is no
 authentication. Keep the listener on loopback. Never publish it.
 
 A public listener that bypasses the identity edge must not forward the
@@ -574,7 +574,7 @@ you set `urls.webhook_host`, the webhook uses that host. Otherwise, it uses the
 endpoint host. GitHub refuses a webhook on a local address. Thus, when the
 webhook address is not HTTPS, as on a [local install](full-local.md), Druks
 creates the App with no webhook and no event subscriptions. GitHub events then do
-not reach Druks, and work starts in the dashboard.
+not reach Druks. Work starts in the dashboard.
 
 You can paste the credentials of an existing GitHub App into the same card.
 Enter the GitHub App ID, client ID, client secret, original PEM private key, and
@@ -584,8 +584,8 @@ service-identity row. Webhook deliveries use its stored secret for validation.
 On a connected card, a secret that you leave blank stays as it is.
 
 The App's slug is the handle that people tag in an issue or pull request comment,
-for example `@druks-acme`. A person signs in to Druks through the same App, and
-their sign-in links their GitHub account to their Druks account: see
+for example `@druks-acme`. A person signs in to Druks through the same App. Their
+sign-in links their GitHub account to their Druks account. See
 [Chat](chat.md#github). The client ID and secret are the App's OAuth client.
 A new paste with the same client ID keeps every linked account. A paste with
 another client ID revokes them.
@@ -633,12 +633,12 @@ installation set defines where `software_factory` can act. Personal access
 tokens are not a supported substitute.
 
 To change a permission on an existing App, open the App on GitHub under
-**Developer settings → GitHub Apps → Permissions & events**. Set the permission,
-then save. Each account that installed the App then accepts the change.
+**Developer settings → GitHub Apps → Permissions & events**. Set the permission
+and save. Each account that installed the App then accepts the change.
 `druks doctor` names each permission in these tables that the App lacks.
 
 A sandbox never holds an installation token. It holds a placeholder in
-`GH_TOKEN`, and git and `gh` read it through Drukbox's setup. The Drukbox
+`GH_TOKEN`. Git and `gh` read it through Drukbox's setup. The Drukbox
 secrets proxy swaps the placeholder for a token that Druks mints for the
 sandbox's repo, with the expiry that GitHub gives it. The proxy fetches a new
 token before that token expires. The token reaches that repo and the project's
@@ -657,7 +657,7 @@ pasted credentials.
 
 When the card has no client ID, **Connect GitHub** fails. Open the card and
 select **Replace connection**. Enter the client ID from the App's settings page
-and a client secret that you generate there. Leave the other fields blank, and
+and a client secret that you generate there. Leave the other fields blank and
 save. Then add the callback URL to the App on GitHub.
 
 ### Repository configuration
@@ -671,26 +671,28 @@ reviewer approves the pull request:
 | `none` | Default. Druks marks the pull request ready for review and ends the build. The repository's own process merges it. Druks records the merge when GitHub announces it. |
 | `merge` | Druks squash-merges the pull request, or arms auto-merge when checks still run. |
 
-After each push, the build waits for CI on the head before the review, and red
-CI returns the work to the implementer. The pull request leaves draft when the review of
-a head with green CI requests no changes, or when a person approves it.
+After each push, the build waits for CI on the head before the review. Red CI
+returns the work to the implementer. The pull request leaves draft when the
+review of a head with green CI requests no changes, or when a person approves it.
 
 Each agent of a build keeps its conversation for the build. Red CI, a review that
 requests changes, and a person's request reach the implementer as the next
-message of that conversation, so it does not read the code and its own change
-again. This needs Claude Code as the agent's CLI. With another CLI, each round
-starts a new conversation.
+message of that conversation. The implementer then does not read the code and
+its own change again. This needs Claude Code as the agent's CLI. With another
+CLI, each round starts a new conversation.
 
 When Druks receives a push to the default branch that changes `config.yml`, the
 next build uses the new file. When a team lists Software Factory, this happens
 only for a push by a person who can use Software Factory. Druks refuses a push by
-every other author, a merge by the operator App included, and the next build keeps
-the old file.
+every other author, a merge by the operator App included. The next build then
+keeps the old file.
 
-`environment` describes the computer that the commands of a build run on:
+`rig` describes the rig of the repository. The rig is a second, bigger computer.
+The build agent runs the heavy commands of the repository on it, such as the test
+suite. The agent's own sandbox has the same size for every repository.
 
 ```yaml
-environment:
+rig:
   setup: .druks/software_factory/setup.sh
   start: .druks/software_factory/start.sh
   env:
@@ -703,24 +705,27 @@ environment:
 | Key | Meaning |
 | --- | --- |
 | `setup` | Required. A script that installs what the repository's commands need, such as a database server or a toolchain. Druks builds an image from it. |
-| `start` | A script that runs each time the environment boots. It starts the services that the commands need to find running, and syncs the dependencies. |
-| `env` | Variables that are set when the environment boots. Druks reads them from the repository, so do not put a secret here. |
-| `size` | The `cpu` count and the `memory_gb` of the environment. Without it, the environment has the size of the sandbox provider's default. |
+| `start` | A script that the build agent runs on the rig before the commands. It starts the services that the commands need to find running. It also syncs the dependencies. The agent runs it each time that it asks for the rig. Make the script safe to run more than once. |
+| `env` | Variables that Druks sets when the rig boots. Druks reads them from the repository. Do not put a secret here. |
+| `size` | The `cpu` count and the `memory_gb` of the rig. Without it, the rig has the size of the sandbox provider's default. |
 
-Both scripts are files in `.druks/software_factory/`, and Druks reads them from
-the default branch, so a pull request cannot change the environment that its own
-build uses. Druks builds the image when it profiles the repository, and again
-after a push to the default branch that changes a file in that folder. The run
-shows **Building sandbox** while the image builds. The profile fails when the
-default branch lacks a script that the config names, or when the image does not
-build, and the repository keeps its last profile.
+Druks creates the rig when the build agent asks for it. A run has one rig at
+most. The rig holds no credentials. The agent copies its work to the rig and
+runs commands there over a private tunnel between the two machines. Druks removes
+the rig when the run waits for an approval, and when the run ends.
 
-This version builds the image and checks the other keys. A build does not run
-its commands in the environment yet.
+Both scripts are files in `.druks/software_factory/`. Druks reads `setup` from
+the default branch. A pull request cannot change the image of the rig that its
+own build uses. The agent runs `start` from its own work, as it runs the tests.
+Druks builds the image when it profiles the repository. It builds the image
+again after a push to the default branch that changes a file in that folder. The
+run shows **Building sandbox** while the image builds. The profile fails when the
+default branch lacks the `setup` script, or when the image does not build. The
+repository then keeps its last profile.
 
 The same folder holds `review.md`, the repository's rules for the implementer
 and the reviewer. The build and review prompts read it when the checkout has
-one, and it is the last word where it and a prompt disagree. A section heading
+one. It is the last word where it and a prompt disagree. A section heading
 that is a path glob, for example `## frontend/**`, marks the rules for that part
 of the repository.
 
@@ -782,7 +787,7 @@ starts a new build.
 
 Select **druks** to use the ticket board on this appliance. That choice needs no
 credentials. The status settings stay hidden. The trigger status is
-Ready for Agent and the done status is Done. Neither is a setting.
+Ready for Agent. The done status is Done. Neither is a setting.
 
 Select **GitHub** to take work from GitHub Issues in the repositories that the
 operator GitHub App is installed on. That choice needs no second
@@ -791,9 +796,9 @@ credential. See [GitHub Issues as the tracker](#github-issues-as-the-tracker).
 The dashboard shows the board and the ticket pages only for **druks**. Each
 ticket selects a GitHub repository from a Software Factory project. Druks derives
 each project's ticket prefix from the project name. It takes the first two
-letters and one later letter, and it uses the first prefix that no other project
-holds. An identifier is `{prefix}-{n}`. Druks mints it once, and a move to
-another repository keeps it.
+letters and one later letter. It uses the first prefix that no other project
+holds. An identifier is `{prefix}-{n}`. Druks mints it once. A move to another
+repository keeps it.
 
 A ticket that enters Ready for Agent opens a build against the selected
 repository. If a scheduled, running, or parked run already exists for that
@@ -805,8 +810,8 @@ build moves the ticket to the in-progress status when it runs.
 An agent reads and answers a board ticket through this appliance's own `/mcp`.
 The server lists the five ticket tools only while the tracker is **druks**. A
 build whose tracker is **druks** asks for that server. You paste nothing and
-connect nothing. Druks mints the token of the account that the run belongs to,
-and it allows only the five ticket tools.
+connect nothing. Druks mints the token of the account that the run belongs to.
+The token allows only the five ticket tools.
 
 A comment that the agent writes then carries that person's name. The token
 appears in that person's API tokens. Druks mints another once they retire it.
@@ -821,8 +826,8 @@ The Jira webhook uses a Jira Automation **Send web request** action.
 
 Select **Issue data (Jira format)** as its body. Druks accepts the REST issue
 JSON under `issue`. Put the shared token in the `x-druks-webhook-token` header.
-Put `{{initiator.accountId}}` in the `x-jira-initiator` header, so Druks knows
-who moved the ticket. See [Jira's user smart
+Put `{{initiator.accountId}}` in the `x-jira-initiator` header so that Druks
+knows who moved the ticket. See [Jira's user smart
 values](https://support.atlassian.com/cloud-automation/docs/jira-smart-values-users/).
 
 Druks refuses a delivery without that header with a 400, which the audit log of
@@ -831,25 +836,25 @@ optional when that tracker is not selected. It reports pending setup if the
 selected tracker is Linear, Jira, or GitHub and its identity is missing.
 
 A ticket at the trigger status opens no build while a ticket that blocks it is
-open. On Linear, a blocker is a "blocked by" issue, and it is open until its
-state is completed or canceled. On GitHub, a blocker is a "blocked by" issue
-dependency, and it is open until the issue gets the done label or closes.
+open. On Linear, a blocker is a "blocked by" issue. It is open until its state
+is completed or canceled. On GitHub, a blocker is a "blocked by" issue
+dependency. It is open until the issue gets the done label or closes.
 GitHub lists only the dependencies that the installation of the ticket's repo
 can read. A blocker in a private repo outside that installation does not hold
 the ticket.
 
-On Jira, a blocker is an issue link of
-the Blocks type, and it is open until its status category is Done. On the
-**druks** board, a blocker is a ticket in the **Blocked by** field, and it is
-open until it is Done. When a blocker moves to the done status, Druks reads
+On Jira, a blocker is an issue link of the Blocks type. It is open until its
+status category is Done. On the **druks** board, a blocker is a ticket in the
+**Blocked by** field. It is open until it is Done. When a blocker moves to the
+done status, Druks reads
 each ticket that it blocks. A ticket at the trigger status with no other open
 blocker starts its build. On the board, a ticket at the trigger status also
 starts its build when an edit of **Blocked by** leaves it no open blocker. No
-person starts that build, so it uses the account of the ticket assignee.
+person starts that build. It uses the account of the ticket assignee.
 
 On Linear, the planner can split a ticket whose work needs more than one pull
 request. It proposes one ticket for each repository, with the "blocked by" links
-between them, and a person approves the proposal whatever the plan gate. Druks
+between them. A person approves the proposal whatever the plan gate. Druks
 then creates each ticket as a sub-issue of the split ticket, at the resting
 status and with the label of its repository. It also adds the links. The split
 ticket opens no pull request and returns to the resting status.
@@ -878,33 +883,33 @@ account when their Jira ID matches the [provider account](#oauth-grant-identity)
 of an MCP connection that they made. A person makes such a connection with
 **Connect your account**.
 
-A connection for everyone has no account, so it does not match. A GitHub person
+A connection for everyone has no account. It does not match. A GitHub person
 has the account that their [GitHub sign-in](#github) links. When two accounts
 match, neither one counts. A **druks** ticket build uses the account of the
 ticket assignee.
 
 When a team lists Software Factory, a move by a person who cannot use it opens no
-build. Druks logs the refusal and acknowledges the delivery, so the tracker does
-not send it again. The work item records nothing.
+build. Druks logs the refusal and acknowledges the delivery so that the tracker
+does not send it again. The work item records nothing.
 
 ### GitHub Issues as the tracker
 
-GitHub has no status field, so the GitHub tracker reads the five status settings
-as **label names**. An issue that gets the trigger label opens a build. The label
-arrives through the operator App's webhook, so the App must subscribe to the
-**issues** event. An App made with **Create App** subscribes to it. Add the event
-to an App that does not subscribe to it, such as one that you registered by hand.
+GitHub has no status field. Thus, the GitHub tracker reads the five status
+settings as **label names**. An issue that gets the trigger label opens a build.
+The label arrives through the operator App's webhook. Thus, the App must
+subscribe to the **issues** event. An App made with **Create App** subscribes to
+it. Add the event to an App that does not subscribe to it, such as one that you
+registered by hand.
 
-The status settings default to Linear status names, so name them for GitHub, for
+The status settings default to Linear status names. Name them for GitHub, for
 example `ready-for-agent` and `agent:in-progress`. The settings page lists no
-labels, so you type them. GitHub creates a missing label with a default color
-the first time Druks sets it. The labels act as one status: a label that Druks
-sets removes the others, the trigger label too. The done label also closes the
-issue.
+labels. You type them. GitHub creates a missing label with a default color the
+first time Druks sets it. The labels act as one status. A label that Druks sets
+removes the others, the trigger label too. The done label also closes the issue.
 
-A label from a person opens a build, and so does a label that Druks sets through
-the agent `start` route. A label from another App does nothing. The issue's
-repository must be in a Software Factory project, and the build opens its pull
+A label from a person opens a build. A label that Druks sets through the agent
+`start` route also opens one. A label from another App does nothing. The issue's
+repository must be in a Software Factory project. The build opens its pull
 request there. A ticket key is `owner/repo#number`, because issue numbers repeat
 across repositories. In a URL path, encode its `#` as `%23`.
 
@@ -918,11 +923,11 @@ with WAHA's address and a key.
 Druks uses this key only to create and delete a linked number's session and its
 session key. When you run WAHA yourself, the key is WAHA's admin key. Every other
 call uses the session key of the number. Druks checks neither value when you save
-the card, so you find a wrong key when you link a number.
+the card. You find a wrong key when you link a number.
 
 For deployment-managed WAHA, use [managed services](#managed-services).
 
-Run WAHA with the NOWEB or GOWS engine: Druks takes each reply's message ID from
+Run WAHA with the NOWEB or GOWS engine. Druks takes each reply's message ID from
 WAHA before it sends the reply. Druks refuses a number that links on another
 engine. WAHA must reach this webhook URL:
 
@@ -932,8 +937,7 @@ Webhook URL:
 Set `urls.webhook_host`, or `urls.endpoint`, before you link a number. Druks
 writes the URL, the session's webhook secret, and the chats to ignore (status
 updates, channels, and broadcasts) into each session's config. Each event
-carries an HMAC SHA-512 signature, and Druks refuses an event without a valid
-one. See [Chat](chat.md#whatsapp) for how to link a number.
+carries an HMAC SHA-512 signature. Druks refuses an event without a valid one. See [Chat](chat.md#whatsapp) for how to link a number.
 
 ## Slack
 
@@ -952,14 +956,14 @@ install it from Druks.
 5. Select **Install** on the Slack card. Slack asks you to allow the app in the
    workspace. Druks keeps the bot token, the workspace, and the bot user.
 6. In the Slack app's **Event Subscriptions**, verify the Request URL again.
-   Slack's first check ran before the card held the signing secret, so Druks
-   refused it.
+   Slack's first check ran before the card held the signing secret. Druks
+   refused that check.
 
 The manifest asks for the bot scopes `chat:write`, `chat:write.customize`,
 `channels:history`, `channels:read`, `groups:history`, and `groups:read`. It
 also asks for `im:history`, `mpim:history`, `users:read`, `files:read`,
 `files:write`, and `reactions:write`. With `files:write`, Druks uploads the
-image of a Druks file to Slack: see [Approvals in
+image of a Druks file to Slack. See [Approvals in
 Slack](druks-ui.md#approvals-in-slack). The manifest subscribes the bot to
 direct messages, to the rooms that it is invited to, and to joins in those rooms.
 It leaves token rotation off and names these URLs:
@@ -973,17 +977,17 @@ Interactivity URL:
 Redirect URL:
 `<endpoint>/api/oauth/callback`
 
-Druks checks each event's signature with the signing secret, and refuses an
+Druks checks each event's signature with the signing secret and refuses an
 event older than five minutes. With rotation off, the bot token from the install
 and each person's Slack token live until someone revokes them. A person connects
-their own Slack account through the same app: see [Chat](chat.md#slack).
+their own Slack account through the same app. See [Chat](chat.md#slack).
 
 The Slack app needs each bot scope and each event of the manifest, and the
 Interactivity URL. To give an app what it lacks:
 
 1. Under **OAuth & Permissions**, add each bot scope that it lacks.
 2. Under **Event Subscriptions**, subscribe the bot to each event that it lacks.
-3. Under **Interactivity & Shortcuts**, set **Interactivity** to on, and set the
+3. Under **Interactivity & Shortcuts**, set **Interactivity** to on. Then set the
    Request URL to the Interactivity URL.
 4. Select **Install** on the Slack card again. The workspace then approves the
    app again, with the new scopes.
@@ -991,8 +995,8 @@ Interactivity URL. To give an app what it lacks:
 Druks reads `chat:write.customize` from that install. Until then, an agent's
 replies show the Slack app's name, not the agent's name and picture.
 
-While the bot token lacks `files:write`, Slack refuses the upload, and the images
-of the message go out as links. After the workspace approves the app again, the
+While the bot token lacks `files:write`, Slack refuses the upload. The images of
+the message then go out as links. After the workspace approves the app again, the
 next message or edit shows the images.
 
 ## Speech to text
@@ -1003,8 +1007,8 @@ Connect it from **Settings → Connections → Services** with the server's base
 URL, for example `https://api.openai.com/v1`, a key, and a model, for example
 `whisper-1`.
 
-Druks checks none of the values when you save the card, so you find a wrong key
-on the first voice note. Druks sends a note of at most 25 MiB and refuses a
+Druks checks none of the values when you save the card. You find a wrong key on
+the first voice note. Druks sends a note of at most 25 MiB and refuses a
 bigger one without a call. Without the card, the agent tells the person to write
 instead. See [Chat](chat.md#whatsapp) for what the agent gets.
 
@@ -1054,15 +1058,15 @@ the requesting account. A connection does not create an account. See
 [access control](#public-urls-and-access-control).
 
 Anthropic signs in with `oauth`, the login on the Connect page, or with
-`setup_token`. A setup token is a token that `claude setup-token` prints, and
-you paste it on the Providers page. A setup token lasts one year. It has no
+`setup_token`. A setup token is a token that `claude setup-token` prints. You
+paste it on the Providers page. A setup token lasts one year. It has no
 refresh token and carries only the `user:inference` scope. Druks does not
 refresh it and shows no quota for it. Druks asks for a new token when it
 expires.
 
 An `oauth` login expires on a date that Anthropic sets at each sign-in, about
 four weeks later. A token refresh does not move it. The Providers page shows the
-date: reconnect before it to start a new login. Three days before the date,
+date. Reconnect before it to start a new login. Three days before the date,
 Druks sends the account a notification.
 
 The `[providers.anthropic]` table in `druks.toml` selects the method, `oauth` by
@@ -1079,8 +1083,8 @@ Codex**. In a managed workspace, an administrator must allow it.
 
 A new person connects a model from the model card of Set up Druks. While the shared
 defaults run on no credential of the installation, the first model that an admin
-connects, in the card or in **Settings → Providers**, becomes the shared default. See
-[Connect a model](chat.md#connect-a-model).
+connects becomes the shared default. An admin connects a model in the card or in
+**Settings → Providers**. See [Connect a model](chat.md#connect-a-model).
 
 A `claude` sandbox reads its placeholder from `ANTHROPIC_AUTH_TOKEN`. With
 include apps on, the run starts `claude` with the placeholder in
@@ -1095,13 +1099,13 @@ command. The file carries the account id, the sentinel refresh token
 `druks-placeholder`, and an unsigned id token with the account id, the plan, and
 the email. Codex sends the placeholder to `chatgpt.com` on every request.
 
-Codex never refreshes it: the one refresh that it attempts after a 401 fails on
-the sentinel, and the turn ends. The real refresh token and id token stay in
+Codex never refreshes it. The one refresh that it attempts after a 401 fails on
+the sentinel. The turn then ends. The real refresh token and id token stay in
 Postgres. With include apps off, a Codex run gets `features.apps = false`.
 
 An API key never enters the sandbox. Druks gives the key to Drukbox as a
 secret entry when it creates the sandbox. The sandbox holds a placeholder in
-the variable that the entry names, and the CLI reads it from the environment. The
+the variable that the entry names. The CLI reads it from the environment. The
 Drukbox secrets proxy swaps the placeholder for the key in the entry's header
 on each request to the entry's host.
 
@@ -1118,7 +1122,7 @@ catalog. Druks declares the other entries with their host and header.
 
 The Compose stack runs the secrets proxy on every provider but docker-sbx. See
 [the secrets exchange and the secrets proxy](deployment.md#the-secrets-exchange-and-the-secrets-proxy).
-Without it, Drukbox refuses the sandbox and the call fails.
+Without it, Drukbox refuses the sandbox. The call then fails.
 
 **Add provider** searches Models.dev for providers that use one API key.
 Druks caches the directory in Redis for one day for search and provider details.
@@ -1155,7 +1159,7 @@ The `claude` and `codex` CLIs run on their own vendor's subscription or key.
 `opencode` and `pi` run on an API key only, for Anthropic or OpenAI. OpenCode
 uses only the provider of the agent's model.
 
-Druks stores a key for a Models.dev provider, but an agent on that provider
+Druks stores a key for a Models.dev provider. An agent on that provider still
 refuses to run. No proven transport carries its placeholder through the secrets
 proxy. A model ID is `provider/model` for each harness, for example
 `openai/gpt-5.5`. The harness menus disable `opencode` and `pi` until an admin
@@ -1177,7 +1181,7 @@ read-only at `/harnesses`. Claude and Codex each read their named directory:
     └── config.toml
 ```
 
-Missing files are optional. Druks copies no credentials file, and it removes the
+Missing files are optional. Druks copies no credentials file. It removes the
 `mcpServers` block from `.claude.json` before the copy. MCP credentials are
 sandbox entries. Provider credentials do not belong in this root. OpenCode and
 Pi do not read it.
@@ -1201,7 +1205,7 @@ Druks provisions a VM.
 | `sandbox.image` | Optional provider image override |
 | `sandbox.registry_host`, `sandbox.registry_username`, `sandbox.registry_password` | Access to private sandbox images on one registry host, for example `ghcr.io`. Set the three together. The password is the secret [`REGISTRY_PASSWORD`](#secrets-of-an-installation). See [Drukbox](https://github.com/getdruks/drukbox/blob/main/docs/deploy.md#private-image-registry) |
 | `sandbox.template_repository` | The repository path on that host where Drukbox publishes sandbox templates. The exe provider requires it |
-| `[sandbox.host_limits]` | Hosts per provider, one `<provider> = <count>` line each, for example `exe = 28`. A provider not named has no limit. At the limit Drukbox refuses a create, and the run waits for a slot in the phase `queued_for_vm`, up to one host lease |
+| `[sandbox.host_limits]` | Hosts per provider, one `<provider> = <count>` line each, for example `exe = 28`. A provider not named has no limit. At the limit Drukbox refuses a create. The run then waits for a slot in the phase `queued_for_vm`, up to one host lease |
 | `sandbox.proxy_url` | The secrets proxy, at the address that a sandbox dials. The docker shape sets `http://172.17.0.1:8880`. docker-sbx leaves it empty |
 | `sandbox.issuer_url` | The issuer base URL that the secrets exchange dials. The default is `http://127.0.0.1:8001`. For a Drukbox on another server, set the address of the Druks host that Drukbox reaches. The installer then serves the issuer route there ([the issuer listener](deployment.md#the-issuer-listener)) |
 
@@ -1211,7 +1215,7 @@ no `druks.toml` key.
 `[sandbox].provider` accepts each Drukbox provider name. `docker` selects the
 local install shape, `exe` selects the exe.dev + tailnet shape, and every other
 name selects the generic remote shape. Provider-specific credentials and host
-options live in `[sandbox.<provider>]`, and Drukbox interprets them. See
+options live in `[sandbox.<provider>]`. Drukbox interprets them. See
 [deployment](deployment.md) or [full local setup](full-local.md) for the
 topology.
 
@@ -1267,7 +1271,7 @@ An ISP IP passes the datacenter-ASN check. A detection service can still find it
 and mark it as a proxy.
 
 `[browser].timezone` sets the timezone of the proxied browser. Use an IANA
-zone name, for example `Europe/Madrid`. The browser reports a region, and the IP
+zone name, for example `Europe/Madrid`. The browser reports a region. The IP also
 has a region.
 
 Set both to the same region. Some sign-in flows compare these values. If the
@@ -1278,18 +1282,18 @@ container default timezone.
 ## Notifications
 
 Druks sends each notification to one account. The bot of the
-[Slack card](#slack) posts it, so connect Slack first. A message that asks for an
+[Slack card](#slack) posts it. Connect Slack first. A message that asks for an
 answer has buttons. The card's signing secret authenticates the button clicks
 that Slack sends back.
 
 Druks sends these notifications:
 
-- **Subscription disconnected.** The provider ended a subscription's login,
-  so Druks disconnected it. Reconnect it in **Settings → Providers**.
+- **Subscription disconnected.** The provider ended a subscription's login.
+  Druks then disconnected it. Reconnect it in **Settings → Providers**.
 - **Login expires soon.** An Anthropic login expires in three days or less. The
   notification gives the time in your timezone.
-- **Run failed.** A run with no chat failed: no chat started it, or its chat was
-  deleted. The notification links to the run's page. A run that still has its chat
+- **Run failed.** A run with no chat failed. Either no chat started it, or
+  someone deleted its chat. The notification links to the run's page. A run that still has its chat
   reports its failure in that chat.
 - **Run waits for an answer.** A run with a subject, which no chat started, parked
   on a gate. For a gate that you answer in Druks, the notification has buttons
@@ -1301,22 +1305,23 @@ Druks sends these notifications:
   it in one message that Druks edits as the work continues. See
   [Report status](writing-an-app.md#report-status).
 
-The notification of a run's question or of its failure opens with a card: the
-app, then what the run is about, such as a repository or an email. A run with no
-subject shows its app alone. When nobody answers a question in time, the run
-fails, and its notification says `Failed: Nobody answered the question in time.`
+The notification of a run's question or of its failure opens with a card. The
+card shows the app, then what the run is about, such as a repository or an
+email. A run with no subject shows its app alone. When nobody answers a question
+in time, the run fails. Its notification says
+`Failed: Nobody answered the question in time.`
 
 **Settings → Preferences → Notifications** chooses where the bot sends your
 notifications:
 
 - **A Slack channel.** The bot must be a member of the channel. If the bot
-  leaves the channel later, or the channel is archived or deleted, the bot sends
-  the notification to your direct message instead.
+  leaves the channel later, or someone archives or deletes the channel, the bot
+  sends the notification to your direct message instead.
 - **A Slack direct message.** The direct message is the default. The bot needs your linked
   Slack account. See [Link your account](chat.md#link-your-account).
 
 A run without an account, such as a scheduled run, belongs to the default
-account, and that account gets its notifications. The bell in the dashboard
+account. That account gets its notifications. The bell in the dashboard
 header shows your newest notifications, with or without Slack, except a status.
 A notification links to the dashboard only when `urls.endpoint` is set.
 
@@ -1352,8 +1357,8 @@ is one of:
   `"auth": {"type": "static"}` gets its key the same way. While an enabled
   server has no key, every run fails.
 - Secret headers that each person sets. Add the server with **Each person uses
-  their own key**. Each account then pastes its own key on the server's row,
-  and its runs send that key. A run with no person uses the default account's
+  their own key**. Each account then pastes its own key on the server's row.
+  Its runs send that key. A run with no person uses the default account's
   key. Druks does not put the server in the sandbox of an account that set no key.
 - An OAuth connection, which requires `urls.endpoint`. The provider redirects
   to `<endpoint>/api/mcp-servers/oauth/callback`. A provider that allow-lists
@@ -1371,22 +1376,22 @@ then shows an empty consent page.
 
 **Scopes** on the server's row reads the
 advertised list from the server. Untick the scopes that no agent needs and
-save. Druks then requests the ticked scopes at each connect, and the row
-shows their count. **Use advertised** returns to the full list. If the ticked
+save. Druks then requests the ticked scopes at each connect. The row shows
+their count. **Use advertised** returns to the full list. If the ticked
 scopes miss one that a tool needs, the tool fails with `insufficient_scope`.
 Tick the scope and reconnect.
 
-A service can own the host of an OAuth server: GitHub owns
+A service can own the host of an OAuth server. GitHub owns
 `api.githubcopilot.com`, Jira owns `mcp.atlassian.com`, and Linear owns
 `mcp.linear.app`. Such a server uses the service's credential:
 
-- GitHub has sign-ins. Each account uses its own GitHub sign-in, and **Connect**
+- GitHub has sign-ins. Each account uses its own GitHub sign-in. **Connect**
   opens it. Druks refuses a connection for everyone.
 - Jira and Linear hold a pasted login. When the service is connected, the runs
   of the default account send that login. A run that no person starts uses the
-  default account, so scheduled runs act as the service's login. Every other
+  default account. Thus, scheduled runs act as the service's login. Every other
   Jira account connects its own OAuth grant. Every other Linear account uses its
-  own Linear sign-in, and **Connect** opens it. Atlassian accepts the Jira login
+  own Linear sign-in. **Connect** opens it. Atlassian accepts the Jira login
   only after an organization admin enables API token authentication for its MCP
   server.
 
@@ -1396,7 +1401,7 @@ A timeout names the stage that was pending. Retry the connection.
 Druks delivers enabled servers through the selected harness unless an app
 workspace declares a server with the same name. Each OAuth bearer and
 each secret header is a Drukbox entry behind a vault row. The sandbox holds a
-placeholder under a derived variable, and the harness configuration names that
+placeholder under a derived variable. The harness configuration names that
 variable. The secrets proxy swaps the placeholder only for the server's host.
 
 The Druks issuer answers the value from the row that Druks bound when it
@@ -1411,7 +1416,7 @@ grant. It tries these sources in order:
 
 1. The ID token in the token response. Druks checks its issuer, audience,
    time claims, and nonce. The token comes directly from the token endpoint
-   over TLS, so Druks does not check its signature.
+   over TLS. Thus, Druks does not check its signature.
 2. The userinfo endpoint, if it is on the identity issuer's origin. Druks
    does not follow redirects.
 
@@ -1429,15 +1434,15 @@ new outcome.
 The identity comes from the authorization server itself if it offers `openid`.
 It comes from the OpenID provider at the origin root if that provider has the
 same authorization and token endpoints. If a provider offers `openid`, Druks
-adds `openid`, `email`, and `profile` to the requested scopes, and registers
-its client with the same scopes.
+adds `openid`, `email`, and `profile` to the requested scopes. It registers its
+client with the same scopes.
 
 Druks stores the `scope` field of the token response as the granted scopes.
 If the field is missing, the provider granted the requested scopes. If the
 field is missing and Druks requested no scopes, the value is `null`. These
 facts do not change account ownership or login. Druks uses them to find the
-account of a Jira person who moves a ticket, and Software Factory uses them for
-a Jira assignee. See
+account of a Jira person who moves a ticket. Software Factory uses them for a
+Jira assignee. See
 [ticketing integrations](#ticketing-integrations).
 
 ## Skills
@@ -1482,7 +1487,7 @@ reference to the row that it billed. A reconnect revives the row.
 
 The secret `secrets_key` encrypts the vault, the browser-session payloads, and
 the secret settings of apps with AES-256-GCM. Each database column supplies
-authenticated associated data, and each value gets a derived encryption key. The
+authenticated associated data. Each value gets a derived encryption key. The
 setting is one or more comma-separated, base64-encoded 32-byte master keys:
 
 ```bash

@@ -1,8 +1,8 @@
+import asyncio
 import subprocess
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
 
 import pytest
 from conftest import connect_provider
@@ -21,8 +21,7 @@ from druks.accounts.models import Account
 from druks.db import db_session
 from druks.harnesses.exceptions import HarnessSandboxProvisioningError, Retry
 from druks.harnesses.providers import AnthropicProvider
-from druks.sandbox import credentials as creds_module
-from druks.sandbox import layout, repo
+from druks.sandbox import credentials, layout, repo
 from druks.sandbox.client import sandbox_client
 from druks.sandbox.constants import SANDBOX_HOST_LEASE_SECONDS
 from druks.sandbox.datastructures import Credentials, HomeCopy, HomeFile
@@ -51,11 +50,11 @@ class _FakeSandbox:
         self.default_exec_result = subprocess.CompletedProcess([], 0, "", "")
 
     async def exec(
-        self, cmd: list[str], *, timeout: float = 30.0
+        self, command: list[str], *, timeout: float = 30.0
     ) -> subprocess.CompletedProcess[str]:
-        idx = len(self.exec_log)
-        self.exec_log.append((cmd, timeout))
-        return self.exec_results.get(idx, self.default_exec_result)
+        index = len(self.exec_log)
+        self.exec_log.append((command, timeout))
+        return self.exec_results.get(index, self.default_exec_result)
 
     async def upload_file(
         self,
@@ -74,7 +73,7 @@ class _FakeSandbox:
         remote: str,
         members: tuple[str, ...] | None = None,
     ) -> None:
-        # Record dir uploads the same way; tests assert on .remote.
+        # The fake records a folder upload as a file upload. The tests read .remote.
         del members
         self.uploads.append(_FakeUpload(local=local, remote=remote))
 
@@ -102,17 +101,19 @@ class _FakeAPI:
     get_host_responses: list[SandboxHostRecord] = field(default_factory=list)
     create_record: SandboxHostRecord | None = None
     create_raises: Exception | None = None
-    # Raised by the next creates, one each, before a create succeeds.
+    # The next creates raise these, one each, before a create succeeds.
     create_refusals: list[Exception] = field(default_factory=list)
     delete_raises: Exception | None = None
-    # The attach() tests: the provider 404s a host still in our registry.
+    # For the attach() tests. The provider answers 404 for a host that Druks still holds.
     get_host_raises: Exception | None = None
 
     async def create_host(
         self,
         *,
+        cpu: int | None = None,
         env: dict[str, str] | None = None,
         image: str | None = None,
+        memory_gb: int | None = None,
         idempotency_key: str | None = None,
         expires_at: datetime | None = None,
         provider: str | None = None,
@@ -182,14 +183,14 @@ def _record(
     )
 
 
-# The real ``Host.upload_file`` and ``Host.write_secret`` run in
-# test_sandbox_host.py; the fake records the calls.
+# test_sandbox_host.py runs the real ``Host.upload_file`` and ``Host.write_secret``.
+# The fake records the calls.
 
 
 async def test_push_writes_one_credential_file():
     sandbox = _FakeSandbox()
 
-    await creds_module.push(
+    await credentials.push(
         sandbox,  # type: ignore[arg-type]
         Credentials(home=(HomeFile(".claude/.credentials.json", "{}"),)),
     )
@@ -201,7 +202,7 @@ async def test_push_writes_one_credential_file():
 async def test_push_writes_every_credential_file():
     sandbox = _FakeSandbox()
 
-    await creds_module.push(
+    await credentials.push(
         sandbox,  # type: ignore[arg-type]
         Credentials(
             home=(
@@ -224,7 +225,7 @@ async def test_push_copies_a_host_file_under_user_home(tmp_path: Path):
     config = tmp_path / "config.toml"
     config.write_text("[plugins]\n")
 
-    await creds_module.push(
+    await credentials.push(
         sandbox,  # type: ignore[arg-type]
         Credentials(home=(HomeCopy(".codex/config.toml", config),)),
     )
@@ -235,7 +236,7 @@ async def test_push_copies_a_host_file_under_user_home(tmp_path: Path):
 async def test_push_skips_a_host_file_that_is_absent(tmp_path: Path):
     sandbox = _FakeSandbox()
 
-    await creds_module.push(
+    await credentials.push(
         sandbox,  # type: ignore[arg-type]
         Credentials(home=(HomeCopy(".codex/config.toml", tmp_path / "does-not-exist.toml"),)),
     )
@@ -250,7 +251,7 @@ async def test_push_copies_a_host_tree_recursively(tmp_path: Path):
     plugins.mkdir(parents=True)
     (plugins / "notion").mkdir()
 
-    await creds_module.push(
+    await credentials.push(
         sandbox,  # type: ignore[arg-type]
         Credentials(
             home=(
@@ -260,7 +261,7 @@ async def test_push_copies_a_host_tree_recursively(tmp_path: Path):
         ),
     )
 
-    assert [u.remote for u in sandbox.uploads] == ["/home/exedev/.claude/plugins/cache"]
+    assert [upload.remote for upload in sandbox.uploads] == ["/home/exedev/.claude/plugins/cache"]
 
 
 async def test_clone_runs_plain_clone_fetch_and_checkout():
@@ -274,22 +275,22 @@ async def test_clone_runs_plain_clone_fetch_and_checkout():
 
     # Exactly one SSH call.
     assert len(sandbox.exec_log) == 1
-    cmd, _ = sandbox.exec_log[0]
-    assert cmd[0] == "sh"
-    body = cmd[2]
-    # No token anywhere — the credential helper owns auth now. The
-    # origin remote stays token-free so rotation works in place.
+    command, _ = sandbox.exec_log[0]
+    assert command[0] == "sh"
+    body = command[2]
+    # No token anywhere. The credential helper owns auth. The origin remote stays
+    # token-free, which lets a rotation work in place.
     assert "TOKEN=" not in body
     assert "x-access-token" not in body
     assert "/work/github-token" not in body
-    # Per-user workspace root — fake sandbox SSHes as root, so /root/work.
+    # The workspace root is per user. The fake connects as root, which gives /root/work.
     assert "mkdir -p /root/work" in body
     # Plain clone of the unmodified URL.
     assert "git clone https://github.com/owner/repo.git" in body
     assert f"cd {layout.get_repo_root('root')}" in body
     assert "git fetch origin feature/branch" in body
-    # A NAMED local branch, not a detached HEAD — so the implementer's
-    # plain ``git push`` (push.default current) lands on the PR branch.
+    # A NAMED local branch, not a detached HEAD. The plain ``git push`` of the
+    # implementer (push.default current) then lands on the PR branch.
     assert "git checkout -B feature/branch FETCH_HEAD" in body
     assert "git config push.default current" in body
 
@@ -304,38 +305,38 @@ async def test_clone_uses_custom_target_path():
         target_path="/srv/checkouts/x",
     )
 
-    cmd, _ = sandbox.exec_log[0]
-    assert "mkdir -p /srv/checkouts" in cmd[2]
-    assert "/srv/checkouts/x" in cmd[2]
+    command, _ = sandbox.exec_log[0]
+    assert "mkdir -p /srv/checkouts" in command[2]
+    assert "/srv/checkouts/x" in command[2]
 
 
 async def test_clone_raises_exec_failed_on_clone_failure():
     sandbox = _FakeSandbox()
     sandbox.exec_results = {0: subprocess.CompletedProcess([], 128, "", "fatal: not found")}
 
-    with pytest.raises(ExecFailed) as excinfo:
+    with pytest.raises(ExecFailed) as raised:
         await repo.clone(
             sandbox,  # type: ignore[arg-type]
             repo_url="https://github.com/owner/missing.git",
             ref="main",
         )
 
-    assert "git clone https://github.com/owner/missing.git@main failed" in str(excinfo.value)
+    assert "git clone https://github.com/owner/missing.git@main failed" in str(raised.value)
 
 
 async def test_clone_failure_message_omits_ref_when_none():
     sandbox = _FakeSandbox()
     sandbox.exec_results = {0: subprocess.CompletedProcess([], 128, "", "fatal: not found")}
 
-    with pytest.raises(ExecFailed) as excinfo:
+    with pytest.raises(ExecFailed) as raised:
         await repo.clone(
             sandbox,  # type: ignore[arg-type]
             repo_url="https://github.com/owner/missing.git",
             ref=None,
         )
 
-    assert "git clone https://github.com/owner/missing.git failed" in str(excinfo.value)
-    assert "@None" not in str(excinfo.value)
+    assert "git clone https://github.com/owner/missing.git failed" in str(raised.value)
+    assert "@None" not in str(raised.value)
 
 
 async def test_clone_redacts_token_from_error_output():
@@ -349,15 +350,15 @@ async def test_clone_redacts_token_from_error_output():
         )
     }
 
-    with pytest.raises(ExecFailed) as excinfo:
+    with pytest.raises(ExecFailed) as raised:
         await repo.clone(
             sandbox,  # type: ignore[arg-type]
             repo_url="https://github.com/x/x.git",
             ref="main",
         )
 
-    assert "gho_secret" not in str(excinfo.value)
-    assert "<redacted>" in str(excinfo.value)
+    assert "gho_secret" not in str(raised.value)
+    assert "<redacted>" in str(raised.value)
 
 
 async def test_clone_rejects_non_github_urls():
@@ -373,7 +374,7 @@ async def test_clone_rejects_non_github_urls():
 
 async def test_ensure_clones_when_repo_absent():
     sandbox = _FakeSandbox()
-    # exec 0 = the `test -d` probe → make it fail (absent).
+    # Exec 0 is the `test -d` probe. Its failure means that the repo is absent.
     sandbox.exec_results = {0: subprocess.CompletedProcess([], 1, "", "")}
 
     await repo.ensure(
@@ -382,11 +383,11 @@ async def test_ensure_clones_when_repo_absent():
         ref="main",
     )
 
-    # First call probes existence; second is the clone chain.
+    # The first call probes the repo. The second is the clone chain.
     probe, _ = sandbox.exec_log[0]
     assert probe == ["test", "-d", f"{layout.get_repo_root('root')}/.git"]
-    clone_cmd, _ = sandbox.exec_log[1]
-    assert "git clone https://github.com/owner/repo.git" in clone_cmd[2]
+    clone_command, _ = sandbox.exec_log[1]
+    assert "git clone https://github.com/owner/repo.git" in clone_command[2]
 
 
 async def test_ensure_fetches_and_checks_out_when_repo_present():
@@ -398,13 +399,13 @@ async def test_ensure_fetches_and_checks_out_when_repo_present():
         ref="feature/x",
     )
 
-    # Probe, then a single fetch+checkout chain — no clone.
+    # The probe, then one fetch and checkout chain. No clone.
     assert sandbox.exec_log[0][0] == ["test", "-d", f"{layout.get_repo_root('root')}/.git"]
     body = sandbox.exec_log[1][0][2]
     assert "git clone" not in body
     assert f"cd {layout.get_repo_root('root')}" in body
     assert "git fetch origin feature/x" in body
-    # -fB: discard warm-VM drift AND (re)point the named local branch.
+    # -fB discards the drift of a warm VM AND points the named local branch again.
     assert "git checkout -fB feature/x FETCH_HEAD" in body
     assert "git config push.default current" in body
 
@@ -419,14 +420,14 @@ async def test_ensure_present_with_ref_none_is_a_noop():
         target_path="/work/related/refrepo",
     )
 
-    # Only the probe ran — no fetch, no clone.
+    # Only the probe ran. No fetch and no clone.
     assert len(sandbox.exec_log) == 1
     assert sandbox.exec_log[0][0][0] == "test"
 
 
 async def test_ensure_raises_exec_failed_on_fetch_failure():
     sandbox = _FakeSandbox()
-    # Probe ok (present), fetch/checkout fails.
+    # The probe passes (present). The fetch and checkout fail.
     sandbox.exec_results = {1: subprocess.CompletedProcess([], 128, "", "fatal: bad ref")}
 
     with pytest.raises(ExecFailed, match="git fetch/checkout"):
@@ -441,15 +442,13 @@ async def test_ensure_raises_exec_failed_on_fetch_failure():
 def patched_real_sandbox(monkeypatch: pytest.MonkeyPatch) -> list[_FakeSandbox]:
     built: list[_FakeSandbox] = []
 
-    def make_sandbox(**kwargs: Any) -> _FakeSandbox:
-        record = kwargs.get("record")
-        host_id = getattr(record, "id", "host-xyz")
-        fake = _FakeSandbox(host_id=host_id)
+    def make_sandbox(*, record: SandboxHostRecord) -> _FakeSandbox:
+        fake = _FakeSandbox(host_id=record.id)
         built.append(fake)
         return fake
 
-    # Patch in both places: client.py constructs the Host (lifecycle
-    # tests want the fake) and host.py is where the real class lives.
+    # Patch both places. client.py constructs the Host, which the lifecycle tests fake.
+    # host.py holds the real class.
     monkeypatch.setattr("druks.sandbox.client.Host", make_sandbox)
     monkeypatch.setattr("druks.sandbox.host.Host", make_sandbox)
     return built
@@ -457,16 +456,16 @@ def patched_real_sandbox(monkeypatch: pytest.MonkeyPatch) -> list[_FakeSandbox]:
 
 @pytest.fixture
 def patched_sandbox_api(monkeypatch: pytest.MonkeyPatch) -> list[_FakeAPI]:
-    """Stub ``Client._api`` with the last fake a test appended. ``aclose`` is
-    stubbed: the fake has no HTTP to close."""
+    """Stub ``Client._api`` with the last fake that a test appended. The stub of
+    ``aclose`` does nothing, because the fake has no HTTP to close."""
     apis: list[_FakeAPI] = []
 
-    def _fake_api(self: Any) -> _FakeAPI:
+    def _fake_api(self: object) -> _FakeAPI:
         del self
         assert apis, "test did not register a _FakeAPI before triggering the client"
         return apis[-1]
 
-    async def _fake_aclose(self: Any) -> None:  # _FakeAPI.aclose hook
+    async def _fake_aclose(self: object) -> None:  # _FakeAPI.aclose hook
         del self
 
     monkeypatch.setattr("druks.sandbox.client.Client._api", _fake_api)
@@ -484,19 +483,18 @@ async def test_acquire_uploads_helper_and_closes_ssh_without_releasing(
     async with sandbox_client.acquire() as sandbox:
         assert sandbox.id == "host-xyz"
 
-    # The host is created with a fixed lease so drukbox reaps it if the worker
-    # dies mid-run — no druks-side reconciler.
+    # Drukbox gets a fixed lease with the host. It then reaps the host if the worker
+    # dies mid-run. Druks has no reconciler of its own.
     [expires_at] = api.created_expires_at
     assert expires_at
     remaining = (expires_at - datetime.now(UTC)).total_seconds()
     assert 0 < remaining <= SANDBOX_HOST_LEASE_SECONDS
 
     fake = patched_real_sandbox[0]
-    assert any(u.remote.endswith("/druks-sandbox") for u in fake.uploads), (
+    assert any(upload.remote.endswith("/druks-sandbox") for upload in fake.uploads), (
         "expected druks-sandbox helper upload"
     )
-    # acquire closes the SSH connection on exit but does NOT release
-    # the provider host.
+    # acquire closes the SSH connection on exit. It does NOT release the provider host.
     assert fake.aclose_calls == 1
     assert api.deleted_ids == []
 
@@ -506,24 +504,24 @@ async def test_acquire_releases_host_when_helper_upload_fails(
     patched_real_sandbox: list[_FakeSandbox],
     patched_sandbox_api: list[_FakeAPI],
 ):
-    """A raise between ``create_host`` and the yield releases the host: the
-    caller never learns the id."""
+    """A raise between ``create_host`` and the yield releases the host. The caller never
+    learns the id."""
 
     api = _FakeAPI(create_record=_record(status="active"))
     patched_sandbox_api.append(api)
 
-    async def _fake_upload(sandbox: Any) -> None:
+    async def _fake_upload(sandbox: object) -> None:
         raise RuntimeError("helper upload failed")
 
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr("druks.sandbox.client._upload_helper_script", _fake_upload)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("druks.sandbox.client._upload_helper_script", _fake_upload)
         with pytest.raises(RuntimeError, match="helper upload failed"):
             async with sandbox_client.acquire():
                 pass
 
     assert api.deleted_ids == ["host-xyz"], (
-        "create_host succeeded but the helper upload failed before yield; "
-        "acquire must roll back the host it created"
+        "The helper upload failed after create_host. "
+        "acquire must roll back the host that it created."
     )
 
 
@@ -544,14 +542,14 @@ async def test_acquire_translates_transient_create_failures(
     api = _FakeAPI(create_raises=sdk_error)
     patched_sandbox_api.append(api)
 
-    with pytest.raises(HarnessSandboxProvisioningError) as excinfo:
+    with pytest.raises(HarnessSandboxProvisioningError) as raised:
         async with sandbox_client.acquire():
             pass
 
-    error = excinfo.value
+    error = raised.value
     assert error.code == "sandbox_provisioning"
     assert error.retry is Retry.TRANSIENT
-    # The schedule is inherited from HarnessSandboxError, not re-declared.
+    # The error inherits the schedule from HarnessSandboxError. It declares none of its own.
     assert error.retry_delays == (60, 300)
     assert error.__cause__ is sdk_error
 
@@ -561,8 +559,8 @@ async def test_acquire_waits_for_a_slot_at_capacity(
     patched_real_sandbox: list[_FakeSandbox],
     patched_sandbox_api: list[_FakeAPI],
 ):
-    """A create refused at the provider's host limit is retried after the
-    Retry-After, and the run shows the wait as its phase."""
+    """The client retries a create that the provider refuses at its host limit, after the
+    Retry-After. The run shows the wait as its phase."""
     refusal = SandboxCapacityError("provider at host limit", retry_after=0)
     api = _FakeAPI(create_record=_record(), create_refusals=[refusal, refusal])
     patched_sandbox_api.append(api)
@@ -646,16 +644,16 @@ async def test_acquire_refuses_entries_drukbox_rejects(
     patched_real_sandbox: list[_FakeSandbox],
     patched_sandbox_api: list[_FakeAPI],
 ):
-    """Drukbox refuses the entries: the call fails on that answer. There is no
-    second attempt without them, and no key reaches a VM."""
+    """Drukbox refuses the entries. The call fails on that answer. No second attempt runs
+    without them. No key reaches a VM."""
     api = _FakeAPI(create_raises=sdk_error)
     patched_sandbox_api.append(api)
 
-    with pytest.raises(type(sdk_error)) as excinfo:
+    with pytest.raises(type(sdk_error)) as raised:
         async with sandbox_client.acquire(secrets=_ENTRIES):
             pass
 
-    assert excinfo.value is sdk_error
+    assert raised.value is sdk_error
     assert api.created_secrets == [_ENTRIES]
     assert patched_real_sandbox == []
 
@@ -669,12 +667,12 @@ async def test_acquire_passes_through_fatal_create_failure(
     api = _FakeAPI(create_raises=fatal)
     patched_sandbox_api.append(api)
 
-    with pytest.raises(SandboxAuthError) as excinfo:
+    with pytest.raises(SandboxAuthError) as raised:
         async with sandbox_client.acquire():
             pass
 
-    assert excinfo.value is fatal
-    # No host was created, so nothing to roll back.
+    assert raised.value is fatal
+    # Drukbox created no host. Nothing needs a rollback.
     assert api.deleted_ids == []
 
 
@@ -683,23 +681,23 @@ async def test_acquire_classifies_setup_reachability_failure_after_rollback(
     patched_real_sandbox: list[_FakeSandbox],
     patched_sandbox_api: list[_FakeAPI],
 ):
-    """A host that never becomes reachable during setup is rolled back and raised
-    as a transient provisioning failure."""
+    """The client rolls back a host that never becomes reachable during setup. It raises
+    a transient provisioning failure."""
     api = _FakeAPI(create_record=_record(status="active"))
     patched_sandbox_api.append(api)
     unreachable = SandboxUnreachable("failed to write /root/.gitconfig")
 
-    async def _fake_upload(sandbox: Any) -> None:
+    async def _fake_upload(sandbox: object) -> None:
         raise unreachable
 
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr("druks.sandbox.client._upload_helper_script", _fake_upload)
-        with pytest.raises(HarnessSandboxProvisioningError) as excinfo:
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("druks.sandbox.client._upload_helper_script", _fake_upload)
+        with pytest.raises(HarnessSandboxProvisioningError) as raised:
             async with sandbox_client.acquire():
                 pass
 
-    assert excinfo.value.code == "sandbox_provisioning"
-    assert excinfo.value.__cause__ is unreachable
+    assert raised.value.code == "sandbox_provisioning"
+    assert raised.value.__cause__ is unreachable
     # Rollback still happened despite the reclassification.
     assert api.deleted_ids == ["host-xyz"]
 
@@ -709,18 +707,16 @@ async def test_acquire_setup_cancellation_propagates_unclassified(
     patched_real_sandbox: list[_FakeSandbox],
     patched_sandbox_api: list[_FakeAPI],
 ):
-    """Cancellation during setup rolls the host back but is never reclassified
-    as a provisioning failure — the run is being torn down, not retried."""
-    import asyncio
-
+    """A cancel during setup rolls the host back. The client never reclassifies it as a
+    provisioning failure, because the run stops and never retries."""
     api = _FakeAPI(create_record=_record(status="active"))
     patched_sandbox_api.append(api)
 
-    async def _fake_upload(sandbox: Any) -> None:
+    async def _fake_upload(sandbox: object) -> None:
         raise asyncio.CancelledError
 
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr("druks.sandbox.client._upload_helper_script", _fake_upload)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("druks.sandbox.client._upload_helper_script", _fake_upload)
         with pytest.raises(asyncio.CancelledError):
             async with sandbox_client.acquire():
                 pass
@@ -732,17 +728,17 @@ async def test_attach_translates_unavailable_lookup_failure(
     patched_real_sandbox: list[_FakeSandbox],
     patched_sandbox_api: list[_FakeAPI],
 ):
-    """A 503 on lookup is a transient provisioning failure; a 404 stays ``HostGone``."""
+    """A 503 on lookup is a transient provisioning failure. A 404 stays ``HostGone``."""
     unavailable = SandboxUnavailableError("exe.dev transport failed")
     api = _FakeAPI(create_record=None, get_host_raises=unavailable)
     patched_sandbox_api.append(api)
 
-    with pytest.raises(HarnessSandboxProvisioningError) as excinfo:
+    with pytest.raises(HarnessSandboxProvisioningError) as raised:
         async with sandbox_client.attach(host_id="host-xyz"):
             pass
 
-    assert excinfo.value.code == "sandbox_provisioning"
-    assert excinfo.value.__cause__ is unavailable
+    assert raised.value.code == "sandbox_provisioning"
+    assert raised.value.__cause__ is unavailable
 
 
 async def test_attach_returns_sandbox(
@@ -793,7 +789,7 @@ async def test_release_swallows_sdk_delete_failure(
     patched_sandbox_api: list[_FakeAPI],
 ):
 
-    # release never raises: the caller is done with the host.
+    # release never raises. The caller is done with the host.
     api = _FakeAPI(
         create_record=None,
         delete_raises=RuntimeError("provider 503"),
@@ -863,11 +859,11 @@ async def test_a_failed_setup_revokes_the_bound_identity(
     patched_sandbox_api.append(api)
     identity = await _identity()
 
-    async def _fake_upload(sandbox: Any) -> None:
+    async def _fake_upload(sandbox: object) -> None:
         raise SandboxUnreachable("failed to write /root/.gitconfig")
 
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr("druks.sandbox.client._upload_helper_script", _fake_upload)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("druks.sandbox.client._upload_helper_script", _fake_upload)
         with pytest.raises(HarnessSandboxProvisioningError):
             async with sandbox_client.acquire(identity=identity):
                 pass
@@ -914,7 +910,7 @@ async def test_resume_reattaches_the_box_and_releases_it_on_exit(
     patched_real_sandbox: list[_FakeSandbox],
     patched_sandbox_api: list[_FakeAPI],
 ):
-    """A replay resumes the box a crashed attempt left behind. The exit releases
+    """A replay resumes the box that a crashed attempt left behind. The exit releases
     the box and revokes its identity, like an ephemeral box."""
     api = _FakeAPI(get_host_responses=[_record(status="active")])
     patched_sandbox_api.append(api)
@@ -936,7 +932,7 @@ async def test_a_gone_box_loses_its_identity_and_the_retry_provisions_anew(
     patched_sandbox_api: list[_FakeAPI],
 ):
     """The identity outlived its box. The reattach revokes the identity and fails as
-    transient, so the retry finds no identity and provisions anew."""
+    transient. The retry then finds no identity and provisions anew."""
     api = _FakeAPI(get_host_raises=SandboxNotFoundError("host-xyz not found"))
     patched_sandbox_api.append(api)
     identity = await _identity()
@@ -959,8 +955,8 @@ async def test_a_gone_box_loses_its_identity_and_the_retry_provisions_anew(
 async def test_set_expiry_forwards_expires_at_to_sdk_renew(
     patched_sandbox_api: list[_FakeAPI],
 ):
-    """Chat renews its box on each turn: the expiry goes to the SDK renew
-    unchanged, and the VM stays up."""
+    """Chat renews its box on each turn. The expiry goes to the SDK renew unchanged. The
+    VM stays up."""
     api = _FakeAPI(create_record=None)
     patched_sandbox_api.append(api)
     expires_at = datetime.now(UTC) + timedelta(seconds=90)

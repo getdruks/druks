@@ -1,7 +1,6 @@
-# The in-VM filesystem layout: where the helper script and workspace live on a
-# sandbox host, all derived from the SSH user's home so
-# non-root users (e.g. ``exedev`` on the standard exuntu image) can ``mkdir``
-# and own every subdir.
+# Where the helper scripts and the workspace live on a sandbox host. Each path starts at
+# the SSH user's home. A user that is not root, such as ``exedev`` on the standard
+# exeuntu image, can make and own every folder there.
 
 
 def get_remote_home(ssh_username: str) -> str:
@@ -9,8 +8,11 @@ def get_remote_home(ssh_username: str) -> str:
 
 
 def get_helper_script_path(ssh_username: str) -> str:
-    # Where the uploaded ``druks-sandbox`` helper script lands.
     return f"{get_remote_home(ssh_username)}/druks-sandbox"
+
+
+def get_rig_bind_script_path(ssh_username: str) -> str:
+    return f"{get_remote_home(ssh_username)}/druks-rig-bind"
 
 
 def get_work_root(ssh_username: str) -> str:

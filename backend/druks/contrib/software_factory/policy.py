@@ -1,4 +1,4 @@
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
@@ -9,15 +9,15 @@ from druks.sandbox.datastructures import Profile
 GateValue = Literal["human", "none"]
 PlanGate = Literal["human", "machine", "machine_then_human", "adaptive"]
 CONFIG_FOLDER = ".druks/software_factory/"
-# A script of the config folder. A push to that folder profiles the repo again, so a changed
-# script builds a new image.
+# A script of the config folder. A push to that folder profiles the repo again, which
+# builds a new image for a changed script.
 Script = Annotated[str, Field(pattern=r"^\.druks/software_factory/\w[\w.-]*$")]
 VariableName = Annotated[str, Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")]
 
 
 class Gates(BaseModel):
-    # Each approval gate's routing, grouped so config.yml reads them apart from
-    # on_approval. None defers to the defaults resolved by RepoPolicy's gate methods.
+    # Each approval gate's routing, grouped so that config.yml reads them apart from
+    # on_approval. None defers to the defaults that RepoPolicy's gate methods resolve.
     model_config = {"frozen": True, "extra": "forbid"}
 
     plan_approval: PlanGate | None = None
@@ -31,21 +31,23 @@ class Size(BaseModel):
     memory_gb: int = Field(ge=1)
 
 
-class Environment(BaseModel):
-    """The computer that the commands of a repo's builds run on."""
+class Rig(BaseModel):
+    """The rig of a repo: the second, bigger box that the build agent runs the repo's
+    heavy commands on."""
 
     model_config = {"frozen": True, "extra": "forbid"}
 
     # The script that installs what the repo's commands need. Druks builds the image of the
-    # environment from it, once for each version of the script.
+    # rig from it, once for each version of the script.
     setup: Script
-    # The script that runs each time the environment boots: the services that the commands
-    # need to find running, and the dependency sync.
+    # The script that the build agent runs on the rig before the commands. It starts the
+    # services that the commands need to find running. It also syncs the dependencies.
+    # The agent runs it from its own work, as it runs the tests.
     start: Script | None = None
-    # Set when the environment boots. The values are read from the repo, so they are not
-    # secrets.
+    # Druks sets these when the rig boots. They are not secrets, because Druks reads them
+    # from the repo.
     env: dict[VariableName, str] = Field(default_factory=dict)
-    # None gives the environment the size of the sandbox provider's default.
+    # None gives the rig the size of the sandbox provider's default.
     size: Size | None = None
 
 
@@ -56,7 +58,7 @@ class VerificationProfile(BaseModel):
     lint_commands: tuple[str, ...] = ()
     typecheck_commands: tuple[str, ...] = ()
 
-    def get_commands(self, *, detected: dict[str, Any]) -> dict[str, Any]:
+    def get_commands(self, *, detected: dict) -> dict:
         """These commands, each paired with the CI check the profiler detected for it."""
         checks = {
             entry["command"]: entry["ci_check"]
@@ -74,8 +76,8 @@ class VerificationProfile(BaseModel):
 
 
 class RepoPolicy(BaseModel):
-    """The operator's ``.druks/software_factory/config.yml``, validated whole so a typo'd
-    key fails loud at resolution."""
+    """The operator's ``.druks/software_factory/config.yml``, validated whole so that a
+    misspelled key fails loudly at resolution."""
 
     model_config = {"frozen": True, "extra": "forbid"}
 
@@ -83,11 +85,11 @@ class RepoPolicy(BaseModel):
     sandbox: Profile = Field(default_factory=Profile)
     on_approval: Literal["merge", "none"] = "none"
     delete_branch: bool = True
-    # Operator-pinned verification commands. None → the repo profiler's
-    # detected commands stand; an explicit (even empty) profile replaces them.
+    # The verification commands that the operator pins. With None, the commands that the
+    # repo profiler detected stand. An explicit profile, even an empty one, replaces them.
     verification: VerificationProfile | None = None
     # None runs the commands of a build on the agent's own sandbox.
-    environment: Environment | None = None
+    rig: Rig | None = None
 
     @classmethod
     async def resolve(cls, repo: str | None) -> "RepoPolicy":
@@ -99,11 +101,11 @@ class RepoPolicy(BaseModel):
     def implementation_approval_gate(self) -> GateValue:
         return self.gates.implementation_approval or "human"
 
-    async def verification_block(self, *, profile: dict[str, Any], repo: str | None) -> str:
-        # The agent-facing verification guidance: the profile's effective
-        # commands plus this repo's sandbox env keys. ``profile`` is {} until the
-        # repo profiler has run — the no-commands branch then carries the "don't
-        # invent verification commands" guardrail.
+    async def verification_block(self, *, profile: dict, repo: str | None) -> str:
+        # The verification guidance for the agent holds the profile's effective commands,
+        # the sandbox env keys of this repo, and its rig. ``profile`` is {} until the repo
+        # profiler has run. The no-commands branch then carries the guardrail against
+        # invented commands.
         verification = profile.get("verification") or {}
         sections = [
             {"label": "Lint", "command_entries": verification.get("lint_commands", [])},
@@ -118,6 +120,7 @@ class RepoPolicy(BaseModel):
             repo=repo,
             sections=sections,
             has_commands=any(section["command_entries"] for section in sections),
+            rig=self.rig,
             sandbox_env_keys=sorted(self.sandbox.env),
         )
         return body.rstrip() + "\n"

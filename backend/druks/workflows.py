@@ -122,10 +122,11 @@ from druks.prompts.resolver import get_template
 from druks.registry import get_app, get_app_by_module, get_app_name, get_instruction
 from druks.sandbox import gate as sandbox_gate
 from druks.sandbox.client import provisioning_key, sandbox_client
-from druks.sandbox.constants import WORKFLOW_HOST_LEASE_SECONDS
+from druks.sandbox.constants import RIG_LEASE_MARGIN_SECONDS, WORKFLOW_HOST_LEASE_SECONDS
 from druks.sandbox.datastructures import Sandbox
 from druks.sandbox.exceptions import HostGone
 from druks.sandbox.models import SandboxIdentity, SecretRef
+from druks.sandbox.rigs import AgentRig
 from druks.sandbox.templates import get_template_id
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
@@ -181,8 +182,8 @@ T = TypeVar("T")
 GateReply = TypeVar("GateReply", bound="Gate")
 
 # The running workflow instance. A Gate's on_wait() finds its app through it when
-# the gate parks. It has no default: Gate.wait() runs only inside a workflow, which
-# sets it.
+# the gate parks. It has no default, because Gate.wait() runs only inside a workflow,
+# which sets it.
 current_workflow: ContextVar["Workflow"] = ContextVar("current_workflow")
 # True while a @step body runs. That step already memoizes an agent run inside it. Such
 # a run does not wrap itself again. Outside a step, an agent run wraps itself in a step.
@@ -258,7 +259,7 @@ class _DeclaredSubject:
     def __get__(self, run: "Workflow | None", owner: type):
         if run:
             # The read is live. It is not a snapshot taken at dispatch. A run that parked
-            # for long thus reads the current subject when it resumes. A deleted
+            # for long then reads the current subject when it resumes. A deleted
             # subject resolves to nothing. Both branches return an awaitable, so that
             # ``await self.subject`` is the one shape.
             async def resolve():
@@ -348,8 +349,8 @@ class Journal:
 
 class Gate(BaseModel):
     """A typed human-in-the-loop gate. Subclass it for each park point. ``name`` pins the
-    durable identity of the gate: the recv channel, and the ``gate`` of the parked run on
-    the read side. The fields are the schema of the reply.
+    durable identity of the gate. It names the recv channel and the ``gate`` of the parked
+    run on the read side. The fields are the schema of the reply.
 
     `wait()` parks the running workflow until `answer()` resolves it or the TTL ends.
     It then returns the validated reply. Both ends of the channel are methods of the
@@ -366,8 +367,8 @@ class Gate(BaseModel):
         if not cls.__dict__.get("name"):
             raise WorkflowError(
                 f"{cls.__name__} must pin ``name``. The name is the durable identity of "
-                "the gate: its recv channel, and the gate of a parked run. Druks never "
-                f"takes it from the class name. Set ``name`` on {cls.__name__}."
+                "the gate. It names the recv channel and the gate of a parked run. Druks "
+                f"never takes it from the class name. Set ``name`` on {cls.__name__}."
             )
 
     @classmethod
@@ -385,7 +386,7 @@ class Gate(BaseModel):
     ) -> None:
         if "answered_by" in reply:
             raise WorkflowError(
-                f"{cls.__name__}.answer() sets answered_by, and only Druks names who "
+                f"{cls.__name__}.answer() takes no answered_by. Only Druks names who "
                 "answered. Leave it out."
             )
         workflow._validate_subject(subject)
@@ -408,7 +409,7 @@ class Gate(BaseModel):
     async def wait(
         cls, *, input_request: dict | None = None, ttl_seconds: float = GATE_TTL_SECONDS
     ) -> Self:
-        """Park the running workflow until an answer to its gate comes, and return the
+        """Park the running workflow until an answer to its gate comes. Return the
         answer. ``input_request`` is the ask: a dict with at least a ``label`` and a
         ``presentation``. The run keeps it beside ``input_gate`` until it resumes. An app
         declares the ask here, beside ``on_wait``, not when the dashboard reads it."""
@@ -465,7 +466,7 @@ async def _park(
     await workflow._reap_run()
     if input_request and input_request.get("presentation") == "in_app":
         # The dashboard shows a note box only for a gate whose reply fields
-        # include note. Druks fills the fields of Gate itself, so no answer sends them.
+        # include note. Druks fills the fields of Gate itself. No answer sends them.
         reply_fields = [name for name in gate.model_fields if name not in Gate.model_fields]
         input_request = {"questions": [], **input_request, "reply_fields": reply_fields}
         context = input_request.get("context", "")
@@ -544,7 +545,7 @@ async def _park(
 
 
 async def _notify_account(workflow_id: str, subject: dict) -> None:
-    # A run that a chat started asks in that chat when the chat's account may answer. The
+    # A run that a chat started asks in that chat when the chat's account can answer. The
     # person then does not get the same buttons twice. Otherwise the approver gets the
     # question, or else the run's account. The step still runs for every park with a
     # subject. A parked run then replays its recorded steps in their order.
@@ -585,7 +586,7 @@ async def _notify_conversation(workflow_id: str, subject: dict) -> bool:
                 channel = conversation.channel
                 ask = run.input_request or {}
                 # The buttons answer as the chat's account. The chat gets none when only
-                # another account may answer.
+                # another account can answer.
                 if (
                     channel
                     and channel.has_buttons
@@ -627,7 +628,7 @@ async def _create_failure_notification(
         run = await session.get(Run, workflow_id)
         # The step reads the conversation when it runs. A run that still has its chat
         # reported the failure there. Druks deletes the conversations of a deleted
-        # agent, and the run then has none.
+        # agent. The run then has none.
         if run.conversation_id:
             return
         blocks = [await get_run_card(run), ui.Markdown(RUN_FAILED_MESSAGE.format(failure=failure))]
@@ -650,11 +651,12 @@ async def _replace_status(workflow_id: str, subject: dict | None, stack: Stack) 
         if status := await Notification.get_status(session, run.id):
             await status.replace(stack, run=run)
         else:
+            # A run that no chat started reports where its account's notifications go.
+            account_id = None if run.conversation_id else run.account_id
             status = await Notification.create(
                 session,
                 conversation_id=run.conversation_id,
-                # A run that no chat started reports where its account's notifications go.
-                account_id=None if run.conversation_id else run.account_id,
+                account_id=account_id,
                 reason=STATUS_REASON,
                 body=stack.to_markdown(),
                 blocks=[block.model_dump(mode="json", by_alias=True) for block in stack.blocks],
@@ -682,10 +684,10 @@ async def _post_to_chat(workflow_id: str, name: str, post: Callable) -> None:
 
 
 def step(method: Callable | None = None, *, name: str | None = None, retries: int = 0) -> Callable:
-    """Mark a helper method of ``run_multistep()`` as a durable step that replays safely.
-    Its body runs once. Druks memoizes its return for recovery. `name=` pins the durable
-    name of the step, independent of the name of the method. `retries=` sets the retries
-    after the first attempt. A leading `_` is only Python privacy."""
+    """Mark a helper method of ``run_multistep()`` as a durable step. Druks memoizes its
+    return, which a replay reuses. An interrupted step can run again. `name=` pins the
+    durable name of the step, independent of the name of the method. `retries=` sets the
+    retries after the first attempt. A leading `_` is only Python privacy."""
 
     def stamp(function: Callable) -> Callable:
         function._durable_step = True  # type: ignore[attr-defined]
@@ -721,7 +723,7 @@ class _Task:
         )
         self._scheduled_entry: Callable | None = None
 
-        # DBOS only warns on a duplicate durable name, and it keeps the last registration. An
+        # DBOS only warns on a duplicate durable name. It keeps the last registration. An
         # enqueue then runs the other body, with no error.
         if self.name in _get_or_create_dbos_registry().workflow_info_map:
             raise WorkflowError(
@@ -864,7 +866,7 @@ async def _emit_run_event(
             key = run.subject_key
             gate = run.input_gate if state == RunState.RUNNING and result else None
             # A run that leaves its question closes the question's messages. A park whose
-            # step runs again already finds its own gate. A park thus never closes one.
+            # step runs again already finds its own gate. A park then never closes one.
             if run.input_gate and state != RunState.PARKED:
                 await run.close_park_notifications()
                 left_gate = (run.input_gate, run.input_requested_at)
@@ -1047,7 +1049,7 @@ class Workflow:
     # True holds one warm VM across the agent calls of the run. Druks releases it at gate
     # parks and sleeps. False gives each call a new VM.
     steps_reuse_sandbox: ClassVar[bool] = False
-    # The environment that this workflow's agents need. None uses the platform base.
+    # The sandbox that this workflow's agents run in. None uses the platform base.
     sandbox: ClassVar[Sandbox | None] = None
     # The Workspace subclass that agents run in. An app sets it. The default is the bare VM.
     workspace_class: ClassVar[type[Workspace]] = Workspace
@@ -1088,6 +1090,12 @@ class Workflow:
                 "that declares it supplies the namespace. Remove the namespace from the kind."
             )
         cls.kind = f"{cls.app}.{local_kind}"
+        if (sandbox := cls.sandbox) and (sandbox.cpu or sandbox.memory_gb):
+            raise WorkflowError(
+                f"{cls.__name__}.sandbox sets cpu or memory_gb. The box of an agent has the "
+                "same size for every workflow. Remove the size, or give it to the rig that "
+                "the workspace's get_rig() returns."
+            )
         # This reads presence in ``cls.__dict__``, not the value. An explicit
         # ``subject = None`` declares nothing. The error that follows names it. It does not
         # let it pass.
@@ -1162,6 +1170,9 @@ class Workflow:
         self.journal = self.journal_class()
         self._host: Host | None = None
         self._host_secrets_hash = ""
+        # The run's rig, once a call of this process used it. A replay holds none and never
+        # releases a rig that a later call of the run made.
+        self._rig: AgentRig | None = None
 
     async def announce(self, topic: str, **facts) -> None:
         """Record a domain fact, then notify subscribers in a separate checkpoint."""
@@ -1235,12 +1246,11 @@ class Workflow:
         context: str | list[Block] = "",
         approver: str = "",
     ) -> OperatorReply:
-        """Park for an in-app decision of the operator, and return the reply. The ask
-        carries the controls, the ``questions`` and the ``context``, which the dashboard
-        shows beside the reviewed document. The read side finds that document when it
-        shows the ask, because a parked run makes no new artifacts. ``approver`` is the
-        username of the one account that may answer. For an answer from outside Druks,
-        use a Gate."""
+        """Park for an in-app decision of the operator. Return the reply. The ask carries
+        the controls, the ``questions`` and the ``context``, which the dashboard shows
+        beside the reviewed document. The read side finds that document when it shows the
+        ask, because a parked run makes no new artifacts. ``approver`` is the username of
+        the one account that can answer. For an answer from outside Druks, use a Gate."""
         if not self._subject:
             # A person answers an in-app review on the surfaces of the subject. A run with no
             # subject has none. Nobody then ever sees the ask.
@@ -1272,11 +1282,11 @@ class Workflow:
             )
 
     async def wait(self, topic: str, *, label: str, ttl_seconds: float = GATE_TTL_SECONDS) -> dict:
-        """Wait for the facts that ``answer`` delivers on ``topic``, and return them. The run
+        """Wait for the facts that ``answer`` delivers on ``topic``. Return them. The run
         stays running, shows ``label``, and keeps its warm sandbox. When ``answer``
         delivers a failure instead, the wait raises ``WaitFailed``."""
         # The wait takes answers before its label shows. An answer sent after the label
-        # shows thus arrives.
+        # shows then arrives.
         await DBOS.set_event_async(_WAITING_ON_EVENT, topic)
         await set_run_phase(label)
         facts = await DBOS.recv_async(topic, timeout_seconds=ttl_seconds)
@@ -1288,8 +1298,8 @@ class Workflow:
         return facts
 
     async def sleep(self, seconds: float, *, label: str, until: str = "") -> bool:
-        """Sleep for ``seconds``, or until ``answer`` arrives on ``until``, and return whether
-        it arrived. The run stays running, shows ``label``, and releases its warm sandbox."""
+        """Sleep for ``seconds``, or until ``answer`` arrives on ``until``. Return whether it
+        arrived. The run stays running, shows ``label``, and releases its warm sandbox."""
         # ``answer`` ignores what arrives before the run sets ``waiting_on``. The release
         # is slow.
         await DBOS.set_event_async(_WAITING_ON_EVENT, until)
@@ -1343,8 +1353,10 @@ class Workflow:
                 vm = sandbox_client.resume(host_id=identity.host_id)
             else:
                 template = None
+                env = None
                 if self.sandbox:
                     template = await get_template_id(self.sandbox)
+                    env = self.sandbox.env or None
                     await set_run_phase("provisioning_vm")
                 # A box that fetches gets its own identity. The key names that identity. A
                 # replay then finds the box through the identity.
@@ -1366,6 +1378,7 @@ class Workflow:
                     template=template,
                     identity=identity,
                     lease_seconds=WORKFLOW_HOST_LEASE_SECONDS,
+                    env=env,
                 )
             await session.commit()
             try:
@@ -1405,7 +1418,7 @@ class Workflow:
 
     async def _lease_host(self, config: AgentConfig, refs: list[SecretRef]) -> str | None:
         # The warm VM. Druks provisions it once for each segment. Git carries the state.
-        # Only the host id then matters across steps. A VM held across steps thus never
+        # Only the host id then matters across steps. A VM held across steps never
         # conflicts with replay.
         if self.steps_reuse_sandbox:
             # The identity row stays in the session that read it, which binds it to the box.
@@ -1428,8 +1441,10 @@ class Workflow:
                     await self._reap_run()
                 if not self._host:
                     template = None
+                    env = None
                     if self.sandbox:
                         template = await get_template_id(self.sandbox)
+                        env = self.sandbox.env or None
                         await set_run_phase("provisioning_vm")
                     # The key names the pasted key that the VM holds. A replay then finds
                     # its VM. A box that fetches gets its own identity. The key names that
@@ -1454,6 +1469,7 @@ class Workflow:
                         template=template,
                         identity=identity,
                         lease_seconds=WORKFLOW_HOST_LEASE_SECONDS,
+                        env=env,
                     )
                     self._host_secrets_hash = config.secrets_hash
             return self._host.id
@@ -1462,6 +1478,8 @@ class Workflow:
         if self._host:
             host, self._host = self._host, None
             await sandbox_client.release(host_id=host.id)
+        if self._rig:
+            await self._rig.release()
 
     @property
     def workflow_id(self) -> str:
@@ -1591,13 +1609,12 @@ class Workflow:
                 subject_id=str(subject.id),
                 kind=cls.kind,
             )
+        message = {"failure": failure} if failure else facts
         if (
             run
             and await DBOS.get_event_async(run.id, _WAITING_ON_EVENT, timeout_seconds=0) == topic
         ):
-            await DBOS.send_async(
-                run.id, message={"failure": failure} if failure else facts, topic=topic
-            )
+            await DBOS.send_async(run.id, message=message, topic=topic)
 
     @classmethod
     async def _get_run_account(cls, session: AsyncSession, account_id: str | None) -> Account:
@@ -1746,7 +1763,7 @@ class Workflow:
                 "replace() runs only in a workflow body, outside every @step. Call it there."
             )
         # DBOS has no start that replaces the active run. Its cancel joins no transaction.
-        # The cancel is one recorded step. A replay thus cannot cancel the new run.
+        # The cancel is one recorded step. A replay then cannot cancel the new run.
         await DBOS.run_step_async(
             StepOptions(name=f"{cls.kind}.replace", **_IO_RETRIES),
             partial(cls.cancel, subject, failure=REPLACED_FAILURE),
@@ -1784,7 +1801,7 @@ def _wrap_steps(cls: type[Workflow]) -> None:
 
 def _make_step(kind: str, name: str, method: Callable, retries: int) -> Callable:
     # The step runs the method inside its own session, through a closure with no
-    # arguments. DBOS thus never serializes `self` into the checkpoint. Each operation
+    # arguments. DBOS then never serializes `self` into the checkpoint. Each operation
     # commits on its own. The step then holds no connection through a call that leaves
     # the database.
     async def _step(self: Workflow, *args, **kwargs):
@@ -1810,8 +1827,8 @@ def _make_step(kind: str, name: str, method: Callable, retries: int) -> Callable
 def _bind_instance(
     cls: type[Workflow], subject: dict | None, input_: dict, *, account: Account
 ) -> tuple[Workflow, dict]:
-    """A workflow instance with its subject and validated input, and the keyword
-    arguments that its body takes."""
+    """Return a workflow instance with its subject and validated input. Also return the
+    keyword arguments that its body takes."""
     instance = cls()
     instance._subject = subject
     input_ = dict(input_)
@@ -1861,6 +1878,8 @@ async def _run_instance(cls: type[Workflow], subject: dict | None, input_: dict)
         current_account_id.reset(account_token)
         current_workflow.reset(token)
         await instance._reap_run()
+        if instance._rig:
+            await instance._rig.revoke()
 
 
 async def _dispatch_instance(cls: type[Workflow], _context: dict):
@@ -1880,7 +1899,7 @@ async def _run_scheduled_instance(cls: type[Workflow], _context: dict):
 
 def _register_entry(cls: type[Workflow]) -> None:
     # The closure binds cls outside the durable arguments. The NAME of the DBOS workflow,
-    # the kind, says which class this is. Recovery thus binds the class again by name. No
+    # the kind, says which class this is. Recovery then binds the class again by name. No
     # checkpoint ever holds a class object.
     @DBOS.workflow(name=cls.kind)
     async def _entry(subject: dict | None, input_: dict) -> None:
@@ -1949,12 +1968,16 @@ class Instruction:
     # Each is a placeholder that the secrets proxy replaces with the secret at the host of
     # the service.
     secrets: "tuple[ServiceField, ...]" = ()
-    # The saved browser session that the call drives, and the client that Druks starts
+    # The saved browser session that the call drives, with the client that Druks starts
     # beside Chrome for it. The call gets the ``browser`` MCP server beside the
     # servers that it has anyway.
     # A session is mutable. It stays out of the instruction's hash.
     browser: "BrowserSession | None" = field(default=None, compare=False)
     browser_client: BrowserClient | None = None
+    # ``allow_rig=True`` lets the call's agent ask for the rig that the workspace's
+    # ``get_rig`` returns for the subject. The call gets the ``rig`` MCP server beside the
+    # servers that it has anyway. Druks creates the rig when the agent asks, not before.
+    allow_rig: bool = False
     # ``id`` is the instruction's durable key for the settings, the timeline, the registry
     # and the step name. It is ``<app>.<attribute>``, from the App that declares it.
     # ``app`` is the name of that App. __set_name__ reads both from the class.
@@ -2039,9 +2062,9 @@ class Instruction:
         agent_id: str | None = None,
         **context: object,
     ):
-        """Run the instruction as a durable step in the current workflow, and return its
-        parsed output, as in ``await MyApp.summarize(...)``. Druks always memoizes the
-        run: in a step of its own, or in the @step that it is already inside. The workflow
+        """Run the instruction as a durable step in the current workflow. Return its parsed
+        output, as in ``await MyApp.summarize(...)``. Druks always memoizes the
+        run, in a step of its own or in the @step that it is already inside. The workflow
         id comes from the workflow. Every other argument is prompt context.
 
         ``contract`` overrides the output contract for this call, including schema
@@ -2082,7 +2105,7 @@ class Instruction:
                     last_failure = str(error)
                     # Only a transient error retries here, on the error's own schedule. A
                     # quota wait can last hours. A wait that long must not be inside a held
-                    # step. A quota error thus fails here. It does not sleep.
+                    # step. A quota error then fails here. It does not sleep.
                     if error.retry is not Retry.TRANSIENT or transient_retry_index >= len(
                         error.retry_delays
                     ):
@@ -2236,7 +2259,7 @@ class Instruction:
         span = trace.get_current_span()
         if db_session.registry.has():
             # An agent call is a durability boundary. Its effects do not roll back. The work
-            # of the step around it thus commits at this point. It does not wait in an open
+            # of the step around it then commits at this point. It does not wait in an open
             # transaction through the run.
             await db_session().commit()
         artifact_dir = get_settings().artifacts_dir / f"run-{workflow_id}"
@@ -2252,10 +2275,10 @@ class Instruction:
             running_call = await AgentCall.lookup_running(
                 session, run_id=workflow_id, agent=self.id
             )
-            # A later call of the instruction in a run is the next round of the same task,
-            # so it continues the session of the last call that finished. A browser call
-            # and a call from an after-agent hook run on a box of their own, and start a
-            # session there.
+            # A later call of the instruction in a run is the next round of the same task.
+            # It continues the session of the last call that finished. A browser call and a
+            # call from an after-agent hook run on a box of their own. They start a session
+            # there.
             continued_session = None
             session_filename = config.harness_class.session_filename
             if session_filename and not self.browser and not _in_after_agent.get():
@@ -2284,7 +2307,18 @@ class Instruction:
                 account_id=workflow.account_id,
                 call_id=call_id,
             )
-        async with gate, borrow as lent_browser:
+        rig_loan = nullcontext()
+        async with step_session():
+            rig_sandbox = await workflow.workspace_class.get_rig(await workflow.subject)
+        if rig_sandbox:
+            rig_loan = AgentRig.lend(
+                rig_sandbox,
+                account_id=workflow.account_id,
+                run_id=workflow_id,
+                is_allowed=self.allow_rig,
+                lease_seconds=config.timeout + RIG_LEASE_MARGIN_SECONDS,
+            )
+        async with gate, borrow as lent_browser, rig_loan as lent_rig:
             await set_run_phase("provisioning_vm")
             async with step_session() as session:
                 # The session reads everything that the box and the prompt need from rows,
@@ -2302,6 +2336,14 @@ class Instruction:
                     server, secret = lent_browser
                     mcp_servers = (*mcp_servers, server)
                     mcp_secret_refs = [*mcp_secret_refs, secret]
+                if lent_rig:
+                    server, secret, rig = lent_rig
+                    # Every box of the run holds the key, because a warm box keeps the refs
+                    # of its first call. Only a call with allow_rig gets the tool.
+                    mcp_secret_refs = [*mcp_secret_refs, secret]
+                    if self.allow_rig:
+                        mcp_servers = (*mcp_servers, server)
+                    workflow._rig = rig
                 service_refs = []
                 for secret in self.secrets:
                     # An optional service that is not connected gives the box no secrets.
@@ -2319,9 +2361,9 @@ class Instruction:
                     *(await workspace_class.get_secret_refs(subject)),
                     *mcp_secret_refs,
                 ]
-                # A File argument that is deleted or does not exist stops the call before the
-                # box exists. The workspace ships the rest when the box runs. The template
-                # reads each file as its path in the VM.
+                # A File argument that someone deleted, or that does not exist, stops the call
+                # before the box exists. The workspace ships the rest when the box runs. The
+                # template reads each file as its path in the VM.
                 for value in context.values():
                     for file in value if type(value) is list else [value]:
                         if type(file) is File:
@@ -2356,7 +2398,7 @@ class Instruction:
                 manifest = await harness.get_manifest(
                     session, mcp_servers=mcp_servers, skills=skills
                 )
-            # An agent browser's box holds the call's key. The box thus belongs to the call.
+            # An agent browser's box holds the call's key. The box then belongs to the call.
             # It is never the warm box. No other attempt resumes it. This is also true for a
             # call from an after-agent hook. The hooked agent holds that box.
             scope = self.id
@@ -2388,6 +2430,9 @@ class Instruction:
                     resume_from = running_call
                 else:
                     resume_from = None
+                if lent_rig and self.allow_rig:
+                    # The rig tool binds this box to the rig.
+                    await rig.save(runner.host_id)
 
                 context_on_box = await self._upload_files(
                     context=prompt_context, host=runner.host, call_id=call_id
@@ -2537,7 +2582,7 @@ class Instruction:
     async def _run_after_agent(
         self, *, harness: type["Harness"], prompt: str, workspace: Workspace
     ) -> str:
-        # The hooks run inside the hooked call's step. An agent call in a hook thus replays
+        # The hooks run inside the hooked call's step. An agent call in a hook then replays
         # with that step. It takes no checkpoint of its own.
         step_token = _in_step.set(True)
         after_agent_token = _in_after_agent.set(True)
