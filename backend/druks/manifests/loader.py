@@ -329,6 +329,7 @@ def declare_instructions(
             or SKILLS_PROMPT.format(skills=", ".join(instruction.skills)),
             include_plugins=False,
             include_mcp=False,
+            skills=tuple(instruction.skills),
             **instruction.model_dump(include={"description"}, exclude_none=True),
         )
     return declarations

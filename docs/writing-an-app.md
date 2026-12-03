@@ -725,6 +725,34 @@ with no sign-in gets no variable.
 Do not ask the framework to infer domain side effects from agent prose.
 The prompt or a subsequent explicit step owns those actions.
 
+### Give an instruction its skills
+
+An instruction that needs skills lists them by name. An admin adds skills in
+**Settings → Skills**:
+
+```python
+class NightWatch(App):
+    name = "night_watch"
+
+    audit_site = Instruction(
+        prompt="night_watch/audit_site.md",
+        contract=AuditOutput,
+        skills=("seo-audit",),
+    )
+```
+
+The sandbox of each `audit_site` call holds exactly the listed skills. It does
+not hold the skills that the workspace names with `get_skills(subject)`. An
+empty tuple gives the call no skill. An instruction that sets no `skills` gets
+each enabled skill that the workspace names, or each enabled skill when the
+workspace names none. A skill that an admin enables later then reaches the
+call.
+
+If a listed skill is not added, or is disabled, the call fails before its box
+starts. The failure names each such skill. `druks doctor` names each
+instruction that lists a skill that is not added. A call that runs as a saved
+agent gets the skills of the agent.
+
 ### Give an agent one more turn
 
 An app can hook an instruction in `hooks.py`. Decorate a function with the
@@ -980,7 +1008,8 @@ those. A request then cannot select another repo or identity.
 A workspace defines the box from the subject alone, before the box
 exists. It does so through `get_secrets(subject)`, `get_mcp_servers(subject)`,
 and `get_skills(subject)`. `get_skills(subject)` names the skills that the box
-gets beside the enabled catalog.
+gets beside the enabled catalog. An instruction that
+[lists its skills](#give-an-instruction-its-skills) does not get them.
 
 `prepare()` readies the box when the box runs:
 read rows, call a service, upload a file, write a wrapper, run a command on
@@ -3138,7 +3167,11 @@ Druks makes one instruction for each instruction of the file, with the id
 `<app>.<name>`, the `prompt` and the `description`. A prompt reads a value
 that the call does not give as empty. An instruction with `skills` and no
 `prompt` gets one fixed prompt: follow the skills. Settings lists it with each
-other instruction. Its agent gets no plugins and no MCP servers. The agent
+other instruction. Its agent gets no plugins and no MCP servers. Its box holds
+exactly the skills that it lists, and no skill when it lists none. A skill that
+an admin enables later does not change it. If a listed skill is not added, or is
+disabled, the step fails before its box starts, and the failure names the
+skill. Installing a file adds no skill. The agent
 answers with one value for each output of the instruction that has no
 `value`, and Druks keeps the answer as plain JSON:
 
