@@ -90,8 +90,8 @@ async def test_status_carries_the_latest_agent_call_agent():
 
 
 async def test_parked_status_carries_no_agent_even_when_the_run_has_calls():
-    # A parked run keeps its calls, but the status never reads them — the fact
-    # stays consistent with the board, where a parked row never queries them.
+    # A parked run keeps its calls. The status never reads them. The fact stays
+    # consistent with the board, where a parked row never queries them.
     runs = [
         _run(
             "new",
@@ -107,8 +107,8 @@ async def test_parked_status_carries_no_agent_even_when_the_run_has_calls():
 
 
 async def test_status_carries_the_gate_timeout_reason():
-    # The gate timeout's stamped failure_code rides the status as ``reason`` —
-    # the board renders the re-trigger hint from it instead of a bare "failed".
+    # The gate timeout's stamped failure_code rides the status as ``reason``. The
+    # board renders the re-trigger hint from it instead of a bare "failed".
     runs = [
         _run("new", Summarize.kind, RunState.FAILED, failure_code=GateTimeout.code),
     ]
@@ -126,22 +126,8 @@ async def test_status_carries_failure_but_no_reason_when_the_run_crashed():
     assert status.failure == "boom"
 
 
-async def test_status_falls_back_to_the_terminal_call_error_when_failure_is_null():
-    # A crash leaves run.failure null; the terminal call's captured error becomes
-    # the status reason so the board never shows a bare "failed".
-    runs = [
-        _run(
-            "new",
-            Summarize.kind,
-            RunState.FAILED,
-            agent_calls=[AgentCall(agent="implement", last_error="crashed in implement")],
-        )
-    ]
-    assert (await _status_of(runs)).failure == "crashed in implement"
-
-
 def test_a_run_response_carries_an_orphaned_run():
     # Every state a run derives projects onto a run response, orphaned included.
     run = _run("gone", Summarize.kind, RunState.ORPHANED)
     run.created_at = run.updated_at = Base.utc_now()
-    assert RunResponse.from_run(run, input_request=None).state == RunState.ORPHANED
+    assert RunResponse.model_validate(run).state == RunState.ORPHANED

@@ -20,13 +20,14 @@ from druks.chat.models import Conversation
 from druks.chat.schemas import ConversationDetailResponse
 from druks.chat.workflows import DraftAgent, ImproveInstructions, RunInstruction
 from druks.durable.models import Run
+from druks.durable.schemas import RunResponse
 from druks.exceptions import PermissionDenied, ValidationError
 from druks.files import File
 from druks.files.routes import get_file
 from druks.harnesses.exceptions import HarnessError
 from druks.harnesses.models import ProviderCatalog
 from druks.schedules.models import Schedule
-from druks.schedules.schemas import AgentScheduleResponse
+from druks.schedules.schemas import AgentScheduleListResponse, AgentScheduleResponse
 from druks.services.exceptions import ServiceNotConnectedError
 
 logger = logging.getLogger(__name__)
@@ -299,7 +300,7 @@ async def get_agent(
     return details
 
 
-async def _agent_runs(session: AsyncSession, runs: list[Run]) -> list[schemas.AgentRunResponse]:
+async def _agent_runs(session: AsyncSession, runs: list[Run]) -> list[dict]:
     conversations = list(
         await session.scalars(
             select(Conversation).where(Conversation.id.in_([run.conversation_id for run in runs]))
@@ -316,17 +317,16 @@ async def _agent_runs(session: AsyncSession, runs: list[Run]) -> list[schemas.Ag
         )
     }
     inputs = await Run.list_inputs([run.id for run in runs if run.kind == RunInstruction.kind])
-    instructions = {run_id: args["instruction"] for run_id, args in inputs.items()}
+    instructions = {run_id: arguments["instruction"] for run_id, arguments in inputs.items()}
     return [
-        schemas.AgentRunResponse.from_run(
-            run,
-            input_request=run.input_request,
-            instruction=instructions.get(run.id),
-            source=sources[run.conversation_id],
-            room=rooms.get(run.conversation_id),
-            schedule_id=run.schedule_id,
-            schedule_cron=crons.get(run.schedule_id),
-        )
+        {
+            **RunResponse.model_validate(run).model_dump(),
+            "instruction": instructions.get(run.id),
+            "source": sources[run.conversation_id],
+            "room": rooms.get(run.conversation_id),
+            "schedule_id": run.schedule_id,
+            "schedule_cron": crons.get(run.schedule_id),
+        }
         for run in runs
     ]
 
@@ -338,7 +338,7 @@ async def _agent_runs(session: AsyncSession, runs: list[Run]) -> list[schemas.Ag
 )
 async def list_agent_waiting_runs(
     agent_id: str, session: SessionDep, account: Account = Depends(current_session_account)
-) -> list[schemas.AgentRunResponse]:
+) -> list[dict]:
     agent = await Agent.get_for_account(session, agent_id, account)
     runs = await Run.list_for_agent(
         session, agent.id, kinds=await account.list_usable_kinds(), waiting_for=account
@@ -368,7 +368,7 @@ async def list_agent_runs(
 
 @router.get(
     "/{agent_id}/schedules",
-    response_model=list[AgentScheduleResponse],
+    response_model=list[AgentScheduleListResponse],
     response_model_by_alias=True,
 )
 async def list_agent_schedules(
@@ -376,7 +376,7 @@ async def list_agent_schedules(
     request: Request,
     session: SessionDep,
     account: Account = Depends(current_session_account),
-) -> list[AgentScheduleResponse]:
+) -> list[dict]:
     agent = await Agent.get_for_account(session, agent_id, account)
     usable_apps = {app.name for app in await account.list_usable_apps()}
     usable_tools = {
@@ -390,16 +390,17 @@ async def list_agent_schedules(
     states = await Schedule.list_enabled(schedules)
     rooms = await Channel.list_room_names([schedule.conversation for schedule in schedules])
     return [
-        AgentScheduleResponse.from_schedule(
-            schedule,
-            is_enabled=states[schedule.schedule_name],
-            room=rooms.get(schedule.conversation_id),
-            instruction=(
+        {
+            **AgentScheduleResponse.model_validate(schedule).model_dump(),
+            "instruction": (
                 schedule.arguments.get("instruction")
                 if schedule.tool == "chat_run_instruction"
                 else None
             ),
-        )
+            "next_run_at": schedule.next_run_at if states[schedule.schedule_name] else None,
+            "is_enabled": states[schedule.schedule_name],
+            "room": rooms.get(schedule.conversation_id),
+        }
         for schedule in schedules
     ]
 
@@ -439,5 +440,5 @@ async def get_picture(session: SessionDep, file_id: str, request: Request) -> Re
     if not await session.scalar(
         select(Agent.id).where(Agent.is_active, Agent.picture == File(id=file_id))
     ):
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "picture not found")
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Picture not found.")
     return await get_file(session, file_id, request)

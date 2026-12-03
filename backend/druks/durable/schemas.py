@@ -1,22 +1,19 @@
 from datetime import datetime
-from typing import TYPE_CHECKING, Annotated, Literal, Self
+from typing import Annotated, Literal
 
 from pydantic import (
+    AfterValidator,
     AliasPath,
     BeforeValidator,
     ConfigDict,
     Field,
     SerializeAsAny,
     StringConstraints,
-    computed_field,
 )
 
 from druks.schemas import Schema
 
 from .enums import ACTIVE_STATES, AgentCallStatus, RunState
-
-if TYPE_CHECKING:
-    from .models import Run
 
 
 class TokenUsage(Schema):
@@ -29,8 +26,12 @@ class TokenUsage(Schema):
 
 
 def get_display_label(kind: str) -> str:
-    # "software_factory.build" → "Build"; "implement" → "Implement".
+    # "software_factory.build" → "Build", "implement" → "Implement".
     return kind.rsplit(".", 1)[-1].replace("_", " ").capitalize()
+
+
+# A display name that validation makes from the kind or the agent that it names.
+DisplayLabel = Annotated[str, AfterValidator(get_display_label)]
 
 
 class AgentCallResponse(Schema):
@@ -39,23 +40,19 @@ class AgentCallResponse(Schema):
     id: str
     # Which agent made this call ("scope", "implement") — the timeline's row label.
     agent: str
+    label: DisplayLabel = Field(validation_alias="agent")
     # Null identifies an installation API-key charge.
     account_username: str | None = Field(
         default=None, validation_alias=AliasPath("subscription", "account", "username")
     )
     status: AgentCallStatus = Field(validation_alias="live_status")
-    # started_at + finished_at are the facts; the client derives elapsed (a live
-    # tick off started_at while running), so nothing here churns between polls.
+    # started_at + finished_at are the facts. The client derives elapsed (a live
+    # tick off started_at while running). Nothing here churns between polls.
     started_at: datetime
     finished_at: datetime | None = None
     last_error: str | None = None
     cost_usd: float | None = None
     tokens: TokenUsage | None = Field(default=None, validation_alias="token_usage")
-
-    @computed_field
-    @property
-    def label(self) -> str:
-        return get_display_label(self.agent)
 
 
 class ArtifactFile(Schema):
@@ -66,16 +63,18 @@ class ArtifactFile(Schema):
 
 class ArtifactDescriptor(Schema):
     # A call's renderable output (a plan's markdown), rendered by kind — distinct
-    # from the raw files. ``name`` is its file in the call dir, downloadable from
-    # the transcript files route like any other.
+    # from the raw files. ``name`` is its file in the call directory, downloadable
+    # from the transcript files route like any other.
+    model_config = ConfigDict(from_attributes=True)
+
     kind: str
     title: str
-    name: str
+    name: str = Field(validation_alias="path")
 
 
 class AgentCallFiles(Schema):
     # A call's on-disk artifacts by role (prompt / response / stdout / stderr /
-    # metadata / manifest). Each carries its file name; the client composes the
+    # metadata / manifest). Each carries its file name. The client composes the
     # download URL from the transcript route it fetched this listing from.
     prompt: ArtifactFile | None = None
     stdout: ArtifactFile | None = None
@@ -85,99 +84,60 @@ class AgentCallFiles(Schema):
     # The capability manifest for the call: model, harness, MCP availability,
     # delivered skills — presence only, never a secret value.
     manifest: ArtifactFile | None = None
-    # The call's renderable output, rendered by kind; None unless it produced one.
+    # The call's renderable output, rendered by kind. It is None unless the call produced one.
     artifact: ArtifactDescriptor | None = None
 
 
 class RunResponse(Schema):
+    model_config = ConfigDict(from_attributes=True)
+
     id: str
-    # The app that declares the run's kind: a subject's timeline lists the runs of every app.
+    # The app that declares the run's kind. A subject's timeline lists the runs of every app.
     app: str
-    # The durable kind ("software_factory.build"); ``label`` is its display name ("Build").
+    # The durable kind ("software_factory.build"). ``label`` is its display name ("Build").
     kind: str
-    label: str
+    label: DisplayLabel = Field(validation_alias="kind")
     retry_from: str | None = None
     state: RunState
-    failure: str | None = None
-    gate: str | None = None
+    failure: str | None = Field(default=None, validation_alias="failure_message")
+    gate: str | None = Field(default=None, validation_alias="input_gate")
     # The structured ask the parked run declared at ``Gate.wait(input_request=…)`` —
     # set while the run is PARKED, cleared on resume. Presence = "needs you".
     input_request: dict | None = None
     created_at: datetime
     updated_at: datetime
-    account_username: str
+    account_username: str = Field(validation_alias=AliasPath("account", "username"))
     agent_calls: list[AgentCallResponse] = Field(default_factory=list)
-
-    @classmethod
-    def from_run(
-        cls,
-        run: "Run",
-        *,
-        input_request: dict | None,
-        **facts: str | None,
-    ) -> Self:
-        return cls(
-            id=run.id,
-            app=run.app,
-            kind=run.kind,
-            label=get_display_label(run.kind),
-            retry_from=run.retry_from,
-            state=RunState(run.state),
-            failure=run.failure_message(),
-            gate=run.input_gate,
-            input_request=input_request,
-            created_at=run.created_at,
-            updated_at=run.updated_at,
-            account_username=run.account.username,
-            agent_calls=[AgentCallResponse.model_validate(call) for call in run.agent_calls],
-            **facts,
-        )
 
 
 class ActiveRunResponse(Schema):
     # A run that still works or waits, with what it does now.
+    model_config = ConfigDict(from_attributes=True)
+
     id: str
-    label: str
+    label: DisplayLabel = Field(validation_alias="kind")
     state: RunState
     subject_key: str | None
     # A running run names its step: the agent call that runs, and the phase it pushed.
-    agent_label: str | None
-    phase: str | None
-    phase_ends_at: datetime | None
-
-    @classmethod
-    def from_run(
-        cls, run: "Run", *, phase: str | None, phase_ends_at: datetime | None
-    ) -> "ActiveRunResponse":
-        running_calls = [call for call in run.agent_calls if not call.finished_at]
-        agent_label = None
-        if running_calls:
-            agent_label = get_display_label(running_calls[-1].agent)
-        return cls(
-            id=run.id,
-            label=get_display_label(run.kind),
-            state=RunState(run.state),
-            subject_key=run.subject_key,
-            agent_label=agent_label,
-            phase=phase,
-            phase_ends_at=phase_ends_at,
-        )
+    agent_label: DisplayLabel | None = Field(validation_alias="running_agent")
+    phase: str | None = Field(validation_alias="live_phase")
+    phase_ends_at: datetime | None = Field(validation_alias="live_phase_ends_at")
 
 
 # A subject id is a string wherever it is read — the URL segment, the DBOS
-# attribute, the dedup key — while the row behind one is keyed by an integer. So it
+# attribute, the dedup key. The row behind one is keyed by an integer. SubjectId
 # takes either and is always a string.
 SubjectId = Annotated[str, BeforeValidator(str)]
 
-# The one line a board row and a detail page show a subject as; blank is
-# rejected rather than rendered.
+# The one line a board row and a detail page show a subject as. Validation rejects
+# a blank one rather than render it.
 SubjectKey = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
 class SubjectSummary(Schema):
-    # The header the platform shows a subject under: ``id`` keys its status,
-    # timeline and detail URL, ``key`` is its name, and ``from_attributes`` builds
-    # it straight off the subject. An app with its own frontend subclasses it.
+    # The header the platform shows a subject under. ``id`` keys its status,
+    # timeline and detail URL. ``key`` is its name. ``from_attributes`` builds it
+    # straight off the subject. An app with its own frontend subclasses it.
     model_config = ConfigDict(from_attributes=True)
 
     id: SubjectId
@@ -185,28 +145,28 @@ class SubjectSummary(Schema):
 
 
 class SubjectStatus(Schema):
-    # The subject's lifecycle status for the dashboard lane — derived by the read
-    # side, never stored; ``state`` is the state of the run driving the subject,
-    # and None when no run drives it. Everything else is a fact the app's UI
-    # renders its own copy from; the platform ships no prose.
+    # The subject's lifecycle status for the dashboard lane. The read side derives
+    # it and never stores it. ``state`` is the state of the run driving the
+    # subject. It is None when no run drives it. Everything else is a fact the
+    # app's UI renders its own copy from. The platform ships no prose.
     state: RunState | None = None
-    # The driving run's id — identity, so an app page can name it in a block
+    # The driving run's id — identity, so that an app page can name it in a block
     # (GateControls) without reaching for the platform's own read side.
     run: str | None = None
     # The driving run's kind and, while running, its latest agent call's agent.
     kind: str | None = None
     agent: str | None = None
-    # A parked run's gate identity — the app's UI maps it to its own
-    # words; the ask's content rides the timeline's ``input_request``.
+    # A parked run's gate identity. The app's UI maps it to its own words. The
+    # ask's content rides the timeline's ``input_request``.
     gate: str | None = None
     # The driving run's message: a crash's error, or the reason the operator typed
-    # at cancel. It is a message, not a state — read ``state`` to tell failed from
+    # at cancel. It is a message, not a state. Read ``state`` to tell failed from
     # cancelled from orphaned. ``reason`` is its machine-readable classification
     # (``gate_timeout``): an unanswered gate, not a crash.
     failure: str | None = None
     reason: str | None = None
-    # When druks last picked this subject up, and whose work it is. A subject with
-    # a row of its own keeps these in its own columns; one that is identity alone
+    # When Druks last picked this subject up, and whose work it is. A subject with
+    # a row of its own keeps these in its own columns. One that is identity alone
     # has only the driving run, which is what everything above already comes from.
     triggered_at: datetime | None = None
     account_username: str | None = None
@@ -259,8 +219,8 @@ class TranscriptChunk(Schema):
 
 
 class TextSlice(Schema):
-    # One bounded UTF-8-safe cut of an on-disk text file; offsets are byte
-    # positions, has_earlier marks content before this slice.
+    # One bounded UTF-8-safe cut of an on-disk text file. Offsets are byte
+    # positions. has_earlier marks content before this slice.
     offset: int
     next_offset: int
     eof: bool

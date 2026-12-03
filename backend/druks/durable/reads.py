@@ -1,5 +1,5 @@
 # The durable read side: every query that composes rows into response shapes.
-# Schemas stay pure projections; routes call in here.
+# Schemas stay pure projections. Routes call in here.
 import asyncio
 from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime
@@ -20,7 +20,6 @@ from .schemas import (
     ActiveRunResponse,
     AgentCallFiles,
     AgentCallResponse,
-    ArtifactDescriptor,
     ArtifactFile,
     RunResponse,
     SubjectResponse,
@@ -40,7 +39,6 @@ _TERMINAL_CALL_STATES = {"succeeded", "failed", "abandoned"}
 
 async def get_agent_call_files(session: AsyncSession, call_id: str) -> AgentCallFiles:
     call = await AgentCall.get(session, call_id)
-    artifact = await Artifact.get_for_call(session, call.id)
     layout = call.artifact_layout
 
     def named(path: Path) -> ArtifactFile | None:
@@ -52,11 +50,6 @@ async def get_agent_call_files(session: AsyncSession, call_id: str) -> AgentCall
                 updated_at=datetime.fromtimestamp(stat.st_mtime, tz=UTC),
             )
 
-    descriptor = None
-    if artifact:
-        descriptor = ArtifactDescriptor(
-            kind=artifact.kind, title=artifact.title, name=artifact.path
-        )
     return AgentCallFiles(
         prompt=named(layout.prompt),
         response=named(layout.output),
@@ -64,7 +57,7 @@ async def get_agent_call_files(session: AsyncSession, call_id: str) -> AgentCall
         manifest=named(layout.manifest),
         stdout=named(layout.transcript),
         stderr=named(layout.stderr),
-        artifact=descriptor,
+        artifact=await Artifact.get_for_call(session, call.id),
     )
 
 
@@ -127,8 +120,8 @@ async def get_subject_response(
     summary: SubjectSummary,
     kinds: Sequence[str],
 ) -> SubjectResponse:
-    # list_for_subject is newest-first, so runs[0] is the driving run the status
-    # reads — the same row get_latest_for_subject would return, its calls already
+    # list_for_subject is newest-first. runs[0] is the driving run that the status
+    # reads: the same row that get_latest_for_subject returns, with its calls already
     # eager-loaded here.
     runs = await Run.list_for_subject(
         session, subject_type, subject_id, kinds=kinds, include_calls=True
@@ -145,14 +138,10 @@ async def list_active_runs_for_conversation(
 ) -> list[ActiveRunResponse]:
     """The runs that the conversation started and that still work or wait, each with
     what it does now."""
-    active_runs = []
-    for run in await Run.list_active_for_conversation(session, conversation_id):
-        phase = run.phase if run.is_running else None
-        ends_at = run.phase_ends_at if phase else None
-        if ends_at and ends_at <= datetime.now(UTC):
-            ends_at = None
-        active_runs.append(ActiveRunResponse.from_run(run, phase=phase, phase_ends_at=ends_at))
-    return active_runs
+    return [
+        ActiveRunResponse.model_validate(run)
+        for run in await Run.list_active_for_conversation(session, conversation_id)
+    ]
 
 
 async def _timeline(runs: list[Run]) -> list[RunResponse]:
@@ -172,48 +161,43 @@ async def read_ask(session: AsyncSession, run: Run) -> dict:
 
 
 async def get_run_response(run: Run) -> RunResponse:
-    return RunResponse.from_run(
-        run, input_request=await read_ask(run.session, run) if run.input_request else None
-    )
+    ask = await read_ask(run.session, run) if run.input_request else None
+    return RunResponse.model_validate(run).model_copy(update={"input_request": ask})
 
 
 async def _status(driving_run: Run | None) -> SubjectStatus:
-    # Facts only: the app's UI renders its copy from them.
+    # Facts only. The app's UI renders its copy from them.
     if not driving_run:
-        # No run drives it, so it wears no run's state.
+        # No run drives it. It wears no run's state.
         return SubjectStatus()
-    # A parked run is always the active one (ACTIVE_STATES), so the
-    # driving run alone decides parked-ness.
+    # A parked run is always the active one (ACTIVE_STATES). The driving run
+    # alone decides parked-ness.
     parked = driving_run.state == RunState.PARKED.value
-    # ``agent`` is the *running* run's latest agent — a parked run's calls are
-    # history, not the current step. ``gate`` is the inverse: only a parked
+    # ``agent`` is the *running* run's latest agent. A parked run's calls are
+    # history, not the current step. ``gate`` is the inverse. Only a parked
     # run's input_gate is a live ask (a timed-out run keeps the stale column).
     agent = None
     if not parked and driving_run.agent_calls:
         agent = driving_run.agent_calls[-1].agent
-    phase = driving_run.phase if driving_run.is_running else None
-    ends_at = driving_run.phase_ends_at if phase else None
-    if ends_at and ends_at <= datetime.now(UTC):
-        ends_at = None
     return SubjectStatus(
         state=RunState(driving_run.state),
         run=driving_run.id,
         kind=driving_run.kind,
         agent=agent,
         gate=driving_run.input_gate if parked else None,
-        failure=driving_run.failure_message(),
+        failure=driving_run.failure_message,
         reason=driving_run.failure_code,
         triggered_at=driving_run.created_at,
         account_username=driving_run.account.username,
-        phase=phase,
-        phase_ends_at=ends_at,
+        phase=driving_run.live_phase,
+        phase_ends_at=driving_run.live_phase_ends_at,
     )
 
 
 def read_slice(path: Path, *, offset: int, limit: int) -> TextSlice:
     # A bounded byte window of a text file. A multibyte character split at a
-    # window seam shows one � — the live tail below does the same. Negative
-    # offset reads the tail; missing file is an empty eof slice.
+    # window seam shows one �. The live tail below does the same. A negative
+    # offset reads the tail. A missing file is an empty eof slice.
     if not path.exists():
         return TextSlice(offset=0, next_offset=0, eof=True, has_earlier=False, text="")
     size = path.stat().st_size
@@ -269,9 +253,9 @@ async def stream_transcript(
 ) -> AsyncIterator[str]:
     # Tail an agent call's log from ``offset``, emitting each new slice as a
     # ``transcript.chunk`` and closing with ``agent_call.finished`` once the call reaches
-    # a terminal state. The platform owns the call's log, so an app supplies only the
+    # a terminal state. The platform owns the call's log. An app supplies only the
     # call id — no resolver, no poll loop. Keepalive comments cover idle ticks. Each poll
-    # re-derives the call's status off its run, so a call left unfinished when its run
+    # re-derives the call's status off its run. A call left unfinished when its run
     # went terminal reads "abandoned" and closes the stream on the next tick.
     elapsed = 0.0
     last_keepalive = 0.0

@@ -13,7 +13,7 @@ async def test_run_projects_its_account(druks_db):
     run = await druks_db.get(Run, "run-attr-1")
     await druks_db.refresh(run, ["agent_calls"])
     assert run.account_id == account.id
-    response = RunResponse.from_run(run, input_request=None)
+    response = RunResponse.model_validate(run)
     assert response.account_username == "dev@example.com"
 
 
@@ -24,5 +24,5 @@ async def test_a_run_projects_the_default_account(druks_db):
     run = await druks_db.get(Run, "run-attr-2")
     await druks_db.refresh(run, ["agent_calls"])
     assert run.account_id == (await Account.get_default(druks_db)).id
-    response = RunResponse.from_run(run, input_request=None)
+    response = RunResponse.model_validate(run)
     assert response.account_username == "op@example.com"
