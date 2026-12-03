@@ -10,7 +10,7 @@ import pytest
 from conftest import connect_provider, make_agent_result, snapshot_apps
 from druks.accounts.dependencies import current_account
 from druks.accounts.enums import Role
-from druks.accounts.models import Account
+from druks.accounts.models import Account, PersonalAccessToken
 from druks.apps import loader
 from druks.database import configure_session, get_session, session_scope
 from druks.durable import AgentCall, Run, RunState, WorkflowError
@@ -81,6 +81,17 @@ workflows:
         run: "true"
       - name: score
         run: "true"
+  - name: research_peer
+    record: Peer
+    runs:
+      onDemand: true
+    needs: [stars]
+    inputs:
+      - {name: count, type: number, optional: true, default: 3}
+      - name: stars
+      - {name: repo, optional: true, default: getdruks/other}
+    steps:
+      - {name: research, run: "true"}
 """
 
 
@@ -282,3 +293,75 @@ async def test_a_remove_cancels_the_live_runs_of_the_row_and_of_its_listed_rows_
     ] * 2
     async with get_session(runtime.engine) as session:
         assert not await session.scalar(select(peers.c.id).where(peers.c.id == peer_id))
+
+
+async def test_a_start_with_no_body_runs_as_the_caller_with_the_defaults_and_once_per_row(
+    runtime, monkeypatch
+):
+    started = []
+
+    async def wait(self, **inputs):
+        started.append(self.input.model_dump())
+        await asyncio.Event().wait()
+
+    research = get_workflow("run_peers.research_peer")
+    monkeypatch.setattr(research, "run_multistep", wait)
+    peers = research.subject.__table__
+    async with get_session(runtime.engine) as session:
+        caller = await Account.get_or_create(session, "caller@example.com")
+        _, token = await PersonalAccessToken.create(session, account_id=caller.id, name="start")
+        peer_id = await session.scalar(
+            insert(peers).values(repo="getdruks/start", stars=5).returning(peers.c.id)
+        )
+        await session.commit()
+    api = FastAPI()
+    loader.load(api)
+    path = f"/api/run_peers/actions/records/peer/{peer_id}/workflows/research_peer/start"
+
+    async with asgi_client(api) as client:
+        first = await client.post(path, headers={"Authorization": f"Bearer {token}"})
+        second = await client.post(path, headers={"Authorization": f"Bearer {token}"})
+
+    deadline = asyncio.get_event_loop().time() + 15
+    while not started and asyncio.get_event_loop().time() < deadline:
+        await asyncio.sleep(0.1)
+    async with get_session(runtime.engine) as session:
+        run = await session.get(Run, first.json())
+        await research.cancel(await session.get(research.subject, peer_id))
+    assert first.status_code == 202
+    assert second.json() == first.json()
+    assert run.account_id == caller.id
+    # ``stars`` and ``repo`` are named like fields: the start requires neither, and the
+    # field holds the value, not the default.
+    assert started == [{"count": 3, "stars": None, "repo": None}]
+
+
+async def test_a_start_with_an_empty_need_is_refused_and_starts_no_run(runtime):
+    research = get_workflow("run_peers.research_peer")
+    peers = research.subject.__table__
+    async with get_session(runtime.engine) as session:
+        peer_id = await session.scalar(
+            insert(peers).values(repo="getdruks/empty").returning(peers.c.id)
+        )
+        await session.commit()
+        runs = select(Run.id).where(Run.kind == research.kind)
+        before = (await session.scalars(runs)).all()
+    api = FastAPI()
+    loader.load(api)
+    api.dependency_overrides[current_account] = lambda: Account(role=Role.ADMIN)
+
+    async with asgi_client(api) as client:
+        refused = await client.post(
+            f"/api/run_peers/actions/records/peer/{peer_id}/workflows/research_peer/start",
+            json={"count": 2},
+        )
+
+    async with get_session(runtime.engine) as session:
+        after = (await session.scalars(runs)).all()
+    assert refused.status_code == 422
+    assert refused.json()["detail"] == (
+        "The workflow 'research_peer' cannot start, because these needs are empty: "
+        "'stars'. Give each a value in the call or in the row, then start the workflow "
+        "again."
+    )
+    assert after == before
