@@ -1488,6 +1488,7 @@ records:
     fields:
       - {name: code, type: slug, key: true}
       - {name: books, type: Book, many: true}
+      - {name: label, type: text}
   - name: Book
     fields:
       - {name: title, type: text, key: true}
@@ -1503,6 +1504,8 @@ workflows:
     record: Book
     runs:
       onRecordAdd: true
+      onDemand: true
+    needs: [shelf.label]
     inputs:
       - {name: stage, type: text, optional: true, default: new}
       - {name: due, optional: true, default: "2026-12-02T10:00:00+00:00"}
@@ -1511,8 +1514,19 @@ workflows:
       - {name: read, run: "true"}
   - name: sort_shelf
     record: Shelf
+    runs:
+      onDemand: true
+    needs: [books]
     steps:
       - {name: sort, run: "true"}
+  - name: count_shelves
+    runs:
+      onDemand: true
+    needs: [floor]
+    inputs:
+      - {name: floor, type: text, optional: true}
+    steps:
+      - {name: count, run: "true"}
 """
 
 
@@ -1593,8 +1607,7 @@ async def test_an_add_refuses_a_link_whose_key_names_no_row(manifests, declared_
 
     assert refused.status_code == 422
     assert refused.json()["detail"] == (
-        "The field 'shelf' gives the key 'b2', and it names no row of 'Shelf'. Give the key "
-        "of one row."
+        "'shelf' gives the key 'b2', and it names no row of 'Shelf'. Give the key of one row."
     )
     assert empty.status_code == 422
 
@@ -1627,16 +1640,20 @@ records:
 workflows:
   - name: check_crew
     record: Crew
+    runs:
+      onDemand: true
     steps:
       - {name: check, run: "true"}
   - name: check_member
     record: Member
+    runs:
+      onDemand: true
     steps:
       - {name: check, run: "true"}
 """
 
 
-def test_a_record_with_a_sign_in_has_no_action_and_one_that_lists_it_has_no_remove(
+def test_a_record_with_a_sign_in_has_no_action_or_start_and_one_that_lists_it_has_no_remove(
     manifests, declared_services
 ):
     declare_gmail()
@@ -1646,7 +1663,7 @@ def test_a_record_with_a_sign_in_has_no_action_and_one_that_lists_it_has_no_remo
 
     loader.load_installed_apps()
 
-    assert list(get_app("add_signed_in").operations()) == ["add_crew"]
+    assert list(get_app("add_signed_in").operations()) == ["add_crew", "start_check_crew"]
 
 
 async def test_a_person_who_cannot_use_the_app_cannot_add_a_row(
@@ -1753,7 +1770,7 @@ async def test_an_edit_refuses_a_field_that_is_not_editable(manifests, declared_
     assert (await druks_db.scalars(select(records.Book.__table__.c.title))).all() == ["Dune"]
 
 
-async def test_an_edit_and_a_remove_refuse_an_id_that_names_no_row(
+async def test_an_edit_a_remove_and_a_start_refuse_an_id_that_names_no_row(
     manifests, declared_services, druks_db
 ):
     await load_records(manifests, druks_db, "unknown_row", SHELVES)
@@ -1763,12 +1780,76 @@ async def test_an_edit_and_a_remove_refuse_an_id_that_names_no_row(
             "/api/unknown_row/actions/records/book/7/edit", json={"stage": "read"}
         )
         removed = await client.delete("/api/unknown_row/actions/records/book/7")
+        started = await client.post(
+            "/api/unknown_row/actions/records/book/7/workflows/read_book/start"
+        )
 
     assert (
         edited.json()["detail"]
         == removed.json()["detail"]
+        == started.json()["detail"]
         == ("Druks has no Book with the id 7. Give the id of a row.")
     )
+
+
+async def test_a_start_reads_each_need_through_a_link_or_a_list(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "start_links", SHELVES)
+    shelves = records.Shelf.__table__
+
+    async with asgi_client(mount_app_files()) as client:
+        top = await client.post("/api/start_links/actions/records/shelf/add", json={"code": "a1"})
+        bare = await client.post("/api/start_links/actions/records/shelf/add", json={"code": "b2"})
+        await druks_db.execute(update(shelves).where(shelves.c.code == "a1").values(label="Top"))
+        book = await client.post(
+            "/api/start_links/actions/records/book/add", json={"title": "Dune", "shelf": "a1"}
+        )
+        start = (
+            f"/api/start_links/actions/records/book/{book.json()['id']}/workflows/read_book/start"
+        )
+        through_the_row = await client.post(start)
+        through_the_call = await client.post(start, json={"shelf": "b2"})
+        unknown = await client.post(start, json={"shelf": "zz"})
+        listed = await client.post(
+            f"/api/start_links/actions/records/shelf/{top.json()['id']}/workflows/sort_shelf/start"
+        )
+        unlisted = await client.post(
+            f"/api/start_links/actions/records/shelf/{bare.json()['id']}/workflows/sort_shelf/start"
+        )
+
+    # The shelf of the row has a label, and the shelf that the call gives has none.
+    assert through_the_row.status_code == listed.status_code == 202
+    assert through_the_call.json()["detail"] == (
+        "The workflow 'read_book' cannot start, because these needs are empty: "
+        "'shelf.label'. Give each a value in the call or in the row, then start the "
+        "workflow again."
+    )
+    assert unknown.json()["detail"] == (
+        "'shelf' gives the key 'zz', and it names no row of 'Shelf'. Give the key of one row."
+    )
+    assert unlisted.json()["detail"] == (
+        "The workflow 'sort_shelf' cannot start, because these needs are empty: 'books'. "
+        "Give each a value in the call or in the row, then start the workflow again."
+    )
+
+
+async def test_a_start_of_a_workflow_with_no_record_reads_each_need_in_the_call(
+    manifests, declared_services, druks_db
+):
+    await load_records(manifests, druks_db, "start_alone", SHELVES)
+
+    async with asgi_client(mount_app_files()) as client:
+        refused = await client.post("/api/start_alone/actions/workflows/count_shelves/start")
+        started = await client.post(
+            "/api/start_alone/actions/workflows/count_shelves/start", json={"floor": "two"}
+        )
+
+    assert refused.json()["detail"] == (
+        "The workflow 'count_shelves' cannot start, because these needs are empty: 'floor'. "
+        "Give each a value in the call, then start the workflow again."
+    )
+    assert started.status_code == 202
 
 
 async def test_a_remove_deletes_the_row_and_the_rows_it_lists_and_empties_a_link_to_them(
@@ -1853,9 +1934,21 @@ async def test_a_peer_added_with_its_product_shows_among_the_peers_of_the_produc
             f"/api/{app.name}/actions/records/peer/add",
             json={"repo": "getdruks/drukbox", "product": "getdruks/druks"},
         )
+        # ``product`` is an input of scout_peer named like a field, so the start needs
+        # none.
+        started = await client.post(
+            f"/api/{app.name}/actions/records/peer/{peer.json()['id']}/workflows/scout_peer/start"
+        )
 
-    assert {"add_peer", "add_product", "edit_product"} <= set(app.operations())
-    assert "edit_peer" not in app.operations()
+    assert {
+        "add_peer",
+        "add_product",
+        "edit_product",
+        "start_scout_peer",
+        "start_scout_product",
+    } <= set(app.operations())
+    assert not {"edit_peer", "start_compare_peer"} & set(app.operations())
+    assert started.status_code == 202
     table = sys.modules[f"{app.package}.manifest"].Peer.__table__
     owner = await druks_db.scalar(
         select(table.c["_product_id"]).where(table.c.id == peer.json()["id"])
