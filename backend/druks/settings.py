@@ -476,11 +476,6 @@ class Settings(BaseSettings):
         return self.data_dir / "manifests"
 
     @property
-    def disabled_apps(self) -> set[str]:
-        """The apps that druks.toml turns off with ``enabled = false``."""
-        return {name for name, table in self.apps.items() if not table.get("enabled", True)}
-
-    @property
     def skills_dir(self) -> Path:
         # Operator-installed skills, pushed into every VM. ``DRUKS_SKILLS_DIR``
         # overrides the writable default under ``data_dir``.
@@ -489,6 +484,13 @@ class Settings(BaseSettings):
 
 def load_settings() -> Settings:
     return Settings()  # pyright: ignore[reportCallIssue]
+
+
+def list_disabled_apps() -> set[str]:
+    """The apps that druks.toml turns off with ``enabled = false``. It reads only
+    druks.toml, so it answers where no installation is configured."""
+    tables = _TomlSource(Settings, toml_file=_config_path())().get("apps", {})
+    return {name for name, table in tables.items() if not table.get("enabled", True)}
 
 
 _settings: Settings | None = None

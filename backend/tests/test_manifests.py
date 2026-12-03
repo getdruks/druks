@@ -1131,14 +1131,22 @@ def inputs(manifest):
         (
             lambda manifest: inputs(manifest).append({"name": "since", "type": "time"}),
             "workflows.0.inputs.1.name",
-            "An input cannot take the name 'since'. Druks gives each run the value "
-            "workflow.since. Give the input another name.",
+            "An input or an output cannot take the name 'since'. Druks gives each run the "
+            "value workflow.since. Give it another name.",
+        ),
+        (
+            lambda manifest: manifest["instructions"].append(
+                {"name": "look", "prompt": "Look.", "outputs": [{"name": "since", "type": "text"}]}
+            ),
+            "instructions.1.outputs.0.name",
+            "An input or an output cannot take the name 'since'. Druks gives each run the "
+            "value workflow.since. Give it another name.",
         ),
         (
             lambda manifest: inputs(manifest).append({"name": "answers", "type": "text"}),
             "workflows.0.inputs.1.name",
-            "An input cannot take the name 'answers'. Druks gives each run the value "
-            "workflow.answers. Give the input another name.",
+            "An input or an output cannot take the name 'answers'. Druks gives each run "
+            "the value workflow.answers. Give it another name.",
         ),
         (
             lambda manifest: manifest["workflows"][0]["outputs"].append(
@@ -1338,6 +1346,9 @@ def test_the_check_reports_every_refusal_of_every_file(tmp_path):
 def test_the_command_prints_ok_for_each_file_and_exits_non_zero_on_a_refusal(
     tmp_path, monkeypatch, capsys
 ):
+    # An author checks a file in a folder with no druks.toml, no .env and no secrets key.
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("DRUKS_SECRETS_KEY", raising=False)
     good = write_manifest(tmp_path, "resend.yaml")
     monkeypatch.setattr(sys, "argv", ["druks", "check", "manifest", str(good)])
     cli.main()
