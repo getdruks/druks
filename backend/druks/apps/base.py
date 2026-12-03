@@ -61,6 +61,10 @@ NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 # shadows a platform read.
 RESERVED_SEGMENTS = frozenset({"transcripts", "pages", "uploads", "actions"})
 
+# The platform serves ``/api/<name>`` for each of these names: the start of each
+# Workflow file is under ``/api/workflows``. No app can take one.
+RESERVED_NAMES = frozenset({"workflows"})
+
 
 # A settings field of the secret kind. An unset field is an empty ``SecretStr``, which
 # is falsy. ``if self.token:`` thus tells whether the field is set.
@@ -176,6 +180,11 @@ class App:
                 f"app name {name!r} must match {NAME_RE.pattern!r}. It keys the /api/<name> "
                 "namespace, the version table, and the settings keys. Rename the app to "
                 "match the pattern."
+            )
+        if name in RESERVED_NAMES:
+            raise TypeError(
+                f"app name {name!r} is a name of Druks. Druks serves /api/{name} itself. "
+                "Give the app another name."
             )
         if "subject_type" in cls.__dict__:
             raise TypeError(

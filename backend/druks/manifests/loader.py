@@ -117,13 +117,14 @@ def declare_app(manifest: schemas.App, step_files: dict[str, schemas.Step]) -> N
 
 def declare_workflow_file(manifest: schemas.Workflow, step_files: dict[str, schemas.Step]) -> None:
     """Make the workflow and the instructions of a Workflow file, and file them in the
-    registries of the installation. They belong to no app."""
+    registries of the installation. They belong to no app. The workflow keeps its file,
+    and the start action reads it."""
     instructions = declare_instructions(
         manifest.instructions, workflows=[manifest], records={}, step_files=step_files
     )
     for name, instruction in instructions.items():
         instruction.register(registry.instruction_registry, f"{manifest.name}.{name}")
-    declare_workflow(manifest, records={}, attributes={"app": ""})
+    declare_workflow(manifest, records={}, attributes={"app": "", "manifest": manifest})
 
 
 def declare_service(manifest: schemas.Service) -> None:
