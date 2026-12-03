@@ -109,6 +109,19 @@ def test_an_app_file_cannot_take_the_name_of_an_installed_python_app(manifests):
     )
 
 
+def test_an_app_file_cannot_take_the_name_workflows(manifests):
+    path = manifests / "workflows.yaml"
+    path.write_text(APP_FILE.replace("peer_tracker", "workflows"))
+
+    with pytest.raises(ManifestError) as refused:
+        loader.load_installed_apps()
+
+    assert str(refused.value) == (
+        f"{path}: name: An app cannot take the name 'workflows'. Druks keeps that name "
+        "for its own routes. Give the app another name."
+    )
+
+
 def test_druks_toml_turns_off_an_app_file_and_the_check_still_reads_it(
     tmp_path, monkeypatch, manifests
 ):

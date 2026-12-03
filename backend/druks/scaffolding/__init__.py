@@ -1,7 +1,7 @@
 from importlib import metadata
 from pathlib import Path
 
-from druks.apps.base import NAME_RE
+from druks.apps.base import NAME_RE, RESERVED_NAMES
 
 _TEMPLATE = Path(__file__).parent / "app_template"
 # Django's ``startapp`` uses the same method. Template files carry a suffix, so that nothing in
@@ -23,6 +23,11 @@ def create_app(name: str, parent: Path) -> Path:
             f"app name {name!r} must match {NAME_RE.pattern!r}. It keys the /api/<name> "
             "namespace, the version table, and the settings keys. Rename the app to match "
             "the pattern."
+        )
+    if app_name in RESERVED_NAMES:
+        raise ValueError(
+            f"app name {name!r} is a name of Druks. Druks serves /api/{app_name} itself. "
+            "Choose another name."
         )
     # Read the names only, with no entry.load(). A list of the entry points imports
     # nothing. A name that collides with an installed app makes the boot fail.
