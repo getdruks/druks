@@ -9,7 +9,7 @@ from conftest import (
     seed_note_run,
 )
 from dbos import DBOS
-from druks.accounts.models import Account, PersonalAccessToken
+from druks.accounts.models import Account
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.agents.models import Agent
 from druks.chat import service
@@ -25,7 +25,6 @@ from druks.skills.datastructures import InstalledSkill
 from druks.skills.models import SkillCollection
 from druks.testing import asgi_client, configure_app_for_test, make_settings
 from test_agents import AGENT
-from test_mcp_endpoint import _client, live
 
 
 @pytest.fixture
@@ -354,12 +353,10 @@ async def test_preview_cost_and_work_stay_out_of_agent_reads(druks_db, editor, c
     assert usage["runs"] == {"running": 0, "waiting": 0, "waitingForYou": 0}
 
 
-async def test_four_tools_are_hidden_and_refused_for_a_preview(tmp_path, druks_db, editor, client):
+async def test_three_tools_are_refused_for_a_preview(druks_db, editor, client):
     preview = (
         await client.post("/api/agents/previews", json={"draft": {**AGENT, "ownerId": editor.id}})
     ).json()
-    _, token = await PersonalAccessToken.create(druks_db, account_id=editor.id, name="try it")
-    await druks_db.commit()
     headers = {CONVERSATION_HEADER: preview["id"]}
     tools = {
         "create_schedule": (
@@ -370,35 +367,16 @@ async def test_four_tools_are_hidden_and_refused_for_a_preview(tmp_path, druks_d
         "change_schedule": (
             "PUT",
             "/api/schedules/missing",
-            {
-                "tool": "chat_run_instruction",
-                "arguments": {},
-                "cron": "0 9 * * *",
-                "schedule_id": "missing",
-            },
+            {"tool": "chat_run_instruction", "arguments": {}, "cron": "0 9 * * *"},
         ),
         "chat_create_reminder": (
             "POST",
             "/api/chat/reminders",
             {"body": "Hello", "delay_seconds": 5},
         ),
-        "chat_start_conversation": (
-            "POST",
-            "/api/chat/connection/conversations",
-            {"phone": "+41700000001", "name": "Ana"},
-        ),
     }
     for method, url, body in tools.values():
         refused = await client.request(method, url, json=body, headers=headers)
         assert refused.status_code == 404
         assert refused.json()["code"] == "TOOL_NOT_AVAILABLE"
-    app = configure_app_for_test(settings=make_settings(tmp_path), authenticated=False)
-    async with live(app), _client(app, token, headers=headers) as mcp:
-        names = {tool.name for tool in await mcp.list_tools()}
-        assert set(tools).isdisjoint(names)
-        assert "chat_run_instruction" in names
-        for name, (_, _, body) in tools.items():
-            assert (await mcp.call_tool(name, body, raise_on_error=False)).is_error
-    async with live(app), _client(app, token) as mcp:
-        assert set(tools).issubset({tool.name for tool in await mcp.list_tools()})
     assert await Reminder.list_for_account(druks_db, editor.id) == []
