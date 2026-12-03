@@ -166,7 +166,7 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
         {runsQuery.isSuccess && runs.length === 0 && <p className="agents-card-empty">No runs yet. Ask it something in Chat, or tag it in Slack.</p>}
         <ul className="agents-list">
           {runs.map((run) => {
-            const approver = run.approver ?? run.accountUsername
+            const approver = run.inputRequest?.approver ?? run.accountUsername
             const state = run.state === 'parked'
               ? waiting.some((request) => request.id === run.id) ? 'Waits for your answer' : `Waits for ${approver}'s answer`
               : run.state === 'scheduled' ? 'Queued' : run.state.charAt(0).toUpperCase() + run.state.slice(1)

@@ -20,7 +20,6 @@ from druks.chat.models import Conversation
 from druks.chat.schemas import ConversationDetailResponse
 from druks.chat.workflows import DraftAgent, ImproveInstructions, RunInstruction
 from druks.durable.models import Run
-from druks.durable.schemas import RunResponse
 from druks.exceptions import PermissionDenied, ValidationError
 from druks.files import File
 from druks.files.routes import get_file
@@ -299,23 +298,16 @@ async def get_agent(
     return details
 
 
-async def list_run_responses(
-    session: AsyncSession, runs: list[Run], account: Account
-) -> list[schemas.AgentRunResponse]:
-    """The agent page's runs, from grouped reads. An account sees its own questions,
-    unattended questions, and questions that name it."""
-    conversations = {
-        conversation.id: conversation
-        for conversation in await session.scalars(
-            select(Conversation).where(
-                Conversation.is_active,
-                Conversation.id.in_([run.conversation_id for run in runs]),
-            )
+async def _agent_runs(session: AsyncSession, runs: list[Run]) -> list[schemas.AgentRunResponse]:
+    conversations = list(
+        await session.scalars(
+            select(Conversation).where(Conversation.id.in_([run.conversation_id for run in runs]))
         )
-    }
-    rooms = await Channel.list_room_names(list(conversations.values()))
-    schedules = {
-        schedule.id: schedule
+    )
+    sources = {conversation.id: conversation.source for conversation in conversations}
+    rooms = await Channel.list_room_names(conversations)
+    crons = {
+        schedule.id: schedule.cron
         for schedule in await session.scalars(
             select(Schedule).where(
                 Schedule.is_active, Schedule.id.in_([run.schedule_id for run in runs])
@@ -323,30 +315,19 @@ async def list_run_responses(
         )
     }
     inputs = await Run.list_inputs([run.id for run in runs if run.kind == RunInstruction.kind])
-    responses = []
-    for run in runs:
-        request = run.input_request or {}
-        is_shown = (
-            run.account_id == account.id
-            or request.get("approver") == account.username
-            or (run.account.is_default and not request.get("approver"))
+    instructions = {run_id: args["instruction"] for run_id, args in inputs.items()}
+    return [
+        schemas.AgentRunResponse.from_run(
+            run,
+            input_request=run.input_request,
+            instruction=instructions.get(run.id),
+            source=sources[run.conversation_id],
+            room=rooms.get(run.conversation_id),
+            schedule_id=run.schedule_id,
+            schedule_cron=crons.get(run.schedule_id),
         )
-        conversation = conversations.get(run.conversation_id)
-        schedule = schedules.get(run.schedule_id)
-        responses.append(
-            schemas.AgentRunResponse(
-                **RunResponse.from_run(
-                    run, input_request=run.input_request if is_shown else None
-                ).model_dump(),
-                approver=request.get("approver"),
-                instruction=inputs[run.id]["instruction"] if run.id in inputs else None,
-                source=conversation.source if conversation else None,
-                room=rooms.get(run.conversation_id),
-                schedule_id=run.schedule_id,
-                schedule_cron=schedule.cron if schedule else None,
-            )
-        )
-    return responses
+        for run in runs
+    ]
 
 
 @router.get(
@@ -361,7 +342,7 @@ async def list_agent_waiting_runs(
     runs = await Run.list_for_agent(
         session, agent.id, kinds=await account.list_usable_kinds(), waiting_for=account
     )
-    return await list_run_responses(session, runs, account)
+    return await _agent_runs(session, runs)
 
 
 @router.get(
@@ -379,7 +360,7 @@ async def list_agent_runs(
         session, agent.id, kinds=await account.list_usable_kinds(), limit=limit + 1, before=before
     )
     return schemas.RunPageResponse(
-        runs=await list_run_responses(session, runs[:limit], account),
+        runs=await _agent_runs(session, runs[:limit]),
         next_cursor=runs[limit - 1].id if len(runs) > limit else None,
     )
 

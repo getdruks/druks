@@ -147,6 +147,7 @@ export interface InputRequest {
   presentation: 'in_app' | 'external'
   label?: string
   url?: string
+  approver?: string | null
   controls?: AskControl[]
   questions?: AskQuestion[]
   artifact_id?: string | null
@@ -182,7 +183,6 @@ export interface RunSummary {
   createdAt: string
   updatedAt: string
   accountUsername: string
-  approver?: string | null
   instruction?: string | null
   source?: string | null
   room?: string | null

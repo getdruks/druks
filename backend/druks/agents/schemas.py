@@ -115,7 +115,6 @@ class AgentUsageResponse(Schema):
 
 
 class AgentRunResponse(RunResponse):
-    approver: str | None
     # The task of a run that an instruction in words started.
     instruction: str | None
     source: str | None

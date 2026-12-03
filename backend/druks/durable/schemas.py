@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import TYPE_CHECKING, Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal, Self
 
 from pydantic import (
     AliasPath,
@@ -114,7 +114,8 @@ class RunResponse(Schema):
         run: "Run",
         *,
         input_request: dict | None,
-    ) -> "RunResponse":
+        **facts: str | None,
+    ) -> Self:
         return cls(
             id=run.id,
             app=run.app,
@@ -129,6 +130,7 @@ class RunResponse(Schema):
             updated_at=run.updated_at,
             account_username=run.account.username,
             agent_calls=[AgentCallResponse.model_validate(call) for call in run.agent_calls],
+            **facts,
         )
 
 
