@@ -304,6 +304,23 @@ def fields(manifest):
         ),
         (
             "peer-tracker.yaml",
+            lambda manifest: (
+                manifest["workflows"][0].pop("record"),
+                manifest["workflows"][0]["runs"].pop("onRecordAdd"),
+            ),
+            "workflows.0",
+            "The step 'review' asks a person, and the workflow has no 'record'",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: step(manifest, "review").update(
+                outputs=[{"name": "verdict", "type": "text"}]
+            ),
+            "workflows.0.steps.2",
+            "The step has 'ask' and 'outputs'",
+        ),
+        (
+            "peer-tracker.yaml",
             lambda manifest: manifest["instructions"][0].pop("prompt"),
             "instructions.0",
             "The instruction has neither 'prompt' nor 'skills'",
@@ -373,6 +390,23 @@ def fields(manifest):
             lambda manifest: step(manifest, "compare").update(needs=["product.profile.title"]),
             "workflows.0.steps.0.needs",
             "'product.profile.title' reads through more than one link",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: step(manifest, "review").update(ask=["product.profile.title"]),
+            "workflows.0.steps.2.ask",
+            "'product.profile.title' reads through more than one link",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: (
+                manifest["records"][0]["fields"].append(
+                    {"name": "rivals", "type": "Product", "many": True}
+                ),
+                step(manifest, "review").update(ask=["rivals.profile"]),
+            ),
+            "workflows.0.steps.2.ask",
+            "'rivals.profile' holds a value that an 'ask' step cannot show",
         ),
         (
             "peer-tracker.yaml",
@@ -518,6 +552,12 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
             lambda manifest: step(manifest, "review").update(ask=["url"]),
             "workflows.0.steps.2.ask",
             "'url' names a value that no input, field or earlier output gives",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: step(manifest, "review").update(ask=["started_at"]),
+            "workflows.0.steps.2.ask",
+            "'started_at' holds a value that an 'ask' step cannot show",
         ),
         (
             "peer-tracker.yaml",

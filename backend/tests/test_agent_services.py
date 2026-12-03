@@ -150,6 +150,26 @@ async def test_get_gate_serves_the_artifact(druks_db):
     assert len(view.artifact.content.encode()) <= 4096
 
 
+async def test_get_gate_serves_no_artifact_for_an_ask_that_names_none(druks_db):
+    item = await make_test_note()
+    run = await _park(druks_db, item, ask={**_in_app_ask(), "artifact_id": None})
+    call = await seed_call(druks_db, run, "generate_plan")
+    await Artifact.record(
+        druks_db,
+        call_dir=call.call_dir,
+        call_id=call.id,
+        kind="markdown",
+        title="Plan",
+        content="An earlier plan",
+        event={},
+    )
+
+    view = await services.get_gate(db_session(), run.id)
+
+    assert view.ask["artifact_id"] is None
+    assert view.artifact is None
+
+
 async def test_get_gate_serves_a_block_context_with_where_its_work_stands(druks_db):
     item = await make_test_note()
     context = [ui.Facts([ui.Fact("Work", ui.SubjectStatus(item))])]
