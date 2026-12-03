@@ -36,14 +36,21 @@ async def get_gate(session: AsyncSession, run_id: str) -> schemas.GateResponse:
         raise RunNotFound(run_id)
     if run.state != RunState.PARKED.value:
         raise exceptions.GateNotOpen(run_id)
+    ask = await read_ask(session, run)
+    # Run.get_ask gives an in-app ask its document, or none. Each other ask names none,
+    # so the gate shows the last document of the run.
+    if ask.get("presentation") != "in_app":
+        artifact = await Artifact.get_latest_for_run(session, run.id)
+    elif ask["artifact_id"]:
+        artifact = await session.get(Artifact, ask["artifact_id"])
+    else:
+        artifact = None
     return schemas.GateResponse(
         run=run.id,
         gate=run.input_gate,  # type: ignore[arg-type]
         parked_at=run.input_requested_at,  # type: ignore[arg-type]
-        ask=await read_ask(session, run),
-        artifact=await _artifact_content(
-            session, await Artifact.get_latest_for_run(session, run.id)
-        ),
+        ask=ask,
+        artifact=await _artifact_content(session, artifact),
     )
 
 
