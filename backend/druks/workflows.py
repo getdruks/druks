@@ -2033,6 +2033,10 @@ class Instruction:
     # Each is a placeholder that the secrets proxy replaces with the secret at the host of
     # the service.
     secrets: "tuple[ServiceField, ...]" = ()
+    # The names of the skills that the call's sandbox holds, exactly. None gives each
+    # enabled skill that the workspace names, or the whole enabled catalog. An empty tuple
+    # gives no skill.
+    skills: tuple[str, ...] | None = None
     # The saved browser session that the call drives, with the client that Druks starts
     # beside Chrome for it. The call gets the ``browser`` MCP server beside the
     # servers that it has anyway.
@@ -2484,6 +2488,15 @@ class Instruction:
                     agent_prompt = agent.prompt
                     # An agent with no skills gets none, not the whole catalog.
                     skills = await agent.list_enabled_skills(session)
+                elif self.skills is not None:
+                    enabled = {skill.name for skill in await Skill.list_enabled(session)}
+                    if missing := [name for name in self.skills if name not in enabled]:
+                        raise FatalError(
+                            f"instruction {self.id!r} lists skills that are not added or are "
+                            f"disabled: {', '.join(missing)}. Add and enable each one in "
+                            "Settings → Skills."
+                        )
+                    skills = self.skills
                 else:
                     skills = [
                         skill.name
