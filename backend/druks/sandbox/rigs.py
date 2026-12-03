@@ -32,12 +32,12 @@ class AgentRig:
     key_prefix: str
     key_id: str
     run_id: str
-    template: str
     cpu: int | None
     memory_gb: int | None
     env: dict[str, str]
     lease_seconds: int
-    # The box of the call that can use the rig.
+    # The image of the rig and the box of the call that can use the rig.
+    template: str = ""
     host_id: str = ""
 
     @classmethod
@@ -70,30 +70,25 @@ class AgentRig:
         secret = SecretRef(
             name=variable.lower(), secret_id=key_id, host=urlsplit(server.url).hostname
         )
-        template = ""
-        if is_allowed:
-            template = (await sandbox.build(label=sandbox.setup)).id
         rig = cls(
             key_prefix,
             key_id,
             run_id=run_id,
-            template=template,
             cpu=sandbox.cpu,
             memory_gb=sandbox.memory_gb,
             env=sandbox.env,
             lease_seconds=lease_seconds,
         )
         if is_allowed:
+            rig.template = (await sandbox.build(label=sandbox.setup)).id
             # A warm box that an earlier call bound can still reach the run's rig without the
             # tool. The rig thus lives on for this call.
             await rig._renew()
-            try:
-                yield server, secret, rig
-            finally:
-                # From here on the tool refuses the key.
-                await get_client().delete(rig.record_key)
-        else:
+        try:
             yield server, secret, rig
+        finally:
+            # From here on the tool refuses the key.
+            await get_client().delete(rig.record_key)
 
     @classmethod
     async def get_for_key(cls, key_prefix: str) -> "AgentRig":
