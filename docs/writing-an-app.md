@@ -2957,6 +2957,10 @@ services of the apps that the installation enables and the Service files.
   reads it as empty.
 - No step has the name of a value of its workflow: an input, an output or a
   field of the record.
+- No `needs` of a step reads through more than one link: `product.profile`
+  and never `product.owner.name`.
+- No output of a workflow has a `value`. A step gives the value, and the
+  output of the workflow names it.
 - An output with only a name has the name of a field of the record, or of a
   typed output that a step, its instruction or its Step file gives. An output
   is typed when it has a `type`, `choices`, `fields` or a `value`.
@@ -3144,10 +3148,50 @@ start leaves out is empty: a `default` fills only the start action.
 `Workflow.start()` takes the inputs as one mapping, so an input can take any
 name, such as `subject`.
 
-A run goes through the steps of its workflow from the top. Druks runs only the
-`run` steps yet. A step with `instruction`, `ask` or `uses`, or with only
-`value` outputs, fails the run, and the failure names the step. A `run` step
-with `secrets`, `needs` or an output with a `value` fails the run too.
+A run goes through the steps of its workflow from the top. Druks runs a `run`
+step and a step with only `value` outputs. A step with `instruction`, `ask` or
+`uses` fails the run yet, and the failure names the step. A step with `secrets`
+fails the run too.
+
+A step with `needs` runs only when each value that it names has a value. Druks
+reads each name as a value of the run, or else as a field of the record, also
+through one link, such as `product.profile`. When the run and the record both
+have a value for the name, the value of the run counts. A need is empty when it has no
+value, or holds an empty text, an empty list or `false`. The number 0 is a
+value, and a need that names `started_at` or `since` is never empty, because
+Druks gives them to each run. Druks skips a step with one empty need: the step starts no box and
+writes nothing, and the feed of the row shows a "Step skipped" line with the
+name of the step. The steps below still run, and the run has no answer of the
+skipped step: a template reads such an output as empty, and the JSON of a
+script does not hold its name.
+
+Druks fills an output that has a `value` itself, before the box of the step
+starts. The template reads `record` and `workflow`, as the JSON below holds
+them, so it reads the answers of the steps above and not those of its own
+step. No box exists then, so a `value` reads `workspace` as empty. An output with a `value` and no `type` is a `text`. What the output
+takes depends on its type:
+
+```yaml
+steps:
+  - name: total
+    outputs:
+      - {name: price, type: text, value: "{{ workflow.amount }} {{ workflow.currency | upper }}"}
+      - {name: stars, type: number, value: "{{ workflow.amount }}"}
+      - {name: labels, type: text, many: true, value: "{{ workflow.tags }}"}
+```
+
+- An output of the type `number`, `boolean` or `time`, a `many` output and an
+  output with `fields` keep the type of the expression. `stars` is a number and
+  `labels` is a list. A text that reads as a number or a list becomes one
+  there: the text `12` is the number 12.
+- An output of each other type takes the text that the template gives. A null
+  and a missing value read as an empty text there.
+
+Druks checks a filled value as it checks an answer of a script. A value that
+does not fit fails the run, and the failure names the step and the output. An
+value that is null, missing or an empty text fills nothing: the run fails when
+the output is not `optional`. A
+filled value goes where an answer goes.
 
 A `run` step runs its script in a box of its own: with `bash`, or with
 `python3` when `shell` is `python`. Nothing on disk passes from one step to the
@@ -3167,7 +3211,8 @@ next. The script reads one JSON object on stdin:
 - `workflow` holds the inputs of the run and the answers of the steps above it,
   by name.
 
-The script prints one JSON object with the `outputs` of the step, and writes
+The script prints one JSON object with the `outputs` of the step that have no
+`value`, and writes
 each other line to stderr. Druks checks the answer: each name, each type and
 each limit. An output that the script leaves out fails the run, unless the
 output is `optional`. A step with no `outputs` can print nothing. Each answer
@@ -3185,8 +3230,9 @@ fit them. The failure holds the end of stderr, and the step writes no field. The
 a step is 10 minutes.
 
 Each step is one checkpoint of the run, `<kind>.step.<name>`. A recovered run
-does not run a finished step again. A step that was running when Druks stopped
-runs again, in a new box. When the last step ends, the run returns the
+does not run a finished step again, and a step that the run skipped stays
+skipped, also when its need has a value by then. A step that was running when
+Druks stopped runs again, in a new box, so write a script that can run twice. When the last step ends, the run returns the
 `outputs` of the workflow that the run wrote. When a chat started the run,
 Druks gives that result to the agent of the chat.
 

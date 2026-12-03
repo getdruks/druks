@@ -10,14 +10,28 @@ from jinja2 import (
     Template,
     Undefined,
 )
+from jinja2.nativetypes import NativeEnvironment
 from jinja2.sandbox import ImmutableSandboxedEnvironment
 
 from druks.apps.fetcher import fetch_file
 from druks.registry import iter_apps
 
 
+class TypedEnvironment(ImmutableSandboxedEnvironment, NativeEnvironment):
+    """The sandbox of the prompts, in the mode of Jinja that keeps the type of an
+    expression: ``{{ workflow.count }}`` gives a number and not its text."""
+
+
+def _read_null_as_empty(value):
+    # 0 and False are values, and a text shows them.
+    # ast-grep-ignore: rule-2
+    return "" if value is None else value
+
+
 @functools.cache
-def _environment(undefined: type[Undefined] = StrictUndefined) -> Environment:
+def _environment(
+    undefined: type[Undefined] = StrictUndefined, *, is_typed: bool = False
+) -> Environment:
     # One Jinja environment over every installed app's own ``templates`` root,
     # each mounted under the app's name: ``software_factory/build/implement.md`` is
     # ``build/implement.md`` inside software_factory's package, so nothing repeats the app in
@@ -31,10 +45,14 @@ def _environment(undefined: type[Undefined] = StrictUndefined) -> Environment:
     # so the sandbox is invisible to them.
     # ``enable_async``: attribute reads that return coroutines (the async
     # ``workflow.subject``) are awaited during render.
-    return ImmutableSandboxedEnvironment(
+    # A text that a manifest file writes reads a null as empty, as it reads a value that
+    # the call does not give. The typed mode keeps a null.
+    is_lenient_text = undefined is Undefined and not is_typed
+    return (TypedEnvironment if is_typed else ImmutableSandboxedEnvironment)(
         loader=PrefixLoader(_app_template_roots()),
         autoescape=False,
         undefined=undefined,
+        finalize=_read_null_as_empty if is_lenient_text else None,
         keep_trailing_newline=True,
         trim_blocks=True,
         lstrip_blocks=True,
@@ -72,11 +90,12 @@ async def get_template(name: str, *, repo: str | None) -> Template:
     return _environment().get_template(name)
 
 
-def get_text_template(text: str) -> Template:
-    """The template of a prompt that a manifest file writes in place. A value that the
-    call does not give reads as empty, because the steps that share one prompt give
-    different values."""
-    return _environment(Undefined).from_string(text)
+def get_text_template(text: str, *, is_typed: bool = False) -> Template:
+    """The template of a prompt or a value that a manifest file writes in place. A value
+    that the call does not give reads as empty, and so does a null, because the steps that
+    share one prompt give different values. With ``is_typed``, the template of one
+    expression gives the value of the expression with its type, and not a text."""
+    return _environment(Undefined, is_typed=is_typed).from_string(text)
 
 
 async def render_prompt(
