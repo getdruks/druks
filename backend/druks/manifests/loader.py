@@ -332,10 +332,12 @@ def declare_workflow(
 ) -> None:
     """Make the ``Workflow`` class of one workflow of a manifest file, with
     ``attributes`` in its body. Its input model holds the inputs of the file. An
-    optional input that a start leaves out is empty: a ``default`` fills only the Start
-    form and the start tool of an agent. Druks runs no kind of step yet, so a run fails
-    at its first step."""
+    optional input that a start leaves out is empty: a ``default`` fills only the start
+    action. An input named like a field of the record is never required, because the
+    row has that field. Druks runs no kind of step yet, so a run fails at its first
+    step."""
     fields = records[workflow.record].fields if workflow.record else []
+    field_names = {field.name for field in fields}
 
     async def run_multistep(self, **inputs) -> None:
         for step in self.steps:
@@ -347,7 +349,10 @@ def declare_workflow(
     inputs = {}
     for entry in workflow.inputs:
         python_type = value_type(schemas.find_declaration(entry, fields), records)
-        inputs[entry.name] = (python_type | None, None) if entry.optional else (python_type, ...)
+        if entry.optional or entry.name in field_names:
+            inputs[entry.name] = (python_type | None, None)
+        else:
+            inputs[entry.name] = (python_type, ...)
     type(
         workflow.name,
         (Workflow,),
