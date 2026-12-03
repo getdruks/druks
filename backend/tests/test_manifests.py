@@ -481,6 +481,12 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
         ),
         (
             "peer-tracker.yaml",
+            lambda manifest: manifest["workflows"][0]["needs"].append("brief.goal"),
+            "workflows.0.needs",
+            "'brief.goal' names a value that no input and no field gives",
+        ),
+        (
+            "peer-tracker.yaml",
             lambda manifest: step(manifest, "review").update(ask=["url"]),
             "workflows.0.steps.2.ask",
             "'url' names a value that no input, field or earlier output gives",
