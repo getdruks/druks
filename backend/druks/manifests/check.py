@@ -15,7 +15,7 @@ import yaml
 from croniter import croniter
 from jinja2 import meta, nodes
 
-from druks.apps.base import RESERVED_SEGMENTS
+from druks.apps.base import RESERVED_NAMES, RESERVED_SEGMENTS
 from druks.models import snake_name
 from druks.registry import event_fields, service_registry
 
@@ -358,6 +358,12 @@ class Installation:
                 yield key, f"Line {line}: {tool} {code}: {finding['message']}"
 
     def check_app(self, app):
+        if app.name in RESERVED_NAMES:
+            yield (
+                "name",
+                f"An app cannot take the name '{app.name}'. Druks keeps that name for "
+                "its own routes. Give the app another name.",
+            )
         if app.python:
             # Python finds a top-level package and lists its modules without importing
             # it, so the check runs no code of the app.

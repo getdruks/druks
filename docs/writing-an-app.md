@@ -86,7 +86,8 @@ package use underscores. Its `pyproject.toml` contains:
 night_watch = "druks_night_watch.app:NightWatch"
 ```
 
-The app name must match `[a-z][a-z0-9_]*`. The command also accepts the
+The app name must match `[a-z][a-z0-9_]*`, and it cannot be `workflows`: Druks
+serves `/api/workflows` itself. The command also accepts the
 hyphenated spelling and converts it. The name becomes the API namespace, the table
 prefix, the suffix of the migration version table, and the settings namespace. The install of
 the distribution is the registration:
@@ -2934,6 +2935,8 @@ services of the apps that the installation enables and the Service files.
   input. For an input named like a field, they are those of the field. A
   number is not a text, such as `"3"`. A time is a text, such as
   `"2026-12-02T10:00:00Z"`.
+- An app does not take the name `workflows`. Druks keeps that name for its
+  own routes.
 - A record does not take a reserved name: `transcripts`, `pages`, `uploads`
   or `actions`, in any case. Druks keeps these names for its own routes of
   each app. A record also does not take the name of a service, because a
@@ -2990,6 +2993,17 @@ workflow with the kind of the file name, such as `osv-scan-dependencies`, and
 each of its instructions with the id `<file name>.<name>`. Every account can
 use the workflow and open its runs, agent calls and artifacts. No team rule of
 an app applies to it. Settings and the dashboard do not list them yet.
+
+A Workflow file that runs `onDemand` has one start action, and a Workflow file
+with no `onDemand` has none. The action is the route
+`POST /api/workflows/<file name>/start`. The tool is `start_<file name>`, with
+each hyphen as an underscore, such as `start_osv_scan_dependencies`. The text
+of the tool is the `description` of the file, or else "Start
+osv-scan-dependencies.", and then the names of the inputs. Each account that
+is signed in can call the route and sees the tool. The run starts as that
+account, with no record. The body, the `default` of an input, the `needs` and
+the answer are those of the start of a workflow of an App file with no
+record, which this section describes below.
 
 A Service file belongs to the installation too. Druks makes a service with the
 slug of its `name`, and with its `host` and its `description`:

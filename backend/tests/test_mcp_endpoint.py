@@ -1077,3 +1077,55 @@ async def test_an_app_file_gives_its_action_tools_to_the_accounts_that_can_use_t
         for name in ["vendor_tools_add_vendor", "vendor_tools_start_research_vendor"]
     } == {"How many plans to read."}
     assert "vendor_tools_add_vendor" not in hidden
+
+
+WORKFLOW_FILE = """
+apiVersion: druks/v1
+kind: Workflow
+name: {name}
+description: Scans the dependencies of a repository.
+runs:
+  onDemand: {on_demand}
+inputs:
+  - {{name: ecosystem, type: text, help: The registry of the packages.}}
+steps:
+  - {{name: scan, run: "true"}}
+"""
+
+
+async def test_each_account_sees_the_start_tool_of_an_on_demand_workflow_file(manifests, druks_db):
+    (manifests / "osv-scan-dependencies.yaml").write_text(
+        WORKFLOW_FILE.format(name="osv-scan-dependencies", on_demand="true")
+    )
+    (manifests / "osv-sort-findings.yaml").write_text(
+        WORKFLOW_FILE.format(name="osv-sort-findings", on_demand="false")
+    )
+    loader.load_installed_apps()
+    await Account.get_or_create(druks_db, "admin@example.com")
+    member = await Account.get_or_create(druks_db, "member@example.com")
+    _, token = await PersonalAccessToken.create(druks_db, account_id=member.id, name="m")
+    held: dict[str, object] = {}
+
+    @asynccontextmanager
+    async def lifespan(scope_app):
+        async with held["mcp"].lifespan(scope_app):
+            yield
+
+    api = FastAPI(lifespan=lifespan)
+    loader.load(api)
+    held["mcp"] = create_mcp_app(api)
+    api.router.routes.append(
+        Route("/mcp", held["mcp"], methods=["POST", "DELETE"], include_in_schema=False)
+    )
+
+    async with live(api), _client(api, token) as client:
+        tools = {tool.name: tool for tool in await client.list_tools()}
+
+    start = tools["start_osv_scan_dependencies"]
+    assert start.description == "Scans the dependencies of a repository. Inputs: ecosystem."
+    assert start.inputSchema["properties"]["ecosystem"]["description"] == (
+        "The registry of the packages."
+    )
+    assert [path for path in api.openapi()["paths"] if path.startswith("/api/workflows/")] == [
+        "/api/workflows/osv-scan-dependencies/start"
+    ]
