@@ -20,6 +20,7 @@ from druks.contrib.software_factory.workflows import PullRequestReview
 from druks.core.apis.github import GITHUB_AUTHORITY
 from druks.core.services import Github
 from druks.harnesses.exceptions import HarnessRateLimitError
+from druks.harnesses.providers import Provider
 from druks.prompts import render_prompt
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
@@ -106,6 +107,7 @@ async def test_a_review_that_meets_a_usage_limit_waits_and_finishes(
     monkeypatch.setattr(
         Instruction, "_run", AsyncMock(side_effect=[HarnessRateLimitError("quota"), report])
     )
+    monkeypatch.setattr(Provider, "poll_usage", AsyncMock())
     await connect_anthropic_subscription("dev@example.com")
     dev = await Account.get_or_create(druks_db, "dev@example.com")
     review, _ = _bind_instance(

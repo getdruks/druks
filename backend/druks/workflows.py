@@ -113,6 +113,7 @@ from druks.harnesses.exceptions import (
     HarnessSandboxProvisioningError,
     Retry,
 )
+from druks.harnesses.providers import get_provider
 from druks.models import StoredSubject, snake_name
 from druks.notifications.constants import RUN_FAILED_MESSAGE, STATUS_REASON
 from druks.notifications.models import Notification
@@ -2138,30 +2139,47 @@ class Instruction:
                 elif error.retry is Retry.QUOTA:
                     if has_retried_quota:
                         raise
-                    # Wait until the exhausted window of the provider resets. The latest usage
-                    # scrape gives the time.
+                    # Wait until the exhausted windows of the provider reset. A new usage scrape
+                    # gives the time.
                     quota = await DBOS.run_step_async(
                         StepOptions(name=f"{workflow.kind}.agent.{self.id}.retry_wait"),
                         _quota_retry_wait,
                         self,
                         workflow.account_id,
                         agent_id,
+                        _QUOTA_FALLBACK_WAIT_SECONDS,
                     )
                     # Druks does not wait for a reset that is too far in the future, such as
                     # the reset of an exhausted weekly window. The call fails immediately.
                     if quota["wait_seconds"] > _QUOTA_MAX_WAIT_SECONDS:
                         raise
-                    await set_run_phase("waiting_for_quota", ends_at=quota["resumes_at"])
-                    if workflow.conversation_id:
-                        await _post_to_chat(
-                            workflow.workflow_id,
-                            name="chat.report_quota_wait",
-                            post=partial(report_quota_wait, resumes_at=quota["resumes_at"]),
-                        )
                     # A wait that a switch ends does not use the retry.
                     has_retried_quota = await self._wait_out_quota(
                         workflow=workflow, quota=quota, agent_id=agent_id
                     )
+                    # A scrape can show capacity in the window that refused the call. Druks
+                    # reads the usage again after the wait, with no fallback wait. The patch
+                    # keeps the recorded steps of a run that passed this point without the
+                    # second scrape.
+                    if has_retried_quota and await DBOS.patch_async("quota_second_scrape"):
+                        next_quota = await DBOS.run_step_async(
+                            StepOptions(name=f"{workflow.kind}.agent.{self.id}.retry_wait"),
+                            _quota_retry_wait,
+                            self,
+                            workflow.account_id,
+                            agent_id,
+                            0,
+                        )
+                        # Both waits together have the limit of one wait.
+                        waits_until = quota["resumes_at"] + timedelta(
+                            seconds=_QUOTA_MAX_WAIT_SECONDS - quota["wait_seconds"]
+                        )
+                        if next_quota["resumes_at"] > waits_until:
+                            raise
+                        if next_quota["wait_seconds"]:
+                            has_retried_quota = await self._wait_out_quota(
+                                workflow=workflow, quota=next_quota, agent_id=agent_id
+                            )
                     if workflow.conversation_id:
                         await _post_to_chat(
                             workflow.workflow_id,
@@ -2187,8 +2205,15 @@ class Instruction:
                 return result
 
     async def _wait_out_quota(self, workflow, quota: dict, agent_id: str | None) -> bool:
-        """Sleep until the quota resets. When the agent switches to another account,
-        model, or billing, return False early."""
+        """Sleep until the quota resets, and show the run when that is. When the agent
+        switches to another account, model, or billing, return False early."""
+        await set_run_phase("waiting_for_quota", ends_at=quota["resumes_at"])
+        if workflow.conversation_id:
+            await _post_to_chat(
+                workflow.workflow_id,
+                name="chat.report_quota_wait",
+                post=partial(report_quota_wait, resumes_at=quota["resumes_at"]),
+            )
         wait_seconds = quota["wait_seconds"]
         while wait_seconds > 0:
             if not await workflow.sleep(
@@ -2596,26 +2621,40 @@ class Instruction:
 
 
 async def _quota_retry_wait(
-    instruction: Instruction, account_id: str | None, agent_id: str | None
+    instruction: Instruction,
+    account_id: str | None,
+    agent_id: str | None,
+    fallback_seconds: float,
 ) -> dict:
-    # It runs as its own step. A replay reuses the recorded wait and does not read the
-    # scrape again.
+    # It runs as its own step. A replay reuses the recorded wait. It does not ask the
+    # provider or read the scrape again.
     async with step_session() as session:
         config = await instruction._get_config(session, account_id=account_id, agent_id=agent_id)
         provider_id = config.model.partition("/")[0]
+        subscription = config.subscription
+        # The saved scrape can be older than the refused call, so Druks takes a new one. A
+        # scrape that fails has no percentages, and the newest parsed one then gives the wait.
+        if subscription:
+            provider = get_provider(provider_id)
+            if provider.has_usage(subscription):
+                await provider.poll_usage(session, subscription)
         scrape = await UsageScrape.latest_for(
-            session, provider_id=provider_id, account_id=config.charged_account_id
+            session,
+            provider_id=provider_id,
+            account_id=config.charged_account_id,
+            parsed_only=True,
         )
     now = datetime.now(UTC)
     # With no scrape yet, or no exhausted window that resets after the current time, the wait
-    # is a fixed half hour.
-    wait_seconds = _QUOTA_FALLBACK_WAIT_SECONDS
+    # is ``fallback_seconds``.
+    wait_seconds = fallback_seconds
     if scrape:
-        reset = scrape.soonest_reset_after(now, exhausted_only=True)
+        reset = scrape.last_exhausted_reset_after(now)
         if reset:
             wait_seconds = (reset - now).total_seconds()
     # Druks adds jitter, so that the reset of one window does not wake every run at the same time.
-    wait_seconds += random.uniform(60, 120)
+    if wait_seconds:
+        wait_seconds += random.uniform(60, 120)
     return {
         "model": config.model,
         "billing": config.billing,

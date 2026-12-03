@@ -1147,13 +1147,18 @@ while values stay unchanged. An exhausted window waits for its reset unless an
 agent call finishes on the subscription. Manual refresh keeps a 60-second
 minimum between polls.
 
-An agent call that hits a usage limit waits for the exhausted window's reset, up
-to six hours, and then retries once. A reset more than six hours away fails the
-call with no wait. If the latest usage reading shows no exhausted window, the
-wait is half an hour. If you sign in to another account for the agent's
-provider during the wait, the call retries at once. A change to the agent's
-model or billing during the wait does the same. If the new account is also
-limited, the call waits once more, for that account's reset.
+An agent call that hits a usage limit takes a new usage reading and waits for
+the exhausted window's reset, up to six hours. It then retries once. With more
+than one exhausted window, the call waits for the last reset. A reset more than
+six hours away fails the call with no wait. If the reading shows no exhausted
+window, the wait is half an hour. If the new reading fails, the last good
+reading gives the wait. Before the retry, the call takes one more reading. If
+that reading shows an exhausted window, the call waits for its reset first. The
+two waits together stay inside the six hours, or the call fails. If you sign in
+to another account for the agent's provider during the wait, the call retries at
+once. A change to the agent's model or billing during the wait does the same. If
+the new account is also limited, the call waits once more, for that account's
+reset.
 
 The `claude` and `codex` CLIs run on their own vendor's subscription or key.
 `opencode` and `pi` run on an API key only, for Anthropic or OpenAI. OpenCode
