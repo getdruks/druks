@@ -1,5 +1,6 @@
 import json
 import re
+import shutil
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -1023,11 +1024,12 @@ async def test_a_schedule_whose_call_cannot_reach_druks_says_why(account, druks_
 
 
 async def test_an_app_file_gives_its_action_tools_to_the_accounts_that_can_use_the_app(
-    manifests, druks_db
+    manifests, druks_db, declared_services
 ):
     # Each test takes an app name of its own, because Python keeps a class after the test.
     vendors = (Path(__file__).parent / "vendor-review.yaml").read_text()
     (manifests / "vendor-tools.yaml").write_text(vendors.replace("vendor_review", "vendor_tools"))
+    shutil.copy(Path(__file__).parent / "resend.yaml", manifests)
     loader.load_installed_apps()
     admin = await Account.get_or_create(druks_db, "admin@example.com")
     member = await Account.get_or_create(druks_db, "member@example.com")

@@ -1105,6 +1105,19 @@ def test_a_service_file_is_a_service_with_a_secret_field_on_its_card(manifests, 
     ]
 
 
+def test_a_fact_of_a_service_file_is_a_text_field_on_its_card(manifests, declared_services):
+    fact = "facts:\n  - name: domain\n    label: Sending domain\n"
+    (manifests / "resend.yaml").write_text(SERVICE_FILE + fact)
+
+    loader.load_installed_apps()
+
+    fields = service_registry.get("resend").connect_fields()
+    assert [(field["name"], field["label"], field["type"]) for field in fields] == [
+        ("api_key", "API key", "secret"),
+        ("domain", "Sending domain", "str"),
+    ]
+
+
 async def test_an_admin_connects_a_service_file_on_its_card(
     manifests, declared_services, druks_client
 ):
@@ -1245,8 +1258,9 @@ workflows:
 """
 
 
-def test_druks_loads_an_app_file_with_each_shape_of_the_format(manifests):
+def test_druks_loads_an_app_file_with_each_shape_of_the_format(manifests, declared_services):
     shutil.copy(Path(__file__).parent / "vendor-review.yaml", manifests)
+    shutil.copy(Path(__file__).parent / "resend.yaml", manifests)
 
     loader.load_installed_apps()
 
@@ -1551,10 +1565,13 @@ def mount_app_files(account=None) -> FastAPI:
     return api
 
 
-async def test_an_add_makes_one_row_and_a_second_add_of_its_key_is_refused(manifests, druks_db):
+async def test_an_add_makes_one_row_and_a_second_add_of_its_key_is_refused(
+    manifests, druks_db, declared_services
+):
     # Each test takes an app name of its own, because Python keeps a class after the test.
     vendors = (Path(__file__).parent / "vendor-review.yaml").read_text()
     (manifests / "vendor-adds.yaml").write_text(vendors.replace("vendor_review", "vendor_adds"))
+    shutil.copy(Path(__file__).parent / "resend.yaml", manifests)
     loader.load_installed_apps()
     connection = await druks_db.connection()
     await connection.run_sync(change_file_tables)
