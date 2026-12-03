@@ -66,7 +66,7 @@ class Schedule(Base, Uuid7Pk, SoftDelete):
     ) -> "Schedule":
         cls._check_tool(tool, tool_names)
         cls._check_cron(cron)
-        if not await Conversation.get_or_none(session, conversation_id, for_share=True):
+        if not (await Conversation.get_locked(session, conversation_id)).is_active:
             raise ValidationError(
                 "The conversation was deleted. Create a schedule in another chat."
             )

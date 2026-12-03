@@ -163,10 +163,8 @@ async def get_action_request(
         raise UnknownTokenError()
     conversation = None
     if notification.conversation_id:
-        conversation = await Conversation.get_or_none(
-            session, notification.conversation_id, for_share=True
-        )
-        if not conversation:
+        conversation = await Conversation.get_locked(session, notification.conversation_id)
+        if not conversation.is_active:
             raise AnswerNotAllowedError(
                 "This agent was deleted. Start a new chat with another agent."
             )
@@ -266,8 +264,8 @@ async def validate_in_app_answer(
         if not (account and run.is_answerable_by(account)):
             raise AnswerNotAllowedError(APPROVER_ONLY_MESSAGE.format(approver=approver))
     elif run.conversation_id:
-        conversation = await Conversation.get_or_none(session, run.conversation_id)
-        if not conversation or not conversation.is_answerable_by(account_id):
+        conversation = await session.get(Conversation, run.conversation_id)
+        if not conversation.is_answerable_by(account_id):
             raise AnswerNotAllowedError(
                 "Only the admin of the number that started this run can answer it. Ask that "
                 "admin to answer it."
@@ -346,10 +344,8 @@ async def respond_to_notification(
         raise UnknownTokenError()
     conversation = None
     if notification.conversation_id:
-        conversation = await Conversation.get_or_none(
-            session, notification.conversation_id, for_share=True
-        )
-        if not conversation:
+        conversation = await Conversation.get_locked(session, notification.conversation_id)
+        if not conversation.is_active:
             raise AnswerNotAllowedError(
                 "This agent was deleted. Start a new chat with another agent."
             )
