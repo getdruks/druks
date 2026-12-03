@@ -65,10 +65,8 @@ async def stream_conversation(websocket: WebSocket, conversation_id: str, accoun
                     if not conversation:
                         await websocket.close(code=1008)
                         return
-                    await session.refresh(conversation, ["cost_usd"])
-                    if conversation.is_active:
-                        await session.refresh(conversation, ["messages"])
-                    snapshot = ConversationDetailResponse.from_conversation(conversation)
+                    await session.refresh(conversation, ["cost_usd", "messages"])
+                    snapshot = ConversationDetailResponse.model_validate(conversation)
                     await session.commit()
                 await websocket.send_json({"type": "snapshot", **jsonable_encoder(snapshot)})
             else:

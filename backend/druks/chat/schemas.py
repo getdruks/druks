@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import TYPE_CHECKING, Annotated
+from typing import Annotated
 
 from pydantic import AliasPath, BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
@@ -8,9 +8,6 @@ from druks.ui.blocks import Block, FileSummary, Stack
 from druks.ui.fields import Field as FormField
 
 from . import enums
-
-if TYPE_CHECKING:
-    from .models import Conversation
 
 
 class AutomationResponse(Schema):
@@ -100,15 +97,6 @@ class ConversationDetailResponse(ConversationResponse):
     deleted_at: datetime | None
     cost_usd: float
     messages: list[MessageResponse]
-
-    @classmethod
-    def from_conversation(cls, conversation: "Conversation") -> "ConversationDetailResponse":
-        return cls(
-            **ConversationResponse.model_validate(conversation).model_dump(),
-            deleted_at=conversation.deleted_at,
-            cost_usd=conversation.cost_usd,
-            messages=conversation.messages if conversation.is_active else [],
-        )
 
 
 class RunStatusResponse(Schema):
