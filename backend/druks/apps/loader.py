@@ -7,7 +7,7 @@ from druks import models, registry
 from druks.apps import App
 from druks.manifests.check import check_manifests
 from druks.manifests.exceptions import ManifestError
-from druks.settings import get_settings
+from druks.settings import get_settings, list_disabled_apps
 
 from . import exceptions
 from .settings import field_kind
@@ -38,7 +38,7 @@ def load_installed_apps() -> None:
     settings = get_settings()
     tables = settings.apps
     entries = entry_points(group=_GROUP)
-    disabled = settings.disabled_apps
+    disabled = list_disabled_apps()
     registry.app_registry.clear()
     registry.workflow_registry.clear()
     registry.instruction_registry.clear()
