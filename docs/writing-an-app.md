@@ -3118,8 +3118,9 @@ Druks makes one workflow for each workflow of the file, with the kind
 `<app>.<name>`. A workflow with a `record` is about that record, and the app
 lists the record as a subject. The inputs of a start are the `inputs` of the
 workflow, with the types and the limits of the table above. An input that is
-not `optional` is required. An optional input that a start leaves out is
-empty: a `default` fills only the Start form and the start tool of an agent.
+not `optional` is required, except an input named like a field of the record:
+the row has that field. An optional input that a
+start leaves out is empty: a `default` fills only the start action.
 `Workflow.start()` takes the inputs as one mapping, so an input can take any
 name, such as `subject`. Druks cannot run a step yet: a run fails at its first
 step, and the failure names the step.
@@ -3154,7 +3155,8 @@ with the record name in snake case, and the tool `<app>_add_<record>` for
 agents. The text of the tool is "Add a Vendor." and then the `description` of
 the record. Each account that can use the app can add a row. A record with
 `saves` has no add action, because only its events add rows. A record with a
-field typed with a service has no action: no add, no edit, and no remove. A
+field typed with a service has no action: no add, no edit, no remove, and no
+start of a workflow on it. A
 record that lists such a record, at any level, has no remove, because the
 remove would delete those rows too.
 
@@ -3164,7 +3166,8 @@ above. An input that one of these workflows requires is required. An input
 that the call leaves out takes its `default`, or else stays empty. An input
 named like a field gives the value of that field. Druks checks each other
 input and does not keep it. An input that holds rows of a record is not in the
-add.
+add. The `help` of an input, or else of the field that gives its type, is the
+description of its argument in the tool.
 
 The value of a field that links to a record is the key of one row of that
 record. When the record lists this record in a `many` field, the new row also
@@ -3203,6 +3206,41 @@ deletes with it: the rows that the row lists, and the rows that they list. Then
 it deletes the row, and Postgres empties each link to it. DBOS cancels a run at
 once, outside the transaction of the delete, so a run stays cancelled when the
 delete fails. The remove answers 204.
+
+Druks makes one start action for each workflow that runs `onDemand`. A
+workflow with no `onDemand` has no start. For a workflow on a record, the
+action is the route
+`POST /api/<app>/actions/records/<record>/<row_id>/workflows/<workflow>/start`,
+and the run works on that row. For a workflow with no record, it is
+`POST /api/<app>/actions/workflows/<workflow>/start`. The tool is
+`<app>_start_<workflow>`, with the text "Start research_vendor on a Vendor."
+and then the names of the inputs: "Inputs: subject, from, count, brief." Each
+account that can use the app can start the workflow, and the run starts as that
+account.
+
+The body holds the inputs of the workflow, as in the add. An input that the
+call leaves out takes its `default`, or else stays empty. A start that requires
+no input takes no body. An input named like a field of the record is never
+required and takes no `default`: the row has that field. The start does not
+write an input to the row. A link input takes a key, and a key that names no
+row or more than one row is a 422.
+
+Before the start, Druks reads each name of `needs`: the input of the call, or
+else the field of the row. A name with a dot, such as `product.profile`, goes
+through the link that the call gives, or else through the link of the row. A
+value is empty when it is null, an empty text or an empty list; `false` and `0`
+are values. A `many` field that lists a record is empty when it lists no row.
+When a name is empty, the start is a 422 that names each empty one, and no run
+starts. Druks gives `started_at` and `since` to the run, so the start does not
+read them. An `id` that names no row is a 404.
+
+A row has at most one live run of a workflow. A start on a row with a live run
+answers that run and starts no second one. The start answers 202 with the id of
+the run:
+
+```json
+"0193f1d2-7c4e-7a10-9b5e-3f2a1c8d9e01"
+```
 
 `druks init-db` makes and changes these tables. An App file has no migration
 files: the command compares the tables in the database with each enabled App
