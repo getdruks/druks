@@ -388,39 +388,8 @@ class CodexHarness(Harness):
     default_model = "openai/gpt-5.5"
     command = "codex"
     adapter_command = ("/opt/druks-chat/node_modules/.bin/codex-acp",)
+    reply_command = (command, "exec", "--skip-git-repo-check")
     skills_folder = ".codex/skills"
-
-    @classmethod
-    def reply_command(
-        cls, prompt: str, *, model: str = "", identity: dict | None = None
-    ) -> list[str]:
-        command = [cls.command, "exec", "--skip-git-repo-check"]
-        if model:
-            command += ["--model", model.partition("/")[2]]
-        # ast-grep-ignore: rule-2 -- None keeps the login; an empty identity writes API-key auth.
-        if identity is not None:
-            command = [
-                "sh",
-                "-c",
-                f'{cls.write_login(identity)}exec "$@"',
-                "codex-reply",
-                *command,
-            ]
-        return [*command, prompt]
-
-    @staticmethod
-    def write_login(identity: dict) -> str:
-        login = (
-            _auth_file(identity)
-            if identity
-            else json.dumps({"auth_mode": "apikey", "OPENAI_API_KEY": "${CODEX_API_KEY}"})
-        )
-        login = login.replace('"', '\\"')
-        return (
-            'mkdir -p "$HOME/.codex" && '
-            f'printf %s "{login}" > "$HOME/.codex/auth.json" && '
-            'chmod 600 "$HOME/.codex/auth.json" && '
-        )
 
     @classmethod
     def get_token_cost(cls, usage: dict, *, before: dict) -> float:
@@ -571,7 +540,12 @@ class CodexHarness(Harness):
         # the placeholder to the box only, so the box fills the file itself.
         login = ""
         if identity:
-            login = self.write_login(identity)
+            auth_file = _auth_file(identity).replace('"', '\\"')
+            login = (
+                'mkdir -p "$HOME/.codex" && '
+                f'printf %s "{auth_file}" > "$HOME/.codex/auth.json" && '
+                'chmod 600 "$HOME/.codex/auth.json" && '
+            )
         # Codex runs against its real ``~/.codex`` because CODEX_HOME re-homes
         # all home-resolved state: auth, skills, and future features. A marker
         # file plus ``-newer`` identifies the session JSONL. A subagent writes

@@ -1498,6 +1498,7 @@ async def test_subject_reaches_body_and_result_rides_finished_event(runtime):
         ).scalar_one()
 
     assert finished.payload["result"] == {"action": "ok"}
+    assert await DBOS.get_result_async(workflow_id) == Decision(action="ok")
 
 
 async def test_registry_rejects_duplicate_key(runtime):

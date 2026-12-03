@@ -1,10 +1,8 @@
-import json
 from collections.abc import Sequence
 from datetime import datetime
 from typing import Self
 
 import sqlalchemy
-from pydantic import ValidationError as OutputValidationError
 from sqlalchemy import ForeignKey, func, literal, select, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,12 +10,9 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
-from druks.agents.constants import DRAFT_PROMPT, PICTURE_CONTENT_TYPES, PRIVATE_AGENT_MESSAGE
+from druks.agents.constants import PICTURE_CONTENT_TYPES, PRIVATE_AGENT_MESSAGE
 from druks.agents.enums import AgentKind
-from druks.agents.schemas import AgentDraft
-from druks.chat import service as chat_service
 from druks.chat.enums import ConversationKind, MessageRole
-from druks.chat.exceptions import ChatError
 from druks.chat.models import Conversation, Message
 from druks.core.models import SoftDelete, Uuid7Pk
 from druks.durable.enums import ACTIVE_STATES, RunState
@@ -26,8 +21,7 @@ from druks.exceptions import ObjectNotFound, PermissionDenied, ValidationError
 from druks.files import File, FileField
 from druks.files.models import FileRecord
 from druks.harnesses.config import AgentConfig, build_config, check_config
-from druks.harnesses.exceptions import AgentConfigError, HarnessError, HarnessNotConnectedError
-from druks.harnesses.models import ProviderCatalog
+from druks.harnesses.exceptions import AgentConfigError, HarnessNotConnectedError
 from druks.harnesses.providers import provider_label
 from druks.harnesses.registry import get_harnesses
 from druks.models import Model
@@ -224,105 +218,6 @@ class Agent(Model, Uuid7Pk, SoftDelete):
                 if schedule.account_id != owner_id:
                     await schedule.delete()
         await session.flush()
-
-    @classmethod
-    async def from_prompt(
-        cls,
-        session: AsyncSession,
-        account: Account,
-        prompt: str,
-        *,
-        harness: str,
-        model: str,
-        is_private: bool,
-    ) -> "Agent":
-        """A draft that the account's Chat model writes from the prompt. Druks does not
-        save it. The draft names only enabled skills, and a harness, model and access
-        that can run. A choice that cannot run becomes the given one, or else the first
-        that can."""
-        choices = []
-        for catalog in await ProviderCatalog.list_all(session):
-            if not catalog.models:
-                continue
-            for installed_harness in get_harnesses():
-                for private_access in (True, False):
-                    candidate = cls(
-                        harness=installed_harness.name,
-                        model=catalog.models[0]["id"],
-                        is_private=private_access,
-                        owner_id=account.id,
-                    )
-                    try:
-                        await cls.check_harness(
-                            session, candidate.harness, candidate.model, private_access
-                        )
-                        await candidate.get_config(session)
-                    except (HarnessError, ValidationError):
-                        continue
-                    choices.extend(
-                        {
-                            "harness": installed_harness.name,
-                            "model": catalog_model["id"],
-                            "isPrivate": private_access,
-                        }
-                        for catalog_model in catalog.models
-                    )
-        if not choices:
-            raise ValidationError(
-                "No model can run this agent. Connect a subscription or add a shared API key "
-                "in Settings → Providers."
-            )
-        skills = [
-            {"name": skill.name, "description": skill.description}
-            for skill in await Skill.list_enabled(session)
-        ]
-        try:
-            reply = await chat_service.get_reply(
-                session,
-                account.id,
-                DRAFT_PROMPT.format(
-                    skills=json.dumps(skills),
-                    choices=json.dumps(choices),
-                    prompt=json.dumps(prompt),
-                ),
-            )
-        except ChatError as error:
-            raise ValidationError(f"Could not draft the agent: {error}") from error
-        # A model can write prose around the object, so each brace is a candidate start.
-        decoder = json.JSONDecoder()
-        draft_fields = {field.alias or name for name, field in AgentDraft.model_fields.items()}
-        for start in (index for index, character in enumerate(reply) if character == "{"):
-            try:
-                values, _ = decoder.raw_decode(reply, start)
-            except json.JSONDecodeError:
-                continue
-            if draft_fields <= values.keys():
-                break
-        else:
-            raise ValidationError("The model returned an invalid draft. Try again.")
-        try:
-            draft = AgentDraft.model_validate(values)
-        except OutputValidationError as error:
-            raise ValidationError("The model returned an invalid draft. Try again.") from error
-        choice = {"harness": draft.harness, "model": draft.model, "isPrivate": draft.is_private}
-        if choice not in choices:
-            given = {"harness": harness, "model": model, "isPrivate": is_private}
-            choice = given if given in choices else choices[0]
-        await cls.check_harness(session, choice["harness"], choice["model"], choice["isPrivate"])
-        enabled = {skill["name"] for skill in skills}
-        return cls(
-            kind=AgentKind.DRAFT,
-            owner_id=account.id,
-            name=draft.name,
-            description=draft.description,
-            instructions=draft.instructions,
-            skills=await cls.get_skills(
-                session, [name for name in draft.skills if name in enabled]
-            ),
-            harness=choice["harness"],
-            model=choice["model"],
-            is_private=choice["isPrivate"],
-        )
 
     @classmethod
     async def get_preview(
