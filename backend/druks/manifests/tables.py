@@ -14,7 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from druks.apps import App
 from druks.models import Base
 from druks.registry import iter_apps
-from druks.settings import get_settings
+from druks.settings import list_disabled_apps
 
 from .exceptions import TableChangeError, TableMismatchError
 
@@ -89,7 +89,7 @@ def list_table_changes(
     records = get_records(app)
     in_database = set(inspect(connection).get_table_names())
     # A turned-off app keeps its tables, so its prefix counts too.
-    names = {other.name for other in iter_apps()} | get_settings().disabled_apps
+    names = {other.name for other in iter_apps()} | list_disabled_apps()
     prefixes = [f"{name}_" for name in names]
     kept = []
     for table in sorted(in_database):
