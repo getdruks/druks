@@ -14,16 +14,18 @@ from conftest import (
     FORM_TEXT,
     IDENTITY_HEADER,
     connect_anthropic_subscription,
+    connect_provider,
     connect_service,
     header_app,
     installation_key,
+    make_jwt,
     read_model_card,
     set_endpoint,
 )
 from dbos import DBOS
 from druks import ui
 from druks.accounts.context import current_conversation_id
-from druks.accounts.enums import AccountKind
+from druks.accounts.enums import AccountKind, Role
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.agents.models import Agent
@@ -56,7 +58,7 @@ from druks.chat.exceptions import (
 )
 from druks.chat.forms import parse_fields
 from druks.chat.models import Conversation, Message
-from druks.chat.workflows import RunInstruction
+from druks.chat.workflows import RunInstruction, poll_sign_in
 from druks.contrib.software_factory.app import SoftwareFactory
 from druks.database import get_session, session_scope
 from druks.durable.constants import NOTIFICATIONS_QUEUE, TASK_QUEUE
@@ -67,6 +69,7 @@ from druks.files.models import FileRecord
 from druks.harnesses import providers
 from druks.harnesses.claude import ClaudeHarness
 from druks.harnesses.codex import CodexHarness
+from druks.harnesses.datastructures import CompletedConnect
 from druks.harnesses.opencode import OpenCodeHarness
 from druks.harnesses.providers import AnthropicProvider, OpenAiProvider
 from druks.mcp.enums import Credential, Toolkit
@@ -2520,6 +2523,11 @@ async def test_the_model_card_offers_only_what_gives_the_chat_bot_a_credential(d
     async with asgi_client(header_app(tmp_path)) as client:
         admin = await read_model_card(client, "admin@example.com")
         member = await read_model_card(client, "member@example.com")
+        await client.get("/api/auth/me", headers={IDENTITY_HEADER: "lead@example.com"})
+        lead = await Account.get_for_username(druks_db, "lead@example.com")
+        await lead.set_role(Role.ADMIN)
+        await druks_db.commit()
+        admin_teammate = await read_model_card(client, "lead@example.com")
         await connect_anthropic_subscription("member@example.com")
         held = await read_model_card(client, "member@example.com")
         await SettingsOverride.set_agent_billing(druks_db, Chat.bot.id, "api_key")
@@ -2543,11 +2551,14 @@ async def test_the_model_card_offers_only_what_gives_the_chat_bot_a_credential(d
     [provider, key] = admin["cards"][2]["controls"][0]["fields"]
     assert [option["value"] for option in provider["options"]] == ["anthropic", "openai"]
     assert (key["field"], key["name"]) == ("secret", "key")
-    # The Chat Bot runs on a Claude plan, so a ChatGPT plan would not run it for a member.
-    assert (member["title"], get_offers(member)) == ("Your team runs on Claude", claude)
-    assert get_offers(held) == {"Your Claude plan": [("action", "Use this", "continue_onboarding")]}
-    # No connect of a member gives the Chat Bot the key that it runs on.
-    assert (keyless["block"], keyless["title"]) == ("callout", "No model yet")
+    # A teammate's own subscription runs their chats, whatever the Chat Bot runs on.
+    own_claude = {"Your Claude plan": claude["Claude"]}
+    own_chatgpt = {"Your ChatGPT plan": chatgpt["ChatGPT"]}
+    assert get_offers(member) == {**own_claude, **own_chatgpt}
+    assert get_offers(admin_teammate) == {**own_claude, **own_chatgpt, **add_key}
+    use_claude = {"Your Claude plan": [("action", "Use this", "continue_onboarding")]}
+    assert get_offers(held) == {**use_claude, **own_chatgpt}
+    assert get_offers(keyless) == {**use_claude, **own_chatgpt}
 
 
 @pytest.mark.parametrize(
@@ -2628,15 +2639,32 @@ async def test_a_person_whose_team_has_a_model_continues_from_the_card(
     await druks_db.commit()
     headers = {IDENTITY_HEADER: "member@example.com"}
     async with asgi_client(header_app(tmp_path)) as client:
+        # The member chose a ChatGPT subscription in Preferences before, and holds none.
+        await client.patch(
+            "/api/settings/personal", json={"chatSubscription": "openai"}, headers=headers
+        )
         offered = await read_model_card(client, "member@example.com")
-        response = await client.post("/api/chat/model/message", headers=headers)
+        [use_this] = offered["cards"][0]["controls"]
+        response = await client.post(
+            "/api/chat/model/message", json=use_this["arguments"], headers=headers
+        )
         chosen = await read_model_card(client, "member@example.com")
 
     assert response.status_code == 204
     assert [
-        (row["title"], [(control["label"], control["operation"]) for control in row["controls"]])
+        (
+            row["title"],
+            [
+                (control["label"], control.get("url") or control["operation"])
+                for control in row["controls"]
+            ],
+        )
         for row in offered["cards"]
-    ] == [("Your team's Anthropic key", [("Use this", "continue_onboarding")])]
+    ] == [
+        ("Your team's Anthropic key", [("Use this", "continue_onboarding")]),
+        ("Your Claude plan", [("Sign in with Claude", "/api/chat/model/sign-ins/anthropic")]),
+        ("Your ChatGPT plan", [("Sign in with ChatGPT", "sign_in_with_chatgpt")]),
+    ]
     # The agent's first turn started, so the card offers it no more.
     assert (chosen["title"], chosen["text"], chosen["controls"]) == (
         "Connected",
@@ -2644,10 +2672,83 @@ async def test_a_person_whose_team_has_a_model_continues_from_the_card(
         [],
     )
     account = await Account.get_for_username(druks_db, "member@example.com")
+    assert account.chat_subscription is None
     onboarding = await Conversation.get_onboarding(druks_db, account.id)
     notes = [message.body for message in await list_messages(druks_db, onboarding)]
     assert notes[1:] == [MODEL_MESSAGE.format(model="anthropic/claude-opus-4-7")]
     start_workflow.assert_awaited_once_with(service.deliver, onboarding.id)
+
+
+async def test_a_teammate_who_uses_their_own_subscription_starts_set_up_druks_on_it(
+    druks_db, tmp_path, monkeypatch
+):
+    start_workflow = AsyncMock()
+    monkeypatch.setattr(DBOS, "start_workflow_async", start_workflow)
+    await Account.get_or_create(druks_db, "owner@example.com")
+    teammate = await Account.get_or_create(druks_db, "teammate@example.com")
+    onboarding = await Conversation.create_onboarding(druks_db, account_id=teammate.id)
+    await VaultSecret.store(
+        druks_db,
+        SecretKind.SUBSCRIPTION,
+        Audience.provider("openai"),
+        account_id=teammate.id,
+        secrets={},
+    )
+    await druks_db.commit()
+    headers = {IDENTITY_HEADER: "teammate@example.com"}
+    async with asgi_client(header_app(tmp_path)) as client:
+        offered = await read_model_card(client, "teammate@example.com")
+        [use_this] = offered["cards"][1]["controls"]
+        response = await client.post(
+            "/api/chat/model/message", json=use_this["arguments"], headers=headers
+        )
+        chosen = await read_model_card(client, "teammate@example.com")
+
+    assert response.status_code == 204
+    await druks_db.refresh(teammate)
+    assert teammate.chat_subscription == "openai"
+    # The Chat Bot runs Claude Code, so the ChatGPT subscription runs Codex on its default model.
+    notes = [message.body for message in await list_messages(druks_db, onboarding)]
+    assert notes[1:] == [MODEL_MESSAGE.format(model="openai/gpt-5.5")]
+    assert (chosen["title"], chosen["text"]) == ("Connected", "Your ChatGPT plan is connected.")
+    assert await onboarding.get_onboarding_steps_done(druks_db) == 1
+    start_workflow.assert_awaited_once_with(service.deliver, onboarding.id)
+
+
+@pytest.mark.parametrize(
+    ("sign_in", "path", "body"),
+    [
+        ("oauth", "/api/chat/model/sign-ins/anthropic/code", {"code": "the-code"}),
+        ("setup_token", "/api/chat/model/sign-ins/anthropic/token", {"token": "sk-ant-oat01-x"}),
+    ],
+    ids=["code", "token"],
+)
+async def test_a_teammates_claude_sign_in_on_the_card_chooses_their_subscription(
+    druks_db, tmp_path, monkeypatch, sign_in, path, body
+):
+    async def exchange(cls, *, code, verifier):
+        return {"claudeAiOauth": {"accessToken": code, "scopes": ["user:inference"]}}, "a@b.c", None
+
+    monkeypatch.setattr(AnthropicProvider, "exchange", classmethod(exchange))
+    monkeypatch.setattr(AnthropicProvider, "refresh_catalog", AsyncMock())
+    monkeypatch.setattr(DBOS, "start_workflow_async", AsyncMock())
+    await SettingsOverride.set_agent_billing(druks_db, Chat.bot.id, "api_key")
+    await installation_key()
+    await druks_db.commit()
+    app = header_app(tmp_path, providers={"anthropic": {"sign_in": sign_in}})
+    async with asgi_client(app) as client:
+        for username in ("op@example.com", "teammate@example.com"):
+            headers = {IDENTITY_HEADER: username}
+            if sign_in == "oauth":
+                await client.get("/api/chat/model/sign-ins/anthropic", headers=headers)
+            response = await client.post(path, json=body, headers=headers)
+            assert response.status_code == 204, response.text
+        card = await read_model_card(client, "teammate@example.com")
+
+    owner = await Account.get_for_username(druks_db, "op@example.com")
+    teammate = await Account.get_for_username(druks_db, "teammate@example.com")
+    assert (owner.chat_subscription, teammate.chat_subscription) == (None, "anthropic")
+    assert (card["title"], card["text"]) == ("Connected", "Your Claude plan is connected.")
 
 
 @pytest.mark.parametrize(
@@ -3298,6 +3399,81 @@ async def test_an_agent_turn_runs_on_the_agents_harness_in_the_agents_box(druks_
     assert sandbox["config"].harness_class is ClaudeHarness
     assert sandbox["config"].model == "anthropic/claude-opus-4-7"
     assert sandbox["config"].subscription.id == subscription.id
+
+
+async def test_a_teammates_chatgpt_subscription_runs_their_chats_on_codex_and_no_other_chats(
+    druks_db, monkeypatch
+):
+    await SettingsOverride.set_agent_billing(druks_db, Chat.bot.id, "api_key")
+    key = await installation_key()
+    owner = await Account.get_for_username(druks_db, "op@example.com")
+    teammate = await Account.get_or_create(druks_db, "teammate@example.com")
+    onboarding = await Conversation.create_onboarding(druks_db, account_id=teammate.id)
+    owner_chat = await Conversation.create(druks_db, account_id=owner.id, body="Hi")
+    device_code = {"device_auth_id": "device-1", "user_code": "ABCD-EFGH", "interval": "5"}
+    monkeypatch.setattr(providers, "post_token", AsyncMock(return_value=device_code))
+    flow_id = (await OpenAiProvider.start_sign_in(teammate.id))["connection_id"]
+    approval = CompletedConnect(
+        payload={"tokens": {"access_token": make_jwt({"exp": 4_102_444_800}), "account_id": "a"}},
+        provider_email="teammate@example.com",
+        expires_at=None,
+        refresh_token_expires_at=None,
+        account_id=teammate.id,
+    )
+    monkeypatch.setattr(OpenAiProvider, "check_connection", AsyncMock(return_value=approval))
+    monkeypatch.setattr(OpenAiProvider, "poll_usage", AsyncMock())
+    monkeypatch.setattr(OpenAiProvider, "refresh_catalog", AsyncMock())
+    get_sandbox = AsyncMock(side_effect=ChatSandboxGone("stop at the box"))
+    monkeypatch.setattr(service, "get_sandbox", get_sandbox)
+
+    poll = await poll_sign_in(teammate.id, flow_id)
+    # The sign-in stored the choice in its own session.
+    await druks_db.refresh(teammate)
+    configs = []
+    for conversation in (onboarding, owner_chat):
+        with pytest.raises(ChatSandboxGone):
+            await service.deliver_pending(druks_db, conversation)
+        configs.append(get_sandbox.await_args.kwargs["config"])
+
+    assert poll == {"is_waiting": False, "conversation_id": onboarding.id}
+    assert teammate.chat_subscription == "openai"
+    teammate_config, owner_config = configs
+    assert (teammate_config.harness_class, teammate_config.billing) == (
+        CodexHarness,
+        "subscription",
+    )
+    assert teammate_config.subscription.account_id == teammate.id
+    assert (owner_config.harness_class, owner_config.billing, owner_config.api_key.id) == (
+        ClaudeHarness,
+        "api_key",
+        key.id,
+    )
+
+
+async def test_a_subscription_keeps_the_model_of_chats_row_only_on_the_harness_of_the_row(druks_db):
+    claude_subscription = await connect_anthropic_subscription("teammate@example.com")
+    await connect_provider(
+        OpenAiProvider,
+        {"tokens": {"access_token": make_jwt({"exp": 4_102_444_800}), "account_id": "a"}},
+        provider_email="teammate@example.com",
+    )
+    await SettingsOverride.set_agent_model(druks_db, Chat.bot.id, "anthropic/claude-sonnet-4-6")
+    await SettingsOverride.set_agent_billing(druks_db, Chat.bot.id, "api_key")
+    await SettingsOverride.set_agent_effort(druks_db, Chat.bot.id, "low")
+
+    configs = [
+        await service.get_config(
+            druks_db, Chat.bot.id, claude_subscription.account_id, subscription_provider=provider
+        )
+        for provider in ("anthropic", "openai")
+    ]
+
+    assert [
+        (config.harness, config.model, config.billing, config.effort) for config in configs
+    ] == [
+        ("claude", "anthropic/claude-sonnet-4-6", "subscription", "low"),
+        ("codex", "openai/gpt-5.5", "subscription", "low"),
+    ]
 
 
 async def get_start_request(session, conversation, host, monkeypatch):

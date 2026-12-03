@@ -132,7 +132,9 @@ async def test_revoked_subscription_keeps_its_facts_for_its_owner(tmp_path: Path
     }
 
 
-async def test_disconnect_removes_only_the_requesting_accounts_login(tmp_path: Path, druks_db):
+async def test_disconnect_removes_only_the_requesting_accounts_login_and_chat_subscription(
+    tmp_path: Path, druks_db
+):
     mine = await connect_provider(AnthropicProvider, {"claudeAiOauth": {"accessToken": "x"}})
     other = await connect_provider(
         AnthropicProvider,
@@ -140,12 +142,16 @@ async def test_disconnect_removes_only_the_requesting_accounts_login(tmp_path: P
         provider_email="someone-else@example.com",
     )
     mine_id, other_id = mine.id, other.id
+    account = await Account.get_or_create(druks_db, "op@example.com")
+    await account.update_preferences(chat_subscription="anthropic")
     with _build_client(tmp_path) as client:
         assert client.delete("/api/providers/anthropic/connection").status_code == 204
         assert client.get("/api/providers/subscriptions").json() == []
     # The request revoked in its own session. reload reads past this identity map.
     assert not await VaultSecret.reload(druks_db, mine_id)
     assert await VaultSecret.reload(druks_db, other_id)
+    await druks_db.refresh(account)
+    assert account.chat_subscription is None
 
 
 async def test_removing_the_key_leaves_every_subscription(tmp_path: Path, druks_db):

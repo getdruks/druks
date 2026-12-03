@@ -19,7 +19,7 @@ from . import exceptions
 from .base import Harness
 from .models import ProviderCatalog
 from .providers import get_provider, is_registered, provider_label
-from .registry import get_harness
+from .registry import get_harness, get_provider_harness
 
 
 @dataclass(frozen=True)
@@ -130,16 +130,46 @@ async def has_credential(
     return bool(await VaultSecret.list_subscriptions(session, audience, account_id=account_id))
 
 
-async def get_config(session: AsyncSession, agent_name: str, account_id: str | None) -> AgentConfig:
+async def get_agent_execution(
+    session: AsyncSession,
+    agent_name: str,
+    *,
+    settings: InstallationSettings,
+    subscription_provider: str | None = None,
+) -> tuple[str, str, str]:
+    """The harness, model and billing of an instruction's or a Bot's row in the settings.
+    ``subscription_provider``, a provider id, runs the row on a person's subscription at
+    that provider: on the provider's harness, with the row's model when the row runs on
+    that harness, else with the harness's default model."""
+    harness = await SettingsOverride.agent_harness(session, agent_name, settings=settings)
+    model = await SettingsOverride.agent_model(session, agent_name, settings=settings)
+    billing = await SettingsOverride.agent_billing(session, agent_name, settings=settings)
+    if subscription_provider:
+        subscription_harness = get_provider_harness(subscription_provider)
+        if subscription_harness.name == harness.value:
+            return harness.value, model.value, "subscription"
+        return subscription_harness.name, subscription_harness.default_model, "subscription"
+    return harness.value, model.value, billing.value
+
+
+async def get_config(
+    session: AsyncSession,
+    agent_name: str,
+    account_id: str | None,
+    *,
+    subscription_provider: str | None = None,
+) -> AgentConfig:
     """Resolve an instruction's or a Bot's shared execution settings and the supplied or
-    default account's credential. A missing credential raises."""
+    default account's credential. ``subscription_provider`` runs the row on the account's
+    subscription at that provider, as in ``get_agent_execution``. A missing credential
+    raises."""
     agent = registry.get_instruction(agent_name) or registry.get_bot(agent_name)
     if not agent:
         raise KeyError(f"no instruction or bot is registered as {agent_name!r}")
     settings = await InstallationSettings.get_or_create(session)
-    harness = await SettingsOverride.agent_harness(session, agent_name, settings=settings)
-    model = await SettingsOverride.agent_model(session, agent_name, settings=settings)
-    billing = await SettingsOverride.agent_billing(session, agent_name, settings=settings)
+    harness, model, billing = await get_agent_execution(
+        session, agent_name, settings=settings, subscription_provider=subscription_provider
+    )
     effort = await SettingsOverride.agent_effort(session, agent_name, settings=settings)
     timeout = await SettingsOverride.agent_timeout(
         session, agent_name, agent.timeout, settings=settings
@@ -147,9 +177,9 @@ async def get_config(session: AsyncSession, agent_name: str, account_id: str | N
     return await build_config(
         session,
         account_id,
-        harness_name=harness.value,
-        model=model.value,
-        billing=billing.value,
+        harness_name=harness,
+        model=model,
+        billing=billing,
         effort=effort.value,
         timeout=timeout.value,
         fast_mode=settings.fast_mode,

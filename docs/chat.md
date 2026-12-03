@@ -18,7 +18,8 @@ effort come from Chat's row in **Settings → Bots**. A field that you
 leave unset uses the
 [installation settings](configuration.md#personal-and-installation-settings).
 A conversation with an agent runs on the agent's harness and model: see
-[Talk to an agent](#talk-to-an-agent).
+[Talk to an agent](#talk-to-an-agent). You can choose what your own chats with Chat
+run on: see [Choose the model of your chats](#choose-the-model-of-your-chats).
 OpenCode ignores the effort. Its effort values are model variants. Druks's
 levels are not among them. OpenCode uses only the provider of Chat's model, also
 when it names a conversation. If OpenCode's model list does not have the model,
@@ -55,8 +56,8 @@ connects. The card offers only a connect that lets the Chat Bot run for you:
 
 - While the shared defaults run on no credential of the installation, an admin sees
   every way below. The connect of that admin sets the shared defaults.
-- Every other person sees the sign-in of the plan that the Chat Bot runs on. On API
-  key billing with no key, the card says that an admin adds the key in **Settings →
+- Else the card shows the sign-in of the plan that the Chat Bot runs on. On API key
+  billing with no key, the card says that an admin adds the key in **Settings →
   Providers**.
 
 These are the ways to connect a model:
@@ -130,25 +131,53 @@ The welcome says what is set up already:
 
 Druks leaves out a list that is empty. The header of the conversation has two steps:
 
-1. **Choose a model.** It is done when the Chat Bot has a credential for the teammate
-   and a message follows the welcome, such as the message that names the model.
+1. **Choose a model.** It is done when the model of the teammate's chats has a
+   credential and a message follows the welcome, such as the message that names the
+   model.
 2. **Choose a first job.** It is done when a run starts from the conversation. The
    agent asks the teammate to connect a service only when the job needs one that is not
    connected.
 
-The model card is called **Choose a model**. It shows only what runs the Chat Bot:
+The model card is called **Choose a model**, and it says "Use the team's model, or
+connect your own plan." The teammate chooses what their own chats run on:
 
-- On API key billing, the installation's key, with **Use this**. With no key, the card
-  says that an admin adds the key in **Settings → Providers**.
-- On subscription billing, the sign-in of the plan that the Chat Bot runs on. When the
-  teammate has that plan already, the card shows the plan with **Use this**.
+1. **Your team's key**, with **Use this**. The card shows it only when Chat's row runs
+   on API key billing and the installation has the key.
+2. **Your Claude plan**.
+3. **Your ChatGPT plan**.
 
-While the shared defaults run on no credential of the installation, an admin teammate
-sees every way to connect, as in [Connect a model](#connect-a-model).
+A plan shows its sign-in, as in [Connect a model](#connect-a-model). When the teammate
+has the plan already, it shows **Use this** instead. While the shared defaults run on
+no credential of the installation, an admin teammate also sees **Add a key**.
 
-**Use this** writes the message that names the model, and the agent's first turn starts,
-as after a connect. A finished sign-in does the same. Until then, the message box stays
-closed. After that, the card shows **Connected**, and the header moves to the second step.
+**Use this** and a finished sign-in store the teammate's choice: see
+[Choose the model of your chats](#choose-the-model-of-your-chats). Then Druks writes the
+message that names the model, and the agent's first turn starts, as after a connect.
+Until then, the message box stays closed. After that, the card shows **Connected** with
+the choice, and the header moves to the second step. A key that an admin adds stores no
+choice.
+
+## Choose the model of your chats
+
+With no plan of your own, your chats with Chat run as Chat's row in **Settings → Bots**
+says. When an admin changes the row, your next turn follows the change. In **Settings →
+Preferences → Chat model**, you can choose what your own chats run on:
+
+- **Follow the team** runs them as Chat's row says.
+- **Your Claude plan** runs them on Claude Code, with your own Claude plan.
+- **Your ChatGPT plan** runs them on Codex, with your own ChatGPT plan.
+
+A plan keeps the model of Chat's row when the row runs on the same harness. Else your
+chats run on the default model of the harness. They keep the effort of Chat's row.
+
+**Chat model** offers only the plans that you connected in **Settings → Providers**.
+When you disconnect the plan that your chats run on, they follow the team again. A new
+choice applies from your next turn.
+
+The choice covers only your own conversations with the Chat Bot. A conversation with an
+agent runs on the agent's harness and model. A run that a chat starts keeps the shared
+settings. The personal API carries the choice as `chatSubscription`: see
+[Personal and installation settings](configuration.md#personal-and-installation-settings).
 
 ## Start a conversation
 

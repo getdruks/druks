@@ -143,9 +143,10 @@ async def poll_sign_in(account_id: str, flow_id: str) -> dict:
     if not completed:
         return {"is_waiting": True, "conversation_id": None}
     async with step_session() as session:
-        await connect_subscription(
-            session, OpenAiProvider(), await session.get(Account, account_id), completed
-        )
+        account = await session.get(Account, account_id)
+        if not account.is_default:
+            await account.update_preferences(chat_subscription=OpenAiProvider.id)
+        await connect_subscription(session, OpenAiProvider(), account, completed)
         conversation_id = await write_model_message(session, account_id)
     await OpenAiProvider.end_sign_in(account_id)
     return {"is_waiting": False, "conversation_id": conversation_id}

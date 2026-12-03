@@ -870,6 +870,8 @@ export interface PersonalSettings {
   timezone: string
   theme: 'system' | 'light' | 'dark'
   notificationChannelId: string | null
+  /** The provider of the subscription that runs your own chats with Chat. Null follows Chat's row in Settings → Bots. */
+  chatSubscription: 'anthropic' | 'openai' | null
 }
 
 /** A Slack channel that the bot is a member of. A person can send their notifications to it. */
@@ -901,6 +903,7 @@ export interface UpdatePersonalSettingsRequest {
   timezone?: string
   theme?: PersonalSettings['theme']
   notificationChannelId?: string | null
+  chatSubscription?: PersonalSettings['chatSubscription']
 }
 
 export interface UpdateSettingsRequest {

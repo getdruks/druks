@@ -672,6 +672,8 @@ async def finish_claude_sign_in(
         )
     except ConnectError as error:
         raise _refuse_field("code", str(error)) from error
+    if not account.is_default:
+        await account.update_preferences(chat_subscription=AnthropicProvider.id)
     await connect_subscription(session, AnthropicProvider(), account, completed)
     await AnthropicProvider.end_sign_in(account.id)
     if conversation_id := await write_model_message(session, account.id):
@@ -690,6 +692,8 @@ async def paste_claude_token(
         await connect_token(session, AnthropicProvider(), account, token)
     except ConnectError as error:
         raise _refuse_field("token", str(error)) from error
+    if not account.is_default:
+        await account.update_preferences(chat_subscription=AnthropicProvider.id)
     if conversation_id := await write_model_message(session, account.id):
         await DBOS.start_workflow_async(deliver, conversation_id)
 
@@ -745,10 +749,16 @@ async def add_model_key(
 
 @router.post("/model/message", status_code=204, operation_id="continue_onboarding")
 async def continue_onboarding(
-    session: SessionDep, account: Account = Depends(current_session_account)
+    session: SessionDep,
+    chat_subscription: Annotated[Literal["anthropic", "openai"] | None, Body(embed=True)] = None,
+    account: Account = Depends(current_session_account),
 ) -> None:
     """Start the agent's first turn in the person's Set up Druks, when the credential of
-    the Chat Bot came from outside the card."""
+    the Chat Bot came from outside the card. Only a teammate's Use this calls it for a
+    teammate, so it first stores their choice for their own chats: the provider of a
+    subscription of theirs, or None for the team's key."""
+    if not account.is_default:
+        await account.update_preferences(chat_subscription=chat_subscription)
     if conversation_id := await write_model_message(session, account.id):
         await DBOS.start_workflow_async(deliver, conversation_id)
 

@@ -8,6 +8,7 @@ from druks.chat.models import Reminder
 from druks.durable.engine import apply_schedules
 from druks.harnesses.base import Harness
 from druks.harnesses.config import check_agent_configs
+from druks.harnesses.providers import get_provider
 from druks.harnesses.registry import get_harnesses
 from druks.models import Base
 from druks.registry import (
@@ -19,6 +20,8 @@ from druks.registry import (
 )
 from druks.schedules.models import Schedule
 from druks.schedules.service import apply_schedule
+from druks.secrets.datastructures import Audience
+from druks.secrets.models import VaultSecret
 from druks.teams.dependencies import require_named_app_access
 from druks.workflows import Instruction
 
@@ -100,6 +103,16 @@ async def update_personal_settings(
                 "channel. Choose a channel from the list.",
             )
         fields["notification_channel_id"] = channel_id or None
+    if "chat_subscription" in body.model_fields_set:
+        if body.chat_subscription and not await VaultSecret.list_subscriptions(
+            session, Audience.provider(body.chat_subscription), account_id=account.id
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail=f"Connect your {get_provider(body.chat_subscription).label} subscription in "
+                "Settings → Providers first.",
+            )
+        fields["chat_subscription"] = body.chat_subscription
     if fields:
         await account.update_preferences(**fields)
     if "timezone" in fields:

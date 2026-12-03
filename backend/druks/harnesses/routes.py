@@ -243,3 +243,6 @@ async def disconnect(
         session, SecretKind.SUBSCRIPTION, Audience.provider(provider.id), account.id
     ):
         await subscription.revoke("user")
+    # The person's chats follow the team again, and do not fail on a subscription that is gone.
+    if account.chat_subscription == provider.id:
+        await account.update_preferences(chat_subscription=None)

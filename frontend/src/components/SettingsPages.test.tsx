@@ -341,6 +341,7 @@ function stubFetch(
           timezone: 'UTC',
           theme: 'system',
           notificationChannelId: null,
+          chatSubscription: null,
         }
         if (init?.method === 'PATCH') {
           const changes = JSON.parse(String(init.body))
@@ -1831,6 +1832,32 @@ it('saves a Slack channel as where the notifications go', async () => {
   await waitFor(() => expect(personalPatched).toEqual([{ notificationChannelId: 'C1' }]))
 })
 
+it('lists the subscriptions that you connected, and saves a choice or a clear', async () => {
+  stubFetch()
+  vi.spyOn(api, 'getPersonalSettings').mockResolvedValue({
+    timezone: 'UTC',
+    theme: 'system',
+    notificationChannelId: null,
+    chatSubscription: 'openai',
+  })
+  renderSettings('/settings/personal')
+  const chatSubscription = await screen.findByRole('combobox', { name: 'Chat model' })
+  // The stub connects only Claude. The ChatGPT subscription shows while your chats run on it.
+  await screen.findByRole('option', { name: 'Your Claude plan' })
+  expect((chatSubscription as HTMLSelectElement).value).toBe('openai')
+  fireEvent.change(chatSubscription, { target: { value: 'anthropic' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() => expect(personalPatched).toEqual([{ chatSubscription: 'anthropic' }]))
+  await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Saved'))
+  expect(screen.queryByRole('option', { name: 'Your ChatGPT plan' })).toBeNull()
+  fireEvent.change(chatSubscription, { target: { value: '' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() =>
+    expect(personalPatched).toEqual([{ chatSubscription: 'anthropic' }, { chatSubscription: null }]),
+  )
+  expect((chatSubscription as HTMLSelectElement).value).toBe('')
+})
+
 it('focuses a personal field after preferences finish loading', async () => {
   stubFetch(false)
   mockScroll()
@@ -1839,7 +1866,7 @@ it('focuses a personal field after preferences finish loading', async () => {
   renderSettings('/settings/personal?field=timezone')
   await screen.findByRole('heading', { name: 'Preferences' })
   expect(screen.queryByRole('combobox', { name: 'Timezone' })).toBeNull()
-  await act(async () => { finish({ timezone: 'UTC', theme: 'system', notificationChannelId: null }) })
+  await act(async () => { finish({ timezone: 'UTC', theme: 'system', notificationChannelId: null, chatSubscription: null }) })
   await waitFor(() => expect(document.activeElement?.id).toBe('personal-timezone'))
 })
 

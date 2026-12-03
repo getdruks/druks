@@ -114,6 +114,7 @@ describe('NotificationBell', () => {
       timezone: 'UTC',
       theme: 'system',
       notificationChannelId: null,
+      chatSubscription: null,
     })
     vi.mocked(api.listConnections).mockResolvedValue([])
     renderBell()

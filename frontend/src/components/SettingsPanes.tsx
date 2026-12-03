@@ -333,6 +333,9 @@ export function PreferencesPane({
   notificationChannelId,
   setNotificationChannelId,
   notificationChannels,
+  chatSubscription,
+  setChatSubscription,
+  subscriptions,
   timezones,
   clock,
   busy,
@@ -344,11 +347,19 @@ export function PreferencesPane({
   notificationChannelId: string | null
   setNotificationChannelId: (channelId: string | null) => void
   notificationChannels: NotificationChannel[]
+  chatSubscription: PersonalSettings['chatSubscription']
+  setChatSubscription: (chatSubscription: PersonalSettings['chatSubscription']) => void
+  subscriptions: ProviderSubscription[]
   timezones: string[]
   clock: string
   busy: boolean
 }) {
   const timezoneId = 'personal-timezone'
+  // The subscription that your chats run on stays listed after it expires, so the field
+  // never shows a blank.
+  const isListed = (provider: string) =>
+    provider === chatSubscription ||
+    subscriptions.some((row) => row.provider === provider && row.connected)
   return (
     <div className="set-pane">
       <div className="set-pane-head">
@@ -420,6 +431,26 @@ export function PreferencesPane({
           </Select>
           <span className="set-field-help">
             Where the bot sends your notifications. Invite the bot to a channel to see it here.
+          </span>
+        </div>
+      </div>
+      <div className="set-group">
+        <label className="set-group-label" htmlFor="personal-chat-subscription">
+          Chat model
+        </label>
+        <div className="set-field" style={{ maxWidth: 320 }}>
+          <Select
+            id="personal-chat-subscription"
+            value={chatSubscription ?? ''}
+            onChange={(event) => setChatSubscription((event.target.value || null) as PersonalSettings['chatSubscription'])}
+            disabled={busy}
+          >
+            <option value="">Follow the team</option>
+            {isListed('anthropic') && <option value="anthropic">Your Claude plan</option>}
+            {isListed('openai') && <option value="openai">Your ChatGPT plan</option>}
+          </Select>
+          <span className="set-field-help">
+            What your own chats with Chat run on. Agents and runs keep the team's settings.
           </span>
         </div>
       </div>
@@ -1723,6 +1754,8 @@ export function ProviderConnect({
     await queryClient.invalidateQueries({ queryKey: ['providerSubscriptions'] })
     await queryClient.invalidateQueries({ queryKey: ['providerCatalogs'] })
     await queryClient.invalidateQueries({ queryKey: ['usage'] })
+    // A disconnect sets your chats back to the team.
+    await queryClient.invalidateQueries({ queryKey: ['personalSettings'] })
   }
   const refreshKeys = async () => {
     await queryClient.invalidateQueries({ queryKey: ['providerKeys'] })
