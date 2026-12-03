@@ -350,11 +350,13 @@ class Run(Base):
         kind: str | None = None,
         *,
         gate: str | None = None,
+        state: RunState | None = None,
     ) -> "Run | None":
         """The run that speaks for the subject: a subject holds at most one active
         run per kind (queue dedup). The next starts only once the last is terminal.
         The newest is the live one whenever anything is live. ``gate`` narrows to
-        the newest run parked on that gate."""
+        the newest run parked on that gate, and ``state`` to the newest run in
+        that state."""
         statement = (
             select(cls)
             .where(subject_filter(cls.id, subject_type, subject_id))
@@ -366,6 +368,8 @@ class Run(Base):
             statement = statement.where(cls.kind == kind)
         if gate:
             statement = statement.where(cls.input_gate == gate, cls.state == RunState.PARKED.value)
+        if state:
+            statement = statement.where(cls.state == state.value)
         return (await session.scalars(statement)).first()
 
     @classmethod
