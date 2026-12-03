@@ -408,6 +408,14 @@ def use_a_missing_step_file(manifest):
     del manifest["workflows"][0]["outputs"]
 
 
+def answer_and_count(manifest, counted):
+    """The instruction answers ``notes``, and Druks fills ``size`` from ``counted``."""
+    manifest["instructions"][0]["outputs"] = [
+        {"name": "notes", "type": "text", "many": True},
+        {"name": "size", "type": "number", "value": f"{{{{ workflow.{counted} | length }}}}"},
+    ]
+
+
 def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
     manifest["instructions"][0].update(prompt="Use {{ workflow.breif }}.")
     manifest["workflows"][0]["steps"].append({"name": "compare_again", "instruction": "compare"})
@@ -516,6 +524,20 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
             misspell_a_value_of_a_prompt_that_two_steps_use,
             "instructions.0.prompt",
             "'workflow.breif' names a value",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: step(manifest, "compare").update(
+                outputs=[{"name": "verdict", "type": "text"}]
+            ),
+            "workflows.0.steps.0.outputs.0",
+            "The step calls an instruction, and nothing gives its output 'verdict'.",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: answer_and_count(manifest, "nots"),
+            "instructions.0.outputs.1.value",
+            "'workflow.nots' names a value",
         ),
         (
             "peer-tracker.yaml",
@@ -633,6 +655,14 @@ def test_the_check_refuses_a_name_that_nothing_gives(tmp_path, name, change, key
 
     assert str(refused.value).startswith(f"{tmp_path / name}: {key}: {reason}")
     assert len(str(refused.value).splitlines()) == 1
+
+
+def test_the_check_takes_a_value_of_an_instruction_that_reads_the_answer_of_its_agent(tmp_path):
+    paths = write_installation(
+        tmp_path, "peer-tracker.yaml", lambda manifest: answer_and_count(manifest, "notes")
+    )
+
+    check_manifests(paths)
 
 
 def listen(manifest, starts):
