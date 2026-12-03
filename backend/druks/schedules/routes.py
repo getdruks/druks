@@ -14,7 +14,7 @@ from druks.exceptions import PermissionDenied
 from druks.registry import channel_registry
 
 from .models import Schedule
-from .schemas import ScheduleResponse
+from .schemas import ScheduleListResponse, ScheduleResponse
 from .service import apply_schedule
 
 router = APIRouter(prefix="/api/schedules", tags=["schedules"])
@@ -32,13 +32,26 @@ async def require_schedule_stopper(
         )
 
 
+async def _schedule_rows(schedules: list[Schedule]) -> list[dict]:
+    # DBOS holds whether a schedule runs, and only a schedule that runs has a next time.
+    states = await Schedule.list_enabled(schedules)
+    return [
+        {
+            **ScheduleResponse.model_validate(schedule).model_dump(),
+            "next_run_at": schedule.next_run_at if states[schedule.schedule_name] else None,
+            "is_enabled": states[schedule.schedule_name],
+        }
+        for schedule in schedules
+    ]
+
+
 @router.post(
     "",
     operation_id="create_schedule",
     dependencies=[Depends(require_regular_conversation)],
     status_code=201,
     tags=["agent"],
-    response_model=ScheduleResponse,
+    response_model=ScheduleListResponse,
     response_model_by_alias=True,
 )
 async def create_schedule(
@@ -58,7 +71,7 @@ async def create_schedule(
         ),
     ] = "",
     account: Account = Depends(current_account),
-) -> ScheduleResponse:
+) -> dict:
     """Call one of your tools again and again on a cron, as the person in this chat. For
     example, schedule a tool that starts a run. When none of your tools does the task,
     schedule chat_run_instruction with the task in words. Each call goes through the same
@@ -89,28 +102,23 @@ async def create_schedule(
     await apply_schedule(schedule)
     await session.commit()
     await session.refresh(schedule)
-    states = await Schedule.list_enabled([schedule])
-    return ScheduleResponse.from_schedule(schedule, is_enabled=states[schedule.schedule_name])
+    [row] = await _schedule_rows([schedule])
+    return row
 
 
 @router.get(
     "",
     operation_id="list_schedules",
     tags=["agent"],
-    response_model=list[ScheduleResponse],
+    response_model=list[ScheduleListResponse],
     response_model_by_alias=True,
 )
 async def list_schedules(
     session: SessionDep, account: Account = Depends(current_account)
-) -> list[ScheduleResponse]:
+) -> list[dict]:
     """Your schedules, newest first: each one's conversation, tool, arguments, cron, and
     whether it is enabled. Only an enabled schedule has a next time."""
-    schedules = await Schedule.list_for_account(session, account.id)
-    states = await Schedule.list_enabled(schedules)
-    return [
-        ScheduleResponse.from_schedule(schedule, is_enabled=states[schedule.schedule_name])
-        for schedule in schedules
-    ]
+    return await _schedule_rows(await Schedule.list_for_account(session, account.id))
 
 
 @router.put(
@@ -118,7 +126,7 @@ async def list_schedules(
     operation_id="change_schedule",
     dependencies=[Depends(require_regular_conversation)],
     tags=["agent"],
-    response_model=ScheduleResponse,
+    response_model=ScheduleListResponse,
     response_model_by_alias=True,
 )
 async def change_schedule(
@@ -132,7 +140,7 @@ async def change_schedule(
     ],
     cron: Annotated[str, Body(description="A cron for when to call, local time.")],
     account: Account = Depends(current_account),
-) -> ScheduleResponse:
+) -> dict:
     """Change one of your schedules. Give all three: the tool, its arguments, and the cron.
     They replace the old ones."""
     # The row lock makes a delete wait until this change has applied its DBOS schedule.
@@ -148,8 +156,8 @@ async def change_schedule(
     await apply_schedule(schedule)
     await session.commit()
     await session.refresh(schedule)
-    states = await Schedule.list_enabled([schedule])
-    return ScheduleResponse.from_schedule(schedule, is_enabled=states[schedule.schedule_name])
+    [row] = await _schedule_rows([schedule])
+    return row
 
 
 @router.delete(

@@ -1,6 +1,6 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -71,17 +71,17 @@ class Run(Base):
         ),
     )
 
-    # The DBOS workflow id, minted at start() so row and run share one identity.
+    # The DBOS workflow id. Workflow.start() mints it so that row and run share one identity.
     id: Mapped[str] = mapped_column(String, primary_key=True)
     kind: Mapped[str]
-    # The parked gate's recv topic — which gate, e.g. "review_plan"; presence ⇒
-    # PARKED. The DBOS routing key, set automatically from the Gate class.
+    # The parked gate's recv topic — which gate, for example "review_plan". Presence ⇒ PARKED.
+    # The DBOS routing key. Gate.wait() sets it to the gate's pinned ``name``.
     input_gate: Mapped[str | None] = mapped_column(default=None)
-    # The structured ask the gate declared at Gate.wait(input_request=…) — the app's
-    # opaque payload, surfaced by the read-side and cleared on resume beside input_gate.
+    # The structured ask that the gate declared at Gate.wait(input_request=…). It is the
+    # app's opaque payload. The read side shows it. A resume clears it with input_gate.
     input_request: Mapped[dict | None] = mapped_column(JSONB, default=None)
     # When the run last asked for input — a historical fact (input_gate says
-    # whether it's still waiting), and the one transition DBOS doesn't stamp.
+    # whether it is still waiting), and the one transition DBOS does not stamp.
     input_requested_at: Mapped[datetime | None] = mapped_column(default=None)
     # When that ask expires. Then a worker that runs the workflow fails the run
     # with GateTimeout.
@@ -90,17 +90,17 @@ class Run(Base):
     answer_parked_at: Mapped[datetime | None] = mapped_column(default=None)
     failure: Mapped[str | None] = mapped_column(default=None)
     # The stopping error's stable code — FatalError's or a classified harness
-    # failure's — so read-sides tell a gate timeout or a provider outage from
+    # failure's. With it, read-sides tell a gate timeout or a provider outage from
     # a crash without parsing `failure`. Empty/None for a crash.
     failure_code: Mapped[str | None] = mapped_column(default=None)
     created_at: Mapped[datetime] = mapped_column(default=Base.utc_now)
-    # Derived, never stored: DBOS owns whether the workflow is live — every
+    # Derived, never stored: DBOS owns whether the workflow is live. Every
     # SELECT (session.get() on a not-yet-loaded instance included) computes it
-    # fresh; an already-loaded instance keeps what it read until expired.
-    # Read-only; an operator ends a run through cancel().
+    # fresh. An already-loaded instance keeps what it read until its session expires it.
+    # Read-only. An operator ends a run through cancel().
     state: Mapped[str] = column_property(state_expression(id, input_gate))
-    # How the subject showed itself when this run started — read with the row, so
-    # every event the run writes names it without a second lookup.
+    # How the subject showed itself when this run started. Each SELECT of the row reads
+    # it. Every event that the run writes then names it without a second lookup.
     subject_key: Mapped[str | None] = column_property(
         subject_attribute_expression(id, "subject_key")
     )
@@ -115,7 +115,7 @@ class Run(Base):
     account: Mapped[Account] = relationship(lazy="joined", foreign_keys=[account_id])
     # The chat conversation whose tool call started the run. Druks tells it how the
     # run ended, whether or not the run waited for an answer. This key closes a cycle
-    # through files and agent calls, so create_all adds it after the tables.
+    # through files and agent calls. create_all adds it after the tables.
     conversation_id: Mapped[str | None] = mapped_column(
         ForeignKey(
             "chat_conversations.id",
@@ -126,8 +126,8 @@ class Run(Base):
     )
     # Stopping a schedule must not erase the origin of its runs.
     schedule_id: Mapped[str | None] = mapped_column(default=None)
-    # The run's agent calls in execution order. Never lazy-loaded: the reads
-    # that hand a row to the status or timeline eager-load them in one query.
+    # The run's agent calls in execution order. Druks never lazy-loads them. The reads
+    # that hand a row to the status or the timeline eager-load them in one query.
     agent_calls: Mapped[list["AgentCall"]] = relationship(
         back_populates="run", order_by="AgentCall.created_at, AgentCall.id", lazy="raise"
     )
@@ -160,13 +160,30 @@ class Run(Base):
         """The name of the app that declares this run's workflow."""
         return self.workflow.app
 
+    @property
     def failure_message(self) -> str | None:
-        # A crash leaves failure None by design; the terminal call's captured
+        # A crash leaves failure None by design. The terminal call's captured
         # error is then the run's real reason.
         if self.failure:
             return self.failure
         if self.state == RunState.FAILED.value and self.agent_calls:
             return self.agent_calls[-1].last_error
+
+    @property
+    def live_phase(self) -> str | None:
+        if self.is_running:
+            return self.phase
+
+    @property
+    def live_phase_ends_at(self) -> datetime | None:
+        if self.live_phase and self.phase_ends_at and self.phase_ends_at > datetime.now(UTC):
+            return self.phase_ends_at
+
+    @property
+    def running_agent(self) -> str | None:
+        agents = [call.agent for call in self.agent_calls if not call.finished_at]
+        if agents:
+            return agents[-1]
 
     @classmethod
     async def create_row(
@@ -179,8 +196,8 @@ class Run(Base):
         conversation_id: str | None = None,
         schedule_id: str | None = None,
     ) -> None:
-        # Idempotent: a scheduled run creates its row inside the (replayable) body,
-        # and a start that races its own retry must not double-insert.
+        # Idempotent: a scheduled run creates its row inside the (replayable) body.
+        # A start that races its own retry must not double-insert.
         await session.execute(
             pg_insert(cls)
             .values(
@@ -204,26 +221,26 @@ class Run(Base):
         kinds: Sequence[str] | None = None,
         include_calls: bool = False,
     ) -> list["Run"]:
-        # Every run about this subject (stamped at start), newest first — a
-        # subject's lifecycle spans many runs, so its status is theirs
-        # aggregated. Ordered by start, not last touch: which run began most
-        # recently is fixed, where updated_at moves and could lift an older run
-        # over a newer one. created_at holds whole seconds, so the uuid7 id
-        # settles runs that started within the same one. ``kind`` narrows to one
-        # workflow's runs, and ``kinds`` to the runs of those workflows.
-        stmt = (
+        # Every run about this subject, newest first. Workflow.start() stamps the subject
+        # on each run. A subject's lifecycle spans many runs. Its status is theirs
+        # aggregated. The order is by start, not by last touch. Which run began most
+        # recently never changes. updated_at moves and can lift an older run over a newer
+        # one. created_at holds whole seconds. The uuid7 id settles runs that started
+        # within the same second. ``kind`` narrows to one workflow's runs, and ``kinds``
+        # to the runs of those workflows.
+        statement = (
             select(cls)
             .where(subject_filter(cls.id, subject_type, subject_id))
             .order_by(cls.created_at.desc(), cls.id.desc())
         )
         if kind:
-            stmt = stmt.where(cls.kind == kind)
-        # ast-grep-ignore: rule-2 -- An empty list permits no workflow; None permits all.
+            statement = statement.where(cls.kind == kind)
+        # ast-grep-ignore: rule-2 -- An empty list permits no workflow. None permits all.
         if kinds is not None:
-            stmt = stmt.where(cls.kind.in_(kinds))
+            statement = statement.where(cls.kind.in_(kinds))
         if include_calls:
-            stmt = stmt.options(selectinload(cls.agent_calls))
-        return list(await session.scalars(stmt))
+            statement = statement.options(selectinload(cls.agent_calls))
+        return list(await session.scalars(statement))
 
     @staticmethod
     async def list_inputs(run_ids: Sequence[str]) -> dict[str, dict]:
@@ -240,7 +257,7 @@ class Run(Base):
     @classmethod
     async def list_stale_parked(cls, session: AsyncSession) -> list["Run"]:
         """The runs that are still parked one hour after their ask expired. A worker
-        fails a run when its ask expires, so no worker runs these runs."""
+        fails a run when its ask expires. No worker runs these runs."""
         an_hour_ago = Base.utc_now() - timedelta(hours=1)
         return list(
             await session.scalars(
@@ -282,10 +299,10 @@ class Run(Base):
         """Runs of the given kinds in the agent's conversations, newest first, with calls.
         ``before`` excludes that run and newer ones. ``waiting_for`` keeps current runs
         that need that account's answer. Without ``limit``, return every matching run."""
-        # The chat models import the durable package, so this import cannot be at the top.
+        # The chat models import the durable package. This import cannot be at the top.
         from druks.chat.models import Conversation  # noqa: PLC0415
 
-        stmt = (
+        statement = (
             select(cls)
             .join(Conversation, Conversation.id == cls.conversation_id)
             .where(
@@ -298,14 +315,14 @@ class Run(Base):
         )
         if before:
             cursor = select(cls.created_at).where(cls.id == before).scalar_subquery()
-            stmt = stmt.where(tuple_(cls.created_at, cls.id) < tuple_(cursor, before))
+            statement = statement.where(tuple_(cls.created_at, cls.id) < tuple_(cursor, before))
         if waiting_for:
             current = cls.get_open_subjects(kinds=kinds, include_subjectless=True)
             current = current.with_only_columns(current.selected_columns.run_id).order_by(None)
-            stmt = stmt.where(cls.id.in_(current), cls.needs_answer_from(waiting_for))
+            statement = statement.where(cls.id.in_(current), cls.needs_answer_from(waiting_for))
         if limit:
-            stmt = stmt.limit(limit)
-        return list(await session.scalars(stmt))
+            statement = statement.limit(limit)
+        return list(await session.scalars(statement))
 
     @classmethod
     def needs_answer_from(cls, account: Account) -> sqlalchemy.ColumnElement:
@@ -334,10 +351,10 @@ class Run(Base):
         gate: str | None = None,
     ) -> "Run | None":
         """The run that speaks for the subject: a subject holds at most one active
-        run per kind (queue dedup) and the next starts only once the last is
-        terminal, so the newest is the live one whenever anything is live. ``gate``
-        narrows to the newest run parked on that gate."""
-        stmt = (
+        run per kind (queue dedup). The next starts only once the last is terminal.
+        The newest is the live one whenever anything is live. ``gate`` narrows to
+        the newest run parked on that gate."""
+        statement = (
             select(cls)
             .where(subject_filter(cls.id, subject_type, subject_id))
             .order_by(cls.created_at.desc(), cls.id.desc())
@@ -345,10 +362,10 @@ class Run(Base):
             .options(selectinload(cls.agent_calls))
         )
         if kind:
-            stmt = stmt.where(cls.kind == kind)
+            statement = statement.where(cls.kind == kind)
         if gate:
-            stmt = stmt.where(cls.input_gate == gate, cls.state == RunState.PARKED.value)
-        return (await session.scalars(stmt)).first()
+            statement = statement.where(cls.input_gate == gate, cls.state == RunState.PARKED.value)
+        return (await session.scalars(statement)).first()
 
     @classmethod
     async def get_latest_for_subjects(
@@ -360,7 +377,7 @@ class Run(Base):
     ) -> dict[tuple[str, str], "Run"]:
         """The driving run of each subject among ``kinds``, keyed by its
         ``(subject_type, subject_id)``: get_latest_for_subject for subjects of any type
-        in one statement. Agent calls come with it: the status read needs the latest
+        in one statement. Agent calls come with it. The status read needs the latest
         agent of every running row."""
         subject_type = (
             workflow_status.c.attributes["subject_type"].as_string().label("subject_type")
@@ -382,18 +399,18 @@ class Run(Base):
             .where(tuple_(subject_type, subject_id).in_(identities), cls.kind.in_(kinds))
             .subquery()
         )
-        stmt = (
+        statement = (
             select(driving.c.subject_type, driving.c.subject_id, cls)
             .join_from(cls, driving, driving.c.run_id == cls.id)
             .where(driving.c.rank == 1)
             .options(selectinload(cls.agent_calls))
         )
-        rows = await session.execute(stmt)
+        rows = await session.execute(statement)
         return {(found_type, found_id): run for found_type, found_id, run in rows}
 
     @classmethod
     def open_subject_ids(cls, subject_type: str, *, kinds: Sequence[str]) -> Select:
-        """The subjects of ``subject_type`` whose newest run among ``kinds`` hasn't
+        """The subjects of ``subject_type`` whose newest run among ``kinds`` has not
         handed off, that run's most recent first — a subquery their own read composes."""
         state = state_expression(cls.id, cls.input_gate).label("state")
         subject_id = workflow_status.c.attributes["subject_id"].as_string().label("subject_id")
@@ -433,7 +450,7 @@ class Run(Base):
         states: Sequence[RunState] = OPEN_STATES,
         include_subjectless: bool = False,
     ) -> Select:
-        """Current runs per kind and subject, ranked before state filtering."""
+        """Current runs per kind and subject. The query ranks them before it filters by state."""
         state = state_expression(cls.id, cls.input_gate).label("state")
         attributes = workflow_status.c.attributes
         subject_type = attributes["subject_type"].as_string().label("subject_type")
@@ -466,7 +483,7 @@ class Run(Base):
             workflow_status.c.workflow_uuid == cls.id,
             isouter=include_subjectless,
         )
-        # ast-grep-ignore: rule-2 -- An empty list permits no workflow; None permits all.
+        # ast-grep-ignore: rule-2 -- An empty list permits no workflow. None permits all.
         if kinds is not None:
             driving = driving.where(cls.kind.in_(kinds))
         if not include_subjectless:
@@ -492,7 +509,7 @@ class Run(Base):
     @classmethod
     async def get_duration(cls, run_id: str, kind: str) -> timedelta:
         """How long the workflow's own steps and agent calls have taken, as DBOS timed
-        them. A wait for an answer, a sleep and a restart count nothing, and a step still
+        them. A wait for an answer, a sleep and a restart count nothing. A step still
         running counts nothing yet. A fork keeps the steps it reused, with their times."""
         steps = await DBOS.list_workflow_steps_async(run_id, load_output=False)
         return timedelta(
@@ -513,7 +530,7 @@ class Run(Base):
         """When the first run of the retry chain started: this run, or the first run that
         it retries."""
         if self.retry_from:
-            # A retry starts after the run that it retries, so the first run is the oldest.
+            # A retry starts after the run that it retries. The first run is the oldest.
             return await self.session.scalar(
                 select(func.min(Run.created_at)).where(Run.id.in_(retry_chain(self.id)))
             )
@@ -521,8 +538,8 @@ class Run(Base):
 
     async def get_ask(self) -> dict:
         # The parked ask with its label and its artifact. An in-app review's ask names
-        # neither — a parked run can't produce new artifacts, so the latest resolves
-        # here on demand; fields the gate declared win.
+        # neither. A parked run cannot produce new artifacts. The latest resolves here
+        # on demand. Fields the gate declared win.
         ask = self.input_request
         if not ask:
             raise ValueError(f"run {self.id} is not parked on an ask")
@@ -536,13 +553,13 @@ class Run(Base):
         }
 
     def is_answerable_by(self, account: Account) -> bool:
-        """Whether the account may answer the ask that the run waits on. When the ask
-        names an approver, only that account may."""
+        """Whether the account can answer the ask that the run waits on. When the ask
+        names an approver, only that account can."""
         return self.input_request.get("approver") in (None, account.username)
 
     async def close_park_notifications(self) -> None:
         """Queue the close of the messages that ask the question this run is parked on, in
-        the session's transaction. The fixed id makes a repeat a no-op, so a step that runs
+        the session's transaction. The fixed id makes a repeat a no-op. A step that runs
         again queues nothing new."""
         parked_at = self.input_requested_at.isoformat()
         options: EnqueueOptions = {
@@ -553,15 +570,15 @@ class Run(Base):
         await enqueue_in_transaction(self.session, options, self.id, parked_at)
 
     async def resume(self, **fields) -> None:
-        # Answer the gate this run is parked on: send the reply to its recv topic
-        # so the workflow's Gate.wait() wakes and validates it. The run binds
-        # (id, gate), so a resumer needs neither — and can't target a gate the run
-        # isn't on; a None topic would silently send into the void.
+        # Answer the gate this run is parked on. Send the reply to its recv topic
+        # so that the workflow's Gate.wait() wakes and validates it. The run binds
+        # (id, gate). A resumer needs neither. It also cannot target a gate that the
+        # run is not on. A None topic silently sends the reply into the void.
         if not self.input_gate:
             raise ValueError(f"run {self.id} is not parked on a gate")
         # The idempotency key names the parked round the resumer read (each park
         # stamps a fresh input_requested_at beside the gate). One round admits one
-        # reply: DBOS keeps a consumed notification under its key, so a duplicate —
+        # reply. DBOS keeps a consumed notification under its key. A duplicate —
         # concurrent or late — collapses against it instead of buffering FIFO on
         # the topic and ghost-resuming the gate's next round with a stale answer.
         await DBOS.send_async(
@@ -572,7 +589,7 @@ class Run(Base):
         )
 
     async def get_subject(self) -> dict[str, str] | None:
-        # Stamped at start; a subjectless cron has none.
+        # Workflow.start() stamps it. A subjectless cron has none.
         attributes = await self.session.scalar(
             select(workflow_status.c.attributes).where(workflow_status.c.workflow_uuid == self.id)
         )
@@ -587,21 +604,21 @@ class Run(Base):
         from_conversation_id: str | None = None,
         is_operator_stop: bool = False,
     ) -> None:
-        """Cancel the run with ``failure`` as its reason. An operator stop is also
-        recorded on the run's subject."""
+        """Cancel the run with ``failure`` as its reason. Also record an operator stop
+        on the run's subject."""
         # The flush below expires this computed column.
         key = self.subject_key if is_operator_stop else None
-        # A parked run's question ends with it, so the question's messages close.
+        # A parked run's question ends with it. The question's messages close.
         if self.input_gate:
             await self.close_park_notifications()
         gate = self.input_gate
         requested_at = self.input_requested_at
-        # Clear the ask (so nothing tries to answer it) and keep the operator's
-        # reason, then cancel the DBOS workflow — that writes the CANCELLED
-        # status state derives from, dequeues it, and frees the subject's dedup
-        # slot, so a new run can start now rather than at GATE_TTL. The session
-        # never wrote state, so a Run loaded before this call still carries the
-        # old one — expire or re-select before serializing it.
+        # Clear the ask (so that nothing tries to answer it) and keep the operator's
+        # reason. Then cancel the DBOS workflow. That writes the CANCELLED status that
+        # state derives from, dequeues it, and frees the subject's dedup slot. A new
+        # run can start now rather than at GATE_TTL. The session never wrote state. A
+        # Run that a session read before this call still carries the old one. Expire
+        # or re-select it before serializing it.
         self.input_gate = None
         self.input_request = None
         self.failure = failure
@@ -609,8 +626,8 @@ class Run(Base):
         await DBOS.cancel_workflow_async(self.id)
         if gate:
             record_gate_wait(self.id, gate=gate, parked_at=requested_at, is_answered=False)
-        # A cancelled run runs no more steps, so a workflow of its own reports it. A
-        # cancel from the run's own chat gets no report: that turn tells the person.
+        # A cancelled run runs no more steps. A workflow of its own reports it. A
+        # cancel from the run's own chat gets no report. That turn tells the person.
         if self.conversation_id and self.conversation_id != from_conversation_id:
             options: EnqueueOptions = {
                 "workflow_name": POST_CANCEL_WORKFLOW,
@@ -626,7 +643,7 @@ class Run(Base):
         }
         await enqueue_in_transaction(self.session, options, self.id)
         # The body raises DBOSWorkflowCancelledError and re-raises without
-        # emitting, so the canceller announces the terminal state itself.
+        # emitting. The canceller announces the terminal state itself.
         subject = await self.get_subject()
         if subject:
             await publish(
@@ -650,7 +667,7 @@ class Run(Base):
     async def retry(self) -> str:
         steps = await DBOS.list_workflow_steps_async(self.id)
         # A failed attempt does not choose the start when a later attempt of the same step
-        # finished. The body can refuse a step's result, and then no step failed. The fork
+        # finished. The body can refuse a step's result. Then no step failed. The fork
         # goes to the workflow's last own step. A lifecycle step replays the old run's record.
         finished_ids = {
             step["function_name"]: step["function_id"] for step in steps if not step["error"]
@@ -677,7 +694,7 @@ class Run(Base):
                 conversation_id=self.conversation_id,
                 schedule_id=self.schedule_id,
             )
-            # The fork reuses the steps that reported, so it takes their status message.
+            # The fork reuses the steps that reported. It takes their status message.
             options: EnqueueOptions = {
                 "workflow_name": REFRESH_STATUS_WORKFLOW,
                 "queue_name": NOTIFICATIONS_QUEUE,
@@ -686,7 +703,7 @@ class Run(Base):
             await enqueue_in_transaction(session, options, workflow_id)
             await session.commit()
         if self.input_requested_at:
-            # The fork reuses the steps that parked, so its row takes their fact from here.
+            # The fork reuses the steps that parked. Its row takes their fact from here.
             async with get_session(_step_engine()) as session:
                 await session.execute(
                     update(Run)
@@ -708,12 +725,12 @@ class Run(Base):
 @dataclass(frozen=True)
 class RunArtifactLayout:
     """Where an AgentCall's bytes live on disk, by role. ``transcript`` is the
-    rich agent rollout the UI shows (the stdout stream); ``stderr`` is the
-    process stderr; ``output`` is the final structured output; ``prompt`` /
-    ``metadata`` are the rendered prompt and run metadata; ``manifest`` is the
-    capability manifest — what the call was delivered or skipped. Each path is
-    ``call_dir / <fixed name>`` — always known; the file may or may not exist
-    yet."""
+    rich agent rollout the UI shows (the stdout stream). ``stderr`` is the
+    process stderr. ``output`` is the final structured output. ``prompt`` /
+    ``metadata`` are the rendered prompt and run metadata. ``manifest`` is the
+    capability manifest. It lists what Druks delivered to the call and what it
+    skipped. Each path is ``call_dir / <fixed name>`` — always known. The file can
+    still be missing."""
 
     transcript: Path
     stderr: Path
@@ -734,16 +751,16 @@ class AgentCall(Base, Uuid7Pk):
         ),
     )
 
-    # Which model ran this row, snapshotted at dispatch — the model is resolved
-    # before the harness is chosen, so a call always knows what ran it. Cost
-    # analysis reads it; the id may name no current harness once ids churn.
+    # Which model ran this row. start() records it at dispatch. A call then always
+    # knows what ran it. Cost analysis reads it. The id can name no current harness
+    # once ids churn.
     model: Mapped[str] = mapped_column(String)
-    # The run this LLM call ran in. ON DELETE CASCADE, so a call never outlives it.
+    # The run this LLM call ran in. ON DELETE CASCADE. A call never outlives it.
     run_id: Mapped[str] = mapped_column(ForeignKey("durable_runs.id", ondelete="CASCADE"))
     run: Mapped["Run"] = relationship(back_populates="agent_calls", lazy="joined")
     # Which agent (registry id: "scope", "implement", …) made this call — the
-    # timeline's grouping label. An agent is what makes a call, so there is no
-    # unattributed one: the row is written from the registered agent's own id.
+    # timeline's grouping label. An agent is what makes a call. There is no
+    # unattributed one. start() writes the row from the registered agent's own id.
     agent: Mapped[str] = mapped_column(String)
     subscription_id: Mapped[str | None] = mapped_column(ForeignKey("vault.id", ondelete="RESTRICT"))
     api_key_id: Mapped[str | None] = mapped_column(ForeignKey("vault.id", ondelete="RESTRICT"))
@@ -767,7 +784,7 @@ class AgentCall(Base, Uuid7Pk):
 
     @property
     def live_status(self) -> AgentCallStatus:
-        # Unfinished: running while the run is live, abandoned once it's terminal.
+        # Unfinished: running while the run is live, abandoned once it is terminal.
         if self.finished_at:
             return AgentCallStatus(self.status)
         if self.run.is_active:
@@ -776,7 +793,7 @@ class AgentCall(Base, Uuid7Pk):
 
     @property
     def token_usage(self) -> dict[str, int] | None:
-        # Each harness reports tokens its own way; this is the one shape, and None
+        # Each harness reports tokens its own way. This is the one shape, and None
         # once a call reported nothing countable.
         return normalize_token_usage(self.cost_metadata)
 
@@ -791,7 +808,7 @@ class AgentCall(Base, Uuid7Pk):
     @property
     def artifact_layout(self) -> RunArtifactLayout:
         # The sandbox runner streams every run's stdout to stdout.jsonl no matter
-        # which harness runs it, so the layout never needs the model.
+        # which harness runs it. The layout never needs the model.
         call_dir = self.call_dir
         return RunArtifactLayout(
             transcript=call_dir / "stdout.jsonl",
@@ -803,7 +820,7 @@ class AgentCall(Base, Uuid7Pk):
         )
 
     def get_file_path(self, name: str) -> Path | None:
-        # Safe-resolve a download path inside this call's dir; block traversal.
+        # Safe-resolve a download path inside this call's dir. Block traversal.
         candidate = (self.call_dir / name).resolve()
         try:
             candidate.relative_to(self.call_dir.resolve())
@@ -829,14 +846,14 @@ class AgentCall(Base, Uuid7Pk):
         subscription_id: str | None,
         api_key_id: str | None,
     ) -> None:
-        # Recorded RUNNING once the agent starts on its host (id = its on-disk
-        # transcript dir) in its own committed transaction, so the live step
-        # shows while the agent works — the running step's session won't commit
-        # until it ends. Provisioning isn't part of the call, so the row only
-        # exists once there's a host to run on.
+        # Record the call as RUNNING once the agent starts on its host, in a committed
+        # transaction of its own. Its id names its on-disk transcript dir. The live step
+        # then shows while the agent works. The running step's session will not commit
+        # until it ends. Provisioning is not part of the call. The row only exists once
+        # there is a host to run on.
         async with get_session(engine) as session:
-            # A recovered step whose box is gone re-runs with a fresh call id;
-            # abandon the prior attempt's RUNNING row so it doesn't linger as a
+            # A recovered step whose box is gone re-runs with a fresh call id.
+            # Abandon the prior attempt's RUNNING row so it does not linger as a
             # phantom live step. Only this agent's row: an after-agent hook
             # starts its agent while the hooked agent still runs.
             await session.execute(
@@ -877,7 +894,7 @@ class AgentCall(Base, Uuid7Pk):
     @classmethod
     async def fail(cls, engine, *, call_id: str, error: BaseException) -> None:
         # The run raised after the call started (a cancel, or a crash past the
-        # agent body) — close the row so it doesn't linger as a phantom step.
+        # agent body). Close the row so it does not linger as a phantom step.
         async with get_session(engine) as session:
             call = await session.get(cls, call_id)
             call.status = AgentCallStatus.FAILED.value
@@ -896,7 +913,7 @@ class AgentCall(Base, Uuid7Pk):
     async def lookup_running(
         cls, session: AsyncSession, run_id: str, agent: str
     ) -> "AgentCall | None":
-        # An agent's calls are sequential, so at most one row is RUNNING: the call a
+        # An agent's calls are sequential. At most one row is RUNNING: the call a
         # stopped process left on its box.
         return await session.scalar(
             select(cls).where(
@@ -908,28 +925,28 @@ class AgentCall(Base, Uuid7Pk):
 
     @classmethod
     async def get_cost_for_run(cls, session: AsyncSession, run_id: str) -> float:
-        stmt = select(func.sum(cls.cost_usd)).where(cls.run_id == run_id)
-        return await session.scalar(stmt) or 0.0
+        statement = select(func.sum(cls.cost_usd)).where(cls.run_id == run_id)
+        return await session.scalar(statement) or 0.0
 
     @classmethod
     async def list_for_run(cls, session: AsyncSession, run_id: str) -> list["AgentCall"]:
         # Execution order — the same order Run.agent_calls loads.
-        stmt = select(cls).where(cls.run_id == run_id).order_by(cls.created_at, cls.id)
-        return list(await session.scalars(stmt))
+        statement = select(cls).where(cls.run_id == run_id).order_by(cls.created_at, cls.id)
+        return list(await session.scalars(statement))
 
     @classmethod
     async def list_for_subject(
         cls, session: AsyncSession, subject_type: str, subject_id: str
     ) -> list["AgentCall"]:
-        stmt = (
+        statement = (
             select(cls)
             .where(subject_filter(cls.run_id, subject_type, subject_id))
             .order_by(cls.created_at, cls.id)
         )
-        return list(await session.scalars(stmt))
+        return list(await session.scalars(statement))
 
     async def record_cost(self, *, cost_usd: float | None, cost_metadata: dict | None) -> None:
-        # ast-grep-ignore: rule-2 -- Zero is a reported cost; None means no cost was reported.
+        # ast-grep-ignore: rule-2 -- Zero is a reported cost. None means the harness reported none.
         if cost_usd is None and not cost_metadata:
             return
         # ast-grep-ignore: rule-2 -- Zero must replace an earlier cost too.
@@ -943,14 +960,14 @@ class AgentCall(Base, Uuid7Pk):
 class Artifact(Base, Uuid7Pk):
     __tablename__ = "agent_call_artifacts"
 
-    # An artifact is produced by exactly one call and reached only through it —
-    # never a timeline query root. Cascade so it never outlives its call.
+    # Exactly one call makes an artifact, and reads reach it only through that call. It
+    # is never a timeline query root. Cascade so that it never outlives its call.
     agent_call_id: Mapped[str] = mapped_column(
         ForeignKey("agent_calls.id", ondelete="CASCADE"), unique=True
     )
     kind: Mapped[str]
     title: Mapped[str]
-    # Content lives in the call dir; the row points at the file by name.
+    # Content lives in the call dir. The row points at the file by name.
     path: Mapped[str]
 
     @classmethod
@@ -1001,16 +1018,15 @@ class Artifact(Base, Uuid7Pk):
 
     @classmethod
     async def get_latest_for_run(cls, session: AsyncSession, run_id: str) -> "Artifact | None":
-        # The run's most recent renderable output, reached through its calls — an
+        # The run's most recent renderable output, which one of its calls made. An
         # in-app review shows this beside its controls. Newest call wins. A retry
-        # replays the finished steps of the run it forked, and their calls stay on
-        # that run, so the lookup reads the calls of every run in the fork chain.
+        # replays the finished steps of the run it forked. Their calls stay on that
+        # run. The lookup reads the calls of every run in the fork chain.
         return await session.scalar(
             select(cls)
             .join(AgentCall, AgentCall.id == cls.agent_call_id)
             .where(AgentCall.run_id.in_(retry_chain(run_id)))
-            # uuid7 ids are time-ordered, so they break a created_at tie toward the
-            # call recorded last.
+            # uuid7 ids are time-ordered. They break a created_at tie toward the newer call.
             .order_by(AgentCall.created_at.desc(), AgentCall.id.desc())
             .limit(1)
         )
