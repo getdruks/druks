@@ -631,15 +631,30 @@ class Installation:
 
     def check_prompts(self, instructions, records, prompts):
         """Check the prompt of each instruction that a step uses, against the record and
-        the values of each of those steps. ``prompts`` holds them by instruction."""
+        the values of each of those steps. ``prompts`` holds them by instruction. Check
+        each ``value`` of its outputs in the same way. A ``value`` also reads the outputs
+        that the agent answers, because Druks fills it after the answer."""
         for index, instruction in enumerate(instructions):
-            if instruction.prompt and instruction.name in prompts:
-                yield from check_template(
-                    instruction.prompt,
-                    f"instructions.{index}.prompt",
-                    records,
-                    prompts[instruction.name],
-                )
+            if instruction.name in prompts:
+                if instruction.prompt:
+                    yield from check_template(
+                        instruction.prompt,
+                        f"instructions.{index}.prompt",
+                        records,
+                        prompts[instruction.name],
+                    )
+                answered = {output.name for output in instruction.outputs if not output.value}
+                for position, output in enumerate(instruction.outputs):
+                    if output.value:
+                        yield from check_template(
+                            output.value,
+                            f"instructions.{index}.outputs.{position}.value",
+                            records,
+                            [
+                                (record, values | answered)
+                                for record, values in prompts[instruction.name]
+                            ],
+                        )
 
     def check_workflow(self, workflow, place, record, records, instructions, starters, prompts):
         """Check one workflow. Add the record and the values of each step that uses an
@@ -779,6 +794,14 @@ class Installation:
             given = self.list_answers(step, instructions)
             for index, output in enumerate(step.outputs):
                 outputs.append((f"{key}.outputs.{index}", output))
+                if step.instruction and not output.value:
+                    yield (
+                        f"{key}.outputs.{index}",
+                        f"The step calls an instruction, and nothing gives its output "
+                        f"'{output.name}'. The agent answers only the outputs of the "
+                        "instruction. Move the output to the instruction, or give it a "
+                        "'value'.",
+                    )
                 if output.value:
                     yield from check_template(
                         output.value, f"{key}.outputs.{index}.value", records, [(record, values)]
