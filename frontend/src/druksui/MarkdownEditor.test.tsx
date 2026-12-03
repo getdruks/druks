@@ -298,6 +298,29 @@ it('keeps Enter and a typed list marker inside one XML paragraph', () => {
   expect(renderEditor(source).editor.state.doc.toJSON()).toEqual(document)
 })
 
+it('keeps the tags of an edited paragraph of several lines as written', () => {
+  const value = '<instructions>\nRead the diff.\n\nHere is the ticket:\n<ticket>\n{{ ticket.body }}\n</ticket>\n</instructions>'
+  const { editor, onChange, unmount } = renderEditor(value)
+  act(() => { editor.view.dispatch(editor.state.tr.insertText('X', editor.state.doc.firstChild!.nodeSize + 1)) })
+  const source = onChange.mock.lastCall![1] as string
+  expect(source).toBe(value.replace('Here', 'XHere'))
+  const document = editor.state.doc.toJSON()
+  unmount()
+  expect(renderEditor(source).editor.state.doc.toJSON()).toEqual(document)
+})
+
+it('keeps Bold between paired tags after reopening', () => {
+  const { editor, onChange, unmount } = renderEditor('Use <answer> now, then </answer> end.')
+  const from = 1 + 'Use <answer> '.length
+  act(() => { editor.commands.setTextSelection({ from, to: from + 'now'.length }) })
+  fireEvent.click(within(screen.getByRole('toolbar', { name: 'Formatting' })).getByRole('button', { name: 'Bold' }))
+  const source = onChange.mock.lastCall![1] as string
+  expect(source).toBe('Use \\<answer> **now**, then </answer> end.')
+  const document = editor.state.doc.toJSON()
+  unmount()
+  expect(renderEditor(source).editor.state.doc.toJSON()).toEqual(document)
+})
+
 it.each([
   ['strike', '~', 'old', '~ new', '\\~~~old~~\\~ new'],
   ['bold', 'x *', 'y', '* z', 'x \\***y**\\* z'],

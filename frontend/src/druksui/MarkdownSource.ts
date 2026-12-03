@@ -178,29 +178,33 @@ export class MarkdownSource {
     return probe.textContent === `before ${text} after`
   }
 
-  private encodeText(text: string, node: JSONContent, parent?: JSONContent): string {
+  private encodeText(text: string, node: JSONContent, parent?: JSONContent, keepsTags = true): string {
     if ((parent && this.isLiteralParagraph(parent)) || parent?.type === 'codeBlock' || node.marks?.some((mark) => mark.type === 'code')) return text
     const manager = this.editor.storage.markdown.manager
     const tokens = manager.instance.Lexer.lexInline(text, manager.instance.defaults)
+    const index = parent?.content?.indexOf(node) ?? -1
+    const laterText = parent?.content?.slice(index + 1).filter((child) => JSON.stringify(child.marks) === JSON.stringify(node.marks)).map((child) => child.text).join('').toLowerCase() ?? ''
     let encoded = ''
     for (let tokenIndex = 0; tokenIndex < tokens.length; tokenIndex += 1) {
       const token = tokens[tokenIndex]!
       const tag = token.type === 'html' && token.raw.match(/^<([a-z][\w-]*)(?:\s[^>]*)?>$/i)
-      if (tag && !text.includes('\n')) {
-        const closing = tokens.findIndex((next, position) => position > tokenIndex && next.type === 'html' && next.raw.toLowerCase() === `</${tag[1]!.toLowerCase()}>`)
-        if (closing > tokenIndex) {
-          const literal = tokens.slice(tokenIndex, closing + 1).map((part) => part.raw).join('')
-          if (this.keepsLiteralText(literal)) {
-            encoded += literal
-            tokenIndex = closing
-            continue
-          }
+      const closingTag = tag && `</${tag[1]!.toLowerCase()}>`
+      const closing = closingTag ? tokens.findIndex((next, position) => position > tokenIndex && next.type === 'html' && next.raw.toLowerCase() === closingTag) : -1
+      if (closing > tokenIndex && keepsTags) {
+        const literal = tokens.slice(tokenIndex, closing + 1).map((part) => part.raw).join('')
+        if (this.keepsLiteralText(literal)) {
+          encoded += literal
+          tokenIndex = closing
+          continue
         }
       }
+      // Tiptap shows an opening tag, the next closing tag of its name under the same marks,
+      // and all text between them as written.
+      const hasClosingTag = closing > tokenIndex || (closingTag && laterText.includes(closingTag))
       let literal = token.raw
         .replace(/\\(?=[!"#$%&'()*+,\-./:;<=>?@[\]\\^_`{|}~])/g, '\\\\')
         .replace(/&(?=(?:#\d+|#x[\da-f]+|[a-z][a-z\d]+);)/gi, '\\&')
-        .replace(/<(?=[!?])|<\/?[a-z][^>]*>/gi, (tag) => tag !== '<' && !text.includes('\n') && this.keepsLiteralText(tag) ? tag : `\\${tag}`)
+        .replace(/<(?=[!?])|<\/?[a-z][^>]*>/gi, (tag) => tag !== '<' && keepsTags && !hasClosingTag && this.keepsLiteralText(tag) ? tag : `\\${tag}`)
       for (let index = 0; index < literal.length && !this.keepsLiteralText(literal, token.raw, node); index += 1) {
         if ('*_~`[]'.includes(literal[index]!)) {
           literal = literal.slice(0, index) + '\\' + literal.slice(index)
@@ -209,7 +213,6 @@ export class MarkdownSource {
       }
       encoded += literal
     }
-    const index = parent?.content?.indexOf(node) ?? -1
     for (const [mark, delimiter] of [['bold', '*'], ['italic', '*'], ['strike', '~'], ['code', '`']] as const) {
       if (encoded.startsWith(delimiter) && parent?.content?.[index - 1]?.marks?.some((item) => item.type === mark)) encoded = `\\${encoded}`
       if (encoded.endsWith(delimiter) && parent?.content?.[index + 1]?.marks?.some((item) => item.type === mark)) {
@@ -225,6 +228,9 @@ export class MarkdownSource {
     if (index === 0 || parent?.content?.[index - 1]?.type === 'hardBreak') {
       encoded = encoded.replace(/^( {0,3}\d*)([-+*.)](?=\s|$)|#(?=#|\s|$)|>|[-=](?=[-=]*\s*$)|\*(?=[* ]{2,}$)|_(?=[_ ]{2,}$)|[`~](?=[`~]{2}))/, '$1\\$2')
     }
-    return encoded.replace(/\n( {0,3}\d*)([-+*.)](?=\s|$)|#(?=#|\s|$)|>|[-=](?=[-=]*\s*$)|\*(?=[* ]{2,}$)|_(?=[_ ]{2,}$)|[`~](?=[`~]{2}))/g, '\n$1\\$2')
+    encoded = encoded.replace(/\n( {0,3}\d*)([-+*.)](?=\s|$)|#(?=#|\s|$)|>|[-=](?=[-=]*\s*$)|\*(?=[* ]{2,}$)|_(?=[_ ]{2,}$)|[`~](?=[`~]{2}))/g, '\n$1\\$2')
+    // At a line start a tag can begin an HTML block, but the probes above test each tag inside a line.
+    if (keepsTags && text.includes('\n') && !this.keepsLiteralText(`\n${encoded}`, `\n${text}`)) return this.encodeText(text, node, parent, false)
+    return encoded
   }
 }
