@@ -332,11 +332,7 @@ async def test_a_reply_with_blocks_goes_out_as_one_message_of_its_text_and_slack
     await druks_db.commit()
     await get_client().set(service.blocks_key(conversation.id, message.id), json.dumps(FACTS))
     tool_calls = [{"toolCallId": "show-1", "textOffset": 12}]
-    monkeypatch.setattr(
-        Bridge,
-        "reply",
-        AsyncMock(return_value=(body, tool_calls)),
-    )
+    monkeypatch.setattr(Bridge, "reply", AsyncMock(return_value=(body, tool_calls)))
     monkeypatch.setattr(Conversation, "is_held", AsyncMock(return_value=False))
 
     await service.finish_turn(

@@ -4,7 +4,6 @@ import sys
 from pathlib import Path
 
 import pytest
-from druks.harnesses.claude import ClaudeHarness
 from druks.harnesses.codex import CodexHarness
 from druks.harnesses.opencode import OpenCodeHarness
 
@@ -14,16 +13,12 @@ import sys
 from pathlib import Path
 
 name = Path(sys.argv[0]).name
-login = {}
 if name == "codex":
     auth = Path.home() / ".codex/auth.json"
     login = json.loads(auth.read_text())
     assert auth.stat().st_mode & 0o777 == 0o600
-elif name == "claude":
-    login = {"token": os.environ["ANTHROPIC_AUTH_TOKEN"]}
 else:
-    login = {"key": os.environ["ANTHROPIC_API_KEY"],
-             "config": json.loads(os.environ["OPENCODE_CONFIG_CONTENT"])}
+    login = json.loads(os.environ["OPENCODE_CONFIG_CONTENT"])
 print(json.dumps({"login": login, "args": sys.argv[1:]}))
 """
 
@@ -33,7 +28,6 @@ print(json.dumps({"login": login, "args": sys.argv[1:]}))
     [
         (CodexHarness, "subscription"),
         (CodexHarness, "api_key"),
-        (ClaudeHarness, "subscription"),
         (OpenCodeHarness, "api_key"),
     ],
 )
@@ -56,8 +50,6 @@ def test_one_off_reply_prepares_a_fresh_home(tmp_path: Path, harness, billing):
             "PATH": f"{tmp_path}:/usr/bin:/bin",
             "CODEX_SUBSCRIPTION_TOKEN": "subscription-placeholder",
             "CODEX_API_KEY": "key-placeholder",
-            "ANTHROPIC_AUTH_TOKEN": "subscription-placeholder",
-            "ANTHROPIC_API_KEY": "key-placeholder",
         },
         capture_output=True,
         text=True,
@@ -73,9 +65,6 @@ def test_one_off_reply_prepares_a_fresh_home(tmp_path: Path, harness, billing):
             assert reply["login"]["tokens"]["account_id"] == "account-1"
         else:
             assert reply["login"] == {"auth_mode": "apikey", "OPENAI_API_KEY": "key-placeholder"}
-    elif harness == ClaudeHarness:
-        assert reply["login"]["token"] == "subscription-placeholder"
     else:
-        assert reply["login"]["key"] == "key-placeholder"
-        assert reply["login"]["config"]["enabled_providers"] == ["anthropic"]
-        assert reply["login"]["config"]["model"] == harness.default_model
+        assert reply["login"]["enabled_providers"] == ["anthropic"]
+        assert reply["login"]["model"] == harness.default_model

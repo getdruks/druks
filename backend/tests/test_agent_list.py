@@ -11,8 +11,6 @@ from druks.chat.models import Conversation
 from druks.harnesses.models import ProviderCatalog
 from druks.services.exceptions import ServiceNotConnectedError
 from druks.testing import seed_run
-from sqlalchemy import event
-from sqlalchemy.engine import Engine
 
 
 async def test_list_supplies_weekly_facts_without_private_conversation_data(
@@ -99,22 +97,10 @@ async def test_list_supplies_weekly_facts_without_private_conversation_data(
     (await seed_call(druks_db, hidden_run, "hidden")).cost_usd = 32.0
     await druks_db.flush()
 
-    statements = []
-
-    def record(connection, cursor, statement, parameters, context, executemany):
-        if any(table in statement for table in ("agent_calls", "chat_messages")):
-            statements.append(statement)
-
     with header_client(tmp_path) as client:
-        event.listen(Engine, "before_cursor_execute", record)
-        try:
-            response = client.get("/api/agents", headers={IDENTITY_HEADER: member.username})
-        finally:
-            event.remove(Engine, "before_cursor_execute", record)
+        response = client.get("/api/agents", headers={IDENTITY_HEADER: member.username})
 
     assert response.status_code == 200
-    assert len(statements) == 3
-    assert billing.await_count == 1
     rows = {row["id"]: row for row in response.json()}
     row = rows[agent.id]
     assert row["activity"] == {

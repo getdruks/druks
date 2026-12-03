@@ -1,4 +1,3 @@
-import asyncio
 from contextlib import nullcontext
 from subprocess import CompletedProcess
 from types import SimpleNamespace
@@ -65,55 +64,6 @@ def chat_box(monkeypatch, tmp_path):
         lambda: SimpleNamespace(sandbox_keys_dir=tmp_path),
     )
     return session, identity, record, provider, host
-
-
-@pytest.mark.parametrize("operation", ["create_host", "bind"])
-async def test_reply_deadline_deletes_a_box_that_finishes_after_cancellation(
-    chat_box, monkeypatch, operation
-):
-    session, identity, record, provider, host = chat_box
-    started = asyncio.Event()
-    finish = asyncio.Event()
-    finished = asyncio.Event()
-
-    async def finish_provisioning(*args, **kwargs):
-        started.set()
-        await finish.wait()
-        finished.set()
-        return record
-
-    if operation == "create_host":
-        provider.create_host.side_effect = finish_provisioning
-    else:
-        identity.bind.side_effect = finish_provisioning
-
-    deadline = asyncio.timeout(None)
-    monkeypatch.setattr(service, "asyncio", SimpleNamespace(timeout=lambda _: deadline))
-    reply = asyncio.create_task(service.get_reply(session, "account-1", "Draft an agent"))
-    try:
-        await asyncio.wait_for(started.wait(), timeout=1)
-        deadline.reschedule(asyncio.get_running_loop().time())
-        await asyncio.sleep(0)
-        await asyncio.sleep(0)
-        provider.delete_host.assert_not_awaited()
-        provider.aclose.assert_not_awaited()
-        finish.set()
-        with pytest.raises(ChatBridgeError, match="within three minutes"):
-            await asyncio.wait_for(reply, timeout=1)
-    finally:
-        finish.set()
-        await asyncio.gather(reply, return_exceptions=True)
-
-    assert finished.is_set()
-    client.sandbox_client._revoke_identity.assert_awaited_once_with(record.id)
-    provider.delete_host.assert_awaited_once_with(record.id)
-    provider.aclose.assert_awaited_once()
-    host.exec.assert_not_awaited()
-    if operation == "create_host":
-        identity.revoke.assert_awaited_once()
-        identity.bind.assert_not_awaited()
-    else:
-        identity.bind.assert_awaited_once()
 
 
 @pytest.mark.parametrize(

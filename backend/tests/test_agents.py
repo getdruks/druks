@@ -341,10 +341,6 @@ async def test_an_agent_lists_the_schedules_set_in_its_conversations(
                 return_value=[{"schedule_name": schedules[0].schedule_name, "status": "ACTIVE"}]
             ),
         )
-        monkeypatch.setattr(
-            "druks.chat.channels.slack.channel.SlackChannel.list_rooms",
-            AsyncMock(return_value=[{"id": "C1", "name": "eng"}]),
-        )
         url = f"/api/agents/{agent['id']}/schedules"
         listed = client.get(url, headers={IDENTITY_HEADER: member.username})
         hidden = client.get(url, headers={IDENTITY_HEADER: outsider.username})

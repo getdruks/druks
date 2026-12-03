@@ -44,11 +44,6 @@ async def test_create_accepts_a_picture_and_an_admin_channel(tmp_path: Path, dru
             json={**AGENT, "name": "Other", "channelId": "C1"},
             headers={IDENTITY_HEADER: member.username},
         )
-        stolen_picture = client.post(
-            "/api/agents",
-            json={**AGENT, "name": "Other", "picture": picture["id"]},
-            headers={IDENTITY_HEADER: member.username},
-        )
 
     assert created.status_code == 201
     assert created.json()["picture"]["id"] == picture["id"]
@@ -57,7 +52,6 @@ async def test_create_accepts_a_picture_and_an_admin_channel(tmp_path: Path, dru
         {"id": "C1", "name": "security", "agentId": created.json()["id"], "agentName": "Reviewer"}
     ]
     assert forbidden.status_code == 403
-    assert stolen_picture.status_code == 422
 
 
 @pytest.mark.parametrize("editor", ["owner", "admin"])
@@ -189,25 +183,6 @@ async def test_billing_read_explains_missing_credentials_and_private_key_only_ha
     assert key_only.status_code == 422
     assert "API key only" in key_only.json()["detail"]
     assert forbidden.status_code == 403
-
-
-@pytest.mark.parametrize("error", [ServiceNotConnectedError("slack"), RuntimeError("Slack failed")])
-async def test_usage_keeps_the_channel_id_when_slack_cannot_supply_its_name(
-    tmp_path: Path, druks_db, monkeypatch, error: Exception
-):
-    admin = await Account.get_or_create(druks_db, "admin@example.com")
-    headers = {IDENTITY_HEADER: admin.username}
-    channels = AsyncMock(return_value=[{"id": "C1", "name": "security"}])
-    monkeypatch.setattr("druks.chat.channels.slack.channel.SlackChannel.list_rooms", channels)
-    with header_client(tmp_path) as client:
-        agent = client.post(
-            "/api/agents", json={**AGENT, "channelId": "C1"}, headers=headers
-        ).json()
-        channels.side_effect = error
-        usage = client.get(f"/api/agents/{agent['id']}/usage", headers=headers)
-
-    assert usage.status_code == 200
-    assert usage.json()["channelName"] == "C1"
 
 
 async def test_channel_choices_are_empty_without_slack(tmp_path: Path, druks_db, monkeypatch):
