@@ -22,8 +22,11 @@ from druks.chat.models import Conversation, Message
 from druks.database import configure_session, get_session, session_scope
 from druks.durable import AgentCall, Run, RunState, WorkflowError
 from druks.durable.engine import configure_engine, get_dbos_client, init_dbos, launch, shutdown
+from druks.durable.enums import AgentCallStatus
+from druks.durable.models import Artifact
 from druks.events.models import Event
 from druks.harnesses.providers import AnthropicProvider
+from druks.manifests import actions
 from druks.models import Base
 from druks.registry import app_registry, get_instruction, get_workflow
 from druks.sandbox.host import Host
@@ -54,6 +57,15 @@ instructions:
     outputs:
       - {name: questions, type: text, many: true}
       - {name: copy, type: markdown}
+  - name: review
+    prompt: >-
+      Review {{ record.repo }} for {{ workflow.title }}.{% if workflow.questions %}
+      Asked: {{ workflow.questions | join(", ") }}{% endif %}
+    outputs:
+      - {name: questions, type: text, many: true}
+      - name: stars
+      - {name: report, type: markdown, label: Peer report, optional: true}
+      - {name: asked, type: number, value: "{{ workflow.questions | length }}"}
 records:
   - name: Peer
     fields:
@@ -133,6 +145,14 @@ workflows:
           print('{"stars": 12}')
         outputs:
           - name: stars
+  - name: review_peer
+    record: Peer
+    inputs:
+      - {name: title, type: text}
+    steps:
+      - {name: first, instruction: review}
+      - {name: second, needs: [questions], instruction: review}
+      - {name: close, run: cat}
   - name: research_peer
     record: Peer
     runs:
@@ -172,6 +192,24 @@ inputs:
 steps:
   - {name: count, run: "true"}
 """
+INSTRUCTION_WORKFLOW_FILE = """
+apiVersion: druks/v1
+kind: Workflow
+name: name-a-peer
+runs:
+  onDemand: true
+inputs:
+  - {name: topic, type: text}
+instructions:
+  - name: suggest
+    prompt: "Name a peer for {{ workflow.topic }}."
+    outputs:
+      - {name: peer, type: text}
+outputs:
+  - name: peer
+steps:
+  - {name: pick, instruction: suggest}
+"""
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -191,6 +229,7 @@ async def runtime(tmp_path_factory):
     (data_dir / "manifests").mkdir()
     (data_dir / "manifests" / "run-peers.yaml").write_text(APP_FILE)
     (data_dir / "manifests" / "count-open-peers.yaml").write_text(WORKFLOW_FILE)
+    (data_dir / "manifests" / "name-a-peer.yaml").write_text(INSTRUCTION_WORKFLOW_FILE)
     shutil.copy(Path(__file__).parent / "vendor-review.yaml", data_dir / "manifests")
     configure_settings(Settings(database_url=URL, data_dir=data_dir))  # pyright: ignore[reportCallIssue]
     loader.load_installed_apps()
@@ -267,25 +306,39 @@ async def wait_for_the_end(engine, run_id):
 
 @pytest.fixture
 def box(monkeypatch):
-    """The fake box that each box of a run is. A test gives it what its scripts, as
-    ``script``, and its agent answer."""
-    host = Host(record=SimpleNamespace(id="host-test", ssh_username="root"))  # type: ignore[arg-type]
+    """The fake boxes of a run. A test gives it what its scripts, as ``script``, and its
+    agent answer. Each box that a run asks for is a new one, ``host-1`` and up. ``log``
+    holds when each box started, ran an agent and was released."""
+    host = SimpleNamespace(log=[])
 
     @asynccontextmanager
     async def ephemeral(self, *, idempotency_key=None, **_kwargs):
-        yield host
+        opened = sum(event == "start" for event, _ in host.log)
+        record = SimpleNamespace(id=f"host-{opened + 1}", ssh_username="root")
+        each = Host(record=record)  # type: ignore[arg-type]
+
+        async def exec(command, **kwargs):
+            # The workspace makes its work root before each command.
+            if command[0] == "mkdir":
+                return subprocess.CompletedProcess(command, 0, "", "")
+            return await host.script(command, **kwargs)
+
+        async def run_agent(*args, **kwargs):
+            host.log.append(("agent", each.id))
+            return await host.run_agent(*args, **kwargs)
+
+        each.exec = exec
+        each.run_agent = run_agent
+        host.log.append(("start", each.id))
+        try:
+            yield each
+        finally:
+            host.log.append(("release", each.id))
 
     @asynccontextmanager
     async def lease(self, *, host_id):
         yield
 
-    async def exec(command, **kwargs):
-        # The workspace makes its work root before each command.
-        if command[0] == "mkdir":
-            return subprocess.CompletedProcess(command, 0, "", "")
-        return await host.script(command, **kwargs)
-
-    host.exec = exec
     monkeypatch.setattr("druks.sandbox.client.Client.ephemeral", ephemeral)
     monkeypatch.setattr("druks.sandbox.client.Client.lease", lease)
     return host
@@ -606,6 +659,244 @@ async def test_an_instruction_of_an_app_file_runs_and_its_answer_is_a_step_resul
     assert [step["output"] for step in steps if step["function_name"].endswith(".scout")] == [
         answer
     ]
+
+
+def answering(*answers: dict | BaseException) -> AsyncMock:
+    """An agent of ``run_peers.review`` that gives ``answers`` in turn, and raises an
+    answer that is an error. It keeps a session file for each call, as a harness does."""
+
+    async def run_agent(harness, manifest, *, artifact_dir, call_id, **_kwargs):
+        (artifact_dir / call_id).mkdir(parents=True)
+        (artifact_dir / call_id / harness.session_filename).write_text("")
+        answer = next(remaining)
+        if type(answer) is dict:
+            return make_agent_result(answer, agent="run_peers.review")
+        raise answer
+
+    remaining = iter(answers)
+    return AsyncMock(side_effect=run_agent)
+
+
+async def review(runtime, box, repo, *answers):
+    """Run ``review_peer`` for a new Peer with an agent that gives ``answers`` in turn.
+    The last step prints what it read. Give the row and the id of the ended run."""
+    workflow = get_workflow("run_peers.review_peer")
+    peer = await add_row(runtime.engine, workflow.subject, repo=repo)
+    box.run_agent = answering(*answers)
+    box.script = AsyncMock(return_value=printing({}))
+    run_id = await workflow.start({"title": "Druks"}, subject=peer)
+    run = await wait_for_the_end(runtime.engine, run_id)
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    return peer, run_id
+
+
+FIRST_ANSWER = {"questions": ["Which plan?", "Which tier?"], "stars": 7, "report": "# Druks"}
+SECOND_ANSWER = {"questions": [], "stars": 9, "report": None}
+
+
+async def test_an_instruction_step_fills_its_prompt_and_a_later_step_reads_its_answer(runtime, box):
+    await review(runtime, box, "getdruks/prompt", FIRST_ANSWER, SECOND_ANSWER)
+
+    first, second = [call.kwargs["prompt"] for call in box.run_agent.await_args_list]
+    assert first == "Review getdruks/prompt for Druks."
+    assert second == "Review getdruks/prompt for Druks. Asked: Which plan?, Which tier?"
+    # An output that the agent answers with a null keeps the answer of the step above.
+    read = json.loads(box.script.await_args.kwargs["stdin"])
+    assert read["workflow"] == {
+        "title": "Druks",
+        "questions": [],
+        "stars": 9,
+        "report": "# Druks",
+        "asked": 0,
+    }
+
+
+async def test_two_steps_on_one_instruction_are_two_checkpoints_in_one_session_and_two_boxes(
+    runtime, box
+):
+    _, run_id = await review(runtime, box, "getdruks/twice", FIRST_ANSWER, SECOND_ANSWER)
+
+    steps = await get_dbos_client().list_workflow_steps_async(run_id)
+    names = [step["function_name"] for step in steps]
+    assert [name for name in names if ".step." in name] == [
+        "run_peers.review_peer.step.first.read",
+        "run_peers.review_peer.step.first",
+        "run_peers.review_peer.step.first.write",
+        "run_peers.review_peer.step.second.read",
+        "run_peers.review_peer.step.second",
+        "run_peers.review_peer.step.second.write",
+        "run_peers.review_peer.step.close",
+    ]
+    first, second = box.run_agent.await_args_list
+    assert first.args[0].continued_session is None
+    assert second.args[0].continued_session == (
+        first.kwargs["artifact_dir"] / first.kwargs["call_id"] / first.args[0].session_filename
+    )
+    # Druks releases the box of a call before the next step starts its own.
+    assert box.log == [
+        ("start", "host-1"),
+        ("agent", "host-1"),
+        ("release", "host-1"),
+        ("start", "host-2"),
+        ("agent", "host-2"),
+        ("release", "host-2"),
+        ("start", "host-3"),
+        ("release", "host-3"),
+    ]
+
+
+async def test_an_answer_of_an_agent_named_like_a_field_goes_to_the_row(runtime, box):
+    peer, run_id = await review(runtime, box, "getdruks/field", FIRST_ANSWER, SECOND_ANSWER)
+
+    async with get_session(runtime.engine) as session:
+        stars = await session.scalar(
+            select(type(peer).__table__.c.stars).where(type(peer).__table__.c.id == peer.id)
+        )
+        feed = (
+            await session.scalars(
+                select(Event.payload["summary"].astext)
+                .where(Event.type == "fields.written", Event.payload["run"].astext == run_id)
+                .order_by(Event.id)
+            )
+        ).all()
+    assert stars == 9
+    assert feed == ["first: stars", "second: stars"]
+
+
+async def test_the_markdown_output_of_an_instruction_is_an_artifact_under_its_label(runtime, box):
+    _, run_id = await review(runtime, box, "getdruks/document", FIRST_ANSWER, SECOND_ANSWER)
+
+    async with get_session(runtime.engine) as session:
+        artifacts = (
+            await session.execute(
+                select(Artifact.kind, Artifact.title)
+                .join(AgentCall, AgentCall.id == Artifact.agent_call_id)
+                .where(AgentCall.run_id == run_id)
+            )
+        ).all()
+    # The second call answered no document.
+    assert artifacts == [("markdown", "Peer report")]
+
+
+async def test_druks_fills_a_value_output_of_an_instruction_from_the_answer_of_the_agent(
+    runtime, box
+):
+    _, run_id = await review(runtime, box, "getdruks/value", FIRST_ANSWER, SECOND_ANSWER)
+
+    assert "asked" not in box.run_agent.await_args.kwargs["schema"]["properties"]
+    steps = await get_dbos_client().list_workflow_steps_async(run_id)
+    written = {step["function_name"]: step["output"] for step in steps}
+    assert written["run_peers.review_peer.step.first.write"]["asked"] == 2
+
+
+async def test_an_instruction_step_with_an_empty_need_calls_no_agent(runtime, box):
+    _, run_id = await review(runtime, box, "getdruks/no-agent", {**FIRST_ANSWER, "questions": []})
+
+    assert box.run_agent.await_count == 1
+    async with get_session(runtime.engine) as session:
+        skipped = await session.scalar(
+            select(Event.payload["summary"].astext).where(
+                Event.type == "step.skipped", Event.payload["run"].astext == run_id
+            )
+        )
+    assert skipped == "second"
+
+
+async def test_a_recovered_run_does_not_call_the_agent_of_a_finished_step_again(runtime, box):
+    workflow = get_workflow("run_peers.review_peer")
+    peer = await add_row(runtime.engine, workflow.subject, repo="getdruks/again")
+    box.run_agent = answering(FIRST_ANSWER, SECOND_ANSWER)
+    box.script = AsyncMock(side_effect=[asyncio.CancelledError(), printing({})])
+
+    run_id = await workflow.start({"title": "Druks"}, subject=peer)
+    # The process stops in the last step. Recovery runs the body again.
+    deadline = asyncio.get_event_loop().time() + 15
+    while not box.script.await_count and asyncio.get_event_loop().time() < deadline:
+        await asyncio.sleep(0.1)
+    await DBOS.resume_workflow_async(run_id)
+    await get_result(runtime.engine, run_id)
+
+    assert box.script.await_count == 2
+    assert box.run_agent.await_count == 2
+
+
+async def test_a_run_that_stops_before_the_write_of_a_step_keeps_the_answer_of_its_agent(
+    runtime, box, monkeypatch
+):
+    workflow = get_workflow("run_peers.review_peer")
+    peer = await add_row(runtime.engine, workflow.subject, repo="getdruks/before-write")
+    box.run_agent = answering(FIRST_ANSWER, SECOND_ANSWER)
+    box.script = AsyncMock(return_value=printing({}))
+    get_link_columns = actions.get_link_columns
+    # The process stops in the write of the first step, after its agent answered.
+    stopped = AsyncMock(side_effect=[asyncio.CancelledError()])
+    monkeypatch.setattr(actions, "get_link_columns", stopped)
+
+    run_id = await workflow.start({"title": "Druks"}, subject=peer)
+    deadline = asyncio.get_event_loop().time() + 15
+    while not stopped.await_count and asyncio.get_event_loop().time() < deadline:
+        await asyncio.sleep(0.1)
+    monkeypatch.setattr(actions, "get_link_columns", get_link_columns)
+    await DBOS.resume_workflow_async(run_id)
+    await get_result(runtime.engine, run_id)
+
+    assert stopped.await_count == 1
+    # Recovery writes the answer that the run kept, and calls only the agent of the
+    # second step.
+    assert [call.kwargs["prompt"] for call in box.run_agent.await_args_list] == [
+        "Review getdruks/before-write for Druks.",
+        "Review getdruks/before-write for Druks. Asked: Which plan?, Which tier?",
+    ]
+    steps = await get_dbos_client().list_workflow_steps_async(run_id)
+    written = {step["function_name"]: step["output"] for step in steps}
+    assert written["run_peers.review_peer.step.first.write"]["stars"] == 7
+
+
+async def test_a_call_whose_box_is_gone_after_a_stop_starts_again_in_a_new_box(
+    runtime, box, monkeypatch
+):
+    workflow = get_workflow("run_peers.review_peer")
+    peer = await add_row(runtime.engine, workflow.subject, repo="getdruks/dead-box")
+    box.run_agent = answering(asyncio.CancelledError(), FIRST_ANSWER, SECOND_ANSWER)
+    box.script = AsyncMock(return_value=printing({}))
+    # A process that dies does not close its call. The call stays running.
+    monkeypatch.setattr(AgentCall, "fail", AsyncMock())
+
+    run_id = await workflow.start({"title": "Druks"}, subject=peer)
+    deadline = asyncio.get_event_loop().time() + 15
+    while not box.run_agent.await_count and asyncio.get_event_loop().time() < deadline:
+        await asyncio.sleep(0.1)
+    await DBOS.resume_workflow_async(run_id)
+    await get_result(runtime.engine, run_id)
+
+    async with get_session(runtime.engine) as session:
+        calls = await AgentCall.list_for_run(session, run_id)
+    assert sorted(call.status for call in calls) == [
+        AgentCallStatus.ABANDONED,
+        AgentCallStatus.SUCCEEDED,
+        AgentCallStatus.SUCCEEDED,
+    ]
+    assert [host for event, host in box.log if event == "agent"] == ["host-1", "host-2", "host-3"]
+    # The call that starts again does not go on in the session of the call that died.
+    assert box.run_agent.await_args_list[1].args[0].continued_session is None
+
+
+async def test_an_instruction_step_of_a_workflow_file_calls_the_instruction_of_its_file(
+    runtime, box
+):
+    box.run_agent = AsyncMock(
+        return_value=make_agent_result({"peer": "getdruks/druks"}, agent="name-a-peer.suggest")
+    )
+
+    run_id = await get_workflow("name-a-peer").start({"topic": "agents"}, subject=None)
+
+    run = await wait_for_the_end(runtime.engine, run_id)
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    steps = await get_dbos_client().list_workflow_steps_async(run_id)
+    assert {step["function_name"]: step["output"] for step in steps}[
+        "name-a-peer.step.pick.write"
+    ] == {"peer": "getdruks/druks"}
+    assert box.run_agent.await_args.kwargs["prompt"] == "Name a peer for agents."
 
 
 async def test_a_remove_cancels_the_live_runs_of_the_row_and_of_its_listed_rows_then_deletes(
