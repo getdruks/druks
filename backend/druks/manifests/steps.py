@@ -1,6 +1,8 @@
 """How a run of a workflow of a manifest file goes through its steps. Each step is one
 checkpoint of the run, named ``<kind>.step.<name>``, so a replay does not run a finished
-step again, and a step that the run skipped stays skipped."""
+step again, and a step that the run skipped stays skipped. An ``instruction`` step is
+three: ``<kind>.step.<name>.read``, the call ``<kind>.step.<name>``, and
+``<kind>.step.<name>.write``."""
 
 import sys
 from collections.abc import Callable
@@ -18,6 +20,7 @@ from druks import models
 from druks.durable import FatalError
 from druks.durable.engine import step_session
 from druks.prompts.resolver import get_text_template
+from druks.registry import get_instruction
 from druks.workflows import Workflow, step
 
 from . import actions, loader, schemas
@@ -36,14 +39,17 @@ def declare_steps(
     workflow: schemas.AppWorkflow | schemas.Workflow,
     *,
     records: dict[str, schemas.Record],
+    instructions: dict[str, schemas.Instruction],
     givers: list[schemas.Entry],
 ) -> dict[str, Callable]:
-    """The body of the ``Workflow`` class of ``workflow`` and one ``@step`` for each of
-    its steps, as attributes of the class. ``givers`` give the type of an output with
-    only a name.
+    """The body of the ``Workflow`` class of ``workflow`` and the ``@step`` methods of
+    its steps, as attributes of the class. ``instructions`` are those of the file, by
+    name. ``givers`` give the type of an output with only a name.
 
-    The body goes through the steps from the top. Each answer of a step stays in the
-    run, and a later step reads it as ``workflow.<name>``. After a step that wrote
+    The body goes through the steps from the top. It calls the instruction of an
+    ``instruction`` step itself, between the two ``@step`` methods of that step, because
+    a call inside a ``@step`` does not wait for quota. Each answer of a step stays in
+    the run, and a later step reads it as ``workflow.<name>``. After a step that wrote
     fields of the record, the body records a feed line with their names. After a step
     that its ``needs`` skipped, the body records a feed line with the name of the step,
     and the run has no answer of that step. The body returns the outputs of the
@@ -57,24 +63,40 @@ def declare_steps(
     column_names = {field.name for field in columns}
     attributes = {}
     for workflow_step in workflow.steps:
+        methods = declare_step(
+            workflow_step,
+            record=record,
+            columns=columns,
+            records=records,
+            instruction=instructions.get(workflow_step.instruction),
+            givers=givers,
+        )
         # Workflow makes each @step of the class a checkpoint named after its attribute.
         # A name with a dot is no Python name, so it never hides a method of Workflow.
-        attributes[f"step.{workflow_step.name}"] = step(
-            declare_step(
-                workflow_step, record=record, columns=columns, records=records, givers=givers
-            )
-        )
+        attributes |= {name: step(method) for name, method in methods.items()}
 
     async def run_multistep(self: Workflow, **inputs) -> dict:
         values = self.input.model_dump(mode="json")
         written = {}
         for workflow_step in workflow.steps:
+            attribute = f"step.{workflow_step.name}"
             failure = f"The step '{workflow_step.name}' of the workflow '{self.kind}' did not run."
-            if workflow_step.instruction or workflow_step.ask or workflow_step.uses:
+            if workflow_step.ask or workflow_step.uses:
                 raise FatalError(f"{failure} Druks cannot run this kind of step yet.")
             if workflow_step.secrets:
                 raise FatalError(f"{failure} Druks cannot run a step with 'secrets' yet.")
-            answer = await getattr(self, f"step.{workflow_step.name}")(values)
+            if workflow_step.instruction:
+                answer = None
+                given = await getattr(self, f"{attribute}.read")(values)
+                if given:
+                    # A Workflow file has no app, and its name is its kind.
+                    instruction = get_instruction(
+                        f"{self.app or self.kind}.{workflow_step.instruction}"
+                    )
+                    agent_answer = await instruction(step=workflow_step.name, **given)
+                    answer = await getattr(self, f"{attribute}.write")(given, agent_answer)
+            else:
+                answer = await getattr(self, attribute)(values)
             # A step with no outputs answers {}. Only a skipped step answers None.
             # ast-grep-ignore: rule-2
             if answer is None:
@@ -103,28 +125,39 @@ def declare_step(
     record: schemas.Record | None,
     columns: list[schemas.Field],
     records: dict[str, schemas.Record],
+    instruction: schemas.Instruction | None,
     givers: list[schemas.Entry],
-) -> Callable:
-    """The method that runs ``workflow_step``. It returns the answer of the step as
-    plain JSON, because DBOS keeps a step result with pickle. It returns None, and does
-    nothing else, when a value that ``needs`` names is empty: no value, an empty text,
-    an empty list or false. A need names a value of the run, or else, when the run has
-    none, a field of the record, also through one link, such as ``product.profile``.
+) -> dict[str, Callable]:
+    """The methods that run ``workflow_step``, by the name of their attribute. Each one
+    becomes a ``@step``, so it returns plain JSON, because DBOS keeps a step result with
+    pickle.
 
-    Druks fills each output that has a ``value`` from the values of the run and the
-    record, before a box starts. An empty value fills nothing, as an output that a
-    script leaves out.
+    A step first reads ``{"record": ..., "workflow": ...}``: the row of the run and the
+    values of the run. It does nothing else, and answers None, when a value that
+    ``needs`` names is empty: no value, an empty text, an empty list or false. A need
+    names a value of the run, or else, when the run has none, a field of the record,
+    also through one link, such as ``product.profile``.
 
-    A step with ``run`` then runs its script in a box of its own. The script reads
-    ``{"record": ..., "workflow": ...}`` as JSON on stdin and prints one JSON object
-    with the outputs that have no ``value``.
+    A step with ``run``, and a step with only ``value`` outputs, is the one method
+    ``step.<name>``. Druks fills each output that has a ``value`` before a box starts.
+    An empty value fills nothing, as an output that a script leaves out. A step with
+    ``run`` then runs its script in a box of its own. The script reads what the step
+    read as JSON on stdin, and prints one JSON object with the outputs that have no
+    ``value``.
+
+    A step with ``instruction``, the instruction of the file that it names, is two
+    methods, and the body calls the instruction between them. ``step.<name>.read``
+    returns what the step read, for the prompt. ``step.<name>.write`` takes that and the
+    answer of the agent. An output that the agent answers with a null is an output that
+    the step leaves out. Druks fills each ``value`` output after the answer, so its
+    template reads the answer as ``workflow.<name>``.
 
     Druks checks the values and the answer against the outputs, and writes each one
     named like one of ``columns`` to that field of the row."""
     templates = {}
     filled_types = {}
     printed_types = {}
-    for output in workflow_step.outputs:
+    for output in [*workflow_step.outputs, *(instruction.outputs if instruction else [])]:
         declaration = schemas.find_declaration(output, givers)
         python_type = loader.value_type(declaration, records)
         typed = (python_type | None, None) if output.optional else (python_type, ...)
@@ -149,14 +182,14 @@ def declare_step(
     column_names = {field.name for field in columns}
     links = [field for field in columns if field.type in records]
 
-    async def run_step(self: Workflow, values: dict) -> dict | None:
-        module = sys.modules[type(self).__module__]
-        failure = f"The step '{workflow_step.name}' of the workflow '{self.kind}'"
+    async def read(self: Workflow, values: dict) -> dict | None:
         given = {"record": None, "workflow": values}
         if record:
             async with step_session() as session:
                 row = await self.subject
-                given["record"] = await read_record(session, module, record, records, row.id)
+                given["record"] = await read_record(
+                    session, sys.modules[type(self).__module__], record, records, row.id
+                )
 
         for need in workflow_step.needs:
             path = need.split(".")
@@ -170,31 +203,69 @@ def declare_step(
             # gives, so a need that names one is never empty.
             if path[0] not in schemas.FACTS and not value and type(value) not in (int, float):
                 return None
+        return given
 
-        checked_answers = []
-        if templates:
-            filled = {}
-            for name, (text, is_typed) in templates.items():
-                # The environment of the templates holds the apps of the installation, so
-                # the step makes the template when it runs, after every app is loaded.
-                template = get_text_template(text, is_typed=is_typed)
-                try:
-                    value = await template.render_async(**given)
-                except jinja2.TemplateError as error:
-                    raise FatalError(
-                        f"{failure} did not fill its output '{name}': {error}. Correct the "
-                        "'value' of the output."
-                    ) from error
-                if not (jinja2.is_undefined(value) or value in (None, "")):
-                    filled[name] = value
+    async def fill(self: Workflow, given: dict) -> list[pydantic.BaseModel]:
+        failure = f"The step '{workflow_step.name}' of the workflow '{self.kind}'"
+        filled = {}
+        for name, (text, is_typed) in templates.items():
+            # The environment of the templates holds the apps of the installation, so
+            # the step makes the template when it runs, after every app is loaded.
+            template = get_text_template(text, is_typed=is_typed)
             try:
-                checked_answers.append(filled_model.model_validate(filled))
-            except pydantic.ValidationError as error:
+                value = await template.render_async(**given)
+            except jinja2.TemplateError as error:
                 raise FatalError(
-                    f"{failure} filled a value that does not fit its output: "
-                    f"{get_reasons(error)}. Correct the 'value' of the output, or its type."
+                    f"{failure} did not fill its output '{name}': {error}. Correct the "
+                    "'value' of the output."
                 ) from error
+            if not (jinja2.is_undefined(value) or value in (None, "")):
+                filled[name] = value
+        try:
+            return [filled_model.model_validate(filled)] if templates else []
+        except pydantic.ValidationError as error:
+            raise FatalError(
+                f"{failure} filled a value that does not fit its output: "
+                f"{get_reasons(error)}. Correct the 'value' of the output, or its type."
+            ) from error
 
+    async def write(self: Workflow, checked_answers: list[pydantic.BaseModel]) -> dict:
+        failure = f"The step '{workflow_step.name}' of the workflow '{self.kind}'"
+        answer = {}
+        fields = {}
+        for checked in checked_answers:
+            # An optional output that the step leaves out changes no field.
+            answer |= checked.model_dump(mode="json", exclude_unset=True)
+            fields |= {
+                name: value
+                for name, value in checked.model_dump(exclude_unset=True).items()
+                if name in column_names
+            }
+        if fields:
+            module = sys.modules[type(self).__module__]
+            table = getattr(module, record.name).__table__
+            async with step_session() as session:
+                row = await self.subject
+                try:
+                    fields |= await actions.get_link_columns(
+                        session, module, table, links, records, fields
+                    )
+                    await session.execute(update(table).where(table.c.id == row.id).values(fields))
+                except HTTPException as error:
+                    raise FatalError(f"{failure} wrote no field: {error.detail}") from error
+                except IntegrityError as error:
+                    raise FatalError(
+                        f"{failure} wrote no field, because the {record.name} refused "
+                        f"the answer: {error.orig}"
+                    ) from error
+        return answer
+
+    async def run_step(self: Workflow, values: dict) -> dict | None:
+        failure = f"The step '{workflow_step.name}' of the workflow '{self.kind}'"
+        given = await read(self, values)
+        if not given:
+            return None
+        checked_answers = await fill(self, given)
         if workflow_step.run:
             command = [COMMANDS[workflow_step.shell or "bash"], "-c", workflow_step.run]
             completed = await self.exec(command, stdin=to_json(given).decode())
@@ -213,35 +284,22 @@ def declare_step(
                         f"{get_reasons(error)}. Print one JSON object with the outputs of the "
                         f"step, and write each other line to stderr.{stderr_end}"
                     ) from error
+        return await write(self, checked_answers)
 
-        answer = {}
-        fields = {}
-        for checked in checked_answers:
-            # An optional output that the step leaves out changes no field.
-            answer |= checked.model_dump(mode="json", exclude_unset=True)
-            fields |= {
-                name: value
-                for name, value in checked.model_dump(exclude_unset=True).items()
-                if name in column_names
-            }
-        if fields:
-            table = getattr(module, record.name).__table__
-            async with step_session() as session:
-                try:
-                    fields |= await actions.get_link_columns(
-                        session, module, table, links, records, fields
-                    )
-                    await session.execute(update(table).where(table.c.id == row.id).values(fields))
-                except HTTPException as error:
-                    raise FatalError(f"{failure} wrote no field: {error.detail}") from error
-                except IntegrityError as error:
-                    raise FatalError(
-                        f"{failure} wrote no field, because the {record.name} refused "
-                        f"the answer: {error.orig}"
-                    ) from error
-        return answer
+    async def write_answer(self: Workflow, given: dict, agent_answer: dict) -> dict:
+        # The contract of an agent has no default, so the agent answers an optional
+        # output that it leaves out with a null. False, 0 and an empty list are answers.
+        # ast-grep-ignore: rule-2
+        answered = {name: value for name, value in agent_answer.items() if value is not None}
+        given = {**given, "workflow": given["workflow"] | answered}
+        return await write(self, [printed_model.model_validate(answered), *await fill(self, given)])
 
-    return run_step
+    if instruction:
+        return {
+            f"step.{workflow_step.name}.read": read,
+            f"step.{workflow_step.name}.write": write_answer,
+        }
+    return {f"step.{workflow_step.name}": run_step}
 
 
 def get_reasons(error: pydantic.ValidationError) -> str:

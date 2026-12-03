@@ -2103,6 +2103,7 @@ class Instruction:
         *,
         contract: type[InstructionOutput] | None = None,
         agent_id: str | None = None,
+        step: str | None = None,
         **context: object,
     ):
         """Run the instruction as a durable step in the current workflow. Return its parsed
@@ -2112,7 +2113,10 @@ class Instruction:
 
         ``contract`` overrides the output contract for this call, including schema
         generation and validation. ``agent_id`` runs the call as that saved agent: with
-        its instructions, its model, its billing, and only its skills."""
+        its instructions, its model, its billing, and only its skills. ``step`` names the
+        checkpoint of the call, ``<kind>.step.<step>``, so that two calls of one
+        instruction in a run are two checkpoints. With no ``step``, the checkpoint is
+        ``<kind>.agent.<id>``."""
         if not self.id:
             # A loose instruction belongs to no App. Its settings, its registry entry and the
             # record of its call then all key on nothing.
@@ -2122,6 +2126,15 @@ class Instruction:
             raise WorkflowError(
                 f"instruction {self.id!r} runs only inside a workflow. Call it from a workflow."
             )
+        if step and _in_step.get():
+            raise WorkflowError(
+                f"instruction {self.id!r} got step={step!r} inside a @step. The @step around "
+                "the call is its checkpoint. Remove step=, or call the instruction in the "
+                "workflow body."
+            )
+        checkpoint = f"{workflow.kind}.agent.{self.id}"
+        if step:
+            checkpoint = f"{workflow.kind}.step.{step}"
 
         async def _invoke(last_failure: str):
             with trace.get_tracer(__name__).start_as_current_span(
@@ -2164,7 +2177,7 @@ class Instruction:
         while True:
             try:
                 result = await DBOS.run_step_async(
-                    StepOptions(name=f"{workflow.kind}.agent.{self.id}"), _invoke, last_failure
+                    StepOptions(name=checkpoint), _invoke, last_failure
                 )
             except HarnessError as error:
                 last_failure = str(error)
@@ -2184,7 +2197,7 @@ class Instruction:
                     # Wait until the exhausted window of the provider resets. The latest usage
                     # scrape gives the time.
                     quota = await DBOS.run_step_async(
-                        StepOptions(name=f"{workflow.kind}.agent.{self.id}.retry_wait"),
+                        StepOptions(name=f"{checkpoint}.retry_wait"),
                         _quota_retry_wait,
                         self,
                         workflow.account_id,
@@ -2203,7 +2216,7 @@ class Instruction:
                         )
                     # A wait that a switch ends does not use the retry.
                     has_retried_quota = await self._wait_out_quota(
-                        workflow=workflow, quota=quota, agent_id=agent_id
+                        workflow=workflow, quota=quota, agent_id=agent_id, checkpoint=checkpoint
                     )
                     if workflow.conversation_id:
                         await _post_to_chat(
@@ -2229,9 +2242,12 @@ class Instruction:
                 workflow.journal.add(result)
                 return result
 
-    async def _wait_out_quota(self, workflow, quota: dict, agent_id: str | None) -> bool:
+    async def _wait_out_quota(
+        self, workflow, quota: dict, agent_id: str | None, checkpoint: str
+    ) -> bool:
         """Sleep until the quota resets. When the agent switches to another account,
-        model, or billing, return False early."""
+        model, or billing, return False early. ``checkpoint`` is the name of the
+        checkpoint of the call."""
         wait_seconds = quota["wait_seconds"]
         while wait_seconds > 0:
             if not await workflow.sleep(
@@ -2241,7 +2257,7 @@ class Instruction:
             # Every run that waits gets the wake. The step says how long this run still waits.
             # A replay then waits in the same way.
             wait_seconds = await DBOS.run_step_async(
-                StepOptions(name=f"{workflow.kind}.agent.{self.id}.wait_remaining"),
+                StepOptions(name=f"{checkpoint}.wait_remaining"),
                 _quota_wait_remaining,
                 self,
                 workflow.account_id,
