@@ -2964,9 +2964,9 @@ services of the apps that the installation enables and the Service files.
   the same type. An input with the name of a field takes the type of the
   field.
 - An input with only a name has the name of a field of the record. An input
-  does not take the name `started_at`, `since` or `answers`, because Druks
-  gives each run a value of that name. No input and output of a workflow have
-  one name.
+  or an output does not take the name `started_at`, `since` or `answers`,
+  because Druks gives each run a value of that name. No input and output of a
+  workflow have one name.
 - No two instructions of an App file have one name, and no two of its
   workflows. An instruction has at most one `markdown` output, because one
   call keeps one document.
