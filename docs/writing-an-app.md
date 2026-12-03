@@ -1075,6 +1075,14 @@ class Lint(Workflow):
 
 The result is a `subprocess.CompletedProcess`: `returncode`, `stdout`, and `stderr`.
 
+`stdin` gives the command a text, which the command reads to its end:
+
+```python
+result = await self.exec(["python3", "tally.py"], stdin=json.dumps({"rows": rows}))
+```
+
+With no `stdin`, the command reads an empty input.
+
 Keep durable state outside the VM. A workflow can set
 `steps_reuse_sandbox = True` to retain one host across a segment. Druks releases
 the host at a gate, during a `sleep`, and when the workflow ends. It rotates the

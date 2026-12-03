@@ -44,7 +44,7 @@ async def test_exec_runs_the_command_in_a_box_with_the_repo_cloned(druks_db, mon
     workflow.account_id = run.account_id
     workflow._workflow_id = run.id
 
-    result = await workflow.exec(["druks-house-rules", "check"], timeout=60)
+    result = await workflow.exec(["druks-house-rules", "check"], timeout=60, stdin='{"strict": 1}')
 
     assert result.returncode == 1
     assert result.stdout == "out"
@@ -57,5 +57,8 @@ async def test_exec_runs_the_command_in_a_box_with_the_repo_cloned(druks_db, mon
         target_path=get_repo_root("exedev"),
     )
     box.exec.assert_awaited_once_with(
-        ["druks-house-rules", "check"], cwd=get_repo_root("exedev"), timeout=60
+        ["druks-house-rules", "check"],
+        cwd=get_repo_root("exedev"),
+        timeout=60,
+        stdin='{"strict": 1}',
     )
