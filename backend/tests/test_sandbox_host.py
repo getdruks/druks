@@ -68,9 +68,12 @@ class _FakeConnection:
         *,
         check: bool,
         timeout: float,
+        input: str,
         stdin: int,
     ) -> _FakeCompletedProcess:
-        self.run_calls.append((command, {"check": check, "timeout": timeout}))
+        self.run_calls.append(
+            (command, {"check": check, "timeout": timeout, "input": input, "stdin": stdin})
+        )
         return self.run_result
 
     def close(self) -> None:
@@ -296,6 +299,35 @@ async def test_exec_oneshot_shell_quotes_argv(
     # Each argv element shell-quoted independently — no expansion of the
     # semicolon, no globbing on the slash.
     assert sent == "git commit -m 'hello world; rm -rf /'"
+
+
+async def test_exec_gives_the_command_its_stdin_text(
+    fake_record: SandboxHostRecord,
+    patched_asyncssh: tuple[AsyncMock, _FakeConnection],
+):
+    _, fake_conn = patched_asyncssh
+    sandbox = Host(record=fake_record)
+
+    await sandbox.exec(["python3", "tally.py"], stdin='{"rows": []}')
+
+    _, sent = fake_conn.run_calls[-1]
+    assert sent["input"] == '{"rows": []}'
+
+
+async def test_exec_without_stdin_closes_the_stdin_of_the_command(
+    fake_record: SandboxHostRecord,
+    patched_asyncssh: tuple[AsyncMock, _FakeConnection],
+):
+    # asyncssh leaves stdin open when it has no text to send. A command that reads stdin
+    # to its end then waits until the timeout.
+    _, fake_conn = patched_asyncssh
+    sandbox = Host(record=fake_record)
+
+    await sandbox.exec(["cat"])
+
+    _, sent = fake_conn.run_calls[-1]
+    assert sent["input"] == ""
+    assert sent["stdin"] == asyncssh.DEVNULL
 
 
 async def test_exec_oneshot_returns_typed_result_with_ok_helper(
