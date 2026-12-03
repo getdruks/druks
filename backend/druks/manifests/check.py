@@ -47,8 +47,6 @@ class UniqueKeyLoader(yaml.SafeLoader):
         return super().construct_mapping(node, deep)
 
 
-# An ``ask`` step gives ``workflow.answers``, so no input takes that name either.
-KEPT_VALUES = schemas.FACTS | {"answers"}
 # What a prompt and a value read. Druks gives nothing else.
 ROOTS = {"record", "workflow", "workspace"}
 
@@ -262,14 +260,6 @@ class Installation:
                     "'fields'.",
                 )
             yield from self.check_type(field, f"{key}.fields.{index}", records)
-
-    def check_input_name(self, entry, key):
-        if entry.name in KEPT_VALUES:
-            yield (
-                f"{key}.name",
-                f"An input cannot take the name '{entry.name}'. Druks gives each run the "
-                f"value workflow.{entry.name}. Give the input another name.",
-            )
 
     def check_secret(self, secret, key, sign_ins):
         slug, _, field = secret.partition(".")
@@ -678,7 +668,6 @@ class Installation:
         inputs = {entry.name for entry in workflow.inputs}
         for index, entry in enumerate(workflow.inputs):
             yield from self.check_type(entry, f"{place}inputs.{index}", records)
-            yield from self.check_input_name(entry, f"{place}inputs.{index}")
             if not schemas.find_declaration(entry, list(fields.values())):
                 yield (
                     f"{place}inputs.{index}",
@@ -844,7 +833,6 @@ class Installation:
         values = schemas.FACTS | {entry.name for entry in step.inputs}
         for index, entry in enumerate(step.inputs):
             yield from self.check_type(entry, f"inputs.{index}", {})
-            yield from self.check_input_name(entry, f"inputs.{index}")
         for index, output in enumerate(step.outputs):
             yield from self.check_type(output, f"outputs.{index}", {})
             if output.value:
