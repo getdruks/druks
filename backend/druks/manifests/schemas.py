@@ -328,6 +328,13 @@ class WorkflowStep(Part):
                 "The step has none of 'run', 'instruction', 'ask' and 'uses'. Add one "
                 "of them, or give each output of the step a 'value'.",
             )
+        if self.ask and self.outputs:
+            raise PydanticCustomError(
+                "ask_with_outputs",
+                "The step has 'ask' and 'outputs'. An 'ask' step gives only the answers "
+                "of the person, as workflow.answers. Remove 'outputs', or move them to "
+                "another step.",
+            )
         if self.shell and not self.run:
             raise PydanticCustomError(
                 "shell_without_run",
@@ -377,6 +384,18 @@ class AppWorkflow(Part):
             )
         return self
 
+    @model_validator(mode="after")
+    def refuse_an_ask_step_without_a_record(self) -> "AppWorkflow":
+        for step in self.steps:
+            if step.ask and not self.record:
+                raise PydanticCustomError(
+                    "ask_without_record",
+                    "The step '{step}' asks a person, and the workflow has no 'record' "
+                    "to show the question on. Add 'record', or remove 'ask'.",
+                    {"step": step.name},
+                )
+        return self
+
 
 def list_typed_values(workflow, records, instructions, step_files) -> list[Entry]:
     """What gives a type to an output with only a name in ``workflow``: each field of its
@@ -401,6 +420,51 @@ def find_declaration(entry: Entry, givers: list[Entry]) -> Entry | None:
     if entry.is_typed:
         return entry
     return next((giver for giver in givers if giver.name == entry.name), None)
+
+
+def find_asked(
+    name: str, workflow, records: dict[str, "Record"], givers: list[Entry]
+) -> Entry | None:
+    """The part that gives the type of the value that ``name`` of an ``ask`` names: one
+    of ``givers`` or an input of ``workflow`` with that name, or else, for a name with a
+    dot, the field that the name reaches through a link of the record to one row. It is
+    None when no part gives the type."""
+    path = name.split(".")
+    if len(path) == 1:
+        return next(
+            (
+                entry
+                for entry in [*givers, *workflow.inputs]
+                if entry.name == name and entry.is_typed
+            ),
+            None,
+        )
+    record = records.get(workflow.record)
+    field = None
+    for part in path:
+        field = next(
+            (each for each in (record.fields if record else []) if each.name == part), None
+        )
+        # A ``many`` field holds rows, and a step reads no field through them.
+        record = records.get(field.type) if field and not field.many else None
+    return field
+
+
+def get_asked_form(declaration: Entry, records: dict[str, "Record"]) -> str:
+    """How an ``ask`` step shows a value of the type of ``declaration``. Each item of a
+    ``many`` text is one of the ``questions``. Each other value is context: ``rows`` of a
+    record or of ``fields``, a ``markdown`` or a ``text``. It is empty for a type that
+    an ``ask`` step cannot show."""
+    fields = getattr(declaration, "fields", [])
+    # An entry with only ``choices`` holds text.
+    holds_text = declaration.type == "text" or not (declaration.type or fields)
+    if declaration.many:
+        if declaration.type in records or fields:
+            return "rows"
+        return "questions" if holds_text else ""
+    if declaration.type == "markdown":
+        return "markdown"
+    return "text" if holds_text else ""
 
 
 def list_declarations(
