@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from dbos import DBOS
-from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Request, Response, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -12,7 +12,7 @@ from druks.accounts.dependencies import current_session_account
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.agents import schemas
-from druks.agents.constants import IMPROVE_INSTRUCTIONS_PROMPT, PRIVATE_AGENT_MESSAGE
+from druks.agents.constants import IMPROVE_INSTRUCTIONS_PROMPT
 from druks.agents.models import Agent
 from druks.api.dependencies import SessionDep
 from druks.chat import service as chat_service
@@ -38,23 +38,21 @@ router = APIRouter(prefix="/api/agents", tags=["agents"])
 media_router = APIRouter(prefix="/media", tags=["media"])
 
 
-@router.get("/previews/{draft_key}", response_model=ConversationDetailResponse | None)
+@router.get("/previews/{agent_id}", response_model=ConversationDetailResponse | None)
 async def get_agent_preview(
-    draft_key: str, session: SessionDep, account: Account = Depends(current_session_account)
+    agent_id: str, session: SessionDep, account: Account = Depends(current_session_account)
 ) -> ConversationDetailResponse | None:
-    conversation = await Conversation.get_preview(session, account, draft_key)
+    conversation = await Agent.get_preview(session, account, agent_id)
     if conversation:
-        if not account.can_talk_to(conversation.agent):
-            raise PermissionDenied(PRIVATE_AGENT_MESSAGE)
         await session.refresh(conversation, ["messages", "cost_usd"])
         return ConversationDetailResponse.from_conversation(conversation)
 
 
-@router.delete("/previews/{draft_key}", status_code=204)
+@router.delete("/previews/{agent_id}", status_code=204)
 async def delete_agent_preview(
-    draft_key: str, session: SessionDep, account: Account = Depends(current_session_account)
+    agent_id: str, session: SessionDep, account: Account = Depends(current_session_account)
 ) -> None:
-    conversation = await Conversation.get_preview(session, account, draft_key)
+    conversation = await Agent.get_preview(session, account, agent_id)
     if conversation:
         await conversation.agent.delete()
         await session.commit()
@@ -63,23 +61,18 @@ async def delete_agent_preview(
         )
 
 
-@router.post("/previews/{draft_key}", response_model=ConversationDetailResponse)
+@router.post("/previews", response_model=ConversationDetailResponse)
+@router.post("/previews/{agent_id}", response_model=ConversationDetailResponse)
 async def preview_agent(
     session: SessionDep,
     draft: schemas.AgentPreviewRequest,
-    draft_key: str = Path(max_length=200),
-    agent_id: str | None = Body(None, alias="agentId"),
+    agent_id: str | None = None,
     body: str = Body(""),
     start_over: bool = Body(False, alias="startOver"),
     account: Account = Depends(current_session_account),
 ) -> ConversationDetailResponse:
     conversation = await Agent.save_draft(
-        session,
-        editor=account,
-        draft_key=draft_key,
-        published_id=agent_id,
-        start_over=start_over,
-        **draft.model_dump(),
+        session, editor=account, agent_id=agent_id, start_over=start_over, **draft.model_dump()
     )
     if await conversation.get_unanswered_message(session):
         raise HTTPException(409, "The agent is answering. Stop it or wait before sending again.")

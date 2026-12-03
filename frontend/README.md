@@ -160,11 +160,12 @@ counts. Duplicate opens `/agents/new?duplicate=:id`. See
 drafts, and what Save changes.
 
 `AgentPreview` beside the editor reuses Chat's `ConversationThread`. It reads the
-stored preview with `GET /api/agents/previews/:draftKey`, which takes no query, and
-sends the form with `POST` to the same path. Edit uses the agent id;
-New and Copy keep separate preview keys in browser storage with their drafts.
-Create and Discard delete the New preview and release its sandbox. Start over
-keeps the draft key and sandbox. The panel reads from the form whether the viewer
+stored preview with `GET /api/agents/previews/:agentId`, which takes no query, and
+sends the form with `POST` to the same path. Edit uses the agent's id. New and Copy
+have no id until the first send or Start over, which posts to `/api/agents/previews`.
+The reply's `agentId` is the draft's id. The browser keeps it with the draft, and
+skips the read while it has none. Create and Discard delete the New preview and
+release its sandbox. Start over keeps the draft and its sandbox. The panel reads from the form whether the viewer
 can talk to the draft, with `canTalkToAgent`. The read refuses only a stored preview
 that the account can no longer use, and gives the reason.
 Preview snapshots stay out of the Chat list cache. The thread combines recorded

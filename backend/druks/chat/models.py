@@ -4,7 +4,7 @@ from zoneinfo import ZoneInfo
 
 import sqlalchemy
 from croniter import croniter
-from sqlalchemy import CheckConstraint, ForeignKey, Index, func, select, text, tuple_, update
+from sqlalchemy import ForeignKey, Index, func, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, column_property, mapped_column, relationship
@@ -153,17 +153,6 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
             unique=True,
             postgresql_where=text("kind = 'onboarding' AND deleted_at IS NULL"),
         ),
-        Index(
-            "chat_conversations_draft_idx",
-            "account_id",
-            "draft_key",
-            unique=True,
-            postgresql_where=text("draft_key IS NOT NULL AND deleted_at IS NULL"),
-        ),
-        CheckConstraint(
-            "(kind = 'preview') = (draft_key IS NOT NULL)",
-            name="chat_conversations_draft_key_check",
-        ),
     )
 
     account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"))
@@ -193,8 +182,6 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
     # The saved agent that answers instead of the Bot.
     agent_id: Mapped[str | None] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"))
     agent: Mapped["Agent | None"] = relationship(lazy="joined")
-    # The form of the agent editor that a preview belongs to, as its person's browser names it.
-    draft_key: Mapped[str | None]
     created_at: Mapped[datetime] = mapped_column(default=Base.utc_now)
     messages: Mapped[list[Message]] = relationship(
         order_by=(Message.created_at, Message.id), viewonly=True
@@ -543,26 +530,6 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
         statement = select(cls).where(cls.id == conversation_id, cls._for_account(account))
         if not include_deleted:
             statement = statement.where(cls.is_active)
-        conversation = await session.scalar(statement)
-        # A preview closes for a person who can no longer talk to its draft.
-        if (
-            conversation
-            and conversation.kind == ConversationKind.PREVIEW
-            and not account.can_talk_to(conversation.agent)
-        ):
-            return
-        return conversation
-
-    @classmethod
-    async def get_preview(
-        cls, session: AsyncSession, account: Account, draft_key: str, *, for_update: bool = False
-    ) -> "Conversation | None":
-        """The account's preview of the form that ``draft_key`` names."""
-        statement = select(cls).where(
-            cls.account_id == account.id, cls.draft_key == draft_key, cls.is_active
-        )
-        if for_update:
-            statement = statement.with_for_update(of=cls).execution_options(populate_existing=True)
         return await session.scalar(statement)
 
     async def delete(self) -> None:

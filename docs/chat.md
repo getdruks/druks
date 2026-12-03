@@ -173,7 +173,8 @@ talk to the saved agent or the draft. This includes an admin who edits another
 person's private agent. The panel gives the reason.
 
 Leaving the editor keeps the preview. Edit restores your preview for that agent.
-For New agent and each copy, the browser keeps a preview key with the draft.
+For New agent and each copy, the browser keeps the id of the preview with the draft,
+from the first message on.
 **Start over** marks the old conversation deleted, stops its live turn and active
 runs, and starts an empty conversation in the same sandbox. **Create agent** and
 **Discard draft** delete a New agent preview and release its sandbox. Saving or

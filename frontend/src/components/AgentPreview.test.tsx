@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -20,14 +21,16 @@ class Socket {
 const account: Account = { id: 'owner', username: 'owner@example.com', role: 'member', isDefault: false }
 const agent: Agent = { id: 'saved-agent', name: 'Reviewer', description: 'Reviews code', instructions: 'Draft instructions', skills: ['review'], harness: 'claude', model: 'anthropic/sonnet', ownerId: account.id, isPrivate: false, picture: null, channelId: null }
 const message: Message = { id: 'ask', role: 'user', body: 'Hello', blocks: [], shownPage: null, state: 'delivered', replyTo: null, toolCalls: [], question: null, isInternal: false, file: null, transcript: '', createdAt: '2026-12-01T10:00:00Z', deliveredAt: '2026-12-01T10:00:01Z' }
-const conversation: Conversation = { id: 'preview-1', title: null, isPinned: false, kind: 'preview', source: 'web', userId: null, userName: '', createdAt: message.createdAt, lastMessageAt: message.createdAt, messageCount: 1, activeMessageId: message.id, agentId: null, agentName: agent.name, deletedAt: null, costUsd: 0, messages: [message] }
+const conversation: Conversation = { id: 'preview-1', title: null, isPinned: false, kind: 'preview', source: 'web', userId: null, userName: '', createdAt: message.createdAt, lastMessageAt: message.createdAt, messageCount: 1, activeMessageId: message.id, agentId: 'draft-1', agentName: agent.name, deletedAt: null, costUsd: 0, messages: [message] }
 const billing: AgentBilling = { method: 'api_key', providerLabel: 'Anthropic', account: null }
 
-function mount(savedAgent?: Agent, editor = account, previewKey = 'new', billingError = '') {
+function mount(savedAgent?: Agent, editor = account, storedAgentId: string | null = savedAgent?.id ?? null, billingError = '') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  const view = (draft: Agent) => <QueryClientProvider client={client}>
-    <AgentPreview agent={savedAgent} draft={draft} account={editor} previewKey={previewKey} previewStored disabled={false} onPendingChange={() => {}} billing={billing} billingError={billingError} />
-  </QueryClientProvider>
+  function Panel({ draft }: { draft: Agent }) {
+    const [previewAgentId, setPreviewAgentId] = useState(storedAgentId)
+    return <AgentPreview agent={savedAgent} draft={draft} account={editor} previewAgentId={previewAgentId} previewStored disabled={false} onPendingChange={() => {}} onPreviewAgentId={setPreviewAgentId} billing={billing} billingError={billingError} />
+  }
+  const view = (draft: Agent) => <QueryClientProvider client={client}><Panel draft={draft} /></QueryClientProvider>
   const rendered = render(view(savedAgent ?? agent))
   return { ...rendered, client, change: (draft: Agent) => rendered.rerender(view(draft)) }
 }
@@ -47,15 +50,16 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
 it('sends the unsaved form, draws Chat replies and live cost, and keeps previews out of the Chat cache', async () => {
   const rendered = mount()
-  await waitFor(() => expect(screen.getByLabelText('Message')).toHaveProperty('disabled', false))
+  expect(screen.getByLabelText('Message')).toHaveProperty('disabled', false)
+  expect(chatApi.getPreview).not.toHaveBeenCalled()
+  vi.mocked(chatApi.getPreview).mockResolvedValue(conversation)
   fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'Hello' } })
   fireEvent.click(screen.getByRole('button', { name: 'Send' }))
   await waitFor(() => expect(Socket.instances.length).toBe(1))
-  const key = vi.mocked(chatApi.preview).mock.calls[0]![0]
-  expect(chatApi.preview).toHaveBeenCalledWith(key, {
+  expect(chatApi.preview).toHaveBeenCalledWith(null, {
     name: agent.name, description: agent.description, instructions: agent.instructions,
     skills: agent.skills, harness: agent.harness, model: agent.model, ownerId: account.id, isPrivate: false,
-  }, undefined, 'Hello')
+  }, 'Hello')
   const socket = Socket.instances[0]!
   socket.receive({ type: 'cost', messageId: message.id, costUsd: 0.13 })
   expect(screen.getByLabelText('Preview cost').textContent).toBe('$0.13')
@@ -72,17 +76,13 @@ it('sends the unsaved form, draws Chat replies and live cost, and keeps previews
   await waitFor(() => expect(screen.getByLabelText('Message')).toHaveProperty('disabled', false))
   fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'Again' } })
   fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-  await waitFor(() => expect(chatApi.preview).toHaveBeenLastCalledWith(key, expect.objectContaining({ instructions: 'Edited again', skills: [], isPrivate: true }), undefined, 'Again'))
+  await waitFor(() => expect(chatApi.preview).toHaveBeenLastCalledWith('draft-1', expect.objectContaining({ instructions: 'Edited again', skills: [], isPrivate: true }), 'Again'))
 })
 
 it('restores a preview and Start over replaces it with an empty chat', async () => {
-  const first = mount()
-  await waitFor(() => expect(chatApi.getPreview).toHaveBeenCalledTimes(1))
-  const key = vi.mocked(chatApi.getPreview).mock.calls[0]![0]
-  first.unmount()
   vi.mocked(chatApi.getPreview).mockResolvedValue(conversation)
-  mount(undefined, account, 'new', 'Connect your Claude subscription.')
-  await waitFor(() => expect(chatApi.getPreview).toHaveBeenLastCalledWith(key))
+  mount(undefined, account, 'draft-1', 'Connect your Claude subscription.')
+  await waitFor(() => expect(chatApi.getPreview).toHaveBeenLastCalledWith('draft-1'))
   await screen.findByText('Hello')
   expect(screen.getByLabelText('Message')).toHaveProperty('disabled', true)
   expect(screen.getByRole('button', { name: 'Start over' })).toHaveProperty('disabled', false)
@@ -90,7 +90,7 @@ it('restores a preview and Start over replaces it with an empty chat', async () 
   vi.mocked(chatApi.preview).mockResolvedValue(empty)
   vi.mocked(chatApi.get).mockResolvedValue(empty)
   fireEvent.click(screen.getByRole('button', { name: 'Start over' }))
-  await waitFor(() => expect(chatApi.preview).toHaveBeenCalledWith(key, expect.any(Object), undefined, '', true))
+  await waitFor(() => expect(chatApi.preview).toHaveBeenCalledWith('draft-1', expect.any(Object), '', true))
   await waitFor(() => expect(screen.queryByText('Hello')).toBeNull())
   expect(screen.getByLabelText('Preview cost').textContent).toBe('$0.00')
   expect(screen.getByText('This preview stays out of Chat.')).toBeTruthy()
@@ -108,7 +108,7 @@ it('turns Try it off for an admin editing another person’s private agent', asy
 
 it('gives the reason for a private draft of another owner before the preview read answers', async () => {
   vi.mocked(chatApi.getPreview).mockReturnValue(new Promise(() => {}))
-  const rendered = mount()
+  const rendered = mount(undefined, account, 'draft-1')
   rendered.change({ ...agent, isPrivate: true, ownerId: 'other' })
   expect(screen.getByText('Only the owner can talk to this private agent.')).toBeTruthy()
   expect(screen.getByLabelText('Message')).toHaveProperty('disabled', true)
@@ -116,7 +116,7 @@ it('gives the reason for a private draft of another owner before the preview rea
 
 it('shows why the preview read failed', async () => {
   vi.mocked(chatApi.getPreview).mockRejectedValue(new Error('You can no longer use this preview.'))
-  mount()
+  mount(undefined, account, 'draft-1')
   expect(await screen.findByText('You can no longer use this preview.')).toBeTruthy()
   expect(screen.getByLabelText('Message')).toHaveProperty('disabled', true)
 })
@@ -130,7 +130,7 @@ it('asks for a model before the draft can be tried', async () => {
 
 it('starts an empty preview when another tab deleted its conversation', async () => {
   vi.mocked(chatApi.getPreview).mockResolvedValue(conversation)
-  mount()
+  mount(undefined, account, 'draft-1')
   await screen.findByText('Hello')
   const empty = { ...conversation, id: 'preview-2', messages: [], costUsd: 0, messageCount: 0, activeMessageId: null }
   vi.mocked(chatApi.getPreview).mockResolvedValue(empty)
@@ -143,5 +143,5 @@ it('starts an empty preview when another tab deleted its conversation', async ()
   expect(screen.getByLabelText('Message')).toHaveProperty('disabled', false)
   fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'Fresh' } })
   fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-  await waitFor(() => expect(chatApi.preview).toHaveBeenCalledWith('new', expect.any(Object), undefined, 'Fresh'))
+  await waitFor(() => expect(chatApi.preview).toHaveBeenCalledWith('draft-1', expect.any(Object), 'Fresh'))
 })
