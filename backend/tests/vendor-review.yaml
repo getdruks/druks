@@ -71,3 +71,13 @@ workflows:
           echo '{"plans": []}'
         outputs:
           - name: plans
+  - name: review_buyer
+    record: Buyer
+    outputs:
+      - name: plans
+    steps:
+      - name: read
+        run: |
+          echo '{"plans": []}'
+        outputs:
+          - name: plans
