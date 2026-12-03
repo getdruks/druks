@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import ANY
+from unittest.mock import ANY, AsyncMock
 
 import pytest
 from conftest import connect_service
@@ -18,7 +18,7 @@ from druks.exceptions import SessionNotBoundError
 from druks.harnesses.claude import ClaudeHarness
 from druks.sandbox import SandboxSecret
 from druks.sandbox.exceptions import ExecFailed
-from druks.sandbox.layout import get_repo_root
+from druks.sandbox.layout import get_repo_root, get_work_root
 from druks.secrets.models import VaultSecret
 from druks.workspaces import RepoWorkspace, Workspace
 
@@ -73,6 +73,18 @@ async def test_every_agent_call_gets_the_workspace_env(druks_db):
             "include_apps": False,
         }
     ]
+
+
+async def test_workspace_exec_gives_the_command_its_stdin_in_the_work_root():
+    host = SimpleNamespace(ssh_username="exedev", exec=AsyncMock())
+    workspace = Workspace(None)
+    workspace.host = host  # type: ignore[assignment]
+
+    await workspace.exec(["python3", "tally.py"], timeout=5, stdin='{"rows": []}')
+
+    host.exec.assert_awaited_once_with(
+        ["python3", "tally.py"], cwd=get_work_root("exedev"), timeout=5, stdin='{"rows": []}'
+    )
 
 
 async def test_repo_workspace_prepares_the_clone_and_the_identity(

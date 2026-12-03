@@ -648,14 +648,19 @@ class Host:
         *,
         cwd: str = "",
         timeout: float = 30.0,
+        stdin: str = "",
     ) -> subprocess.CompletedProcess[str]:
+        """Run the command on the host. The command reads ``stdin`` to its end."""
         conn = await self._ensure_conn()
         joined = " ".join(shlex.quote(part) for part in cmd)
         if cwd:
             joined = f"cd {shlex.quote(cwd)} && {joined}"
-        # Without input, asyncssh keeps stdin open, and a CLI that reads stdin to its end waits
-        # until the timeout.
-        completed = await conn.run(joined, check=False, timeout=timeout, stdin=asyncssh.DEVNULL)
+        # asyncssh sends a text in `input` and then closes stdin. With no text it keeps stdin
+        # open, and a CLI that reads stdin to its end waits until the timeout. DEVNULL closes
+        # stdin in that case.
+        completed = await conn.run(
+            joined, check=False, timeout=timeout, input=stdin, stdin=asyncssh.DEVNULL
+        )
         # asyncssh's returncode is the exit status, or the negative signal number when
         # the command was killed (an OOM'd clone dies on SIGKILL → -9), or None if the
         # channel closed with neither. A signal death must read as failure — coercing it
