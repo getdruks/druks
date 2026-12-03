@@ -108,6 +108,19 @@ pytestmark = [
     pytest.mark.asyncio(loop_scope="module"),
 ]
 
+WORKFLOW_FILE = """
+apiVersion: druks/v1
+kind: Workflow
+name: count-open-peers
+runs:
+  onDemand: true
+needs: [floor]
+inputs:
+  - {name: floor, type: text, optional: true, default: low}
+steps:
+  - {name: count, run: "true"}
+"""
+
 
 @pytest.fixture(scope="module", autouse=True)
 async def runtime(tmp_path_factory):
@@ -125,6 +138,7 @@ async def runtime(tmp_path_factory):
     data_dir = tmp_path_factory.mktemp("data")
     (data_dir / "manifests").mkdir()
     (data_dir / "manifests" / "run-peers.yaml").write_text(APP_FILE)
+    (data_dir / "manifests" / "count-open-peers.yaml").write_text(WORKFLOW_FILE)
     configure_settings(Settings(database_url=URL, data_dir=data_dir))  # pyright: ignore[reportCallIssue]
     loader.load_installed_apps()
     workflow = get_workflow("run_peers.score_peer")
@@ -334,6 +348,30 @@ async def test_a_start_with_no_body_runs_as_the_caller_with_the_defaults_and_onc
     # ``stars`` and ``repo`` are named like fields: the start requires neither, and the
     # field holds the value, not the default.
     assert started == [{"count": 3, "stars": None, "repo": None}]
+
+
+async def test_a_start_of_a_workflow_file_runs_once_as_the_caller_with_no_record(runtime):
+    async with get_session(runtime.engine) as session:
+        caller = await Account.get_or_create(session, "files@example.com")
+        _, token = await PersonalAccessToken.create(session, account_id=caller.id, name="file")
+        await session.commit()
+    api = FastAPI()
+    loader.load(api)
+    path = "/api/workflows/count-open-peers/start"
+    headers = {"Authorization": f"Bearer {token}"}
+
+    async with asgi_client(api) as client:
+        started = await client.post(path, headers=headers)
+        refused = await client.post(path, json={"floor": ""}, headers=headers)
+
+    await wait_for_the_end(runtime.engine, started.json())
+    async with get_session(runtime.engine) as session:
+        runs = (await session.scalars(select(Run).where(Run.kind == "count-open-peers"))).all()
+    assert started.status_code == 202
+    assert refused.status_code == 422
+    assert [(run.id, run.account_id, run.subject_key) for run in runs] == [
+        (started.json(), caller.id, None)
+    ]
 
 
 async def test_a_start_with_an_empty_need_is_refused_and_starts_no_run(runtime):
