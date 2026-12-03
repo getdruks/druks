@@ -7,7 +7,7 @@ import sys
 from datetime import datetime
 from decimal import Decimal
 from importlib.machinery import ModuleSpec
-from typing import Annotated, Literal
+from typing import Annotated, ClassVar, Literal
 
 import pydantic
 from sqlalchemy import ForeignKey, Numeric, UniqueConstraint
@@ -52,11 +52,22 @@ class ManifestOutput(InstructionOutput):
     """The answer of an instruction of a manifest file, or a part of it."""
 
     model_config = pydantic.ConfigDict(serialize_by_alias=True)
+    # The name and the title of the ``markdown`` output of an instruction, which Druks
+    # keeps as the document of each call.
+    document: ClassVar[tuple[str, str] | None] = None
 
     def to_result(self) -> dict:
         # DBOS keeps a step result with pickle, and pickle cannot find a class that
         # the loader makes. The result is thus plain JSON.
         return self.model_dump(mode="json")
+
+    def to_artifact(self) -> dict[str, str]:
+        if self.document:
+            name, title = self.document
+            content = self.model_dump()[name]
+            if content:
+                return {"kind": "markdown", "title": title, "content": content}
+        return {}
 
 
 def create_model(
@@ -292,12 +303,14 @@ def declare_instructions(
 ) -> dict[str, Instruction]:
     """Make one ``Instruction`` for each instruction of a manifest file, by its name. Its
     contract has one field for each output that the agent gives. An output with a
-    ``value`` is not in the contract, because Druks fills it. ``workflows`` and
-    ``records`` are those of the file."""
+    ``value`` is not in the contract, because Druks fills it. A call keeps the
+    ``markdown`` output of the contract as its document, under the label of the output,
+    or else its name. ``workflows`` and ``records`` are those of the file."""
     named = {instruction.name: instruction for instruction in instructions}
     declarations = {}
     for instruction in instructions:
         answers = {}
+        document = None
         for output in instruction.outputs:
             if output.value:
                 continue
@@ -306,8 +319,12 @@ def declare_instructions(
             )[0]
             python_type = value_type(declaration, records)
             answers[output.name] = (python_type | None if output.optional else python_type, ...)
+            if declaration.type == "markdown" and not declaration.many:
+                document = (output.name, output.label or output.name)
+        contract = create_model(f"{instruction.name}_output", answers, ManifestOutput)
+        contract.document = document
         declarations[instruction.name] = Instruction(
-            contract=create_model(f"{instruction.name}_output", answers, ManifestOutput),
+            contract=contract,
             prompt_text=instruction.prompt
             or SKILLS_PROMPT.format(skills=", ".join(instruction.skills)),
             include_plugins=False,
@@ -370,6 +387,7 @@ def declare_workflow(
             **steps.declare_steps(
                 workflow,
                 records=records,
+                instructions=instructions,
                 givers=schemas.list_typed_values(workflow, records, instructions, step_files),
             ),
             "kind": workflow.name,
