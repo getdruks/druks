@@ -15,6 +15,7 @@ import psycopg
 import pytest
 from conftest import connect_provider, make_agent_result, snapshot_apps
 from dbos import DBOS
+from druks import doctor
 from druks.accounts.context import current_account_id, current_conversation_id
 from druks.accounts.dependencies import current_account
 from druks.accounts.enums import Role
@@ -34,6 +35,8 @@ from druks.notifications.services import get_rendered_ask, validate_in_app_answe
 from druks.registry import app_registry, get_instruction, get_workflow
 from druks.sandbox.host import Host
 from druks.settings import Settings, configure_settings, get_settings
+from druks.skills.datastructures import InstalledSkill
+from druks.skills.models import Skill, SkillCollection
 from druks.testing import asgi_client, init_db
 from druks.workflows import Workflow
 from fastapi import FastAPI
@@ -69,6 +72,14 @@ instructions:
       - name: stars
       - {name: report, type: markdown, label: Peer report, optional: true}
       - {name: asked, type: number, value: "{{ workflow.questions | length }}"}
+  - name: audit
+    skills: [alpha]
+    outputs:
+      - {name: verdict, type: text}
+  - name: audit_unready
+    skills: [alpha, gamma, delta]
+    outputs:
+      - {name: verdict, type: text}
 records:
   - name: Peer
     fields:
@@ -213,6 +224,14 @@ workflows:
       - {name: first, instruction: review}
       - {name: second, needs: [questions], instruction: review}
       - {name: close, run: cat}
+  - name: audit_peer
+    record: Peer
+    steps:
+      - {name: audit, instruction: audit}
+  - name: audit_peer_unready
+    record: Peer
+    steps:
+      - {name: audit, instruction: audit_unready}
   - name: research_peer
     record: Peer
     runs:
@@ -331,6 +350,17 @@ async def runtime(tmp_path_factory):
     get_dbos_client.cache_clear()
     async with session_scope(engine):
         await connect_provider(AnthropicProvider, {"claudeAiOauth": {"accessToken": "token"}})
+    async with session_scope(engine) as session:
+        await SkillCollection.create(
+            session,
+            source="https://github.com/o/r",
+            name="o/r",
+            skills=[
+                InstalledSkill(name=name, description=name, path=f"/p/{name}", content_hash=name)
+                for name in ("alpha", "beta", "gamma")
+            ],
+        )
+        (await Skill.get(session, "gamma")).enabled = False
     init_dbos()
     await launch()
     try:
@@ -1262,6 +1292,51 @@ async def test_an_instruction_step_of_a_workflow_file_calls_the_instruction_of_i
         "name-a-peer.step.pick.write"
     ] == {"answer": {"peer": "getdruks/druks"}, "written": []}
     assert box.run_agent.await_args.kwargs["prompt"] == "Name a peer for agents."
+
+
+async def test_an_instruction_of_a_file_gets_only_the_skills_that_it_lists(runtime, box):
+    box.run_agent = AsyncMock(
+        return_value=make_agent_result({"verdict": "fine"}, agent="run_peers.audit")
+    )
+
+    run_id = await get_workflow("run_peers.audit_peer").start({}, subject=runtime.peer)
+
+    run = await wait_for_the_end(runtime.engine, run_id)
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    _, manifest = box.run_agent.await_args.args
+    assert manifest.skills == ("alpha",)
+
+
+async def test_an_instruction_of_a_file_that_lists_no_skill_gets_none(runtime, box):
+    box.run_agent = AsyncMock(
+        return_value=make_agent_result({"peer": "getdruks/druks"}, agent="name-a-peer.suggest")
+    )
+
+    run_id = await get_workflow("name-a-peer").start({"topic": "agents"}, subject=None)
+
+    await wait_for_the_end(runtime.engine, run_id)
+    _, manifest = box.run_agent.await_args.args
+    assert manifest.skills == ()
+
+
+async def test_a_listed_skill_that_is_disabled_or_not_added_fails_the_step_before_a_box(
+    runtime, box
+):
+    run_id = await get_workflow("run_peers.audit_peer_unready").start({}, subject=runtime.peer)
+
+    run = await wait_for_the_end(runtime.engine, run_id)
+    assert run.state == RunState.FAILED
+    assert "not added or are disabled: gamma, delta." in run.failure
+    assert "Settings → Skills" in run.failure
+    assert box.log == []
+
+
+async def test_doctor_names_an_instruction_that_lists_a_skill_that_is_not_added(runtime):
+    result = await doctor.check_skills(get_settings())
+
+    # A disabled skill is added, so only the missing one shows.
+    assert (result.ok, result.pending) == (False, True)
+    assert "run_peers.audit_unready (delta)" in result.detail
 
 
 async def test_a_remove_cancels_the_live_runs_of_the_row_and_of_its_listed_rows_then_deletes(
