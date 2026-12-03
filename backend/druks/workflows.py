@@ -462,6 +462,16 @@ class OperatorReply(Gate):
     note: str = ""
 
 
+class AskReply(Gate):
+    """The reply to the questions of an ``ask`` step of a manifest file. ``answers``
+    holds each answer that the person wrote, by the id of its question. ``stop`` ends
+    the run."""
+
+    name = "ask"
+    action: Literal["continue", "stop"]
+    answers: dict[str, str] = Field(default_factory=dict)
+
+
 class YesNo(Gate):
     """A built-in yes or no decision, with an optional note."""
 

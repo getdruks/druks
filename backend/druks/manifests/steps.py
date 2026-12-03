@@ -4,7 +4,8 @@ checkpoint of a run, ``<kind>.run.values``, reads the values that each step read
 named ``<kind>.step.<name>``, so a replay does not run a finished step again, and a step
 that the run skipped stays skipped. An ``instruction`` step is three:
 ``<kind>.step.<name>.read``, the call ``<kind>.step.<name>``, and
-``<kind>.step.<name>.write``."""
+``<kind>.step.<name>.write``. An ``ask`` step is the one checkpoint
+``<kind>.step.<name>.read``, and then the run waits on the gate ``ask``."""
 
 import sys
 from collections.abc import Callable
@@ -19,12 +20,12 @@ from sqlalchemy import delete, insert, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from druks import models
+from druks import models, ui
 from druks.durable import FatalError, Run, RunState
 from druks.durable.engine import step_session
 from druks.prompts.resolver import get_text_template
 from druks.registry import get_instruction
-from druks.workflows import Workflow, step
+from druks.workflows import AskReply, Workflow, step
 
 from . import actions, loader, schemas
 
@@ -68,8 +69,17 @@ def declare_steps(
     the run, and a later step reads it as ``workflow.<name>``. After a step that wrote
     fields of the record, or saved rows that the record lists, the body records a feed
     line with their names. After a step that its ``needs`` skipped, the body records a
-    feed line with the name of the step, and the run has no answer of that step. The
-    body returns the outputs of the workflow that the run wrote."""
+    feed line with the name of the step, and the run has no answer of that step.
+
+    At an ``ask`` step, the run waits for a person, with the controls ``continue`` and
+    ``stop``. The ask holds what ``get_asked`` gives for the values that the step names.
+    After ``continue``, a later step reads ``workflow.answers``: one text for each
+    question, in the order of the questions, and an empty text for a question with no
+    answer. After ``stop``, the body records a feed line with the name of the person,
+    and the run ends there. The run also ends there, and asks nobody, when each value
+    that the step names is empty.
+
+    The body returns the outputs of the workflow that the run wrote."""
     record = records[workflow.record] if workflow.record else None
     columns = [
         field
@@ -82,6 +92,14 @@ def declare_steps(
         field.name: next(key.name for key in records[field.type].fields if key.key)
         for field in columns
         if field.type in records
+    }
+    asked = {
+        workflow_step.name: [
+            (name, schemas.find_asked(name, workflow, records, givers))
+            for name in workflow_step.ask
+        ]
+        for workflow_step in workflow.steps
+        if workflow_step.ask
     }
 
     async def read_values(self: Workflow) -> dict:
@@ -159,11 +177,47 @@ def declare_steps(
         for workflow_step in workflow.steps:
             attribute = f"step.{workflow_step.name}"
             failure = f"The step '{workflow_step.name}' of the workflow '{self.kind}' did not run."
-            if workflow_step.ask or workflow_step.uses:
+            if workflow_step.uses:
                 raise FatalError(f"{failure} Druks cannot run this kind of step yet.")
             if workflow_step.secrets:
                 raise FatalError(f"{failure} Druks cannot run a step with 'secrets' yet.")
-            if workflow_step.instruction:
+            if workflow_step.ask:
+                result = None
+                given = await getattr(self, f"{attribute}.read")(values)
+                if given:
+                    questions, blocks = get_asked(
+                        asked[workflow_step.name],
+                        given,
+                        link_names=set(link_keys),
+                        records=records,
+                    )
+                    if not (questions or blocks):
+                        break
+                    request = {
+                        "presentation": "in_app",
+                        "label": workflow_step.name.replace("_", " ").capitalize(),
+                        # Run.get_ask gives the last document of the run to an ask that names none.
+                        "artifact_id": None,
+                        "questions": [
+                            {"id": str(position), "prompt": question, "options": []}
+                            for position, question in enumerate(questions)
+                        ],
+                    }
+                    if blocks:
+                        request["context"] = blocks
+                    reply = await AskReply.wait(input_request=request)
+                    if reply.action == "stop":
+                        person = f" by {reply.answered_by}" if reply.answered_by else ""
+                        await self.announce(
+                            "run.stopped", summary=f"{workflow_step.name}: stopped{person}"
+                        )
+                        break
+                    # The person answers only the questions that they choose.
+                    answers = [
+                        reply.answers.get(str(position), "") for position in range(len(questions))
+                    ]
+                    result = {"answer": {"answers": answers}, "written": []}
+            elif workflow_step.instruction:
                 result = None
                 given = await getattr(self, f"{attribute}.read")(values)
                 if given:
@@ -228,6 +282,9 @@ def declare_step(
     the step leaves out. Druks fills each ``value`` output after the answer, so its
     template reads the answer as ``workflow.<name>``.
 
+    A step with ``ask`` is the one method ``step.<name>.read``. The body asks the person
+    with what the method returns.
+
     Druks checks the values and the answer against the outputs, and writes each one
     named like one of ``columns`` to that field of the row. An answer named like a
     ``many`` field of ``record`` that lists a record saves the rows of that field, as
@@ -276,19 +333,14 @@ def declare_step(
                 )
 
         for need in workflow_step.needs:
-            path = need.split(".")
-            # An optional input that the start left out is None in the run, and a need
-            # can name a field of the record that is no value of the run. A link input
-            # holds the key of a row, so a need through a link reads the record.
-            through_link = len(path) > 1 and path[0] in link_names
-            # ast-grep-ignore: rule-2
-            in_run = values.get(path[0]) is not None and not through_link
-            value = values if in_run else given["record"]
-            for name in path:
-                value = value.get(name) if type(value) is dict else None
+            value = read_value(need, given, link_names)
             # The number 0 is a value, and False is not. Each run has the facts that Druks
             # gives, so a need that names one is never empty.
-            if path[0] not in schemas.FACTS and not value and type(value) not in (int, float):
+            if (
+                need.split(".")[0] not in schemas.FACTS
+                and not value
+                and type(value) not in (int, float)
+            ):
                 return None
         return given
 
@@ -403,7 +455,79 @@ def declare_step(
             f"step.{workflow_step.name}.read": read,
             f"step.{workflow_step.name}.write": write_answer,
         }
+    if workflow_step.ask:
+        return {f"step.{workflow_step.name}.read": read}
     return {f"step.{workflow_step.name}": run_step}
+
+
+def read_value(name: str, given: dict, link_names: set[str]):
+    """The value that ``name`` of a ``needs`` or an ``ask`` names in ``given``, what a
+    step read. It is a value of the run, or else, when the run has none, a field of the
+    record, also through one link, such as ``product.profile``."""
+    path = name.split(".")
+    values = given["workflow"]
+    # An optional input that the start left out is None in the run, and a name can be a
+    # field of the record that is no value of the run. A link input holds the key of a
+    # row, so a name through a link reads the record.
+    through_link = len(path) > 1 and path[0] in link_names
+    # ast-grep-ignore: rule-2
+    in_run = values.get(path[0]) is not None and not through_link
+    value = values if in_run else given["record"]
+    for part in path:
+        value = value.get(part) if type(value) is dict else None
+    return value
+
+
+def get_asked(
+    asked: list[tuple[str, schemas.Entry]],
+    given: dict,
+    *,
+    link_names: set[str],
+    records: dict[str, schemas.Record],
+) -> tuple[list[str], list[ui.Block]]:
+    """The questions and the context of an ``ask`` step, from ``given``, what the step
+    read. ``asked`` holds each name of ``ask`` with the part that gives its type. Each
+    item of a ``many`` text is one question. Each other value is one block of the
+    context, by its type: a ``markdown`` is a ``ui.Markdown``, a ``text`` is a
+    ``ui.Text``, and rows are a ``ui.Table`` with one column for each plain field. An
+    empty value gives nothing."""
+    questions = []
+    blocks = []
+    for name, declaration in asked:
+        value = read_value(name, given, link_names)
+        if not value:
+            continue
+        form = schemas.get_asked_form(declaration, records)
+        if form == "questions":
+            questions += value
+        elif form == "markdown":
+            blocks.append(ui.Markdown(value))
+        elif form == "text":
+            blocks.append(ui.Text(value))
+        else:
+            listed = records.get(declaration.type)
+            fields = [
+                field
+                for field in (listed.fields if listed else declaration.fields)
+                if not field.many and field.type not in records
+            ]
+            blocks.append(
+                ui.Table(
+                    columns=[ui.TableColumn(field.label or field.name) for field in fields],
+                    rows=[
+                        ui.TableRow(
+                            [
+                                # False and 0 are values.
+                                # ast-grep-ignore: rule-2
+                                "" if row[field.name] is None else str(row[field.name])
+                                for field in fields
+                            ]
+                        )
+                        for row in value
+                    ],
+                )
+            )
+    return questions, blocks
 
 
 def get_reasons(error: pydantic.ValidationError) -> str:
