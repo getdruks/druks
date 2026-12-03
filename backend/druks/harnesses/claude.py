@@ -49,18 +49,10 @@ class ClaudeHarness(Harness):
     default_model = "anthropic/claude-opus-4-7"
     command = "claude"
     adapter_command = ("/opt/druks-chat/node_modules/.bin/claude-agent-acp",)
+    reply_command = (command, "-p")
     no_ask_mode = "bypassPermissions"
     skills_folder = ".claude/skills"
     session_filename = "session.jsonl"
-
-    @classmethod
-    def reply_command(
-        cls, prompt: str, *, model: str = "", identity: dict | None = None
-    ) -> list[str]:
-        command = [cls.command, "-p"]
-        if model:
-            command += ["--model", model.partition("/")[2]]
-        return [*command, prompt]
 
     @classmethod
     def get_acp_session(

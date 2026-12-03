@@ -39,22 +39,7 @@ class OpenCodeHarness(Harness):
     # owns an earlier deadline so it can abort the OpenCode session cleanly.
     first_byte_seconds = None
     adapter_command = (command, "acp")
-
-    @classmethod
-    def reply_command(
-        cls, prompt: str, *, model: str = "", identity: dict | None = None
-    ) -> list[str]:
-        command = [cls.command, "run"]
-        if model:
-            config = json.dumps(
-                {
-                    "$schema": "https://opencode.ai/config.json",
-                    "enabled_providers": [model.partition("/")[0]],
-                    "model": model,
-                }
-            )
-            command = ["env", f"OPENCODE_CONFIG_CONTENT={config}", *command, "--model", model]
-        return [*command, prompt]
+    reply_command = (command, "run")
 
     @classmethod
     def get_acp_session(

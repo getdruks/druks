@@ -1911,10 +1911,11 @@ async def _run_scheduled_instance(cls: type[Workflow], _context: dict):
 def _register_entry(cls: type[Workflow]) -> None:
     # The closure binds cls outside the durable arguments. The NAME of the DBOS workflow,
     # the kind, says which class this is. Recovery then binds the class again by name. No
-    # checkpoint ever holds a class object.
+    # checkpoint ever holds a class object. The workflow's output is the run's result, which
+    # a caller that waits for the run reads with DBOS.get_result_async.
     @DBOS.workflow(name=cls.kind)
-    async def _entry(subject: dict | None, input_: dict) -> None:
-        await _run_instance(cls, subject=subject, input_=input_)
+    async def _entry(subject: dict | None, input_: dict):
+        return await _run_instance(cls, subject=subject, input_=input_)
 
     cls._entry = staticmethod(_entry)  # type: ignore[assignment]
 

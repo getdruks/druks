@@ -1,3 +1,5 @@
+from pydantic import field_validator
+
 from druks.workflows import InstructionOutput
 
 
@@ -7,3 +9,29 @@ class AnswerOutput(InstructionOutput):
 
     def to_result(self) -> str:
         return self.answer
+
+
+class AgentDraftOutput(InstructionOutput):
+    # An agent that a person describes, as the agent editor fills it in.
+    name: str
+    description: str
+    instructions: str
+    skills: list[str]
+    harness: str
+    model: str
+    is_private: bool
+
+    @field_validator("name")
+    @classmethod
+    def check_name(cls, name: str) -> str:
+        if not name.strip():
+            raise ValueError("Give the agent a name.")
+        return name
+
+
+class ImprovedInstructionsOutput(InstructionOutput):
+    # An agent's instructions, rewritten.
+    instructions: str
+
+    def to_result(self) -> str:
+        return self.instructions

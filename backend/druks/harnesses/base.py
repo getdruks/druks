@@ -56,6 +56,8 @@ class Harness(ABC):
     adapter_command: ClassVar[tuple[str, ...]] = ()
     # Where this CLI finds a person's skills, under the home. Empty for a CLI Druks gives none.
     skills_folder: ClassVar[str] = ""
+    # The argv that answers one prompt and exits.
+    reply_command: ClassVar[tuple[str, ...]]
     # The file among a call's artifacts that holds its session. A harness that names one can
     # continue a call from that file. Empty for a harness that cannot.
     session_filename: ClassVar[str] = ""
@@ -105,13 +107,6 @@ class Harness(ABC):
             detail = _terminal_detail(result)
             message = f"{cls.name} exited with {result.returncode}.{detail}"
             raise (cls.classify_failure(detail) or exceptions.HarnessError)(message)
-
-    @classmethod
-    def reply_command(
-        cls, prompt: str, *, model: str = "", identity: dict | None = None
-    ) -> list[str]:
-        """Answer one prompt, with an explicit model and login only when supplied."""
-        raise exceptions.HarnessError(f"{cls.name} has no one-off reply command.")
 
     @classmethod
     def get_token_cost(cls, usage: dict, *, before: dict) -> float:

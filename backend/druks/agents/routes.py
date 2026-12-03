@@ -1,4 +1,3 @@
-import json
 import logging
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -12,16 +11,14 @@ from druks.accounts.dependencies import current_session_account
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.agents import schemas
-from druks.agents.constants import IMPROVE_INSTRUCTIONS_PROMPT
 from druks.agents.models import Agent
 from druks.api.dependencies import SessionDep
 from druks.chat import service as chat_service
 from druks.chat.channels.base import Channel
 from druks.chat.channels.slack.channel import SlackChannel
-from druks.chat.exceptions import ChatError
 from druks.chat.models import Conversation
 from druks.chat.schemas import ConversationDetailResponse
-from druks.chat.workflows import RunInstruction
+from druks.chat.workflows import DraftAgent, ImproveInstructions, RunInstruction
 from druks.durable.models import Run
 from druks.durable.schemas import RunResponse
 from druks.exceptions import PermissionDenied, ValidationError
@@ -173,34 +170,43 @@ async def create_agent(
     return await Agent.create(session, owner=account, **body.model_dump())
 
 
-@router.post("/draft", response_model=schemas.AgentDraft, response_model_by_alias=True)
+@router.post(
+    "/draft",
+    response_model=schemas.AgentDraft,
+    response_model_by_alias=True,
+    dependencies=[Depends(current_session_account)],
+)
 async def draft_agent_from_prompt(
     session: SessionDep,
     prompt: schemas.NonBlank = Body(...),
     harness: str = Body(...),
     model: str = Body(...),
     is_private: bool = Body(..., alias="isPrivate"),
-    account: Account = Depends(current_session_account),
-) -> Agent:
-    return await Agent.from_prompt(
-        session, account, prompt, harness=harness, model=model, is_private=is_private
+) -> dict:
+    run_id = await DraftAgent.start(
+        subject=None, prompt=prompt, harness=harness, model=model, is_private=is_private
     )
+    # The run enters the queue when the request's transaction commits.
+    await session.commit()
+    try:
+        return await DBOS.get_result_async(run_id)
+    except HarnessError as error:
+        raise ValidationError(f"Could not draft the agent: {error}") from error
 
 
-@router.post("/improve-instructions")
+@router.post("/improve-instructions", dependencies=[Depends(current_session_account)])
 async def improve_agent_instructions(
-    session: SessionDep,
-    instructions: str = Body(..., embed=True),
-    account: Account = Depends(current_session_account),
+    session: SessionDep, instructions: str = Body(..., embed=True)
 ) -> dict[str, str]:
     if not instructions.strip():
         raise ValidationError("The instructions are empty. Write instructions first.")
-    prompt = IMPROVE_INSTRUCTIONS_PROMPT.format(instructions=json.dumps(instructions))
+    run_id = await ImproveInstructions.start(subject=None, instructions=instructions)
+    # The run enters the queue when the request's transaction commits.
+    await session.commit()
     try:
-        improved = await chat_service.get_reply(session, account.id, prompt)
-    except ChatError as error:
+        return {"instructions": await DBOS.get_result_async(run_id)}
+    except HarnessError as error:
         raise ValidationError(f"Could not improve the instructions: {error}") from error
-    return {"instructions": improved}
 
 
 async def check_channel(channel_id: str) -> None:

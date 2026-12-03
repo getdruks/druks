@@ -148,13 +148,15 @@ owner, picture, or Slack channel. The badge marks the drafted form.
 If you edited the filled fields, Druks asks before a new draft replaces them.
 
 **Improve with AI** shows an instruction diff. **Accept changes** applies it to the
-form. **Discard changes** keeps the current instructions. Both AI actions use your
-Chat configuration, model, and credential in your Chat box. If that configuration
-cannot run, Druks shows the reason. Usage does not count drafts or instruction
-improvements. Each reply has a three-minute limit.
+form. **Discard changes** keeps the current instructions. Each AI action starts a run
+of a Chat instruction in a fresh sandbox: `chat.draft_agent` or
+`chat.improve_instructions`. Settings gives each instruction its CLI, its model, and
+the login that it bills. Like every run, each one shows on the run page with its cost.
+The editor waits for the run, and shows the reason when the run fails. The agent has
+three minutes for each run.
 
 The draft uses only model and access choices
-that a plan or an API key can pay for. Neither action creates an agent, conversation, or run.
+that a plan or an API key can pay for. Neither action creates an agent or a conversation.
 An unknown skill is left out. An unavailable model falls back to the form's model
 and access when they can run, or to the first available choice.
 Only **Create agent** or **Save changes** saves the form, with the usual validation.

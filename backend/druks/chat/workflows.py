@@ -4,12 +4,16 @@ from dbos import DBOS, StepOptions
 
 from druks.accounts.models import Account
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
+from druks.agents.models import Agent
 from druks.db import db_session
 from druks.durable.engine import step_session
-from druks.exceptions import PermissionDenied
+from druks.exceptions import PermissionDenied, ValidationError
 from druks.harnesses.connections import connect_subscription
-from druks.harnesses.exceptions import ConnectError
+from druks.harnesses.exceptions import ConnectError, HarnessError
+from druks.harnesses.models import ProviderCatalog
 from druks.harnesses.providers import OpenAiProvider
+from druks.harnesses.registry import get_harnesses
+from druks.skills.models import Skill
 from druks.workflows import FatalError, Workflow
 
 from .app import Chat
@@ -32,6 +36,76 @@ class RunInstruction(Workflow):
         # A schedule starts the run outside any turn, so the chat holds no call that names
         # this run. The task in the result tells the agent which ask the answer is for.
         return {"task": instruction, "answer": answer}
+
+
+class DraftAgent(Workflow):
+    """Drafts an agent from the job that a person describes. Druks does not save the
+    draft. The draft names only enabled skills, and a harness, model and access that can
+    run. A choice that cannot run becomes the given one, or else the first that can."""
+
+    async def run(self, prompt: str, harness: str, model: str, is_private: bool) -> dict:
+        session = db_session()
+        choices = []
+        for catalog in await ProviderCatalog.list_all(session):
+            if not catalog.models:
+                continue
+            for installed_harness in get_harnesses():
+                for private_access in (True, False):
+                    candidate = Agent(
+                        harness=installed_harness.name,
+                        model=catalog.models[0]["id"],
+                        is_private=private_access,
+                        owner_id=self.account_id,
+                    )
+                    try:
+                        await Agent.check_harness(
+                            session, candidate.harness, candidate.model, private_access
+                        )
+                        await candidate.get_config(session)
+                    except (HarnessError, ValidationError):
+                        continue
+                    choices.extend(
+                        {
+                            "harness": installed_harness.name,
+                            "model": catalog_model["id"],
+                            "is_private": private_access,
+                        }
+                        for catalog_model in catalog.models
+                    )
+        if not choices:
+            raise ValidationError(
+                "No model can run this agent. Connect a subscription or add a shared API key "
+                "in Settings → Providers."
+            )
+        skills = await Skill.list_enabled(session)
+        draft = await Chat.draft_agent(
+            prompt=prompt,
+            choices=choices,
+            skills=[{"name": skill.name, "description": skill.description} for skill in skills],
+        )
+        choice = {"harness": draft.harness, "model": draft.model, "is_private": draft.is_private}
+        if choice not in choices:
+            given = {"harness": harness, "model": model, "is_private": is_private}
+            choice = given if given in choices else choices[0]
+        await Agent.check_harness(session, **choice)
+        enabled = {skill.name for skill in skills}
+        return {
+            "name": draft.name,
+            "description": draft.description,
+            "instructions": draft.instructions,
+            "skills": await Agent.get_skills(
+                session, [name for name in draft.skills if name in enabled]
+            ),
+            **choice,
+        }
+
+
+class ImproveInstructions(Workflow):
+    """Rewrites an agent's instructions to be clear and specific. Druks does not save
+    them."""
+
+    async def run(self, instructions: str) -> str:
+        return await Chat.improve_instructions(instructions=instructions)
 
 
 @DBOS.workflow(name="chat.wait_for_sign_in")
