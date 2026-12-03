@@ -399,8 +399,8 @@ ui.GateControls(peer)
 
 The shell shows nothing while the subject waits on nothing. Otherwise it shows
 the questions, the options, the recommended choice, the context, the controls,
-the note, and the artifact. The note box shows only when the gate declares
-`note`.
+the note, and the artifact. A question with no options shows a text box. The
+note box shows only when the gate declares `note`.
 
 - The shell reads `GET /api/gates/{run}`.
 - The shell submits `POST /api/gates/{run}/answer`.
