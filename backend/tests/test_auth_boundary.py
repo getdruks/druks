@@ -52,7 +52,6 @@ SESSION_ONLY_API_ROUTES = {
     ("PATCH", "/api/schedules/{schedule_id}"),
     ("GET", "/api/agents/{agent_id}/schedules"),
     ("GET", "/api/agents/billing"),
-    ("GET", "/api/agents/channels"),
     ("GET", "/api/agents/{agent_id}/usage"),
     ("GET", "/api/chat/services/waha/sessions"),
     ("GET", "/api/chat/services/twilio/numbers"),
@@ -84,6 +83,7 @@ SESSION_ONLY_API_ROUTES = {
 
 # Shared settings and connections admit an admin from the browser only.
 ADMIN_API_ROUTES = {
+    ("GET", "/api/agents/channels"),
     ("GET", "/api/teams"),
     ("POST", "/api/teams"),
     ("PUT", "/api/teams/{team_id}"),

@@ -7,7 +7,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Res
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from druks.accounts.dependencies import current_session_account
+from druks.accounts.dependencies import current_admin_account, current_session_account
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.agents import schemas
@@ -235,11 +235,12 @@ async def get_agent_billing(
 
 
 @router.get(
-    "/channels", response_model=list[schemas.AgentChannelResponse], response_model_by_alias=True
+    "/channels",
+    response_model=list[schemas.AgentChannelResponse],
+    response_model_by_alias=True,
+    dependencies=[Depends(current_admin_account)],
 )
-async def list_agent_channels(
-    session: SessionDep, account: Account = Depends(current_session_account)
-) -> list[dict]:
+async def list_agent_channels(session: SessionDep) -> list[dict]:
     try:
         channels = await SlackChannel.list_rooms()
     except ServiceNotConnectedError:

@@ -92,11 +92,12 @@ async def update_personal_settings(
     if "notification_channel_id" in body.model_fields_set:
         channel_id = body.notification_channel_id
         if channel_id and channel_id not in [
-            channel["id"] for channel in await SlackChannel.list_rooms()
+            channel["id"] for channel in await SlackChannel.list_rooms(account=account)
         ]:
             raise HTTPException(
                 status_code=422,
-                detail=f"The bot is not in {channel_id}. Invite it to the channel first.",
+                detail=f"The bot is not in {channel_id}, or you are not in this private "
+                "channel. Choose a channel from the list.",
             )
         fields["notification_channel_id"] = channel_id or None
     if fields:

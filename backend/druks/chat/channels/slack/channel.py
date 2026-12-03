@@ -70,10 +70,22 @@ class SlackChannel(Channel):
     reaction_ack = "eyes"
 
     @classmethod
-    async def list_rooms(cls) -> list[dict]:
-        """The rooms the bot joined, sorted by name."""
+    async def list_rooms(cls, *, account: Account | None = None) -> list[dict]:
+        """The rooms the bot joined, sorted by name. With ``account``, only the rooms that
+        the account can see: each public one, and each private one that the account's
+        Slack user is in too. An account with no Slack sign-in sees the public ones only."""
         client = await Slack.get_client()
-        return sorted(await client.list_member_channels(), key=lambda room: room["name"])
+        rooms = sorted(await client.list_member_channels(), key=lambda room: room["name"])
+        if account:
+            sign_ins = await VaultSecret.list_account_connections(
+                account.session, audience=Audience.service(Slack.slug), account_id=account.id
+            )
+            shared_ids = set()
+            if sign_ins:
+                user_rooms = await client.list_member_channels(user=sign_ins[0].identity["subject"])
+                shared_ids = {room["id"] for room in user_rooms}
+            rooms = [room for room in rooms if not room["is_private"] or room["id"] in shared_ids]
+        return rooms
 
     @classmethod
     async def list_channel_names(cls) -> dict[str, str]:

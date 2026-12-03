@@ -5,7 +5,7 @@ import { Link, useLocation, useSearch } from 'wouter'
 
 import { api } from '../api/client'
 import { chatApi } from '../chat/api'
-import type { Account, Agent, AgentBilling, AgentUsage, SkillCollection } from '../api/types'
+import type { Account, Agent, AgentBilling, AgentListEntry, AgentUsage, SkillCollection } from '../api/types'
 import { AgentDeleteDialog } from '../components/AgentDeleteDialog'
 import { AgentPreview } from '../components/AgentPreview'
 import { Button, Select } from '../components/Control'
@@ -79,7 +79,7 @@ export function AgentEditorPage({ id, account }: { id?: string; account: Account
 }
 
 function AgentEditor({ agent, duplicate, account, accounts, collections, harnesses, catalog, initialModel, jobFromLink }: {
-  agent?: Agent
+  agent?: AgentListEntry
   duplicate?: Agent
   account: Account
   accounts: Account[]
@@ -153,7 +153,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
     queryKey: ['agentUsage', agent?.id], queryFn: () => api.agentUsage(agent!.id), enabled: becomesPrivate,
   })
   const channelsQuery = useQuery({
-    queryKey: ['agentChannels'], queryFn: api.agentChannels, enabled: !draft.isPrivate, retry: false,
+    queryKey: ['agentChannels'], queryFn: api.agentChannels, enabled: isAdmin && !draft.isPrivate, retry: false,
   })
   const billingQuery = useQuery({
     queryKey: ['agentBilling', draft.harness, draft.model, draft.isPrivate, draft.ownerId],
@@ -447,7 +447,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
                     </option>
                   ))}
                 </Select>
-              ) : <output id="agent-channel">{draft.channelId ? `#${channelsQuery.data?.find((channel) => channel.id === draft.channelId)?.name ?? draft.channelId}` : 'No channel'}</output>}
+              ) : <output id="agent-channel">{draft.channelId ? `#${agent?.channelName ?? draft.channelId}` : 'No channel'}</output>}
               <span className="druks-field-help">In this channel, a message to @Druks that names no other agent goes to this agent.</span>
               {channelsQuery.isError && <span role="alert">Could not load Slack channels. <Button size="compact" onClick={() => void channelsQuery.refetch()}>Try again</Button></span>}
             </div>

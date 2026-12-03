@@ -15,7 +15,7 @@ import { AgentEditorPage } from './AgentEditorPage'
 const admin: Account = { id: 'admin', username: 'admin@example.com', isDefault: true, role: 'admin' }
 const member: Account = { id: 'member', username: 'member@example.com', isDefault: false, role: 'member' }
 const other: Account = { id: 'other', username: 'ana@example.com', isDefault: false, role: 'member' }
-const agent: AgentListEntry = { id: 'agent-1', name: 'Reviewer', description: 'Reviews code', instructions: 'Be brief.', skills: ['review'], harness: 'claude', model: 'anthropic/opus', isPrivate: false, ownerId: member.id, channelId: 'C1', picture: null, owner: member, modelLabel: 'Claude Opus', activity: { runs: 0, costUsd: 0, people: 0, lastAskAt: null }, billing: null, channelName: null }
+const agent: AgentListEntry = { id: 'agent-1', name: 'Reviewer', description: 'Reviews code', instructions: 'Be brief.', skills: ['review'], harness: 'claude', model: 'anthropic/opus', isPrivate: false, ownerId: member.id, channelId: 'C1', picture: null, owner: member, modelLabel: 'Claude Opus', activity: { runs: 0, costUsd: 0, people: 0, lastAskAt: null }, billing: null, channelName: 'security' }
 const picture = { id: 'picture', name: 'face.png', contentType: 'image/png', size: 3, url: '/api/files/picture' }
 
 function renderEditor(account = member, id?: string, search = '') {
@@ -337,10 +337,12 @@ it('marks taken channels and warns the member before a private save clears the c
   const rendered = renderEditor(admin, agent.id)
   expect((await screen.findByRole('option', { name: '#releases · Writer answers there' }) as HTMLOptionElement).disabled).toBe(true)
   rendered.unmount()
+  vi.mocked(api.agentChannels).mockClear()
   renderEditor(member, agent.id)
   await screen.findByLabelText('Name')
   expect(screen.queryByRole('combobox', { name: /Slack channel/ })).toBeNull()
   expect(await screen.findByText('#security')).toBeTruthy()
+  expect(api.agentChannels).not.toHaveBeenCalled()
   expect(screen.getByLabelText('Owner')).toHaveProperty('textContent', member.username)
   fireEvent.click(screen.getByRole('radio', { name: /^Only you/ }))
   expect(await screen.findByText(/1 coworker who uses it loses it, in Druks and in Slack/)).toBeTruthy()

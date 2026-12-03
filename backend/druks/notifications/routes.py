@@ -28,8 +28,8 @@ external_router = APIRouter(prefix="/_external/notifications", tags=["notificati
 
 
 @router.get("/channels", response_model=list[ChannelResponse])
-async def list_channels() -> list[dict]:
-    return await SlackChannel.list_rooms()
+async def list_channels(account: Account = Depends(current_account)) -> list[dict]:
+    return await SlackChannel.list_rooms(account=account)
 
 
 @router.get("", response_model=list[NotificationResponse])

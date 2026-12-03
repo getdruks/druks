@@ -47,13 +47,28 @@ async def test_account_creation_copies_defaults_once(tmp_path, druks_db, monkeyp
         }
 
 
+ANA = "U100"
+
+
 class _SlackChannels(SlackClient):
-    """The bot is a member of #ops and #alerts only."""
+    """The bot is a member of #ops, #alerts, and the private #payroll and #layoffs. Ana's
+    Slack user is in #payroll too."""
 
     async def users_conversations(self, **params):
+        payroll = {"id": "C4", "name": "payroll", "is_private": True}
+
         async def pages():
-            yield {"channels": [{"id": "C3", "name": "ops"}]}
-            yield {"channels": [{"id": "C1", "name": "alerts"}]}
+            if params["user"] == ANA:
+                yield {"channels": [payroll]}
+            else:
+                yield {"channels": [{"id": "C3", "name": "ops", "is_private": False}]}
+                yield {
+                    "channels": [
+                        {"id": "C1", "name": "alerts", "is_private": False},
+                        payroll,
+                        {"id": "C5", "name": "layoffs", "is_private": True},
+                    ]
+                }
 
         return pages()
 
@@ -73,17 +88,39 @@ async def test_a_person_chooses_a_channel_the_bot_is_in(tmp_path, druks_db, slac
         assert saved.json()["notificationChannelId"] == "C1"
         outside = client.patch("/api/settings/personal", json={"notificationChannelId": "C2"})
         assert outside.status_code == 422
-        assert "Invite it to the channel" in outside.json()["detail"]
+        assert "Choose a channel from the list" in outside.json()["detail"]
         assert client.get("/api/settings/personal").json()["notificationChannelId"] == "C1"
         direct = client.patch("/api/settings/personal", json={"notificationChannelId": None})
         assert direct.status_code == 200
         assert direct.json()["notificationChannelId"] is None
 
 
-async def test_notification_channels_list_the_bot_s_channels_by_name(tmp_path, slack_channels):
+async def test_a_person_without_slack_sees_the_public_channels_by_name(tmp_path, slack_channels):
     with settings_client(tmp_path) as client:
         listed = client.get("/api/notifications/channels")
     assert listed.json() == [{"id": "C1", "name": "alerts"}, {"id": "C3", "name": "ops"}]
+
+
+async def test_a_person_sees_and_chooses_only_the_private_channels_that_they_are_in(
+    tmp_path, druks_db, slack_channels
+):
+    account = await Account.get_or_create(druks_db, "op@example.com")
+    await VaultSecret.connect(
+        druks_db,
+        Audience.service(Slack.slug),
+        account_id=account.id,
+        refresh_token="xoxe-1",
+        scopes=None,
+        identity={"subject": ANA},
+    )
+    await druks_db.commit()
+    with settings_client(tmp_path) as client:
+        listed = client.get("/api/notifications/channels")
+        shared = client.patch("/api/settings/personal", json={"notificationChannelId": "C4"})
+        hidden = client.patch("/api/settings/personal", json={"notificationChannelId": "C5"})
+    assert [channel["name"] for channel in listed.json()] == ["alerts", "ops", "payroll"]
+    assert shared.status_code == 200
+    assert hidden.status_code == 422
 
 
 async def test_the_database_refuses_duplicate_installation_settings(druks_db):
