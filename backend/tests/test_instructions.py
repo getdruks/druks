@@ -1043,7 +1043,7 @@ async def test_a_quota_wait_as_an_agent_reads_the_agents_model(
     _patch_quota(monkeypatch, tmp_path, current_run, failures, now=now)
     quotas = []
 
-    async def wait_out_quota(self, workflow, quota, agent_id):
+    async def wait_out_quota(self, workflow, quota, agent_id, checkpoint):
         quotas.append(quota)
         return False
 
@@ -1152,6 +1152,40 @@ async def test_a_switched_account_retries_now_and_waits_out_its_own_limit_once(
         f"test.agent.{DUMMY_INSTRUCTION.id}.retry_wait",
         f"test.agent.{DUMMY_INSTRUCTION.id}",
     ]
+
+
+async def test_a_call_with_a_step_names_its_three_checkpoints_after_the_step(
+    druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps
+):
+    now = datetime(2026, 8, 1, 10, tzinfo=UTC)
+    failures = [HarnessRateLimitError("quota"), None]
+    _patch_quota(monkeypatch, tmp_path, current_run, failures, now=now)
+    # The first sleep ends early, so the call reads how long it still waits.
+    current_run.sleep = AsyncMock(side_effect=[True, False])
+    checkpoints, _sleep = _inline_agent_steps
+
+    await DUMMY_INSTRUCTION(step="enrich")
+
+    assert [options["name"] for options in checkpoints] == [
+        "test.step.enrich",
+        "test.step.enrich.retry_wait",
+        "test.step.enrich.wait_remaining",
+        "test.step.enrich",
+    ]
+
+
+@pytest.mark.usefixtures("in_step")
+async def test_a_call_with_a_step_inside_a_step_is_refused_before_the_agent_runs(
+    monkeypatch, tmp_path, current_run
+):
+    sandbox = _patch_runtime(monkeypatch, tmp_path, {"ok": True})
+
+    with pytest.raises(
+        workflows.WorkflowError, match="The @step around the call is its checkpoint"
+    ):
+        await DUMMY_INSTRUCTION(step="enrich")
+
+    sandbox.run_agent.assert_not_awaited()
 
 
 async def test_body_level_quota_reset_over_six_hours_reraises_without_sleeping(
