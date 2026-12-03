@@ -1213,6 +1213,22 @@ def inputs(manifest):
             "with that name. Give the input a 'type'.",
         ),
         (
+            lambda manifest: inputs(manifest).append({"name": "due", "type": "text"}),
+            "workflows.0.inputs.1",
+            "The input 'due' has the name of a field of the record, and its 'type' or its "
+            "'many' is not that of the field. A run writes the input to the field. Remove "
+            "the 'type' of the input, or give the input another name.",
+        ),
+        (
+            lambda manifest: inputs(manifest).append(
+                {"name": "profile", "type": "markdown", "many": True}
+            ),
+            "workflows.0.inputs.1",
+            "The input 'profile' has the name of a field of the record, and its 'type' or "
+            "its 'many' is not that of the field. A run writes the input to the field. "
+            "Remove the 'type' of the input, or give the input another name.",
+        ),
+        (
             lambda manifest: inputs(manifest).append({"name": "brief", "type": "text"}),
             "workflows.0.inputs",
             "The name 'brief' is here twice. Give one of the two another name.",
