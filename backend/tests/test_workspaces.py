@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import ANY, AsyncMock
+from unittest.mock import ANY, AsyncMock, call
 
 import pytest
 from conftest import connect_service
@@ -75,16 +75,18 @@ async def test_every_agent_call_gets_the_workspace_env(druks_db):
     ]
 
 
-async def test_workspace_exec_gives_the_command_its_stdin_in_the_work_root():
+async def test_workspace_exec_makes_the_work_root_and_gives_the_command_its_stdin_there():
     host = SimpleNamespace(ssh_username="exedev", exec=AsyncMock())
     workspace = Workspace(None)
     workspace.host = host  # type: ignore[assignment]
 
     await workspace.exec(["python3", "tally.py"], timeout=5, stdin='{"rows": []}')
 
-    host.exec.assert_awaited_once_with(
-        ["python3", "tally.py"], cwd=get_work_root("exedev"), timeout=5, stdin='{"rows": []}'
-    )
+    work_root = get_work_root("exedev")
+    assert host.exec.await_args_list == [
+        call(["mkdir", "-p", work_root], timeout=10.0),
+        call(["python3", "tally.py"], cwd=work_root, timeout=5, stdin='{"rows": []}'),
+    ]
 
 
 async def test_repo_workspace_prepares_the_clone_and_the_identity(

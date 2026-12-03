@@ -336,6 +336,10 @@ class WorkflowStep(Part):
         return self
 
 
+# A run keeps a checkpoint for each step by the name of the step.
+Steps = Annotated[list[WorkflowStep], AfterValidator(refuse_a_name_twice)]
+
+
 class Runs(Part):
     on_record_add: bool = False
     on_record_change: list[str] = []
@@ -355,7 +359,7 @@ class AppWorkflow(Part):
     needs: list[str] = []
     inputs: Inputs = []
     outputs: Outputs = []
-    steps: list[WorkflowStep]
+    steps: Steps
 
     @model_validator(mode="after")
     def refuse_a_start_that_cannot_happen(self) -> "AppWorkflow":
@@ -448,7 +452,7 @@ class Workflow(Manifest):
     inputs: Inputs = []
     outputs: Outputs = []
     instructions: list[Instruction] = []
-    steps: list[WorkflowStep]
+    steps: Steps
 
     @model_validator(mode="after")
     def refuse_on_record_add(self) -> "Workflow":
