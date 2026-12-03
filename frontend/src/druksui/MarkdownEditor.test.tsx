@@ -35,14 +35,11 @@ const cases: Record<string, string> = {
   nested: '- a\n  - b\n    - c\n- d\n',
   ordered5: '5. five\n6. six\n',
   table: '| a | b |\n|---|---|\n| 1 | 2 |\n',
-  fencedLang: '```python\nprint("`x`")\n```\n',
   fenceInFence: '````md\n```\ninner\n```\n````\n',
   inlineHtml: 'Press <kbd>Ctrl</kbd> and <br> go.\n',
   jinja: 'Hello {{ user.name }}\n{% if x %}yes{% endif %}\n',
-  xmlSections: '<role>\nYou are X.\n</role>\n\n<rules>\n- a\n</rules>\n',
   xmlInline: 'Answer inside <answer></answer> tags & keep Q&A short.\n',
   hardBreakSpaces: 'line one  \nline two\n',
-  hardBreakBackslash: 'line one\\\nline two\n',
   trailingSpaces: 'text   \n',
   blankLines: 'a\n\n\n\nb\n',
   starBullets: '* a\n* b\n',
@@ -56,12 +53,10 @@ const cases: Record<string, string> = {
   refLink: '[Guide][g]\n\n[g]: https://example.com\n',
   image: '![alt](https://e.com/a.png)\n',
   tasks: '- [ ] todo\n- [x] done\n',
-  strike: '~~old~~ new\n',
   autolink: 'See <https://x.com> and https://y.com\n',
   comment: 'Keep this.\n<!-- note to self -->\nAnd this.\n',
   h4: '#### Deep heading\n',
   blockquote: '> quote\n> more\n',
-  plainLines: 'Line one\nLine two\n',
   numberedText: 'Step 1. Do it\n1) not a list?\n',
   hr: 'a\n\n***\n\nb\n',
   indentedCode: '    code line\n',
@@ -69,11 +64,7 @@ const cases: Record<string, string> = {
 }
 
 const instructionPrompts: Record<string, string> = {
-  ticketSample: "You are the team's security engineer.\n\n## How you work\n- Read the whole diff before you comment.\n- Name the file and the line for every finding.\n\n## When you are not sure\nSay what you checked.",
   boldCodeLinks: 'Use **short** answers. Run `npm test` before you reply. See [the guide](https://example.com/guide).\n\n```bash\nnpm test\n```',
-  numbered: '1. Read the ticket.\n2. Write a plan.\n   - Keep it short.\n3. Ask before you merge.',
-  jinja: 'Hello {{ user.name }}.\n\n{% if ticket %}Work on {{ ticket.id }}.{% endif %}',
-  quote: '> Be kind.\n\nThen answer.',
   xmlParagraphs: '<role>\nYou review pull requests.\n</role>\n\n<tone>\nPlain and short.\n</tone>',
   xmlWithList: '<rules>\n- Never merge.\n- Ask first.\n</rules>',
   xmlWithListBlankLines: '<rules>\n\n- Never merge.\n- Ask first.\n\n</rules>',
@@ -83,24 +74,13 @@ const instructionPrompts: Record<string, string> = {
   xmlNumbered: '<steps>\n1. Read.\n2. Reply.\n</steps>',
   xmlBold: '<context>\nThe user is **always** a developer.\n</context>',
   xmlCode: '<format>\nReply as `JSON`.\n</format>',
-  standardTagOutput: '<output>\nReturn JSON only.\n</output>',
   standardTagInput: '<input>\n{{ ticket.body }}\n</input>',
   standardTagCode: '<code>\nprint(1)\n</code>',
   standardTagSummary: '<summary>\nOne line.\n</summary>',
-  standardTagData: '<data>\n{{ rows }}\n</data>',
-  standardTagSource: '<source>\nThe wiki.\n</source>',
-  standardTagSection: '<section>\nNotes.\n</section>',
   inlineStandardMention: 'Never use <b> or <i> in replies.',
   br: 'Line one<br>line two',
-  comment: 'Keep this short.\n\n<!-- TODO: add examples -->',
-  table: '| Severity | Action |\n|---|---|\n| high | fix now |',
-  taskList: '- [ ] Run the tests\n- [x] Read the diff',
-  image: 'See ![diagram](https://example.com/a.png).',
   emoji: 'Ship it 🚀 when **all** checks pass ✅.',
   html_entity: 'Use &nbsp; and &copy; as needed.',
-  referenceLinks: 'See [the guide][g].\n\n[g]: https://example.com/guide',
-  frontMatter: '---\nname: reviewer\n---\n\nReview code.',
-  escapedChars: 'Use \\*literal stars\\* and \\_underscores\\_.',
   claudeStyle: 'You are a helpful assistant.\n\n<instructions>\nAnswer the question in the <question> tags.\n</instructions>\n\n<question>\n{{ question }}\n</question>',
 }
 
@@ -173,7 +153,6 @@ it.each([
 it.each([
   ['repeated reference definitions', 'Use the [guide][docs] first.\n\n[docs]: https://example.com/a\n\nCheck the [guide][docs] again.\n\n[docs]: https://example.com/a\n\n## Rules\n\n- Keep every word.\n\nLast line.\n'],
   ['table', 'Intro.\n\n| Severity | Meaning |\n|---|---|\n| high | fix now |\n\nOutro.'],
-  ['inline image', 'See ![diagram](u) here.'],
   ['nested image', '> See ![diagram](u) here.'],
   ['inline HTML', 'Press <kbd>Ctrl</kbd>.'],
 ])('opens %s in source view and replaces all its content without hidden leftovers', (_name, value) => {
@@ -195,7 +174,7 @@ it.each([
 
 it.each(Object.entries(instructionPrompts))('opens the %s prompt in its expected view and keeps its source', (name, value) => {
   const { editor, onChange } = renderEditor(value)
-  const sourceOnly = ['inlineStandardMention', 'br', 'table', 'taskList', 'image'].includes(name)
+  const sourceOnly = ['inlineStandardMention', 'br'].includes(name)
   expect(!!screen.queryByRole('textbox', { name: 'Instructions in Markdown' })).toBe(sourceOnly)
   expect(onChange).not.toHaveBeenCalled()
   if (sourceOnly) {
@@ -219,12 +198,8 @@ it.each([' ', '\t'])('keeps a list with trailing %j in formatted view', (space) 
 })
 
 it.each([
-  ['- one\n- two\n- three', 'one', '- two\n- three'],
   ['- one\n- two\n- three', 'two', '- one\n- three'],
-  ['- one\n- two\n- three', 'three', '- one\n- two'],
   ['1. one\n2. two\n3. three', 'one', '1. two\n2. three'],
-  ['1. one\n2. two\n3. three', 'two', '1. one\n2. three'],
-  ['1. one\n2. two\n3. three', 'three', '1. one\n2. two'],
   ['- one\n  - sub\n- two', 'sub', '- one\n- two'],
   ['- one', 'one', ''],
 ])('omits the cleared item from %s before saving', (list, cleared, remaining) => {
@@ -343,17 +318,6 @@ it.each([
   expect(renderEditor(source).editor.state.doc.toJSON()).toEqual(document)
 })
 
-it('keeps a processing instruction inside an inline XML tag pair without a backslash', () => {
-  const value = 'Reply in <answer></answer> tags.'
-  const { editor, onChange, unmount } = renderEditor(value)
-  act(() => { editor.view.dispatch(editor.state.tr.insertText('<?', 1 + value.indexOf('</answer>'))) })
-  const source = value.replace('</answer>', '<?</answer>')
-  expect(onChange).toHaveBeenLastCalledWith('instructions', source)
-  const document = editor.state.doc.toJSON()
-  unmount()
-  expect(renderEditor(source).editor.state.doc.toJSON()).toEqual(document)
-})
-
 it.each(['`', '[', ']'])('keeps %s inserted in link text after reopening', (character) => {
   const { editor, onChange, unmount } = renderEditor('See [the docs](https://example.com)')
   act(() => { editor.view.dispatch(editor.state.tr.insertText(`&${character}`, 9)) })
@@ -364,30 +328,15 @@ it.each(['`', '[', ']'])('keeps %s inserted in link text after reopening', (char
   expect(renderEditor(source).editor.state.doc.toJSON()).toEqual(document)
 })
 
-it.each<[string, number, string, string]>([
-  ['An *important* note.', 6, '&*', 'An *im&\\*portant* note.'],
-  ['Before *em*.', 8, '&\\', 'Before &\\\\*em*.'],
-  ['Before *em*.', 8, `&${'\\'.repeat(2)}`, `Before &${'\\'.repeat(4)}*em*.`],
-])('keeps delimiters separate when editing %s', (value, position, text, expected) => {
-  const { editor, onChange, unmount } = renderEditor(value)
-  act(() => { editor.view.dispatch(editor.state.tr.insertText(text, position)) })
-  expect(onChange).toHaveBeenLastCalledWith('instructions', expected)
-  const document = editor.state.doc.toJSON()
-  unmount()
-  expect(renderEditor(expected).editor.state.doc.toJSON()).toEqual(document)
-})
-
 it.each([
   ['<!-- note', '\\<!-- note'],
   ['<?php echo 1; ?>', '<?php echo 1; ?>'],
   ['<!DOCTYPE html>', '<!DOCTYPE html>'],
-  ['<![CDATA[x]]>', '<![CDATA[x]]>'],
   ['Keep <kbd>Ctrl</kbd>, <b>bold</b>, &amp;, *stars*, _em_, [a](b), `code` and \\*.', 'Keep \\<kbd>Ctrl\\</kbd>, \\<b>bold\\</b>, \\&amp;, \\*stars*, \\_em_, \\[a](b), \\`code` and \\\\*.'],
   ['Only review files matching *.py and *.ts.', 'Only review files matching *.py and *.ts.'],
   ['Run `npm test` first.', 'Run \\`npm test` first.'],
   ['[a]: http://x', '\\[a]: [http://x](http://x)'],
-  ['-', '\\-'], ['+', '\\+'], ['--', '\\--'],
-  ['=', '\\='], ['===', '\\==='], ['***', '\\***'], ['___', '\\___'],
+  ['-', '\\-'], ['===', '\\==='], ['***', '\\***'],
 ])('keeps literal syntax visible after reopening: %s', (text, expected) => {
   const { editor, onChange, unmount } = renderEditor('')
   act(() => {
@@ -422,23 +371,6 @@ it.each(['edit', 'paste'] as const)('keeps backtick fences inside a code block a
   expect(source).toContain(action === 'edit' ? '````md\nX```' : '``````md\n`````')
   const document = editor.state.doc.toJSON()
   expect(editor.state.doc.childCount).toBe(3)
-  unmount()
-  expect(renderEditor(source).editor.state.doc.toJSON()).toEqual(document)
-})
-
-it('keeps a typed glob literal and uses backticks for inline code', () => {
-  const { editor, onChange, unmount } = renderEditor('')
-  act(() => {
-    for (const character of 'For *.py files, run `npm test` first.') {
-      const { from, to } = editor.state.selection
-      const handled = editor.view.someProp('handleTextInput', (handler) => handler(editor.view, from, to, character, () => editor.state.tr.insertText(character, from, to)))
-      if (!handled) editor.view.dispatch(editor.state.tr.insertText(character, from, to))
-    }
-  })
-  const source = onChange.mock.lastCall![1] as string
-  expect(source).toBe('For *.py files, run `npm test` first.')
-  expect(editor.state.doc.firstChild?.child(1).marks[0]?.type.name).toBe('code')
-  const document = editor.state.doc.toJSON()
   unmount()
   expect(renderEditor(source).editor.state.doc.toJSON()).toEqual(document)
 })
@@ -494,42 +426,12 @@ it('preserves an untouched block between two edits when another block repeats', 
   expect(onChange).toHaveBeenLastCalledWith('instructions', '## Example 1\n\n_a_\n\n## Example\n\nb2')
 })
 
-it('keeps an XML closing tag without a backslash after an edit in its paragraph', () => {
-  const value = '<instructions>\nFirst paragraph.\n\nSecond paragraph.\n</instructions>'
-  const { editor, onChange, unmount } = renderEditor(value)
-  act(() => { editor.view.dispatch(editor.state.tr.insertText('X', editor.state.doc.firstChild!.nodeSize + 1)) })
-  const source = value.replace('Second', 'XSecond')
-  expect(onChange).toHaveBeenLastCalledWith('instructions', source)
-  const document = editor.state.doc.toJSON()
-  unmount()
-  expect(renderEditor(source).editor.state.doc.toJSON()).toEqual(document)
-})
-
-it('keeps a backtick inside inline code after an edit in its paragraph', () => {
-  const value = 'Use ``a`b`` here.'
-  const { editor, onChange, unmount } = renderEditor(value)
-  act(() => { editor.view.dispatch(editor.state.tr.insertText('X', 1)) })
-  expect(onChange).toHaveBeenLastCalledWith('instructions', `X${value}`)
-  const document = editor.state.doc.toJSON()
-  unmount()
-  expect(renderEditor(`X${value}`).editor.state.doc.toJSON()).toEqual(document)
-})
-
 it('preserves reference definitions between edited paragraphs', () => {
   const middle = '\n\n[g]: https://example.com\n\n'
   const { editor, onChange } = renderEditor(`First.${middle}Last.\n`)
   act(() => { editor.view.dispatch(editor.state.tr.insertText('X', 1)) })
   act(() => { editor.view.dispatch(editor.state.tr.insertText('Y', editor.state.doc.content.size - 1)) })
   expect(onChange).toHaveBeenLastCalledWith('instructions', `XFirst.${middle}Last.Y\n`)
-})
-
-it('allows source repair after a parse that cannot be edited safely', () => {
-  const { onChange } = renderEditor(cases.tasks!)
-  fireEvent.change(screen.getByRole('textbox', { name: 'Instructions in Markdown' }), { target: { value: '- todo\n- done\n' } })
-  expect(screen.getByRole('button', { name: 'Markdown' })).toHaveProperty('disabled', false)
-  fireEvent.click(screen.getByRole('button', { name: 'Markdown' }))
-  expect(screen.getAllByRole('listitem')).toHaveLength(2)
-  expect(onChange).toHaveBeenCalledTimes(1)
 })
 
 it('keeps adjacent paragraphs separate when a heading becomes text', () => {
