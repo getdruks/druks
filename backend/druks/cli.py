@@ -183,7 +183,7 @@ def main() -> None:
 
         # A file names the services and the events of the apps that the installation
         # enables, as the start reads them.
-        register_enabled_apps(druks.settings.load_settings().disabled_apps)
+        register_enabled_apps(druks.settings.list_disabled_apps())
         discover_apps()
         try:
             check_manifests(
