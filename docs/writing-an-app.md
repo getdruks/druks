@@ -204,6 +204,19 @@ An instruction that
 the orchestration body calls directly gets its own step. An instruction that a
 `@step` or `run()` calls shares the checkpoint of that caller.
 
+The checkpoint of a call in the body is `<kind>.agent.<instruction id>`. When
+the body calls one instruction more than once, give each call a `step`:
+
+```python
+found = await Vendors.discover(step="scout", record=record)
+more = await Vendors.discover(step="enrich", record=record)
+```
+
+The checkpoint of each call is then `<kind>.step.<step>`. `step` is not a
+value of the prompt. A later call of one instruction in a run still goes on in
+the agent session of the call before it. Druks refuses `step=` on a call inside
+a `@step` or `run()`, because that caller is the checkpoint.
+
 ### Declare the sandbox environment
 
 A workflow can ship the environment that its agents need as a plain shell file:
@@ -2836,6 +2849,8 @@ First the check decides what one file can decide by itself:
   two inputs, no two outputs and no two `fields` of an input or an output.
 - A step has exactly one of `run`, `instruction`, `ask` and `uses`, or none
   of them when each of its outputs has a `value`. `shell` needs `run`.
+- Each output of a step with `instruction` has a `value`. The agent answers
+  only the outputs of the instruction.
 - An instruction has a `prompt`, or `skills` and no `prompt`.
 - `label` on a workflow needs `onDemand`. `onRecordAdd` needs a workflow with a
   `record`.
@@ -2878,7 +2893,8 @@ services of the apps that the installation enables and the Service files.
 - A prompt and a `value` are templates. They read only `record`, `workflow`
   and `workspace`. Each `workflow.<name>` in one is an input, an output of an
   earlier step, `started_at` or `since`. After an `ask` step it can also be
-  `answers`. Each `record.<name>` is a field of the record. The check also
+  `answers`. The `value` of an output of an instruction can also read each
+  output that its agent answers. Each `record.<name>` is a field of the record. The check also
   refuses a template that does not parse. The prompt of an instruction can
   read a value that only some of the steps that use it have. The check refuses
   only a name that no such step gives, and a step that does not have the value
@@ -3077,9 +3093,9 @@ start leaves out is empty: a `default` fills only the start action.
 name, such as `subject`.
 
 A run goes through the steps of its workflow from the top. Druks runs a `run`
-step and a step with only `value` outputs. A step with `instruction`, `ask` or
-`uses` fails the run yet, and the failure names the step. A step with `secrets`
-fails the run too.
+step, an `instruction` step and a step with only `value` outputs. A step with
+`ask` or `uses` fails the run yet, and the failure names the step. A step with
+`secrets` fails the run too.
 
 A step with `needs` runs only when each value that it names has a value. Druks
 reads each name as a value of the run, or else as a field of the record, also
@@ -3157,9 +3173,45 @@ error, or when a step with `outputs` prints no JSON or an answer that does not
 fit them. The failure holds the end of stderr, and the step writes no field. The timeout of
 a step is 10 minutes.
 
-Each step is one checkpoint of the run, `<kind>.step.<name>`. A recovered run
+An `instruction` step calls the instruction of the file that it names, once.
+The prompt reads `record` and `workflow` with the values that the JSON above
+holds. The agent answers in a box of its own, and Druks checks the answer
+against the outputs of the instruction. An answer goes where the answer of a
+script goes: to the field with its name, or else it stays in the run. An
+optional output that the agent leaves empty changes nothing. Druks fills each
+output of the instruction that has a `value` after the answer, so its template
+also reads the answer of the agent as `workflow.<name>`:
+
+```yaml
+instructions:
+  - name: discover
+    prompt: "Find the plans of {{ record.repo }}."
+    outputs:
+      - {name: questions, type: text, many: true}
+      - {name: asked, type: number, value: "{{ workflow.questions | length }}"}
+      - {name: report, type: markdown, label: Vendor report}
+workflows:
+  - name: research_vendor
+    record: Vendor
+    steps:
+      - {name: scout, instruction: discover}
+      - {name: enrich, needs: [questions], instruction: discover}
+```
+
+Druks keeps the `markdown` output of an instruction as the document of the
+call, under the `label` of the output, or else under its name. When two steps
+of a run call one instruction, the second call goes on in the agent session of
+the first, so `enrich` knows what `scout` found. A step that must start fresh
+names another instruction. The call waits for quota as each instruction call
+does.
+
+Each step is one checkpoint of the run, `<kind>.step.<name>`. An `instruction`
+step is three: `<kind>.step.<name>.read` holds what the step read and whether
+its `needs` skipped it, `<kind>.step.<name>` holds the answer of the agent, and
+`<kind>.step.<name>.write` holds what the step wrote. A recovered run
 does not run a finished step again, and a step that the run skipped stays
-skipped, also when its need has a value by then. A step that was running when
+skipped, also when its need has a value by then. So a run that stopped after
+the agent answered does not call the agent again. A step that was running when
 Druks stopped runs again, in a new box, so write a script that can run twice. When the last step ends, the run returns the
 `outputs` of the workflow that the run wrote. When a chat started the run,
 Druks gives that result to the agent of the chat.
