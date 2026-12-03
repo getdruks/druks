@@ -3256,10 +3256,20 @@ output is `optional`. A step with no `outputs` can print nothing. Each answer
 stays in the run, and a later step reads it as `workflow.<name>`.
 
 An answer named like a field of the record goes to that field when the step
-ends. A link field takes the key of a row. An answer named like a `many` field
-that lists a record stays in the run and does not change the rows. The feed of
-the row shows one "Fields written" line for each step that wrote fields, with
-the step and the names of the fields, such as `score: stars`.
+ends. A link field takes the key of a row. The feed of the row shows one
+"Fields written" line for each step that wrote fields, with the step and the
+names of the fields, such as `score: stars`.
+
+An answer named like a `many` field that lists a record saves its rows by the
+key of the listed record. A row with a known key takes each value of the new
+row. A row with a new key is added. Each other row stays, so no answer removes
+one row. A key names a row only among the rows of one owner row: the plan
+`team` of one Vendor and the plan `team` of another Vendor are two rows. A key
+twice in one answer fails the run. When the listed record has no key, the
+answer replaces the rows of the owner row. A row that lists rows itself saves
+them by the same rule, and a null there changes no row. The step saves its
+fields and its rows together, or none of them. The feed line gives the count
+of each change, such as `research: plans (1 added, 1 updated)`.
 
 The run fails, and the failure names the step, when the script exits with an
 error, or when a step with `outputs` prints no JSON or an answer that does not
