@@ -49,6 +49,13 @@ def test_software_factory_app_derives_its_package_from_the_defining_module():
     assert software_factory.package == "druks.contrib.software_factory"
 
 
+def test_an_app_cannot_take_a_name_of_druks():
+    with pytest.raises(TypeError, match="Druks serves /api/workflows itself"):
+
+        class Workflows(App):
+            name = "workflows"
+
+
 def test_app_without_a_name_is_rejected():
     with pytest.raises(TypeError, match="must set a `name`"):
 
