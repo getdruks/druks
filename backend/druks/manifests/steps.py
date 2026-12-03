@@ -1,23 +1,26 @@
-"""How a run of a workflow of a manifest file goes through its steps. Each step is one
-checkpoint of the run, named ``<kind>.step.<name>``, so a replay does not run a finished
-step again, and a step that the run skipped stays skipped. An ``instruction`` step is
-three: ``<kind>.step.<name>.read``, the call ``<kind>.step.<name>``, and
+"""How a run of a workflow of a manifest file goes through its steps. The first
+checkpoint of a run, ``<kind>.run.values``, reads the values that each step reads as
+``workflow``, so a replay reads the same values. Each step is one checkpoint of the run,
+named ``<kind>.step.<name>``, so a replay does not run a finished step again, and a step
+that the run skipped stays skipped. An ``instruction`` step is three:
+``<kind>.step.<name>.read``, the call ``<kind>.step.<name>``, and
 ``<kind>.step.<name>.write``."""
 
 import sys
 from collections.abc import Callable
 from types import ModuleType
+from zoneinfo import ZoneInfo
 
 import jinja2
 import pydantic
 from fastapi import HTTPException
-from pydantic_core import to_json
+from pydantic_core import to_json, to_jsonable_python
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks import models
-from druks.durable import FatalError
+from druks.durable import FatalError, Run, RunState
 from druks.durable.engine import step_session
 from druks.prompts.resolver import get_text_template
 from druks.registry import get_instruction
@@ -46,7 +49,20 @@ def declare_steps(
     its steps, as attributes of the class. ``instructions`` are those of the file, by
     name. ``givers`` give the type of an output with only a name.
 
-    The body goes through the steps from the top. It calls the instruction of an
+    The body first reads the values of the run, in one checkpoint. They are the inputs
+    of the start and the two times that Druks gives. ``started_at`` is when the run first
+    started: a replay and a retry keep it. ``since`` is the ``started_at`` of the last
+    run of the workflow on the row that finished, and it is empty when no run did, or
+    when the workflow has no record. Both are in the time zone of the account of the
+    run.
+
+    An input named like a field of the record that the start left out takes the value
+    of the field, or else its ``default`` when the field is empty too. A link gives the
+    key of its row. The checkpoint writes such an input that the start gave to the
+    field, when the row holds another value, and the body then records a feed line with
+    the names of those fields.
+
+    The body then goes through the steps from the top. It calls the instruction of an
     ``instruction`` step itself, between the two ``@step`` methods of that step, because
     a call inside a ``@step`` does not wait for quota. Each answer of a step stays in
     the run, and a later step reads it as ``workflow.<name>``. After a step that wrote
@@ -61,7 +77,66 @@ def declare_steps(
         if not (field.many and field.type in records)
     ]
     column_names = {field.name for field in columns}
-    attributes = {}
+    field_inputs = [entry for entry in workflow.inputs if entry.name in column_names]
+    link_keys = {
+        field.name: next(key.name for key in records[field.type].fields if key.key)
+        for field in columns
+        if field.type in records
+    }
+
+    async def read_values(self: Workflow) -> dict:
+        values = self.input.model_dump(mode="json")
+        given = self.input.model_dump(exclude_none=True)
+        zone = ZoneInfo(self.account.local_timezone)
+        fields = {}
+        async with step_session() as session:
+            run = await session.get(Run, self.workflow_id)
+            started_at = (await run.get_first_started_at()).astimezone(zone)
+            values |= {"started_at": started_at.isoformat(), "since": None}
+            if record:
+                row = await self.subject
+                finished_run = await Run.get_latest_for_subject(
+                    session,
+                    subject_type=row.subject_type,
+                    subject_id=str(row.id),
+                    kind=self.kind,
+                    state=RunState.FINISHED,
+                )
+                if finished_run:
+                    since = (await finished_run.get_first_started_at()).astimezone(zone)
+                    values["since"] = since.isoformat()
+                if field_inputs:
+                    module = sys.modules[type(self).__module__]
+                    stored = await read_record(session, module, record, records, row.id)
+                    for name, key in link_keys.items():
+                        stored[name] = stored[name][key] if stored[name] else None
+                    for entry in field_inputs:
+                        if entry.name in given:
+                            # Two times with other offsets can be one time.
+                            if given[entry.name] != stored[entry.name]:
+                                fields[entry.name] = given[entry.name]
+                        else:
+                            values[entry.name] = to_jsonable_python(stored[entry.name])
+                            # False and 0 are values.
+                            # ast-grep-ignore: rule-2
+                            if (stored[entry.name] is None or stored[entry.name] in ("", [])) and (
+                                "default" in entry.model_fields_set
+                            ):
+                                values[entry.name] = entry.default
+                    if fields:
+                        await write_fields(
+                            session,
+                            module,
+                            record,
+                            records,
+                            row_id=row.id,
+                            fields=fields,
+                            failure=f"The inputs of the workflow '{self.kind}'",
+                        )
+        return {"values": values, "written": list(fields)}
+
+    # A step is the attribute ``step.<name>``, so this name is the name of no step.
+    attributes = {"run.values": step(read_values)}
     for workflow_step in workflow.steps:
         methods = declare_step(
             workflow_step,
@@ -76,7 +151,10 @@ def declare_steps(
         attributes |= {name: step(method) for name, method in methods.items()}
 
     async def run_multistep(self: Workflow, **inputs) -> dict:
-        values = self.input.model_dump(mode="json")
+        read = await getattr(self, "run.values")()
+        values = read["values"]
+        if read["written"]:
+            await self.announce("fields.written", summary=f"inputs: {', '.join(read['written'])}")
         written = {}
         for workflow_step in workflow.steps:
             attribute = f"step.{workflow_step.name}"
@@ -180,7 +258,7 @@ def declare_step(
         f"{workflow_step.name}_answer", printed_types, loader.ManifestOutput
     )
     column_names = {field.name for field in columns}
-    links = [field for field in columns if field.type in records]
+    link_names = {field.name for field in columns if field.type in records}
 
     async def read(self: Workflow, values: dict) -> dict | None:
         given = {"record": None, "workflow": values}
@@ -193,10 +271,13 @@ def declare_step(
 
         for need in workflow_step.needs:
             path = need.split(".")
-            # An optional input that the start left out is None in the run, and the field
-            # of the record with its name can hold the value.
+            # An optional input that the start left out is None in the run, and a need
+            # can name a field of the record that is no value of the run. A link input
+            # holds the key of a row, so a need through a link reads the record.
+            through_link = len(path) > 1 and path[0] in link_names
             # ast-grep-ignore: rule-2
-            value = values if values.get(path[0]) is not None else given["record"]
+            in_run = values.get(path[0]) is not None and not through_link
+            value = values if in_run else given["record"]
             for name in path:
                 value = value.get(name) if type(value) is dict else None
             # The number 0 is a value, and False is not. Each run has the facts that Druks
@@ -242,22 +323,17 @@ def declare_step(
                 if name in column_names
             }
         if fields:
-            module = sys.modules[type(self).__module__]
-            table = getattr(module, record.name).__table__
             async with step_session() as session:
                 row = await self.subject
-                try:
-                    fields |= await actions.get_link_columns(
-                        session, module, table, links, records, fields
-                    )
-                    await session.execute(update(table).where(table.c.id == row.id).values(fields))
-                except HTTPException as error:
-                    raise FatalError(f"{failure} wrote no field: {error.detail}") from error
-                except IntegrityError as error:
-                    raise FatalError(
-                        f"{failure} wrote no field, because the {record.name} refused "
-                        f"the answer: {error.orig}"
-                    ) from error
+                await write_fields(
+                    session,
+                    sys.modules[type(self).__module__],
+                    record,
+                    records,
+                    row_id=row.id,
+                    fields=fields,
+                    failure=failure,
+                )
         return answer
 
     async def run_step(self: Workflow, values: dict) -> dict | None:
@@ -311,6 +387,36 @@ def get_reasons(error: pydantic.ValidationError) -> str:
         reason = detail["msg"].removesuffix(".")
         reasons.append(f"{place}: {reason}" if place else reason)
     return "; ".join(reasons)
+
+
+async def write_fields(
+    session: AsyncSession,
+    module: ModuleType,
+    record: schemas.Record,
+    records: dict[str, schemas.Record],
+    *,
+    row_id: int,
+    fields: dict,
+    failure: str,
+) -> None:
+    """Write ``fields`` to the row of ``record`` with the id ``row_id``. A link gives the
+    key of a row. A value that the row refuses fails the run, and the reason starts
+    with ``failure``."""
+    table = getattr(module, record.name).__table__
+    links = [field for field in record.fields if field.type in records and not field.many]
+    try:
+        link_columns = await actions.get_link_columns(
+            session, module, table, links, records, fields
+        )
+        await session.execute(
+            update(table).where(table.c.id == row_id).values(fields | link_columns)
+        )
+    except HTTPException as error:
+        raise FatalError(f"{failure} wrote no field: {error.detail}") from error
+    except IntegrityError as error:
+        raise FatalError(
+            f"{failure} wrote no field, because the {record.name} refused the value: {error.orig}"
+        ) from error
 
 
 async def read_record(
