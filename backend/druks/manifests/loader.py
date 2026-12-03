@@ -16,11 +16,10 @@ from sqlalchemy.types import TypeDecorator
 
 from druks import models, registry
 from druks.apps import App
-from druks.durable import FatalError
 from druks.services import Service
 from druks.workflows import Instruction, InstructionOutput, Workflow
 
-from . import actions, schemas
+from . import actions, schemas, steps
 
 # The length of a value of each type that gives no ``maxLength``.
 MAX_LENGTHS = {"markdown": 64_000, "text": 2_000, "repository": 140}
@@ -112,7 +111,7 @@ def declare_app(manifest: schemas.App, step_files: dict[str, schemas.Step]) -> N
     # A workflow class finds its app in the registry.
     registry.app_registry.register(app)
     declare_records(app, manifest)
-    declare_workflows(app, manifest)
+    declare_workflows(app, manifest, step_files)
 
 
 def declare_workflow_file(manifest: schemas.Workflow, step_files: dict[str, schemas.Step]) -> None:
@@ -124,7 +123,13 @@ def declare_workflow_file(manifest: schemas.Workflow, step_files: dict[str, sche
     )
     for name, instruction in instructions.items():
         instruction.register(registry.instruction_registry, f"{manifest.name}.{name}")
-    declare_workflow(manifest, records={}, attributes={"app": "", "manifest": manifest})
+    declare_workflow(
+        manifest,
+        records={},
+        instructions={instruction.name: instruction for instruction in manifest.instructions},
+        step_files=step_files,
+        attributes={"app": "", "manifest": manifest},
+    )
 
 
 def declare_service(manifest: schemas.Service) -> None:
@@ -312,41 +317,44 @@ def declare_instructions(
     return declarations
 
 
-def declare_workflows(app: type[App], manifest: schemas.App) -> None:
+def declare_workflows(
+    app: type[App], manifest: schemas.App, step_files: dict[str, schemas.Step]
+) -> None:
     """Make one ``Workflow`` class for each workflow of an App file. The module of the
     class is ``<package>.manifest``, so the class finds its app. The subject of a
     workflow is the class of its record."""
     module = f"{app.package}.manifest"
     records = {record.name: record for record in manifest.records}
+    instructions = {instruction.name: instruction for instruction in manifest.instructions}
     for workflow in manifest.workflows:
         attributes = {"__module__": module}
         if workflow.record:
             attributes["subject"] = getattr(sys.modules[module], workflow.record)
-        declare_workflow(workflow, records=records, attributes=attributes)
+        declare_workflow(
+            workflow,
+            records=records,
+            instructions=instructions,
+            step_files=step_files,
+            attributes=attributes,
+        )
 
 
 def declare_workflow(
     workflow: schemas.AppWorkflow | schemas.Workflow,
     *,
     records: dict[str, schemas.Record],
+    instructions: dict[str, schemas.Instruction],
+    step_files: dict[str, schemas.Step],
     attributes: dict,
 ) -> None:
     """Make the ``Workflow`` class of one workflow of a manifest file, with
     ``attributes`` in its body. Its input model holds the inputs of the file. An
     optional input that a start leaves out is empty: a ``default`` fills only the start
     action. An input named like a field of the record is never required, because the
-    row has that field. Druks runs no kind of step yet, so a run fails at its first
-    step."""
+    row has that field. ``instructions`` and ``step_files`` are those that the workflow
+    can name, by name."""
     fields = records[workflow.record].fields if workflow.record else []
     field_names = {field.name for field in fields}
-
-    async def run_multistep(self, **inputs) -> None:
-        for step in self.steps:
-            raise FatalError(
-                f"The step '{step.name}' of the workflow '{self.kind}' did not run. "
-                "Druks cannot run a step of a manifest file yet."
-            )
-
     inputs = {}
     for entry in workflow.inputs:
         python_type = value_type(schemas.find_declaration(entry, fields), records)
@@ -359,9 +367,12 @@ def declare_workflow(
         (Workflow,),
         {
             **attributes,
+            **steps.declare_steps(
+                workflow,
+                records=records,
+                givers=schemas.list_typed_values(workflow, records, instructions, step_files),
+            ),
             "kind": workflow.name,
-            "steps": workflow.steps,
-            "run_multistep": run_multistep,
             "_run_input_model": create_model(f"{workflow.name}_input", inputs, ManifestInput),
         },
     )
