@@ -3,7 +3,7 @@ import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-quer
 import { ArrowLeft, CalendarClock, Check, CircleCheck, CircleHelp, Copy, Ellipsis, Hash, Lock, MessageSquare, Pencil, Trash2, Users } from 'lucide-react'
 import { Link, useLocation, useSearch } from 'wouter'
 
-import { api } from '../api/client'
+import { api, ApiError } from '../api/client'
 import type { Account, AgentSchedule, RunSummary } from '../api/types'
 import { AgentDeleteDialog } from '../components/AgentDeleteDialog'
 import { Button } from '../components/Control'
@@ -11,9 +11,10 @@ import { Menu } from '../components/Menu'
 import { Markdown } from '../components/Markdown'
 import { Page } from '../components/Page'
 import { RelTime } from '../components/RelTime'
+import { canEditAgent, canTalkToAgent } from '../lib/agents'
 import { scheduleCadence } from '../lib/cron'
-import { calendarDaysSince, clockTime, initials, money, timeAway } from '../lib/format'
-import { harnessLabel, subscriptionPlan } from '../lib/harnessDisplay'
+import { absTimeCompact, calendarDaysSince, clockTime, initials, money, timeAway } from '../lib/format'
+import { harnessLabel, payerLabel } from '../lib/harnessDisplay'
 import { useTimezone } from '../lib/preferences'
 import { STATES } from '../lib/states'
 import '../agents.css'
@@ -57,8 +58,8 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
   const runs = runsQuery.data?.pages.flatMap((page) => page.runs) ?? []
   const waiting = waitingQuery.data ?? []
   const schedules = schedulesQuery.data ?? []
-  const canEdit = agent && (account.role === 'admin' || agent.ownerId === account.id)
-  const canChat = agent && (!agent.isPrivate || agent.ownerId === account.id)
+  const canEdit = agent && canEditAgent(account, agent)
+  const canChat = agent && canTalkToAgent(account, agent)
   const chatPath = `/chat?agent=${encodeURIComponent(id)}`
   const handle = `@Druks ${agent?.name ?? ''}`
 
@@ -97,8 +98,8 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught))
     } finally {
-      setBusy(null)
       await queryClient.invalidateQueries({ queryKey: ['agentSchedules', id] })
+      setBusy(null)
     }
   }
 
@@ -111,7 +112,8 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
     }
   }
 
-  if (!agent || agentQuery.isError) return <Page inset>
+  const isMissing = agentQuery.error instanceof ApiError && agentQuery.error.status === 404
+  if (!agent || isMissing) return <Page inset>
     <Link className="agents-crumb" href="/agents"><ArrowLeft size={16} aria-hidden="true" />Agents</Link>
     {agentQuery.isPending && <p role="status">Loading agent…</p>}
     {agentQuery.isError && <p role="alert">{agentQuery.error.message} <Button onClick={() => void agentQuery.refetch()}>Try again</Button></p>}
@@ -127,7 +129,7 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
         <div className="agents-detail-meta">
           <span className="druks-badge druks-badge--tinted">{agent.isPrivate ? <Lock size={16} aria-hidden="true" /> : <Users size={16} aria-hidden="true" />}{agent.isPrivate ? agent.ownerId === account.id ? 'Only you' : `Only ${agent.owner.username}` : 'Everyone'}</span>
           {agent.channelName && <span className="druks-badge druks-badge--tinted"><Hash size={16} aria-hidden="true" />{agent.channelName}</span>}
-          {agent.ownerId !== account.id && <span className="agents-person"><i aria-hidden="true">{initials(agent.owner.username)}</i><span>Owned by {agent.owner.username}</span></span>}
+          {agent.ownerId !== account.id && <span className="agents-person"><span className="druks-avatar druks-avatar--small" aria-hidden="true">{initials(agent.owner.username)}</span><span>Owned by {agent.owner.username}</span></span>}
           <span className="agents-week">{created && !agent.activity.lastAskAt ? 'New · no runs yet' : <>This week: <strong>{agent.activity.runs}</strong> runs · <strong>{money(agent.activity.costUsd)}</strong> · <strong>{agent.activity.people}</strong> people</>}</span>
         </div>
       </div>
@@ -146,6 +148,7 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
     </header>
     {!canChat && <p id="chat-reason" className="agents-about-note">Only the owner can talk to this private agent.</p>}
     {error && <p role="alert" className="mcp-error">{error}</p>}
+    {agentQuery.isError && <p role="alert">Could not refresh this agent. {agentQuery.error.message} <Button onClick={() => void agentQuery.refetch()}>Try again</Button></p>}
     {created && canChat && <div className="druks-callout druks-callout--success agents-callout agents-detail-callout" role="status">
       <CircleCheck size={20} aria-hidden="true" /><div><strong>{agent.name} is ready</strong><span>Talk to it in Chat, or write {handle} in any Slack channel.{agent.channelName && ` In #${agent.channelName}, @Druks alone reaches it.`}</span></div>
       <Link className="druks-button druks-button--primary druks-button--compact" href={chatPath}>Chat now</Link>
@@ -169,7 +172,7 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
               : run.state === 'scheduled' ? 'Queued' : run.state.charAt(0).toUpperCase() + run.state.slice(1)
             return <li className="agents-item" key={run.id}>
               <span className="agents-dot" style={{ background: STATES[run.state].color }} aria-hidden="true" />
-              <span className="agents-item-text"><Link href={`/runs/${run.id}`}>{run.instruction ?? run.label}</Link><span>{state} · <RunOrigin run={run} account={account} /> · {run.scheduleId ? <time dateTime={run.createdAt}>{new Intl.DateTimeFormat('en-GB', { timeZone: timezone, weekday: 'long' }).format(new Date(run.createdAt))} {clockTime(run.createdAt, timezone)}</time> : <RelTime iso={run.createdAt} />}</span></span>
+              <span className="agents-item-text"><Link href={`/runs/${run.id}`}>{run.instruction ?? run.label}</Link><span>{state} · <RunOrigin run={run} account={account} /> · {run.scheduleId ? <time dateTime={run.createdAt}>{calendarDaysSince(new Date(run.createdAt), timezone) < 7 ? `${new Intl.DateTimeFormat('en-GB', { timeZone: timezone, weekday: 'long' }).format(new Date(run.createdAt))} ${clockTime(run.createdAt, timezone)}` : absTimeCompact(run.createdAt, timezone)}</time> : <RelTime iso={run.createdAt} />}</span></span>
               <span className="agents-cost">{money(run.agentCalls.reduce((sum, call) => sum + (call.costUsd ?? 0), 0))}</span>
             </li>
           })}
@@ -207,18 +210,16 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
       <section className="druks-panel agents-about" aria-labelledby="agent-slack">
         <h2 id="agent-slack">Talk to it in Slack</h2>
         <div className="agents-handle"><code>{handle}</code><Button variant="quiet" size="compact" iconOnly aria-label={`Copy ${handle}`} title={copied ? 'Copied' : 'Copy'} onClick={() => void copyHandle()}>{copied ? <Check size={16} aria-hidden="true" /> : <Copy size={16} aria-hidden="true" />}</Button></div>
-        {copied && <span className="agents-sr" role="status">Copied</span>}
+        {copied && <span className="mcp-sr-only" role="status">Copied</span>}
         <p className="agents-about-note">Write it before your ask, in any channel.{agent.channelName && ` In #${agent.channelName}, @Druks alone reaches it.`}</p>
         <p className="agents-about-note">For a task every day or every week, ask it in a chat.</p>
       </section>
       <section className="druks-panel agents-about" aria-labelledby="agent-setup">
         <h2 id="agent-setup">Setup</h2>
         <dl className="druks-description-list">
-          <div className="druks-description-list__item"><dt>Runs on</dt><dd>{agent.modelLabel}<small>in {harnessLabel(agent.harness)}{agent.billing && (agent.billing.method === 'api_key'
-            ? ` · paid with the shared ${agent.billing.providerLabel} API key`
-            : ` · paid with ${agent.billing.account?.id === account.id ? 'your' : `${agent.billing.account?.username}'s`} ${subscriptionPlan(agent.billing.providerLabel)} plan`)}</small>{!agent.billing && <small>Could not read who pays.</small>}</dd></div>
+          <div className="druks-description-list__item"><dt>Runs on</dt><dd>{agent.modelLabel}<small>in {harnessLabel(agent.harness)}{agent.billing && ` · paid with ${payerLabel(agent.billing, account.id)}`}</small>{!agent.billing && <small>Could not read who pays.</small>}</dd></div>
           <div className="druks-description-list__item"><dt>Skills</dt><dd><span className="agents-chips">{agent.skills.map((skill) => <span className="druks-badge druks-badge--tinted" key={skill}><code>{skill}</code></span>)}</span>{agent.skills.length === 0 && 'No skills'}</dd></div>
-          <div className="druks-description-list__item"><dt>Owner</dt><dd><span className="agents-person"><i aria-hidden="true">{initials(agent.owner.username)}</i><span>{agent.owner.username}{agent.ownerId === account.id && ' (you)'}</span></span></dd></div>
+          <div className="druks-description-list__item"><dt>Owner</dt><dd><span className="agents-person"><span className="druks-avatar druks-avatar--small" aria-hidden="true">{initials(agent.owner.username)}</span><span>{agent.owner.username}{agent.ownerId === account.id && ' (you)'}</span></span></dd></div>
         </dl>
         {!canEdit && <p className="agents-about-note">Only {agent.owner.username} and the admins can change it. Duplicate it to make your own version.</p>}
       </section>

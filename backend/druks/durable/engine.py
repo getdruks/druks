@@ -107,7 +107,7 @@ async def apply_schedules(session: AsyncSession) -> None:
         await DBOS.delete_schedule_async(name)
     account_timezones = {
         schedule.schedule_name: schedule.account.local_timezone
-        for schedule in await session.scalars(select(Schedule).where(Schedule.deleted_at.is_(None)))
+        for schedule in await session.scalars(select(Schedule).where(Schedule.is_active))
     }
     # Evaluate in the installation timezone so daily cadence follows DST.
     # A person's timezone must not move a shared schedule.

@@ -59,7 +59,6 @@
 .agents-skill-text > span { overflow: hidden; color: var(--druks-color-text-tertiary); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
 .agents-skill-empty { margin: 0; padding: 14px 16px; border: 1px dashed var(--druks-color-border-default); border-radius: var(--druks-radius-control); color: var(--druks-color-text-tertiary); font-size: 13px; }
 .agents-choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 0; padding: 0; border: 0; }
-.agents-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .agents-callout { display: flex; align-items: flex-start; gap: 14px; }
 .agents-callout > div { min-width: 0; }
 .agents-callout ul { margin: 6px 0 0; padding-left: 18px; font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
@@ -126,7 +125,6 @@
 .agents-actions { position: relative; display: flex; align-items: center; justify-content: flex-end; }
 .agents-narrow-only { display: none; flex: none; color: var(--druks-color-text-tertiary); }
 .agents-person { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
-.agents-person > i { display: grid; flex: none; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--druks-color-surface-raised); color: var(--druks-color-text-secondary); font-size: 10px; font-style: normal; font-weight: 600; }
 .agents-person > span:last-child { overflow: hidden; text-overflow: ellipsis; }
 .agents-empty { max-inline-size: 560px; margin-top: 56px; }
 .agents-empty p { max-width: 56ch; line-height: 1.6; }

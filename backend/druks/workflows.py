@@ -61,7 +61,6 @@ from druks.browser.agent_browsers import AgentBrowser
 from druks.browser.enums import BrowserClient
 from druks.chat.bots.service import ask_for_answer, request_approval
 from druks.chat.constants import REFUSED_FIELDS
-from druks.chat.enums import ConversationKind
 from druks.chat.models import Conversation
 from druks.chat.service import (
     deliver,
@@ -208,7 +207,6 @@ _in_after_agent: ContextVar[bool] = ContextVar("_in_after_agent", default=False)
 # A body parameter must not use these reserved names.
 _ACCOUNT_INPUT_KEY = "__account_id__"
 _CONVERSATION_INPUT_KEY = "__conversation_id__"
-_SCHEDULE_INPUT_KEY = "__schedule_id__"
 
 # The DBOS event that names what a run waits on: a topic, or the reset of its quota.
 _WAITING_ON_EVENT = "waiting_on"
@@ -983,7 +981,6 @@ async def _execute_run(
     body: Callable,
     *,
     conversation_id: str | None = None,
-    schedule_id: str | None = None,
 ):
     # This creates the row. It then runs the body between its running event and its
     # finished or failed event. The create is idempotent. A scheduled run with no start()
@@ -999,7 +996,6 @@ async def _execute_run(
             kind=kind,
             account_id=account_id,
             conversation_id=conversation_id,
-            schedule_id=schedule_id,
         )
     await _emit_run_event(workflow_id, RunState.RUNNING, subject=subject)
 
@@ -1699,9 +1695,6 @@ class Workflow:
                         "This agent was deleted. Start a new chat with another agent."
                     )
                 arguments[_CONVERSATION_INPUT_KEY] = conversation_id
-            schedule_id = current_schedule_id.get()
-            if schedule_id:
-                arguments[_SCHEDULE_INPUT_KEY] = schedule_id
             workflow_id = str(uuid7())
             options: EnqueueOptions = {
                 "workflow_name": cls.kind,
@@ -1758,7 +1751,7 @@ class Workflow:
                 kind=cls.kind,
                 account_id=account_id,
                 conversation_id=conversation_id,
-                schedule_id=schedule_id,
+                schedule_id=current_schedule_id.get(),
             )
             if subject:
                 await Event.emit(
@@ -1854,7 +1847,6 @@ def _bind_instance(
     instance.account = account
     instance.account_id = account.id
     instance.conversation_id = input_.pop(_CONVERSATION_INPUT_KEY, None)
-    input_.pop(_SCHEDULE_INPUT_KEY, None)
     # The body's input validates again from its wire dict. A cron fires with no input. A
     # scheduled workflow must then give every parameter a default. Druks also sets the
     # validated input on the instance, for templates and derived properties.
@@ -1892,7 +1884,6 @@ async def _run_instance(cls: type[Workflow], subject: dict | None, input_: dict)
             account_id=instance.account_id,
             body=lambda: getattr(instance, cls._body_method)(**run_kwargs),
             conversation_id=instance.conversation_id,
-            schedule_id=input_.get(_SCHEDULE_INPUT_KEY),
         )
     finally:
         current_account_id.reset(account_token)
@@ -2080,7 +2071,6 @@ class Instruction:
         *,
         contract: type[InstructionOutput] | None = None,
         agent_id: str | None = None,
-        conversation_id: str | None = None,
         **context: object,
     ):
         """Run the instruction as a durable step in the current workflow. Return its parsed
@@ -2090,10 +2080,7 @@ class Instruction:
 
         ``contract`` overrides the output contract for this call, including schema
         generation and validation. ``agent_id`` runs the call as that saved agent: with
-        its instructions, its model, its billing, and only its skills. ``conversation_id``
-        uses that chat's agent, including its unsaved draft. Pass only one of these ids."""
-        if agent_id and conversation_id:
-            raise WorkflowError("Pass agent_id or conversation_id, not both.")
+        its instructions, its model, its billing, and only its skills."""
         if not self.id:
             # A loose instruction belongs to no App. Its settings, its registry entry and the
             # record of its call then all key on nothing.
@@ -2114,7 +2101,6 @@ class Instruction:
                     workflow_id=workflow.workflow_id,
                     contract=contract,
                     agent_id=agent_id,
-                    conversation_id=conversation_id,
                     last_failure=last_failure,
                     **context,
                 )
@@ -2171,7 +2157,6 @@ class Instruction:
                         self,
                         workflow.account_id,
                         agent_id,
-                        conversation_id,
                     )
                     # Druks does not wait for a reset that is too far in the future, such as
                     # the reset of an exhausted weekly window. The call fails immediately.
@@ -2186,10 +2171,7 @@ class Instruction:
                         )
                     # A wait that a switch ends does not use the retry.
                     has_retried_quota = await self._wait_out_quota(
-                        workflow=workflow,
-                        quota=quota,
-                        agent_id=agent_id,
-                        conversation_id=conversation_id,
+                        workflow=workflow, quota=quota, agent_id=agent_id
                     )
                     if workflow.conversation_id:
                         await _post_to_chat(
@@ -2215,9 +2197,7 @@ class Instruction:
                 workflow.journal.add(result)
                 return result
 
-    async def _wait_out_quota(
-        self, workflow, quota: dict, agent_id: str | None, conversation_id: str | None = None
-    ) -> bool:
+    async def _wait_out_quota(self, workflow, quota: dict, agent_id: str | None) -> bool:
         """Sleep until the quota resets. When the agent switches to another account,
         model, or billing, return False early."""
         wait_seconds = quota["wait_seconds"]
@@ -2235,34 +2215,16 @@ class Instruction:
                 workflow.account_id,
                 agent_id,
                 quota,
-                conversation_id,
             )
         return False
 
-    async def _get_agent(
-        self, session: AsyncSession, agent_id: str | None, conversation_id: str | None
-    ) -> Agent | None:
-        if conversation_id:
-            conversation = await Conversation.get_or_none(session, conversation_id)
-            if not conversation:
-                raise FatalError("The conversation was deleted. Start a task from another chat.")
-            if conversation.kind == ConversationKind.PREVIEW:
-                conversation.check_preview_access(conversation.account)
-            return conversation.agent
-        if agent_id:
-            return await Agent.get(session, id=agent_id)
-
     async def _get_config(
-        self,
-        session: AsyncSession,
-        account_id: str | None,
-        agent_id: str | None,
-        conversation_id: str | None = None,
+        self, session: AsyncSession, account_id: str | None, agent_id: str | None
     ) -> AgentConfig:
-        """Use the chat or saved agent's configuration, or this instruction's settings
-        for the account when it has no agent."""
-        if agent := await self._get_agent(session, agent_id, conversation_id):
-            return await agent.get_config(session)
+        """How one call runs: as its saved agent, or by this instruction's settings for the
+        account when it has no saved agent."""
+        if agent_id:
+            return await (await Agent.get(session, id=agent_id)).get_config(session)
         return await get_config(session, agent_name=self.id, account_id=account_id)
 
     @classmethod
@@ -2290,7 +2252,6 @@ class Instruction:
         workflow_id: str,
         contract: type[InstructionOutput] | None = None,
         agent_id: str | None = None,
-        conversation_id: str | None = None,
         last_failure: str = "",
         **context,
     ):
@@ -2319,10 +2280,7 @@ class Instruction:
             # Refuse a call that cannot run here, before Druks provisions a VM. If Druks does
             # not refuse it here, the call fails with a 401 in the middle of the run.
             config = await self._get_config(
-                session,
-                account_id=workflow.account_id,
-                agent_id=agent_id,
-                conversation_id=conversation_id,
+                session, account_id=workflow.account_id, agent_id=agent_id
             )
             call_id = config.harness_class.mint_run_id(call_id=None)
             running_call = await AgentCall.lookup_running(
@@ -2436,7 +2394,8 @@ class Instruction:
                     continued_session=continued_session,
                 )
                 agent_instructions = ""
-                if agent := await self._get_agent(session, agent_id, conversation_id):
+                if agent_id:
+                    agent = await Agent.get(session, id=agent_id)
                     agent_instructions = agent.instructions
                     # An agent with no skills gets none, not the whole catalog.
                     skills = await agent.list_enabled_skills(session)
@@ -2648,17 +2607,12 @@ class Instruction:
 
 
 async def _quota_retry_wait(
-    instruction: Instruction,
-    account_id: str | None,
-    agent_id: str | None,
-    conversation_id: str | None = None,
+    instruction: Instruction, account_id: str | None, agent_id: str | None
 ) -> dict:
     # It runs as its own step. A replay reuses the recorded wait and does not read the
     # scrape again.
     async with step_session() as session:
-        config = await instruction._get_config(
-            session, account_id=account_id, agent_id=agent_id, conversation_id=conversation_id
-        )
+        config = await instruction._get_config(session, account_id=account_id, agent_id=agent_id)
         provider_id = config.model.partition("/")[0]
         scrape = await UsageScrape.latest_for(
             session, provider_id=provider_id, account_id=config.charged_account_id
@@ -2683,16 +2637,10 @@ async def _quota_retry_wait(
 
 
 async def _quota_wait_remaining(
-    instruction: Instruction,
-    account_id: str | None,
-    agent_id: str | None,
-    quota: dict,
-    conversation_id: str | None = None,
+    instruction: Instruction, account_id: str | None, agent_id: str | None, quota: dict
 ) -> float:
     async with step_session() as session:
-        config = await instruction._get_config(
-            session, account_id=account_id, agent_id=agent_id, conversation_id=conversation_id
-        )
+        config = await instruction._get_config(session, account_id=account_id, agent_id=agent_id)
     # Another account, model, or billing retries immediately.
     if (
         config.model != quota["model"]

@@ -653,7 +653,7 @@ async def test_one_turn_answers_every_pending_message_and_knows_its_own_reply(
     )
     monkeypatch.setattr(service, "get_sandbox", AsyncMock(return_value=(host, SimpleNamespace())))
     monkeypatch.setattr(service, "sandbox_client", SimpleNamespace(set_expiry=AsyncMock()))
-    monkeypatch.setattr(Bridge, "reply", AsyncMock(return_value=("Your ticket is open.", [], 0.0)))
+    monkeypatch.setattr(Bridge, "reply", AsyncMock(return_value=("Your ticket is open.", [])))
     state = {"status": "missing", "sessionId": "", "messageId": ""}
     requests = []
 
@@ -666,6 +666,9 @@ async def test_one_turn_answers_every_pending_message_and_knows_its_own_reply(
                 epoch="one",
                 sequence=0,
                 archivePath="",
+                cost=0,
+                costBefore=0,
+                usage={},
             )
         return {"events": []} if method == "events" else state
 

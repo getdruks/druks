@@ -78,7 +78,7 @@ export function MarkdownEditor({
   toolbar = false,
   disabled = false,
 }: {
-  field: Extract<Field, { field: 'text_area' }>
+  field: Pick<Extract<Field, { field: 'text_area' }>, 'name' | 'label' | 'placeholder' | 'rows' | 'isRequired'>
   id: string
   value: string
   onChange: (name: string, value: string) => void
@@ -360,7 +360,7 @@ export function MarkdownEditor({
       {showSource && (
         <textarea
           className="dui-input dui-markdown-source"
-          aria-label={`${field.label} in markdown`}
+          aria-label={`${field.label} in Markdown`}
           aria-describedby={[describedBy, !marks?.canFormat ? `${id}-markdown-help` : undefined].filter(Boolean).join(' ') || undefined}
           aria-invalid={isInvalid || undefined}
           required={field.isRequired}

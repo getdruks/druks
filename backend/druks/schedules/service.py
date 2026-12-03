@@ -3,7 +3,6 @@ from datetime import datetime
 from dbos import DBOS, StepOptions
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.chat import service as chat_service
@@ -19,7 +18,7 @@ from .exceptions import ScheduleSkipped
 from .models import Schedule
 
 
-async def apply_schedule(session: AsyncSession, schedule: Schedule) -> None:
+async def apply_schedule(schedule: Schedule) -> None:
     """Make or replace the DBOS schedule that fires the schedule's due times, in the
     timezone of its account. A time that passes while Druks is down does not fire later."""
     await DBOS.apply_schedules_async(

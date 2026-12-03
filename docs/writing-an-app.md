@@ -575,14 +575,6 @@ Call an instruction only inside a workflow:
 result = await NightWatch.write_report(repo=repo, findings=findings)
 ```
 
-To use a saved agent's instructions, skills, model, and billing, pass
-`agent_id=agent.id`. For work from a chat, pass `conversation_id=self.conversation_id`
-to use that chat's agent, including an unsaved [Try it draft](chat.md#try-the-draft).
-Pass only one of `agent_id` and `conversation_id`. Passing both raises `WorkflowError`.
-The workflow still runs as the person who started it. These arguments select
-the agent; they are not prompt context. Without either, the instruction uses
-its configured execution defaults.
-
 Druks renders the prompt with the current workflow, workspace, and supplied
 context. It resolves the instruction's harness, model, and login in one place.
 It refuses a call that has no login, before any sandbox work. Then it

@@ -21,9 +21,11 @@ function conversationRoot(id) {
 }
 
 function readState(directory) {
+  const state = { status: "missing", sequence: 0, messageId: "", sessionId: "", harness: "", sessionFiles: [], tokenFiles: [], epoch: randomUUID(), archivePath: "", error: "", cost: 0, costBefore: 0, usage: {}, usageBefore: {} };
   const filename = path.join(directory, "state.json");
-  if (fs.existsSync(filename)) return JSON.parse(fs.readFileSync(filename, "utf8"));
-  return { status: "missing", sequence: 0, messageId: "", sessionId: "", harness: "", sessionFiles: [], tokenFiles: [], epoch: randomUUID(), archivePath: "", error: "", cost: 0, costBefore: 0, usage: {}, usageBefore: {} };
+  // The bridge of an older Druks saved a state without the newer fields.
+  if (fs.existsSync(filename)) Object.assign(state, JSON.parse(fs.readFileSync(filename, "utf8")));
+  return state;
 }
 
 // An adapter can repeat a whole file in rawOutput, content and _meta of a tool call.
@@ -53,6 +55,7 @@ class Conversation {
   constructor(id) {
     this.root = conversationRoot(id);
     this.state = readState(this.root);
+    this.usageFiles = new Map();
     // Only the current turn's events: Postgres holds every finished turn.
     this.eventsFile = path.join(this.root, "turn.ndjson");
     this.events = readEvents(this.eventsFile);
@@ -72,6 +75,8 @@ class Conversation {
   append(notification) {
     const update = notification.update;
     if (update.sessionUpdate === "usage_update" && update.cost?.currency === "USD") {
+      // An adapter that started again counts its cost from zero.
+      if (update.cost.amount < this.state.costBefore) this.state.costBefore = 0;
       this.state.cost = update.cost.amount;
     }
     if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
@@ -99,24 +104,31 @@ class Conversation {
   readUsage() {
     const usage = {};
     for (const file of fs.globSync(this.state.tokenFiles)) {
-      let belongs = false;
-      let model = this.state.model;
-      let tokens;
-      for (const line of fs.readFileSync(file, "utf8").split("\n")) {
-        let event;
-        try { event = JSON.parse(line); }
-        catch { continue; }
-        if (event.type === "session_meta") {
-          belongs = event.payload.id === this.state.sessionId
-            || event.payload.source?.subagent?.thread_spawn?.parent_thread_id === this.state.sessionId;
-          if (!belongs) break;
-        } else if (event.type === "turn_context") {
-          model = event.payload.model;
-        } else if (event.payload?.type === "token_count" && event.payload.info?.total_token_usage) {
-          tokens = event.payload.info.total_token_usage;
+      const { mtimeMs, size } = fs.statSync(file);
+      const version = `${mtimeMs}:${size}:${this.state.sessionId}:${this.state.model}`;
+      // A session file can be large, so the bridge reads it again only after it changed.
+      if (this.usageFiles.get(file)?.version !== version) {
+        let belongs = false;
+        let model = this.state.model;
+        let tokens;
+        for (const line of fs.readFileSync(file, "utf8").split("\n")) {
+          let event;
+          try { event = JSON.parse(line); }
+          catch { continue; }
+          if (event.type === "session_meta") {
+            belongs = event.payload.id === this.state.sessionId
+              || event.payload.source?.subagent?.thread_spawn?.parent_thread_id === this.state.sessionId;
+            if (!belongs) break;
+          } else if (event.type === "turn_context") {
+            model = event.payload.model;
+          } else if (event.payload?.type === "token_count" && event.payload.info?.total_token_usage) {
+            tokens = event.payload.info.total_token_usage;
+          }
         }
+        this.usageFiles.set(file, { version, tokens: belongs && tokens ? { model, tokens } : undefined });
       }
-      if (belongs && tokens) usage[path.relative(home, file)] = { model, tokens };
+      const { tokens } = this.usageFiles.get(file);
+      if (tokens) usage[path.relative(home, file)] = tokens;
     }
     return usage;
   }

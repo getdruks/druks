@@ -5,11 +5,10 @@ import type { ActiveRun, Conversation, ConversationSummary, Message, RunStatus }
 const conversations = '/api/chat/conversations'
 
 export const chatApi = {
-  getPreview: (key: string, draft: Pick<Agent, 'ownerId' | 'isPrivate'>, agentId?: string) =>
-    getJSON<Conversation | null>(`/api/agents/previews/${encodeURIComponent(key)}?${new URLSearchParams({ ownerId: draft.ownerId, isPrivate: String(draft.isPrivate), ...(agentId ? { agentId } : {}) })}`),
+  getPreview: (key: string) => getJSON<Conversation | null>(`/api/agents/previews/${encodeURIComponent(key)}`),
   deletePreview: (key: string) => deleteRequest(`/api/agents/previews/${encodeURIComponent(key)}`),
   preview: (key: string, draft: Omit<Agent, 'id' | 'picture' | 'channelId'>, agentId?: string, body = '', startOver = false) =>
-    postJSON<Conversation>(`/api/agents/previews/${encodeURIComponent(key)}`, { draft, agentId, body, startOver }, 'PUT'),
+    postJSON<Conversation>(`/api/agents/previews/${encodeURIComponent(key)}`, { draft, agentId, body, startOver }),
   list: () => getJSON<ConversationSummary[]>(conversations),
   get: (id: string) => getJSON<Conversation>(`${conversations}/${id}`),
   listActiveRuns: (id: string) => getJSON<ActiveRun[]>(`${conversations}/${id}/active-runs`),

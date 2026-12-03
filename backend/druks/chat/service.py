@@ -24,7 +24,6 @@ from druks.accounts.enums import AccountKind
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.durable.engine import step_session
 from druks.durable.models import Run
-from druks.exceptions import PermissionDenied
 from druks.files.constants import MAX_UPLOAD_BYTES
 from druks.files.datastructures import File
 from druks.files.storage import get_file_storage
@@ -289,7 +288,6 @@ async def get_reply(session: AsyncSession, account_id: str, prompt: str) -> str:
                     config=config,
                     allowed_tools=Toolkit.ALL,
                     secret_refs=refs,
-                    delete_on_cancel=True,
                 )
             except TimeoutError as error:
                 raise ChatBridgeError("The Chat box start check timed out. Try again.") from error
@@ -332,6 +330,16 @@ async def get_reply(session: AsyncSession, account_id: str, prompt: str) -> str:
         raise ChatBridgeError("The Chat box could not start. Try again.") from error
 
 
+async def release_sandbox(session: AsyncSession, account_id: str, *, scoped_to: str) -> None:
+    """Release the account's sandbox in this scope, when it has one."""
+    async with lock(f"chat:account:{account_id}"):
+        identity = await SandboxIdentity.lookup(
+            session, account_id=account_id, run_id=None, scoped_to=scoped_to
+        )
+        if identity:
+            await sandbox_client.release(host_id=identity.host_id)
+
+
 async def get_sandbox(
     session: AsyncSession,
     account_id: str,
@@ -340,7 +348,6 @@ async def get_sandbox(
     config: AgentConfig,
     allowed_tools: AllowedTools,
     secret_refs: list[SecretRef],
-    delete_on_cancel: bool = False,
 ) -> tuple[Host, SandboxIdentity]:
     """The account's sandbox in this scope for a new turn: a live sandbox that holds
     the agent's current secrets, or a new one."""
@@ -388,7 +395,6 @@ async def get_sandbox(
             secrets={**config.secrets, **entries},
             template=template,
             identity=identity,
-            delete_on_cancel=delete_on_cancel,
         )
         await Bridge(host).start()
         return host, identity
@@ -542,11 +548,6 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
     while await Conversation.get_or_none(session, conversation.id) and (
         message := await conversation.get_unanswered_message(session)
     ):
-        if conversation.kind == ConversationKind.PREVIEW:
-            try:
-                conversation.check_preview_access(conversation.account)
-            except PermissionDenied as error:
-                raise ChatAgentRefusedError(f"The agent cannot answer: {error}") from error
         if message.state == MessageState.PENDING:
             if await conversation.is_held(session):
                 return
@@ -877,11 +878,11 @@ async def _interrupt_turn(
         await conversation.channel.send_reply(session, conversation, reply)
 
 
-def get_turn_cost(status: dict, cost_usd: float | None) -> float:
-    """The turn's reported cost in dollars, or else the price of the tokens that its
-    session files gained."""
-    if cost_usd is not None:  # ast-grep-ignore: rule-2 -- Zero is a reported cost.
-        return cost_usd
+def get_turn_cost(status: dict) -> float:
+    """The growth of the session's reported cost in dollars over the turn, or else the
+    price of the tokens that its session files gained."""
+    if cost := status["cost"] - status["costBefore"]:
+        return cost
     if status["usage"]:
         return get_harness(status["harness"]).get_token_cost(
             status["usage"], before=status["usageBefore"]
@@ -911,8 +912,7 @@ async def follow_turn(
             return
         if status["status"] in ("missing", "interrupted"):
             if status["status"] == "interrupted" and status["messageId"] == message.id:
-                _, _, cost = await bridge.reply(conversation.id, message.id, status=status)
-                message.cost_usd = get_turn_cost(status, cost)
+                message.cost_usd = get_turn_cost(status)
             # The bridge keeps the error of its last turn until the next one begins, so the
             # error counts only when it belongs to this turn's message.
             error = status.get("error", "") if status["messageId"] == message.id else ""
@@ -929,10 +929,7 @@ async def follow_turn(
         after = position["sequence"] if position.get("epoch") == status["epoch"] else 0
         events = await bridge.events(conversation.id, after)
         if conversation.kind == ConversationKind.PREVIEW:
-            reported_cost = None
-            if status["cost"] or status["costBefore"]:
-                reported_cost = status["cost"] - status["costBefore"]
-            cost = get_turn_cost(status, reported_cost)
+            cost = get_turn_cost(status)
             if cost != last_cost:
                 await publish(
                     conversation.id,
@@ -979,8 +976,8 @@ async def finish_turn(
     gets a form's fields as inputs. Elsewhere the reply ends with the text form of the
     blocks, then the question and its numbered choices with their descriptions, or its
     numbered fields."""
-    body, tool_calls, cost = await bridge.reply(conversation.id, message.id, status=status)
-    message.cost_usd = get_turn_cost(status, cost)
+    body, tool_calls = await bridge.reply(conversation.id, message.id)
+    message.cost_usd = get_turn_cost(status)
     if not await Conversation.get_or_none(session, conversation.id, for_share=True):
         await conversation.end_turn(session, MessageState.CANCELLED)
         await session.commit()

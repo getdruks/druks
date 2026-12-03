@@ -76,6 +76,7 @@ test("The bridge streams detached turns, isolates archives, cancels, and reloads
     " const permission = await client.requestPermission({sessionId,toolCall:{toolCallId:'permission',title:'Read'},options:[{optionId:'no',name:'Deny',kind:'reject_once'},{optionId:'yes',name:'Allow',kind:'allow_once'}]});",
     " if (permission.outcome.optionId !== 'yes') throw Error('permission');",
     " const text = p.prompt.map(block => block.text ?? block.type).join(' ');",
+    " if(text==='restarted') await client.sessionUpdate({sessionId,update:{sessionUpdate:'usage_update',used:100,size:200000,cost:{amount:0.5,currency:'USD'}}});",
     " if(text.startsWith('cost')) await client.sessionUpdate({sessionId,update:{sessionUpdate:'usage_update',used:100,size:200000,cost:{amount:memory.split('cost').length,currency:'USD'}}});",
     " if(text==='tokens'){",
     "  const rollout=path.join(homedir(),'.codex/sessions','rollout-'+sessionId+'.jsonl');",
@@ -290,6 +291,10 @@ test("The bridge streams detached turns, isolates archives, cancels, and reloads
   const restoredCost = await until(() => status(id(4)), result => result.status === "replied");
   assert.equal(restoredCost.costBefore, 2);
   assert.equal(restoredCost.cost, 3);
+  await request(port, { method: "prompt", conversationId: id(4), messageId: message(24), content: text("restarted") });
+  const restartedCost = await until(() => status(id(4)), result => result.messageId === message(24) && result.status === "replied");
+  assert.equal(restartedCost.costBefore, 0);
+  assert.equal(restartedCost.cost, 0.5);
   assert.equal((await request(port, { ...start(id(1)), archivePath: archive })).ok, true);
   assert.equal((await request(port, { method: "events", conversationId: id(1), after: 0 })).events.length, 0);
   await request(port, { method: "prompt", conversationId: id(1), messageId: message(5), content: text("continue") });

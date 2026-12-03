@@ -9,49 +9,11 @@ from druks.chat import service
 from druks.chat.bridge import Bridge
 from druks.chat.enums import MessageRole
 from druks.chat.models import Conversation, Message
-from druks.durable.models import AgentCall
 from druks.harnesses.codex import CodexHarness
 from druks.models import Base
 from druks.testing import seed_call
 from druks_field_notes.workflows import Summarize
 from sqlalchemy import select
-
-
-def usage_events(message_id: str, amounts: list[float | None]) -> list[dict]:
-    events = []
-    for sequence, amount in enumerate(amounts, 1):
-        update = {"sessionUpdate": "usage_update", "used": 100, "size": 200_000}
-        # ast-grep-ignore: rule-2 -- Zero is a reported cost; None omits the cost field.
-        if amount is not None:
-            update["cost"] = {"amount": amount, "currency": "USD"}
-        events.append(
-            {
-                "sequence": sequence,
-                "messageId": message_id,
-                "notification": {"sessionId": "session", "update": update},
-            }
-        )
-    return events
-
-
-@pytest.mark.parametrize(
-    ("amounts", "cost_before", "expected"),
-    [([0.3, 0.7], 0.2, 0.5), ([0.0], 0.0, 0.0), ([None], 0.2, None)],
-    ids=["session-growth", "reported-zero", "no-reported-cost"],
-)
-async def test_bridge_reads_the_turn_cost(amounts, cost_before, expected):
-    bridge = Bridge(None)
-    bridge.request = AsyncMock(
-        side_effect=[{"events": usage_events("message", amounts)}, {"events": []}]
-    )
-
-    _, _, cost = await bridge.reply(
-        "conversation",
-        "message",
-        status={"costBefore": cost_before},
-    )
-
-    assert cost == pytest.approx(expected)
 
 
 def test_codex_prices_each_sessions_growth_at_its_model():
@@ -117,18 +79,19 @@ async def test_turns_keep_their_cost_and_increase_the_agents_weekly_cost(
             "messageId": message.id,
             "harness": "codex",
             "archivePath": "",
+            "cost": amount,
             "costBefore": cost_before,
+            "usage": {},
             "error": "",
         }
-        replies = [{"events": usage_events(message.id, [amount])}, {"events": []}]
         if state == "interrupted":
-            bridge.request = AsyncMock(side_effect=[status, *replies])
+            bridge.request = AsyncMock(side_effect=[status])
             await service.follow_turn(druks_db, conversation, message, bridge)
         else:
-            bridge.request = AsyncMock(side_effect=replies)
+            bridge.request = AsyncMock(side_effect=[{"events": []}])
             await service.finish_turn(druks_db, conversation, message, bridge, status)
         if has_agent:
-            assert await AgentCall.list_agent_costs(
+            assert await Agent.list_costs(
                 druks_db, [agent_id], kinds=[Summarize.kind], since=since
             ) == {agent_id: pytest.approx(2.0 + amount)}
         if amount == 0.2:
@@ -142,7 +105,7 @@ async def test_turns_keep_their_cost_and_increase_the_agents_weekly_cost(
     assert [prompt.cost_usd for prompt in prompts] == pytest.approx([0.2, 0.5])
     if has_agent:
         prompts[0].created_at = since - timedelta(seconds=1)
-        assert await AgentCall.list_agent_costs(druks_db, [agent_id], kinds=[], since=since) == {
+        assert await Agent.list_costs(druks_db, [agent_id], kinds=[], since=since) == {
             agent_id: pytest.approx(0.5)
         }
 
@@ -166,6 +129,8 @@ async def test_turns_without_cost_updates_finish(druks_db, harness, expected):
         "status": "replied" if harness == "codex" else "cancelled",
         "harness": harness,
         "archivePath": "",
+        "cost": 0,
+        "costBefore": 0,
         "usageBefore": {
             "main.jsonl": {
                 "model": "gpt-5.5",

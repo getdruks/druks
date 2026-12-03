@@ -17,7 +17,7 @@ it.each([
   vi.spyOn(window, 'prompt').mockReturnValue('https://example.com')
   const onChange = vi.fn()
   render(<MarkdownEditor
-    field={{ field: 'text_area', name: 'instructions', label: 'Instructions', value: 'Review', placeholder: '', rows: 8, helpText: '', isRequired: false }}
+    field={{ name: 'instructions', label: 'Instructions', placeholder: '', rows: 8, isRequired: false }}
     id="instructions"
     value="Review"
     onChange={onChange}
@@ -109,7 +109,7 @@ function renderEditor(value: string) {
   function Instructions() {
     const [instructions, setInstructions] = useState(value)
     return <MarkdownEditor
-      field={{ field: 'text_area', name: 'instructions', label: 'Instructions', value, placeholder: '', rows: 8, helpText: '', isRequired: false }}
+      field={{ name: 'instructions', label: 'Instructions', placeholder: '', rows: 8, isRequired: false }}
       id="instructions"
       value={instructions}
       onChange={(name, next) => { onChange(name, next); setInstructions(next) }}
@@ -126,7 +126,7 @@ it.each(Object.entries(cases))('keeps untouched %s source after editing another 
   const value = `Edit here.\n\n${source}`
   const { editor, onChange } = renderEditor(value)
   if (['table', 'inlineHtml', 'image', 'tasks'].includes(name)) {
-    const sourceInput = screen.getByRole('textbox', { name: 'Instructions in markdown' })
+    const sourceInput = screen.getByRole('textbox', { name: 'Instructions in Markdown' })
     expect(sourceInput).toHaveProperty('value', value.replace(/\r\n/g, '\n'))
     expect(screen.getByRole('button', { name: 'Markdown' })).toHaveProperty('disabled', true)
     expect(onChange).not.toHaveBeenCalled()
@@ -141,7 +141,7 @@ it.each(Object.entries(cases))('keeps untouched %s source after editing another 
     act(() => { editor.commands.setTextSelection(1) })
     act(() => { editor.commands.blur() })
     fireEvent.click(screen.getByRole('button', { name: 'Markdown' }))
-    expect(screen.getByRole('textbox', { name: 'Instructions in markdown' })).toHaveProperty('value', value.replace(/\r\n/g, '\n'))
+    expect(screen.getByRole('textbox', { name: 'Instructions in Markdown' })).toHaveProperty('value', value.replace(/\r\n/g, '\n'))
     fireEvent.click(screen.getByRole('button', { name: 'Markdown' }))
     expect(onChange).not.toHaveBeenCalled()
     act(() => { editor.view.dispatch(editor.state.tr.insertText('X', 1)) })
@@ -178,7 +178,7 @@ it.each([
   ['inline HTML', 'Press <kbd>Ctrl</kbd>.'],
 ])('opens %s in source view and replaces all its content without hidden leftovers', (_name, value) => {
   const { onChange } = renderEditor(value)
-  const source = screen.getByRole('textbox', { name: 'Instructions in markdown' })
+  const source = screen.getByRole('textbox', { name: 'Instructions in Markdown' })
   expect(source).toHaveProperty('value', value)
   expect(screen.queryByRole('textbox', { name: 'Instructions' })).toBeNull()
   expect(screen.getByRole('button', { name: 'Markdown' })).toHaveProperty('disabled', true)
@@ -196,13 +196,13 @@ it.each([
 it.each(Object.entries(instructionPrompts))('opens the %s prompt in its expected view and keeps its source', (name, value) => {
   const { editor, onChange } = renderEditor(value)
   const sourceOnly = ['inlineStandardMention', 'br', 'table', 'taskList', 'image'].includes(name)
-  expect(!!screen.queryByRole('textbox', { name: 'Instructions in markdown' })).toBe(sourceOnly)
+  expect(!!screen.queryByRole('textbox', { name: 'Instructions in Markdown' })).toBe(sourceOnly)
   expect(onChange).not.toHaveBeenCalled()
   if (sourceOnly) {
-    expect(screen.getByRole('textbox', { name: 'Instructions in markdown' })).toHaveProperty('value', value)
+    expect(screen.getByRole('textbox', { name: 'Instructions in Markdown' })).toHaveProperty('value', value)
   } else {
     fireEvent.click(screen.getByRole('button', { name: 'Markdown' }))
-    expect(screen.getByRole('textbox', { name: 'Instructions in markdown' })).toHaveProperty('value', value)
+    expect(screen.getByRole('textbox', { name: 'Instructions in Markdown' })).toHaveProperty('value', value)
     fireEvent.click(screen.getByRole('button', { name: 'Markdown' }))
     act(() => { editor.commands.insertContentAt(0, { type: 'paragraph', content: [{ type: 'text', text: 'New instruction.' }] }) })
     expect(onChange).toHaveBeenLastCalledWith('instructions', `New instruction.\n\n${value}`)
@@ -487,6 +487,34 @@ it('preserves untouched blocks between two separate edits', () => {
   expect(onChange).toHaveBeenLastCalledWith('instructions', `First.${middle}Last.Y\n`)
 })
 
+it('preserves an untouched block between two edits when another block repeats', () => {
+  const { editor, onChange } = renderEditor('## Example\n\n_a_\n\n## Example\n\nb')
+  act(() => { editor.view.dispatch(editor.state.tr.insertText('2', editor.state.doc.content.size - 1)) })
+  act(() => { editor.view.dispatch(editor.state.tr.insertText(' 1', editor.state.doc.firstChild!.nodeSize - 1)) })
+  expect(onChange).toHaveBeenLastCalledWith('instructions', '## Example 1\n\n_a_\n\n## Example\n\nb2')
+})
+
+it('keeps an XML closing tag without a backslash after an edit in its paragraph', () => {
+  const value = '<instructions>\nFirst paragraph.\n\nSecond paragraph.\n</instructions>'
+  const { editor, onChange, unmount } = renderEditor(value)
+  act(() => { editor.view.dispatch(editor.state.tr.insertText('X', editor.state.doc.firstChild!.nodeSize + 1)) })
+  const source = value.replace('Second', 'XSecond')
+  expect(onChange).toHaveBeenLastCalledWith('instructions', source)
+  const document = editor.state.doc.toJSON()
+  unmount()
+  expect(renderEditor(source).editor.state.doc.toJSON()).toEqual(document)
+})
+
+it('keeps a backtick inside inline code after an edit in its paragraph', () => {
+  const value = 'Use ``a`b`` here.'
+  const { editor, onChange, unmount } = renderEditor(value)
+  act(() => { editor.view.dispatch(editor.state.tr.insertText('X', 1)) })
+  expect(onChange).toHaveBeenLastCalledWith('instructions', `X${value}`)
+  const document = editor.state.doc.toJSON()
+  unmount()
+  expect(renderEditor(`X${value}`).editor.state.doc.toJSON()).toEqual(document)
+})
+
 it('preserves reference definitions between edited paragraphs', () => {
   const middle = '\n\n[g]: https://example.com\n\n'
   const { editor, onChange } = renderEditor(`First.${middle}Last.\n`)
@@ -497,7 +525,7 @@ it('preserves reference definitions between edited paragraphs', () => {
 
 it('allows source repair after a parse that cannot be edited safely', () => {
   const { onChange } = renderEditor(cases.tasks!)
-  fireEvent.change(screen.getByRole('textbox', { name: 'Instructions in markdown' }), { target: { value: '- todo\n- done\n' } })
+  fireEvent.change(screen.getByRole('textbox', { name: 'Instructions in Markdown' }), { target: { value: '- todo\n- done\n' } })
   expect(screen.getByRole('button', { name: 'Markdown' })).toHaveProperty('disabled', false)
   fireEvent.click(screen.getByRole('button', { name: 'Markdown' }))
   expect(screen.getAllByRole('listitem')).toHaveLength(2)

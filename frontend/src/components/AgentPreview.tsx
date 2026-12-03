@@ -4,8 +4,9 @@ import { RotateCcw } from 'lucide-react'
 
 import type { Account, Agent, AgentBilling } from '../api/types'
 import { chatApi } from '../chat/api'
+import { canTalkToAgent } from '../lib/agents'
 import { money } from '../lib/format'
-import { subscriptionPlan } from '../lib/harnessDisplay'
+import { payerLabel } from '../lib/harnessDisplay'
 import { ConversationThread } from '../pages/ChatPage'
 import { Button } from './Control'
 
@@ -26,23 +27,20 @@ export function AgentPreview({ agent, draft, account, previewKey, previewStored,
   const [restarting, setRestarting] = useState(false)
   const [sending, setSending] = useState(false)
   const [error, setError] = useState('')
-  const queryKey = ['agentPreview', account.id, previewKey, draft.ownerId, draft.isPrivate, agent?.isPrivate]
-  const conversation = useQuery({ queryKey, queryFn: () => chatApi.getPreview(previewKey, draft, agent?.id), retry: false })
+  const queryKey = ['agentPreview', account.id, previewKey]
+  const conversation = useQuery({ queryKey, queryFn: () => chatApi.getPreview(previewKey), retry: false })
+  const canTalk = canTalkToAgent(account, draft) && (!agent || canTalkToAgent(account, agent))
   const disabledReason = disabled ? 'Finishing the draft…'
     : restarting ? 'Starting over…'
-      : conversation.isPending ? 'Loading your preview…'
-        : conversation.error?.message || billingError || (!billing ? 'Checking who pays…' : '')
+      : !canTalk ? 'Only the owner can talk to this private agent.'
+        : conversation.isPending ? 'Loading your preview…'
+          : conversation.error?.message || (!draft.model ? 'Choose a model to try it.' : billingError || (!billing ? 'Checking who pays…' : ''))
   const values = {
     name: draft.name, description: draft.description, instructions: draft.instructions,
     skills: draft.skills, harness: draft.harness, model: draft.model,
     isPrivate: draft.isPrivate, ownerId: draft.ownerId,
   }
-  let paidWith = ''
-  if (billing && conversation.isSuccess && !disabled) {
-    paidWith = billing.method === 'api_key'
-      ? `the shared ${billing.providerLabel} API key`
-      : `${billing.account!.id === account.id ? 'your' : `${billing.account!.username}'s`} ${subscriptionPlan(billing.providerLabel)} plan`
-  }
+  const paidWith = billing && canTalk && conversation.isSuccess && !disabled ? payerLabel(billing, account.id) : ''
 
   async function startOver() {
     setRestarting(true)
@@ -68,7 +66,7 @@ export function AgentPreview({ agent, draft, account, previewKey, previewStored,
       </div>
       <div className="agents-try-head-end">
         <output className="agents-cost" aria-label="Preview cost" title="What this preview has cost so far">{money(cost)}</output>
-        <Button variant="quiet" size="compact" aria-label="Start over" title="Start over" disabled={Boolean(disabled || sending || restarting || conversation.isPending || conversation.isError)} onClick={() => void startOver()}><RotateCcw size={16} aria-hidden="true" /></Button>
+        <Button variant="quiet" size="compact" aria-label="Start over" title="Start over" disabled={Boolean(disabled || sending || restarting || !canTalk || conversation.isPending || conversation.isError)} onClick={() => void startOver()}><RotateCcw size={16} aria-hidden="true" /></Button>
       </div>
     </header>
     {conversation.isError && <Button onClick={() => void conversation.refetch()}>Try again</Button>}
