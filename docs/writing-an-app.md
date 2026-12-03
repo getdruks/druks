@@ -3089,6 +3089,24 @@ workflow, with the types and the limits of the table above. An input that is
 not `optional` is required, except an input named like a field of the record:
 the row has that field. An optional input that a
 start leaves out is empty: a `default` fills only the start action.
+
+A run first reads its values, in one checkpoint, so a replay reads the same
+values. An input named like a field that the start leaves out takes the value
+of the field. Its `default` fills it only when the field is empty too: null, an
+empty text or an empty list. An input named like a field that the start gives
+goes to the field, when the row holds another value, and the feed of the row
+shows a line with the name of the field. `false`, `0` and an empty text are
+values that a start gives. A link input holds the key of the linked row. An
+input named like a field takes no other `type` and no other `many` than the
+field: the check refuses it.
+
+Druks gives each run two times, as texts in the time zone of the account of the
+run. `started_at` is when the run first started. A replay and a retry keep it.
+`since` is the `started_at` of the last run of the workflow on the row that
+finished. A run that failed or that a person cancelled does not count. `since`
+is empty on the first run, and for a workflow with no record. A prompt, a
+`value` and the JSON of a script read them as `workflow.started_at` and
+`workflow.since`.
 `Workflow.start()` takes the inputs as one mapping, so an input can take any
 name, such as `subject`.
 
@@ -3100,7 +3118,8 @@ step, an `instruction` step and a step with only `value` outputs. A step with
 A step with `needs` runs only when each value that it names has a value. Druks
 reads each name as a value of the run, or else as a field of the record, also
 through one link, such as `product.profile`. When the run and the record both
-have a value for the name, the value of the run counts. A need is empty when it has no
+have a value for the name, the value of the run counts. A need through a link
+reads the record, because a link input holds only the key of its row. A need is empty when it has no
 value, or holds an empty text, an empty list or `false`. The number 0 is a
 value, and a need that names `started_at` or `since` is never empty, because
 Druks gives them to each run. Druks skips a step with one empty need: the step starts no box and
@@ -3313,7 +3332,7 @@ The body holds the inputs of the workflow, as in the add. An input that the
 call leaves out takes its `default`, or else stays empty. A start that requires
 no input takes no body. An input named like a field of the record is never
 required and takes no `default`: the row has that field. The start does not
-write an input to the row. A link input takes a key, and a key that names no
+write an input to the row: the run does, in its first checkpoint. A link input takes a key, and a key that names no
 row or more than one row is a 422.
 
 Before the start, Druks reads each name of `needs`: the input of the call, or
