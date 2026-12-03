@@ -47,7 +47,7 @@ const SHELL_PAGES: Record<string, string> = {
 
 // Druks opens on Set up Druks, and Chat leads to it, until its steps are done.
 function unfinishedOnboardingPath(identity: Identity | undefined): string | undefined {
-  return identity?.onboardingConversationId && identity.onboardingStepsDone !== onboardingSteps.length
+  return identity?.onboardingConversationId && identity.onboardingStepsDone !== onboardingSteps(identity.account).length
     ? `/chat/${identity.onboardingConversationId}`
     : undefined
 }

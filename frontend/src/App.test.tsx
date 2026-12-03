@@ -101,6 +101,7 @@ const identity: Identity = {
   authMode: 'none', account, onboardingConversationId: null, onboardingStepsDone: null,
 }
 const onboarding: Identity = { ...identity, onboardingConversationId: onboardingId, onboardingStepsDone: 0 }
+const teammateOnboarding: Identity = { ...onboarding, account: { ...account, isDefault: false, role: 'member' } }
 
 function renderApp(path = '/notes', opened = identity) {
   window.history.replaceState(null, '', path)
@@ -276,12 +277,15 @@ describe('command center navigation', () => {
     expect(screen.getByRole('link', { name: 'Chat' }).getAttribute('href')).toBe(`/chat/${onboardingId}`)
   })
 
-  it('drops the Chat override once the identity reads that the steps are done', async () => {
-    const client = renderApp('/notes', onboarding)
+  it.each([
+    ['the first person', onboarding, 4],
+    ['a teammate', teammateOnboarding, 2],
+  ])('drops the Chat override once the identity reads that the steps of %s are done', async (_, opened, stepsDone) => {
+    const client = renderApp('/notes', opened)
     const chat = screen.getByRole('link', { name: 'Chat' })
     expect(chat.getAttribute('href')).toBe(`/chat/${onboardingId}`)
 
-    vi.mocked(identityApi.me).mockResolvedValue({ ...onboarding, onboardingStepsDone: 4 })
+    vi.mocked(identityApi.me).mockResolvedValue({ ...opened, onboardingStepsDone: stepsDone })
     await act(() => client.refetchQueries({ queryKey: ['identity'] }))
 
     await waitFor(() => expect(chat.getAttribute('href')).toBe('/chat'))

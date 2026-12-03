@@ -8,7 +8,7 @@ from fastapi.encoders import jsonable_encoder
 from druks.accounts.dependencies import require_operator
 from druks.accounts.models import Account
 from druks.browser.login import is_same_origin
-from druks.database import get_session
+from druks.database import get_session, session_scope
 from druks.redis import get_client
 
 from .models import Conversation
@@ -25,8 +25,7 @@ async def conversation_socket(websocket: WebSocket, conversation_id: str) -> Non
     if not is_same_origin(websocket):
         await websocket.close(code=1008)
         return
-    engine = websocket.app.state.engine
-    async with get_session(engine) as session:
+    async with session_scope(websocket.app.state.engine) as session:
         try:
             account = await require_operator(session, websocket)
         except HTTPException:
@@ -38,7 +37,6 @@ async def conversation_socket(websocket: WebSocket, conversation_id: str) -> Non
         if not conversation:
             await websocket.close(code=1008)
             return
-        await session.commit()
     await websocket.accept()
     if conversation.is_active:
         await DBOS.start_workflow_async(deliver, conversation_id)

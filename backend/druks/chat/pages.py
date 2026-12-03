@@ -19,7 +19,9 @@ CLAUDE_SIGN_IN_URL = "/api/chat/model/sign-ins/anthropic"
 @ui.page("/model")
 async def model_card():
     """The model card of Set up Druks. It says Connected when the Chat Bot, the agent of
-    Set up Druks, has a credential for the person. Else it offers each connect that gives one."""
+    Set up Druks, has a credential for the person. Else it offers each connect that gives one.
+    While only the welcome is there, a teammate gets Use this and the first person gets
+    Continue."""
     session = db_session()
     account = await session.get(Account, current_account_id.get())
     settings = await InstallationSettings.get_or_create(session)
@@ -29,19 +31,31 @@ async def model_card():
     provider_id = model.value.partition("/")[0]
     if await has_credential(session, model.value, billing.value, account_id=account.id):
         if billing.value == "subscription":
-            text = f"Your {PLANS[provider_id]} plan is connected."
+            name = f"Your {PLANS[provider_id]} plan"
         else:
             label = await providers.provider_label(session, provider_id)
-            text = f"Your team's {label} key is connected."
-        controls = []
+            name = f"Your team's {label} key"
         onboarding = await Conversation.get_onboarding(session, account.id)
+        controls = []
         # Only the welcome is there: the credential came from outside the card, so no
         # connect started the agent's first turn.
         if onboarding and onboarding.message_count == 1:
-            controls = [
-                ui.Action(label="Continue", operation="continue_onboarding", tone="primary")
-            ]
-        return _get_card(ui.Callout(text, tone="success", title="Connected", controls=controls))
+            if account.is_default:
+                controls = [
+                    ui.Action(label="Continue", operation="continue_onboarding", tone="primary")
+                ]
+            else:
+                action = ui.Action(
+                    label="Use this", operation="continue_onboarding", tone="primary"
+                )
+                card = ui.Card(title=name, description="Ready now.", controls=[action])
+                return _get_card(account, ui.Cards(cards=[card], layout="stack"))
+        return _get_card(
+            account,
+            ui.Callout(
+                f"{name} is connected.", tone="success", title="Connected", controls=controls
+            ),
+        )
     sign_in_cards = {
         providers.AnthropicProvider.id: _get_claude_card,
         providers.OpenAiProvider.id: _get_chatgpt_card,
@@ -52,23 +66,25 @@ async def model_card():
         session, settings.default_model, settings.default_billing
     ):
         cards = [await get_card(account.id) for get_card in sign_in_cards.values()]
-        return _get_card(ui.Cards(cards=[*cards, _get_key_card()], layout="stack"))
+        return _get_card(account, ui.Cards(cards=[*cards, _get_key_card()], layout="stack"))
     if billing.value == "subscription":
         return _get_card(
+            account,
             ui.Cards(
                 title=f"Your team runs on {PLANS[provider_id]}",
                 cards=[await sign_in_cards[provider_id](account.id)],
                 layout="stack",
-            )
+            ),
         )
     label = await providers.provider_label(session, provider_id)
     return _get_card(
+        account,
         ui.Callout(
             f"The agents of your team run on a {label} key, and your team has none. An admin "
             "adds the key in Settings → Providers.",
             tone="warning",
             title="No model yet",
-        )
+        ),
     )
 
 
@@ -197,19 +213,18 @@ def _get_key_card() -> ui.Card:
     )
 
 
-def _get_card(block: ui.Block) -> ui.Page:
+def _get_card(account: Account, block: ui.Block) -> ui.Page:
     """The model card, around ``block``."""
-    return ui.Page(
-        "Connect a model",
-        blocks=[
-            ui.Card(
-                title="Connect a model",
-                description="Your agents run on the model that you connect here. You can add "
-                "more later in Settings → Providers.",
-                blocks=[block],
-            )
-        ],
-    )
+    if account.is_default:
+        title = "Connect a model"
+        description = (
+            "Your agents run on the model that you connect here. You can add more later in "
+            "Settings → Providers."
+        )
+    else:
+        title = "Choose a model"
+        description = "Your agents run on the model that you choose here."
+    return ui.Page(title, blocks=[ui.Card(title=title, description=description, blocks=[block])])
 
 
 def _is_waiting(sign_in: dict | None) -> bool:

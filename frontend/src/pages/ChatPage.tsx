@@ -208,14 +208,14 @@ function PinButton({ conversation, onPin, disabled }: {
 }
 
 /** The step of Set up Druks that its person is on. */
-function OnboardingProgress({ stepsDone }: { stepsDone: number }) {
+function OnboardingProgress({ steps, stepsDone }: { steps: string[]; stepsDone: number }) {
   return <div className="chat-onboarding-progress">
     <ol className="chat-onboarding-steps" aria-hidden="true">
-      {onboardingSteps.map((step, index) => <li key={step} data-state={index < stepsDone ? 'done' : index === stepsDone ? 'current' : undefined} />)}
+      {steps.map((step, index) => <li key={step} data-state={index < stepsDone ? 'done' : index === stepsDone ? 'current' : undefined} />)}
     </ol>
-    <p role="status">{stepsDone < onboardingSteps.length
-      ? <>Step {stepsDone + 1} of {onboardingSteps.length} · <strong>{onboardingSteps[stepsDone]}</strong></>
-      : `All ${onboardingSteps.length} steps done`}</p>
+    <p role="status">{stepsDone < steps.length
+      ? <>Step {stepsDone + 1} of {steps.length} · <strong>{steps[stepsDone]}</strong></>
+      : `All ${steps.length} steps done`}</p>
   </div>
 }
 
@@ -408,10 +408,11 @@ export function ConversationThread({ id, summary, onPin, pinPending = false, dra
   // A channel's turn can answer several messages. Its newest delivered message names the turn.
   const unansweredMessage = userMessages.findLast((message) => message.state === 'delivered')
     ?? userMessages.find((message) => message.state === 'pending')
+  const steps = identity.data ? onboardingSteps(identity.data.account) : []
   // Set up Druks has no agent to answer until a model connects.
   const isWaitingForModel = conversation?.kind === 'onboarding' && identity.data?.onboardingStepsDone === 0
   let placeholder = `Message ${chosenAgent?.name ?? 'Druks'}…`
-  if (isWaitingForModel) placeholder = 'Connect a model to start chatting'
+  if (isWaitingForModel) placeholder = `${steps[0]} to start chatting`
   else if (id) placeholder = `Reply, or ask ${conversation?.agentName ?? 'Druks'} to do something…`
 
   if (conversation?.deletedAt && !preview) return <section className="chat-thread" aria-label="Conversation">
@@ -429,7 +430,7 @@ export function ConversationThread({ id, summary, onPin, pinPending = false, dra
           {lastReply && <> <span aria-hidden="true">/</span> last reply <time dateTime={lastReply.createdAt} title={format.absTime(lastReply.createdAt)}>{format.absTimeCompact(lastReply.createdAt)}</time></>}
         </p>}
       </div>
-      {conversation?.kind === 'onboarding' && identity.data && <OnboardingProgress stepsDone={identity.data.onboardingStepsDone!} />}
+      {conversation?.kind === 'onboarding' && identity.data && <OnboardingProgress steps={steps} stepsDone={identity.data.onboardingStepsDone!} />}
       {id && connection === 'reconnecting' && <span className="chat-connection" role="status">Reconnecting…</span>}
       {conversation && onPin && <PinButton conversation={summary ?? conversation} onPin={onPin} disabled={pinPending} />}
     </header>}

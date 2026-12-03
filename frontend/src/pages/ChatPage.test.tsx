@@ -33,6 +33,7 @@ const conversation: Conversation = {
   isPinned: false, kind: 'default', lastMessageAt: message.createdAt, agentId: null, agentName: null,
 }
 const admin: Account = { id: 'admin', username: 'admin@example.com', isDefault: true, role: 'admin' }
+const teammate: Account = { id: 'teammate', username: 'teammate@example.com', isDefault: false, role: 'member' }
 const identity: Identity = { authMode: 'none', account: admin, onboardingConversationId: null, onboardingStepsDone: null }
 const reviewer: AgentListEntry = {
   id: 'agent-1', name: 'Reviewer', description: 'Reviews pull requests', instructions: 'Be brief.',
@@ -450,6 +451,21 @@ describe('Chat page', () => {
     const box = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message' })
     expect(box.disabled).toBe(isDisabled)
     expect(box.placeholder).toBe(placeholder)
+  })
+
+  it.each([
+    [0, 'Step 1 of 2 · Choose a model', 'Choose a model to start chatting'],
+    [1, 'Step 2 of 2 · Choose a first job', 'Reply, or ask Druks to do something…'],
+  ])('shows a teammate the two steps of their Set up Druks: %i steps done', async (onboardingStepsDone, step, placeholder) => {
+    const onboarding: Conversation = { ...conversation, title: 'Set up Druks', kind: 'onboarding' }
+    vi.mocked(chatApi.list).mockResolvedValue([onboarding])
+    vi.mocked(chatApi.get).mockResolvedValue(onboarding)
+    vi.mocked(identityApi.me).mockResolvedValue({ ...identity, account: teammate, onboardingConversationId: onboarding.id, onboardingStepsDone })
+    mount(undefined, undefined, teammate)
+    await connected()
+
+    expect(await screen.findByText(stepLine(step))).toBeTruthy()
+    expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message' }).placeholder).toBe(placeholder)
   })
 
   it('saves another message while the agent replies and keeps Send beside Stop', async () => {

@@ -40,7 +40,8 @@ The header of the conversation shows the step that you are on:
    after the run ends.
 
 A step is also done when a later step is done. So the second and third steps are
-done when a run starts from the conversation.
+done when a run starts from the conversation. A teammate has two steps: see
+[Set up Druks for a teammate](#set-up-druks-for-a-teammate).
 
 Until the last step is done, Druks opens on Set up Druks, and **Chat** in the
 sidebar leads to it. The Dashboard and every other page stay as they are. Set up
@@ -87,9 +88,9 @@ moves to the next step. After your connect, Druks writes a message for the agent
 names the Chat Bot's model, and the agent's first turn starts with no message from you.
 Druks writes this message once. A connect in **Settings → Providers** does the same.
 
-The credential can also come from another person: for example, you join an installation
-that runs on a key. Then the card shows **Continue**, which starts the agent's first
-turn.
+The credential can also come from another person: for example, another admin adds the
+key that the Chat Bot runs on. Then the card shows **Continue**, which starts the
+agent's first turn.
 
 While the shared defaults run on no credential of the installation, the first model of
 an admin becomes the shared default:
@@ -113,6 +114,41 @@ up only what it needs."
 A question has at most four choices, so the agent offers at most three apps. When you
 can use no app, the agent does not ask the question, because a question needs two
 choices. It asks in its reply for the one task that you want.
+
+### Set up Druks for a teammate
+
+A teammate is every account but the
+[default account](configuration.md#personal-and-installation-settings), which is the
+first account. Someone set up Druks before the teammate came, so their Set up Druks is
+shorter. In `none` mode, Druks has one account and no teammate.
+
+The welcome says what is set up already:
+
+- The services that are connected, as the Services page shows them.
+- The apps that the teammate can use.
+- The instructions and the default models, which the team shares.
+
+Druks leaves out a list that is empty. The header of the conversation has two steps:
+
+1. **Choose a model.** It is done when the Chat Bot has a credential for the teammate
+   and a message follows the welcome, such as the message that names the model.
+2. **Choose a first job.** It is done when a run starts from the conversation. The
+   agent asks the teammate to connect a service only when the job needs one that is not
+   connected.
+
+The model card is called **Choose a model**. It shows only what runs the Chat Bot:
+
+- On API key billing, the installation's key, with **Use this**. With no key, the card
+  says that an admin adds the key in **Settings → Providers**.
+- On subscription billing, the sign-in of the plan that the Chat Bot runs on. When the
+  teammate has that plan already, the card shows the plan with **Use this**.
+
+While the shared defaults run on no credential of the installation, an admin teammate
+sees every way to connect, as in [Connect a model](#connect-a-model).
+
+**Use this** writes the message that names the model, and the agent's first turn starts,
+as after a connect. A finished sign-in does the same. Until then, the message box stays
+closed. After that, the card shows **Connected**, and the header moves to the second step.
 
 ## Start a conversation
 

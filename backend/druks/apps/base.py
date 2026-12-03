@@ -110,6 +110,8 @@ class App:
     # The platform scopes the app's autogenerate to this prefix. It tracks the app's
     # history in ``alembic_version_<name>``.
     table_prefix: ClassVar[str]
+    # The app's name in words, which comes from ``name``.
+    title: ClassVar[str]
     # Whether this app's tables must carry the ``<name>_`` prefix. It is True for an
     # app that ships normally. The schema of such an app thus cannot collide with core
     # or with another app. A bundled app from before the prefix convention keeps its
@@ -177,6 +179,7 @@ class App:
                 "workflows. Remove subject_type from the app."
             )
         cls.table_prefix = f"{name}_"
+        cls.title = name.replace("_", " ").title()
         if "package" not in cls.__dict__:
             cls.package = cls.__module__.rpartition(".")[0]
         declared = cls.__dict__.get("Settings")

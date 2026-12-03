@@ -14,6 +14,7 @@ from conftest import (
     FORM_TEXT,
     IDENTITY_HEADER,
     connect_anthropic_subscription,
+    connect_service,
     header_app,
     installation_key,
     read_model_card,
@@ -2361,6 +2362,19 @@ async def test_set_up_druks_opens_on_the_welcome_of_druks_and_starts_no_turn(dru
     get_sandbox.assert_not_called()
 
 
+async def test_a_teammates_welcome_says_what_is_set_up_already(druks_db):
+    await connect_service("twilio", identity={"account_sid": "AC1"}, secrets={"api_key": "t"})
+    await Account.get_or_create(druks_db, "owner@example.com")
+    teammate = await Account.get_or_create(druks_db, "teammate@example.com")
+    await Team.create(druks_db, name="Notes", member_ids=[], apps=["field_notes"])
+
+    onboarding = await Conversation.create_onboarding(druks_db, account_id=teammate.id)
+
+    [welcome] = await list_messages(druks_db, onboarding)
+    assert "- Druks is connected to Twilio." in welcome.body.splitlines()
+    assert "- You can use Software Factory." in welcome.body.splitlines()
+
+
 async def test_an_account_keeps_one_set_up_druks(druks_db):
     account = await Account.get_or_create(druks_db, "new@example.com")
     await Conversation.create_onboarding(druks_db, account_id=account.id)
@@ -2390,6 +2404,35 @@ async def test_the_model_step_counts_only_a_credential_that_runs_the_chat_bot(dr
     assert await onboarding.get_onboarding_steps_done(druks_db) == 0
     # On API key billing, the installation's key runs the Chat Bot for every person.
     await SettingsOverride.set_agent_billing(druks_db, Chat.bot.id, "api_key")
+    assert await onboarding.get_onboarding_steps_done(druks_db) == 1
+
+
+async def test_a_teammates_model_step_counts_once_they_choose_the_teams_key(druks_db):
+    await Account.get_or_create(druks_db, "owner@example.com")
+    teammate = await Account.get_or_create(druks_db, "teammate@example.com")
+    onboarding = await Conversation.create_onboarding(druks_db, account_id=teammate.id)
+    await SettingsOverride.set_agent_billing(druks_db, Chat.bot.id, "api_key")
+    await installation_key()
+    assert await onboarding.get_onboarding_steps_done(druks_db) == 0
+
+    await service.write_model_message(druks_db, teammate.id)
+    assert await onboarding.get_onboarding_steps_done(druks_db) == 1
+
+    run = await seed_run(druks_db, kind=Summarize.kind, state="finished", account_id=teammate.id)
+    run.conversation_id = onboarding.id
+    await druks_db.flush()
+    assert await onboarding.get_onboarding_steps_done(druks_db) == 2
+
+
+async def test_a_teammate_who_wrote_before_they_chose_a_model_keeps_the_model_step(druks_db):
+    await Account.get_or_create(druks_db, "owner@example.com")
+    teammate = await Account.get_or_create(druks_db, "teammate@example.com")
+    onboarding = await Conversation.create_onboarding(druks_db, account_id=teammate.id)
+    await SettingsOverride.set_agent_billing(druks_db, Chat.bot.id, "api_key")
+    await installation_key()
+
+    await onboarding.create_message(druks_db, "Which apps can I use?")
+
     assert await onboarding.get_onboarding_steps_done(druks_db) == 1
 
 
@@ -2450,7 +2493,7 @@ async def test_set_up_druks_runs_the_chat_bot_with_the_onboarding_instruction(dr
     onboarding.title, ordinary.title = "My first steps", "Set up Druks"
     for conversation in (onboarding, ordinary):
         await druks_db.refresh(conversation, ["account"])
-    instruction = await render_prompt(ONBOARDING_PROMPT)
+    instruction = await render_prompt(ONBOARDING_PROMPT, account=owner)
 
     bot, prompt, tools = await service.get_agent(druks_db, ordinary)
     onboarding_agent = await service.get_agent(druks_db, onboarding)
@@ -2463,10 +2506,22 @@ async def test_set_up_druks_runs_the_chat_bot_with_the_onboarding_instruction(dr
     )
 
 
+async def test_a_teammates_set_up_druks_runs_with_the_two_step_instruction(druks_db):
+    await Account.get_or_create(druks_db, "owner@example.com")
+    teammate = await Account.get_or_create(druks_db, "teammate@example.com")
+    onboarding = await Conversation.create_onboarding(druks_db, account_id=teammate.id)
+
+    _, prompt, _ = await service.get_agent(druks_db, onboarding)
+
+    assert await render_prompt(ONBOARDING_PROMPT, account=teammate) in prompt
+
+
 async def test_the_model_card_offers_only_what_gives_the_chat_bot_a_credential(druks_db, tmp_path):
     async with asgi_client(header_app(tmp_path)) as client:
         admin = await read_model_card(client, "admin@example.com")
         member = await read_model_card(client, "member@example.com")
+        await connect_anthropic_subscription("member@example.com")
+        held = await read_model_card(client, "member@example.com")
         await SettingsOverride.set_agent_billing(druks_db, Chat.bot.id, "api_key")
         await druks_db.commit()
         keyless = await read_model_card(client, "member@example.com")
@@ -2490,6 +2545,7 @@ async def test_the_model_card_offers_only_what_gives_the_chat_bot_a_credential(d
     assert (key["field"], key["name"]) == ("secret", "key")
     # The Chat Bot runs on a Claude plan, so a ChatGPT plan would not run it for a member.
     assert (member["title"], get_offers(member)) == ("Your team runs on Claude", claude)
+    assert get_offers(held) == {"Your Claude plan": [("action", "Use this", "continue_onboarding")]}
     # No connect of a member gives the Chat Bot the key that it runs on.
     assert (keyless["block"], keyless["title"]) == ("callout", "No model yet")
 
@@ -2572,15 +2628,21 @@ async def test_a_person_whose_team_has_a_model_continues_from_the_card(
     await druks_db.commit()
     headers = {IDENTITY_HEADER: "member@example.com"}
     async with asgi_client(header_app(tmp_path)) as client:
-        connected = await read_model_card(client, "member@example.com")
+        offered = await read_model_card(client, "member@example.com")
         response = await client.post("/api/chat/model/message", headers=headers)
-        started = await read_model_card(client, "member@example.com")
+        chosen = await read_model_card(client, "member@example.com")
 
     assert response.status_code == 204
-    assert connected["text"] == "Your team's Anthropic key is connected."
-    assert [control["operation"] for control in connected["controls"]] == ["continue_onboarding"]
+    assert [
+        (row["title"], [(control["label"], control["operation"]) for control in row["controls"]])
+        for row in offered["cards"]
+    ] == [("Your team's Anthropic key", [("Use this", "continue_onboarding")])]
     # The agent's first turn started, so the card offers it no more.
-    assert started["controls"] == []
+    assert (chosen["title"], chosen["text"], chosen["controls"]) == (
+        "Connected",
+        "Your team's Anthropic key is connected.",
+        [],
+    )
     account = await Account.get_for_username(druks_db, "member@example.com")
     onboarding = await Conversation.get_onboarding(druks_db, account.id)
     notes = [message.body for message in await list_messages(druks_db, onboarding)]

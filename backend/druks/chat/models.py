@@ -22,7 +22,7 @@ from druks.files.datastructures import File
 from druks.files.models import FileRecord
 from druks.models import Base, Model
 from druks.notifications.models import Notification
-from druks.registry import channel_registry, get_app
+from druks.registry import channel_registry, get_app, service_registry
 from druks.secrets.models import VaultSecret
 from druks.user_settings.models import InstallationSettings, SettingsOverride
 
@@ -32,6 +32,8 @@ from .constants import (
     ONBOARDING_STEPS,
     ONBOARDING_TITLE,
     SHOWN_PAGE_ADDRESS,
+    TEAMMATE_ONBOARDING_STEPS,
+    TEAMMATE_WELCOME_MESSAGE,
     WELCOME_MESSAGE,
 )
 from .enums import ConversationKind, ConversationSource, MessageRole, MessageState
@@ -255,9 +257,26 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
     @classmethod
     async def create_onboarding(cls, session: AsyncSession, *, account_id: str) -> "Conversation":
         """Set up Druks for a new operator, pinned in Chat. Druks writes the welcome itself,
-        with the model card, so no turn starts."""
+        with the model card, so no turn starts. A teammate's welcome reads the services
+        through ``db_session()``, so the caller binds it to ``session``."""
+        account = await session.get(Account, account_id)
+        if account.is_default:
+            welcome = WELCOME_MESSAGE
+        else:
+            services = [
+                service.title for service in service_registry.all() if await service.is_connected()
+            ]
+            apps = [
+                app.title
+                for app in await account.list_usable_apps()
+                if app.description and not app.builtin
+            ]
+            welcome = TEAMMATE_WELCOME_MESSAGE.format(
+                services=cls._get_welcome_line("Druks is connected to", services),
+                apps=cls._get_welcome_line("You can use", apps),
+            )
         conversation = cls(
-            account_id=account_id,
+            account=account,
             title=ONBOARDING_TITLE,
             is_pinned=True,
             kind=ConversationKind.ONBOARDING,
@@ -265,9 +284,17 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
         session.add(conversation)
         await session.flush()
         await conversation.create_message(
-            session, WELCOME_MESSAGE, role=MessageRole.ASSISTANT, shown_page=MODEL_CARD_PAGE
+            session, welcome, role=MessageRole.ASSISTANT, shown_page=MODEL_CARD_PAGE
         )
         return conversation
+
+    @staticmethod
+    def _get_welcome_line(text: str, names: list[str]) -> str:
+        if len(names) > 1:
+            return f"- {text} {', '.join(names[:-1])} and {names[-1]}.\n"
+        if names:
+            return f"- {text} {names[0]}.\n"
+        return ""
 
     @classmethod
     async def get_onboarding(cls, session: AsyncSession, account_id: str) -> "Conversation | None":
@@ -280,25 +307,36 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
             )
         )
 
+    @property
+    def onboarding_steps(self) -> int:
+        if self.account.is_default:
+            return ONBOARDING_STEPS
+        return TEAMMATE_ONBOARDING_STEPS
+
     async def get_onboarding_steps_done(self, session: AsyncSession) -> int:
-        """How many of the four steps of Set up Druks are done. A step is done when its
-        fact holds or a later step is done."""
+        """How many steps of Set up Druks are done. A step is done when its fact holds or a
+        later step is done."""
         # The durable models load the chat package, and so this module, before Run exists.
         # The harness config loads this module through the notification outbox.
         from druks.durable.models import Run  # noqa: PLC0415
         from druks.harnesses.config import has_credential  # noqa: PLC0415
 
-        # Step 4: a run started from the conversation, in any state. Druks keeps no tools
-        # card, so steps 2 and 3 are done only with it.
+        # The last step: a run started from the conversation, in any state. Druks keeps no
+        # card for the first job or the tools, so their steps are done only with it.
         if await session.scalar(select(Run.id).where(Run.conversation_id == self.id).limit(1)):
-            return ONBOARDING_STEPS
+            return self.onboarding_steps
         # Step 1: the Chat Bot, the agent of Set up Druks, has a credential for the person.
         settings = await InstallationSettings.get_or_create(session)
         bot = get_app("chat").bot
         model = await SettingsOverride.agent_model(session, bot.id, settings=settings)
         billing = await SettingsOverride.agent_billing(session, bot.id, settings=settings)
         if await has_credential(session, model.value, billing.value, account_id=self.account_id):
-            return 1
+            # A teammate can have the credential before they come, as the team's key. So their
+            # step also needs a message after the welcome: the model message, which Use this
+            # or a connect writes, or their own.
+            await session.refresh(self, ["message_count"])
+            if self.account.is_default or self.message_count > 1:
+                return 1
         return 0
 
     @classmethod
