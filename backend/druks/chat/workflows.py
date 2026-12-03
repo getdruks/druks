@@ -26,8 +26,8 @@ class RunInstruction(Workflow):
     run reports the task and its answer to the chat."""
 
     async def run(self, instruction: str) -> dict[str, str]:
-        conversation = await Conversation.get_or_none(db_session(), self.conversation_id)
-        if not conversation:
+        conversation = await db_session().get(Conversation, self.conversation_id)
+        if not conversation.is_active:
             raise FatalError("The conversation was deleted.")
         # The agent can change owner or turn private after the conversation began.
         if conversation.agent and not conversation.account.can_talk_to(conversation.agent):

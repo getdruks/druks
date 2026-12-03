@@ -216,20 +216,18 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
 
     @classmethod
     async def get_or_none(
-        cls, session: AsyncSession, conversation_id: str, *, for_share: bool = False
+        cls, session: AsyncSession, conversation_id: str
     ) -> "Conversation | None":
-        # Agent imports the conversation models.
-        from druks.agents.models import Agent  # noqa: PLC0415
+        """The active conversation with an id that a request gives, or None."""
+        return await session.scalar(select(cls).where(cls.id == conversation_id, cls.is_active))
 
-        statement = select(cls).where(
-            cls.id == conversation_id,
-            cls.is_active,
-            sqlalchemy.or_(cls.agent_id.is_(None), cls.agent.has(Agent.is_active)),
+    @classmethod
+    async def get_locked(cls, session: AsyncSession, conversation_id: str) -> "Conversation":
+        """The conversation, read again under a share lock. A delete waits for the lock, so
+        what the caller writes for an active conversation commits before the delete."""
+        return await session.get_one(
+            cls, conversation_id, with_for_update={"read": True, "of": cls}, populate_existing=True
         )
-        if for_share:
-            statement = statement.with_for_update(read=True, of=cls)
-        # Delivery reuses its session across turns; access and deletion can change between them.
-        return await session.scalar(statement.execution_options(populate_existing=True))
 
     @classmethod
     async def create(
@@ -491,7 +489,7 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
         """A message in the conversation. The person's message starts in ``state``:
         pending, or deferred when it waits for a turn that another message starts.
         ``shown_page`` is the address of an app page."""
-        if not await Conversation.get_or_none(session, self.id, for_share=True):
+        if not (await Conversation.get_locked(session, self.id)).is_active:
             raise PermissionDenied("This agent was deleted. Start a new chat with another agent.")
         if shown_page and not SHOWN_PAGE_ADDRESS.fullmatch(shown_page):
             raise ValueError(

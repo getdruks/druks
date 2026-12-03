@@ -562,8 +562,8 @@ async def _notify_account(workflow_id: str, subject: dict) -> None:
             if not ask:
                 return
             if run.conversation_id:
-                conversation = await Conversation.get_or_none(session, run.conversation_id)
-                if not conversation or run.is_answerable_by(conversation.account):
+                conversation = await session.get(Conversation, run.conversation_id)
+                if run.is_answerable_by(conversation.account):
                     return
             if approver := ask.get("approver"):
                 account_id = (await Account.get_for_username(session, approver)).id
@@ -588,13 +588,14 @@ async def _notify_conversation(workflow_id: str, subject: dict) -> bool:
         async with step_session() as session:
             run = await session.get(Run, workflow_id)
             if run.conversation_id:
-                conversation = await Conversation.get_or_none(session, run.conversation_id)
-                channel = conversation.channel if conversation else None
+                conversation = await session.get(Conversation, run.conversation_id)
+                channel = conversation.channel
                 ask = run.input_request or {}
                 # The buttons answer as the chat's account. The chat gets none when only
                 # another account can answer.
                 if (
-                    channel
+                    conversation.is_active
+                    and channel
                     and channel.has_buttons
                     and ask.get("presentation") == "in_app"
                     and run.is_answerable_by(conversation.account)
@@ -632,8 +633,12 @@ async def _create_failure_notification(
 ) -> str | None:
     async with step_session() as session:
         run = await session.get(Run, workflow_id)
-        if run.conversation_id and await Conversation.get_or_none(session, run.conversation_id):
-            return
+        # The step reads the conversation when it runs. A run whose chat is still active
+        # reported the failure there.
+        if run.conversation_id:
+            conversation = await session.get(Conversation, run.conversation_id)
+            if conversation.is_active:
+                return
         blocks = [await get_run_card(run), ui.Markdown(RUN_FAILED_MESSAGE.format(failure=failure))]
         notification = await Notification.create(
             session,
@@ -1690,7 +1695,8 @@ class Workflow:
             arguments[_ACCOUNT_INPUT_KEY] = account_id
             conversation_id = current_conversation_id.get()
             if conversation_id:
-                if not await Conversation.get_or_none(session, conversation_id, for_share=True):
+                conversation = await Conversation.get_locked(session, conversation_id)
+                if not conversation.is_active:
                     raise PermissionDenied(
                         "This agent was deleted. Start a new chat with another agent."
                     )

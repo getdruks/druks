@@ -1,3 +1,4 @@
+import logging
 import secrets
 import string
 
@@ -36,6 +37,8 @@ from .constants import (
     QUESTION_MESSAGE,
     TAKEN_OVER_MESSAGE,
 )
+
+logger = logging.getLogger(__name__)
 
 
 async def get_bot_connection(session: AsyncSession, connection_id: str) -> VaultSecret | None:
@@ -235,17 +238,21 @@ async def pause(conversation_id: str) -> None:
 async def report_pause(conversation_id: str) -> str | None:
     """Report the pause to the number's admin. Returns the admin's conversation."""
     async with step_session() as session:
-        conversation = await Conversation.get_or_none(session, conversation_id)
-        if conversation:
-            admin = await get_or_create_admin_conversation(session, conversation)
-            body = PAUSED_MESSAGE.format(
-                user_name=conversation.user_name,
-                user_id=conversation.user_id,
-                conversation=conversation.id,
-                hours=PAUSE_SECONDS // 3600,
+        conversation = await session.get(Conversation, conversation_id)
+        if not conversation.is_active:
+            logger.info(
+                "Druks does not report the pause of deleted conversation %s.", conversation_id
             )
-            await admin.create_message(session, body, is_internal=True)
-            return admin.id
+            return
+        admin = await get_or_create_admin_conversation(session, conversation)
+        body = PAUSED_MESSAGE.format(
+            user_name=conversation.user_name,
+            user_id=conversation.user_id,
+            conversation=conversation.id,
+            hours=PAUSE_SECONDS // 3600,
+        )
+        await admin.create_message(session, body, is_internal=True)
+        return admin.id
 
 
 async def resume(session: AsyncSession, conversation: Conversation) -> bool:
@@ -266,52 +273,64 @@ async def ask_for_answer(session: AsyncSession, run: Run) -> str | None:
     Returns the conversation to deliver."""
     if not run.input_request:
         return
-    conversation = await Conversation.get_or_none(session, run.conversation_id)
-    if conversation:
-        request = to_json(await read_ask(session, run)).decode()
-        if not run.is_answerable_by(conversation.account):
-            if conversation.account.kind == AccountKind.OPERATOR:
-                approver = run.input_request["approver"]
-                body = PARKED_FOR_APPROVER_MESSAGE.format(
-                    run=run.id, approver=approver, request=request
-                )
-                outcome = f"waits for an answer from {approver}"
-            else:
-                # A Bot serves people outside Druks. They read neither the ask nor the
-                # approver, whose username can be an email address.
-                body = PARKED_FOR_REVIEW_MESSAGE.format(run=run.id)
-                outcome = "waits for someone else's answer"
-            return await report_run(session, run, body, outcome=outcome)
-        if not conversation.admin_account_id:
-            if conversation.account.kind == AccountKind.OPERATOR:
-                link = run.get_link()
-                page = f" Give them the address of the run's page: {link}" if link else ""
-                body = PARKED_WITH_SUMMARY_MESSAGE.format(run=run.id, request=request, page=page)
-            else:
-                body = PARKED_MESSAGE.format(run=run.id, request=request)
-            return await report_run(session, run, body, outcome="waits for your answer")
-        admin = await get_or_create_admin_conversation(session, conversation)
-        body = QUESTION_MESSAGE.format(
-            run=run.id,
-            parked_at=run.input_requested_at.isoformat(),
-            user_name=conversation.user_name,
-            user_id=conversation.user_id,
-            request=request,
+    conversation = await session.get(Conversation, run.conversation_id)
+    if not conversation.is_active:
+        logger.info(
+            "Druks does not ask for the answer of run %s in deleted conversation %s.",
+            run.id,
+            conversation.id,
         )
-        await admin.create_message(session, body, is_internal=True)
-        return admin.id
+        return
+    request = to_json(await read_ask(session, run)).decode()
+    if not run.is_answerable_by(conversation.account):
+        if conversation.account.kind == AccountKind.OPERATOR:
+            approver = run.input_request["approver"]
+            body = PARKED_FOR_APPROVER_MESSAGE.format(
+                run=run.id, approver=approver, request=request
+            )
+            outcome = f"waits for an answer from {approver}"
+        else:
+            # A Bot serves people outside Druks. They read neither the ask nor the
+            # approver, whose username can be an email address.
+            body = PARKED_FOR_REVIEW_MESSAGE.format(run=run.id)
+            outcome = "waits for someone else's answer"
+        return await report_run(session, run, body, outcome=outcome)
+    if not conversation.admin_account_id:
+        if conversation.account.kind == AccountKind.OPERATOR:
+            link = run.get_link()
+            page = f" Give them the address of the run's page: {link}" if link else ""
+            body = PARKED_WITH_SUMMARY_MESSAGE.format(run=run.id, request=request, page=page)
+        else:
+            body = PARKED_MESSAGE.format(run=run.id, request=request)
+        return await report_run(session, run, body, outcome="waits for your answer")
+    admin = await get_or_create_admin_conversation(session, conversation)
+    body = QUESTION_MESSAGE.format(
+        run=run.id,
+        parked_at=run.input_requested_at.isoformat(),
+        user_name=conversation.user_name,
+        user_id=conversation.user_id,
+        request=request,
+    )
+    await admin.create_message(session, body, is_internal=True)
+    return admin.id
 
 
 async def request_approval(session: AsyncSession, run: Run) -> None:
     """Keep the approval that a parked run waits on for the next turn of the chat that
     started it, when the chat's thread holds its buttons. The buttons ask the person, so
     no turn starts now."""
-    conversation = await Conversation.get_or_none(session, run.conversation_id)
-    if conversation:
-        request = to_json(await read_ask(session, run)).decode()
-        await conversation.create_message(
-            session,
-            PARKED_BUTTONS_MESSAGE.format(run=run.id, request=request),
-            is_internal=True,
-            state=MessageState.DEFERRED,
+    conversation = await session.get(Conversation, run.conversation_id)
+    if not conversation.is_active:
+        logger.info(
+            "Druks does not ask for the approval of run %s in deleted conversation %s.",
+            run.id,
+            conversation.id,
         )
+        return
+    request = to_json(await read_ask(session, run)).decode()
+    await conversation.create_message(
+        session,
+        PARKED_BUTTONS_MESSAGE.format(run=run.id, request=request),
+        is_internal=True,
+        state=MessageState.DEFERRED,
+    )

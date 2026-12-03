@@ -167,10 +167,10 @@ async def retry_run(
         if latest.id != run.id:
             raise RunNotLatest(run_id, latest.id)
 
-    if run.conversation_id and not await Conversation.get_or_none(
-        session, run.conversation_id, for_share=True
-    ):
-        raise ConversationDeleted()
+    if run.conversation_id:
+        conversation = await Conversation.get_locked(session, run.conversation_id)
+        if not conversation.is_active:
+            raise ConversationDeleted()
     return RetryRunResponse(run=await run.retry())
 
 
