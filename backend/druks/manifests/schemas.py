@@ -54,6 +54,8 @@ def refuse_a_name_twice(parts: list) -> list:
 
 
 TYPES = ("text", "markdown", "number", "boolean", "time", "slug", "repository")
+# What Druks gives each run under ``workflow``, beside its inputs and its outputs.
+FACTS = {"started_at", "since"}
 # A type can name a record, so the two names have one pattern.
 RECORD_NAME = r"[A-Za-z][A-Za-z0-9_]*"
 TypeName = Annotated[
