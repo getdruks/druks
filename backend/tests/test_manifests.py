@@ -280,6 +280,12 @@ def fields(manifest):
         ),
         (
             "peer-tracker.yaml",
+            lambda manifest: step(manifest, "headline").update(name="compare"),
+            "workflows.0.steps",
+            "The name 'compare' is here twice",
+        ),
+        (
+            "peer-tracker.yaml",
             lambda manifest: fields(manifest)[1].pop("type"),
             "records.0.fields.1",
             "The field 'profile' has no type",

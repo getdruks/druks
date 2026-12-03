@@ -118,9 +118,10 @@ class Workspace:
     ) -> subprocess.CompletedProcess[str]:
         """Run the command in the workspace's working directory. The command reads
         ``stdin`` to its end."""
-        return await self.host.exec(
-            command, cwd=get_work_root(self.host.ssh_username), timeout=timeout, stdin=stdin
-        )
+        work_root = get_work_root(self.host.ssh_username)
+        # A new box has no working directory. The agent path makes it the same way.
+        await self.host.exec(["mkdir", "-p", work_root], timeout=10.0)
+        return await self.host.exec(command, cwd=work_root, timeout=timeout, stdin=stdin)
 
     async def run_agent(
         self,
