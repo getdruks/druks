@@ -764,6 +764,14 @@ class Installation:
                             "output gives. Name an input, a field of the record, or an "
                             "output of an earlier step.",
                         )
+                    # A step reads its record one link deep, so a longer name is always empty.
+                    elif word == "needs" and name.count(".") > 1:
+                        yield (
+                            f"{key}.needs",
+                            f"'{name}' reads through more than one link. A step reads a "
+                            "field of its record or a field of a linked row, such as "
+                            "product.profile. Name a value that one link reaches.",
+                        )
             for secret in step.secrets:
                 yield from self.check_secret(secret, f"{key}.secrets", sign_ins)
             if step.run:
@@ -817,8 +825,11 @@ class Installation:
                     "Give the output another name.",
                 )
             if output.value:
-                yield from check_template(
-                    output.value, f"{place}outputs.{index}.value", records, [(record, values)]
+                yield (
+                    f"{place}outputs.{index}.value",
+                    f"The output '{output.name}' of the workflow has a 'value'. Only an "
+                    "output of a step takes one. Move the 'value' to an output of a step "
+                    "with this name.",
                 )
         values |= set(fields) | {output.name for output in workflow.outputs}
         for number, step in enumerate(workflow.steps):
