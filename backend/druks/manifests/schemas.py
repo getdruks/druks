@@ -88,6 +88,23 @@ Slug = Annotated[
         "is not a slug. Use lowercase letters, digits and underscores, such as cloudflare.",
     ),
 ]
+
+
+def refuse_a_value_of_the_run(name: str) -> str:
+    # An ``ask`` step gives ``workflow.answers`` too.
+    if name in FACTS | {"answers"}:
+        raise PydanticCustomError(
+            "reserved_name",
+            "An input or an output cannot take the name '{name}'. Druks gives each run "
+            "the value workflow.{name}. Give it another name.",
+            {"name": name},
+        )
+    return name
+
+
+# An input and an output are values of the run under ``workflow``. A field inside
+# their ``fields`` is not, so it keeps the plain ``Slug``.
+ValueName = Annotated[Slug, AfterValidator(refuse_a_value_of_the_run)]
 # Only a top-level package: Python finds a package under another package only after it
 # runs the code of the one above, and the check runs no code of an app.
 PackageName = Annotated[
@@ -246,10 +263,12 @@ class Value(Entry):
 
 
 class Input(Value):
+    name: ValueName
     default: JsonValue = None
 
 
 class Output(Value):
+    name: ValueName
     value: str | None = None
 
     @property
