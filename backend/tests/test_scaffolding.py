@@ -100,6 +100,8 @@ def test_create_app_rejects_bad_and_taken_names(tmp_path):
         create_app("Daily-Quote", tmp_path)
     with pytest.raises(ValueError, match="already installed"):
         create_app("software_factory", tmp_path)
+    with pytest.raises(ValueError, match="Druks serves /api/workflows itself"):
+        create_app("workflows", tmp_path)
     create_app("daily_quote", tmp_path)
     # A hyphenated argument names the same app. It collides with the folder
     # that the snake_case spelling wrote.
