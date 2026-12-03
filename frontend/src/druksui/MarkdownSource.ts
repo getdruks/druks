@@ -28,7 +28,7 @@ export class MarkdownSource {
       throw new RangeError('Markdown tokens do not cover the source')
     }
     manager.instance.walkTokens(tokens, (token) => {
-      if (token.type === 'table' || token.type === 'image' || (token.type === 'html' && !token.block && !this.keepsLiteralText(token.raw.trimEnd()))) {
+      if (token.type === 'table' || token.type === 'image' || (token.type === 'list_item' && token.task) || (token.type === 'html' && !token.block && !this.keepsLiteralText(token.raw.trimEnd()))) {
         throw new RangeError('Markdown contains content the formatted editor cannot show faithfully')
       }
     })
@@ -74,6 +74,34 @@ export class MarkdownSource {
       lastNode -= block.nodes.length
       lastBlock -= 1
     }
+    const fits = (block: { nodes: Node[] }, index: number) =>
+      index + block.nodes.length <= lastNode && block.nodes.every((node, offset) => nodes[index + offset]!.eq(node))
+    // kept[block][node] counts the blocks from that block on that keep their source in the nodes from that node on.
+    const kept = Array.from({ length: lastBlock - firstBlock + 1 }, () => new Array<number>(lastNode - firstNode + 1).fill(0))
+    for (let blockIndex = lastBlock - 1; blockIndex >= firstBlock; blockIndex -= 1) {
+      const block = this.blocks[blockIndex]!
+      const row = kept[blockIndex - firstBlock]!
+      const next = kept[blockIndex - firstBlock + 1]!
+      for (let nodeIndex = lastNode; nodeIndex >= firstNode; nodeIndex -= 1) {
+        const column = nodeIndex - firstNode
+        const withBlock = block.nodes.length && fits(block, nodeIndex) ? 1 + next[column + block.nodes.length]! : 0
+        row[column] = Math.max(withBlock, next[column]!, row[column + 1] ?? 0)
+      }
+    }
+    const keptAt = new Map<number, number>()
+    let keptNode = firstNode
+    for (let blockIndex = firstBlock; blockIndex < lastBlock; blockIndex += 1) {
+      const block = this.blocks[blockIndex]!
+      if (!block.nodes.length) continue
+      const row = kept[blockIndex - firstBlock]!
+      const next = kept[blockIndex - firstBlock + 1]!
+      const keepsBlock = () => fits(block, keptNode) && row[keptNode - firstNode] === 1 + next[keptNode - firstNode + block.nodes.length]!
+      while (!keepsBlock() && keptNode < lastNode && row[keptNode - firstNode] === row[keptNode - firstNode + 1]) keptNode += 1
+      if (keepsBlock()) {
+        keptAt.set(blockIndex, keptNode)
+        keptNode += block.nodes.length
+      }
+    }
     const changes: { start: number; end: number; text: string }[] = []
     let changedBlock = firstBlock
     let changedNode = firstNode
@@ -81,9 +109,10 @@ export class MarkdownSource {
       const block = this.blocks[blockIndex]
       let nodeIndex = lastNode
       if (blockIndex < lastBlock) {
-        nodeIndex = block!.nodes.length ? nodes.findIndex((_, index) =>
-          index >= changedNode && index + block!.nodes.length <= lastNode && block!.nodes.every((node, offset) => nodes[index + offset]!.eq(node)),
-        ) : Math.min(lastNode, changedNode + this.blocks.slice(changedBlock, blockIndex).reduce((count, item) => count + item.nodes.length, 0))
+        const nextKept = [...keptAt].find(([index]) => index > blockIndex)?.[1] ?? lastNode
+        nodeIndex = block!.nodes.length
+          ? keptAt.get(blockIndex) ?? -1
+          : Math.min(nextKept, changedNode + this.blocks.slice(changedBlock, blockIndex).reduce((count, item) => count + item.nodes.length, 0))
       }
       if (nodeIndex < 0) continue
       if (changedBlock < blockIndex || changedNode < nodeIndex) {
@@ -138,19 +167,25 @@ export class MarkdownSource {
     return [{ ...node, content }]
   }
 
-  private keepsLiteralText(source: string, text = source, node?: JSONContent): boolean {
+  private keepsLiteralText(source: string, text = source, node?: JSONContent, separator = ' '): boolean {
     // Surrounding words test inline syntax without interpreting it as a block marker.
     for (const mark of node?.marks ?? []) {
       const delimiter = { bold: '**', italic: '*', strike: '~~' }[mark.type]
       if (delimiter) source = `${delimiter}${source}${delimiter}`
       if (mark.type === 'link') source = `[${source}](https://example.com)`
     }
-    const probe = this.editor.schema.nodeFromJSON(this.editor.storage.markdown.manager.parse(`before ${source} after`))
-    return probe.textContent === `before ${text} after`
+    const probe = this.editor.schema.nodeFromJSON(this.editor.storage.markdown.manager.parse(`before${separator}${source}${separator}after`))
+    return probe.textContent === `before${separator}${text}${separator}after`
   }
 
   private encodeText(text: string, node: JSONContent, parent?: JSONContent): string {
-    if ((parent && this.isLiteralParagraph(parent)) || parent?.type === 'codeBlock' || node.marks?.some((mark) => mark.type === 'code')) return text
+    if ((parent && this.isLiteralParagraph(parent)) || parent?.type === 'codeBlock') return text
+    if (node.marks?.some((mark) => mark.type === 'code')) {
+      // The code mark writes one backtick on each side. A run of backticks in the text needs a longer fence.
+      const fence = '`'.repeat(Math.max(0, ...Array.from(text.matchAll(/`+/g), (match) => match[0].length)))
+      const padding = /^`|`$/.test(text) ? ' ' : ''
+      return `${fence}${padding}${text}${padding}${fence}`
+    }
     const manager = this.editor.storage.markdown.manager
     const tokens = manager.instance.Lexer.lexInline(text, manager.instance.defaults)
     let encoded = ''
@@ -171,7 +206,11 @@ export class MarkdownSource {
       let literal = token.raw
         .replace(/\\(?=[!"#$%&'()*+,\-./:;<=>?@[\]\\^_`{|}~])/g, '\\\\')
         .replace(/&(?=(?:#\d+|#x[\da-f]+|[a-z][a-z\d]+);)/gi, '\\&')
-        .replace(/<(?=[!?])|<\/?[a-z][^>]*>/gi, (tag) => tag !== '<' && !text.includes('\n') && this.keepsLiteralText(tag) ? tag : `\\${tag}`)
+        .replace(/<(?=[!?])|<\/?[a-z][^>]*>/gi, (tag, offset: number, raw: string) => {
+          // A tag that starts a line can open an HTML block there, which splits the paragraph on reopen.
+          const startsLine = text.includes('\n') && /(?:^|\n)[ \t]*$/.test(encoded + raw.slice(0, offset))
+          return tag !== '<' && this.keepsLiteralText(tag) && (!startsLine || this.keepsLiteralText(tag, tag, undefined, '\n')) ? tag : `\\${tag}`
+        })
       for (let index = 0; index < literal.length && !this.keepsLiteralText(literal, token.raw, node); index += 1) {
         if ('*_~`[]'.includes(literal[index]!)) {
           literal = literal.slice(0, index) + '\\' + literal.slice(index)

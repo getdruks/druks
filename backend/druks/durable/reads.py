@@ -6,18 +6,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from dbos import DBOS
-from sqlalchemy import Engine, select
+from sqlalchemy import Engine
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from druks.accounts.models import Account
-from druks.chat.channels.base import Channel
-from druks.chat.models import Conversation
 from druks.database import session_scope
 from druks.durable.exceptions import AgentCallNotFound
 from druks.durable.live import keepalive_comment, serialize_model_event
 from druks.registry import get_app
-from druks.schedules.models import Schedule
 
 from .enums import RunState
 from .models import AgentCall, Artifact, Run
@@ -180,61 +175,6 @@ async def get_run_response(run: Run) -> RunResponse:
     return RunResponse.from_run(
         run, input_request=await read_ask(run.session, run) if run.input_request else None
     )
-
-
-async def list_run_responses(
-    session: AsyncSession, runs: list[Run], account: Account
-) -> list[RunResponse]:
-    """Agent-page run facts from grouped reads. An account sees its own questions,
-    unattended questions, and questions that name it."""
-    conversations = {
-        conversation.id: conversation
-        for conversation in await session.scalars(
-            select(Conversation).where(
-                Conversation.deleted_at.is_(None),
-                Conversation.id.in_([run.conversation_id for run in runs]),
-            )
-        )
-    }
-    rooms = await Channel.list_room_names(list(conversations.values()))
-    schedules = {
-        schedule.id: schedule
-        for schedule in await session.scalars(
-            select(Schedule).where(
-                Schedule.deleted_at.is_(None), Schedule.id.in_([run.schedule_id for run in runs])
-            )
-        )
-    }
-    requests = {}
-    for run in runs:
-        if run.input_request and (
-            run.account_id == account.id
-            or run.input_request.get("approver") == account.username
-            or (run.account.is_default and not run.input_request.get("approver"))
-        ):
-            requests[run.id] = run.input_request
-    instruction_ids = [run.id for run in runs if run.kind == "chat.run_instruction"]
-    instructions = {}
-    if instruction_ids:
-        workflows = await DBOS.list_workflows_async(
-            workflow_ids=instruction_ids, load_input=True, load_output=False
-        )
-        instructions = {
-            workflow.workflow_id: workflow.input["args"][1]["instruction"] for workflow in workflows
-        }
-    return [
-        RunResponse.from_run(
-            run,
-            input_request=requests.get(run.id),
-            instruction=instructions.get(run.id),
-            source=conversations[run.conversation_id].source
-            if run.conversation_id in conversations
-            else None,
-            room=rooms.get(run.conversation_id),
-            schedule_cron=schedules[run.schedule_id].cron if run.schedule_id in schedules else None,
-        )
-        for run in runs
-    ]
 
 
 async def _status(driving_run: Run | None) -> SubjectStatus:

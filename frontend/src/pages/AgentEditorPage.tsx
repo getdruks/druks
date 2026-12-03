@@ -1,11 +1,11 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react'
-import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react'
+import { useQueries, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
 import { ArrowLeft, BookOpen, Image, Info, Lock, Plus, Search, Sparkles, TriangleAlert, Upload, Users, X } from 'lucide-react'
 import { Link, useLocation, useSearch } from 'wouter'
 
 import { api } from '../api/client'
 import { chatApi } from '../chat/api'
-import type { Account, Agent, AgentBilling, SkillCollection } from '../api/types'
+import type { Account, Agent, AgentBilling, AgentUsage, SkillCollection } from '../api/types'
 import { AgentDeleteDialog } from '../components/AgentDeleteDialog'
 import { AgentPreview } from '../components/AgentPreview'
 import { Button, Select } from '../components/Control'
@@ -13,31 +13,32 @@ import { Page } from '../components/Page'
 import { ModelChooser } from '../components/SettingsPanes'
 import { buildCatalog, knownProviders, type Catalog } from '../components/settings'
 import { MarkdownEditor } from '../druksui/MarkdownEditor'
-import { agentDraftKey, agentExamples, copyAgent } from '../lib/agents'
+import { agentDraftKey, agentExamples, canEditAgent, copyAgent } from '../lib/agents'
+import { scheduleCadence } from '../lib/cron'
 import { initials } from '../lib/format'
-import { harnessLabel, subscriptionPlan } from '../lib/harnessDisplay'
+import { harnessLabel, payerLabel, subscriptionPlan } from '../lib/harnessDisplay'
 import '../agents.css'
 
 type AgentDraft = Omit<Agent, 'id'>
 
 const PICTURE_TYPES = ['image/png', 'image/jpeg', 'image/gif']
+const SKILL_NOT_ENABLED = 'Not enabled in Settings → Skills. Remove it to save.'
 const FIELD_LABELS: Record<keyof AgentDraft, string> = {
   name: 'name', description: 'description', picture: 'picture', instructions: 'instructions',
   skills: 'skills', harness: 'harness', model: 'model', isPrivate: 'who can use it',
   ownerId: 'owner', channelId: 'Slack channel',
 }
+const DRAFT_FIELDS = Object.keys(FIELD_LABELS) as (keyof AgentDraft)[]
 
 function billingText(billing: AgentBilling, isPrivate: boolean, viewerId: string, becomesPrivate: boolean) {
-  if (billing.method === 'api_key') return `Everyone can use it, so it runs on the shared ${billing.providerLabel} API key.`
-  const plan = subscriptionPlan(billing.providerLabel)
+  if (billing.method === 'api_key') return `Everyone can use it, so it runs on ${payerLabel(billing, viewerId)}.`
   if (isPrivate) {
     const owner = billing.account!.id === viewerId ? 'you' : billing.account!.username
-    const possessive = billing.account!.id === viewerId ? 'your own' : `${owner}'s`
     return becomesPrivate
-      ? `Only ${owner} will use it, so it will run on ${possessive} ${plan} plan.`
-      : `Only ${owner} can use it, so it runs on ${possessive} ${plan} plan.`
+      ? `Only ${owner} will use it, so it will run on ${payerLabel(billing, viewerId)}.`
+      : `Only ${owner} can use it, so it runs on ${payerLabel(billing, viewerId)}.`
   }
-  return `There is no shared API key. It runs on the unattended account's ${plan} plan (${billing.account!.username}).`
+  return `There is no shared API key. It runs on the unattended account's ${subscriptionPlan(billing.providerLabel)} plan (${billing.account!.username}).`
 }
 
 export function AgentEditorPage({ id, account }: { id?: string; account: Account }) {
@@ -50,19 +51,22 @@ export function AgentEditorPage({ id, account }: { id?: string; account: Account
   const providersQuery = useQuery({ queryKey: ['providers'], queryFn: api.providers })
   const catalogsQuery = useQuery({ queryKey: ['providerCatalogs'], queryFn: api.providerCatalogs })
   const queries = [accountsQuery, skillsQuery, harnessesQuery, providersQuery, catalogsQuery, ...(sourceId ? [agentQuery] : [])]
-  if (queries.some((query) => query.isError)) return <Page inset><p role="alert">Could not load the agent editor. <Button onClick={() => queries.forEach((query) => void query.refetch())}>Try again</Button></p></Page>
+  if (queries.some((query) => query.isError && !query.data)) return <Page inset><p role="alert">Could not load the agent editor. <Button onClick={() => queries.forEach((query) => void query.refetch())}>Try again</Button></p></Page>
   if (queries.some((query) => query.isPending)) return <Page inset><p role="status">Loading the agent editor…</p></Page>
-  if (id && agentQuery.data && account.role !== 'admin' && agentQuery.data.ownerId !== account.id) return <Page inset><p role="alert">Only the owner or an admin can edit this agent.</p></Page>
+  if (id && agentQuery.data && !canEditAgent(account, agentQuery.data)) return <Page inset><p role="alert">Only the owner or an admin can edit this agent.</p></Page>
   const catalogs = catalogsQuery.data!
   const harnesses = harnessesQuery.data!
   const catalog = buildCatalog(harnesses, knownProviders(providersQuery.data!, catalogs), catalogs, [], [])
   const initialModel = harnesses.filter((harness) => harness.hasChat && harness.billingOptions.includes('subscription'))
     .flatMap((harness) => catalog.modelsOf(harness.name, 'subscription').map((model) => ({ harness: harness.name, model: model.id })))[0]
+  const saved = agentQuery.data
+  // Only a change to a field of the form starts the editor again. The agent read also has its activity.
+  const savedFields = saved && DRAFT_FIELDS.map((field) => saved[field])
   return (
     <AgentEditor
-      key={sourceId ? `${id ? 'edit' : 'copy'}:${JSON.stringify(agentQuery.data)}` : 'new'}
-      agent={id ? agentQuery.data : undefined}
-      duplicate={!id ? agentQuery.data : undefined}
+      key={sourceId ? `${id ? 'edit' : 'copy'}:${JSON.stringify(savedFields)}` : 'new'}
+      agent={id ? saved : undefined}
+      duplicate={!id ? saved : undefined}
       account={account}
       accounts={accountsQuery.data!}
       collections={skillsQuery.data!}
@@ -133,7 +137,6 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
   const [describeOpen, setDescribeOpen] = useState(!savedDraft?.isDrafted || Boolean(jobFromLink))
   const [assistance, setAssistance] = useState<'draft' | 'instructions' | null>(null)
   const [improvement, setImprovement] = useState<{ instructions: string } | null>(null)
-  const [copyOpen, setCopyOpen] = useState(false)
   const busy = saving || previewPending || Boolean(assistance)
   const [error, setError] = useState<string | null>(null)
   const [storageError, setStorageError] = useState(false)
@@ -150,7 +153,6 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
   }, [])
   const isAdmin = account.role === 'admin'
   const becomesPrivate = Boolean(agent && !agent.isPrivate && draft.isPrivate)
-  const copiesQuery = useQuery({ queryKey: ['agents'], queryFn: api.agents, enabled: copyOpen })
   const usageQuery = useQuery({
     queryKey: ['agentUsage', agent?.id], queryFn: () => api.agentUsage(agent!.id), enabled: becomesPrivate,
   })
@@ -176,25 +178,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
     return { ...choice, enabled: billing.isSuccess, unavailableReason: billing.error?.message ?? 'Checking who pays…' }
   })
   const skills = collections.flatMap((collection) => collection.skills).filter((skill) => skill.enabled)
-  const changedFields = (Object.keys(FIELD_LABELS) as (keyof AgentDraft)[]).filter((field) => JSON.stringify(draft[field]) !== JSON.stringify(original[field]))
-  const otherConversations = (usageQuery.data?.conversations ?? []).filter((entry) => entry.account.id !== draft.ownerId)
-  const otherSchedules = (usageQuery.data?.schedules ?? []).filter((entry) => entry.account.id !== draft.ownerId)
-  const affectedAccounts = [...new Map([...otherConversations, ...otherSchedules].map((entry) => [entry.account.id, entry.account])).values()]
-  const instructionDiff = useMemo(() => {
-    if (!improvement || improvement.instructions === draft.instructions) return []
-    const before = draft.instructions.split('\n')
-    const after = improvement.instructions.split('\n')
-    let start = 0
-    while (start < before.length && start < after.length && before[start] === after[start]) start++
-    let end = 0
-    while (end < before.length - start && end < after.length - start && before[before.length - end - 1] === after[after.length - end - 1]) end++
-    return [
-      ...before.slice(0, start).map((text) => ({ prefix: ' ', text })),
-      ...before.slice(start, before.length - end).map((text) => ({ prefix: '−', text })),
-      ...after.slice(start, after.length - end).map((text) => ({ prefix: '+', text })),
-      ...before.slice(before.length - end).map((text) => ({ prefix: ' ', text })),
-    ]
-  }, [draft.instructions, improvement])
+  const changedFields = DRAFT_FIELDS.filter((field) => JSON.stringify(draft[field]) !== JSON.stringify(original[field]))
 
   function storeDraft(next: AgentDraft, nextJob = job, drafted = isDrafted, filled = lastFilled) {
     try {
@@ -254,7 +238,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
     setAssistance('draft')
     setError(null)
     try {
-      const { name, description, instructions, skills, harness, model, isPrivate } = await api.draftAgent(job, { harness: draft.harness, model: draft.model, isPrivate: draft.isPrivate })
+      const { name, description, instructions, skills, harness, model, isPrivate } = await api.agentFromPrompt(job, { harness: draft.harness, model: draft.model, isPrivate: draft.isPrivate })
       if (!active.current) return
       const next = { ...draft, name, description, instructions, skills, harness, model, isPrivate }
       setDraft(next)
@@ -337,28 +321,11 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
       </div>
       <div className="agents-editor">
       <form className="agents-form" id="agent-editor" aria-label={agent ? 'Edit agent' : 'New agent'} onSubmit={(event) => void save(event)}>
-        {!agent && describeOpen && <section className="druks-panel agents-section agents-describe" aria-labelledby="s-describe">
-          <div className="druks-section-header agents-section-head"><div><h2 id="s-describe">Describe the job</h2><p>Druks fills in the form below. You check it, try it, then save.</p></div></div>
-          <span className="druks-field"><textarea ref={jobInput} aria-labelledby="s-describe" rows={3} value={job} disabled={busy} placeholder="For example: review our pull requests for security problems, and post what you find in #security." onChange={(event) => describe(event.target.value)} /></span>
-          <div className="agents-describe-actions">
-            <Button variant="primary" size="compact" disabled={busy || !job.trim()} onClick={() => {
-              const fields = ['name', 'description', 'instructions', 'skills', 'harness', 'model', 'isPrivate'] as const
-              if (fields.some((field) => JSON.stringify(draft[field]) !== JSON.stringify(lastFilled[field]))) replaceDialog.current!.showModal()
-              else void fillForm()
-            }}><Sparkles size={16} aria-hidden="true" />{assistance === 'draft' ? 'Filling in the form…' : 'Fill in the form'}</Button>
-            <span className="agents-examples">Or: {agentExamples.filter((example) => example.description !== job).map((example) => <Button key={example.label} size="compact" disabled={busy} onClick={() => { describe(example.description); jobInput.current!.focus() }}>{example.label}</Button>)}</span>
-            <button type="button" className="druks-action-link" disabled={busy} onClick={() => setCopyOpen(!copyOpen)}>Copy an existing agent</button>
-          </div>
-          {copyOpen && <div className="druks-field-group">
-            <label htmlFor="agent-copy">Copy an existing agent</label>
-            {copiesQuery.isPending && <p role="status">Loading agents…</p>}
-            {copiesQuery.isError && <p role="alert">Could not load agents. <Button size="compact" onClick={() => void copiesQuery.refetch()}>Try again</Button></p>}
-            {copiesQuery.isSuccess && <Select id="agent-copy" value="" disabled={busy} onChange={(event) => { if (event.target.value) navigate(`/agents/new?duplicate=${encodeURIComponent(event.target.value)}`) }}>
-              <option value="">{copiesQuery.data.length ? 'Choose an agent' : 'No agents to copy'}</option>
-              {copiesQuery.data.map((source) => <option key={source.id} value={source.id}>{source.name}</option>)}
-            </Select>}
-          </div>}
-        </section>}
+        {!agent && describeOpen && <DescribeJob job={job} inputRef={jobInput} disabled={busy} isFilling={assistance === 'draft'} onDescribe={describe} onFill={() => {
+          const fields = ['name', 'description', 'instructions', 'skills', 'harness', 'model', 'isPrivate'] as const
+          if (fields.some((field) => JSON.stringify(draft[field]) !== JSON.stringify(lastFilled[field]))) replaceDialog.current!.showModal()
+          else void fillForm()
+        }} />}
         <section className="druks-panel agents-section" aria-labelledby="s-who">
           <div className="druks-section-header agents-section-head"><div><h2 id="s-who">Who it is</h2><p>People pick an agent by its name, in Chat and in Slack.</p></div></div>
           <div className="agents-identity">
@@ -414,7 +381,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
           <div className="druks-section-header agents-section-head"><div><h2 id="s-instructions">Instructions</h2><p>The agent reads these before every message.</p></div><Button size="compact" disabled={busy || Boolean(improvement) || !draft.instructions.trim()} onClick={() => void improveInstructions()}><Sparkles size={16} aria-hidden="true" />{assistance === 'instructions' ? 'Improving instructions…' : 'Improve with AI'}</Button></div>
           <MarkdownEditor
             id="agent-instructions"
-            field={{ field: 'text_area', name: 'instructions', label: 'Instructions', value: draft.instructions, placeholder: 'Say who the agent is, how it works, and what it must never do.', rows: 17, isRequired: false, helpText: '' }}
+            field={{ name: 'instructions', label: 'Instructions', placeholder: 'Say who the agent is, how it works, and what it must never do.', rows: 17, isRequired: false }}
             value={draft.instructions}
             onChange={(_, instructions) => change({ instructions })}
             describedBy="agent-instructions-help"
@@ -422,12 +389,8 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
             disabled={busy || Boolean(improvement)}
             toolbar
           />
-          <div className="agents-md-foot" id="agent-instructions-help"><span>Type # for a heading or - for a list. Druks keeps it as markdown.</span><span>{draft.instructions.length} characters</span></div>
-          {improvement && <section className="agents-diff" aria-labelledby="instructions-diff-title">
-            <h3 id="instructions-diff-title">Review the changes</h3>
-            {instructionDiff.length ? <><p>− Removed lines. + Added lines.</p><pre tabIndex={0}>{instructionDiff.map((line) => `${line.prefix}${line.text}`).join('\n')}</pre></> : <p>No changes suggested.</p>}
-            <div className="agents-describe-actions"><Button disabled={busy} onClick={() => setImprovement(null)}>Discard changes</Button><Button variant="primary" disabled={busy || !instructionDiff.length} onClick={() => { change({ instructions: improvement.instructions }); setImprovement(null) }}>Accept changes</Button></div>
-          </section>}
+          <div className="agents-md-foot" id="agent-instructions-help"><span>Type # for a heading or - for a list. Druks keeps it as Markdown.</span><span>{draft.instructions.length} characters</span></div>
+          {improvement && <InstructionDiff instructions={draft.instructions} improved={improvement.instructions} disabled={busy} onDiscard={() => setImprovement(null)} onAccept={() => { change({ instructions: improvement.instructions }); setImprovement(null) }} />}
         </section>
         <section className="druks-panel agents-section" aria-labelledby="s-skills">
           <div className="druks-section-header agents-section-head"><div><h2 id="s-skills">Skills <span className="agents-count">· {draft.skills.length} of {skills.length}</span></h2><p>Know-how the agent loads when a task needs it.</p></div><Button size="compact" onClick={() => setSkillsOpen(true)} disabled={busy}><Plus size={16} aria-hidden="true" />Add skills</Button></div>
@@ -438,7 +401,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
                   <BookOpen size={16} aria-hidden="true" />
                   <span className="agents-skill-text">
                     <code>{name}</code>
-                    <span>{skills.find((skill) => skill.name === name)?.description ?? 'Not enabled in Settings → Skills. Remove it to save.'}</span>
+                    <span>{skills.find((skill) => skill.name === name)?.description ?? SKILL_NOT_ENABLED}</span>
                   </span>
                   <Button variant="quiet" size="compact" iconOnly aria-label={`Remove ${name}`} title="Remove" disabled={busy} onClick={() => change({ skills: draft.skills.filter((skill) => skill !== name) })}>
                     <X size={16} aria-hidden="true" />
@@ -452,11 +415,11 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
         <section className="druks-panel agents-section" aria-labelledby="s-access">
           <div className="druks-section-header agents-section-head"><div><h2 id="s-access">Who can use it</h2><p>This also decides who pays for its runs.</p></div></div>
           <fieldset className="agents-choices" disabled={busy}>
-            <legend className="agents-sr">Who can use it</legend>
+            <legend className="mcp-sr-only">Who can use it</legend>
             <label className="druks-choice-card">
               <input type="radio" name="access" value="private" checked={draft.isPrivate} onChange={() => change({ isPrivate: true })} />
               <Lock aria-hidden="true" />
-              <span className="druks-choice-card__title">Only you</span>
+              <span className="druks-choice-card__title">Only {draft.ownerId === account.id ? 'you' : 'the owner'}</span>
               <span className="druks-choice-card__text">{draft.ownerId === account.id ? 'Only you and the admins can see it. It runs on your own Claude or ChatGPT plan.' : "Only the owner and the admins can see it. It runs on the owner's Claude or ChatGPT plan."}</span>
             </label>
             <label className="druks-choice-card">
@@ -484,28 +447,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
               {channelsQuery.isError && <span role="alert">Could not load Slack channels. <Button size="compact" onClick={() => void channelsQuery.refetch()}>Try again</Button></span>}
             </div>
           )}
-          {becomesPrivate && (
-            <div className="druks-callout druks-callout--warning agents-callout" role="status">
-              <TriangleAlert size={20} aria-hidden="true" />
-              <div>
-                <strong>What changes when only you can use it</strong>
-                {usageQuery.isPending && <p>Loading the accounts and schedules…</p>}
-                {usageQuery.isError && <p role="alert">Could not load the access warning. <Button size="compact" onClick={() => void usageQuery.refetch()}>Try again</Button></p>}
-                {usageQuery.data && (
-                  <ul>
-                    <li>{affectedAccounts.length ? <>{affectedAccounts.length} {affectedAccounts.length === 1 ? 'coworker who uses it loses' : 'coworkers who use it lose'} it, in Druks and in Slack. <span>({affectedAccounts.map((entry) => entry.username).join(', ')})</span></> : 'No other account has conversations or schedules with this agent.'}</li>
-                    {otherSchedules.map((schedule) => (
-                      <li key={schedule.id}>
-                        {schedule.account.username}'s {/^[0-9]+ [0-9]+ \* \* \*$/.test(schedule.cron) ? 'daily ' : ''}schedule with it stops. <span>({schedule.tool}, {schedule.cron})</span>
-                      </li>
-                    ))}
-                    {usageQuery.data.channelId && <li>In #{usageQuery.data.channelName}, @Druks answers as plain Druks again.</li>}
-                    <li>{billingQuery.error?.message ?? (billingQuery.data ? <>It runs on {billingQuery.data.account!.id === account.id ? 'your' : `${billingQuery.data.account!.username}'s`} {subscriptionPlan(billingQuery.data.providerLabel)} plan, not the shared key.</> : 'Checking who pays after this change…')}</li>
-                  </ul>
-                )}
-              </div>
-            </div>
-          )}
+          {becomesPrivate && <AccessWarning usage={usageQuery} billing={billingQuery} ownerId={draft.ownerId} account={account} />}
           {agent && (
             <div className="druks-field-group agents-field">
               <label htmlFor="agent-owner">Owner</label>
@@ -545,6 +487,112 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
   )
 }
 
+function DescribeJob({ job, inputRef, disabled, isFilling, onDescribe, onFill }: {
+  job: string; inputRef: RefObject<HTMLTextAreaElement | null>; disabled: boolean; isFilling: boolean
+  onDescribe: (job: string) => void; onFill: () => void
+}) {
+  const [, navigate] = useLocation()
+  const [copyOpen, setCopyOpen] = useState(false)
+  const copiesQuery = useQuery({ queryKey: ['agents'], queryFn: api.agents, enabled: copyOpen })
+  return (
+    <section className="druks-panel agents-section agents-describe" aria-labelledby="s-describe">
+      <div className="druks-section-header agents-section-head"><div><h2 id="s-describe">Describe the job</h2><p>Druks fills in the form below. You check it, try it, then save.</p></div></div>
+      <span className="druks-field"><textarea ref={inputRef} aria-labelledby="s-describe" rows={3} value={job} disabled={disabled} placeholder="For example: review our pull requests for security problems, and post what you find in #security." onChange={(event) => onDescribe(event.target.value)} /></span>
+      <div className="agents-describe-actions">
+        <Button variant="primary" size="compact" disabled={disabled || !job.trim()} onClick={onFill}><Sparkles size={16} aria-hidden="true" />{isFilling ? 'Filling in the form…' : 'Fill in the form'}</Button>
+        <span className="agents-examples">Or: {agentExamples.filter((example) => example.description !== job).map((example) => <Button key={example.label} size="compact" disabled={disabled} onClick={() => { onDescribe(example.description); inputRef.current!.focus() }}>{example.label}</Button>)}</span>
+        <button type="button" className="druks-action-link" disabled={disabled} onClick={() => setCopyOpen(!copyOpen)}>Copy an existing agent</button>
+      </div>
+      {copyOpen && <div className="druks-field-group">
+        <label htmlFor="agent-copy">Copy an existing agent</label>
+        {copiesQuery.isPending && <p role="status">Loading agents…</p>}
+        {copiesQuery.isError && <p role="alert">Could not load agents. <Button size="compact" onClick={() => void copiesQuery.refetch()}>Try again</Button></p>}
+        {copiesQuery.isSuccess && <Select id="agent-copy" value="" disabled={disabled} onChange={(event) => { if (event.target.value) navigate(`/agents/new?duplicate=${encodeURIComponent(event.target.value)}`) }}>
+          <option value="">{copiesQuery.data.length ? 'Choose an agent' : 'No agents to copy'}</option>
+          {copiesQuery.data.map((source) => <option key={source.id} value={source.id}>{source.name}</option>)}
+        </Select>}
+      </div>}
+    </section>
+  )
+}
+
+function InstructionDiff({ instructions, improved, disabled, onAccept, onDiscard }: {
+  instructions: string; improved: string; disabled: boolean
+  onAccept: () => void; onDiscard: () => void
+}) {
+  const lines = useMemo(() => {
+    if (improved === instructions) return []
+    const before = instructions.split('\n')
+    const after = improved.split('\n')
+    // shared[beforeIndex][afterIndex] counts the lines that the two texts keep in order from those lines on.
+    const shared = Array.from({ length: before.length + 1 }, () => new Array<number>(after.length + 1).fill(0))
+    for (let beforeIndex = before.length - 1; beforeIndex >= 0; beforeIndex -= 1) {
+      for (let afterIndex = after.length - 1; afterIndex >= 0; afterIndex -= 1) {
+        shared[beforeIndex]![afterIndex] = before[beforeIndex] === after[afterIndex]
+          ? shared[beforeIndex + 1]![afterIndex + 1]! + 1
+          : Math.max(shared[beforeIndex + 1]![afterIndex]!, shared[beforeIndex]![afterIndex + 1]!)
+      }
+    }
+    const changes: { prefix: string; text: string }[] = []
+    let beforeIndex = 0
+    let afterIndex = 0
+    while (beforeIndex < before.length || afterIndex < after.length) {
+      if (beforeIndex < before.length && afterIndex < after.length && before[beforeIndex] === after[afterIndex]) {
+        changes.push({ prefix: ' ', text: before[beforeIndex]! })
+        beforeIndex += 1
+        afterIndex += 1
+      } else if (beforeIndex < before.length && (afterIndex === after.length || shared[beforeIndex + 1]![afterIndex]! >= shared[beforeIndex]![afterIndex + 1]!)) {
+        changes.push({ prefix: '−', text: before[beforeIndex]! })
+        beforeIndex += 1
+      } else {
+        changes.push({ prefix: '+', text: after[afterIndex]! })
+        afterIndex += 1
+      }
+    }
+    return changes
+  }, [instructions, improved])
+  return (
+    <section className="agents-diff" aria-labelledby="instructions-diff-title">
+      <h3 id="instructions-diff-title">Review the changes</h3>
+      {lines.length ? <><p>− Removed lines. + Added lines.</p><pre tabIndex={0}>{lines.map((line) => `${line.prefix}${line.text}`).join('\n')}</pre></> : <p>No changes suggested.</p>}
+      <div className="agents-describe-actions"><Button disabled={disabled} onClick={onDiscard}>Discard changes</Button><Button variant="primary" disabled={disabled || !lines.length} onClick={onAccept}>Accept changes</Button></div>
+    </section>
+  )
+}
+
+function AccessWarning({ usage, billing, ownerId, account }: {
+  usage: UseQueryResult<AgentUsage>; billing: UseQueryResult<AgentBilling>; ownerId: string; account: Account
+}) {
+  const otherConversations = (usage.data?.conversations ?? []).filter((entry) => entry.account.id !== ownerId)
+  const otherSchedules = (usage.data?.schedules ?? []).filter((entry) => entry.account.id !== ownerId)
+  const affectedAccounts = [...new Map([...otherConversations, ...otherSchedules].map((entry) => [entry.account.id, entry.account])).values()]
+  return (
+    <div className="druks-callout druks-callout--warning agents-callout" role="status">
+      <TriangleAlert size={20} aria-hidden="true" />
+      <div>
+        <strong>What changes when only {ownerId === account.id ? 'you' : 'the owner'} can use it</strong>
+        {usage.isPending && <p>Loading the accounts and schedules…</p>}
+        {usage.isError && <p role="alert">Could not load the access warning. <Button size="compact" onClick={() => void usage.refetch()}>Try again</Button></p>}
+        {usage.data && (
+          <ul>
+            <li>{affectedAccounts.length ? <>{affectedAccounts.length} {affectedAccounts.length === 1 ? 'coworker who uses it loses' : 'coworkers who use it lose'} it, in Druks and in Slack. <span>({affectedAccounts.map((entry) => entry.username).join(', ')})</span></> : 'No other account has conversations or schedules with this agent.'}</li>
+            {otherSchedules.map((schedule) => {
+              const cadence = scheduleCadence(schedule.cron)
+              return (
+                <li key={schedule.id}>
+                  {schedule.account.username}'s {cadence.name && `${cadence.name} `}schedule with it stops. <span>({schedule.tool}, {cadence.description})</span>
+                </li>
+              )
+            })}
+            {usage.data.channelId && <li>In #{usage.data.channelName}, @Druks answers as plain Druks again.</li>}
+            <li>{billing.error?.message ?? (billing.data ? `It runs on ${payerLabel(billing.data, account.id)}, not the shared key.` : 'Checking who pays after this change…')}</li>
+          </ul>
+        )}
+      </div>
+    </div>
+  )
+}
+
 function SkillsDialog({ collections, chosen, name, onChange, onClose }: {
   collections: SkillCollection[]; chosen: string[]; name: string
   onChange: (skills: string[]) => void; onClose: () => void
@@ -564,7 +612,7 @@ function SkillsDialog({ collections, chosen, name, onChange, onClose }: {
     }
   }, [chosen])
   const skills = collections.flatMap((collection) => collection.skills).filter((skill) => skill.enabled)
-  const chosenSkills = chosen.map((name) => skills.find((skill) => skill.name === name) ?? { name, description: 'Not enabled in Settings → Skills. Remove it to save.' })
+  const chosenSkills = chosen.map((name) => skills.find((skill) => skill.name === name) ?? { name, description: SKILL_NOT_ENABLED })
   const groups = [
     { id: 'chosen', name: 'Chosen', skills: chosenSkills },
     ...collections.map((collection) => ({

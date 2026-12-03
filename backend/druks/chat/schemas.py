@@ -107,7 +107,7 @@ class ConversationDetailResponse(ConversationResponse):
             **ConversationResponse.model_validate(conversation).model_dump(),
             deleted_at=conversation.deleted_at,
             cost_usd=conversation.cost_usd,
-            messages=[] if conversation.deleted_at else conversation.messages,
+            messages=conversation.messages if conversation.is_active else [],
         )
 
 

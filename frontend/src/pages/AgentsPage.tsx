@@ -11,9 +11,9 @@ import { Menu } from '../components/Menu'
 import { Page } from '../components/Page'
 import { PageHeading } from '../components/PageHeading'
 import { RelTime } from '../components/RelTime'
-import { agentExamples } from '../lib/agents'
+import { agentExamples, canEditAgent } from '../lib/agents'
 import { initials, money } from '../lib/format'
-import { harnessLabel, subscriptionPlan } from '../lib/harnessDisplay'
+import { harnessLabel, payerLabel } from '../lib/harnessDisplay'
 import '../agents.css'
 
 export function AgentsPage({ account }: { account: Account }) {
@@ -88,11 +88,11 @@ export function AgentsPage({ account }: { account: Account }) {
                         {agent.isPrivate ? 'Only you' : 'Everyone'}
                       </span>
                     ) : (
-                      <span className="agents-person"><span className="agents-narrow-only">Owner</span><i aria-hidden="true">{initials(agent.owner.username)}</i><span>{agent.owner.username}</span></span>
+                      <span className="agents-person"><span className="agents-narrow-only">Owner</span><span className="druks-avatar druks-avatar--small" aria-hidden="true">{initials(agent.owner.username)}</span><span>{agent.owner.username}</span></span>
                     )}
                     {agent.channelName && <small>Answers in #{agent.channelName}</small>}
                     {agent.isPrivate && agent.billing && (
-                      <small>Runs on your {subscriptionPlan(agent.billing.providerLabel)} plan</small>
+                      <small>Runs on {payerLabel(agent.billing, account.id)}</small>
                     )}
                   </div>
                   <div className="agents-cell">
@@ -107,7 +107,7 @@ export function AgentsPage({ account }: { account: Account }) {
                   {menu?.agent.id === agent.id && (
                     <Menu anchor={menu.anchor} onClose={closeMenu} className="agents-menu">
                       <Link className="druks-button druks-button--quiet" href={`/agents/new?duplicate=${encodeURIComponent(agent.id)}`} onClick={closeMenu}>Duplicate</Link>
-                      {(account.role === 'admin' || agent.ownerId === account.id) && <>
+                      {canEditAgent(account, agent) && <>
                         <Link className="druks-button druks-button--quiet" href={`/agents/${agent.id}/edit`} onClick={closeMenu}>Edit</Link>
                         <Button variant="danger" onClick={() => { closeMenu(); setDeleting(agent) }}>Delete</Button>
                       </>}

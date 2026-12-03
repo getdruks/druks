@@ -11,14 +11,14 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from druks.accounts.models import Account
 from druks.chat.models import Conversation
-from druks.core.models import Uuid7Pk
+from druks.core.models import SoftDelete, Uuid7Pk
 from druks.exceptions import ValidationError
 from druks.models import Base
 
 from .constants import SCHEDULE_NAME_PREFIX
 
 
-class Schedule(Base, Uuid7Pk):
+class Schedule(Base, Uuid7Pk, SoftDelete):
     """A tool call that a person asked an agent to make on a cron. DBOS fires each due
     time, and Druks makes the call as the person, from the schedule's conversation."""
 
@@ -34,18 +34,12 @@ class Schedule(Base, Uuid7Pk):
     )
     # Where the runs that its calls start report: the chat where the person asked, or
     # the internal conversation of a room.
-    conversation: Mapped[Conversation] = relationship(
-        lazy="joined",
-        primaryjoin=(
-            "and_(Schedule.conversation_id == Conversation.id, Conversation.deleted_at.is_(None))"
-        ),
-    )
+    conversation: Mapped[Conversation] = relationship(lazy="joined")
     # The tool's name and arguments, as the agent calls it.
     tool: Mapped[str]
     arguments: Mapped[dict] = mapped_column(JSONB)
     # A cron in the account's timezone.
     cron: Mapped[str]
-    deleted_at: Mapped[datetime | None]
     created_at: Mapped[datetime] = mapped_column(default=Base.utc_now)
 
     @classmethod
@@ -53,8 +47,8 @@ class Schedule(Base, Uuid7Pk):
         return await session.scalar(
             select(cls).where(
                 cls.id == schedule_id,
-                cls.deleted_at.is_(None),
-                cls.conversation.has(Conversation.deleted_at.is_(None)),
+                cls.is_active,
+                cls.conversation.has(Conversation.is_active),
             )
         )
 
@@ -124,8 +118,8 @@ class Schedule(Base, Uuid7Pk):
             select(cls)
             .where(
                 cls.account_id == account_id,
-                cls.deleted_at.is_(None),
-                cls.conversation.has(Conversation.deleted_at.is_(None)),
+                cls.is_active,
+                cls.conversation.has(Conversation.is_active),
             )
             .order_by(cls.created_at.desc(), cls.id.desc())
         )
@@ -140,8 +134,8 @@ class Schedule(Base, Uuid7Pk):
         statement = select(cls).where(
             cls.id == schedule_id,
             cls.account_id == account_id,
-            cls.deleted_at.is_(None),
-            cls.conversation.has(Conversation.deleted_at.is_(None)),
+            cls.is_active,
+            cls.conversation.has(Conversation.is_active),
         )
         if for_update:
             statement = statement.with_for_update(of=cls)
@@ -156,8 +150,8 @@ class Schedule(Base, Uuid7Pk):
                 .join(Conversation, Conversation.id == cls.conversation_id)
                 .where(
                     Conversation.agent_id == agent_id,
-                    Conversation.deleted_at.is_(None),
-                    cls.deleted_at.is_(None),
+                    Conversation.is_active,
+                    cls.is_active,
                 )
                 .order_by(cls.created_at.desc(), cls.id.desc())
             )

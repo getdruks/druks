@@ -1,9 +1,9 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Router } from 'wouter'
 
-import { api } from '../api/client'
+import { api, ApiError } from '../api/client'
 import type { Account, AgentListEntry, AgentSchedule, RunSummary } from '../api/types'
 import { UserPreferencesProvider } from '../lib/preferences'
 import { AgentPage } from './AgentPage'
@@ -51,11 +51,21 @@ describe('AgentPage', () => {
   it('removes a deleted agent from an already open page', async () => {
     const client = mount()
     await screen.findByRole('heading', { name: agent.name })
-    vi.mocked(api.agent).mockRejectedValue(new Error('Agent not found.'))
+    vi.mocked(api.agent).mockRejectedValue(new ApiError('Agent not found.', 404, null))
     await client.invalidateQueries({ queryKey: ['agents', agent.id] })
     expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'Agent not found. Try again')
     expect(screen.queryByRole('heading', { name: agent.name })).toBeNull()
     expect(screen.queryByRole('link', { name: 'Chat' })).toBeNull()
+  })
+
+  it('keeps the page and says so when a refresh of the agent fails', async () => {
+    const client = mount()
+    await screen.findByRole('heading', { name: agent.name })
+    vi.mocked(api.agent).mockRejectedValue(new Error('Server error'))
+    await client.invalidateQueries({ queryKey: ['agents', agent.id] })
+    expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'Could not refresh this agent. Server error Try again')
+    expect(screen.getByRole('heading', { name: agent.name })).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Chat' })).toBeTruthy()
   })
 
   it('shows the owner header and setup, with Chat and a Delete menu', async () => {
@@ -74,13 +84,15 @@ describe('AgentPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Delete agent' }))
     await waitFor(() => expect(remove).toHaveBeenCalledWith(agent.id))
     await waitFor(() => expect(window.location.pathname).toBe('/agents'))
+    expect(api.agent).toHaveBeenCalledTimes(1)
   })
 
   it('loads older runs in place and shows a waiting run beyond the first page', async () => {
     const old = { ...run('old'), state: 'parked' as const, inputRequest: { presentation: 'in_app' as const, label: 'Open a fix?' } }
     const first = Array.from({ length: 5 }, (_, index) => run(String(index)))
     first[0] = { ...first[0]!, source: 'slack', room: '#security' }
-    first[1] = { ...first[1]!, scheduleId: 'sweep', scheduleCron: '0 9 * * 1', state: 'scheduled' }
+    first[1] = { ...first[1]!, scheduleId: 'sweep', scheduleCron: '0 9 * * 1', state: 'scheduled', createdAt: new Date(Date.now() - 2 * 86_400_000).toISOString() }
+    first[2] = { ...first[2]!, scheduleId: 'sweep', scheduleCron: '0 9 * * 1' }
     vi.mocked(api.agentRuns).mockImplementation(async (_id, before) => before ? { runs: [old], nextCursor: null } : { runs: first, nextCursor: '4' })
     vi.mocked(api.agentWaiting).mockResolvedValue([old])
     mount(member)
@@ -89,7 +101,8 @@ describe('AgentPage', () => {
     expect(screen.queryByRole('link', { name: 'Review old' })).toBeNull()
     expect(await screen.findByText(/asked by you in #security/)).toBeTruthy()
     expect(screen.getByText(/Queued · on its Monday schedule/)).toBeTruthy()
-    expect(screen.getByText(/Friday \d\d:00/)).toBeTruthy()
+    expect(screen.getByText(/^\w+day \d\d:\d\d$/)).toBeTruthy()
+    expect(screen.getByText(/^(Nov 20 \d\d:00|2026-11-20)$/)).toBeTruthy()
     expect(screen.queryByRole('main')).toBeNull()
     expect(screen.getByRole('region', { name: 'Recent runs' }).compareDocumentPosition(screen.getByRole('complementary')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Show more' }))
@@ -133,6 +146,19 @@ describe('AgentPage', () => {
     await waitFor(() => expect(screen.getByRole('switch')).toHaveProperty('checked', true))
     fireEvent.click(screen.getByRole('button', { name: 'Delete the schedule Sweep the dependencies' }))
     await waitFor(() => expect(stop).toHaveBeenCalledWith('sweep'))
+  })
+
+  it('keeps a schedule switch disabled until its new state loads', async () => {
+    let finishRead!: (schedules: AgentSchedule[]) => void
+    vi.spyOn(api, 'setScheduleEnabled').mockResolvedValue({ isEnabled: false })
+    mount()
+    const toggle = await screen.findByRole('switch')
+    vi.mocked(api.agentSchedules).mockReturnValue(new Promise((resolve) => { finishRead = resolve }))
+    fireEvent.click(toggle)
+    await waitFor(() => expect(api.agentSchedules).toHaveBeenCalledTimes(2))
+    expect(screen.getByRole('switch')).toHaveProperty('disabled', true)
+    await act(async () => { finishRead([{ ...schedule, isEnabled: false, nextRunAt: null }]) })
+    await waitFor(() => expect(screen.getByRole('switch')).toHaveProperty('disabled', false))
   })
 
   it('disables Chat with a reason when an admin opens another owner’s private agent', async () => {

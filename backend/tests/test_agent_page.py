@@ -16,13 +16,13 @@ from druks.chat.enums import ConversationKind, ConversationSource
 from druks.chat.models import Conversation
 from druks.core.apis.slack import SlackClient
 from druks.durable.reads import list_subject_timeline
+from druks.exceptions import ValidationError
 from druks.redis import get_client
 from druks.schedules.constants import SCHEDULE_HEADER
 from druks.schedules.models import Schedule
 from druks.services.exceptions import ServiceNotConnectedError
 from druks.teams.models import Team
 from druks.testing import seed_run
-from fastapi import HTTPException
 
 
 @pytest.fixture
@@ -208,9 +208,8 @@ async def test_slack_validation_is_live_while_agent_displays_cache_channel_names
 
     channels.return_value = [{"id": "C2", "name": "support"}]
     await check_channel("C2")
-    with pytest.raises(HTTPException) as refused:
+    with pytest.raises(ValidationError, match="The bot is not in C1"):
         await check_channel("C1")
-    assert refused.value.status_code == 422
     assert await SlackChannel.list_conversation_rooms([conversation]) == {
         conversation.id: "#security"
     }

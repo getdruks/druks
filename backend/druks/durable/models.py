@@ -24,7 +24,6 @@ from sqlalchemy.orm import Mapped, column_property, mapped_column, relationship,
 
 from druks.accounts.models import Account
 from druks.chat.constants import POST_CANCEL_WORKFLOW
-from druks.chat.enums import ConversationKind
 from druks.core.models import Uuid7Pk
 from druks.database import get_session
 from druks.durable.constants import NOTIFICATIONS_QUEUE, RUN_QUEUE, TASK_QUEUE
@@ -226,6 +225,18 @@ class Run(Base):
             stmt = stmt.options(selectinload(cls.agent_calls))
         return list(await session.scalars(stmt))
 
+    @staticmethod
+    async def list_inputs(run_ids: Sequence[str]) -> dict[str, dict]:
+        """The input that each run started with, by run id."""
+        inputs = {}
+        if run_ids:
+            workflows = await DBOS.list_workflows_async(
+                workflow_ids=list(run_ids), load_input=True, load_output=False
+            )
+            # A run's workflow takes the subject, then the input.
+            inputs = {workflow.workflow_id: workflow.input["args"][1] for workflow in workflows}
+        return inputs
+
     @classmethod
     async def list_stale_parked(cls, session: AsyncSession) -> list["Run"]:
         """The runs that are still parked one hour after their ask expired. A worker
@@ -279,8 +290,7 @@ class Run(Base):
             .join(Conversation, Conversation.id == cls.conversation_id)
             .where(
                 Conversation.agent_id == agent_id,
-                Conversation.deleted_at.is_(None),
-                Conversation.kind != ConversationKind.PREVIEW,
+                Conversation.is_active,
                 cls.kind.in_(kinds),
             )
             .order_by(cls.created_at.desc(), cls.id.desc())
@@ -571,8 +581,16 @@ class Run(Base):
         return
 
     async def cancel(
-        self, *, failure: str | None = None, from_conversation_id: str | None = None
+        self,
+        *,
+        failure: str | None = None,
+        from_conversation_id: str | None = None,
+        is_operator_stop: bool = False,
     ) -> None:
+        """Cancel the run with ``failure`` as its reason. An operator stop is also
+        recorded on the run's subject."""
+        # The flush below expires this computed column.
+        key = self.subject_key if is_operator_stop else None
         # A parked run's question ends with it, so the question's messages close.
         if self.input_gate:
             await self.close_park_notifications()
@@ -617,6 +635,17 @@ class Run(Base):
                 kind=self.kind,
                 failure=failure,
             )
+            if is_operator_stop:
+                await Event.emit(
+                    self.session,
+                    type=WorkflowEvent.CANCELLED,
+                    subject=subject,
+                    key=key,
+                    run=self.id,
+                    kind=self.kind,
+                    facts={"failure": failure},
+                    app=self.workflow.app if self.workflow else None,
+                )
 
     async def retry(self) -> str:
         steps = await DBOS.list_workflow_steps_async(self.id)
@@ -881,49 +910,6 @@ class AgentCall(Base, Uuid7Pk):
     async def get_cost_for_run(cls, session: AsyncSession, run_id: str) -> float:
         stmt = select(func.sum(cls.cost_usd)).where(cls.run_id == run_id)
         return await session.scalar(stmt) or 0.0
-
-    @classmethod
-    async def list_agent_costs(
-        cls,
-        session: AsyncSession,
-        agent_ids: Sequence[str],
-        *,
-        kinds: Sequence[str],
-        since: datetime,
-    ) -> dict[str, float]:
-        """Each agent's chat and run cost since ``since``. Runs must match ``kinds``."""
-        # The chat models import the durable package, so this import cannot be at the top.
-        from druks.chat.models import Conversation, Message  # noqa: PLC0415
-
-        runs = (
-            select(Conversation.agent_id, func.coalesce(func.sum(cls.cost_usd), 0.0))
-            .join(Run, Run.id == cls.run_id)
-            .join(Conversation, Conversation.id == Run.conversation_id)
-            .where(
-                Conversation.agent_id.in_(agent_ids),
-                Conversation.deleted_at.is_(None),
-                Conversation.kind != ConversationKind.PREVIEW,
-                Run.kind.in_(kinds),
-                Run.created_at >= since,
-            )
-            .group_by(Conversation.agent_id)
-        )
-        turns = (
-            select(Conversation.agent_id, func.coalesce(func.sum(Message.cost_usd), 0.0))
-            .join(Message, Message.conversation_id == Conversation.id)
-            .where(
-                Conversation.agent_id.in_(agent_ids),
-                Conversation.deleted_at.is_(None),
-                Conversation.kind != ConversationKind.PREVIEW,
-                Message.created_at >= since,
-            )
-            .group_by(Conversation.agent_id)
-        )
-        costs = dict.fromkeys(agent_ids, 0.0)
-        for statement in (runs, turns):
-            for agent_id, cost in await session.execute(statement):
-                costs[agent_id] += cost
-        return costs
 
     @classmethod
     async def list_for_run(cls, session: AsyncSession, run_id: str) -> list["AgentCall"]:

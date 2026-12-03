@@ -151,6 +151,7 @@ Only **Create agent** or **Save changes** saves the form, with the usual validat
 
 **Try it** beside New agent and Edit runs a real chat with the form's current
 instructions, skills, model, and access. It saves no change to the agent.
+Druks keeps the form as a draft agent. No list of agents shows a draft.
 It runs as you, in a sandbox for you and this draft, apart from your other chats.
 The panel says who pays and shows the cost of its chat turns as they run.
 There is no cost cap. Send one message at a time; the next message uses your edits.
@@ -259,7 +260,8 @@ loads older runs on this page.
 The page also shows [schedules](#schedules), folded agent instructions, a Slack
 handle to copy, and Setup with the model, who pays, the skills, and the owner. **Show all**
 opens the full instructions. A failed run or schedule read leaves the rest
-of the page available and offers a retry.
+of the page available and offers a retry. A failed refresh of the agent keeps
+the page and offers a retry. The page closes when the agent no longer exists.
 
 ## Find and pin conversations
 

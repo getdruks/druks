@@ -55,7 +55,7 @@ async def send_notification(notification_id: str) -> None:
             channel, conversation = await get_channel(session, notification)
             # An account that reads the channel nowhere gets no message: the bell has the
             # notification.
-            if channel and not (conversation and conversation.deleted_at):
+            if channel and (not conversation or conversation.is_active):
                 message_id = await channel.post_buttons(
                     session, conversation=conversation, notification=notification
                 )
@@ -103,7 +103,7 @@ async def send_status(notification_id: str) -> None:
         if (
             channel
             and channel.has_editable_status
-            and (status.message_id or not (conversation and conversation.deleted_at))
+            and (status.message_id or not conversation or conversation.is_active)
         ):
             stack = await status.draw(await session.get(Run, status.run_id))
             if message_id := await channel.show_status(

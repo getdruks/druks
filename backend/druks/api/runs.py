@@ -22,10 +22,9 @@ from druks.api.schemas import (
     RunDetailResponse,
 )
 from druks.chat.models import Conversation
-from druks.durable.enums import RunState, WorkflowEvent
+from druks.durable.enums import RunState
 from druks.durable.models import Run
 from druks.durable.reads import get_run_response
-from druks.events.models import Event
 from druks.notifications.exceptions import AnswerNotAllowedError, InvalidChoiceError
 from druks.notifications.services import validate_in_app_answer
 from druks.sandbox.models import IssuedSandboxSecret
@@ -121,21 +120,11 @@ async def cancel_run(
         return CancelRunResponse(run=run.id, result="already_cancelled")
     if not run.is_active:
         raise RunNotActive(run_id)
-    subject = await run.get_subject()
-    # cancel() flushes the run and expires this computed column, so read it first.
-    key = run.subject_key
-    await run.cancel(failure=reason, from_conversation_id=current_conversation_id.get())
-    if subject:
-        await Event.emit(
-            session,
-            type=WorkflowEvent.CANCELLED,
-            subject=subject,
-            key=key,
-            run=run.id,
-            kind=run.kind,
-            facts={"failure": reason},
-            app=run.app,
-        )
+    await run.cancel(
+        failure=reason,
+        from_conversation_id=current_conversation_id.get(),
+        is_operator_stop=True,
+    )
     return CancelRunResponse(run=run.id, result="cancelled")
 
 

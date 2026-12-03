@@ -414,10 +414,16 @@ async def test_a_deleted_chats_last_turn_keeps_its_cost(druks_db, agent_and_owne
     message.state = MessageState.DELIVERED
     await agent.delete()
     await druks_db.commit()
-    bridge = Mock(reply=AsyncMock(return_value=("A partial reply", [], 0.42)))
+    bridge = Mock(reply=AsyncMock(return_value=("A partial reply", [])))
     send = AsyncMock()
     monkeypatch.setattr(service, "send_assistant_message", send)
-    await service.finish_turn(druks_db, conversation, message, bridge, {"status": "cancelled"})
+    await service.finish_turn(
+        druks_db,
+        conversation,
+        message,
+        bridge,
+        {"status": "cancelled", "cost": 0.42, "costBefore": 0, "usage": {}},
+    )
     assert message.cost_usd == 0.42
     assert message.state == MessageState.CANCELLED
     assert len(list(await druks_db.scalars(select(Message)))) == 1

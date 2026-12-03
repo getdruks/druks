@@ -181,7 +181,7 @@ class CallsEvents(Webhook):
             Conversation.connection_id == self.conversation.connection_id,
             Conversation.user_id == self.conversation.user_id,
             Conversation.id != self.conversation.id,
-            Conversation.deleted_at.is_(None),
+            Conversation.is_active,
         )
 
     async def list_earlier_lines(self, session: AsyncSession) -> list[dict]:
