@@ -1214,8 +1214,13 @@ no `druks.toml` key.
 
 `[sandbox].provider` accepts each Drukbox provider name. `docker` selects the
 local install shape, `exe` selects the exe.dev + tailnet shape, and every other
-name selects the generic remote shape. Provider-specific credentials and host
-options live in `[sandbox.<provider>]`. Drukbox interprets them. See
+name selects the generic remote shape. Druks creates each box, each rig, and
+each sandbox template on this provider, except a sandbox that names its own.
+The browser runs on `docker`. Druks does not reuse a template built on another
+provider, so run `druks sandboxes build` after the provider changes. With no
+value, Drukbox uses its default provider, and Druks does not check which
+provider built a template. Provider-specific credentials and host options
+live in `[sandbox.<provider>]`. Drukbox interprets them. See
 [deployment](deployment.md) or [full local setup](full-local.md) for the
 topology.
 

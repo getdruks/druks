@@ -228,6 +228,29 @@ async def test_drukbox_passes_when_unconfigured(tmp_path: Path) -> None:
 _SANDBOX = {"service_url": "https://sb.test", "service_token": "t"}
 
 
+@pytest.mark.parametrize(
+    ("provider", "detail"),
+    [
+        ("", "exe ok"),
+        ("exe", "exe ok"),
+        ("docker", "exe ok; boxes run on docker, from [sandbox].provider"),
+    ],
+)
+async def test_drukbox_names_the_provider_that_druks_toml_sends_boxes_to(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str, detail: str
+) -> None:
+    api = SimpleNamespace(
+        doctor=AsyncMock(return_value=SimpleNamespace(ok=True, active_provider="exe")),
+        aclose=AsyncMock(),
+    )
+    monkeypatch.setattr(doctor, "SandboxAPI", lambda **kwargs: api)
+    settings = make_settings(tmp_path, sandbox={**_SANDBOX, "provider": provider})
+
+    result = await doctor.check_drukbox(settings)
+
+    assert (result.ok, result.detail) == (True, detail)
+
+
 async def test_declared_sandboxes_pass_when_none_are_declared(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -259,7 +282,9 @@ async def test_declared_sandboxes_skip_the_browser_when_no_app_declares_a_sessio
 
     await doctor.check_declared_sandboxes(settings)
 
-    lookup.assert_awaited_once_with(setup_script_hash=Bridge.sandbox.setup_script_hash)
+    lookup.assert_awaited_once_with(
+        provider=Bridge.sandbox.provider, setup_script_hash=Bridge.sandbox.setup_script_hash
+    )
 
 
 @pytest.mark.parametrize(
@@ -277,7 +302,7 @@ async def test_declared_sandboxes_report_template_status(
     ok: bool,
     pending: bool,
 ) -> None:
-    declared = {"requirements-1": SimpleNamespace(setup="sandboxes/setup.sh")}
+    declared = {"requirements-1": SimpleNamespace(setup="sandboxes/setup.sh", provider="docker")}
     lookup = AsyncMock(return_value=SimpleNamespace(status=status))
     monkeypatch.setattr(doctor, "get_declared_sandboxes", lambda extra: declared)
     monkeypatch.setattr(
@@ -289,7 +314,7 @@ async def test_declared_sandboxes_report_template_status(
 
     results = await doctor.check_declared_sandboxes(settings)
 
-    lookup.assert_awaited_once_with(setup_script_hash="requirements-1")
+    lookup.assert_awaited_once_with(provider="docker", setup_script_hash="requirements-1")
     assert len(results) == 1
     assert results[0].ok is ok
     assert results[0].pending is pending
@@ -305,7 +330,9 @@ async def test_declared_sandboxes_report_missing_template(
     monkeypatch.setattr(
         doctor,
         "get_declared_sandboxes",
-        lambda extra: {"requirements-1": SimpleNamespace(setup="sandboxes/setup.sh")},
+        lambda extra: {
+            "requirements-1": SimpleNamespace(setup="sandboxes/setup.sh", provider=None)
+        },
     )
     monkeypatch.setattr(
         doctor,

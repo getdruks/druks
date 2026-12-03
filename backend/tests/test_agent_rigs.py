@@ -16,7 +16,9 @@ from druks.sandbox.rigs import AgentRig
 from druks.secrets.models import VaultSecret
 from druks.testing import configure_app_for_test, make_settings
 
-SANDBOX = Sandbox(setup="setup.sh", script="apt-get install -y redis", cpu=8, memory_gb=16)
+SANDBOX = Sandbox(
+    setup="setup.sh", script="apt-get install -y redis", provider="docker", cpu=8, memory_gb=16
+)
 
 
 class FakeHost:
@@ -136,6 +138,8 @@ async def test_the_tool_makes_one_rig_for_the_run_and_binds_the_call_s_box(
     assert first.json()["host"] == "rig"
     [made] = drukbox.provisioned
     assert (made["template"], made["cpu"], made["memory_gb"]) == ("template-1", 8, 16)
+    # The rig boots where its template was built.
+    assert made["provider"] == "docker"
     # The tool answers in the time limit of the agent's CLI. It waits for no free machine.
     assert (made["idempotency_key"], made["wait_seconds"]) == ("run-1:rig", 0)
     assert drukbox.bound == [("box-1", "rig-1"), ("box-1", "rig-1")]

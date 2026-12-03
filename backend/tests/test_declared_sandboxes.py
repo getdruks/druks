@@ -10,6 +10,7 @@ import pytest
 from druks.apps import App
 from druks.browser.sessions import BrowserSession
 from druks.exceptions import ObjectNotFound
+from druks.sandbox import client as client_module
 from druks.sandbox import datastructures, templates
 from druks.sandbox.client import Client
 from druks.sandbox.constants import WORKFLOW_HOST_LEASE_SECONDS
@@ -212,7 +213,7 @@ async def test_prepare_sandbox_templates_waits_for_each_build_and_reports_a_fail
 
     assert sleep.await_count == 2
     get_template.assert_awaited_with(
-        base_image="base", setup_script_hash=hashlib.sha256(b"setup").hexdigest()
+        provider=None, base_image="base", setup_script_hash=hashlib.sha256(b"setup").hexdigest()
     )
 
 
@@ -234,7 +235,7 @@ async def test_get_template_id_uses_available_template(monkeypatch):
 
     assert await templates.get_template_id(sandbox) == "template-1"
     get_template.assert_awaited_once_with(
-        base_image="base", setup_script_hash=hashlib.sha256(b"setup").hexdigest()
+        provider=None, base_image="base", setup_script_hash=hashlib.sha256(b"setup").hexdigest()
     )
 
 
@@ -330,7 +331,7 @@ async def test_get_template_id_rejects_failed_template(monkeypatch):
 
 
 async def test_warm_lease_uses_workflow_template(monkeypatch):
-    sandbox = Sandbox(setup="sandboxes/setup.sh")
+    sandbox = Sandbox(setup="sandboxes/setup.sh", provider="docker")
     host = SimpleNamespace(
         id="host-1",
         expires_at=datetime.now(UTC) + timedelta(hours=1),
@@ -359,6 +360,7 @@ async def test_warm_lease_uses_workflow_template(monkeypatch):
     resolve.assert_awaited_once_with(sandbox)
     provision.assert_awaited_once_with(
         idempotency_key="run-1:workflow",
+        provider="docker",
         secrets={},
         template="template-1",
         identity=None,
@@ -399,6 +401,7 @@ async def test_ephemeral_lease_uses_workflow_template_and_env(monkeypatch):
     assert calls == [
         {
             "idempotency_key": "run-1:summarize",
+            "provider": None,
             "secrets": {},
             "template": "template-1",
             "identity": None,
@@ -436,14 +439,50 @@ async def test_client_template_primitives_use_sdk_contract(monkeypatch):
         )
         is created
     )
-    assert await client.get_template(base_image="base", setup_script_hash="hash-1") is listed
-    assert await client.get_template(setup_script_hash="hash-1") is other_base
+    assert (
+        await client.get_template(provider=None, base_image="base", setup_script_hash="hash-1")
+        is listed
+    )
+    assert await client.get_template(provider=None, setup_script_hash="hash-1") is other_base
     with pytest.raises(TemplateNotFound):
-        await client.get_template(setup_script_hash="hash-2")
+        await client.get_template(provider=None, setup_script_hash="hash-2")
     api.create_template.assert_awaited_once_with(
         setup_script="setup", provider=None, base_image="base", label="notes"
     )
     assert api.aclose.await_count == 4
+
+
+async def test_client_templates_run_on_the_installation_provider(monkeypatch):
+    on_docker = SimpleNamespace(
+        id="template-docker", provider="docker", setup_script_hash="hash-1", base_image="base"
+    )
+    on_exe = SimpleNamespace(
+        id="template-exe", provider="exe", setup_script_hash="hash-1", base_image="base"
+    )
+    api = SimpleNamespace(
+        create_template=AsyncMock(),
+        list_templates=AsyncMock(return_value=[on_docker, on_exe]),
+        aclose=AsyncMock(),
+    )
+    monkeypatch.setattr(Client, "_api", lambda self: api)
+    monkeypatch.setattr(
+        client_module,
+        "get_settings",
+        lambda: SimpleNamespace(sandbox=SimpleNamespace(provider="exe")),
+    )
+    client = Client()
+
+    assert await client.get_template(provider=None, setup_script_hash="hash-1") is on_exe
+    assert await client.get_template(provider="docker", setup_script_hash="hash-1") is on_docker
+    await client.create_template(setup_script="setup", provider=None, base_image=None, label="a")
+    await client.create_template(
+        setup_script="setup", provider="docker", base_image=None, label="b"
+    )
+
+    assert [call.kwargs["provider"] for call in api.create_template.await_args_list] == [
+        "exe",
+        "docker",
+    ]
 
 
 @pytest.mark.parametrize("status", ["available", "failed"])

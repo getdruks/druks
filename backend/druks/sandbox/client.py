@@ -126,7 +126,7 @@ class Client:
                             idempotency_key=key,
                             image=image or None,
                             memory_gb=memory_gb,
-                            provider=provider,
+                            provider=provider or settings.sandbox.provider or None,
                             secrets=secrets,
                             template=template,
                         )
@@ -196,19 +196,25 @@ class Client:
         try:
             return await api.create_template(
                 setup_script=setup_script,
-                provider=provider,
+                provider=provider or get_settings().sandbox.provider or None,
                 base_image=base_image,
                 label=label,
             )
         finally:
             await api.aclose()
 
-    async def get_template(self, *, base_image: str = "", setup_script_hash: str):
+    async def get_template(
+        self, *, provider: str | None, base_image: str = "", setup_script_hash: str
+    ):
+        provider = provider or get_settings().sandbox.provider
         api = self._api()
         try:
             for template in await api.list_templates():
-                if template.setup_script_hash == setup_script_hash and (
-                    not base_image or template.base_image == base_image
+                # A template built on another provider does not boot on this one.
+                if (
+                    template.setup_script_hash == setup_script_hash
+                    and (not provider or template.provider == provider)
+                    and (not base_image or template.base_image == base_image)
                 ):
                     return template
         finally:

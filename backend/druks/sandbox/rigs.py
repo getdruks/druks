@@ -36,6 +36,8 @@ class AgentRig:
     memory_gb: int | None
     env: dict[str, str]
     lease_seconds: int
+    # The provider of the rig's template. None is the installation's provider.
+    provider: str | None = None
     # The image of the rig and the box of the call that can use the rig.
     template: str = ""
     host_id: str = ""
@@ -78,6 +80,7 @@ class AgentRig:
             memory_gb=sandbox.memory_gb,
             env=sandbox.env,
             lease_seconds=lease_seconds,
+            provider=sandbox.provider,
         )
         if is_allowed:
             rig.template = (await sandbox.build(label=sandbox.setup)).id
@@ -121,6 +124,7 @@ class AgentRig:
                 # waits for no free machine.
                 host = await sandbox_client.provision(
                     idempotency_key=provisioning_key(self.run_id, "rig"),
+                    provider=self.provider,
                     template=self.template,
                     lease_seconds=self.lease_seconds,
                     cpu=self.cpu,
