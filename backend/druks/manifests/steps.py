@@ -15,7 +15,7 @@ import jinja2
 import pydantic
 from fastapi import HTTPException
 from pydantic_core import to_json, to_jsonable_python
-from sqlalchemy import select, update
+from sqlalchemy import delete, insert, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -66,10 +66,10 @@ def declare_steps(
     ``instruction`` step itself, between the two ``@step`` methods of that step, because
     a call inside a ``@step`` does not wait for quota. Each answer of a step stays in
     the run, and a later step reads it as ``workflow.<name>``. After a step that wrote
-    fields of the record, the body records a feed line with their names. After a step
-    that its ``needs`` skipped, the body records a feed line with the name of the step,
-    and the run has no answer of that step. The body returns the outputs of the
-    workflow that the run wrote."""
+    fields of the record, or saved rows that the record lists, the body records a feed
+    line with their names. After a step that its ``needs`` skipped, the body records a
+    feed line with the name of the step, and the run has no answer of that step. The
+    body returns the outputs of the workflow that the run wrote."""
     record = records[workflow.record] if workflow.record else None
     columns = [
         field
@@ -164,7 +164,7 @@ def declare_steps(
             if workflow_step.secrets:
                 raise FatalError(f"{failure} Druks cannot run a step with 'secrets' yet.")
             if workflow_step.instruction:
-                answer = None
+                result = None
                 given = await getattr(self, f"{attribute}.read")(values)
                 if given:
                     # A Workflow file has no app, and its name is its kind.
@@ -172,21 +172,19 @@ def declare_steps(
                         f"{self.app or self.kind}.{workflow_step.instruction}"
                     )
                     agent_answer = await instruction(step=workflow_step.name, **given)
-                    answer = await getattr(self, f"{attribute}.write")(given, agent_answer)
+                    result = await getattr(self, f"{attribute}.write")(given, agent_answer)
             else:
-                answer = await getattr(self, attribute)(values)
-            # A step with no outputs answers {}. Only a skipped step answers None.
-            # ast-grep-ignore: rule-2
-            if answer is None:
-                await self.announce("step.skipped", summary=workflow_step.name)
-            else:
-                values |= answer
-                written |= answer
-                fields = [name for name in answer if name in column_names]
-                if fields:
+                result = await getattr(self, attribute)(values)
+            if result:
+                values |= result["answer"]
+                written |= result["answer"]
+                if result["written"]:
                     await self.announce(
-                        "fields.written", summary=f"{workflow_step.name}: {', '.join(fields)}"
+                        "fields.written",
+                        summary=f"{workflow_step.name}: {', '.join(result['written'])}",
                     )
+            else:
+                await self.announce("step.skipped", summary=workflow_step.name)
         return {
             output.name: written[output.name]
             for output in workflow.outputs
@@ -231,7 +229,10 @@ def declare_step(
     template reads the answer as ``workflow.<name>``.
 
     Druks checks the values and the answer against the outputs, and writes each one
-    named like one of ``columns`` to that field of the row."""
+    named like one of ``columns`` to that field of the row. An answer named like a
+    ``many`` field of ``record`` that lists a record saves the rows of that field, as
+    ``save_rows`` says. A step that ran answers ``{"answer": ..., "written": ...}``:
+    its outputs, and what the feed line of the step names."""
     templates = {}
     filled_types = {}
     printed_types = {}
@@ -259,6 +260,11 @@ def declare_step(
     )
     column_names = {field.name for field in columns}
     link_names = {field.name for field in columns if field.type in records}
+    lists = {
+        field.name: field
+        for field in (record.fields if record else [])
+        if field.many and field.type in records
+    }
 
     async def read(self: Workflow, values: dict) -> dict | None:
         given = {"record": None, "workflow": values}
@@ -314,27 +320,49 @@ def declare_step(
         failure = f"The step '{workflow_step.name}' of the workflow '{self.kind}'"
         answer = {}
         fields = {}
+        listed_rows = {}
         for checked in checked_answers:
             # An optional output that the step leaves out changes no field.
             answer |= checked.model_dump(mode="json", exclude_unset=True)
-            fields |= {
-                name: value
-                for name, value in checked.model_dump(exclude_unset=True).items()
-                if name in column_names
-            }
-        if fields:
+            given = checked.model_dump(exclude_unset=True)
+            fields |= {name: value for name, value in given.items() if name in column_names}
+            for name, rows in given.items():
+                # An empty list is an answer: it removes the rows of a record with no key.
+                # ast-grep-ignore: rule-2
+                if name in lists and rows is not None:
+                    listed_rows[name] = rows
+        written = list(fields)
+        if fields or listed_rows:
+            module = sys.modules[type(self).__module__]
+            # One transaction, so a row that Druks refuses leaves each field and each
+            # row of the step as it was.
             async with step_session() as session:
                 row = await self.subject
-                await write_fields(
-                    session,
-                    sys.modules[type(self).__module__],
-                    record,
-                    records,
-                    row_id=row.id,
-                    fields=fields,
-                    failure=failure,
-                )
-        return answer
+                if fields:
+                    await write_fields(
+                        session,
+                        module,
+                        record,
+                        records,
+                        row_id=row.id,
+                        fields=fields,
+                        failure=failure,
+                    )
+                for name, rows in listed_rows.items():
+                    counts = await save_rows(
+                        session,
+                        module,
+                        lists[name],
+                        records,
+                        owner=record,
+                        owner_id=row.id,
+                        rows=rows,
+                        failure=failure,
+                    )
+                    if any(counts.values()):
+                        saved = ", ".join(f"{count} {change}" for change, count in counts.items())
+                        written.append(f"{name} ({saved})")
+        return {"answer": answer, "written": written}
 
     async def run_step(self: Workflow, values: dict) -> dict | None:
         failure = f"The step '{workflow_step.name}' of the workflow '{self.kind}'"
@@ -417,6 +445,89 @@ async def write_fields(
         raise FatalError(
             f"{failure} wrote no field, because the {record.name} refused the value: {error.orig}"
         ) from error
+
+
+async def save_rows(
+    session: AsyncSession,
+    module: ModuleType,
+    field: schemas.Field,
+    records: dict[str, schemas.Record],
+    *,
+    owner: schemas.Record,
+    owner_id: int,
+    rows: list[dict],
+    failure: str,
+) -> dict:
+    """Save ``rows`` as rows that the row of ``owner`` with the id ``owner_id`` lists in
+    ``field``, and give how many rows each change touched, by the name of the change.
+
+    A row whose key the owner row lists already takes each value of the new row. A row
+    with a new key is added, and each other row stays. When the listed record has no
+    key, ``rows`` replace the rows of the owner row. A row that lists rows itself saves
+    them by the same rule, and a null there changes no row. A link gives the key of a
+    row. A key twice in ``rows``, and a row that the record refuses, fail the run, and
+    the reason starts with ``failure``."""
+    listed = records[field.type]
+    table = getattr(module, listed.name).__table__
+    owner_link = table.c[f"_{models.snake_name(owner.name)}_id"]
+    key = next((each.name for each in listed.fields if each.key), None)
+    links = [each for each in listed.fields if each.type in records and not each.many]
+    lists = [each for each in listed.fields if each.type in records and each.many]
+    row_ids = {}
+    try:
+        if key:
+            keys = [row[key] for row in rows]
+            twice = sorted({str(each) for each in keys if keys.count(each) > 1})
+            if twice:
+                raise FatalError(
+                    f"{failure} saved no row of '{field.name}': the key '{twice[0]}' is in "
+                    "the answer more than once. Give each row a key of its own."
+                )
+            known = await session.execute(
+                select(table.c[key], table.c.id).where(
+                    owner_link == owner_id, table.c[key].in_(keys)
+                )
+            )
+            row_ids = dict(known.all())
+            counts = {"added": len(rows) - len(row_ids), "updated": len(row_ids)}
+        else:
+            removed = await session.execute(delete(table).where(owner_link == owner_id))
+            counts = {"removed": removed.rowcount, "added": len(rows)}
+        for row in rows:
+            values = (
+                {name: value for name, value in row.items() if name in table.c}
+                | await actions.get_link_columns(session, module, table, links, records, row)
+                # A link to the record of the owner writes this column too, and the row
+                # belongs to the row that lists it.
+                | {owner_link.name: owner_id}
+            )
+            if key and row[key] in row_ids:
+                row_id = row_ids[row[key]]
+                await session.execute(update(table).where(table.c.id == row_id).values(values))
+            else:
+                row_id = await session.scalar(insert(table).values(values).returning(table.c.id))
+            for each in lists:
+                # An empty list is an answer: it removes the rows of a record with no key.
+                # ast-grep-ignore: rule-2
+                if row[each.name] is not None:
+                    await save_rows(
+                        session,
+                        module,
+                        each,
+                        records,
+                        owner=listed,
+                        owner_id=row_id,
+                        rows=row[each.name],
+                        failure=failure,
+                    )
+    except HTTPException as error:
+        raise FatalError(f"{failure} saved no row of '{field.name}': {error.detail}") from error
+    except IntegrityError as error:
+        raise FatalError(
+            f"{failure} saved no row of '{field.name}', because the {listed.name} refused "
+            f"the row: {error.orig}"
+        ) from error
+    return counts
 
 
 async def read_record(
