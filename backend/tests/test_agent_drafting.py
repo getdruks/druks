@@ -263,9 +263,14 @@ async def test_reply_deadline_cancels_provisioning_and_revokes_its_identity(
         secret_refs=[],
         secrets_hash="",
     )
+    started = asyncio.Event()
+
+    async def wait_for_capacity(**_):
+        started.set()
+        raise SandboxCapacityError("at host limit", retry_after=60)
+
     provider = SimpleNamespace(
-        create_host=AsyncMock(side_effect=SandboxCapacityError("at host limit", retry_after=60)),
-        aclose=AsyncMock(),
+        create_host=AsyncMock(side_effect=wait_for_capacity), aclose=AsyncMock()
     )
 
     async def get_box(*args, **kwargs):
@@ -274,10 +279,15 @@ async def test_reply_deadline_cancels_provisioning_and_revokes_its_identity(
 
     sandbox.side_effect = get_box
     monkeypatch.setattr(service.sandbox_client, "_api", lambda: provider)
-    monkeypatch.setattr(service, "REPLY_TIMEOUT_SECONDS", 1)
+    # The test ends the deadline itself, so a slow machine cannot end it before the box starts.
+    deadline = asyncio.timeout(None)
+    monkeypatch.setattr(service, "asyncio", SimpleNamespace(timeout=lambda _: deadline))
+    reply = asyncio.create_task(service.get_reply(druks_db, account.id, "Draft an agent"))
+    await asyncio.wait_for(started.wait(), timeout=5)
+    deadline.reschedule(asyncio.get_running_loop().time())
 
     with pytest.raises(ChatBridgeError, match="within three minutes"):
-        await asyncio.wait_for(service.get_reply(druks_db, account.id, "Draft an agent"), timeout=5)
+        await asyncio.wait_for(reply, timeout=5)
 
     provider.create_host.assert_awaited_once()
     provider.aclose.assert_awaited_once()
