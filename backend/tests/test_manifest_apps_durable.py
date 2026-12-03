@@ -77,11 +77,32 @@ records:
       - name: stars
         type: number
       - {name: rival, type: Peer}
+  - name: Asset
+    fields:
+      - {name: name, type: text, key: true}
+      - {name: size, type: number}
+  - name: Release
+    fields:
+      - {name: tag, type: text, key: true}
+      - {name: assets, type: Asset, many: true}
+  - name: Sighting
+    fields:
+      - {name: place, type: text}
   - name: Product
     fields:
       - {name: repo, type: text, key: true}
       - {name: peers, type: Peer, many: true}
+      - {name: releases, type: Release, many: true}
+      - {name: sightings, type: Sighting, many: true}
 workflows:
+  - name: read_product
+    record: Product
+    steps:
+      - name: read
+        run: cat
+        outputs:
+          - {name: releases, optional: true}
+          - {name: sightings, optional: true}
   - name: watch_product
     record: Product
     steps:
@@ -531,6 +552,136 @@ async def test_a_step_of_a_kind_that_druks_cannot_run_yet_fails_the_run(runtime)
     )
 
 
+async def answer_rows(runtime, box, kind, owner, **answer):
+    """Run the workflow ``kind`` on the row ``owner`` with a script that prints
+    ``answer``. Give the ended run and the feed lines of its written fields."""
+    box.script = AsyncMock(return_value=printing(answer))
+    run_id = await get_workflow(kind).start(subject=owner)
+    run = await wait_for_the_end(runtime.engine, run_id)
+    async with get_session(runtime.engine) as session:
+        feed = await session.scalars(
+            select(Event.payload["summary"].astext).where(
+                Event.type == "fields.written", Event.payload["run"].astext == run_id
+            )
+        )
+        return run, feed.all()
+
+
+async def list_rows(engine, model, *names, **owner):
+    """The values of the columns ``names`` of each row of ``model`` that the row
+    ``owner`` lists, from the oldest row."""
+    table = model.__table__
+    async with get_session(engine) as session:
+        rows = await session.execute(
+            select(*[table.c[name] for name in names]).filter_by(**owner).order_by(table.c.id)
+        )
+        return [tuple(row) for row in rows]
+
+
+async def test_an_answer_named_like_a_many_field_saves_its_rows_by_key(runtime, box):
+    review = get_workflow("vendor_review.review_buyer")
+    plan_class = sys.modules[review.__module__].Plan
+    buyer = await add_row(runtime.engine, review.subject, name="keyed")
+    other_buyer = await add_row(runtime.engine, review.subject, name="other")
+    await add_row(runtime.engine, plan_class, code="free", tier="free", _buyer_id=buyer.id)
+    await add_row(runtime.engine, plan_class, code="team", summary="Old", _buyer_id=buyer.id)
+    await add_row(runtime.engine, plan_class, code="enterprise", _buyer_id=other_buyer.id)
+
+    run, feed = await answer_rows(
+        runtime,
+        box,
+        "vendor_review.review_buyer",
+        buyer,
+        plans=[
+            {"code": "team", "summary": None, "tier": "team"},
+            {"code": "enterprise", "summary": "Call us", "tier": "enterprise"},
+        ],
+    )
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    columns = ("code", "summary", "tier")
+    assert await list_rows(runtime.engine, plan_class, *columns, _buyer_id=buyer.id) == [
+        ("free", None, "free"),
+        ("team", None, "team"),
+        ("enterprise", "Call us", "enterprise"),
+    ]
+    # A key names a row only among the rows of one owner row.
+    assert await list_rows(runtime.engine, plan_class, *columns, _buyer_id=other_buyer.id) == [
+        ("enterprise", None, None)
+    ]
+    assert feed == ["read: plans (1 added, 1 updated)"]
+
+
+async def test_an_answer_with_a_key_twice_fails_the_run_and_saves_no_row(runtime, box):
+    watch = get_workflow("run_peers.watch_product")
+    release_class = sys.modules[watch.__module__].Release
+    product = await add_row(runtime.engine, watch.subject, repo="getdruks/twice")
+    asset = {"name": "wheel", "size": 1}
+
+    run, _feed = await answer_rows(
+        runtime,
+        box,
+        "run_peers.read_product",
+        product,
+        releases=[{"tag": "v1", "assets": [asset, asset]}],
+    )
+
+    assert run.state == RunState.FAILED
+    assert run.failure == (
+        "The step 'read' of the workflow 'run_peers.read_product' saved no row of "
+        "'assets': the key 'wheel' is in the answer more than once. Give each row a key of "
+        "its own."
+    )
+    # The step saved the release before its assets, and the failure takes it back.
+    assert not await list_rows(runtime.engine, release_class, "tag", _product_id=product.id)
+
+
+async def test_an_answer_replaces_the_rows_of_a_listed_record_with_no_key(runtime, box):
+    watch = get_workflow("run_peers.watch_product")
+    sighting_class = sys.modules[watch.__module__].Sighting
+    product = await add_row(runtime.engine, watch.subject, repo="getdruks/seen")
+    for place in ("Pune", "Oslo"):
+        await add_row(runtime.engine, sighting_class, place=place, _product_id=product.id)
+
+    run, feed = await answer_rows(
+        runtime, box, "run_peers.read_product", product, sightings=[{"place": "Lima"}]
+    )
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    assert await list_rows(runtime.engine, sighting_class, "place", _product_id=product.id) == [
+        ("Lima",)
+    ]
+    assert feed == ["read: sightings (2 removed, 1 added)"]
+
+
+async def test_a_listed_row_that_lists_rows_saves_them_under_its_own_row(runtime, box):
+    watch = get_workflow("run_peers.watch_product")
+    module = sys.modules[watch.__module__]
+    product = await add_row(runtime.engine, watch.subject, repo="getdruks/released")
+    release = await add_row(runtime.engine, module.Release, tag="v1", _product_id=product.id)
+    await add_row(runtime.engine, module.Asset, name="wheel", size=1, _release_id=release.id)
+
+    run, _feed = await answer_rows(
+        runtime,
+        box,
+        "run_peers.read_product",
+        product,
+        releases=[
+            {"tag": "v1", "assets": [{"name": "wheel", "size": 2}, {"name": "sdist", "size": 3}]},
+            {"tag": "v2", "assets": None},
+        ],
+    )
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    assert await list_rows(runtime.engine, module.Release, "tag", _product_id=product.id) == [
+        ("v1",),
+        ("v2",),
+    ]
+    assert await list_rows(
+        runtime.engine, module.Asset, "name", "size", _release_id=release.id
+    ) == [("wheel", 2), ("sdist", 3)]
+
+
 async def start_pricing(runtime, repo, **inputs):
     """Start ``price_peer`` for a new Peer, and give the row and the ended run."""
     price = get_workflow("run_peers.price_peer")
@@ -964,7 +1115,7 @@ async def test_druks_fills_a_value_output_of_an_instruction_from_the_answer_of_t
     assert "asked" not in box.run_agent.await_args.kwargs["schema"]["properties"]
     steps = await get_dbos_client().list_workflow_steps_async(run_id)
     written = {step["function_name"]: step["output"] for step in steps}
-    assert written["run_peers.review_peer.step.first.write"]["asked"] == 2
+    assert written["run_peers.review_peer.step.first.write"]["answer"]["asked"] == 2
 
 
 async def test_an_instruction_step_with_an_empty_need_calls_no_agent(runtime, box):
@@ -1027,7 +1178,7 @@ async def test_a_run_that_stops_before_the_write_of_a_step_keeps_the_answer_of_i
     ]
     steps = await get_dbos_client().list_workflow_steps_async(run_id)
     written = {step["function_name"]: step["output"] for step in steps}
-    assert written["run_peers.review_peer.step.first.write"]["stars"] == 7
+    assert written["run_peers.review_peer.step.first.write"]["answer"]["stars"] == 7
 
 
 async def test_a_call_whose_box_is_gone_after_a_stop_starts_again_in_a_new_box(
@@ -1073,7 +1224,7 @@ async def test_an_instruction_step_of_a_workflow_file_calls_the_instruction_of_i
     steps = await get_dbos_client().list_workflow_steps_async(run_id)
     assert {step["function_name"]: step["output"] for step in steps}[
         "name-a-peer.step.pick.write"
-    ] == {"peer": "getdruks/druks"}
+    ] == {"answer": {"peer": "getdruks/druks"}, "written": []}
     assert box.run_agent.await_args.kwargs["prompt"] == "Name a peer for agents."
 
 
