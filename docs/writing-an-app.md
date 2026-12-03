@@ -3144,8 +3144,53 @@ not `optional` is required, except an input named like a field of the record:
 the row has that field. An optional input that a
 start leaves out is empty: a `default` fills only the start action.
 `Workflow.start()` takes the inputs as one mapping, so an input can take any
-name, such as `subject`. Druks cannot run a step yet: a run fails at its first
-step, and the failure names the step.
+name, such as `subject`.
+
+A run goes through the steps of its workflow from the top. Druks runs only the
+`run` steps yet. A step with `instruction`, `ask` or `uses`, or with only
+`value` outputs, fails the run, and the failure names the step. A `run` step
+with `secrets`, `needs` or an output with a `value` fails the run too.
+
+A `run` step runs its script in a box of its own: with `bash`, or with
+`python3` when `shell` is `python`. Nothing on disk passes from one step to the
+next. The script reads one JSON object on stdin:
+
+```json
+{
+  "record": {"name": "acme", "plans": [{"code": "team", "summary": null, "tier": "team"}]},
+  "workflow": {"subject": "Plans"}
+}
+```
+
+- `record` holds the fields of the row by name. It is `null` when the workflow
+  has no record. A link holds the fields of the linked row. A `many` field that
+  lists a record holds its rows. A link inside a linked or a listed row holds
+  the id of that row.
+- `workflow` holds the inputs of the run and the answers of the steps above it,
+  by name.
+
+The script prints one JSON object with the `outputs` of the step, and writes
+each other line to stderr. Druks checks the answer: each name, each type and
+each limit. An output that the script leaves out fails the run, unless the
+output is `optional`. A step with no `outputs` can print nothing. Each answer
+stays in the run, and a later step reads it as `workflow.<name>`.
+
+An answer named like a field of the record goes to that field when the step
+ends. A link field takes the key of a row. An answer named like a `many` field
+that lists a record stays in the run and does not change the rows. The feed of
+the row shows one "Fields written" line for each step that wrote fields, with
+the step and the names of the fields, such as `score: stars`.
+
+The run fails, and the failure names the step, when the script exits with an
+error, or when a step with `outputs` prints no JSON or an answer that does not
+fit them. The failure holds the end of stderr, and the step writes no field. The timeout of
+a step is 10 minutes.
+
+Each step is one checkpoint of the run, `<kind>.step.<name>`. A recovered run
+does not run a finished step again. A step that was running when Druks stopped
+runs again, in a new box. When the last step ends, the run returns the
+`outputs` of the workflow that the run wrote. When a chat started the run,
+Druks gives that result to the agent of the chat.
 
 Druks makes one table class for each record of the file, as a Python app
 writes in `models.py`. The table is `<app>_<record>`, with the record name in

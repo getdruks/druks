@@ -1,20 +1,28 @@
 import asyncio
+import json
 import os
+import shutil
+import subprocess
 import sys
 from contextlib import asynccontextmanager
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import psycopg
 import pytest
 from conftest import connect_provider, make_agent_result, snapshot_apps
+from dbos import DBOS
+from druks.accounts.context import current_account_id, current_conversation_id
 from druks.accounts.dependencies import current_account
 from druks.accounts.enums import Role
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.apps import loader
+from druks.chat.models import Conversation, Message
 from druks.database import configure_session, get_session, session_scope
 from druks.durable import AgentCall, Run, RunState, WorkflowError
 from druks.durable.engine import configure_engine, get_dbos_client, init_dbos, launch, shutdown
+from druks.events.models import Event
 from druks.harnesses.providers import AnthropicProvider
 from druks.models import Base
 from druks.registry import app_registry, get_instruction, get_workflow
@@ -54,6 +62,7 @@ records:
         key: true
       - name: stars
         type: number
+      - {name: rival, type: Peer}
   - name: Product
     fields:
       - {name: repo, type: text, key: true}
@@ -62,7 +71,9 @@ workflows:
   - name: watch_product
     record: Product
     steps:
-      - {name: watch, run: "true"}
+      - name: watch
+        outputs:
+          - {name: seen, type: text, value: "{{ record.repo }}"}
   - name: score_peer
     record: Peer
     inputs:
@@ -76,11 +87,19 @@ workflows:
       - name: subject
         type: text
         optional: true
+    outputs:
+      - name: note
     steps:
       - name: look
-        run: "true"
+        run: cat
+        outputs:
+          - {name: note, type: text}
       - name: score
-        run: "true"
+        shell: python
+        run: |
+          print('{"stars": 12}')
+        outputs:
+          - name: stars
   - name: research_peer
     record: Peer
     runs:
@@ -139,6 +158,7 @@ async def runtime(tmp_path_factory):
     (data_dir / "manifests").mkdir()
     (data_dir / "manifests" / "run-peers.yaml").write_text(APP_FILE)
     (data_dir / "manifests" / "count-open-peers.yaml").write_text(WORKFLOW_FILE)
+    shutil.copy(Path(__file__).parent / "vendor-review.yaml", data_dir / "manifests")
     configure_settings(Settings(database_url=URL, data_dir=data_dir))  # pyright: ignore[reportCallIssue]
     loader.load_installed_apps()
     workflow = get_workflow("run_peers.score_peer")
@@ -201,26 +221,6 @@ async def test_a_start_takes_the_inputs_as_one_mapping_or_as_keywords_never_both
         await runtime.workflow.start({"title": "Druks"}, subject=runtime.peer, depth=2)
 
 
-async def test_a_run_takes_its_inputs_as_one_mapping_and_fails_at_its_first_step(runtime):
-    # An input of a file can take the name of an argument of start().
-    run_id = await runtime.workflow.start(
-        {"title": "Druks", "subject": "Plans"}, subject=runtime.peer
-    )
-
-    deadline = asyncio.get_event_loop().time() + 15
-    while asyncio.get_event_loop().time() < deadline:
-        async with get_session(runtime.engine) as session:
-            run = await session.get(Run, run_id)
-        if run and run.state == RunState.FAILED:
-            break
-        await asyncio.sleep(0.1)
-
-    assert run.failure == (
-        "The step 'look' of the workflow 'run_peers.score_peer' did not run. Druks "
-        "cannot run a step of a manifest file yet."
-    )
-
-
 async def wait_for_the_end(engine, run_id):
     deadline = asyncio.get_event_loop().time() + 15
     while asyncio.get_event_loop().time() < deadline:
@@ -232,24 +232,230 @@ async def wait_for_the_end(engine, run_id):
     raise AssertionError(f"The run {run_id} did not end.")
 
 
-async def test_an_instruction_of_an_app_file_runs_and_its_answer_is_a_step_result(
-    runtime, monkeypatch
-):
-    answer = {"questions": ["Which plan?"], "copy": "# Druks"}
-    box = Host(record=SimpleNamespace(id="host-test", ssh_username="root"))  # type: ignore[arg-type]
-    box.run_agent = AsyncMock(return_value=make_agent_result(answer, agent="run_peers.scout"))
+@pytest.fixture
+def box(monkeypatch):
+    """The fake box that each box of a run is. A test gives it what its scripts, as
+    ``script``, and its agent answer."""
+    host = Host(record=SimpleNamespace(id="host-test", ssh_username="root"))  # type: ignore[arg-type]
 
     @asynccontextmanager
     async def ephemeral(self, *, idempotency_key=None, **_kwargs):
-        yield box
-
-    monkeypatch.setattr("druks.sandbox.client.Client.ephemeral", ephemeral)
+        yield host
 
     @asynccontextmanager
     async def lease(self, *, host_id):
         yield
 
+    async def exec(command, **kwargs):
+        # The workspace makes its work root before each command.
+        if command[0] == "mkdir":
+            return subprocess.CompletedProcess(command, 0, "", "")
+        return await host.script(command, **kwargs)
+
+    host.exec = exec
+    monkeypatch.setattr("druks.sandbox.client.Client.ephemeral", ephemeral)
     monkeypatch.setattr("druks.sandbox.client.Client.lease", lease)
+    return host
+
+
+def printing(answer: dict) -> subprocess.CompletedProcess:
+    """A command that prints ``answer`` as JSON and ends well."""
+    return subprocess.CompletedProcess([], 0, stdout=json.dumps(answer), stderr="")
+
+
+async def add_row(engine, model, **values):
+    table = model.__table__
+    async with get_session(engine) as session:
+        row_id = await session.scalar(insert(table).values(values).returning(table.c.id))
+        await session.commit()
+        return await session.get(model, row_id)
+
+
+async def get_result(engine, run_id: str):
+    """The result of the run, as its finished event holds it, once DBOS ends the run."""
+    await (await get_dbos_client().retrieve_workflow_async(run_id)).get_result()
+    async with get_session(engine) as session:
+        return await session.scalar(
+            select(Event.payload["result"]).where(
+                Event.type == "workflow.finished", Event.payload["run"].astext == run_id
+            )
+        )
+
+
+async def test_a_run_step_reads_its_row_on_stdin_and_the_run_returns_the_outputs(runtime, box):
+    review = get_workflow("vendor_review.review_buyer")
+    buyer = await add_row(runtime.engine, review.subject, name="acme")
+    plan_class = sys.modules[review.__module__].Plan
+    await add_row(runtime.engine, plan_class, code="team", tier="team", _buyer_id=buyer.id)
+    box.script = AsyncMock(return_value=printing({"plans": []}))
+
+    run_id = await review.start(subject=buyer)
+    run = await wait_for_the_end(runtime.engine, run_id)
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    assert box.script.await_args.args[0] == ["bash", "-c", "echo '{\"plans\": []}'\n"]
+    assert json.loads(box.script.await_args.kwargs["stdin"]) == {
+        "record": {"name": "acme", "plans": [{"code": "team", "summary": None, "tier": "team"}]},
+        "workflow": {},
+    }
+    assert await get_result(runtime.engine, run_id) == {"plans": []}
+
+
+async def test_a_later_step_reads_an_answer_and_an_answer_named_like_a_field_goes_to_the_row(
+    runtime, box
+):
+    peers = runtime.workflow.subject
+    first = await add_row(runtime.engine, peers, repo="getdruks/first")
+    rival = await add_row(runtime.engine, peers, repo="getdruks/rival", stars=3, rival=first.id)
+    peer = await add_row(runtime.engine, peers, repo="getdruks/steps", rival=rival.id)
+    box.script = AsyncMock(side_effect=[printing({"note": "busy"}), printing({"stars": 12})])
+
+    # An input of a file can take the name of an argument of start().
+    run_id = await runtime.workflow.start({"title": "Druks", "subject": "Plans"}, subject=peer)
+    run = await wait_for_the_end(runtime.engine, run_id)
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    look, score = box.script.await_args_list
+    # A link holds the fields of the linked row, and a link in that row holds an id.
+    assert json.loads(look.kwargs["stdin"]) == {
+        "record": {
+            "repo": "getdruks/steps",
+            "stars": None,
+            "rival": {"repo": "getdruks/rival", "stars": 3, "rival": first.id},
+        },
+        "workflow": {"title": "Druks", "stars": None, "depth": None, "subject": "Plans"},
+    }
+    assert score.args[0] == ["python3", "-c", "print('{\"stars\": 12}')\n"]
+    assert json.loads(score.kwargs["stdin"])["workflow"]["note"] == "busy"
+    table = peers.__table__
+    async with get_session(runtime.engine) as session:
+        stars = await session.scalar(select(table.c.stars).where(table.c.id == peer.id))
+        lines = await session.scalars(
+            select(Event.payload).where(
+                Event.type == "fields.written", Event.subject_id == str(peer.id)
+            )
+        )
+        summaries = [line["summary"] for line in lines]
+    assert (stars, summaries) == (12, ["score: stars"])
+    assert await get_result(runtime.engine, run_id) == {"note": "busy"}
+
+
+async def test_a_step_with_no_outputs_of_a_workflow_file_reads_no_record_and_prints_nothing(
+    runtime, box
+):
+    box.script = AsyncMock(return_value=subprocess.CompletedProcess([], 0, stdout="", stderr=""))
+
+    run_id = await get_workflow("count-open-peers").start({"floor": "low"}, subject=None)
+    run = await wait_for_the_end(runtime.engine, run_id)
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    assert json.loads(box.script.await_args.kwargs["stdin"]) == {
+        "record": None,
+        "workflow": {"floor": "low"},
+    }
+
+
+async def test_a_script_that_exits_with_an_error_fails_the_run_and_names_its_step(runtime, box):
+    peer = await add_row(runtime.engine, runtime.workflow.subject, repo="getdruks/exit")
+    box.script = AsyncMock(
+        return_value=subprocess.CompletedProcess([], 1, stdout="", stderr="no network")
+    )
+
+    run_id = await runtime.workflow.start({"title": "Druks"}, subject=peer)
+    run = await wait_for_the_end(runtime.engine, run_id)
+
+    assert (run.state, run.failure) == (
+        RunState.FAILED,
+        "The step 'look' of the workflow 'run_peers.score_peer' exited with the code 1. "
+        "The end of its stderr:\nno network",
+    )
+
+
+async def test_an_answer_of_a_wrong_type_fails_the_run_and_changes_no_field(runtime, box):
+    peer = await add_row(runtime.engine, runtime.workflow.subject, repo="getdruks/wrong")
+    box.script = AsyncMock(side_effect=[printing({"note": "busy"}), printing({"stars": "many"})])
+
+    run_id = await runtime.workflow.start({"title": "Druks"}, subject=peer)
+    run = await wait_for_the_end(runtime.engine, run_id)
+
+    table = runtime.workflow.subject.__table__
+    async with get_session(runtime.engine) as session:
+        stars = await session.scalar(select(table.c.stars).where(table.c.id == peer.id))
+    assert (run.state, run.failure, stars) == (
+        RunState.FAILED,
+        "The step 'score' of the workflow 'run_peers.score_peer' printed an answer that does "
+        "not fit its outputs: stars.int: Input should be a valid integer, unable to parse "
+        "string as an integer; stars.float: Input should be a valid number, unable to parse "
+        "string as a number. Print one JSON object with the outputs of the step, and write "
+        "each other line to stderr.",
+        None,
+    )
+
+
+async def test_a_recovered_run_does_not_run_a_finished_step_again(runtime, box):
+    peer = await add_row(runtime.engine, runtime.workflow.subject, repo="getdruks/recover")
+    box.script = AsyncMock(
+        side_effect=[printing({"note": "busy"}), asyncio.CancelledError(), printing({"stars": 1})]
+    )
+
+    run_id = await runtime.workflow.start({"title": "Druks"}, subject=peer)
+    # The process stops in the second step. Recovery runs the body again.
+    deadline = asyncio.get_event_loop().time() + 15
+    while box.script.await_count < 2 and asyncio.get_event_loop().time() < deadline:
+        await asyncio.sleep(0.1)
+    await DBOS.resume_workflow_async(run_id)
+
+    assert await get_result(runtime.engine, run_id) == {"note": "busy"}
+    assert [call.args[0][0] for call in box.script.await_args_list] == [
+        "bash",
+        "python3",
+        "python3",
+    ]
+
+
+async def test_a_step_of_a_kind_that_druks_cannot_run_yet_fails_the_run(runtime):
+    watch = get_workflow("run_peers.watch_product")
+    product = await add_row(runtime.engine, watch.subject, repo="getdruks/watch")
+
+    run = await wait_for_the_end(runtime.engine, await watch.start(subject=product))
+
+    assert run.failure == (
+        "The step 'watch' of the workflow 'run_peers.watch_product' did not run. Druks cannot "
+        "run this kind of step yet."
+    )
+
+
+async def test_a_run_that_a_chat_starts_reports_the_outputs_of_the_workflow_there(runtime, box):
+    peer = await add_row(runtime.engine, runtime.workflow.subject, repo="getdruks/chat")
+    async with get_session(runtime.engine) as session:
+        account = await Account.get_or_create(session, "chat@example.com")
+        conversation = await Conversation.create(session, account_id=account.id, body="Score it")
+        await session.commit()
+    box.script = AsyncMock(side_effect=[printing({"note": "busy"}), printing({"stars": 12})])
+
+    # A tool call from a chat binds its account and its conversation.
+    account_token = current_account_id.set(account.id)
+    conversation_token = current_conversation_id.set(conversation.id)
+    try:
+        run_id = await runtime.workflow.start({"title": "Druks"}, subject=peer)
+    finally:
+        current_account_id.reset(account_token)
+        current_conversation_id.reset(conversation_token)
+    await get_result(runtime.engine, run_id)
+
+    async with get_session(runtime.engine) as session:
+        report = await session.scalar(
+            select(Message.body)
+            .where(Message.conversation_id == conversation.id)
+            .order_by(Message.id.desc())
+            .limit(1)
+        )
+    assert '{"note":"busy"}' in report
+
+
+async def test_an_instruction_of_an_app_file_runs_and_its_answer_is_a_step_result(runtime, box):
+    answer = {"questions": ["Which plan?"], "copy": "# Druks"}
+    box.run_agent = AsyncMock(return_value=make_agent_result(answer, agent="run_peers.scout"))
 
     run_id = await runtime.scout.start(subject=runtime.peer)
     run = await wait_for_the_end(runtime.engine, run_id)
@@ -366,7 +572,11 @@ async def test_a_start_of_a_workflow_file_runs_once_as_the_caller_with_no_record
 
     await wait_for_the_end(runtime.engine, started.json())
     async with get_session(runtime.engine) as session:
-        runs = (await session.scalars(select(Run).where(Run.kind == "count-open-peers"))).all()
+        runs = (
+            await session.scalars(
+                select(Run).where(Run.kind == "count-open-peers", Run.account_id == caller.id)
+            )
+        ).all()
     assert started.status_code == 202
     assert refused.status_code == 422
     assert [(run.id, run.account_id, run.subject_key) for run in runs] == [
