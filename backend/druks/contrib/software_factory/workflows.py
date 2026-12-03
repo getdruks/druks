@@ -442,15 +442,16 @@ class Build(Workflow):
             can_revise = (
                 self.journal.implementation_revision < self._settings.max_implementation_revisions
             )
-            # The implementer pushes nothing when no red check comes from its diff. Druks
-            # has already read CI on that head.
-            if not previous_delivery or delivery.head_sha != previous_delivery.head_sha:
-                await self._report_step(
-                    "Draft pull request", message="Druks waits for CI on the pull request."
-                )
-                ci_report = await self._wait_for_ci(delivery.head_sha)
-                if ci_report.conclusion == "red" and can_revise:
-                    continue
+            await self._report_step(
+                "Draft pull request", message="Druks waits for CI on the pull request."
+            )
+            ci_report = await self._wait_for_ci(delivery.head_sha)
+            # The implementer pushes nothing when no red check comes from its diff, and it
+            # can rerun such a check. Druks thus reads CI on that head again. Red CI there
+            # goes on to the review, because the implementer has already seen it.
+            has_pushed = not previous_delivery or delivery.head_sha != previous_delivery.head_sha
+            if ci_report.conclusion == "red" and has_pushed and can_revise:
+                continue
             await self._report_step("Review", message="Druks reviews the pull request.")
             review = await self._review_work()
             if review.decision == "request_changes" and can_revise:

@@ -14,7 +14,7 @@ from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
 from druks.settings import Settings, configure_settings, get_settings
-from druks.testing import init_db
+from druks.testing import init_db, worker_name
 from sqlalchemy import NullPool, create_engine, select
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.orm import Session
@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 # commit. Only a launched engine on a database with real commits shows both halves.
 
 PG_BASE = os.environ.get("DRUKS_TEST_PG", "postgresql://druks:druks@localhost:5432")
-DB = "druks_sandbox_refresh_durable_test"
+DB = worker_name("druks_sandbox_refresh_durable_test")
 URL = f"{PG_BASE.replace('postgresql://', 'postgresql+psycopg://')}/{DB}"
 
 

@@ -671,9 +671,12 @@ reviewer approves the pull request:
 | `none` | Default. Druks marks the pull request ready for review and ends the build. The repository's own process merges it. Druks records the merge when GitHub announces it. |
 | `merge` | Druks squash-merges the pull request, or arms auto-merge when checks still run. |
 
-After each push, the build waits for CI on the head before the review. Red CI
-returns the work to the implementer. The pull request leaves draft when the
-review of a head with green CI requests no changes, or when a person approves it.
+After each round of the implementer, the build waits for CI on the head before
+the review. Red CI on a new head returns the work to the implementer, which can
+rerun a failed job that its change did not cause. When the implementer pushes
+nothing, the build reads CI on that head again and then starts the review. The
+pull request leaves draft when the review of a head with green CI requests no
+changes, or when a person approves it.
 
 Each agent of a build keeps its conversation for the build. Red CI, a review that
 requests changes, and a person's request reach the implementer as the next
