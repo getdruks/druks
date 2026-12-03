@@ -2920,14 +2920,16 @@ First the check decides what one file can decide by itself:
 - A name is in its list once. No two fields of a record have one name, and no
   two inputs, no two outputs and no two `fields` of an input or an output.
 - A step has exactly one of `run`, `instruction`, `ask` and `uses`, or none
-  of them when each of its outputs has a `value`. `shell` needs `run`.
+  of them when each of its outputs has a `value`. `shell` needs `run`. A step
+  with `ask` has no `outputs`.
 - Each output of a step with `instruction` has a `value`. The agent answers
   only the outputs of the instruction.
 - An instruction has a `prompt`, or `skills` and no `prompt`.
 - `label` on a workflow needs `onDemand`. `onRecordAdd` needs a workflow with a
   `record`.
 - A Workflow file has no record, so it has no `onRecordAdd` and no `ask`
-  step. An `ask` step shows its question on a record.
+  step. An `ask` step shows its question on a record, so the check also
+  refuses one in a workflow of an App file with no `record`.
 - The `name` of a Step, Workflow or Watcher file is at least three lowercase
   words with hyphens between them, such as `wrangler-deploy-repo`. The `name`
   of a Service file is a slug, such as `resend`. The `name` of an App file is
@@ -2962,6 +2964,9 @@ services of the apps that the installation enables and the Service files.
   earlier step, `started_at` or `since`. `needs` on a workflow names no
   output. A name can go through a field that is typed with a record:
   `product.profile`.
+- Each value that `ask` names is a text, a markdown, rows, or a `many` text.
+  The check refuses each other type, `started_at` and `since`, and a name
+  through a `many` field.
 - A prompt and a `value` are templates. They read only `record`, `workflow`
   and `workspace`. Each `workflow.<name>` in one is an input, an output of an
   earlier step, `started_at` or `since`. After an `ask` step it can also be
@@ -2973,8 +2978,8 @@ services of the apps that the installation enables and the Service files.
   reads it as empty.
 - No step has the name of a value of its workflow: an input, an output or a
   field of the record.
-- No `needs` of a step reads through more than one link: `product.profile`
-  and never `product.owner.name`.
+- No `needs` and no `ask` of a step reads through more than one link:
+  `product.profile` and never `product.owner.name`.
 - No output of a workflow has a `value`. A step gives the value, and the
   output of the workflow names it.
 - An output with only a name has the name of a field of the record, or of a
@@ -3183,9 +3188,9 @@ is empty on the first run, and for a workflow with no record. A prompt, a
 name, such as `subject`.
 
 A run goes through the steps of its workflow from the top. Druks runs a `run`
-step, an `instruction` step and a step with only `value` outputs. A step with
-`ask` or `uses` fails the run yet, and the failure names the step. A step with
-`secrets` fails the run too.
+step, an `instruction` step, an `ask` step and a step with only `value`
+outputs. A step with `uses` fails the run yet, and the failure names the
+step. A step with `secrets` fails the run too.
 
 A step with `needs` runs only when each value that it names has a value. Druks
 reads each name as a value of the run, or else as a field of the record, also
@@ -3306,7 +3311,38 @@ the first, so `enrich` knows what `scout` found. A step that must start fresh
 names another instruction. The call waits for quota as each instruction call
 does.
 
-Each step is one checkpoint of the run, `<kind>.step.<name>`. An `instruction`
+An `ask` step asks a person and waits:
+
+```yaml
+steps:
+  - {name: scout, instruction: discover}
+  - {name: clarify, ask: [profile, questions]}
+  - {name: enrich, instruction: discover}
+```
+
+Each item of a `many` text that `ask` names is one question with a text box.
+Each other value is context above the questions: Druks shows a `markdown` as
+`ui.Markdown`, a `text` as `ui.Text`, and rows as a `ui.Table` with one column
+for each plain field. An empty value shows nothing. Druks reads each name as a
+`needs` name: a value of the run, or else a field of the record. The run waits
+on the page of the record, and Druks tells the account of the run, as for each
+run that waits. The person sees all questions together, with the controls
+Continue and Stop. A step with context and no question shows the context with
+the two controls.
+
+After Continue, each later step reads `workflow.answers`: one text for each
+question, in the order of the questions. A question that the person left empty
+gives an empty text. A later `ask` step replaces `workflow.answers`. After
+Stop, the run ends there as finished, and the feed of the row shows a "Run
+stopped" line with the name of the step and of the person. The steps below do
+not run, and the run returns the outputs that it wrote so far. When each value
+that `ask` names is empty, Druks asks nobody, and the run ends there as
+finished too, with no line on the feed. To go on with the steps below
+instead, put `needs` on the `ask` step: a skipped step does not end the run.
+
+Each step is one checkpoint of the run, `<kind>.step.<name>`. An `ask` step is
+the checkpoint `<kind>.step.<name>.read`, and the run then waits on the gate
+`ask`. An `instruction`
 step is three: `<kind>.step.<name>.read` holds what the step read and whether
 its `needs` skipped it, `<kind>.step.<name>` holds the answer of the agent, and
 `<kind>.step.<name>.write` holds what the step wrote. A recovered run
