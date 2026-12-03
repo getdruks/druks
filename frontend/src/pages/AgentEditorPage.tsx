@@ -92,16 +92,12 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
   const [, navigate] = useLocation()
   const queryClient = useQueryClient()
   const storageKey = agentDraftKey(account.id, agent?.id, duplicate?.id)
-  const [preview] = useState(() => {
-    if (agent) return { key: agent.id, stored: true }
-    const key = crypto.randomUUID()
+  const [preview, setPreview] = useState<{ agentId: string | null; stored: boolean }>(() => {
+    if (agent) return { agentId: agent.id, stored: true }
     try {
-      const saved = localStorage.getItem(`${storageKey}:preview`)
-      if (saved) return { key: saved, stored: true }
-      localStorage.setItem(`${storageKey}:preview`, key)
-      return { key, stored: true }
+      return { agentId: localStorage.getItem(`${storageKey}:preview`), stored: true }
     } catch {
-      return { key, stored: false }
+      return { agentId: null, stored: false }
     }
   })
   const [previewPending, setPreviewPending] = useState(false)
@@ -196,6 +192,15 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
     }
   }
 
+  function storePreview(agentId: string) {
+    try {
+      localStorage.setItem(`${storageKey}:preview`, agentId)
+      setPreview({ agentId, stored: true })
+    } catch {
+      setPreview({ agentId, stored: false })
+    }
+  }
+
   function change(values: Partial<AgentDraft>) {
     const next = { ...draft, ...values }
     setDraft(next)
@@ -206,7 +211,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
     setSaving(true)
     setError(null)
     try {
-      if (!agent) await chatApi.deletePreview(preview.key)
+      if (!agent && preview.agentId) await chatApi.deletePreview(preview.agentId)
       setDraft(original)
       setJob('')
       setIsDrafted(false)
@@ -290,7 +295,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
     try {
       const { ownerId, ...input } = { ...draft, picture: draft.picture?.id ?? null, channelId: draft.isPrivate ? null : draft.channelId }
       const saved = agent ? await api.updateAgent(agent.id, { ...input, ownerId }) : await api.createAgent(input)
-      if (!agent) void chatApi.deletePreview(preview.key).catch(() => {})
+      if (!agent && preview.agentId) void chatApi.deletePreview(preview.agentId).catch(() => {})
       storeDraft(original, '', false)
       if (!agent) {
         try { localStorage.removeItem(`${storageKey}:preview`) } catch { setStorageError(true) }
@@ -462,7 +467,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
         </section>
         {agent && <section className="druks-panel agents-danger" aria-labelledby="s-delete"><div><h2 id="s-delete">Delete this agent</h2><p>Its runs and schedules stop, and its conversations are deleted.</p></div><Button variant="danger" disabled={busy} onClick={() => setDeleting(true)}>Delete agent</Button></section>}
       </form>
-      <AgentPreview agent={agent} draft={draft} account={account} previewKey={preview.key} previewStored={preview.stored} disabled={saving} onPendingChange={setPreviewPending} billing={billingQuery.data} billingError={billingQuery.error?.message ?? ''} />
+      <AgentPreview agent={agent} draft={draft} account={account} previewAgentId={preview.agentId} previewStored={preview.stored} disabled={saving} onPendingChange={setPreviewPending} onPreviewAgentId={storePreview} billing={billingQuery.data} billingError={billingQuery.error?.message ?? ''} />
       </div>
       <div className="settings-save-bar agents-save-bar">
         <div className="agents-save-state" aria-live="polite">

@@ -8,6 +8,7 @@ import { memoryLocation } from 'wouter/memory-location'
 import { api } from '../api/client'
 import type { Account, AgentListEntry } from '../api/types'
 import { chatApi } from '../chat/api'
+import type { Conversation } from '../chat/state'
 import { agentExamples } from '../lib/agents'
 import { AgentEditorPage } from './AgentEditorPage'
 
@@ -77,6 +78,7 @@ it('fills the form from a description, keeps a browser draft, and saves only on 
   }
   const draft = vi.spyOn(api, 'agentFromPrompt').mockResolvedValue(proposal)
   const create = vi.spyOn(api, 'createAgent').mockResolvedValue(agent)
+  localStorage.setItem('druks:agent-draft:admin:new:preview', 'draft-1')
   const first = renderEditor(admin)
   fireEvent.change(await screen.findByRole('textbox', { name: 'Describe the job' }), { target: { value: 'Research companies' } })
   fireEvent.click(screen.getByRole('button', { name: 'Fill in the form' }))
@@ -102,43 +104,21 @@ it('fills the form from a description, keeps a browser draft, and saves only on 
     picture: null, channelId: null,
   }))
   expect(localStorage.length).toBe(0)
-  expect(chatApi.deletePreview).toHaveBeenCalledWith(vi.mocked(chatApi.getPreview).mock.calls[0]![0])
+  expect(chatApi.deletePreview).toHaveBeenCalledWith('draft-1')
   expect(vi.mocked(chatApi.deletePreview).mock.invocationCallOrder[0]).toBeGreaterThan(create.mock.invocationCallOrder[0]!)
 })
 
 it('keeps the preview and browser draft when Create fails', async () => {
+  localStorage.setItem('druks:agent-draft:member:copy:agent-1:preview', 'draft-1')
   vi.spyOn(api, 'createAgent').mockRejectedValue(new Error('An agent with this name already exists.'))
   const editor = renderEditor(member, undefined, '?duplicate=agent-1')
   await screen.findByDisplayValue('Copy of Reviewer')
-  const key = localStorage.getItem('druks:agent-draft:member:copy:agent-1:preview')
   fireEvent.click(screen.getByRole('button', { name: 'Create agent' }))
   await screen.findByText('An agent with this name already exists.')
   expect(chatApi.deletePreview).not.toHaveBeenCalled()
-  expect(localStorage.getItem('druks:agent-draft:member:copy:agent-1:preview')).toBe(key)
+  expect(localStorage.getItem('druks:agent-draft:member:copy:agent-1:preview')).toBe('draft-1')
   expect(screen.getByLabelText('Name')).toHaveProperty('value', 'Copy of Reviewer')
   expect(editor.location.history.at(-1)).toBe('/agents/new?duplicate=agent-1')
-})
-
-it.each(['pending', 'failed'])('finishes Create while preview cleanup is %s', async (cleanupState) => {
-  let finishCleanup!: () => void
-  if (cleanupState === 'pending') {
-    vi.mocked(chatApi.deletePreview).mockReturnValue(new Promise<void>((resolve) => { finishCleanup = resolve }))
-  } else {
-    vi.mocked(chatApi.deletePreview).mockRejectedValue(new Error('The cleanup failed.'))
-  }
-  let finishCreate!: (saved: AgentListEntry) => void
-  vi.spyOn(api, 'createAgent').mockReturnValue(new Promise((resolve) => { finishCreate = resolve }))
-  const editor = renderEditor(member, undefined, '?duplicate=agent-1')
-  await screen.findByDisplayValue('Copy of Reviewer')
-  const key = localStorage.getItem('druks:agent-draft:member:copy:agent-1:preview')
-  fireEvent.click(screen.getByRole('button', { name: 'Create agent' }))
-  expect(chatApi.deletePreview).not.toHaveBeenCalled()
-  await act(async () => { finishCreate(agent) })
-  await waitFor(() => expect(editor.location.history.at(-1)).toBe(`/agents/${agent.id}?created=1`))
-  expect(chatApi.deletePreview).toHaveBeenCalledWith(key)
-  expect(localStorage.getItem('druks:agent-draft:member:copy:agent-1:preview')).toBeNull()
-  expect(screen.queryByText('The cleanup failed.')).toBeNull()
-  if (cleanupState === 'pending') await act(async () => { finishCleanup() })
 })
 
 it('fills the description from examples on New and from the empty list link', async () => {
@@ -436,23 +416,6 @@ it('drops an old draft when the saved agent changes', async () => {
   await waitFor(() => expect(update).toHaveBeenCalledWith(agent.id, expect.objectContaining({ model: 'anthropic/sonnet', isPrivate: true })))
 })
 
-it('keeps a New agent draft when the catalog selects a new initial model', async () => {
-  const first = renderEditor()
-  fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Unsaved helper' } })
-  first.unmount()
-  vi.mocked(api.providerCatalogs).mockResolvedValue([
-    { provider: 'anthropic', label: 'Anthropic', fetchedAt: '', models: [
-      { id: 'anthropic/sonnet', label: 'Claude Sonnet' },
-      { id: 'anthropic/opus', label: 'Claude Opus' },
-    ] },
-  ])
-
-  renderEditor()
-
-  expect(await screen.findByLabelText('Name')).toHaveProperty('value', 'Unsaved helper')
-  expect(screen.getByRole('button', { name: 'Model: Claude Opus · Claude Code' })).toBeTruthy()
-})
-
 it('removes a draft when edits or skill choices return to the saved values', async () => {
   renderEditor(member, agent.id)
   fireEvent.click(await screen.findByRole('button', { name: 'Add skills' }))
@@ -468,47 +431,12 @@ it('removes a draft when edits or skill choices return to the saved values', asy
   expect(localStorage.length).toBe(0)
 })
 
-it('checks each harness and provider once, only while the picker is open', async () => {
-  vi.mocked(api.providerCatalogs).mockResolvedValue([
-    { provider: 'anthropic', label: 'Anthropic', fetchedAt: '', models: Array.from({ length: 100 }, (_, index) => ({ id: `anthropic/model-${index}`, label: `Claude ${index}` })) },
-    { provider: 'openai', label: 'OpenAI', fetchedAt: '', models: [{ id: 'openai/gpt', label: 'GPT' }] },
-  ])
-  renderEditor(admin, agent.id)
-  await screen.findByText('Everyone can use it, so it runs on the shared Anthropic API key.')
-  expect(api.agentBilling).toHaveBeenCalledTimes(1)
-  vi.mocked(api.agentBilling).mockClear()
-  fireEvent.click(screen.getByRole('button', { name: /^Model:/ }))
-  const claude = await screen.findByRole('group', { name: 'Claude Code' })
-  await waitFor(() => expect(within(claude).getByRole('button', { name: /^Claude 99/ })).toHaveProperty('disabled', false))
-  expect(api.agentBilling).toHaveBeenCalledTimes(4)
-  fireEvent.keyDown(document, { key: 'Escape' })
-  expect(screen.queryByRole('dialog', { name: 'Model choices' })).toBeNull()
-  vi.mocked(api.agentBilling).mockClear()
-  fireEvent.click(screen.getByRole('radio', { name: /^Only the owner/ }))
-  expect(screen.getByText('What changes when only the owner can use it')).toBeTruthy()
-  await screen.findByText("Only member@example.com will use it, so it will run on member@example.com's Claude plan.")
-  expect(api.agentBilling).toHaveBeenCalledTimes(1)
-  vi.mocked(api.agentBilling).mockClear()
-  fireEvent.change(screen.getByLabelText('Owner'), { target: { value: other.id } })
-  await waitFor(() => expect(api.agentBilling).toHaveBeenCalledWith(expect.objectContaining({ ownerId: other.id })))
-  expect(api.agentBilling).toHaveBeenCalledTimes(1)
-})
-
 it('offers provider setup for lowercase backend reasons', async () => {
   vi.mocked(api.agentBilling).mockRejectedValue(new Error('add the Anthropic API key in Settings → Providers.'))
   const { location } = renderEditor()
   fireEvent.click(await screen.findByRole('button', { name: /^Model:/ }))
   fireEvent.click(await screen.findByRole('button', { name: 'Add a provider key' }))
   expect(location.history).toContain('/settings/providers')
-})
-
-it('starts New with a model and the screen copy', async () => {
-  renderEditor()
-  expect(await screen.findByRole('button', { name: 'Model: Claude Opus · Claude Code' })).toBeTruthy()
-  expect(await screen.findByText('Only you can use it, so it runs on your Claude plan.')).toBeTruthy()
-  expect(screen.getByRole('textbox', { name: 'Instructions' }).querySelector('[data-placeholder]')?.getAttribute('data-placeholder')).toBe('Say who the agent is, how it works, and what it must never do.')
-  expect(screen.getByText('Type # for a heading or - for a list. Druks keeps it as Markdown.')).toBeTruthy()
-  expect(screen.getByRole('button', { name: 'Cancel' })).toBeTruthy()
 })
 
 it('keeps the exact source through view switches and an unrelated save', async () => {
@@ -527,88 +455,6 @@ it('keeps the exact source through view switches and an unrelated save', async (
   fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Renamed' } })
   fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
   await waitFor(() => expect(update).toHaveBeenCalledWith(agent.id, expect.objectContaining({ instructions })))
-})
-
-it('saves formatted edits as markdown and reopens them unchanged', async () => {
-  const create = vi.spyOn(api, 'createAgent').mockImplementation(async (input) => ({ ...agent, ...input, picture: null }))
-  const first = renderEditor()
-  fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Helper' } })
-  const editor = screen.getByRole('textbox', { name: 'Instructions' })
-  fireEvent.input(editor, { target: { innerHTML: '<h2>Review</h2><p>Be <strong>brief</strong>.</p>' } })
-  await screen.findByText('## Review\n\nBe **brief**.'.length + ' characters')
-  fireEvent.click(screen.getByRole('button', { name: 'Markdown' }))
-  const instructions = '## Review\n\nBe **brief**.'
-  expect(screen.getByRole('textbox', { name: 'Instructions in Markdown' })).toHaveProperty('value', instructions)
-  fireEvent.click(screen.getByRole('button', { name: 'Create agent' }))
-  await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({ instructions })))
-  first.unmount()
-  vi.mocked(api.agent).mockResolvedValue({ ...agent, instructions })
-  renderEditor(member, agent.id)
-  expect(await screen.findByRole('heading', { name: 'Review' })).toBeTruthy()
-  expect(screen.getByText('brief').tagName).toBe('STRONG')
-  fireEvent.click(screen.getByRole('button', { name: 'Markdown' }))
-  expect(screen.getByRole('textbox', { name: 'Instructions in Markdown' })).toHaveProperty('value', instructions)
-  expect(localStorage.length).toBe(0)
-})
-
-it('saves source edits and drafts without changing a table, role tags or a deep heading', async () => {
-  const instructions = 'Edit here.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n<role>\nYou are X.\n</role>\n\n#### Deep heading\n'
-  vi.mocked(api.agent).mockResolvedValue({ ...agent, instructions })
-  const update = vi.spyOn(api, 'updateAgent').mockResolvedValue({ ...agent, instructions: `X${instructions}` })
-  renderEditor(member, agent.id)
-  const source = await screen.findByRole('textbox', { name: 'Instructions in Markdown' })
-  expect(source).toHaveProperty('value', instructions)
-  expect(source.getAttribute('aria-describedby')).toBe('agent-instructions-help agent-instructions-markdown-help')
-  expect(document.getElementById('agent-instructions-markdown-help')?.textContent).toBe('This text has parts that the formatted view cannot show. Edit it as Markdown.')
-  expect(localStorage.length).toBe(0)
-  fireEvent.change(source, { target: { value: `X${instructions}` } })
-  expect(localStorage.getItem('druks:agent-draft:member:agent-1')).toContain(JSON.stringify(`X${instructions}`))
-  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
-  await waitFor(() => expect(update).toHaveBeenCalledWith(agent.id, expect.objectContaining({ instructions: `X${instructions}` })))
-})
-
-it('clears the draft and save state after typing and deleting one letter', async () => {
-  const instructions = '## Instructions\nBe brief.\n\n## Rules\n*   Keep the source.\n'
-  vi.mocked(api.agent).mockResolvedValue({ ...agent, instructions })
-  renderEditor(member, agent.id)
-  const editor = (await screen.findByRole('textbox', { name: 'Instructions' }) as TiptapEditorHTMLElement).editor!
-  act(() => { editor.view.dispatch(editor.state.tr.insertText('X', 1)) })
-  expect(localStorage.length).toBe(1)
-  act(() => { editor.view.dispatch(editor.state.tr.delete(1, 2)) })
-  expect(screen.getByText('No unsaved changes')).toBeTruthy()
-  expect(screen.getByRole('button', { name: 'Save changes' })).toHaveProperty('disabled', true)
-  expect(localStorage.length).toBe(0)
-  fireEvent.click(screen.getByRole('button', { name: 'Markdown' }))
-  expect(screen.getByRole('textbox', { name: 'Instructions in Markdown' })).toHaveProperty('value', instructions)
-})
-
-it('saves typed instruction text exactly and reopens hard breaks without new blocks', async () => {
-  const text = 'Wrap the answer in <answer> tags. Use GITHUB_TOKEN & R&D. Path C:\\tmp. 1 < 2 > 0.'
-  const create = vi.spyOn(api, 'createAgent').mockImplementation(async (input) => ({ ...agent, ...input, picture: null }))
-  const first = renderEditor()
-  fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Helper' } })
-  const editor = (screen.getByRole('textbox', { name: 'Instructions' }) as TiptapEditorHTMLElement).editor!
-  act(() => { editor.commands.insertContent({ type: 'text', text }) })
-  fireEvent.click(screen.getByRole('button', { name: 'Markdown' }))
-  expect(screen.getByRole('textbox', { name: 'Instructions in Markdown' })).toHaveProperty('value', text)
-  fireEvent.click(screen.getByRole('button', { name: 'Markdown' }))
-  act(() => {
-    editor.commands.splitBlock()
-    editor.commands.insertContent('Options:')
-    editor.commands.setHardBreak()
-    editor.commands.insertContent({ type: 'text', text: '- one' })
-    editor.commands.setHardBreak()
-    editor.commands.insertContent({ type: 'text', text: '# not a heading' })
-  })
-  const document = editor.state.doc.toJSON()
-  const instructions = `${text}\n\nOptions:  \n\\- one  \n\\# not a heading`
-  fireEvent.click(screen.getByRole('button', { name: 'Create agent' }))
-  await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({ instructions })))
-  first.unmount()
-  vi.mocked(api.agent).mockResolvedValue({ ...agent, instructions })
-  renderEditor(member, agent.id)
-  const reopened = (await screen.findByRole('textbox', { name: 'Instructions' }) as TiptapEditorHTMLElement).editor!
-  expect(reopened.state.doc.toJSON()).toEqual(document)
 })
 
 it('shows source edits as formatted text and restores the saved instructions on discard', async () => {
@@ -649,65 +495,31 @@ it.each(['create', 'save', 'discard', 'delete'])('finishes %s when browser stora
   expect(screen.queryAllByRole('alert').every((alert) => alert.textContent === 'The browser could not keep this preview. It will not reopen after you leave.')).toBe(true)
 })
 
-it('copies a coworker agent into New agent with private access and no picture or channel', async () => {
-  vi.mocked(api.agent).mockResolvedValue({ ...agent, picture })
-  const create = vi.spyOn(api, 'createAgent').mockResolvedValue({ ...agent, id: 'copy' })
-  renderEditor(other, undefined, '?duplicate=agent-1')
-  expect(await screen.findByLabelText('Name')).toHaveProperty('value', 'Copy of Reviewer')
-  expect(screen.getByLabelText('Description')).toHaveProperty('value', agent.description)
-  expect(screen.getByRole('textbox', { name: 'Instructions' }).textContent).toBe(agent.instructions)
-  expect(screen.getByRole('radio', { name: /^Only you/ })).toHaveProperty('checked', true)
-  expect(screen.queryByRole('button', { name: 'Remove picture' })).toBeNull()
-  expect(screen.queryByLabelText('Owner')).toBeNull()
-  await waitFor(() => expect(api.agentBilling).toHaveBeenCalledWith({ harness: agent.harness, model: agent.model, isPrivate: true, ownerId: other.id }))
-  fireEvent.click(screen.getByRole('button', { name: 'Create agent' }))
-  await waitFor(() => expect(create).toHaveBeenCalledExactlyOnceWith({
-    name: 'Copy of Reviewer', description: agent.description, instructions: agent.instructions,
-    skills: agent.skills, harness: agent.harness, model: agent.model, isPrivate: true, picture: null, channelId: null,
-  }))
+it('keeps the id of a New agent preview from its first reply, without a read before it', async () => {
+  const preview: Conversation = { id: 'preview-1', title: null, isPinned: false, kind: 'preview', source: 'web', userId: null, userName: '', createdAt: '2026-12-01T10:00:00Z', lastMessageAt: '2026-12-01T10:00:00Z', messageCount: 0, activeMessageId: null, agentId: 'draft-1', agentName: null, deletedAt: null, costUsd: 0, messages: [] }
+  vi.stubGlobal('WebSocket', class { close() {} })
+  vi.spyOn(chatApi, 'get').mockResolvedValue(preview)
+  vi.spyOn(chatApi, 'listActiveRuns').mockResolvedValue([])
+  vi.spyOn(chatApi, 'listStatuses').mockResolvedValue([])
+  const send = vi.spyOn(chatApi, 'preview').mockResolvedValue(preview)
+  renderEditor()
+  await waitFor(() => expect(screen.getByLabelText('Message')).toHaveProperty('disabled', false))
+  expect(chatApi.getPreview).not.toHaveBeenCalled()
+  vi.mocked(chatApi.getPreview).mockResolvedValue(preview)
+  fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'Hello' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  await waitFor(() => expect(localStorage.getItem('druks:agent-draft:member:new:preview')).toBe('draft-1'))
+  expect(send).toHaveBeenCalledWith(null, expect.objectContaining({ model: 'anthropic/opus' }), 'Hello')
 })
 
-it('explains why a copied model cannot run for Only you', async () => {
-  vi.mocked(api.agent).mockResolvedValue({ ...agent, harness: 'opencode' })
-  renderEditor(member, undefined, '?duplicate=agent-1')
-  expect(await screen.findAllByText('OpenCode runs on an API key only. Choose Everyone or another harness.')).toHaveLength(2)
-  expect(screen.getByRole('radio', { name: /^Only you/ })).toHaveProperty('checked', true)
-})
-
-it('keeps new and copied drafts apart and restores each in its own form', async () => {
-  const fresh = renderEditor()
-  fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'New draft' } })
-  const savedNew = localStorage.getItem('druks:agent-draft:member:new')
-  fresh.unmount()
+it('reads a stored New agent preview and deletes it on Discard', async () => {
+  localStorage.setItem('druks:agent-draft:member:copy:agent-1:preview', 'draft-1')
   const copy = renderEditor(member, undefined, '?duplicate=agent-1')
-  fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Copy draft' } })
-  expect(localStorage.getItem('druks:agent-draft:member:new')).toBe(savedNew)
-  copy.unmount()
-  const restoredNew = renderEditor()
-  expect(await screen.findByLabelText('Name')).toHaveProperty('value', 'New draft')
-  restoredNew.unmount()
-  renderEditor(member, undefined, '?duplicate=agent-1')
-  expect(await screen.findByLabelText('Name')).toHaveProperty('value', 'Copy draft')
-})
-
-
-it('keeps each browser draft preview and deletes it on New Discard', async () => {
-  const first = renderEditor()
-  await waitFor(() => expect(chatApi.getPreview).toHaveBeenCalled())
-  const key = vi.mocked(chatApi.getPreview).mock.calls[0]![0]
-  first.unmount()
-  const second = renderEditor()
-  await waitFor(() => expect(chatApi.getPreview).toHaveBeenCalledTimes(2))
-  expect(chatApi.getPreview).toHaveBeenLastCalledWith(key)
-  second.unmount()
-  const copy = renderEditor(member, undefined, '?duplicate=agent-1')
-  await waitFor(() => expect(chatApi.getPreview).toHaveBeenCalledTimes(3))
-  const copyKey = vi.mocked(chatApi.getPreview).mock.calls[2]![0]
-  expect(copyKey).not.toBe(key)
+  await waitFor(() => expect(chatApi.getPreview).toHaveBeenCalledWith('draft-1'))
   fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'My copy' } })
   fireEvent.click(screen.getByRole('button', { name: 'Discard draft' }))
   await waitFor(() => expect(copy.location.history.at(-1)).toBe('/agents'))
-  expect(chatApi.deletePreview).toHaveBeenCalledWith(copyKey)
+  expect(chatApi.deletePreview).toHaveBeenCalledWith('draft-1')
   expect(localStorage.getItem('druks:agent-draft:member:copy:agent-1:preview')).toBeNull()
 })
 

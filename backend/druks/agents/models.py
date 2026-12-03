@@ -6,9 +6,9 @@ from typing import Self
 import sqlalchemy
 from pydantic import ValidationError as OutputValidationError
 from sqlalchemy import ForeignKey, func, literal, select, text
-from sqlalchemy.dialects.postgresql import JSONB, insert
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column
 
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
@@ -50,9 +50,6 @@ class Agent(Model, Uuid7Pk, SoftDelete):
     # The published agent that a draft edits. The draft of a new agent has none.
     published_id: Mapped[str | None] = mapped_column(
         ForeignKey("agents.id", ondelete="CASCADE"), default=None
-    )
-    published: Mapped["Agent | None"] = relationship(
-        remote_side="Agent.id", lazy="joined", join_depth=1
     )
     name: Mapped[str]
     description: Mapped[str]
@@ -328,13 +325,41 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         )
 
     @classmethod
+    async def get_preview(
+        cls, session: AsyncSession, account: Account, agent_id: str, *, for_update: bool = False
+    ) -> Conversation | None:
+        """The account's preview of a draft. ``agent_id`` names the draft, or the published
+        agent that the draft edits."""
+        statement = (
+            select(Conversation)
+            .where(
+                Conversation.account_id == account.id,
+                Conversation.kind == ConversationKind.PREVIEW,
+                Conversation.is_active,
+                Conversation.agent_id.in_(
+                    select(cls.id).where(
+                        cls.kind == AgentKind.DRAFT,
+                        cls.is_active,
+                        sqlalchemy.or_(cls.id == agent_id, cls.published_id == agent_id),
+                    )
+                ),
+            )
+            .order_by(Conversation.created_at.desc(), Conversation.id.desc())
+            .limit(1)
+        )
+        if for_update:
+            statement = statement.with_for_update(of=Conversation).execution_options(
+                populate_existing=True
+            )
+        return await session.scalar(statement)
+
+    @classmethod
     async def save_draft(
         cls,
         session: AsyncSession,
         *,
         editor: Account,
-        draft_key: str,
-        published_id: str | None,
+        agent_id: str | None,
         start_over: bool,
         owner_id: str,
         name: str,
@@ -346,42 +371,47 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         is_private: bool,
     ) -> Conversation:
         """Keep the form of the agent editor as a draft, and return the preview
-        conversation that runs it. ``start_over`` puts an empty conversation in its
-        place. The draft must be able to run before it answers a message, so only a
-        start over takes a harness or a skill that cannot run."""
+        conversation that runs it. ``agent_id`` names the published agent that the form
+        edits, or the draft of a new agent after its first save. ``start_over`` puts an
+        empty conversation in the preview's place. The draft must be able to run before
+        it answers a message, so only a start over takes a harness or a skill that
+        cannot run."""
         published = None
-        if published_id:
-            # Deletion locks the published agent first, so this does too.
-            published = await session.scalar(
+        conversation = None
+        if agent_id:
+            # Deletion locks the agent first, so this does too.
+            agent = await session.scalar(
                 select(cls)
-                .where(cls.id == published_id, cls.is_active, cls.kind == AgentKind.PUBLISHED)
-                .with_for_update(read=True, of=cls)
+                .where(cls.id == agent_id, cls.is_active)
+                .with_for_update(read=True)
                 .execution_options(populate_existing=True)
             )
-            if not published:
-                raise ObjectNotFound("agent", {"id": published_id})
-            if not editor.can_edit(published):
-                raise PermissionDenied("Only the agent's owner or an admin can preview it.")
+            conversation = await cls.get_preview(session, editor, agent_id, for_update=True)
+            # A person reaches the draft of a published agent through that agent, and
+            # only their own draft of a new one.
+            if (
+                not agent
+                or agent.published_id
+                or (agent.kind == AgentKind.DRAFT and not conversation)
+            ):
+                raise ObjectNotFound("agent", {"id": agent_id})
+            if agent.kind == AgentKind.PUBLISHED:
+                published = agent
+                if not editor.can_edit(published):
+                    raise PermissionDenied("Only the agent's owner or an admin can preview it.")
+                if not editor.can_talk_to(published):
+                    raise PermissionDenied(PRIVATE_AGENT_MESSAGE)
         await cls.check_owner(
             session,
             editor=editor,
             owner_id=owner_id,
             current_owner_id=published.owner_id if published else editor.id,
         )
-        await session.execute(
-            insert(Conversation)
-            .values(account_id=editor.id, kind=ConversationKind.PREVIEW, draft_key=draft_key)
-            .on_conflict_do_nothing(
-                index_elements=["account_id", "draft_key"],
-                index_where=text("draft_key IS NOT NULL AND deleted_at IS NULL"),
-            )
+        draft = (
+            conversation.agent
+            if conversation
+            else cls(kind=AgentKind.DRAFT, published_id=published.id if published else None)
         )
-        conversation = await Conversation.get_preview(session, editor, draft_key, for_update=True)
-        draft = conversation.agent or cls(
-            kind=AgentKind.DRAFT, published_id=published_id, published=published
-        )
-        if draft.published_id != published_id:
-            raise ValidationError("This preview belongs to another draft. Reload the editor.")
         draft.owner_id = owner_id
         draft.name = name
         draft.description = description
@@ -397,13 +427,13 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             draft.skills = await cls.get_skills(session, skills)
         session.add(draft)
         await session.flush()
-        if start_over:
+        if start_over and conversation:
             await conversation.delete()
-            conversation = Conversation(
-                account_id=editor.id, kind=ConversationKind.PREVIEW, draft_key=draft_key
-            )
+            conversation = None
+        if not conversation:
+            conversation = Conversation(account_id=editor.id, kind=ConversationKind.PREVIEW)
             session.add(conversation)
-        conversation.agent = draft
+            conversation.agent = draft
         await session.flush()
         return conversation
 
