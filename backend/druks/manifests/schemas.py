@@ -394,6 +394,12 @@ class AppWorkflow(Part):
                 "The workflow runs 'onRecordAdd' and has no 'record'. Add 'record', "
                 "or remove 'onRecordAdd'.",
             )
+        if self.runs.on_record_change and not self.record:
+            raise PydanticCustomError(
+                "on_record_change_without_record",
+                "The workflow runs 'onRecordChange' and has no 'record'. A change starts "
+                "a run on a row. Add 'record', or remove 'onRecordChange'.",
+            )
         return self
 
     @model_validator(mode="after")
@@ -531,12 +537,19 @@ class Workflow(Manifest):
     steps: Steps
 
     @model_validator(mode="after")
-    def refuse_on_record_add(self) -> "Workflow":
+    def refuse_a_start_on_a_record(self) -> "Workflow":
         if self.runs.on_record_add:
             raise PydanticCustomError(
                 "on_record_add_without_record",
                 "The workflow runs 'onRecordAdd', and a Workflow file has no record. "
                 "Remove 'onRecordAdd', or move the workflow into the App file that "
+                "owns the record.",
+            )
+        if self.runs.on_record_change:
+            raise PydanticCustomError(
+                "on_record_change_without_record",
+                "The workflow runs 'onRecordChange', and a Workflow file has no record. "
+                "Remove 'onRecordChange', or move the workflow into the App file that "
                 "owns the record.",
             )
         return self
