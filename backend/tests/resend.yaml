@@ -1,0 +1,7 @@
+apiVersion: druks/v1
+kind: Service
+name: resend
+host: api.resend.com
+secrets:
+  - name: api_key
+    label: API key
