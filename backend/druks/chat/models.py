@@ -99,6 +99,33 @@ class Message(Base, Uuid7Pk):
     async def get_for_source_id(cls, session: AsyncSession, source_id: str) -> "Message | None":
         return await session.scalar(select(cls).where(cls.source_id == source_id))
 
+    @classmethod
+    async def list_for_agent(
+        cls,
+        session: AsyncSession,
+        agent_id: str,
+        *,
+        limit: int,
+        before: tuple[datetime, str] | None,
+    ) -> list["Message"]:
+        """What people asked in the agent's conversations, newest first.
+        ``before`` excludes that row and newer ones."""
+        statement = (
+            select(cls)
+            .join(Conversation, Conversation.id == cls.conversation_id)
+            .where(
+                Conversation.agent_id == agent_id,
+                Conversation.is_active,
+                cls.role == MessageRole.USER,
+                cls.is_internal.is_(False),
+            )
+            .order_by(cls.created_at.desc(), cls.id.desc())
+            .limit(limit)
+        )
+        if before:
+            statement = statement.where(tuple_(cls.created_at, cls.id) < tuple_(*before))
+        return list(await session.scalars(statement))
+
     async def mark_delivered(self, session: AsyncSession) -> bool:
         """Mark the message delivered, unless a Stop cancelled it first."""
         result = await session.execute(
@@ -257,8 +284,8 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
     @classmethod
     async def create_onboarding(cls, session: AsyncSession, *, account_id: str) -> "Conversation":
         """Set up Druks for a new operator, pinned in Chat. Druks writes the welcome itself,
-        with the model card, so no turn starts. A teammate's welcome reads the services
-        through ``db_session()``, so the caller binds it to ``session``."""
+        with the model card. No turn starts. A teammate's welcome reads the services
+        through ``db_session()``. The caller binds it to ``session``."""
         account = await session.get(Account, account_id)
         if account.is_default:
             welcome = WELCOME_MESSAGE
@@ -322,7 +349,7 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
         from druks.harnesses.config import get_agent_execution, has_credential  # noqa: PLC0415
 
         # The last step: a run started from the conversation, in any state. Druks keeps no
-        # card for the first job or the tools, so their steps are done only with it.
+        # card for the first job or the tools. Their steps are done only with it.
         if await session.scalar(select(Run.id).where(Run.conversation_id == self.id).limit(1)):
             return self.onboarding_steps
         # Step 1: the Chat Bot, the agent of Set up Druks, has a credential for the person.
@@ -446,7 +473,7 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
         thread_id: str,
     ) -> bool:
         """Whether a person must tag the bot in a thread on a channel's connection. The
-        choice is theirs for the thread, so no tag is required once any of their
+        choice is theirs for the thread. Druks requires no tag once any of their
         conversations there holds it off."""
         has_optional_tag = await session.scalar(
             select(cls.id)

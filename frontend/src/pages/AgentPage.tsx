@@ -4,7 +4,7 @@ import { ArrowLeft, CalendarClock, Check, CircleCheck, CircleHelp, Copy, Ellipsi
 import { Link, useLocation, useSearch } from 'wouter'
 
 import { api, ApiError } from '../api/client'
-import type { Account, AgentSchedule, RunSummary } from '../api/types'
+import type { Account, AgentSchedule, MessageState, RunState, RunSummary } from '../api/types'
 import { AgentDeleteDialog } from '../components/AgentDeleteDialog'
 import { Button } from '../components/Control'
 import { Menu } from '../components/Menu'
@@ -19,7 +19,13 @@ import { useTimezone } from '../lib/preferences'
 import { STATES } from '../lib/states'
 import '../agents.css'
 
-function RunOrigin({ run, account }: { run: RunSummary; account: Account }) {
+// An ask shows the turn that answers it in the words and colors of a run.
+const ASK_STATES: Record<MessageState, RunState> = {
+  pending: 'scheduled', deferred: 'scheduled', delivered: 'running', replied: 'finished',
+  interrupted: 'cancelled', cancelled: 'cancelled', failed: 'failed',
+}
+
+function RunOrigin({ run, account }: { run: Pick<RunSummary, 'accountUsername' | 'room' | 'source' | 'scheduleId' | 'scheduleCron'>; account: Account }) {
   if (run.scheduleId) {
     const name = run.scheduleCron ? scheduleCadence(run.scheduleCron).name : ''
     return <>on its {name && `${name} `}schedule</>
@@ -166,14 +172,14 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
         {runsQuery.isSuccess && runs.length === 0 && <p className="agents-card-empty">No runs yet. Ask it something in Chat, or tag it in Slack.</p>}
         <ul className="agents-list">
           {runs.map((run) => {
-            const approver = run.inputRequest?.approver ?? run.accountUsername
-            const state = run.state === 'parked'
-              ? waiting.some((request) => request.id === run.id) ? 'Waits for your answer' : `Waits for ${approver}'s answer`
-              : run.state === 'scheduled' ? 'Queued' : run.state.charAt(0).toUpperCase() + run.state.slice(1)
+            const runState = run.type === 'ask' ? ASK_STATES[run.state] : run.state
+            const state = run.type === 'run' && run.state === 'parked'
+              ? waiting.some((request) => request.id === run.id) ? 'Waits for your answer' : `Waits for ${run.inputRequest?.approver ?? run.accountUsername}'s answer`
+              : runState === 'scheduled' ? 'Queued' : runState.charAt(0).toUpperCase() + runState.slice(1)
             return <li className="agents-item" key={run.id}>
-              <span className="agents-dot" style={{ background: STATES[run.state].color }} aria-hidden="true" />
-              <span className="agents-item-text"><Link href={`/runs/${run.id}`}>{run.instruction ?? run.label}</Link><span>{state} · <RunOrigin run={run} account={account} /> · {run.scheduleId ? <time dateTime={run.createdAt}>{calendarDaysSince(new Date(run.createdAt), timezone) < 7 ? `${new Intl.DateTimeFormat('en-GB', { timeZone: timezone, weekday: 'long' }).format(new Date(run.createdAt))} ${clockTime(run.createdAt, timezone)}` : absTimeCompact(run.createdAt, timezone)}</time> : <RelTime iso={run.createdAt} />}</span></span>
-              <span className="agents-cost">{money(run.agentCalls.reduce((sum, call) => sum + (call.costUsd ?? 0), 0))}</span>
+              <span className="agents-dot" style={{ background: STATES[runState].color }} aria-hidden="true" />
+              <span className="agents-item-text">{run.type === 'ask' ? <strong>{run.body}</strong> : <Link href={`/runs/${run.id}`}>{run.instruction ?? run.label}</Link>}<span>{state} · <RunOrigin run={run} account={account} /> · {run.type === 'run' && run.scheduleId ? <time dateTime={run.createdAt}>{calendarDaysSince(new Date(run.createdAt), timezone) < 7 ? `${new Intl.DateTimeFormat('en-GB', { timeZone: timezone, weekday: 'long' }).format(new Date(run.createdAt))} ${clockTime(run.createdAt, timezone)}` : absTimeCompact(run.createdAt, timezone)}</time> : <RelTime iso={run.createdAt} />}</span></span>
+              <span className="agents-cost">{money(run.type === 'ask' ? run.costUsd : run.agentCalls.reduce((sum, call) => sum + (call.costUsd ?? 0), 0))}</span>
             </li>
           })}
         </ul>

@@ -16,6 +16,8 @@ import type {
   AgentBilling,
   AgentChannel,
   AgentUsage,
+  AgentAsk,
+  AgentRun,
   App,
   FeedResponse,
   FeedDestinations,
@@ -294,8 +296,8 @@ export const api = {
   // page, "/notes/7" for a detail page.
   readPage: (app: string, path: string, search?: string) =>
     getJSON<PageSnapshot>(`/api/${app}/pages${path}${search ? `?${search}` : ''}`),
-  // A parked run's gate. The answer echoes ``parkedAt`` unchanged, so it names
-  // the exact question it answers; a run that re-parked rejects the stale one.
+  // A parked run's gate. The answer echoes ``parkedAt`` unchanged to name the exact
+  // question that it answers. A run that re-parked rejects the stale one.
   getGate: (run: string) => getJSON<Gate>(`/api/gates/${run}`),
   // An action's own call. The shell fills the path from the payload and sends
   // what is left as the body; the platform route keeps the identity gate. An
@@ -365,7 +367,7 @@ export const api = {
   agentWaiting: (agentId: string) =>
     getJSON<RunSummary[]>(`/api/agents/${encodeURIComponent(agentId)}/waiting`),
   agentRuns: (agentId: string, before?: string) =>
-    getJSON<{ runs: RunSummary[]; nextCursor: string | null }>(`/api/agents/${encodeURIComponent(agentId)}/runs${before ? `?before=${encodeURIComponent(before)}` : ''}`),
+    getJSON<{ runs: (AgentRun | AgentAsk)[]; nextCursor: string | null }>(`/api/agents/${encodeURIComponent(agentId)}/runs${before ? `?before=${encodeURIComponent(before)}` : ''}`),
   setScheduleEnabled: (scheduleId: string, isEnabled: boolean) =>
     postJSON<{ isEnabled: boolean }>(`/api/schedules/${encodeURIComponent(scheduleId)}`, { isEnabled }, 'PATCH'),
   agentSchedules: (agentId: string) =>

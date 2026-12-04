@@ -293,12 +293,19 @@ async def test_an_agent_lists_its_runs_that_a_person_can_open(tmp_path: Path, dr
         seen = client.get(url, headers={IDENTITY_HEADER: owner.username})
         hidden = client.get(url, headers={IDENTITY_HEADER: outsider.username})
 
-    assert [(run["id"], run["accountUsername"]) for run in seen.json()["runs"]] == [
+    assert [
+        (row["id"] if row["type"] == "run" else row["body"], row["accountUsername"])
+        for row in seen.json()["runs"]
+    ] == [
         (runs[1].id, owner.username),
+        ("Summarize", owner.username),
         (runs[0].id, owner.username),
     ]
-    assert hidden.json() == {"runs": [], "nextCursor": None}
-    assert [row["agentCalls"][0]["costUsd"] for row in seen.json()["runs"]] == [2.0, 1.0]
+    # The outsider cannot use the app of the runs, but can talk to the agent.
+    assert [row["body"] for row in hidden.json()["runs"]] == ["Summarize"]
+    assert [
+        row["agentCalls"][0]["costUsd"] for row in seen.json()["runs"] if row["type"] == "run"
+    ] == [2.0, 1.0]
 
 
 async def test_an_agent_lists_the_schedules_set_in_its_conversations(

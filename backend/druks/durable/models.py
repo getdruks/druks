@@ -293,11 +293,11 @@ class Run(Base):
         *,
         kinds: Sequence[str],
         limit: int | None = None,
-        before: str | None = None,
+        before: tuple[datetime, str] | None = None,
         waiting_for: Account | None = None,
     ) -> list["Run"]:
         """Runs of the given kinds in the agent's conversations, newest first, with calls.
-        ``before`` excludes that run and newer ones. ``waiting_for`` keeps current runs
+        ``before`` excludes that row and newer ones. ``waiting_for`` keeps current runs
         that need that account's answer. Without ``limit``, return every matching run."""
         # The chat models import the durable package. This import cannot be at the top.
         from druks.chat.models import Conversation  # noqa: PLC0415
@@ -314,8 +314,7 @@ class Run(Base):
             .options(selectinload(cls.agent_calls))
         )
         if before:
-            cursor = select(cls.created_at).where(cls.id == before).scalar_subquery()
-            statement = statement.where(tuple_(cls.created_at, cls.id) < tuple_(cursor, before))
+            statement = statement.where(tuple_(cls.created_at, cls.id) < tuple_(*before))
         if waiting_for:
             current = cls.get_open_subjects(kinds=kinds, include_subjectless=True)
             current = current.with_only_columns(current.selected_columns.run_id).order_by(None)

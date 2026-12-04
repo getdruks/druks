@@ -104,7 +104,7 @@ async def test_list_supplies_weekly_facts_without_private_conversation_data(
     rows = {row["id"]: row for row in response.json()}
     row = rows[agent.id]
     assert row["activity"] == {
-        "runs": 1,
+        "runs": 4,
         "costUsd": pytest.approx(4.0),
         "people": 3,
         "lastAskAt": (monday + timedelta(hours=36)).isoformat().replace("+00:00", "Z"),
