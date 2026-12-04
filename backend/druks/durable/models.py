@@ -26,9 +26,10 @@ from druks.accounts.models import Account
 from druks.chat.constants import POST_CANCEL_WORKFLOW
 from druks.core.models import Uuid7Pk
 from druks.database import get_session
-from druks.durable.constants import NOTIFICATIONS_QUEUE, RUN_QUEUE, TASK_QUEUE
+from druks.durable.constants import NOTIFICATIONS_QUEUE, RUN_QUEUE, SUBJECT_RUN_QUEUE, TASK_QUEUE
 from druks.durable.dbos_state import (
     event_expression,
+    goes_in_line,
     retry_chain,
     retry_from_expression,
     state_expression,
@@ -351,15 +352,15 @@ class Run(Base):
         gate: str | None = None,
         state: RunState | None = None,
     ) -> "Run | None":
-        """The run that speaks for the subject: a subject holds at most one active
-        run per kind (queue dedup). The next starts only once the last is terminal.
-        The newest is the live one whenever anything is live. ``gate`` narrows to
-        the newest run parked on that gate, and ``state`` to the newest run in
-        that state."""
+        """The run that speaks for the subject: a run that goes in its line, else the
+        newest run. A Python workflow holds at most one active run per subject (queue
+        dedup), so its newest run speaks. A workflow whose runs wait in line holds one
+        going run, and newer runs that wait or were replaced. ``gate`` narrows to the
+        run parked on that gate, and ``state`` to the runs in that state."""
         statement = (
             select(cls)
             .where(subject_filter(cls.id, subject_type, subject_id))
-            .order_by(cls.created_at.desc(), cls.id.desc())
+            .order_by(goes_in_line(cls.id).desc(), cls.created_at.desc(), cls.id.desc())
             .limit(1)
             .options(selectinload(cls.agent_calls))
         )
@@ -395,7 +396,7 @@ class Run(Base):
                 func.row_number()
                 .over(
                     partition_by=(subject_type, subject_id),
-                    order_by=(cls.created_at.desc(), cls.id.desc()),
+                    order_by=(goes_in_line(cls.id).desc(), cls.created_at.desc(), cls.id.desc()),
                 )
                 .label("rank"),
             )
@@ -413,8 +414,24 @@ class Run(Base):
         return {(found_type, found_id): run for found_type, found_id, run in rows}
 
     @classmethod
+    async def list_waiting_before(cls, session: AsyncSession, run_id: str) -> list["Run"]:
+        """The runs that still wait in the line of ``run_id`` and entered it before it."""
+        later = workflow_status.alias()
+        statement = (
+            select(cls)
+            .join_from(cls, workflow_status, workflow_status.c.workflow_uuid == cls.id)
+            .join(later, later.c.queue_partition_key == workflow_status.c.queue_partition_key)
+            .where(
+                later.c.workflow_uuid == run_id,
+                workflow_status.c.status == "ENQUEUED",
+                workflow_status.c.created_at < later.c.created_at,
+            )
+        )
+        return list(await session.scalars(statement))
+
+    @classmethod
     def open_subject_ids(cls, subject_type: str, *, kinds: Sequence[str]) -> Select:
-        """The subjects of ``subject_type`` whose newest run among ``kinds`` has not
+        """The subjects of ``subject_type`` whose run that speaks among ``kinds`` has not
         handed off, that run's most recent first — a subquery their own read composes."""
         state = state_expression(cls.id, cls.input_gate).label("state")
         subject_id = workflow_status.c.attributes["subject_id"].as_string().label("subject_id")
@@ -426,7 +443,7 @@ class Run(Base):
                 func.row_number()
                 .over(
                     partition_by=subject_id,
-                    order_by=(cls.created_at.desc(), cls.id.desc()),
+                    order_by=(goes_in_line(cls.id).desc(), cls.created_at.desc(), cls.id.desc()),
                 )
                 .label("rank"),
             )
@@ -478,7 +495,7 @@ class Run(Base):
             func.row_number()
             .over(
                 partition_by=(cls.kind, subject_type, func.coalesce(subject_id, cls.id)),
-                order_by=(cls.created_at.desc(), cls.id.desc()),
+                order_by=(goes_in_line(cls.id).desc(), cls.created_at.desc(), cls.id.desc()),
             )
             .label("rank"),
         ).join_from(
@@ -683,10 +700,17 @@ class Run(Base):
         ]
         own_steps = [step for step in steps if step["function_name"].startswith(f"{self.kind}.")]
         start_step = max((step["function_id"] for step in failed_steps or own_steps), default=1)
+        # A run in a line retries in its line, so that a start during the retry waits.
+        partition_key = await self.session.scalar(
+            select(workflow_status.c.queue_partition_key).where(
+                workflow_status.c.workflow_uuid == self.id
+            )
+        )
         handle = await DBOS.fork_workflow_async(
             self.id,
             start_step,
-            queue_name=RUN_QUEUE,
+            queue_name=SUBJECT_RUN_QUEUE if partition_key else RUN_QUEUE,
+            queue_partition_key=partition_key,
         )
         workflow_id = handle.workflow_id
         async with get_session(_step_engine()) as session:
