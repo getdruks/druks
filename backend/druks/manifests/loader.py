@@ -20,6 +20,7 @@ from druks.services import Service
 from druks.workflows import Instruction, InstructionOutput, Workflow
 
 from . import actions, schemas, steps
+from .check import is_cron
 
 # The length of a value of each type that gives no ``maxLength``.
 MAX_LENGTHS = {"markdown": 64_000, "text": 2_000, "repository": 140}
@@ -389,7 +390,9 @@ def declare_workflow(
     action. An input named like a field of the record is never required, because the
     row has that field, and the run reads it there. ``workflows`` are the workflows of
     the file, which a change of a row starts. ``instructions`` and ``step_files`` are
-    those that the workflow can name, by name."""
+    those that the workflow can name, by name. A cron in ``onSchedule`` is the ``every``
+    of the class. The tick of a workflow with a record runs its ``dispatch``, which
+    ``steps.declare_steps`` gives, and the tick of a workflow with no record is the run."""
     fields = records[workflow.record].fields if workflow.record else []
     field_names = {field.name for field in fields}
     inputs = {}
@@ -399,6 +402,9 @@ def declare_workflow(
             inputs[entry.name] = (python_type | None, None)
         else:
             inputs[entry.name] = (python_type, ...)
+    every = None
+    if workflow.runs.on_schedule and is_cron(workflow.runs.on_schedule):
+        every = workflow.runs.on_schedule
     type(
         workflow.name,
         (Workflow,),
@@ -415,5 +421,6 @@ def declare_workflow(
             "kind": workflow.name,
             "_run_input_model": create_model(f"{workflow.name}_input", inputs, ManifestInput),
             "_runs_wait_in_line": bool(workflow.record),
+            "every": every,
         },
     )
