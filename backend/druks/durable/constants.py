@@ -10,3 +10,12 @@ NOTIFICATIONS_QUEUE = "druks_notifications"
 REPLACED_FAILURE = "A newer run replaced this run."
 # The failure a run records when Druks cancels it, still parked after its ask expired.
 STALE_PARKED_FAILURE = "No worker ran this run after its ask expired."
+# The failure a run records when its replay meets a step that the run did not record there.
+STEP_MISMATCH_FAILURE = (
+    "The run did the step '{recorded}'. The workflow now has the step '{expected}' there, "
+    "so the run cannot go on. Start the workflow again."
+)
+# The failure a run records when its workflow no longer takes the input of the run.
+INPUT_MISMATCH_FAILURE = (
+    "The workflow no longer takes the input of the run: {reasons}. Start the workflow again."
+)
