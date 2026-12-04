@@ -73,9 +73,11 @@ from druks.chat.service import (
 from druks.db import db_session
 from druks.durable.activity import set_run_phase
 from druks.durable.constants import (
+    INPUT_MISMATCH_FAILURE,
     NOTIFICATIONS_QUEUE,
     REPLACED_FAILURE,
     RUN_QUEUE,
+    STEP_MISMATCH_FAILURE,
     TASK_QUEUE,
 )
 from druks.durable.datastructures import Subject
@@ -122,7 +124,7 @@ from druks.harnesses.exceptions import (
 from druks.models import StoredSubject, snake_name
 from druks.notifications.constants import RUN_FAILED_MESSAGE, STATUS_REASON
 from druks.notifications.models import Notification
-from druks.notifications.outbox import queue_status_send, send_notification
+from druks.notifications.outbox import queue_send, queue_status_send, send_notification
 from druks.notifications.services import create_park_notification, get_run_card
 from druks.prompts.resolver import get_template, get_text_template, render_prompt
 from druks.registry import (
@@ -650,14 +652,14 @@ async def _notify_failure(workflow_id: str, subject: dict | None, failure: str) 
 
 
 async def _create_failure_notification(
-    workflow_id: str, subject: dict | None, failure: str
+    workflow_id: str, subject: dict | None, failure: str, *, has_chat_report: bool = True
 ) -> str | None:
     async with step_session() as session:
         run = await session.get(Run, workflow_id)
         # The step reads the conversation when it runs. A run whose chat is still active
         # reported the failure there. Nobody reads the chat when a schedule starts the run,
         # so its failure also goes where the account's notifications go.
-        if run.conversation_id and not run.schedule_id:
+        if run.conversation_id and has_chat_report and not run.schedule_id:
             conversation = await session.get(Conversation, run.conversation_id)
             if conversation.is_active:
                 return
@@ -879,6 +881,7 @@ async def _emit_run_event(
     subject: dict | None,
     facts: dict | None = None,
     result=None,
+    is_checkpoint: bool = True,
 ) -> None:
     # The facts and the event commit in one memoized step. The facts are the gate, the ask
     # and the failure. DBOS owns the state. The signal publishes in a second step, so that
@@ -888,6 +891,9 @@ async def _emit_run_event(
     # Subscribers stay idempotent. They read the payload, never the derived Run.state.
     # ``subject`` comes from the arguments of the workflow. A replay then stamps the
     # same routing every time.
+    #
+    # ``is_checkpoint=False`` records the same transition with no step, for a replay that
+    # no longer fits its workflow: each step of such a replay can raise the mismatch again.
     left_gate: tuple[str, datetime] | None = None
 
     async def _transition() -> dict | None:
@@ -927,9 +933,12 @@ async def _emit_run_event(
                     )
                 return {"kind": run.kind, "subject": subject, "payload": payload}
 
-    transition = await DBOS.run_step_async(
-        StepOptions(name=f"run.{state.value}", **_IO_RETRIES), _transition
-    )
+    async def record(name: str, function: Callable):
+        if is_checkpoint:
+            return await DBOS.run_step_async(StepOptions(name=name, **_IO_RETRIES), function)
+        return await function()
+
+    transition = await record(f"run.{state.value}", _transition)
     # Only the execution that records the step traces the wait. A replay adds no trace.
     if left_gate:
         gate, parked_at = left_gate
@@ -947,9 +956,7 @@ async def _emit_run_event(
             )
 
     if transition:
-        await DBOS.run_step_async(
-            StepOptions(name=f"run.{state.value}:propagate", **_IO_RETRIES), _propagate
-        )
+        await record(f"run.{state.value}:propagate", _propagate)
 
 
 async def _log_run_event(
@@ -1004,6 +1011,28 @@ async def _broadcast_fatal(error: FatalError) -> None:
     await DBOS.run_step_async(StepOptions(name=error.broadcast_topic, **_IO_RETRIES), _fan_out)
 
 
+async def _fail_replay(workflow_id: str, subject: dict | None, failure: str) -> None:
+    """Record ``failure`` on a run whose replay no longer fits its workflow, and tell its
+    person. It uses no DBOS step, because each step of such a replay can raise the
+    mismatch again. A run that has a failure already records nothing more, so a second
+    replay tells nobody twice."""
+    async with step_session() as session:
+        run = await session.get(Run, workflow_id)
+        recorded_failure = run.failure
+    if not recorded_failure:
+        facts = {**_GATE_CLEARED, "failure": failure}
+        await _emit_run_event(
+            workflow_id, RunState.FAILED, subject=subject, facts=facts, is_checkpoint=False
+        )
+        # The chat of the run reports a failure through a step, so here it reports none.
+        notification_id = await _create_failure_notification(
+            workflow_id, subject, failure, has_chat_report=False
+        )
+        # A send that the run starts takes a position of the replay. The outbox takes none.
+        async with step_session() as session:
+            await queue_send(session, await session.get(Notification, notification_id))
+
+
 async def _execute_run(
     workflow_id: str,
     kind: str,
@@ -1046,6 +1075,14 @@ async def _execute_run(
     try:
         result = await body()
     except (dbos_error.DBOSAwaitedWorkflowCancelledError, dbos_error.DBOSWorkflowCancelledError):
+        raise
+    except dbos_error.DBOSUnexpectedStepError as error:
+        _, _, expected_name, recorded_name = error.inputs
+        failure = STEP_MISMATCH_FAILURE.format(
+            recorded=recorded_name.removeprefix(f"{kind}."),
+            expected=expected_name.removeprefix(f"{kind}."),
+        )
+        await _fail_replay(workflow_id, subject=subject, failure=failure)
         raise
     except FatalError as error:
         await record_failed(error, code=error.code)
@@ -1973,7 +2010,14 @@ def _bind_instance(
 async def _run_instance(cls: type[Workflow], subject: dict | None, input_: dict):
     async with step_session() as session:
         account = await Account.get_for_run(session, input_.get(_ACCOUNT_INPUT_KEY))
-    instance, run_kwargs = _bind_instance(cls, subject=subject, input_=input_, account=account)
+    try:
+        instance, run_kwargs = _bind_instance(cls, subject=subject, input_=input_, account=account)
+    except pydantic.ValidationError as error:
+        # start() checked this input, so only a workflow that changed after it refuses it.
+        reasons = "; ".join(f"{reason['loc'][0]}: {reason['msg']}" for reason in error.errors())
+        failure = INPUT_MISMATCH_FAILURE.format(reasons=reasons)
+        await _fail_replay(DBOS.workflow_id, subject=subject, failure=failure)
+        raise
     instance._workflow_id = DBOS.workflow_id  # type: ignore[assignment]
     # The workflow's span names the subject of the run, so that a trace store groups the
     # runs of a subject.
