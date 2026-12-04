@@ -134,7 +134,7 @@ it('replaces a custom draft with a preset in one save', async () => {
   expect(save).toHaveBeenCalledExactlyOnceWith({ workflowSettings: { 'notes.daily_digest': { schedule: '*/5 * * * *' } } })
 })
 
-it('keeps custom edits and keyboard focus during refresh and app filtering', async () => {
+it('keeps custom edits and keyboard focus during a refresh, and saves them when focus moves to the app filter', async () => {
   const { client } = mount()
   const input = await customInput()
   fireEvent.change(input, { target: { value: '7 3 * * 1' } })
@@ -142,11 +142,16 @@ it('keeps custom edits and keyboard focus during refresh and app filtering', asy
   await act(() => client.invalidateQueries())
   expect(input).toHaveProperty('value', '7 3 * * 1')
   expect(document.activeElement).toBe(input)
-  fireEvent.change(screen.getByRole('combobox', { name: 'Filter by app' }), { target: { value: 'other' } })
-  await screen.findByRole('heading', { name: 'No schedules for this app' })
-  fireEvent.change(screen.getByRole('combobox', { name: 'Filter by app' }), { target: { value: '' } })
-  expect(await screen.findByRole('textbox')).toHaveProperty('value', '7 3 * * 1')
   expect(save).not.toHaveBeenCalled()
+  const filter = screen.getByRole('combobox', { name: 'Filter by app' })
+  filter.focus()
+  await waitFor(() => expect(save).toHaveBeenCalledExactlyOnceWith({ workflowSettings: { 'notes.daily_digest': { schedule: '7 3 * * 1' } } }))
+  await screen.findByText('Schedule saved.')
+  fireEvent.change(filter, { target: { value: 'other' } })
+  await screen.findByRole('heading', { name: 'No schedules for this app' })
+  fireEvent.change(filter, { target: { value: '' } })
+  expect(await screen.findByRole('textbox')).toHaveProperty('value', '7 3 * * 1')
+  expect(save).toHaveBeenCalledTimes(1)
 })
 
 it('restores both declared defaults in one request', async () => {
