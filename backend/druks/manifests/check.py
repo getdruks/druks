@@ -18,6 +18,7 @@ from jinja2 import meta, nodes
 from druks.apps.base import RESERVED_NAMES, RESERVED_SEGMENTS
 from druks.models import snake_name
 from druks.registry import event_fields, service_registry
+from druks.secrets.enums import SecretKind
 
 from . import schemas
 from .exceptions import ManifestError
@@ -156,6 +157,12 @@ class Installation:
             for service in service_registry.declared()
             if not service.__module__.startswith("druks_manifest_")
         }
+        # A box sends a secret to one host, and it holds no key that issues tokens.
+        self.services_no_box_holds = {
+            service.slug
+            for service in service_registry.declared()
+            if not (service.host and service.secret_kind == SecretKind.STATIC)
+        }
         # A field typed with a service holds one sign-in.
         self.sign_in_services = {
             service.slug
@@ -283,6 +290,13 @@ class Installation:
                 key,
                 f"'{field}' is not a secret field of the service '{slug}'. Its secret "
                 f"fields are: {', '.join(sorted(self.secret_fields[slug])) or 'none'}.",
+            )
+        elif slug in self.services_no_box_holds:
+            yield (
+                key,
+                f"Druks gives no secret of the service '{slug}' to a box. A box holds a "
+                "secret only of a service with a host and a pasted key. Name such a "
+                "service.",
             )
 
     def check_events(self, on_event, key):
