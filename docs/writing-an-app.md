@@ -3051,6 +3051,13 @@ services of the apps that the installation enables and the Service files.
 - A workflow that runs `onRecordAdd` does not require an input that holds rows
   of a record, unless the input has the name of a field. The add takes no
   rows, so no add can start that workflow. Make the input `optional`.
+- A workflow that runs `onRecordChange` has a `record`. Each entry of
+  `onRecordChange` is that record, or a record that it links to: it has a
+  field typed with the entry, or a `many` field that lists it. No change of
+  another record reaches a row of the workflow.
+- A workflow that runs `onRecordChange` does not require an input that is no
+  field of its record. A change gives no inputs, so no change can start that
+  workflow. Make the input `optional`.
 - An input with only a name has the name of a field of the record. An input
   or an output does not take the name `started_at`, `since` or `answers`,
   because Druks gives each run a value of that name. No input and output of a
@@ -3556,7 +3563,13 @@ the answer:
 
 A workflow `compare_peer` with `needs: [product.profile]` does not start on a
 Peer whose product has no profile. The answer of that add holds
-`"not_started": [{"workflow": "compare_peer", "needs": ["product.profile"]}]`.
+`"not_started": [{"workflow": "compare_peer", "row": 12, "needs": ["product.profile"]}]`,
+with the id of the row in `row`.
+
+A new row that joins the list of a row changes that row. The add then starts
+the workflows that the change starts, as [a change of a row](#a-change-of-a-row)
+says, but none on the new row: `onRecordAdd` is the start for the new row. The
+answer names these runs in the same `started` and `not_started`.
 
 Druks makes one edit action for each record with an `editable` field. A
 `many` field that lists a record is not in the edit. The
@@ -3570,8 +3583,17 @@ field takes a key, as in the add, and the row moves to the list of the row that
 the key names. A key that a row of that list has is a 409. The tool drops
 an argument that is null, so an agent cannot empty a field with the tool.
 A field that is not `editable`, or a value that the add would
-refuse, is a 422. An `id` that names no row is a 404. The edit answers 200 with
-the `id`. A step can write the same field later, and the last write wins.
+refuse, is a 422. An `id` that names no row is a 404. A step can write the
+same field later, and the last write wins.
+
+The edit writes only the fields whose value differs. A link that names the row
+that it names already, and a time that is the same instant in another offset,
+are no change. The edit then starts the workflows that its change starts, as
+[a change of a row](#a-change-of-a-row) says. When it moves the row to the list
+of another row, it also changes the row that listed it before and the row that
+lists it now. The edit and its runs are one transaction. The edit answers 200
+with the `id`, and with `started` and `not_started` as in the add. An edit that
+changes nothing answers both lists empty.
 
 Druks makes one remove action for each record that a workflow of the file
 works on, a record with `saves` included. The action is the route
@@ -3582,8 +3604,13 @@ for each workflow of the record, the going run and the waiting run. It also
 cancels the live runs of each row that Postgres deletes with it: the rows that
 the row lists, and the rows that they list. Then it deletes the row, and
 Postgres empties each link to it. DBOS cancels a run at once, outside the
-transaction of the delete, so a run stays cancelled when the delete fails. The
-remove answers 204.
+transaction of the delete, so a run stays cancelled when the delete fails.
+
+A removed row that a row lists changes that row, and the remove starts the
+workflows that the change starts, as [a change of a row](#a-change-of-a-row)
+says. A row that Postgres deletes with the row, and a link that Postgres
+empties, change nothing. The remove answers 200 with `started` and
+`not_started`, as in the add.
 
 Druks makes one start action for each workflow that runs `onDemand`. A
 workflow with no `onDemand` has no start. For a workflow on a record, the
@@ -3663,6 +3690,51 @@ Druks reads the folder only when it starts. After you change a file, run
 `druks init-db` and restart Druks. When the tables do not match a file, Druks
 does not start. See
 [The tables of an App file do not match the file](troubleshooting.md#the-tables-of-an-app-file-do-not-match-the-file).
+
+### A change of a row
+
+A change of a row of the record R starts each workflow of the file that names
+R in `onRecordChange`. A workflow on R starts on the changed row. A workflow on
+another record starts on each of its rows that link to the changed row: through
+a field typed with R, or through a `many` field that lists the changed row. A
+link goes one level: a change of a Product does not reach a row that links to a
+Peer of that Product. A workflow on R does not start on the rows of R that link
+to the changed row through a field of R.
+
+A field changes when its new value differs from the old one. A `many` field
+that lists a record changes when a row joins the list, leaves it, or takes
+another value in one of its fields. The add, the edit and the remove change
+rows as their sections say. A step of a run changes its row when it writes a
+field with another value: an output, or an input named like a field. A step
+that saves rows in a `many` field changes the row that holds the field when one
+of the rows is new, gone or different.
+
+A start by a change gives no inputs. An input named like a field reads the
+field, and an optional input is empty. Druks reads the `needs` of the workflow
+as the start action does, and a workflow with an empty need gets no run. One
+action or one step starts a workflow at most once on a row. A change that a run
+makes starts no run of its own workflow, on any row. A run that an action
+starts runs as the account that called the action. A run that a step starts
+runs as the account of the run that wrote. The step starts it in the
+transaction of its write, so the write and the run commit together. A step
+that runs again then finds no change and starts nothing, and a replay of the
+run starts nothing. Each workflow that a step does
+not start gets one feed line in the run that wrote, with its row and its
+reason: its empty needs, or why Druks refused the account of the run. The run
+goes on.
+
+Know three things when you write `onRecordChange`:
+
+- A change of one row starts a run on each row that links to it. A Product with
+  200 Peers starts 200 runs, and Druks has no limit for it. An agent that
+  writes a text again rarely writes the same text, so each such write is a
+  change.
+- A start by a change takes the place of the run that waits on the row, also a
+  run that a person started with inputs. Druks cancels that run with the reason
+  "A newer run replaced this run."
+- The rows that a step saves in a `many` field change the row that holds the
+  field, not themselves. A workflow on the listed record starts for them when
+  it names the record of the owner in `onRecordChange`.
 
 ### Python code of an App file
 
