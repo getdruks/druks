@@ -75,9 +75,11 @@ from druks.durable.activity import set_run_phase
 from druks.durable.constants import (
     INPUT_MISMATCH_FAILURE,
     NOTIFICATIONS_QUEUE,
+    REPLACE_WAITING_WORKFLOW,
     REPLACED_FAILURE,
     RUN_QUEUE,
     STEP_MISMATCH_FAILURE,
+    SUBJECT_RUN_QUEUE,
     TASK_QUEUE,
 )
 from druks.durable.datastructures import Subject
@@ -1184,6 +1186,10 @@ class Workflow:
     # The declared input model of the resolved body, or None for a run with no input. Each
     # instance validates it again from the wire.
     _run_input_model: ClassVar[type[BaseModel] | None] = None
+    # True puts the runs of each subject in a line: one run goes, and a newer start waits
+    # behind it and replaces the run that waited. The loader sets it for a workflow of a
+    # file with a record.
+    _runs_wait_in_line: ClassVar[bool] = False
 
     class Settings(BaseModel):
         # The settings that an operator tunes. A workflow overrides this inner class to
@@ -1721,16 +1727,16 @@ class Workflow:
 
     @classmethod
     async def cancel(cls, subject: Subject | StoredSubject, *, failure: str | None = None) -> None:
+        """Cancel each live run of this workflow on ``subject``."""
         cls._validate_subject(subject)
         async with bound_session() as session:
-            run = await Run.get_latest_for_subject(
-                session,
-                subject_type=subject.subject_type,
-                subject_id=str(subject.id),
-                kind=cls.kind,
-            )
-            if run and run.is_active:
-                await run.cancel(failure=failure)
+            # Newest first: the waiting run ends before the cancel of the going run frees
+            # the line for it.
+            for run in await Run.list_for_subject(
+                session, subject.subject_type, str(subject.id), kind=cls.kind
+            ):
+                if run.is_active:
+                    await run.cancel(failure=failure)
 
     @classmethod
     async def answer(
@@ -1806,8 +1812,9 @@ class Workflow:
         **input_,
     ) -> str:
         """Start a run of the workflow and return the id of the run to follow. A subject
-        has at most one active run of a workflow. For a subject with a live run, start()
-        returns that run. The run enters the shared queue, where any launched worker can run it.
+        has at most one active run of a workflow, and a start on a subject with a live run
+        returns that run. A workflow whose runs wait in line returns a new run instead: it
+        waits behind the going run of the subject and replaces the run that waited.
 
         The input must match the body's signature. A bad shape fails here. ``subject`` has
         no default. Pass ``subject=None`` for a run with no subject. ``inputs`` gives the
@@ -1851,14 +1858,21 @@ class Workflow:
                 "workflow_id": workflow_id,
             }
             if subject:
-                # A subject has at most one active run of each workflow kind. The
-                # deduplication of the DBOS queue enforces this rule. The enqueue claims the
-                # slot atomically.
-                #
-                # The workflow holds it while it is enqueued or pending. A parked run
-                # keeps it. DBOS frees it at the terminal outcome, also when DBOS stops the
-                # recovery of a dead workflow. Runs with no subject have no limit.
-                options["deduplication_id"] = f"{cls.kind}:{subject.subject_type}:{subject.id}"
+                key = f"{cls.kind}:{subject.subject_type}:{subject.id}"
+                if cls._runs_wait_in_line:
+                    # The queue runs one run of each key at a time, and a parked run holds
+                    # its key. DBOS refuses a deduplication id beside a partition key.
+                    options["queue_name"] = SUBJECT_RUN_QUEUE
+                    options["queue_partition_key"] = key
+                else:
+                    # A subject has at most one active run of each workflow kind. The
+                    # deduplication of the DBOS queue enforces this rule. The enqueue claims
+                    # the slot atomically.
+                    #
+                    # The workflow holds it while it is enqueued or pending. A parked run
+                    # keeps it. DBOS frees it at the terminal outcome, also when DBOS stops
+                    # the recovery of a dead workflow. Runs with no subject have no limit.
+                    options["deduplication_id"] = key
                 # Druks stamps the routing metadata as DBOS custom attributes, so that
                 # workflow_status itself answers "runs for this subject". The subject id is
                 # a string: the one shape that every reader compares.
@@ -1871,25 +1885,38 @@ class Workflow:
             if DBOS.workflow_id:
                 # Inside a workflow, DBOS records the start as a child of the workflow. A
                 # replay then finds the run. It does not start the run again.
-                deduplication = nullcontext()
-                if subject:
-                    deduplication = SetEnqueueOptions(
+                enqueue_options = nullcontext()
+                if cls._runs_wait_in_line:
+                    enqueue_options = SetEnqueueOptions(
+                        queue_partition_key=options["queue_partition_key"]
+                    )
+                elif subject:
+                    enqueue_options = SetEnqueueOptions(
                         deduplication_id=options["deduplication_id"],
                         duplication_policy="return-existing",
                     )
                 with (
                     SetWorkflowID(workflow_id),
                     SetWorkflowAttributes(options.get("attributes")),
-                    deduplication,
+                    enqueue_options,
                 ):
                     handle = await DBOS.enqueue_workflow_async(
-                        RUN_QUEUE, cls._entry, subject_record, arguments
+                        options["queue_name"], cls._entry, subject_record, arguments
                     )
                 run_id = handle.workflow_id
             else:
                 # Elsewhere the run enters the queue in the caller's transaction. A
                 # rollback then starts nothing.
                 run_id = await enqueue_in_transaction(session, options, subject_record, arguments)
+            if cls._runs_wait_in_line:
+                # The replace enters the queue with the start, so a rollback replaces
+                # nothing. Its id is that of the run, so a replay queues it once.
+                replace_options: EnqueueOptions = {
+                    "workflow_name": REPLACE_WAITING_WORKFLOW,
+                    "queue_name": TASK_QUEUE,
+                    "workflow_id": f"{REPLACE_WAITING_WORKFLOW}:{run_id}",
+                }
+                await enqueue_in_transaction(session, replace_options, run_id)
             if run_id != workflow_id:
                 # Another run holds the slot. That run is the live run of the subject.
                 return run_id
@@ -1929,6 +1956,16 @@ class Workflow:
             partial(cls.cancel, subject, failure=REPLACED_FAILURE),
         )
         return await cls.start(subject=subject, **input_)
+
+
+@DBOS.workflow(name=REPLACE_WAITING_WORKFLOW)
+async def replace_waiting(run_id: str) -> None:
+    """Cancel each run that still waits in the line of ``run_id`` and entered it before
+    that run. A run that DBOS started before this task read it goes on."""
+    # A rerun finds no run that it cancelled still waiting, so the body needs no step.
+    async with step_session() as session:
+        for run in await Run.list_waiting_before(session, run_id):
+            await run.cancel(failure=REPLACED_FAILURE)
 
 
 def _bind_dispatch(method: classmethod) -> classmethod:

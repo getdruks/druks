@@ -13,7 +13,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.database import create_async_engine_from_url, session_scope
 from druks.db import AutocommitSession, db_session
-from druks.durable.constants import NOTIFICATIONS_QUEUE, PAUSE_QUEUE, RUN_QUEUE, TASK_QUEUE
+from druks.durable.constants import (
+    NOTIFICATIONS_QUEUE,
+    PAUSE_QUEUE,
+    RUN_QUEUE,
+    SUBJECT_RUN_QUEUE,
+    TASK_QUEUE,
+)
 from druks.durable.dbos_state import DBOS_SYSTEM_SCHEMA, workflow_status
 from druks.durable.exceptions import FatalError, ScheduleUnavailable
 from druks.harnesses.exceptions import HarnessError
@@ -25,7 +31,14 @@ from druks.user_settings.models import InstallationSettings
 if TYPE_CHECKING:
     from druks.workflows import Workflow
 
-_QUEUES = (RUN_QUEUE, TASK_QUEUE, PAUSE_QUEUE, NOTIFICATIONS_QUEUE)
+# Each queue and its options.
+_QUEUES = {
+    RUN_QUEUE: {},
+    SUBJECT_RUN_QUEUE: {"partition_concurrency": 1},
+    TASK_QUEUE: {},
+    PAUSE_QUEUE: {},
+    NOTIFICATIONS_QUEUE: {},
+}
 
 _workflow_schedules: list[tuple["type[Workflow]", Callable]] = []
 _task_schedules: list[tuple[str, str, Callable]] = []
@@ -185,8 +198,8 @@ async def launch() -> None:
     # loop and async steps share it. Queues persist in the system database and
     # must be registered after launch.
     DBOS.launch()
-    for name in _QUEUES:
-        await DBOS.register_queue_async(name)
+    for name, options in _QUEUES.items():
+        await DBOS.register_queue_async(name, **options)
     async with session_scope(_step_engine()) as session:
         # Commit the singleton before concurrent settings requests can create it.
         await InstallationSettings.get_or_create(session)
