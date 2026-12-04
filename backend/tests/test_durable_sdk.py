@@ -1097,6 +1097,28 @@ async def test_enqueue_inside_a_step_fails_the_run(runtime):
     assert "inside a @step" in failed.failure
 
 
+async def test_a_start_inside_a_step_that_commits_each_operation_fails_the_run(
+    runtime, declared_workflows
+):
+    class StartedFlow(Workflow):
+        async def run(self) -> None:
+            pass
+
+    class StartInStepFlow(Workflow):
+        @step
+        async def misuse(self) -> None:
+            await StartedFlow.start(subject=None)
+
+        async def run_multistep(self) -> None:
+            await self.misuse()
+
+    workflow_id = await StartInStepFlow.start(subject=None)
+    failed = await _wait_for_run(
+        runtime.engine, workflow_id, lambda run: run.state == RunState.FAILED
+    )
+    assert "a retried step starts the run again" in failed.failure
+
+
 async def test_a_body_enqueues_its_task_as_the_runs_child(runtime):
     workflow_id = await runtime.EnqueueInBodyFlow.start(subject=None)
     await _wait_for_run(runtime.engine, workflow_id, lambda run: run.state == RunState.FINISHED)
