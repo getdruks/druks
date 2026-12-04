@@ -710,9 +710,19 @@ It also refuses a field of a service with no `host`, or of a service that
 declares `jwt`. If a service with `required = False` is not connected, the
 sandbox gets no variable for it. The prompt must handle that case.
 
-A workflow that sets `steps_reuse_sandbox = True` binds the secrets of the call
-that creates the sandbox. Give the instructions of such a workflow the same
-`secrets`.
+A call takes more secrets for that call alone, as
+`await NightWatch.write_report(secrets=(Acme.fields.api_key,))`. The sandbox
+holds them beside the secrets that the instruction lists. A secret of a call
+always needs its card: if the card does not hold the secret, the call fails
+before its sandbox starts, also for a service with `required = False`.
+
+The sandbox also gets each fact of the card of a listed secret as a variable. A
+fact is a field of the card that is not a secret. Its variable has the same
+form, such as `ACME_ACCOUNT_ID` for the field `account_id`.
+
+A workflow that sets `steps_reuse_sandbox = True` binds the secrets and the
+facts of the call that creates the sandbox. Give the instructions of such a
+workflow the same `secrets`.
 
 For a credential that depends on the subject, such as one account's connection,
 override [`get_secrets(subject)`](#customize-the-workspace) on the workspace.
@@ -1126,6 +1136,14 @@ result = await self.exec(["python3", "tally.py"], stdin=json.dumps({"rows": rows
 ```
 
 With no `stdin`, the command reads an empty input.
+
+`secrets` gives the VM service secrets for this command, beside the secrets of
+the workspace. The VM gets them, and the facts of their cards, as
+[an instruction does](#give-an-instruction-a-service-secret):
+
+```python
+result = await self.exec(["./deploy.sh"], secrets=(Cloudflare.fields.api_token,))
+```
 
 Keep durable state outside the VM. A workflow can set
 `steps_reuse_sandbox = True` to retain one host across a segment. Druks releases
@@ -3158,7 +3176,10 @@ secrets:
 
 The service has a card on the Services page, with one secret field for each
 entry of `secrets`. The `label` is the title of the field, and the `help` is
-its help text. An admin pastes the secrets on the card and saves them. Like a
+its help text. A file can also list `facts`, with the same three words. A fact
+is a text field of the card that is not a secret, such as the id of an
+account. A name is in one of the two lists only. An admin pastes the secrets
+on the card and saves them. Like a
 service of Druks, `[services.<slug>]` in druks.toml can turn it off. Until an
 admin connects it, `druks doctor` shows it as pending. A Service file has no
 sign-in, so no field can be typed with it.
@@ -3225,7 +3246,21 @@ name, such as `subject`.
 A run goes through the steps of its workflow from the top. Druks runs a `run`
 step, an `instruction` step, an `ask` step and a step with only `value`
 outputs. A step with `uses` fails the run yet, and the failure names the
-step. A step with `secrets` fails the run too.
+step.
+
+A step with `secrets` gives its box the secrets that it lists. Only a step
+with `run` or `instruction` takes `secrets`. A name such as
+`cloudflare.api_token` is a secret field of the card of a service. The box
+holds a placeholder in `CLOUDFLARE_API_TOKEN`: the slug and the field, in upper
+case. The secrets proxy puts in the key only on requests to the host of the
+service, so the key never enters the box. The box also gets each fact of that
+card as a variable, such as `CLOUDFLARE_ACCOUNT_ID`. A script that needs another
+name copies the variable: `STRIPE_API_KEY=$STRIPE_SECRET_KEY stripe ...`. If
+the card does not hold the secret, the step fails before its box starts, and
+the failure names the service. The check refuses a secret of a service with no
+host, and of a service whose key issues tokens. A name with no dot is a
+sign-in that a field of the record holds. A step that lists one fails the run
+yet.
 
 A step with `needs` runs only when each value that it names has a value. Druks
 reads each name as a value of the run, or else as a field of the record, also
