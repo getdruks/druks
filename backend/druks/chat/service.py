@@ -82,6 +82,7 @@ from .constants import (
     REFUSED_RUN_MESSAGE,
     RESULT_MESSAGE,
     TIME_MESSAGE,
+    TOOLS_CARD_PAGE,
     TRANSCRIPTION_FAILED_MESSAGE,
     USAGE_LIMIT_INTERRUPTED_MESSAGE,
     VOICE_NOTE_MARKER,
@@ -177,7 +178,9 @@ async def get_agent(
     if conversation.agent:
         prompt = f"{prompt}\n\n{conversation.agent.instructions}"
     if conversation.kind == ConversationKind.ONBOARDING:
-        instruction = await render_prompt(ONBOARDING_PROMPT, account=conversation.account)
+        instruction = await render_prompt(
+            ONBOARDING_PROMPT, account=conversation.account, services=service_registry.all()
+        )
         prompt = f"{prompt}\n\n{instruction}"
     return bot.id, f"{prompt}\n\n{INTERNAL_MESSAGES_PROMPT}", get_agent_tools(conversation)
 
@@ -956,9 +959,16 @@ async def finish_turn(
         role=MessageRole.ASSISTANT,
         reply_to=message,
         tool_calls=tool_calls,
+        harness=status["harness"],
         question=question,
         blocks=blocks if is_stored else None,
     )
+    if (
+        state == MessageState.REPLIED
+        and conversation.kind == ConversationKind.ONBOARDING
+        and reply.task_services
+    ):
+        reply.shown_page = f"{TOOLS_CARD_PAGE}/{reply.id}"
     if blocks and not is_stored:
         if reply.answer:
             reply.body += "\n\n"

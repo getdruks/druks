@@ -29,13 +29,14 @@ from druks.harnesses.exceptions import ConnectError, KeyCheckError
 from druks.harnesses.providers import AnthropicProvider, OpenAiProvider, get_provider
 from druks.notifications.models import Notification
 from druks.redis import get_client
+from druks.registry import service_registry
 from druks.sandbox.constants import SANDBOX_HOST_LEASE_SECONDS
 from druks.sandbox.exceptions import SandboxUploadError
 from druks.services.exceptions import OauthPageError
 
 from .blocks import parse_blocks
 from .channels.whatsapp.exceptions import NumberNotOnWhatsAppError, WahaError
-from .dependencies import require_regular_conversation
+from .dependencies import current_conversation, require_regular_conversation
 from .enums import ConversationKind, MessageState
 from .exceptions import (
     ChannelHasNoThreadsError,
@@ -54,6 +55,7 @@ from .schemas import (
     MessageResponse,
     ReminderResponse,
     RunStatusResponse,
+    TaskService,
 )
 from .service import (
     blocks_key,
@@ -202,6 +204,7 @@ async def set_conversation_pinned(
 
 @router.post(
     "/conversations/{conversation_id}/messages",
+    operation_id="create_message",
     status_code=202,
     response_model=MessageResponse,
     response_model_by_alias=True,
@@ -492,6 +495,44 @@ async def show(
         json.dumps(parse_blocks(blocks)),
         ex=SANDBOX_HOST_LEASE_SECONDS,
     )
+
+
+@router.put("/services", operation_id="connect", tags=["agent"])
+async def connect(
+    services: Annotated[
+        list[TaskService],
+        Body(
+            embed=True,
+            min_length=1,
+            description="The services of the first task, in the order to show them.",
+        ),
+    ],
+    conversation: Conversation | None = Depends(current_conversation),
+) -> list[dict]:
+    """Show the tools card of the first task in your reply in Set up Druks. Name each
+    service that the task uses by its slug in your instruction. Mark a service required
+    when the task cannot run without it. Give each service a purpose of one line, such as
+    "Read issues and open pull requests." The answer says for each service whether it is
+    connected now. Druks adds the card to your reply when your turn ends. The card ends
+    with Skip the rest and Continue, and the person's choice reaches you as their next
+    message. Call this tool before you write your reply. Write the reply after your last
+    tool call. Do not list the services in the reply. A second call in the turn replaces
+    the services."""
+    if not conversation or conversation.kind != ConversationKind.ONBOARDING:
+        raise HTTPException(409, "Only Set up Druks shows the tools card. Call this tool there.")
+    if unknown := [service.slug for service in services if service.slug not in service_registry]:
+        raise HTTPException(
+            422,
+            f"These slugs name no service: {', '.join(unknown)}. Name each service by its "
+            "slug in your instruction.",
+        )
+    return [
+        {
+            "slug": service.slug,
+            "is_connected": await service_registry.get(service.slug).is_connected(),
+        }
+        for service in services
+    ]
 
 
 @router.post("/instructions", operation_id="run_instruction", status_code=202, tags=["agent"])

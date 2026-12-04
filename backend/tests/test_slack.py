@@ -340,7 +340,14 @@ async def test_a_reply_with_blocks_goes_out_as_one_message_of_its_text_and_slack
         conversation,
         message,
         Bridge(None),
-        {"status": "replied", "archivePath": "", "cost": 0, "costBefore": 0, "usage": {}},
+        {
+            "status": "replied",
+            "harness": "claude",
+            "archivePath": "",
+            "cost": 0,
+            "costBefore": 0,
+            "usage": {},
+        },
     )
 
     [(method, sent)] = slack

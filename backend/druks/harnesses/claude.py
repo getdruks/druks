@@ -55,6 +55,15 @@ class ClaudeHarness(Harness):
     session_filename = "session.jsonl"
 
     @classmethod
+    def list_mcp_arguments(cls, tool_calls: list[dict], server: str, tool: str) -> list[dict]:
+        """The adapter reports the name that Claude Code gives the tool."""
+        return [
+            call.get("rawInput", {})
+            for call in tool_calls
+            if call.get("name") == f"mcp__{server}__{tool}"
+        ]
+
+    @classmethod
     def get_acp_session(
         cls,
         account_type: AccountKind,

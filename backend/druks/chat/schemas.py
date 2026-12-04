@@ -1,7 +1,15 @@
 from datetime import datetime
 from typing import Annotated
 
-from pydantic import AliasPath, BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import (
+    AliasPath,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    TypeAdapter,
+    field_validator,
+)
 
 from druks.schemas import Schema
 from druks.ui.blocks import Block, FileSummary, Stack
@@ -52,6 +60,25 @@ class Choice(BaseModel):
         StringConstraints(strip_whitespace=True, max_length=100),
         Field(description="One line that says what the choice means."),
     ] = ""
+
+
+class TaskService(BaseModel):
+    """A service that the first task of Set up Druks uses: its slug, whether the task needs
+    it, and what the task does with it, in one line."""
+
+    slug: Annotated[str, Field(description="The slug of a service of the installation.")]
+    is_required: Annotated[
+        bool, Field(description="True when the task cannot run without the service.")
+    ]
+    purpose: Annotated[
+        str,
+        StringConstraints(strip_whitespace=True, min_length=1, max_length=100),
+        Field(description="One line that says what the task does with the service."),
+    ]
+
+
+# The services of one chat_connect call.
+TASK_SERVICES = TypeAdapter(Annotated[list[TaskService], Field(min_length=1)])
 
 
 class QuestionResponse(Schema):

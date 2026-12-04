@@ -35,8 +35,8 @@ The header of the conversation shows the step that you are on:
 
 1. **Connect a model.** It is done when the Chat Bot has a credential for you: your own
    plan on subscription billing, or the installation's key on API key billing.
-2. **Choose a first job.**
-3. **Connect your tools.**
+2. **Choose a first job.** It is done when the agent shows the tools card of the job.
+3. **Connect your tools.** It is done with the last step.
 4. **Start a first run.** It is done when a run starts from the conversation, also
    after the run ends.
 
@@ -116,6 +116,34 @@ A question has at most four choices, so the agent offers at most three apps. Whe
 can use no app, the agent does not ask the question, because a question needs two
 choices. It asks in its reply for the one task that you want.
 
+### Connect your tools
+
+After you choose a first job, the agent shows the tools card in its reply, also when
+each tool is connected already. The agent calls `chat_connect` with the services that
+the job uses. It names each service by its slug, marks it required or optional, and
+gives it a purpose of one line. Druks refuses a slug that names no service. A turn that
+you stop shows no card.
+
+The card lists the required tools first, each with its purpose. A tool is a service of
+the installation. It shows **Connected** when **Settings → Connections → Services**
+shows it as connected. The card leaves out a service that `druks.toml` switches off
+later. For an admin, a tool that is not connected shows **Connect**, which opens the
+first way to connect that the page of the service offers:
+
+- The install of the service's app, when the service has one.
+- Else the page that creates the app of the service, as for GitHub.
+- Else **Settings → Connections → Services**, where an admin pastes the credentials of
+  the service, as for Jira.
+
+The install and the page that creates the app open in a new tab. When you come back to
+the Chat page, it reads the card again, so the row turns **Connected** with no reload.
+Only an admin connects a service of the installation. For a member, the row says that
+an admin connects it.
+
+Until you answer the card, it ends with **Skip the rest** and **Continue**. **Continue**
+shows only when each required tool is connected. Each button sends its label as your
+next message.
+
 ### Set up Druks for a teammate
 
 A teammate is every account but the
@@ -135,8 +163,8 @@ Druks leaves out a list that is empty. The header of the conversation has two st
    credential and a message follows the welcome, such as the message that names the
    model.
 2. **Choose a first job.** It is done when a run starts from the conversation. The
-   agent asks the teammate to connect a service only when the job needs one that is not
-   connected.
+   agent shows the [tools card](#connect-your-tools) only when the job needs a service
+   that is not connected.
 
 The model card is called **Choose a model**, and it says "Use the team's model, or
 connect your own plan." The teammate chooses what their own chats run on:
@@ -706,8 +734,11 @@ bridge runs in the sandbox and starts one ACP adapter per conversation. Druks
 opens an SSH channel only when it communicates with the bridge.
 
 Postgres stores conversations and messages. A reply links to the message it
-answers and keeps the tool calls it made. A web reply also keeps its question.
-A web or Slack reply keeps its blocks. Your messages have seven durable
+answers. It keeps the tool calls that it made and the harness that wrote it. A
+web reply also keeps its question.
+A web or Slack reply keeps its blocks. The tools card of a reply comes from the
+`chat_connect` call that the reply keeps among its tool calls, so Druks stores
+nothing else for the card. Your messages have seven durable
 states: `pending`, `deferred`, `delivered`, `replied`, `interrupted`,
 `cancelled`, and `failed`. A `delivered` message is the one the agent is
 answering. A `deferred` message is an internal message that waits for the

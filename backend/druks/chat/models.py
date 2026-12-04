@@ -1,9 +1,11 @@
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 import sqlalchemy
 from croniter import croniter
+from pydantic import ValidationError
 from sqlalchemy import ForeignKey, Index, func, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,6 +22,7 @@ from druks.exceptions import ObjectNotFound, PermissionDenied
 from druks.files import FileField
 from druks.files.datastructures import File
 from druks.files.models import FileRecord
+from druks.mcp.constants import DRUKS_SERVER_NAME
 from druks.models import Base, Model
 from druks.notifications.models import Notification
 from druks.registry import channel_registry, get_app, service_registry
@@ -28,16 +31,19 @@ from druks.user_settings.models import InstallationSettings
 
 from .constants import (
     CANCEL_TURNS_WORKFLOW,
+    CONNECT_TOOL,
     MODEL_CARD_PAGE,
     ONBOARDING_STEPS,
     ONBOARDING_TITLE,
     SHOWN_PAGE_ADDRESS,
     TEAMMATE_ONBOARDING_STEPS,
     TEAMMATE_WELCOME_MESSAGE,
+    TOOLS_CARD_PAGE,
     WELCOME_MESSAGE,
 )
 from .enums import ConversationKind, ConversationSource, MessageRole, MessageState
 from .exceptions import ReminderError
+from .schemas import TASK_SERVICES, TaskService
 
 if TYPE_CHECKING:
     from druks.agents.models import Agent
@@ -61,6 +67,8 @@ class Message(Base, Uuid7Pk):
     reply_to: Mapped[str | None] = mapped_column(ForeignKey("chat_messages.id", ondelete="CASCADE"))
     state: Mapped[str | None]
     tool_calls: Mapped[list[dict]] = mapped_column(JSONB, default=list)
+    # The harness that wrote a reply. Its ACP adapter gave the tool calls their shape.
+    harness: Mapped[str | None]
     # The question that a web reply asks: its prompt, and its choices or its fields.
     question: Mapped[dict | None] = mapped_column(JSONB, default=None)
     # The druks.ui blocks that a reply shows after its text, as JSON.
@@ -87,6 +95,24 @@ class Message(Base, Uuid7Pk):
         notes."""
         start = max((call["textOffset"] for call in self.tool_calls), default=0)
         return self.body[start:]
+
+    @property
+    def task_services(self) -> list[TaskService]:
+        """The services of the reply's tools card: what its last chat_connect call named.
+        Empty when the reply made no such call. An adapter reports the call, so it is also
+        empty when the call does not have the shape that the tool takes."""
+        # The harnesses load this module through the notification outbox.
+        from druks.harnesses.registry import get_harness  # noqa: PLC0415
+
+        calls = []
+        if self.harness:
+            calls = get_harness(self.harness).list_mcp_arguments(
+                self.tool_calls, DRUKS_SERVER_NAME, CONNECT_TOOL
+            )
+        if calls:
+            with suppress(ValidationError):
+                return TASK_SERVICES.validate_python(calls[-1].get("services"))
+        return []
 
     @property
     def answer_blocks(self) -> list[dict]:
@@ -348,10 +374,21 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
         from druks.durable.models import Run  # noqa: PLC0415
         from druks.harnesses.config import get_agent_execution, has_credential  # noqa: PLC0415
 
-        # The last step: a run started from the conversation, in any state. Druks keeps no
-        # card for the first job or the tools. Their steps are done only with it.
+        # The last step: a run started from the conversation, in any state. The tools step is
+        # done only with it. A teammate's step of the first job is done only with it too.
         if await session.scalar(select(Run.id).where(Run.conversation_id == self.id).limit(1)):
             return self.onboarding_steps
+        # The first person's second step, a first job, is done when a reply shows the tools
+        # card.
+        if self.account.is_default and await session.scalar(
+            select(Message.id)
+            .where(
+                Message.conversation_id == self.id,
+                Message.shown_page.startswith(f"{TOOLS_CARD_PAGE}/"),
+            )
+            .limit(1)
+        ):
+            return 2
         # Step 1: the Chat Bot, the agent of Set up Druks, has a credential for the person.
         settings = await InstallationSettings.get_or_create(session)
         _, model, billing = await get_agent_execution(
@@ -545,6 +582,7 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
         role: MessageRole = MessageRole.USER,
         reply_to: Message | None = None,
         tool_calls: list[dict] | None = None,
+        harness: str | None = None,
         question: dict | None = None,
         blocks: list[dict] | None = None,
         shown_page: str | None = None,
@@ -572,6 +610,7 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
             reply_to=reply_to.id if reply_to else None,
             state=state if role == MessageRole.USER else None,
             tool_calls=tool_calls or [],
+            harness=harness,
             question=question,
             blocks=blocks,
             shown_page=shown_page,
