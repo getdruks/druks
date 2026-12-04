@@ -168,8 +168,8 @@ class SlackChannel(Channel):
                     session, row, thread_id=thread_id
                 ) or await Agent.get_for_channel(session, message["channel"])
             if agent and not linked_account.can_talk_to(agent):
-                # A reply with no tag can be for a person in the thread, so it gets no
-                # refusal.
+                # A reply with no tag gets no refusal, because it can be for a person in
+                # the thread.
                 if is_addressed:
                     room, _, thread_ts = thread_id.partition(":")
                     client = SlackClient(token=await Slack.get_bot_token())
@@ -220,7 +220,7 @@ class SlackChannel(Channel):
             row,
             account_id=account.id,
             source=ConversationSource.SLACK,
-            # A workflow's post has no user, so its bot ID stands for the person.
+            # A workflow's post has no user. Its bot ID stands for the person.
             user_id=message.get("user") or message["bot_id"],
             user_name="",
             user_phone="",
@@ -332,13 +332,7 @@ class SlackChannel(Channel):
         them. An agent's reply shows the agent's name and picture."""
         client = SlackClient(token=await Slack.get_bot_token())
         room, _, thread_ts = conversation.thread_id.partition(":")
-        # Slack takes a custom name only with the scope. A workspace that has not
-        # approved the app again gets the reply under the app's own name.
-        agent = None
-        if SLACK_CUSTOMIZE_SCOPE in (await Slack.get_grant()).scopes:
-            agent = conversation.agent
-        username = agent.name if agent else None
-        icon_url = agent.picture_url if agent else None
+        sender = await cls.get_sender(conversation)
         if reply.blocks:
             blocks = reply.answer_blocks
             posted = await deliver_notification(
@@ -349,8 +343,7 @@ class SlackChannel(Channel):
                 account=conversation.account,
                 blocks=blocks,
                 thread_ts=thread_ts,
-                username=username,
-                icon_url=icon_url,
+                **sender,
             )
         else:
             posted, *_ = [
@@ -358,13 +351,20 @@ class SlackChannel(Channel):
                     room or conversation.user_id,
                     reply.answer[start : start + MARKDOWN_TEXT_LIMIT],
                     thread_ts=thread_ts,
-                    username=username,
-                    icon_url=icon_url,
+                    **sender,
                 )
                 for start in range(0, len(reply.answer), MARKDOWN_TEXT_LIMIT)
             ]
         reply.source_id = f"{posted['channel']}:{posted['ts']}"
         await session.commit()
+
+    @classmethod
+    async def get_sender(cls, conversation: Conversation) -> dict:
+        """The name and picture of the agent of the conversation, for a new message. Without
+        an agent or the customize scope, Slack shows the app's name and picture."""
+        if conversation.agent and SLACK_CUSTOMIZE_SCOPE in (await Slack.get_grant()).scopes:
+            return {"username": conversation.agent.name, "icon_url": conversation.agent.picture_url}
+        return {}
 
     @classmethod
     async def create_room_conversation(
@@ -383,7 +383,7 @@ class SlackChannel(Channel):
             )
         user_id = sign_ins[0].identity["subject"]
         client = SlackClient(token=await Slack.get_bot_token())
-        # A person writes #eng, and Slack sends a mention as <#C0123ABCD|eng>.
+        # A person writes #eng. Slack sends a mention as <#C0123ABCD|eng>.
         name = room.strip("<>").removeprefix("#").partition("|")[0]
         bot_rooms = [
             bot_room
@@ -462,12 +462,13 @@ class SlackChannel(Channel):
     ) -> str | None:
         """Post ``body`` and ``blocks`` as the message of the notification, where
         ``post_buttons`` says. A status gives its content as its message draws it."""
-        thread_ts = ""
+        thread_ts, sender = "", {}
         actions, fields, outcome = notification.actions, notification.fields, ""
         account = await notification.get_account(session)
         if conversation:
             room, _, thread_ts = conversation.thread_id.partition(":")
             rooms = [room or conversation.user_id]
+            sender = await cls.get_sender(conversation)
             if notification.is_acknowledged:
                 actions, fields, outcome = None, None, CLOSED_MESSAGE
         else:
@@ -497,6 +498,7 @@ class SlackChannel(Channel):
             deep_link=notification.deep_link,
             outcome=outcome,
             question_offset=notification.question_offset,
+            **sender,
         )
         try:
             posted = await post(rooms[0])
@@ -604,9 +606,9 @@ class SlackChannel(Channel):
 
     @classmethod
     def get_message_text(cls, message: dict, *, bot_user_id: str) -> str:
-        """A person's message repeats its text as a rich text block, so rich text counts
-        only when the text is empty. Druks puts its whole message in the text, and its
-        blocks repeat it."""
+        """Rich text counts only when the text is empty, because a person's message
+        repeats its text as a rich text block. Druks puts its whole message in the text.
+        Its blocks repeat it."""
         text = message["text"]
         if message["user"] == bot_user_id:
             return text
@@ -632,9 +634,9 @@ class SlackChannel(Channel):
     @classmethod
     async def read_thread(cls, session: AsyncSession, conversation: Conversation) -> list[dict]:
         """The thread's newest messages, oldest first, with who wrote each one and the
-        files on it. Every agent in the thread posts as the one bot, so a reply is this
-        conversation's by its recorded Slack id. A webhook's post has no author, so the
-        list leaves it out."""
+        files on it. A reply is this conversation's by its recorded Slack id, because
+        every agent in the thread posts as the one bot. The list leaves out a webhook's
+        post, because it has no author."""
         room, _, thread_ts = conversation.thread_id.partition(":")
         if not thread_ts:
             raise ChannelHasNoThreadsError(

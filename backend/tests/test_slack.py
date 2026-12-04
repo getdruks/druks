@@ -1,6 +1,7 @@
 import json
 import logging
 from datetime import timedelta
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from urllib.parse import parse_qsl, urlparse
@@ -274,6 +275,21 @@ async def reply_in_slack(session, card, account, agent_id, *, blocks=None):
     await SlackChannel.send_reply(session, conversation, reply)
 
 
+async def ask_in_slack(session, card, account, agent_id):
+    conversation = await thread_conversation(
+        session, card, account, thread_id="C1:1.0", agent_id=agent_id
+    )
+    question = await Notification.create(
+        session,
+        conversation_id=conversation.id,
+        reason="question.asked",
+        body="Which tone?",
+        question_offset=0,
+        actions=[{"id": "1", "label": "Formal"}],
+    )
+    await SlackChannel.post_buttons(session, conversation, question)
+
+
 FACTS = [
     ui.Facts([ui.Fact("Owner", "Ana"), ui.Fact("Builds", 12)], title="Project").model_dump(
         mode="json", by_alias=True
@@ -282,9 +298,13 @@ FACTS = [
 
 
 @pytest.mark.usefixtures("tmp_data_dir")
-@pytest.mark.parametrize("blocks", [None, FACTS], ids=["text", "blocks"])
-async def test_an_agents_reply_shows_its_name_and_picture_and_the_bots_shows_neither(
-    druks_db, slack, blocks
+@pytest.mark.parametrize(
+    "send",
+    [reply_in_slack, partial(reply_in_slack, blocks=FACTS), ask_in_slack],
+    ids=["text", "blocks", "question"],
+)
+async def test_an_agents_message_shows_its_name_and_picture_and_the_bots_shows_neither(
+    druks_db, slack, send
 ):
     # The workspace approved the app's custom names.
     card = await install_slack(druks_db, scopes=("chat:write", "chat:write.customize"))
@@ -308,8 +328,8 @@ async def test_an_agents_reply_shows_its_name_and_picture_and_the_bots_shows_nei
         picture=picture.id,
     )
 
-    await reply_in_slack(druks_db, card, ana, agent.id, blocks=blocks)
-    await reply_in_slack(druks_db, card, ana, None, blocks=blocks)
+    await send(druks_db, card, ana, agent.id)
+    await send(druks_db, card, ana, None)
 
     assert [(sent.get("username"), sent.get("icon_url")) for _, sent in slack] == [
         ("Security engineer", f"{get_settings().urls.webhook_base}/media/{picture.id}"),
@@ -356,7 +376,7 @@ async def test_a_reply_with_blocks_goes_out_as_one_message_of_its_text_and_slack
     assert sent["text"] == "\n\n".join([*text, "### Project\n\n- **Owner**: Ana\n- **Builds**: 12"])
     reply = await Message.get_for_source_id(druks_db, "D1:1.0")
     assert (reply.reply_to, reply.blocks) == (message.id, FACTS)
-    # The blocks answer the person, so Druks does not ask the agent again.
+    # Druks does not ask the agent again, because the blocks answer the person.
     assert not await conversation.get_unanswered_message(druks_db)
 
 
@@ -1218,7 +1238,7 @@ async def test_the_agent_reads_an_alerts_attachments_and_blocks_as_text(
 ):
     """An alert bot posts no text, only an attachment and blocks: the agent reads
     their words, with each link's URL. A person's rich text and Druks's translated
-    markdown repeat their text, so the agent reads it once."""
+    markdown repeat their text. The agent reads that text once."""
     ana = await Account.get_or_create(druks_db, "ana@example.com")
     link = {"type": "link", "url": "https://sentry.io/1", "text": "Open"}
     thread_reads(

@@ -29,7 +29,8 @@ OpenCode answers with another model of that provider.
 
 Druks starts a conversation called **Set up Druks** for each new account: at the
 first visit in `none` mode, and at the first sign-in in `header` or `jwt` mode. It is
-pinned in Chat. No model is connected yet, so Druks writes the first message itself.
+pinned in Chat. Druks writes the first message itself, because no model is connected
+yet.
 
 The header of the conversation shows the step that you are on:
 
@@ -70,9 +71,9 @@ These are the ways to connect a model:
   instead. See [Harnesses](configuration.md#harnesses).
 - **Sign in with ChatGPT** shows a one-time code and a link to the OpenAI page. In
   ChatGPT, turn on **device code authorization for Codex** under **Settings →
-  Security** first. Then enter the code on the OpenAI page, and approve Druks. A
-  workflow waits for your approval, so the card turns Connected also when you close
-  Druks before you approve. The code expires after 15 minutes.
+  Security** first. Then enter the code on the OpenAI page, and approve Druks. The
+  card turns Connected also when you close Druks before you approve, because a
+  workflow waits for your approval. The code expires after 15 minutes.
 - **Add a key** shows only to an admin. A key belongs to the installation, and every
   person can use it. Choose Anthropic or OpenAI, and paste the key. Druks lists the
   models of the provider with the key before it stores it. When the provider refuses
@@ -112,7 +113,7 @@ Factory**. Each choice shows a first task that a tool of the app starts. The que
 also has **Start with one task**, for a task of your own: "Ask for one thing. Druks sets
 up only what it needs."
 
-A question has at most four choices, so the agent offers at most three apps. When you
+The agent offers at most three apps, because a question has at most four choices. When you
 can use no app, the agent does not ask the question, because a question needs two
 choices. It asks in its reply for the one task that you want.
 
@@ -148,8 +149,8 @@ next message.
 
 A teammate is every account but the
 [default account](configuration.md#personal-and-installation-settings), which is the
-first account. Someone set up Druks before the teammate came, so their Set up Druks is
-shorter. In `none` mode, Druks has one account and no teammate.
+first account. A teammate's Set up Druks is shorter, because someone set up Druks
+before the teammate came. In `none` mode, Druks has one account and no teammate.
 
 The welcome says what is set up already:
 
@@ -261,7 +262,7 @@ instructions, skills, model, and access. It saves no change to the agent.
 Druks keeps the form as a draft agent. No list of agents shows a draft.
 It runs as you, in a sandbox for you and this draft, apart from your other chats.
 The panel says who pays and shows the cost of its chat turns as they run.
-There is no cost cap. Send one message at a time; the next message uses your edits.
+There is no cost cap. Send one message at a time. The next message uses your edits.
 
 Only the person who made the preview can open it. Try it is off when you cannot
 talk to the saved agent or the draft. This includes an admin who edits another
@@ -809,8 +810,9 @@ one of these:
 | `send_at` | Once, at that time. A time with no offset is local. | `2026-10-20T09:00` |
 | `cron` | Again and again, in local time | `0 9 * * 1` for Mondays at 9 |
 
-Local time is the timezone of the person's account. A number's bot and bot admin
-accounts never sign in to choose one, so their chats use the installation timezone.
+Local time is the timezone of the person's account. The chats of a number's bot and
+bot admin accounts use the installation timezone, because those accounts never sign in
+to choose one.
 Each turn opens with the current time and that timezone, so that the agent never
 guesses them. When the person changes the timezone in **Settings → Preferences**, a
 reminder on a cron moves with it. Without `conversation_id`, the reminder sends in the
@@ -901,8 +903,8 @@ titles stay private. A timezone that differs from yours appears beside the caden
 A person sees the schedules whose tool belongs to an app that they can use.
 The setter and admins can pause, resume, or delete a schedule.
 A stopped schedule keeps its row and links with a `deleted_at` timestamp. It leaves
-all schedule lists and cannot resume. Runs that it already started continue. The switch reads
-its state from DBOS, so a paused schedule stays paused after a page reload.
+all schedule lists and cannot resume. Runs that it already started continue. A paused
+schedule stays paused after a page reload, because the switch reads its state from DBOS.
 
 ## Tasks
 
@@ -1205,13 +1207,14 @@ everyone in the channel reads it. Chat lists the conversation as **Schedule
 reports in #eng**. You read it there and cannot write in it. A reply under one of
 its messages in Slack is a thread as any other: tag the bot there.
 
-An agent's replies in Slack show the agent's name. To give an agent a picture,
+An agent's messages in Slack show the agent's name: its replies, its questions, and
+the approvals and statuses of the runs that it starts. To give an agent a picture,
 select **Upload a picture** when you create or edit the agent, then choose a
 png, jpg or gif file. Slack loads
 the image from Druks at `/media/<file-id>` on the webhook host, with no sign-in.
-**Remove picture** returns the replies to the app's picture. The Bot's replies,
-questions with buttons, and the bot's own notes, such as the link to connect Slack,
-keep the app's name and picture. The app needs the `chat:write.customize` scope: see
+**Remove picture** returns the messages to the app's picture. The Bot's messages
+and the bot's own notes, such as the link to connect Slack, keep the app's name and
+picture. The app needs the `chat:write.customize` scope: see
 [Slack](configuration.md#slack).
 
 Another app's bot or a Slack workflow can tag the bot in a room too, after an
