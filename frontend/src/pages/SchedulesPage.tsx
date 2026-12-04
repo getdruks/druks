@@ -277,6 +277,7 @@ function ScheduleRow({ schedule, edits, onEdit, onSaving, isAdmin }: {
           <span> · {lastRun.finishedAt && lastRun.startedAt
             ? dur((Date.parse(lastRun.finishedAt) - Date.parse(lastRun.startedAt)) / 1000)
             : (RUN_LABELS[lastRun.status] ?? lastRun.status)}</span>
+          {lastRun.started !== null && <span className="schedule-rows">{rowCounts(lastRun)}</span>}
         </span> : <span>Never run</span>}
       </div>
       <div className="schedule-history">
@@ -302,6 +303,12 @@ function ScheduleRow({ schedule, edits, onEdit, onSaving, isAdmin }: {
         )}
         <Button disabled={Boolean(pending) || hasEdits} onClick={() => void runNow()}><Play size={12} aria-hidden="true" />{pending === 'run' ? 'Queuing…' : 'Run now'}</Button>
       </div>
+      {lastRun?.notStartedRows?.length ? <details className="schedule-not-started">
+        <summary>Rows not started at the last run</summary>
+        <ul>
+          {lastRun.notStartedRows.map((row) => <li key={row.id}><code>{row.key}</code> · empty: {row.needs.join(', ')}</li>)}
+        </ul>
+      </details> : null}
       {(pending || error || notice || hasEdits) && <div className="schedule-feedback">
         {error ? <>
           <span role="alert">{error.message}</span>
@@ -315,5 +322,10 @@ function ScheduleRow({ schedule, edits, onEdit, onSaving, isAdmin }: {
 
 function runDescription(run: ScheduledRun, timezone: string): string {
   const duration = run.finishedAt && run.startedAt ? ` · ${dur((Date.parse(run.finishedAt) - Date.parse(run.startedAt)) / 1000)}` : ''
-  return `${RUN_LABELS[run.status] ?? run.status} · ${absTime(run.createdAt, timezone)} ${timezone}${duration}`
+  const rows = run.started !== null ? ` · ${rowCounts(run)}` : ''
+  return `${RUN_LABELS[run.status] ?? run.status} · ${absTime(run.createdAt, timezone)} ${timezone}${duration}${rows}`
+}
+
+function rowCounts(run: ScheduledRun): string {
+  return `${run.started} started, ${run.notStarted} not started`
 }
