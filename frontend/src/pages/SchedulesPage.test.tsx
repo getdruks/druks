@@ -14,6 +14,7 @@ const daily: DashboardSchedule = {
   app: 'notes', kind: 'notes.daily_digest', cron: '0 * * * *', defaultCron: '*/15 * * * *',
   enabled: false, timezone: 'Europe/Madrid', nextRunAt: null, runs: [],
 }
+const NO_ROWS = { started: null, notStarted: null, notStartedRows: null }
 const schedules = vi.mocked(api.dashboardSchedules)
 const save = vi.mocked(api.updateAppSettings)
 const trigger = vi.mocked(api.runSchedule)
@@ -250,8 +251,8 @@ it('filters by URL and restores the previous filter with browser Back', async ()
 
 it('shows counts, the next invocation, and accessible recorded history', async () => {
   savedRows = [{ ...daily, enabled: true, nextRunAt: new Date(Date.now() + 600_000).toISOString(), runs: [
-    { run: 'new', status: 'ERROR', createdAt: '2026-09-19T10:00:00Z', startedAt: '2026-09-19T10:00:00Z', finishedAt: '2026-09-19T10:00:38Z' },
-    { run: 'old', status: 'SUCCESS', createdAt: '2026-09-19T09:00:00Z', startedAt: '2026-09-19T09:00:00Z', finishedAt: '2026-09-19T09:00:20Z' },
+    { run: 'new', status: 'ERROR', createdAt: '2026-09-19T10:00:00Z', startedAt: '2026-09-19T10:00:00Z', finishedAt: '2026-09-19T10:00:38Z', ...NO_ROWS },
+    { run: 'old', status: 'SUCCESS', createdAt: '2026-09-19T09:00:00Z', startedAt: '2026-09-19T09:00:00Z', finishedAt: '2026-09-19T09:00:20Z', ...NO_ROWS },
   ] }]
   mount()
   await screen.findByText('1 enabled')
@@ -261,6 +262,23 @@ it('shows counts, the next invocation, and accessible recorded history', async (
   const invocations = within(history).getAllByRole('listitem')
   expect(invocations[0]!.getAttribute('aria-label')).toContain('Finished')
   expect(invocations[1]!.getAttribute('aria-label')).toContain('38s')
+  expect(screen.queryByText(/not started/)).toBeNull()
+})
+
+it('shows the rows that each tick started and the rows that the newest tick did not start', async () => {
+  savedRows = [{ ...daily, enabled: true, runs: [
+    { run: 'new', status: 'SUCCESS', createdAt: '2026-09-19T10:00:00Z', startedAt: '2026-09-19T10:00:00Z', finishedAt: '2026-09-19T10:00:02Z',
+      started: 12, notStarted: 1, notStartedRows: [{ id: 7, key: 'getdruks/druks', needs: ['product.profile'] }] },
+    { run: 'old', status: 'SUCCESS', createdAt: '2026-09-19T09:00:00Z', startedAt: '2026-09-19T09:00:00Z', finishedAt: '2026-09-19T09:00:02Z',
+      started: 10, notStarted: 3, notStartedRows: null },
+  ] }]
+  mount()
+  const form = await screen.findByRole('form', { name: 'Daily Digest' })
+  expect(within(form).getByText('12 started, 1 not started')).toBeTruthy()
+  const invocations = within(form).getAllByRole('listitem')
+  expect(invocations[0]!.getAttribute('aria-label')).toContain('10 started, 3 not started')
+  fireEvent.click(within(form).getByText('Rows not started at the last run'))
+  expect(within(form).getByText('getdruks/druks').closest('li')!.textContent).toBe('getdruks/druks · empty: product.profile')
 })
 
 it('triggers a paused schedule without changing its settings and allows retry', async () => {

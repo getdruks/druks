@@ -123,6 +123,12 @@ class DashboardOverview(Schema):
     last_failed_at: datetime | None
 
 
+class RowNotStarted(Schema):
+    id: int
+    key: str
+    needs: list[str]
+
+
 class ScheduledRun(Schema):
     model_config = ConfigDict(from_attributes=True)
 
@@ -131,6 +137,11 @@ class ScheduledRun(Schema):
     created_at: datetime
     started_at: datetime | None
     finished_at: datetime | None
+    # A finished tick of a workflow of a file with a record gives these. Only the newest
+    # tick gives its rows.
+    started: int | None
+    not_started: int | None
+    not_started_rows: list[RowNotStarted] | None
 
 
 class DashboardSchedule(Schema):
