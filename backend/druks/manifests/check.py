@@ -528,6 +528,20 @@ class Installation:
             if workflow.runs.on_record_add:
                 types = {field.name: field.type for field in record.fields}
                 for index, entry in enumerate(workflow.inputs):
+                    if (
+                        entry.many
+                        and entry.type in records
+                        and not entry.optional
+                        and entry.name not in types
+                    ):
+                        yield (
+                            f"{place}inputs.{index}",
+                            f"The workflow '{workflow.name}' runs 'onRecordAdd' and "
+                            f"requires the input '{entry.name}', which holds rows of "
+                            f"'{entry.type}'. The add takes no rows, so no add can start "
+                            "the workflow. Make the input optional, or remove "
+                            "'onRecordAdd'.",
+                        )
                     # An input named like a field takes the type of the field.
                     declared = types.get(entry.name, entry.type)
                     if declared:

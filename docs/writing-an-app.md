@@ -3050,6 +3050,9 @@ services of the apps that the installation enables and the Service files.
 - Two workflows that run `onRecordAdd` on one record give an input of one name
   the same type. An input with the name of a field takes the type of the
   field.
+- A workflow that runs `onRecordAdd` does not require an input that holds rows
+  of a record, unless the input has the name of a field. The add takes no
+  rows, so no add can start that workflow. Make the input `optional`.
 - An input with only a name has the name of a field of the record. An input
   or an output does not take the name `started_at`, `since` or `answers`,
   because Druks gives each run a value of that name. No input and output of a
@@ -3500,8 +3503,9 @@ record shows itself by the value of its `key` field.
 Druks makes one add action for each record that a workflow of the file works
 on. The action is the route `POST /api/<app>/actions/records/<record>/add`,
 with the record name in snake case, and the tool `<app>_add_<record>` for
-agents. The text of the tool is "Add a Vendor." and then the `description` of
-the record. Each account that can use the app can add a row. A record with
+agents. The text of the tool is "Add a Vendor.", then the `description` of
+the record, and then the workflows that the add starts: "The add starts:
+research_vendor." Each account that can use the app can add a row. A record with
 `saves` has no add action, because only its events add rows. A record with a
 field typed with a service has no action: no add, no edit, no remove, and no
 start of a workflow on it. A
@@ -3513,7 +3517,8 @@ runs `onRecordAdd` on the record, with the types and the limits of the table
 above. An input that one of these workflows requires is required. An input
 that the call leaves out takes its `default`, or else stays empty. An input
 named like a field gives the value of that field. Druks checks each other
-input and does not keep it. An input that holds rows of a record is not in the
+input and gives it to the runs that the add starts, and does not keep it in
+the row. An input that holds rows of a record is not in the
 add. The `help` of an input, or else of the field that gives its type, is the
 description of its argument in the tool.
 
@@ -3523,11 +3528,37 @@ joins the list of that row. A value outside the choices or the limits, or a
 key that names no row or more than one row, is a 422 that names the field, and
 Druks makes no row. A key that is taken is a 409 that names the key. The key of
 a listed record is taken only among the rows of its owner row.
-The add answers 201 with the `id` and the key of the new row:
+
+After the add saves the row, it starts one run of each workflow that runs
+`onRecordAdd` on the record, in the order of the file. Each run starts as the
+account that added the row, and gets the inputs that its workflow declares.
+The row and the runs are one transaction: when the add fails, Druks makes no
+row and starts no run.
+
+Druks reads the `needs` of each of these workflows as the start action does.
+When one is empty, the add starts no run of that workflow. This is no failure:
+the row stays, the other workflows start, and the add answers 201. Druks makes
+no failed run for that workflow, and nothing starts it later by itself. A
+person starts it when it also runs `onDemand`, or another start of the
+workflow does.
+
+The add answers 201 with the `id` and the key of the new row. `started` holds
+each workflow that started, with the id of its run. `not_started` holds each
+workflow that did not start, with its empty needs. Both lists are always in
+the answer:
 
 ```json
-{"id": 12, "key": "getdruks/druks"}
+{
+  "id": 12,
+  "key": "getdruks/druks",
+  "started": [{"workflow": "research_vendor", "run": "0197c2f4-6f0e-7c3a-9d53-2f1f5a1f0b11"}],
+  "not_started": []
+}
 ```
+
+A workflow `compare_peer` with `needs: [product.profile]` does not start on a
+Peer whose product has no profile. The answer of that add holds
+`"not_started": [{"workflow": "compare_peer", "needs": ["product.profile"]}]`.
 
 Druks makes one edit action for each record with an `editable` field. A
 `many` field that lists a record is not in the edit. The
