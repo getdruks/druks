@@ -31,6 +31,8 @@ from druks.events.models import Event
 from druks.harnesses.providers import AnthropicProvider
 from druks.manifests import actions
 from druks.models import Base
+from druks.notifications.constants import SEND_WORKFLOW
+from druks.notifications.models import Notification
 from druks.notifications.services import get_rendered_ask, validate_in_app_answer
 from druks.registry import app_registry, get_instruction, get_workflow, service_registry
 from druks.sandbox.host import Host
@@ -38,9 +40,9 @@ from druks.settings import Settings, configure_settings, get_settings
 from druks.skills.datastructures import InstalledSkill
 from druks.skills.models import Skill, SkillCollection
 from druks.testing import asgi_client, init_db
-from druks.workflows import Workflow
+from druks.workflows import Workflow, _fail_replay, _make_step
 from fastapi import FastAPI
-from pydantic import ValidationError
+from pydantic import ValidationError, create_model
 from sqlalchemy import NullPool, create_engine, insert, select, update
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.orm import Session
@@ -1863,3 +1865,81 @@ async def test_an_ask_step_with_no_question_shows_a_text_and_rows_as_its_context
     await answer_the_ask(runtime.engine, run_id, "continue", {})
     await wait_for_the_end(runtime.engine, run_id)
     assert json.loads(box.script.await_args.kwargs["stdin"])["workflow"]["answers"] == []
+
+
+async def replay(run_id):
+    """Run the body of the run again from its first step, as a recovery after a restart
+    does."""
+    await DBOS.cancel_workflow_async(run_id)
+    await DBOS.resume_workflow_async(run_id)
+
+
+async def list_failure_notifications(engine, run_id):
+    async with get_session(engine) as session:
+        notifications = await session.scalars(
+            select(Notification).where(
+                Notification.run_id == run_id, Notification.reason == "run.failed"
+            )
+        )
+        return notifications.all()
+
+
+async def test_a_replay_that_meets_a_renamed_finished_step_fails_the_run_and_tells_once(
+    runtime, box, monkeypatch
+):
+    workflow = get_workflow("run_peers.watch_product")
+    product = await add_row(runtime.engine, workflow.subject, repo="getdruks/renamed")
+    async with get_session(runtime.engine) as session:
+        account = await Account.get_or_create(session, "renamed@example.com")
+        conversation = await Conversation.create(session, account_id=account.id, body="Watch it")
+        await session.commit()
+    # The chat of the run is active, and it still cannot report this failure.
+    account_token = current_account_id.set(account.id)
+    conversation_token = current_conversation_id.set(conversation.id)
+    try:
+        run_id = await workflow.start(subject=product)
+    finally:
+        current_account_id.reset(account_token)
+        current_conversation_id.reset(conversation_token)
+    await wait_for_the_ask(runtime.engine, run_id)
+    # A file that renames the finished step ``watch`` gives it this checkpoint.
+    method = getattr(workflow, "step.watch").__wrapped__
+    renamed = _make_step(kind=workflow.kind, name="step.find", method=method, retries=0)
+    monkeypatch.setattr(workflow, "step.watch", renamed)
+
+    await replay(run_id)
+    run = await wait_for_the_end(runtime.engine, run_id)
+
+    assert (run.state, run.input_gate) == (RunState.FAILED, None)
+    assert run.failure == (
+        "The run did the step 'step.watch'. The workflow now has the step 'step.find' "
+        "there, so the run cannot go on. Start the workflow again."
+    )
+    [notification] = await list_failure_notifications(runtime.engine, run_id)
+    assert run.failure in notification.body
+    assert await DBOS.get_workflow_status_async(f"{SEND_WORKFLOW}:{notification.id}")
+
+    # A second replay of the run finds its failure.
+    await _fail_replay(run_id, subject=None, failure="The run fails again.")
+    async with get_session(runtime.engine) as session:
+        assert (await session.get(Run, run_id)).failure == run.failure
+    assert len(await list_failure_notifications(runtime.engine, run_id)) == 1
+
+
+async def test_a_replay_fails_the_run_when_the_workflow_no_longer_takes_its_input(
+    runtime, box, monkeypatch
+):
+    workflow = get_workflow("run_peers.ask_peer")
+    _, run_id = await ask_peer(runtime, box, "getdruks/input", questions=["Which plan?"])
+    await wait_for_the_ask(runtime.engine, run_id)
+    changed_inputs = create_model("changed", __base__=workflow._run_input_model, budget=(int, ...))
+    monkeypatch.setattr(workflow, "_run_input_model", changed_inputs)
+
+    await replay(run_id)
+    run = await wait_for_the_end(runtime.engine, run_id)
+
+    assert (run.state, run.input_gate) == (RunState.FAILED, None)
+    assert run.failure == (
+        "The workflow no longer takes the input of the run: budget: Field required. "
+        "Start the workflow again."
+    )
