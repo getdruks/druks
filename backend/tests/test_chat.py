@@ -99,6 +99,7 @@ from druks.testing import (
     seed_call,
     seed_run,
 )
+from druks.ui.page import get_route_path, list_route_parameters
 from druks.user_settings.models import InstallationSettings, SettingsOverride
 from druks.workflows import _CONVERSATION_INPUT_KEY, FatalError, Subject, _replace_status
 from druks_field_notes.app import FieldNotes
@@ -1069,7 +1070,14 @@ async def test_a_question_goes_out_with_the_reply_as_one_message(
         slack_conversation,
         message,
         Bridge(None),
-        {"status": "replied", "archivePath": "", "cost": 0, "costBefore": 0, "usage": {}},
+        {
+            "status": "replied",
+            "harness": "claude",
+            "archivePath": "",
+            "cost": 0,
+            "costBefore": 0,
+            "usage": {},
+        },
     )
 
     send_reply.assert_not_awaited()
@@ -1117,7 +1125,14 @@ async def test_a_web_reply_keeps_its_question_apart_from_the_agent_s_text(
         conversation,
         message,
         Bridge(None),
-        {"status": status, "archivePath": "", "cost": 0, "costBefore": 0, "usage": {}},
+        {
+            "status": status,
+            "harness": "claude",
+            "archivePath": "",
+            "cost": 0,
+            "costBefore": 0,
+            "usage": {},
+        },
     )
 
     reply = (await list_messages(druks_db, conversation))[-1]
@@ -1141,7 +1156,14 @@ async def test_a_staged_question_with_no_fields_still_ends_its_turn(
         conversation,
         message,
         Bridge(None),
-        {"status": "replied", "archivePath": "", "cost": 0, "costBefore": 0, "usage": {}},
+        {
+            "status": "replied",
+            "harness": "claude",
+            "archivePath": "",
+            "cost": 0,
+            "costBefore": 0,
+            "usage": {},
+        },
     )
 
     reply = (await list_messages(druks_db, conversation))[-1]
@@ -1222,7 +1244,14 @@ async def test_a_reply_where_no_inputs_show_ends_with_the_numbered_fields(
         slack_conversation,
         message,
         Bridge(None),
-        {"status": "replied", "archivePath": "", "cost": 0, "costBefore": 0, "usage": {}},
+        {
+            "status": "replied",
+            "harness": "claude",
+            "archivePath": "",
+            "cost": 0,
+            "costBefore": 0,
+            "usage": {},
+        },
     )
 
     saved = (await list_messages(druks_db, slack_conversation))[-1]
@@ -1261,7 +1290,14 @@ async def test_a_stopped_or_held_turn_sends_no_form(
         slack_conversation,
         message,
         Bridge(None),
-        {"status": status, "archivePath": "", "cost": 0, "costBefore": 0, "usage": {}},
+        {
+            "status": status,
+            "harness": "claude",
+            "archivePath": "",
+            "cost": 0,
+            "costBefore": 0,
+            "usage": {},
+        },
     )
 
     assert (await list_messages(druks_db, slack_conversation))[-1].body == reply[0]
@@ -1434,7 +1470,14 @@ async def test_a_reply_reads_its_blocks_apart_or_ends_with_their_text_form(
         conversation,
         message,
         Bridge(None),
-        {"status": "replied", "archivePath": "", "cost": 0, "costBefore": 0, "usage": {}},
+        {
+            "status": "replied",
+            "harness": "claude",
+            "archivePath": "",
+            "cost": 0,
+            "costBefore": 0,
+            "usage": {},
+        },
     )
 
     api = configure_app_for_test(
@@ -1468,7 +1511,14 @@ async def test_a_stopped_turn_shows_no_blocks(druks_db, conversation, monkeypatc
         conversation,
         message,
         Bridge(None),
-        {"status": "cancelled", "archivePath": "", "cost": 0, "costBefore": 0, "usage": {}},
+        {
+            "status": "cancelled",
+            "harness": "claude",
+            "archivePath": "",
+            "cost": 0,
+            "costBefore": 0,
+            "usage": {},
+        },
     )
 
     reply = (await list_messages(druks_db, conversation))[-1]
@@ -1500,13 +1550,211 @@ async def test_a_question_goes_out_after_the_reply_and_its_blocks_as_one_message
         slack_conversation,
         message,
         Bridge(None),
-        {"status": "replied", "archivePath": "", "cost": 0, "costBefore": 0, "usage": {}},
+        {
+            "status": "replied",
+            "harness": "claude",
+            "archivePath": "",
+            "cost": 0,
+            "costBefore": 0,
+            "usage": {},
+        },
     )
 
     [question] = await druks_db.scalars(select(Notification))
     text = f"I read both.\n\n{FACTS_FORM}"
     assert (question.body, question.question_offset) == (f"{text}\n\nWhich database?", len(text))
     assert question.blocks == [*dump_blocks(ui.Markdown("I read both.")), *FACTS]
+
+
+GITHUB_SERVICE = {
+    "slug": "github",
+    "is_required": True,
+    "purpose": "Read issues and open pull requests.",
+}
+SLACK_SERVICE = {
+    "slug": "slack",
+    "is_required": True,
+    "purpose": "Ask you, and take your answers, in Slack.",
+}
+JIRA_SERVICE = {"slug": "jira", "is_required": False, "purpose": "Read and update issues in Jira."}
+LINEAR_SERVICE = {
+    "slug": "linear",
+    "is_required": False,
+    "purpose": "Read and update issues in Linear.",
+}
+
+
+@pytest.fixture
+async def onboarding_turn(druks_db):
+    onboarding = await Conversation.create_onboarding(
+        druks_db, account_id=(await Account.get_or_create(druks_db, "owner@example.com")).id
+    )
+    await onboarding.create_message(druks_db, "Set up Software Factory")
+    return onboarding, await start_turn(druks_db, onboarding)
+
+
+async def put_services(tmp_path, services: list[dict], conversation_id: str):
+    """Call chat_connect as the owner's agent does."""
+    return await put_tool(tmp_path, "/api/chat/services", {"services": services}, conversation_id)
+
+
+async def connect_github(session) -> None:
+    await connect_service(
+        "github", identity={"app_id": "1", "slug": "druks"}, secrets={"private_key": "pem"}
+    )
+    await session.commit()
+
+
+def get_connect_calls(services: list[dict]) -> dict[str, dict]:
+    """The chat_connect call of a reply, as the adapter of each harness reports it."""
+    arguments = {"services": services}
+    return {
+        "claude": {
+            "toolCallId": "connect",
+            "name": "mcp__druks__chat_connect",
+            "title": "mcp__druks__chat_connect",
+            "rawInput": arguments,
+            "textOffset": 0,
+        },
+        "codex": {
+            "toolCallId": "connect",
+            "title": "mcp.druks.chat_connect",
+            "_meta": {"is_mcp_tool_call": True},
+            "rawInput": {"server": "druks", "tool": "chat_connect", "arguments": arguments},
+            "textOffset": 0,
+        },
+        "opencode": {
+            "toolCallId": "connect",
+            "title": "druks_chat_connect",
+            "rawInput": arguments,
+            "textOffset": 0,
+        },
+    }
+
+
+async def show_tools_card(session, conversation, services: list[dict]) -> Message:
+    reply = await conversation.create_message(
+        session,
+        "Connect these.",
+        role=MessageRole.ASSISTANT,
+        tool_calls=[get_connect_calls(services)["claude"]],
+        harness="claude",
+    )
+    reply.shown_page = f"/chat/tools/{reply.id}"
+    await session.commit()
+    return reply
+
+
+async def finish_turn_with_calls(
+    session, monkeypatch, conversation, message, tool_calls, harness="claude", status="replied"
+):
+    """End the turn of ``message`` on ``harness`` with a reply that made ``tool_calls``."""
+    monkeypatch.setattr(Bridge, "reply", AsyncMock(return_value=("It needs GitHub.", tool_calls)))
+    await service.finish_turn(
+        session,
+        conversation,
+        message,
+        Bridge(None),
+        {
+            "status": status,
+            "harness": harness,
+            "archivePath": "",
+            "cost": 0,
+            "costBefore": 0,
+            "usage": {},
+        },
+    )
+    return (await list_messages(session, conversation))[-1]
+
+
+async def test_connect_answers_whether_each_service_is_connected(
+    druks_db, onboarding_turn, tmp_path
+):
+    onboarding, _ = onboarding_turn
+    await connect_github(druks_db)
+
+    response = await put_services(tmp_path, [JIRA_SERVICE, GITHUB_SERVICE], onboarding.id)
+
+    assert response.status_code == 200
+    assert response.json() == [
+        {"slug": "jira", "is_connected": False},
+        {"slug": "github", "is_connected": True},
+    ]
+
+
+async def test_only_set_up_druks_shows_the_tools_card(
+    druks_db, conversation, tmp_path, monkeypatch
+):
+    message = await start_turn(druks_db, conversation)
+    call = get_connect_calls([GITHUB_SERVICE])["claude"]
+
+    response = await put_services(tmp_path, [GITHUB_SERVICE], conversation.id)
+    reply = await finish_turn_with_calls(druks_db, monkeypatch, conversation, message, [call])
+
+    assert (response.status_code, response.json()["detail"]) == (
+        409,
+        "Only Set up Druks shows the tools card. Call this tool there.",
+    )
+    assert not reply.shown_page
+
+
+async def test_connect_names_the_services_when_a_slug_names_none(
+    druks_db, onboarding_turn, tmp_path
+):
+    onboarding, _ = onboarding_turn
+
+    response = await put_services(
+        tmp_path, [GITHUB_SERVICE, {**JIRA_SERVICE, "slug": "gitlab"}], onboarding.id
+    )
+
+    assert (response.status_code, response.json()["detail"]) == (
+        422,
+        "These slugs name no service: gitlab. Name each service by its slug in your instruction.",
+    )
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex", "opencode"])
+async def test_a_reply_of_set_up_druks_shows_the_tools_card_of_its_last_connect_call(
+    druks_db, onboarding_turn, monkeypatch, harness
+):
+    onboarding, message = onboarding_turn
+    # A second call in the turn replaces the services of the first.
+    first = {**get_connect_calls([SLACK_SERVICE])[harness], "toolCallId": "first"}
+    last = get_connect_calls([JIRA_SERVICE, GITHUB_SERVICE])[harness]
+
+    reply = await finish_turn_with_calls(
+        druks_db, monkeypatch, onboarding, message, [first, last], harness=harness
+    )
+
+    assert reply.shown_page == f"/chat/tools/{reply.id}"
+    assert [task_service.model_dump() for task_service in reply.task_services] == [
+        JIRA_SERVICE,
+        GITHUB_SERVICE,
+    ]
+
+
+@pytest.mark.parametrize(
+    ("status", "changes"),
+    [
+        # The person stopped the turn.
+        ("cancelled", {}),
+        # The agent called another tool.
+        ("replied", {"name": "mcp__druks__chat_show"}),
+        # The services do not have the shape that the tool takes.
+        ("replied", {"rawInput": {"services": [{"slug": "github"}]}}),
+    ],
+)
+async def test_a_reply_shows_no_tools_card_without_a_connect_call_that_druks_took(
+    druks_db, onboarding_turn, monkeypatch, status, changes
+):
+    onboarding, message = onboarding_turn
+    call = {**get_connect_calls([GITHUB_SERVICE])["claude"], **changes}
+
+    reply = await finish_turn_with_calls(
+        druks_db, monkeypatch, onboarding, message, [call], status=status
+    )
+
+    assert not reply.shown_page
 
 
 def channel(answer: bytes) -> tuple[asyncio.StreamReader, MagicMock]:
@@ -2455,6 +2703,23 @@ async def test_a_run_from_set_up_druks_does_every_step(druks_db):
     assert await onboarding.get_onboarding_steps_done(druks_db) == 4
 
 
+async def test_the_tools_card_counts_the_second_step(druks_db):
+    onboarding = await Conversation.create_onboarding(
+        druks_db, account_id=(await Account.get_or_create(druks_db, "owner@example.com")).id
+    )
+    assert await onboarding.get_onboarding_steps_done(druks_db) == 0
+
+    await show_tools_card(druks_db, onboarding, [JIRA_SERVICE, GITHUB_SERVICE])
+    assert await onboarding.get_onboarding_steps_done(druks_db) == 2
+
+    teammate = await Conversation.create_onboarding(
+        druks_db, account_id=(await Account.get_or_create(druks_db, "teammate@example.com")).id
+    )
+    await show_tools_card(druks_db, teammate, [GITHUB_SERVICE])
+    # A teammate has no tools step.
+    assert await teammate.get_onboarding_steps_done(druks_db) == 0
+
+
 async def test_the_reads_mark_the_onboarding_and_the_identity_counts_its_steps(druks_db, tmp_path):
     api = configure_app_for_test(
         settings=make_settings(tmp_path, identity={"mode": "header", "header": "X-User"}),
@@ -2496,7 +2761,9 @@ async def test_set_up_druks_runs_the_chat_bot_with_the_onboarding_instruction(dr
     onboarding.title, ordinary.title = "My first steps", "Set up Druks"
     for conversation in (onboarding, ordinary):
         await druks_db.refresh(conversation, ["account"])
-    instruction = await render_prompt(ONBOARDING_PROMPT, account=owner)
+    instruction = await render_prompt(
+        ONBOARDING_PROMPT, account=owner, services=service_registry.all()
+    )
 
     bot, prompt, tools = await service.get_agent(druks_db, ordinary)
     onboarding_agent = await service.get_agent(druks_db, onboarding)
@@ -2507,6 +2774,8 @@ async def test_set_up_druks_runs_the_chat_bot_with_the_onboarding_instruction(dr
         prompt.replace(INTERNAL_MESSAGES_PROMPT, f"{instruction}\n\n{INTERNAL_MESSAGES_PROMPT}"),
         tools,
     )
+    # The agent names the services of the tools card by these slugs.
+    assert "\n- linear: Linear\n" in instruction
 
 
 async def test_a_teammates_set_up_druks_runs_with_the_two_step_instruction(druks_db):
@@ -2516,7 +2785,10 @@ async def test_a_teammates_set_up_druks_runs_with_the_two_step_instruction(druks
 
     _, prompt, _ = await service.get_agent(druks_db, onboarding)
 
-    assert await render_prompt(ONBOARDING_PROMPT, account=teammate) in prompt
+    assert (
+        await render_prompt(ONBOARDING_PROMPT, account=teammate, services=service_registry.all())
+        in prompt
+    )
 
 
 async def test_the_model_card_offers_only_what_gives_the_chat_bot_a_credential(druks_db, tmp_path):
@@ -2749,6 +3021,143 @@ async def test_a_teammates_claude_sign_in_on_the_card_chooses_their_subscription
     teammate = await Account.get_for_username(druks_db, "teammate@example.com")
     assert (owner.chat_subscription, teammate.chat_subscription) == (None, "anthropic")
     assert (card["title"], card["text"]) == ("Connected", "Your Claude plan is connected.")
+
+
+async def read_tools_card(client, username: str, message_id: str) -> dict:
+    page = await client.get(
+        f"/api/chat/pages/tools/{message_id}", headers={IDENTITY_HEADER: username}
+    )
+    assert page.status_code == 200, page.text
+    [card] = page.json()["blocks"]
+    return card
+
+
+async def test_the_tools_card_lists_the_required_services_first_with_their_doors(
+    druks_db, tmp_path
+):
+    cards = {}
+    for username in ("admin@example.com", "member@example.com"):
+        cards[username] = await show_tools_card(
+            druks_db,
+            await Conversation.create_onboarding(
+                druks_db, account_id=(await Account.get_or_create(druks_db, username)).id
+            ),
+            # No service of the installation has the slug gitlab, so the card leaves it out.
+            [
+                JIRA_SERVICE,
+                GITHUB_SERVICE,
+                {**GITHUB_SERVICE, "slug": "gitlab"},
+                LINEAR_SERVICE,
+                SLACK_SERVICE,
+            ],
+        )
+    # Linear acts with its key. Slack holds its app, and its install has not run.
+    await connect_service("linear", identity={}, secrets={"api_key": "lin_api_1"})
+    await connect_service(
+        "slack", identity={"client_id": "1.2"}, secrets={"client_secret": "client-secret"}
+    )
+    await druks_db.commit()
+
+    async with asgi_client(header_app(tmp_path)) as client:
+        admin = await read_tools_card(client, "admin@example.com", cards["admin@example.com"].id)
+        member = await read_tools_card(client, "member@example.com", cards["member@example.com"].id)
+        another = await read_tools_card(client, "member@example.com", cards["admin@example.com"].id)
+
+    def get_rows(card: dict) -> list[tuple]:
+        [table] = card["blocks"]
+        return [
+            (row["cells"][0]["text"], row["cells"][0]["description"], row["cells"][1])
+            for row in table["rows"]
+        ]
+
+    def dump(value) -> dict:
+        return value.model_dump(mode="json", by_alias=True)
+
+    connected = dump(ui.StatusValue("Connected", tone="success"))
+    assert admin["title"] == "Connect your tools"
+    assert get_rows(admin) == [
+        (
+            "Github",
+            GITHUB_SERVICE["purpose"],
+            dump(ui.ControlsValue([ui.Link("Connect", url="/api/core/services/github/manifest")])),
+        ),
+        (
+            "Slack",
+            SLACK_SERVICE["purpose"],
+            dump(ui.ControlsValue([ui.Link("Connect", url="/api/oauth/slack/install")])),
+        ),
+        (
+            "Jira",
+            JIRA_SERVICE["purpose"],
+            dump(ui.ControlsValue([ui.Link("Connect", url="/settings/connections?tab=services")])),
+        ),
+        ("Linear", LINEAR_SERVICE["purpose"], connected),
+    ]
+    admin_connects = dump(ui.TextValue("An admin connects it."))
+    assert get_rows(member) == [
+        ("Github", GITHUB_SERVICE["purpose"], admin_connects),
+        ("Slack", SLACK_SERVICE["purpose"], admin_connects),
+        ("Jira", JIRA_SERVICE["purpose"], admin_connects),
+        ("Linear", LINEAR_SERVICE["purpose"], connected),
+    ]
+    assert (another["block"], another["title"]) == (
+        "empty_state",
+        f"No message with id {cards['admin@example.com'].id}",
+    )
+
+
+async def test_the_tools_card_offers_continue_once_each_required_service_is_connected(
+    druks_db, tmp_path
+):
+    owner = await Account.get_or_create(druks_db, "owner@example.com")
+    onboarding = await Conversation.create_onboarding(druks_db, account_id=owner.id)
+    card = await show_tools_card(druks_db, onboarding, [GITHUB_SERVICE, JIRA_SERVICE])
+
+    async with asgi_client(header_app(tmp_path)) as client:
+        waiting = await read_tools_card(client, owner.username, card.id)
+        await connect_github(druks_db)
+        ready = await read_tools_card(client, owner.username, card.id)
+        await onboarding.create_message(druks_db, "Continue")
+        await druks_db.commit()
+        answered = await read_tools_card(client, owner.username, card.id)
+
+    assert [control["label"] for control in waiting["controls"]] == ["Skip the rest"]
+    assert [control["label"] for control in ready["controls"]] == ["Skip the rest", "Continue"]
+    assert answered["controls"] == []
+
+
+async def test_a_button_of_the_tools_card_sends_its_label_as_the_person_s_message(
+    druks_db, tmp_path, monkeypatch
+):
+    start_workflow = AsyncMock()
+    monkeypatch.setattr(DBOS, "start_workflow_async", start_workflow)
+    owner = await Account.get_or_create(druks_db, "owner@example.com")
+    onboarding = await Conversation.create_onboarding(druks_db, account_id=owner.id)
+    card = await show_tools_card(druks_db, onboarding, [JIRA_SERVICE])
+
+    async with asgi_client(header_app(tmp_path)) as client:
+        [action, _] = (await read_tools_card(client, owner.username, card.id))["controls"]
+        # The shell fills the path of the operation from the arguments, and sends the rest.
+        operation = Chat.operations()[action["operation"]]
+        response = await client.request(
+            operation.method,
+            get_route_path(operation.path, action["arguments"]),
+            json={
+                name: value
+                for name, value in action["arguments"].items()
+                if name not in list_route_parameters(operation.path)
+            },
+            headers={IDENTITY_HEADER: owner.username},
+        )
+
+    assert response.status_code == 202
+    sent = (await list_messages(druks_db, onboarding))[-1]
+    assert (sent.role, sent.body, sent.state) == (
+        MessageRole.USER,
+        "Skip the rest",
+        MessageState.PENDING,
+    )
+    start_workflow.assert_awaited_once_with(service.deliver, onboarding.id)
 
 
 @pytest.mark.parametrize(

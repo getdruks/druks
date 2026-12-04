@@ -305,8 +305,22 @@ class Service:
 
     @classmethod
     def get_create_url(cls) -> str:
-        """The page that creates the provider's app from ``manifest`` and connects it."""
-        return f"/api/core/services/{cls.slug}/manifest"
+        """The page that creates the provider's app from ``manifest`` and connects it. Empty
+        for a service with no ``manifest``."""
+        if cls.manifest:
+            return f"/api/core/services/{cls.slug}/manifest"
+        return ""
+
+    @classmethod
+    async def get_install_url(cls) -> str:
+        """The route that installs the service's app at the provider. Empty before the
+        service's card is stored, or when its ``Authentication`` offers no install."""
+        if (
+            await VaultSecret.lookup(db_session(), cls.secret_kind, Audience.service(cls.slug))
+            and await cls.Authentication.get_install_endpoint()
+        ):
+            return f"/api/oauth/{cls.slug}/install"
+        return ""
 
     @classmethod
     async def get(cls) -> VaultSecret:

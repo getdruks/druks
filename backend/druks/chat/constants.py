@@ -47,6 +47,10 @@ TEAMMATE_WELCOME_MESSAGE = (
     "on. Then we choose a first job."
 )
 MODEL_CARD_PAGE = "/chat/model"
+# The tools card of a reply. The id of the reply follows.
+TOOLS_CARD_PAGE = "/chat/tools"
+# The tool whose call gives a reply its tools card.
+CONNECT_TOOL = "chat_connect"
 # Connect a model, choose a first job, connect its tools, and start a first run.
 ONBOARDING_STEPS = 4
 # A teammate chooses a model and a first job.

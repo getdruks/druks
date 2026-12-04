@@ -77,7 +77,7 @@ class ServiceResponse(Schema):
             facts=row.identity if row else {},
             connected_at=row.updated_at if connected else None,
             fields=[ServiceFieldSpec(**spec) for spec in service.connect_fields()],
-            create_url=service.get_create_url() if service.manifest else "",
+            create_url=service.get_create_url(),
             install_url=install_url,
             is_oauth=service.Authentication.has_sign_in(),
             scopes=list(service.scopes()),

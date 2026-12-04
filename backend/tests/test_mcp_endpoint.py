@@ -223,6 +223,7 @@ async def test_tools_list_pins_platform_and_app_tools(app, pat_token, mode):
         "chat_require_tag",
         "chat_ask",
         "chat_show",
+        "chat_connect",
         "chat_run_instruction",
         "chat_start_conversation",
         "chat_list_reminders",
@@ -277,6 +278,11 @@ async def test_tools_list_pins_platform_and_app_tools(app, pat_token, mode):
     assert show.input_schema["required"] == ["blocks"]
     assert show.input_schema["properties"]["blocks"]["type"] == "string"
     assert "$defs" not in show.input_schema
+    services = tools["chat_connect"].input_schema["properties"]["services"]
+    assert (services["minItems"], services["items"]["required"]) == (
+        1,
+        ["slug", "is_required", "purpose"],
+    )
     assert not tools["list_open_subjects"].input_schema.get("required")
     assert not tools["get_usage"].input_schema.get("required")
 

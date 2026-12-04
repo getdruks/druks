@@ -1,19 +1,23 @@
 from datetime import UTC, datetime
 
+from sqlalchemy import select
+
 from druks import ui
 from druks.accounts import Account, current_account_id
 from druks.db import db_session
+from druks.exceptions import ObjectNotFound
 from druks.harnesses import providers
 from druks.harnesses.config import get_agent_execution, has_credential
-from druks.registry import get_app
+from druks.registry import get_app, service_registry
 from druks.user_settings.models import InstallationSettings
 
-from .models import Conversation
+from .models import Conversation, Message
 
 # What the card calls a subscription at each provider.
 PLANS = {providers.AnthropicProvider.id: "Claude", providers.OpenAiProvider.id: "ChatGPT"}
 # The route that starts a Claude sign-in and opens claude.ai.
 CLAUDE_SIGN_IN_URL = "/api/chat/model/sign-ins/anthropic"
+SERVICES_SETTINGS_URL = "/settings/connections?tab=services"
 
 
 @ui.page("/model")
@@ -110,6 +114,91 @@ async def model_card():
             tone="warning",
             title="No model yet",
         ),
+    )
+
+
+@ui.page("/tools/{message_id}")
+async def tools_card(message_id: str):
+    session = db_session()
+    account = await session.get(Account, current_account_id.get())
+    message = await session.get(Message, message_id)
+    conversation = None
+    if message and message.task_services:
+        conversation = await Conversation.get_for_account(session, message.conversation_id, account)
+    if not conversation:
+        raise ObjectNotFound("message", {"id": message_id})
+    # druks.toml can switch a service off after a reply showed its card.
+    task_services = [
+        task_service
+        for task_service in message.task_services
+        if task_service.slug in service_registry
+    ]
+    rows = []
+    can_continue = True
+    for task_service in sorted(task_services, key=lambda entry: not entry.is_required):
+        service = service_registry.get(task_service.slug)
+        is_connected = await service.is_connected()
+        if is_connected:
+            state = ui.StatusValue("Connected", tone="success")
+        elif account.is_admin:
+            state = ui.ControlsValue(
+                [
+                    ui.Link(
+                        "Connect",
+                        url=await service.get_install_url()
+                        or service.get_create_url()
+                        or SERVICES_SETTINGS_URL,
+                    )
+                ]
+            )
+        else:
+            state = ui.TextValue("An admin connects it.")
+        if task_service.is_required and not is_connected:
+            can_continue = False
+        rows.append(
+            ui.TableRow([ui.TextValue(service.title, description=task_service.purpose), state])
+        )
+    newest = await session.scalar(
+        select(Message.id)
+        .where(Message.conversation_id == conversation.id)
+        # created_at holds whole seconds, so the id orders messages of the same second.
+        .order_by(Message.created_at.desc(), Message.id.desc())
+        .limit(1)
+    )
+    controls = []
+    # The person answers the card once, so a later message ends its buttons.
+    if newest == message.id:
+        controls = [
+            ui.Action(
+                label="Skip the rest",
+                operation="create_message",
+                arguments={"conversation_id": conversation.id, "body": "Skip the rest"},
+            )
+        ]
+        if can_continue:
+            controls.append(
+                ui.Action(
+                    label="Continue",
+                    operation="create_message",
+                    arguments={"conversation_id": conversation.id, "body": "Continue"},
+                    tone="primary",
+                )
+            )
+    return ui.Page(
+        "Connect your tools",
+        blocks=[
+            ui.Card(
+                title="Connect your tools",
+                description="Connect what your first job needs now. Add the rest any time.",
+                blocks=[
+                    ui.Table(
+                        columns=[ui.TableColumn("Tool"), ui.TableColumn("Status", align="end")],
+                        rows=rows,
+                    )
+                ],
+                controls=controls,
+            )
+        ],
     )
 
 

@@ -37,9 +37,6 @@ async def list_services(session: SessionDep) -> list[ServiceResponse]:
         connections = [
             connection for connection in account_connections if connection.audience == audience
         ]
-        install_url = ""
-        if row and await service.Authentication.get_install_endpoint():
-            install_url = f"/api/oauth/{service.slug}/install"
         entries.append(
             ServiceResponse.from_row(
                 service,
@@ -48,7 +45,7 @@ async def list_services(session: SessionDep) -> list[ServiceResponse]:
                 connected=await service.is_connected(),
                 managed=service.is_configured(),
                 managed_by=managed_by,
-                install_url=install_url,
+                install_url=await service.get_install_url(),
             )
         )
     return entries

@@ -405,6 +405,19 @@ class CodexHarness(Harness):
         return cost
 
     @classmethod
+    def list_mcp_arguments(cls, tool_calls: list[dict], server: str, tool: str) -> list[dict]:
+        """The adapter marks an MCP call. The input of a marked call holds the server, the
+        tool, and the arguments."""
+        mcp_calls = [
+            call["rawInput"] for call in tool_calls if call.get("_meta", {}).get("is_mcp_tool_call")
+        ]
+        return [
+            mcp_call["arguments"]
+            for mcp_call in mcp_calls
+            if (mcp_call["server"], mcp_call["tool"]) == (server, tool)
+        ]
+
+    @classmethod
     def get_acp_session(
         cls,
         account_type: AccountKind,

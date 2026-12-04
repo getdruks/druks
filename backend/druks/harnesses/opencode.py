@@ -42,6 +42,15 @@ class OpenCodeHarness(Harness):
     reply_command = (command, "run")
 
     @classmethod
+    def list_mcp_arguments(cls, tool_calls: list[dict], server: str, tool: str) -> list[dict]:
+        """The adapter reports no name. Its title is the name that OpenCode gives the tool."""
+        return [
+            call.get("rawInput", {})
+            for call in tool_calls
+            if call.get("title") == f"{server}_{tool}"
+        ]
+
+    @classmethod
     def get_acp_session(
         cls,
         account_type: AccountKind,
