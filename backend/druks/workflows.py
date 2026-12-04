@@ -1813,6 +1813,12 @@ class Workflow:
         returns that run. A workflow whose runs wait in line returns a new run instead: it
         waits behind the going run of the subject and replaces the run that waited.
 
+        In a ``@step``, the run enters the queue through the session that the step
+        holds, and only when that session is one transaction: the run starts when the
+        transaction commits, and a rollback starts nothing. A step whose operations each
+        commit on their own would start the run again on a retry, so there start()
+        raises.
+
         The input must match the body's signature. A bad shape fails here. ``subject`` has
         no default. Pass ``subject=None`` for a run with no subject. ``inputs`` gives the
         input as one mapping in place of keyword arguments, so that an input of a manifest
@@ -1822,13 +1828,16 @@ class Workflow:
                 "start() takes the input as one mapping or as keyword arguments. Pass one of them."
             )
         input_ = inputs or input_
-        if _in_step.get():
-            raise WorkflowError(
-                "start() cannot run inside a @step, because DBOS starts a run only from a "
-                "workflow body. Call it there."
-            )
         cls._validate_subject(subject)
         async with bound_session() as session:
+            # atomic() reads the same flag. Outside one transaction the enqueue commits
+            # before DBOS records the step, and a retried step mints a new run id.
+            if _in_step.get() and not session.info.get("atomic", True):
+                raise WorkflowError(
+                    "start() cannot run inside a @step whose operations each commit on their "
+                    "own, because a retried step starts the run again. Call it in the "
+                    "workflow body."
+                )
             account = await cls._get_run_account(session, account_id or current_account_id.get())
             account_id = account.id
             arguments = {}
@@ -1879,8 +1888,8 @@ class Workflow:
                     "subject_key": subject.key,
                 }
             subject_record = subject.identity if subject else None
-            if DBOS.workflow_id:
-                # Inside a workflow, DBOS records the start as a child of the workflow. A
+            if DBOS.workflow_id and not _in_step.get():
+                # In a workflow body, DBOS records the start as a child of the workflow. A
                 # replay then finds the run. It does not start the run again.
                 enqueue_options = nullcontext()
                 if cls._runs_wait_in_line:
@@ -1903,7 +1912,8 @@ class Workflow:
                 run_id = handle.workflow_id
             else:
                 # Elsewhere the run enters the queue in the caller's transaction. A
-                # rollback then starts nothing.
+                # rollback then starts nothing. A @step is such a caller: DBOS starts a
+                # child only from a workflow body.
                 run_id = await enqueue_in_transaction(session, options, subject_record, arguments)
             if cls._runs_wait_in_line:
                 # The replace enters the queue with the start, so a rollback replaces
