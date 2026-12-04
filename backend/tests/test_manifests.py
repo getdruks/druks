@@ -323,6 +323,14 @@ def fields(manifest):
         ),
         (
             "peer-tracker.yaml",
+            lambda manifest: step(manifest, "publish").update(
+                outputs=[{"name": "verdict", "type": "text", "value": "done"}]
+            ),
+            "workflows.0.steps.3",
+            "The step has 'uses' and 'outputs'",
+        ),
+        (
+            "peer-tracker.yaml",
             lambda manifest: manifest["instructions"][0].pop("prompt"),
             "instructions.0",
             "The instruction has neither 'prompt' nor 'skills'",
@@ -450,6 +458,16 @@ def listen_to(manifest, on_event):
     manifest["workflows"][2]["runs"]["onEvent"] = on_event
 
 
+def answer_two_documents(manifest):
+    """The Step file has a prompt, and its agent answers two ``markdown`` outputs."""
+    del manifest["run"]
+    manifest["prompt"] = "Deploy {{ workflow.repo }}."
+    manifest["outputs"] += [
+        {"name": "log", "type": "markdown"},
+        {"name": "plan", "type": "markdown"},
+    ]
+
+
 def use_a_missing_step_file(manifest):
     step(manifest, "publish").update(uses="wrangler-deploy-site")
     # The output 'url' of the workflow has only a name, and the Step file gave its type.
@@ -529,6 +547,26 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
             lambda manifest: manifest.update(watches="gmial"),
             "watches",
             "'gmial' names no service",
+        ),
+        (
+            "wrangler-deploy-repo.yaml",
+            lambda manifest: manifest["inputs"].append(
+                {"name": "depth", "type": "number", "default": "deep"}
+            ),
+            "inputs.1.default",
+            "The default \"deep\" of the input 'depth' does not fit its type",
+        ),
+        (
+            "wrangler-deploy-repo.yaml",
+            answer_two_documents,
+            "outputs",
+            "The instruction 'wrangler-deploy-repo' has 2 'markdown' outputs: 'log' and 'plan'",
+        ),
+        (
+            "wrangler-deploy-repo.yaml",
+            lambda manifest: manifest["inputs"].append({"name": "site", "optional": True}),
+            "inputs.1",
+            "'site' has only a name. Each workflow that uses a Step file has its own record",
         ),
         (
             "wrangler-deploy-repo.yaml",
@@ -895,7 +933,9 @@ def test_an_output_of_a_step_file_is_an_answer_of_the_step_that_uses_it(tmp_path
     write_manifest(
         tmp_path,
         "wrangler-deploy-repo.yaml",
-        lambda manifest: manifest["outputs"].append({"name": "features"}),
+        lambda manifest: manifest["outputs"].append(
+            {"name": "features", "many": True, "fields": [{"name": "notes", "type": "text"}]}
+        ),
     )
 
     with pytest.raises(ManifestError) as refused:
@@ -1356,6 +1396,34 @@ def test_the_check_refuses_a_value_that_an_add_cannot_write(tmp_path, change, ke
         check_manifests(paths)
 
     assert str(refused.value) == f"{tmp_path / 'peer-tracker.yaml'}: {key}: {reason}"
+
+
+def test_the_check_refuses_a_uses_step_when_nothing_gives_a_required_input(tmp_path):
+    paths = write_installation(tmp_path)
+    write_manifest(
+        tmp_path,
+        "wrangler-deploy-repo.yaml",
+        lambda manifest: manifest["inputs"].extend(
+            [
+                {"name": "zone", "type": "text"},
+                {"name": "region", "type": "text", "optional": True},
+                {"name": "plan", "type": "text", "default": "free"},
+            ]
+        ),
+    )
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests(paths)
+
+    reason = (
+        "The Step file 'wrangler-deploy-repo' needs the input 'zone', and no input, field "
+        "or earlier output has that name. Give the workflow an input, a field of its "
+        "record or an output of an earlier step with the name 'zone'."
+    )
+    assert str(refused.value).splitlines() == [
+        f"{tmp_path / 'peer-tracker.yaml'}: workflows.0.steps.3.uses: {reason}",
+        f"{tmp_path / 'peer-tracker.yaml'}: workflows.2.steps.0.uses: {reason}",
+    ]
 
 
 def test_the_check_refuses_an_unused_instruction_of_a_workflow_file_with_no_type(tmp_path):
