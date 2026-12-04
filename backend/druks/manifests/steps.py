@@ -24,7 +24,9 @@ from druks import models, ui
 from druks.durable import FatalError, Run, RunState
 from druks.durable.engine import step_session
 from druks.prompts.resolver import get_text_template
-from druks.registry import get_instruction
+from druks.registry import get_instruction, service_registry
+from druks.services.base import ServiceField
+from druks.services.exceptions import ServiceDisabledError
 from druks.workflows import AskReply, Workflow, step
 
 from . import actions, loader, schemas
@@ -179,8 +181,12 @@ def declare_steps(
             failure = f"The step '{workflow_step.name}' of the workflow '{self.kind}' did not run."
             if workflow_step.uses:
                 raise FatalError(f"{failure} Druks cannot run this kind of step yet.")
-            if workflow_step.secrets:
-                raise FatalError(f"{failure} Druks cannot run a step with 'secrets' yet.")
+            if sign_ins := [name for name in workflow_step.secrets if "." not in name]:
+                raise FatalError(
+                    f"{failure} Druks cannot give a sign-in to a box yet: "
+                    f"{', '.join(sign_ins)}. Name a secret field of a service, such as "
+                    "cloudflare.api_token."
+                )
             if workflow_step.ask:
                 result = None
                 given = await getattr(self, f"{attribute}.read")(values)
@@ -225,7 +231,11 @@ def declare_steps(
                     instruction = get_instruction(
                         f"{self.app or self.kind}.{workflow_step.instruction}"
                     )
-                    agent_answer = await instruction(step=workflow_step.name, **given)
+                    agent_answer = await instruction(
+                        step=workflow_step.name,
+                        secrets=get_card_fields(workflow_step.secrets),
+                        **given,
+                    )
                     result = await getattr(self, f"{attribute}.write")(given, agent_answer)
             else:
                 result = await getattr(self, attribute)(values)
@@ -424,7 +434,11 @@ def declare_step(
         checked_answers = await fill(self, given)
         if workflow_step.run:
             command = [COMMANDS[workflow_step.shell or "bash"], "-c", workflow_step.run]
-            completed = await self.exec(command, stdin=to_json(given).decode())
+            completed = await self.exec(
+                command,
+                stdin=to_json(given).decode(),
+                secrets=get_card_fields(workflow_step.secrets),
+            )
             stderr = completed.stderr[-STDERR_END:]
             stderr_end = f" The end of its stderr:\n{stderr}" if stderr else ""
             if completed.returncode:
@@ -458,6 +472,20 @@ def declare_step(
     if workflow_step.ask:
         return {f"step.{workflow_step.name}.read": read}
     return {f"step.{workflow_step.name}": run_step}
+
+
+def get_card_fields(names: list[str]) -> tuple[ServiceField, ...]:
+    """The field of a card for each name of the ``secrets`` of a step, such as
+    ``cloudflare.api_token``. ``ServiceDisabledError`` when druks.toml turns the service
+    off."""
+    fields = []
+    for name in names:
+        slug, _, field = name.partition(".")
+        service = service_registry.get(slug)
+        if not service:
+            raise ServiceDisabledError(slug)
+        fields.append(getattr(service.fields, field))
+    return tuple(fields)
 
 
 def read_value(name: str, given: dict, link_names: set[str]):
