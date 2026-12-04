@@ -2,10 +2,10 @@
 checkpoint of a run, ``<kind>.run.values``, reads the values that each step reads as
 ``workflow``, so a replay reads the same values. Each step is one checkpoint of the run,
 named ``<kind>.step.<name>``, so a replay does not run a finished step again, and a step
-that the run skipped stays skipped. An ``instruction`` step is three:
-``<kind>.step.<name>.read``, the call ``<kind>.step.<name>``, and
-``<kind>.step.<name>.write``. An ``ask`` step is the one checkpoint
-``<kind>.step.<name>.read``, and then the run waits on the gate ``ask``."""
+that the run skipped stays skipped. An ``instruction`` step, and a ``uses`` step on a
+Step file with a ``prompt``, is three: ``<kind>.step.<name>.read``, the call
+``<kind>.step.<name>``, and ``<kind>.step.<name>.write``. An ``ask`` step is the one
+checkpoint ``<kind>.step.<name>.read``, and then the run waits on the gate ``ask``."""
 
 import sys
 from collections.abc import Callable
@@ -46,11 +46,13 @@ def declare_steps(
     *,
     records: dict[str, schemas.Record],
     instructions: dict[str, schemas.Instruction],
+    step_files: dict[str, schemas.Step],
     givers: list[schemas.Entry],
 ) -> dict[str, Callable]:
     """The body of the ``Workflow`` class of ``workflow`` and the ``@step`` methods of
     its steps, as attributes of the class. ``instructions`` are those of the file, by
-    name. ``givers`` give the type of an output with only a name.
+    name, and ``step_files`` are the Step files of the installation, by name.
+    ``givers`` give the type of an output with only a name.
 
     The body first reads the values of the run, in one checkpoint. They are the inputs
     of the start and the two times that Druks gives. ``started_at`` is when the run first
@@ -67,7 +69,8 @@ def declare_steps(
 
     The body then goes through the steps from the top. It calls the instruction of an
     ``instruction`` step itself, between the two ``@step`` methods of that step, because
-    a call inside a ``@step`` does not wait for quota. Each answer of a step stays in
+    a call inside a ``@step`` does not wait for quota. It calls the instruction of a
+    Step file with a ``prompt`` the same way. Each answer of a step stays in
     the run, and a later step reads it as ``workflow.<name>``. After a step that wrote
     fields of the record, or saved rows that the record lists, the body records a feed
     line with their names. After a step that its ``needs`` skipped, the body records a
@@ -164,6 +167,7 @@ def declare_steps(
             columns=columns,
             records=records,
             instruction=instructions.get(workflow_step.instruction),
+            step_file=step_files.get(workflow_step.uses),
             givers=givers,
         )
         # Workflow makes each @step of the class a checkpoint named after its attribute.
@@ -179,9 +183,9 @@ def declare_steps(
         for workflow_step in workflow.steps:
             attribute = f"step.{workflow_step.name}"
             failure = f"The step '{workflow_step.name}' of the workflow '{self.kind}' did not run."
-            if workflow_step.uses:
-                raise FatalError(f"{failure} Druks cannot run this kind of step yet.")
-            if sign_ins := [name for name in workflow_step.secrets if "." not in name]:
+            step_file = step_files.get(workflow_step.uses)
+            secrets = (step_file or workflow_step).secrets
+            if sign_ins := [name for name in secrets if "." not in name]:
                 raise FatalError(
                     f"{failure} Druks cannot give a sign-in to a box yet: "
                     f"{', '.join(sign_ins)}. Name a secret field of a service, such as "
@@ -223,17 +227,20 @@ def declare_steps(
                         reply.answers.get(str(position), "") for position in range(len(questions))
                     ]
                     result = {"answer": {"answers": answers}, "written": []}
-            elif workflow_step.instruction:
+            elif workflow_step.instruction or (step_file and step_file.prompt):
                 result = None
                 given = await getattr(self, f"{attribute}.read")(values)
                 if given:
-                    # A Workflow file has no app, and its name is its kind.
+                    # The instruction of a Step file has the name of the file. A Workflow
+                    # file has no app, and its name is its kind.
                     instruction = get_instruction(
-                        f"{self.app or self.kind}.{workflow_step.instruction}"
+                        step_file.name
+                        if step_file
+                        else f"{self.app or self.kind}.{workflow_step.instruction}"
                     )
                     agent_answer = await instruction(
                         step=workflow_step.name,
-                        secrets=get_card_fields(workflow_step.secrets),
+                        secrets=get_card_fields(secrets),
                         **given,
                     )
                     result = await getattr(self, f"{attribute}.write")(given, agent_answer)
@@ -266,6 +273,7 @@ def declare_step(
     columns: list[schemas.Field],
     records: dict[str, schemas.Record],
     instruction: schemas.Instruction | None,
+    step_file: schemas.Step | None,
     givers: list[schemas.Entry],
 ) -> dict[str, Callable]:
     """The methods that run ``workflow_step``, by the name of their attribute. Each one
@@ -295,6 +303,14 @@ def declare_step(
     A step with ``ask`` is the one method ``step.<name>.read``. The body asks the person
     with what the method returns.
 
+    A step with ``uses`` runs ``step_file``, its Step file, as a step with the ``run`` or
+    the ``prompt``, the ``secrets`` and the outputs of that file. The Step file reads
+    only its inputs: ``record`` is None, and ``workflow`` holds each input and the facts
+    that Druks gives. An input takes the value of the run with its name, or else the
+    field of the record. No value, an empty text and an empty list are no value: the
+    input then takes its ``default``, and an input that is required fails the run. So
+    does a value that does not fit its input.
+
     Druks checks the values and the answer against the outputs, and writes each one
     named like one of ``columns`` to that field of the row. An answer named like a
     ``many`` field of ``record`` that lists a record saves the rows of that field, as
@@ -303,7 +319,25 @@ def declare_step(
     templates = {}
     filled_types = {}
     printed_types = {}
-    for output in [*workflow_step.outputs, *(instruction.outputs if instruction else [])]:
+    holder = step_file or workflow_step
+    if step_file:
+        inputs_model = loader.create_model(
+            f"{workflow_step.name}_inputs",
+            {
+                entry.name: (
+                    (loader.value_type(entry, {}), ...)
+                    if entry.is_required and "default" not in entry.model_fields_set
+                    else (loader.value_type(entry, {}) | None, entry.default)
+                )
+                for entry in step_file.inputs
+            },
+            loader.ManifestInput,
+        )
+    for output in [
+        *workflow_step.outputs,
+        *(instruction.outputs if instruction else []),
+        *(step_file.outputs if step_file else []),
+    ]:
         declaration = schemas.find_declaration(output, givers)
         python_type = loader.value_type(declaration, records)
         typed = (python_type | None, None) if output.optional else (python_type, ...)
@@ -352,6 +386,24 @@ def declare_step(
                 and type(value) not in (int, float)
             ):
                 return None
+        if step_file:
+            inputs = {
+                entry.name: read_value(entry.name, given, link_names) for entry in step_file.inputs
+            }
+            try:
+                checked = inputs_model.model_validate(
+                    # False and 0 are values.
+                    {name: value for name, value in inputs.items() if value not in (None, "", [])}
+                )
+            except pydantic.ValidationError as error:
+                raise FatalError(
+                    f"The step '{workflow_step.name}' of the workflow '{self.kind}' did not "
+                    f"get the inputs of the Step file '{step_file.name}': "
+                    f"{get_reasons(error)}. Give each of these inputs a value that fits, "
+                    "in a field of the record or in an earlier step."
+                ) from error
+            facts = {name: values[name] for name in schemas.FACTS}
+            return {"record": None, "workflow": facts | checked.model_dump(mode="json")}
         return given
 
     async def fill(self: Workflow, given: dict) -> list[pydantic.BaseModel]:
@@ -432,12 +484,12 @@ def declare_step(
         if not given:
             return None
         checked_answers = await fill(self, given)
-        if workflow_step.run:
-            command = [COMMANDS[workflow_step.shell or "bash"], "-c", workflow_step.run]
+        if holder.run:
+            command = [COMMANDS[holder.shell or "bash"], "-c", holder.run]
             completed = await self.exec(
                 command,
                 stdin=to_json(given).decode(),
-                secrets=get_card_fields(workflow_step.secrets),
+                secrets=get_card_fields(holder.secrets),
             )
             stderr = completed.stderr[-STDERR_END:]
             stderr_end = f" The end of its stderr:\n{stderr}" if stderr else ""
@@ -464,7 +516,7 @@ def declare_step(
         given = {**given, "workflow": given["workflow"] | answered}
         return await write(self, [printed_model.model_validate(answered), *await fill(self, given)])
 
-    if instruction:
+    if instruction or (step_file and step_file.prompt):
         return {
             f"step.{workflow_step.name}.read": read,
             f"step.{workflow_step.name}.write": write_answer,

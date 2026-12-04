@@ -123,10 +123,15 @@ workflows:
           - {name: seen, type: text, value: "{{ record.repo }}"}
       - {name: confirm, ask: [seen, peers]}
       - {name: tell, run: cat}
-  - name: deploy_product
-    record: Product
+  - name: check_peer
+    record: Peer
     steps:
-      - {name: deploy, uses: check-a-peer}
+      - {name: check, uses: check-a-peer}
+  - name: sum_up_peer
+    record: Peer
+    steps:
+      - {name: sum, uses: sum-up-a-peer}
+      - {name: tell, run: cat}
   - name: ask_peer
     record: Peer
     inputs:
@@ -304,11 +309,42 @@ inputs:
 steps:
   - {name: act, run: "true", secrets: [me]}
 """
+USES_WORKFLOW_FILE = """
+apiVersion: druks/v1
+kind: Workflow
+name: check-any-peer
+runs:
+  onDemand: true
+inputs:
+  - {name: repo, type: text, optional: true}
+steps:
+  - {name: look, uses: check-a-peer}
+"""
 STEP_FILE = """
 apiVersion: druks/v1
 kind: Step
 name: check-a-peer
-run: "true"
+inputs:
+  - {name: repo, type: text}
+  - {name: depth, type: number, default: 2}
+outputs:
+  - {name: stars, type: number}
+secrets: [resend.api_key]
+shell: python
+run: |
+  print('{"stars": 3}')
+"""
+PROMPT_STEP_FILE = """
+apiVersion: druks/v1
+kind: Step
+name: sum-up-a-peer
+inputs:
+  - {name: repo, type: text}
+outputs:
+  - {name: summary, type: text}
+secrets: [resend.api_key]
+prompt: "Sum up {{ workflow.repo }}."
+skills: [alpha]
 """
 
 
@@ -332,6 +368,8 @@ async def runtime(tmp_path_factory):
     (data_dir / "manifests" / "count-open-peers.yaml").write_text(WORKFLOW_FILE)
     (data_dir / "manifests" / "name-a-peer.yaml").write_text(INSTRUCTION_WORKFLOW_FILE)
     (data_dir / "manifests" / "check-a-peer.yaml").write_text(STEP_FILE)
+    (data_dir / "manifests" / "sum-up-a-peer.yaml").write_text(PROMPT_STEP_FILE)
+    (data_dir / "manifests" / "check-any-peer.yaml").write_text(USES_WORKFLOW_FILE)
     (data_dir / "manifests" / "act-as-me.yaml").write_text(SIGN_IN_WORKFLOW_FILE)
     shutil.copy(Path(__file__).parent / "vendor-review.yaml", data_dir / "manifests")
     shutil.copy(Path(__file__).parent / "resend.yaml", data_dir / "manifests")
@@ -626,18 +664,6 @@ async def test_a_recovered_run_does_not_run_a_finished_step_again(runtime, box):
         "python3",
         "python3",
     ]
-
-
-async def test_a_step_of_a_kind_that_druks_cannot_run_yet_fails_the_run(runtime):
-    deploy = get_workflow("run_peers.deploy_product")
-    product = await add_row(runtime.engine, deploy.subject, repo="getdruks/deploy")
-
-    run = await wait_for_the_end(runtime.engine, await deploy.start(subject=product))
-
-    assert run.failure == (
-        "The step 'deploy' of the workflow 'run_peers.deploy_product' did not run. Druks "
-        "cannot run this kind of step yet."
-    )
 
 
 async def answer_rows(runtime, box, kind, owner, **answer):
@@ -1350,6 +1376,86 @@ async def test_a_listed_skill_that_is_disabled_or_not_added_fails_the_step_befor
     assert run.state == RunState.FAILED
     assert "not added or are disabled: gamma, delta." in run.failure
     assert "Settings → Skills" in run.failure
+    assert box.log == []
+
+
+async def test_a_uses_step_runs_the_script_of_its_step_file_on_its_inputs(
+    runtime, box, resend_card
+):
+    check = get_workflow("run_peers.check_peer")
+    peer = await add_row(runtime.engine, check.subject, repo="getdruks/uses", stars=1)
+    box.script = AsyncMock(return_value=printing({"stars": 3}))
+
+    run_id = await check.start(subject=peer)
+    run = await wait_for_the_end(runtime.engine, run_id)
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    assert box.script.await_args.args[0] == ["python3", "-c", "print('{\"stars\": 3}')\n"]
+    # The Step file reads its inputs, never the record or a value that is no input.
+    assert json.loads(box.script.await_args.kwargs["stdin"]) == {
+        "record": None,
+        "workflow": {"repo": "getdruks/uses", "depth": 2} | await get_times(runtime.engine, run_id),
+    }
+    [secrets] = box.secrets
+    assert secrets["resend_api_key"].auth_variable == "RESEND_API_KEY"
+    table = check.subject.__table__
+    async with get_session(runtime.engine) as session:
+        assert await session.scalar(select(table.c.stars).where(table.c.id == peer.id)) == 3
+
+
+async def test_a_uses_step_calls_the_prompt_of_its_step_file_and_a_later_step_reads_its_answer(
+    runtime, box, resend_card
+):
+    sum_up = get_workflow("run_peers.sum_up_peer")
+    peer = await add_row(runtime.engine, sum_up.subject, repo="getdruks/prompt-file")
+    box.run_agent = AsyncMock(
+        return_value=make_agent_result({"summary": "A peer."}, agent="sum-up-a-peer")
+    )
+    box.script = AsyncMock(return_value=printing({}))
+
+    run = await wait_for_the_end(runtime.engine, await sum_up.start(subject=peer))
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    assert box.run_agent.await_args.kwargs["prompt"] == "Sum up getdruks/prompt-file."
+    _, manifest = box.run_agent.await_args.args
+    assert manifest.skills == ("alpha",)
+    assert box.secrets[0]["resend_api_key"].auth_variable == "RESEND_API_KEY"
+    assert json.loads(box.script.await_args.kwargs["stdin"])["workflow"]["summary"] == "A peer."
+
+
+async def test_two_workflows_on_one_step_file_keep_a_checkpoint_each_by_the_name_of_their_step(
+    runtime, box, resend_card
+):
+    check = get_workflow("run_peers.check_peer")
+    peer = await add_row(runtime.engine, check.subject, repo="getdruks/two")
+    box.script = AsyncMock(return_value=printing({"stars": 3}))
+
+    run_ids = [
+        await check.start(subject=peer),
+        await get_workflow("check-any-peer").start({"repo": "getdruks/any"}, subject=None),
+    ]
+
+    checkpoints = []
+    for run_id in run_ids:
+        run = await wait_for_the_end(runtime.engine, run_id)
+        assert (run.state, run.failure) == (RunState.FINISHED, None)
+        steps = await get_dbos_client().list_workflow_steps_async(run_id)
+        checkpoints += [
+            step["function_name"] for step in steps if ".step." in step["function_name"]
+        ]
+    assert checkpoints == ["run_peers.check_peer.step.check", "check-any-peer.step.look"]
+
+
+async def test_a_uses_step_with_an_empty_required_input_fails_and_names_the_input(runtime, box):
+    run_id = await get_workflow("check-any-peer").start({}, subject=None)
+
+    run = await wait_for_the_end(runtime.engine, run_id)
+
+    assert run.failure == (
+        "The step 'look' of the workflow 'check-any-peer' did not get the inputs of the "
+        "Step file 'check-a-peer': repo: Field required. Give each of these inputs a "
+        "value that fits, in a field of the record or in an earlier step."
+    )
     assert box.log == []
 
 

@@ -2145,7 +2145,8 @@ class Instruction:
 
     def register(self, registry: Registry, id: str, *, app: str = "") -> None:
         """File the instruction in ``registry`` under ``id``. ``app`` is the name of the
-        App that holds it, and it is empty for an instruction of a Workflow file."""
+        App that holds it, and it is empty for an instruction of a Workflow file or of
+        a Step file."""
         object.__setattr__(self, "id", id)
         object.__setattr__(self, "app", app)
         registry.register(self)

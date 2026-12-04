@@ -268,6 +268,28 @@ class Installation:
                 )
             yield from self.check_type(field, f"{key}.fields.{index}", records)
 
+    def check_default(self, entry, declaration, key, records):
+        """The ``default`` of the input ``entry`` fits ``declaration``, the part that
+        gives its type."""
+        if "default" in entry.model_fields_set:
+            # The loader imports druks.workflows, which imports the loader of the apps,
+            # which imports this module.
+            from .loader import value_type  # noqa: PLC0415
+
+            # The file gives a default as JSON. Strict JSON takes a time as a text, and
+            # refuses a number as a text.
+            try:
+                pydantic.TypeAdapter(value_type(declaration, records) | None).validate_json(
+                    json.dumps(entry.default), strict=True
+                )
+            except pydantic.ValidationError:
+                yield (
+                    f"{key}.default",
+                    f"The default {json.dumps(entry.default)} of the input '{entry.name}' "
+                    "does not fit its type, its choices or its limits. Give a default "
+                    "that fits, or remove it.",
+                )
+
     def check_secret(self, secret, key, sign_ins):
         slug, _, field = secret.partition(".")
         if not field:
@@ -717,26 +739,11 @@ class Installation:
                     "input to the field. Remove the 'type' of the input, or give the input "
                     "another name.",
                 )
-            elif "default" in entry.model_fields_set:
-                # The loader imports druks.workflows, which imports the loader of the apps,
-                # which imports this module.
-                from .loader import value_type  # noqa: PLC0415
-
+            else:
                 # The add writes the default of an input named like a field to the field.
-                declaration = fields.get(entry.name, entry)
-                # The file gives a default as JSON. Strict JSON takes a time as a text,
-                # and refuses a number as a text.
-                try:
-                    pydantic.TypeAdapter(value_type(declaration, records) | None).validate_json(
-                        json.dumps(entry.default), strict=True
-                    )
-                except pydantic.ValidationError:
-                    yield (
-                        f"{place}inputs.{index}.default",
-                        f"The default {json.dumps(entry.default)} of the input '{entry.name}' "
-                        "does not fit its type, its choices or its limits. Give a default "
-                        "that fits, or remove it.",
-                    )
+                yield from self.check_default(
+                    entry, fields.get(entry.name, entry), f"{place}inputs.{index}", records
+                )
         for name in workflow.runs.on_record_change:
             if name not in records:
                 yield (
@@ -860,7 +867,21 @@ class Installation:
                     f"'{step.instruction}' names no instruction of the file. Name one of "
                     "its instructions, or add the instruction.",
                 )
-            if step.uses and step.uses not in self.steps:
+            if step.uses in self.steps:
+                for entry in self.steps[step.uses].inputs:
+                    if (
+                        entry.is_required
+                        and "default" not in entry.model_fields_set
+                        and not is_given(entry.name, record, records, values)
+                    ):
+                        yield (
+                            f"{key}.uses",
+                            f"The Step file '{step.uses}' needs the input '{entry.name}', "
+                            "and no input, field or earlier output has that name. Give "
+                            "the workflow an input, a field of its record or an output "
+                            f"of an earlier step with the name '{entry.name}'.",
+                        )
+            elif step.uses:
                 yield (
                     f"{key}.uses",
                     f"'{step.uses}' names no Step file. Add the Step file, or correct the name.",
@@ -903,10 +924,20 @@ class Installation:
 
     def check_step(self, step):
         values = schemas.FACTS | {entry.name for entry in step.inputs}
+        for word in ("inputs", "outputs"):
+            for index, entry in enumerate(getattr(step, word)):
+                yield from self.check_type(entry, f"{word}.{index}", {})
+                if not entry.is_typed:
+                    yield (
+                        f"{word}.{index}",
+                        f"'{entry.name}' has only a name. Each workflow that uses a Step "
+                        "file has its own record, so no field gives the type. Give it a "
+                        "'type', 'choices' or 'fields'.",
+                    )
         for index, entry in enumerate(step.inputs):
-            yield from self.check_type(entry, f"inputs.{index}", {})
+            if entry.is_typed:
+                yield from self.check_default(entry, entry, f"inputs.{index}", {})
         for index, output in enumerate(step.outputs):
-            yield from self.check_type(output, f"outputs.{index}", {})
             if output.value:
                 yield from check_template(
                     output.value, f"outputs.{index}.value", {}, [(None, values)]
@@ -916,6 +947,7 @@ class Installation:
             yield from self.check_secret(secret, "secrets", sign_ins)
         if step.prompt:
             yield from check_template(step.prompt, "prompt", {}, [(None, values)])
+            yield from self.check_documents(step, "outputs", [])
         if step.run:
             yield from self.check_script(step.run, step.shell, "run")
 
