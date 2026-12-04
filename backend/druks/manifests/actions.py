@@ -313,8 +313,8 @@ def declare_start(
     ``product.profile``. Before the start, Druks reads each one: the input of the call,
     or else the field of the row. When one is empty, the start is a 422 and no run
     starts. Druks gives ``started_at`` and ``since`` to the run, so a start does not
-    read them. A row with a live run of the workflow gets no second run: the start
-    answers the id of the live run."""
+    read them. On a row with a going run of the workflow, the start answers a new run that
+    waits behind it, and the new run replaces the run that waited before."""
     # The class of a workflow of an App file is in the module of the tables of its app.
     # A Workflow file has no table, so the start reads nothing from its module.
     module = sys.modules[started.__module__]

@@ -3577,12 +3577,13 @@ Druks makes one remove action for each record that a workflow of the file
 works on, a record with `saves` included. The action is the route
 `DELETE /api/<app>/actions/records/<record>/<row_id>` and the tool
 `<app>_remove_<record>`, with the text "Remove a Vendor." and then the
-`description` of the record. The remove first cancels the live run of the row
-for each workflow of the record, and the live runs of each row that Postgres
-deletes with it: the rows that the row lists, and the rows that they list. Then
-it deletes the row, and Postgres empties each link to it. DBOS cancels a run at
-once, outside the transaction of the delete, so a run stays cancelled when the
-delete fails. The remove answers 204.
+`description` of the record. The remove first cancels the live runs of the row
+for each workflow of the record, the going run and the waiting run. It also
+cancels the live runs of each row that Postgres deletes with it: the rows that
+the row lists, and the rows that they list. Then it deletes the row, and
+Postgres empties each link to it. DBOS cancels a run at once, outside the
+transaction of the delete, so a run stays cancelled when the delete fails. The
+remove answers 204.
 
 Druks makes one start action for each workflow that runs `onDemand`. A
 workflow with no `onDemand` has no start. For a workflow on a record, the
@@ -3611,9 +3612,14 @@ When a name is empty, the start is a 422 that names each empty one, and no run
 starts. Druks gives `started_at` and `since` to the run, so the start does not
 read them. An `id` that names no row is a 404.
 
-A row has at most one live run of a workflow. A start on a row with a live run
-answers that run and starts no second one. The start answers 202 with the id of
-the run:
+A row has one going run of a workflow at a time. A start on a row with a going
+run makes a new run that waits, and the feed shows it as scheduled. The new run
+takes the place of the run that waited before: right after the start, Druks
+cancels that run with the reason "A newer run replaced this run." When the going
+run ends, the waiting run goes. While a run goes, it is the status of the row,
+and an answer to its question goes to it. A start on another row, or of another
+workflow on this row, does not wait. The start answers 202 with the id of the
+new run, also when it waits:
 
 ```json
 "0193f1d2-7c4e-7a10-9b5e-3f2a1c8d9e01"
