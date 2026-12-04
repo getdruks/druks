@@ -510,14 +510,16 @@ export const api = {
 
   // MCP servers — owned by the backend, delivered into every agent VM. Secret
   // header values are write-only: sent on create, redacted in every
-  // response. A bearer is the Authorization header spelled out. Keyed by
-  // name (a built-in has no id until an operator overlays it).
+  // response. A bearer is the Authorization header spelled out. An OAuth
+  // server takes no secret header. Keyed by name (a built-in has no id until
+  // an operator overlays it).
   mcpServers: () => getJSON<McpServer[]>('/api/mcp-servers'),
   createMcpServer: (body: {
     name: string
     url: string
-    secret_headers: Record<string, string>
-    per_user: boolean
+    secret_headers?: Record<string, string>
+    per_user?: boolean
+    is_oauth?: boolean
   }) => postJSON<McpServer>('/api/mcp-servers', body),
   // The vetted servers the dashboard offers. Adding one sends only its name;
   // the url never comes from the client.

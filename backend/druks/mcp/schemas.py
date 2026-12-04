@@ -67,6 +67,9 @@ class CreateMcpServerRequest(BaseModel):
     secret_headers: dict[str, str] = {}
     # The secret headers are the adder's own, and every account sets its own.
     per_user: bool = False
+    # The server signs in with OAuth at Connect. It takes no secret header, and
+    # Connect chooses one shared grant or one for each person.
+    is_oauth: bool = False
 
 
 # The catalog file is operator input, so its entries parse through a

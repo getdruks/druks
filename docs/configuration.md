@@ -1361,7 +1361,9 @@ vendor-hosted servers:
 
 Every listed server signs in with OAuth. The server must support dynamic
 client registration, or a Druks service must own its host, such as GitHub. To
-add a server that is not listed, add a custom server.
+add a server that is not listed, add a custom server. A custom server can sign
+in with OAuth when it publishes OAuth discovery metadata and accepts dynamic
+client registration. It stays disabled until **Connect**.
 
 The dashboard can enable catalog entries and add custom servers. Authentication
 is one of:

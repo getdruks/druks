@@ -2429,18 +2429,23 @@ export function McpServersPane({ isAdmin }: { isAdmin: boolean }) {
   }
 
   async function add() {
-    // A custom server is static — the backend requires its auth up front, so
-    // gate the add on complete fields rather than let a submit 422.
+    // The backend requires a static credential up front, so gate the add on
+    // complete fields rather than let a submit 422. An OAuth server has none: it
+    // signs in at Connect.
     if (name.trim() && url.trim() && isAuthReady(auth)) {
       setBusy(true)
       setError(null)
       try {
-        await api.createMcpServer({
-          name: name.trim(),
-          url: url.trim(),
-          secret_headers: toSecretHeaders(auth),
-          per_user: perUser,
-        })
+        if (auth.mode === 'oauth') {
+          await api.createMcpServer({ name: name.trim(), url: url.trim(), is_oauth: true })
+        } else {
+          await api.createMcpServer({
+            name: name.trim(),
+            url: url.trim(),
+            secret_headers: toSecretHeaders(auth),
+            per_user: perUser,
+          })
+        }
         setName('')
         setUrl('')
         setAuth(EMPTY_AUTH)
@@ -2770,25 +2775,28 @@ export function McpServersPane({ isAdmin }: { isAdmin: boolean }) {
                   onSubmit={() => void add()}
                   busy={busy}
                   fieldId={fieldId}
+                  hasOauth
                 />
               </div>
-              <div className="mcp-field">
-                <label className="mcp-check">
-                  <input
-                    type="checkbox"
-                    checked={perUser}
-                    onChange={(e) => setPerUser(e.target.checked)}
-                    disabled={busy}
-                  />{' '}
-                  Each person uses their own key
-                </label>
-                {perUser && (
-                  <p className="mcp-help">
-                    This key is stored under your account. Other people set theirs on the
-                    server&apos;s row.
-                  </p>
-                )}
-              </div>
+              {auth.mode !== 'oauth' && (
+                <div className="mcp-field">
+                  <label className="mcp-check">
+                    <input
+                      type="checkbox"
+                      checked={perUser}
+                      onChange={(e) => setPerUser(e.target.checked)}
+                      disabled={busy}
+                    />{' '}
+                    Each person uses their own key
+                  </label>
+                  {perUser && (
+                    <p className="mcp-help">
+                      This key is stored under your account. Other people set theirs on the
+                      server&apos;s row.
+                    </p>
+                  )}
+                </div>
+              )}
               <div>
                 <button
                   className="druks-button druks-button--primary"
@@ -2821,10 +2829,10 @@ function tokenStatusLabel(server: McpServer): string {
   return server.hasToken ? 'Ready' : 'No secret header'
 }
 
-// A static credential as the form takes it: a bearer, or an API-key-style
-// secret header.
+// How a server authenticates, as the form takes it: a bearer, an API-key-style
+// secret header, or OAuth, which has no fields.
 interface McpAuth {
-  mode: 'bearer' | 'header'
+  mode: 'bearer' | 'header' | 'oauth'
   token: string
   headerName: string
   headerValue: string
@@ -2833,6 +2841,7 @@ interface McpAuth {
 const EMPTY_AUTH: McpAuth = { mode: 'bearer', token: '', headerName: '', headerValue: '' }
 
 function isAuthReady(auth: McpAuth): boolean {
+  if (auth.mode === 'oauth') return true
   if (auth.mode === 'bearer') return auth.token.trim() !== ''
   return auth.headerName.trim() !== '' && auth.headerValue.trim() !== ''
 }
@@ -2850,12 +2859,14 @@ function McpAuthFields({
   onSubmit,
   busy,
   fieldId,
+  hasOauth = false,
 }: {
   auth: McpAuth
   onChange: (auth: McpAuth) => void
   onSubmit: () => void
   busy: boolean
   fieldId: string
+  hasOauth?: boolean
 }) {
   return (
     <>
@@ -2882,9 +2893,21 @@ function McpAuthFields({
             />{' '}
             Header
           </label>
+          {hasOauth && (
+            <label>
+              <input
+                type="radio"
+                name={`${fieldId}-auth`}
+                checked={auth.mode === 'oauth'}
+                onChange={() => onChange({ ...auth, mode: 'oauth' })}
+                disabled={busy}
+              />{' '}
+              OAuth
+            </label>
+          )}
         </div>
       </div>
-      {auth.mode === 'bearer' ? (
+      {auth.mode === 'bearer' && (
         <div className="mcp-field">
           <label className="mcp-label" htmlFor={`${fieldId}-token`}>
             Bearer token <span className="mcp-req">(required)</span>
@@ -2905,7 +2928,8 @@ function McpAuthFields({
           />
           <p className="mcp-help">Stored write-only — never returned or emitted in config.</p>
         </div>
-      ) : (
+      )}
+      {auth.mode === 'header' && (
         <>
           <div className="mcp-field">
             <label className="mcp-label" htmlFor={`${fieldId}-header-name`}>
