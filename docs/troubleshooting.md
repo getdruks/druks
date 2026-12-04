@@ -258,6 +258,30 @@ Do not edit `durable_runs.state`. DBOS determines it, and the application cannot
 Do not mark an orphaned run as scheduled. Preserve the database. Determine why
 the DBOS system state disappeared or why Druks uses the wrong database.
 
+### A run fails after its workflow changed
+
+After a restart, Druks replays each run in progress with the workflow that is
+installed now. A replay reuses a finished step only when the workflow has the
+same step at the same position. A replay also reads the input of the run again.
+
+- The failure "The run did the step 'step.scout'. The workflow now has the step
+  'step.find' there" means that a finished step of the run was renamed, removed
+  or moved, or that a step was added above it.
+- The failure "The workflow no longer takes the input of the run" names each
+  input that the workflow changed.
+
+Druks tells the person behind the run once, and does not repair the run. Start
+the workflow again.
+
+A replay sends no notification for a run that has a failure already. Thus a run
+can be `failed` with no notification, when Druks stopped after it recorded the
+failure and before it sent the notification. The failure is on the page of the
+run.
+
+A change to a step that the run did not reach yet fails nothing. To change a
+workflow with no failed run, see
+[Update and redeploy](deployment.md#update-and-redeploy).
+
 ## A run repeats or does not reflect new settings
 
 Completed durable operations reuse their recorded result. Settings read inside
