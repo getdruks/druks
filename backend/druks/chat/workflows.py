@@ -41,7 +41,8 @@ class RunInstruction(Workflow):
 class DraftAgent(Workflow):
     """Drafts an agent from the job that a person describes. Druks does not save the
     draft. The draft names only enabled skills, and a harness, model and access that can
-    run. A choice that cannot run becomes the given one, or else the first that can."""
+    run. It keeps the given harness and model when they can run with the drafted access. A
+    choice that cannot run becomes the given one, or else the first that can."""
 
     async def run(self, prompt: str, harness: str, model: str, is_private: bool) -> dict:
         session = db_session()
@@ -83,18 +84,22 @@ class DraftAgent(Workflow):
             choices=choices,
             skills=[{"name": skill.name, "description": skill.description} for skill in skills],
         )
-        choice = {"harness": draft.harness, "model": draft.model, "is_private": draft.is_private}
-        if choice not in choices:
-            given = {"harness": harness, "model": model, "is_private": is_private}
-            choice = given if given in choices else choices[0]
+        preferences = [
+            {"harness": harness, "model": model, "is_private": draft.is_private},
+            {"harness": draft.harness, "model": draft.model, "is_private": draft.is_private},
+            {"harness": harness, "model": model, "is_private": is_private},
+        ]
+        choice = next(
+            (preference for preference in preferences if preference in choices), choices[0]
+        )
         await Agent.check_harness(session, **choice)
-        enabled = {skill.name for skill in skills}
+        enabled_names = {skill.name for skill in skills}
         return {
             "name": draft.name,
             "description": draft.description,
             "instructions": draft.instructions,
             "skills": await Agent.get_skills(
-                session, [name for name in draft.skills if name in enabled]
+                session, [name for name in draft.skills if name in enabled_names]
             ),
             **choice,
         }

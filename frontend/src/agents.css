@@ -58,13 +58,13 @@
 .agents-skill-text code { font-size: 13px; overflow-wrap: anywhere; }
 .agents-skill-text > span { overflow: hidden; color: var(--druks-color-text-tertiary); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
 .agents-skill-empty { margin: 0; padding: 14px 16px; border: 1px dashed var(--druks-color-border-default); border-radius: var(--druks-radius-control); color: var(--druks-color-text-tertiary); font-size: 13px; }
-.agents-choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 0; padding: 0; border: 0; }
+/* The hidden legend is absolute. This keeps it inside the page's scroll. Outside it, the window scrolls and the shell slides up. */
+.agents-choices { position: relative; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 0; padding: 0; border: 0; }
 .agents-callout { display: flex; align-items: flex-start; gap: 14px; }
 .agents-callout > div { min-width: 0; }
 .agents-callout ul { margin: 6px 0 0; padding-left: 18px; font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
 .agents-danger { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; padding: 20px 24px; }
 .agents-danger p { margin-top: 4px; }
-.agent-editor-page .agents-save-bar { position: sticky; bottom: 0; z-index: 2; margin: 0 calc(-1 * var(--page-gutter)); padding: 12px var(--page-gutter); }
 .agents-save-bar .agents-save-state { display: grid; gap: 4px; color: var(--druks-color-text-secondary); font-size: 13px; }
 .agents-dialog { width: min(580px, calc(100vw - 32px)); max-height: calc(100dvh - 64px); padding: 0; overflow: hidden; }
 .agents-dialog[open] { display: flex; flex-direction: column; }
@@ -82,7 +82,7 @@
 .agents-pick .druks-checkbox { grid-row: span 2; margin-top: 1px; }
 .agents-pick code { font-size: 13px; overflow-wrap: anywhere; }
 .agents-pick > span { color: var(--druks-color-text-secondary); font-size: 13px; line-height: 1.45; }
-.agent-editor-page .model-chooser-trigger small { color: var(--druks-color-text-tertiary); font-size: 13px; }
+.agent-editor-page .model-chooser-trigger small { margin-left: 4px; color: var(--druks-color-text-tertiary); font-size: 13px; }
 .agent-editor-page .model-chooser-option small { white-space: normal; overflow-wrap: anywhere; }
 @media (max-width: 649px) {
   .agents-section-head { flex-wrap: wrap; gap: 12px; }

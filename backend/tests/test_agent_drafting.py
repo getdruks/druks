@@ -70,7 +70,12 @@ async def draft_run(druks_db, monkeypatch, tmp_path):
         (
             {**DRAFT, "skills": ["review", "invented", "disabled"], "model": "anthropic/made-up"},
             {"harness": "claude", "model": "anthropic/claude-sonnet-4-6", "is_private": True},
-            {**DRAFT, "model": "anthropic/claude-sonnet-4-6", "is_private": True},
+            {**DRAFT, "model": "anthropic/claude-sonnet-4-6", "is_private": False},
+        ),
+        (
+            DRAFT,
+            {"harness": "claude", "model": "anthropic/claude-sonnet-4-6", "is_private": True},
+            {**DRAFT, "model": "anthropic/claude-sonnet-4-6", "is_private": False},
         ),
         (
             {**DRAFT, "harness": "pi"},
@@ -78,7 +83,7 @@ async def draft_run(druks_db, monkeypatch, tmp_path):
             {**DRAFT, "is_private": True},
         ),
     ],
-    ids=["form-choice", "first-choice"],
+    ids=["form-choice", "form-model-over-draft-model", "first-choice"],
 )
 async def test_draft_keeps_enabled_skills_and_runnable_choices(draft_run, proposed, form, expected):
     workflow, model = draft_run

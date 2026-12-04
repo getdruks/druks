@@ -17,6 +17,7 @@ const member: Account = { id: 'member', username: 'member@example.com', isDefaul
 const other: Account = { id: 'other', username: 'ana@example.com', isDefault: false, role: 'member' }
 const agent: AgentListEntry = { id: 'agent-1', name: 'Reviewer', description: 'Reviews code', instructions: 'Be brief.', skills: ['review'], harness: 'claude', model: 'anthropic/opus', isPrivate: false, ownerId: member.id, channelId: 'C1', picture: null, owner: member, modelLabel: 'Claude Opus', activity: { runs: 0, costUsd: 0, people: 0, lastAskAt: null }, billing: null, channelName: 'security' }
 const picture = { id: 'picture', name: 'face.png', contentType: 'image/png', size: 3, url: '/api/files/picture' }
+const settings = { updatedAt: '', defaultHarness: 'claude', defaultModel: 'anthropic/opus', defaultBilling: 'subscription' as const, defaultEffort: 'high', fastMode: false, includeApps: false, defaultTimeout: 3600 }
 
 function renderEditor(account = member, id?: string, search = '') {
   const location = memoryLocation({ path: id ? `/agents/${id}/edit` : `/agents/new${search}`, record: true })
@@ -32,6 +33,7 @@ beforeEach(() => {
   vi.spyOn(chatApi, 'deletePreview').mockResolvedValue(undefined)
   vi.spyOn(api, 'agent').mockResolvedValue(agent)
   vi.spyOn(api, 'accounts').mockResolvedValue([admin, member, other])
+  vi.spyOn(api, 'getSettings').mockResolvedValue(settings)
   vi.spyOn(api, 'skillCollections').mockResolvedValue([{ id: 'skills', name: 'Team skills', source: 'https://example.com/skills', updatedAt: '', skills: [
     { name: 'review', description: 'Review code', enabled: true, updatedAt: '' },
     { name: 'testing', description: 'Test code', enabled: true, updatedAt: '' },
@@ -276,16 +278,35 @@ it('creates with a picture, an admin channel and a harness/model pair, then open
   expect(localStorage.length).toBe(0)
 })
 
-it('shows harness groups and the reasons that choices cannot run', async () => {
+it.each([
+  ['claude', 'Model: Claude Opus · Claude Code'],
+  ['opencode', 'Model: Choose a model'],
+])('starts a new agent on the Settings default model only when its owner can run it (%s)', async (harness, trigger) => {
+  vi.mocked(api.getSettings).mockResolvedValue({ ...settings, defaultHarness: harness })
+  vi.mocked(api.providerCatalogs).mockResolvedValue([{ provider: 'anthropic', label: 'Anthropic', models: [{ id: 'anthropic/fable', label: 'Claude Fable' }, { id: 'anthropic/opus', label: 'Claude Opus' }], fetchedAt: '' }])
+  renderEditor()
+  expect(await screen.findByRole('button', { name: trigger })).toBeTruthy()
+})
+
+it('lists only the models that can run the agent, and its current pick', async () => {
+  vi.mocked(api.agent).mockResolvedValue({ ...agent, isPrivate: true, channelId: null, harness: 'opencode' })
+  renderEditor(member, agent.id)
+  fireEvent.click(await screen.findByRole('button', { name: /^Model:/ }))
+  await waitFor(() => expect(within(screen.getByRole('group', { name: 'OpenCode' })).getAllByRole('button')).toHaveLength(1))
+  const pick = within(screen.getByRole('group', { name: 'OpenCode' })).getByRole('button', { name: /Claude Opus/ }) as HTMLButtonElement
+  expect(pick.disabled).toBe(true)
+  expect(pick.textContent).toContain('OpenCode runs on an API key only')
+  expect((within(screen.getByRole('group', { name: 'Claude Code' })).getByRole('button') as HTMLButtonElement).disabled).toBe(false)
+  expect(screen.queryByRole('group', { name: 'Codex' })).toBeNull()
+  expect(screen.queryByRole('group', { name: 'pi' })).toBeNull()
+})
+
+it('lists every model with its reason when none can run the agent', async () => {
+  vi.mocked(api.agentBilling).mockRejectedValue(new Error('Connect a subscription in Settings → Providers.'))
   renderEditor()
   fireEvent.click(await screen.findByRole('button', { name: /^Model:/ }))
-  expect(await screen.findByRole('group', { name: 'Claude Code' })).toBeTruthy()
-  const codex = screen.getByRole('group', { name: 'Codex' })
-  const opencode = screen.getByRole('group', { name: 'OpenCode' })
-  expect(await within(codex).findByText('No OpenAI credential can pay for this model.')).toBeTruthy()
-  expect((within(codex).getByRole('button') as HTMLButtonElement).disabled).toBe(true)
-  expect((await within(opencode).findAllByText(/OpenCode runs on an API key only/)).length).toBe(2)
-  expect(screen.queryByRole('group', { name: 'pi' })).toBeNull()
+  const menu = await screen.findByRole('dialog', { name: 'Model choices' })
+  await waitFor(() => expect(within(menu).getAllByText('Connect a subscription in Settings → Providers.')).toHaveLength(4))
 })
 
 it('uses the billing of the owner when an admin edits and changes the owner', async () => {

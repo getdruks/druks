@@ -50,15 +50,18 @@ export function AgentEditorPage({ id, account }: { id?: string; account: Account
   const harnessesQuery = useQuery({ queryKey: ['harnesses'], queryFn: api.harnesses })
   const providersQuery = useQuery({ queryKey: ['providers'], queryFn: api.providers })
   const catalogsQuery = useQuery({ queryKey: ['providerCatalogs'], queryFn: api.providerCatalogs })
-  const queries = [accountsQuery, skillsQuery, harnessesQuery, providersQuery, catalogsQuery, ...(sourceId ? [agentQuery] : [])]
+  const settingsQuery = useQuery({ queryKey: ['settings'], queryFn: api.getSettings })
+  const queries = [accountsQuery, skillsQuery, harnessesQuery, providersQuery, catalogsQuery, settingsQuery, ...(sourceId ? [agentQuery] : [])]
   if (queries.some((query) => query.isError && !query.data)) return <Page inset><p role="alert">Could not load the agent editor. <Button onClick={() => queries.forEach((query) => void query.refetch())}>Try again</Button></p></Page>
   if (queries.some((query) => query.isPending)) return <Page inset><p role="status">Loading the agent editor…</p></Page>
   if (id && agentQuery.data && !canEditAgent(account, agentQuery.data)) return <Page inset><p role="alert">Only the owner or an admin can edit this agent.</p></Page>
   const catalogs = catalogsQuery.data!
   const harnesses = harnessesQuery.data!
   const catalog = buildCatalog(harnesses, knownProviders(providersQuery.data!, catalogs), catalogs, [], [])
-  const initialModel = harnesses.filter((harness) => harness.hasChat && harness.billingOptions.includes('subscription'))
-    .flatMap((harness) => catalog.modelsOf(harness.name, 'subscription').map((model) => ({ harness: harness.name, model: model.id })))[0]
+  const { defaultHarness, defaultModel } = settingsQuery.data!
+  // A new agent is private, so it starts on the Settings default model only when a subscription can run it.
+  const isDefaultRunnable = harnesses.some((harness) => harness.name === defaultHarness && harness.hasChat && harness.billingOptions.includes('subscription'))
+    && catalog.modelsOf(defaultHarness, 'subscription').some((model) => model.id === defaultModel)
   const saved = agentQuery.data
   // Only a change to a field of the form starts the editor again. The agent read also has its activity.
   const savedFields = saved && DRAFT_FIELDS.map((field) => saved[field])
@@ -72,7 +75,7 @@ export function AgentEditorPage({ id, account }: { id?: string; account: Account
       collections={skillsQuery.data!}
       harnesses={harnesses.filter((harness) => harness.hasChat).map((harness) => harness.name)}
       catalog={catalog}
-      initialModel={initialModel}
+      initialModel={isDefaultRunnable ? { harness: defaultHarness, model: defaultModel } : undefined}
       jobFromLink={!id && !sourceId ? new URLSearchParams(search).get('description') ?? '' : ''}
     />
   )
@@ -169,10 +172,14 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
     queryFn: () => api.agentBilling({ harness: choice.harness, model: choice.id, isPrivate: draft.isPrivate, ownerId: draft.ownerId }),
     enabled: modelsOpen, retry: false, staleTime: 30_000,
   })) })
-  const choices = modelChoices.map((choice) => {
+  const checkedChoices = modelChoices.map((choice) => {
     const billing = billingQueries[billingChoices.findIndex((entry) => entry.harness === choice.harness && entry.provider === choice.provider)]!
-    return { ...choice, enabled: billing.isSuccess, unavailableReason: billing.error?.message ?? 'Checking who pays…' }
+    return { ...choice, enabled: billing.isSuccess, isRefused: billing.isError, unavailableReason: billing.error?.message ?? 'Checking who pays…' }
   })
+  // Keep the current pick, because the trigger names it. When no model can run, keep them all, so that each one says why.
+  const choices = checkedChoices.some((choice) => choice.enabled)
+    ? checkedChoices.filter((choice) => !choice.isRefused || (choice.harness === draft.harness && choice.id === draft.model))
+    : checkedChoices
   const skills = collections.flatMap((collection) => collection.skills).filter((skill) => skill.enabled)
   const changedFields = DRAFT_FIELDS.filter((field) => JSON.stringify(draft[field]) !== JSON.stringify(original[field]))
 
@@ -314,7 +321,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
       setSaving(false)
     }
   }
-  return (
+  return (<>
     <Page inset className="agent-editor-page">
       <Link className="agents-crumb" href={agent ? `/agents/${agent.id}` : '/agents'}><ArrowLeft size={16} aria-hidden="true" />{agent?.name ?? 'Agents'}</Link>
       <div className="agents-title">
@@ -356,7 +363,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
           </div>
         </section>
         <section className="druks-panel agents-section" aria-labelledby="s-runs">
-          <div className="druks-section-header agents-section-head"><div><h2 id="s-runs">What it runs on</h2><p>Each model sits under the tool that runs it: Claude Code, Codex or OpenCode.</p></div></div>
+          <div className="druks-section-header agents-section-head"><div><h2 id="s-runs">What it runs on</h2><p>Each model sits under the tool that runs it.</p></div></div>
           <div className="druks-field-group agents-field">
             <span className="druks-control-label">Model</span>
             <ModelChooser
@@ -469,19 +476,6 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
       </form>
       <AgentPreview agent={agent} draft={draft} account={account} previewAgentId={preview.agentId} previewStored={preview.stored} disabled={saving} onPendingChange={setPreviewPending} onPreviewAgentId={storePreview} billing={billingQuery.data} billingError={billingQuery.error?.message ?? ''} />
       </div>
-      <div className="settings-save-bar agents-save-bar">
-        <div className="agents-save-state" aria-live="polite">
-          <span>{agent ? changedFields.length ? `Unsaved ${changedFields.length === 1 ? 'change' : 'changes'}: ${changedFields.map((field) => FIELD_LABELS[field]).join(', ')}` : 'No unsaved changes' : savedAt ? `Draft saved at ${new Date(savedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : 'A name and a model are enough to create it'}</span>
-          {storageError && <span>The browser could not keep this draft. Save before you reload.</span>}
-          {error && <span className="mcp-error" role="alert">{error}</span>}
-        </div>
-        <div>
-          <Button disabled={busy} onClick={() => void discard()}>{agent ? 'Discard' : savedAt ? 'Discard draft' : 'Cancel'}</Button>
-          <Button variant="primary" type="submit" form="agent-editor" disabled={busy || !draft.name.trim() || !draft.model || (becomesPrivate && !usageQuery.isSuccess) || Boolean(agent && !changedFields.length)}>
-            {saving ? 'Saving…' : agent ? 'Save changes' : 'Create agent'}
-          </Button>
-        </div>
-      </div>
       <dialog ref={replaceDialog} className="druks-dialog agents-dialog agents-dialog--small" role="alertdialog" aria-labelledby="replace-draft-title">
         <div className="agents-dialog-body"><p id="replace-draft-title">Replace your edits with a new draft?</p></div>
         <footer className="agents-dialog-foot"><Button autoFocus onClick={() => replaceDialog.current!.close()}>Keep my changes</Button><Button variant="primary" onClick={() => { replaceDialog.current!.close(); void fillForm() }}>Replace</Button></footer>
@@ -489,7 +483,21 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
       {deleting && agent && <AgentDeleteDialog agent={agent} account={account} onClose={() => setDeleting(false)} onDeleted={() => navigate('/agents')} />}
       {skillsOpen && <SkillsDialog collections={collections} chosen={draft.skills} name={draft.name || 'The agent'} onChange={(skills) => change({ skills })} onClose={() => setSkillsOpen(false)} />}
     </Page>
-  )
+    {/* Outside the page's scroll, so that the bar never covers the form. */}
+    <div className="settings-save-bar agents-save-bar">
+      <div className="agents-save-state" aria-live="polite">
+        <span>{agent ? changedFields.length ? `Unsaved ${changedFields.length === 1 ? 'change' : 'changes'}: ${changedFields.map((field) => FIELD_LABELS[field]).join(', ')}` : 'No unsaved changes' : savedAt ? `Draft saved at ${new Date(savedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : 'A name and a model are enough to create it'}</span>
+        {storageError && <span>The browser could not keep this draft. Save before you reload.</span>}
+        {error && <span className="mcp-error" role="alert">{error}</span>}
+      </div>
+      <div>
+        <Button disabled={busy} onClick={() => void discard()}>{agent ? 'Discard' : savedAt ? 'Discard draft' : 'Cancel'}</Button>
+        <Button variant="primary" type="submit" form="agent-editor" disabled={busy || !draft.name.trim() || !draft.model || (becomesPrivate && !usageQuery.isSuccess) || Boolean(agent && !changedFields.length)}>
+          {saving ? 'Saving…' : agent ? 'Save changes' : 'Create agent'}
+        </Button>
+      </div>
+    </div>
+  </>)
 }
 
 function DescribeJob({ job, inputRef, disabled, isFilling, onDescribe, onFill }: {
