@@ -409,5 +409,6 @@ def declare_workflow(
             ),
             "kind": workflow.name,
             "_run_input_model": create_model(f"{workflow.name}_input", inputs, ManifestInput),
+            "_runs_wait_in_line": bool(workflow.record),
         },
     )
