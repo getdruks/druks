@@ -214,6 +214,16 @@ export function SettingsPages({
   const leaving = useRef(false)
   const heading = useRef<HTMLHeadingElement>(null)
   const errorNotice = useRef<HTMLParagraphElement>(null)
+  const focusBeforeSave = useRef<HTMLElement | null>(null)
+
+  // The controls are disabled while saving, so the browser drops focus from the one the person was on.
+  useEffect(() => {
+    if (saving) return
+    const field = focusBeforeSave.current
+    focusBeforeSave.current = null
+    if (field?.isConnected && (!document.activeElement || document.activeElement === document.body))
+      field.focus({ preventScroll: true })
+  }, [saving])
   const effectiveDefaults = defaults ?? savedDefaults
   const personalTimezone = personalEdits.timezone ?? personalQuery.data?.timezone ?? 'UTC'
   const { theme, previewTheme } = useThemePreference()
@@ -377,6 +387,10 @@ export function SettingsPages({
 
   async function save(pages: string[], proceed?: () => void) {
     if (saving || (pages.some((page) => page !== 'personal') && !settingsQuery.data)) return
+    focusBeforeSave.current =
+      document.activeElement instanceof HTMLElement && document.activeElement !== document.body
+        ? document.activeElement
+        : null
     setSaving(true)
     let page = pages[0] ?? section
     try {
