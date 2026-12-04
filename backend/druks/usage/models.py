@@ -100,14 +100,23 @@ class UsageScrape(Base):
 
     @classmethod
     async def latest_for(
-        cls, session: AsyncSession, provider_id: str, account_id: str
+        cls,
+        session: AsyncSession,
+        provider_id: str,
+        account_id: str,
+        *,
+        parsed_only: bool = False,
     ) -> "UsageScrape | None":
+        """The account's newest scrape for ``provider_id``. A failed scrape has no
+        percentages, and ``parsed_only`` skips it."""
         stmt = (
             select(cls)
             .where(cls.provider == provider_id, cls.account_id == account_id)
-            .order_by(cls.scraped_at.desc())
+            .order_by(cls.scraped_at.desc(), cls.id.desc())
             .limit(1)
         )
+        if parsed_only:
+            stmt = stmt.where(cls.parse_ok.is_(True))
         return (await session.execute(stmt)).scalar_one_or_none()
 
     @classmethod
@@ -156,6 +165,17 @@ class UsageScrape(Base):
     def soonest_reset_after(
         self, after: datetime, *, exhausted_only: bool = False
     ) -> datetime | None:
+        resets = self._resets_after(after, exhausted_only=exhausted_only)
+        if resets:
+            return min(resets)
+
+    def last_exhausted_reset_after(self, after: datetime) -> datetime | None:
+        """The last reset of the exhausted windows that reset after ``after``."""
+        resets = self._resets_after(after, exhausted_only=True)
+        if resets:
+            return max(resets)
+
+    def _resets_after(self, after: datetime, *, exhausted_only: bool) -> list[datetime]:
         resets = []
         if (
             self.five_hour_resets_at
@@ -168,8 +188,7 @@ class UsageScrape(Base):
                 reset = datetime.fromisoformat(week["resets_at"])
                 if reset > after:
                     resets.append(reset)
-        if resets:
-            return min(resets)
+        return resets
 
     async def save(self, session: AsyncSession) -> None:
         if not self.scraped_at:
