@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 
 import jinja2
 import pydantic
+from dbos import DBOS, WorkflowSerializationFormat
 from fastapi import HTTPException
 from pydantic_core import to_json, to_jsonable_python
 from sqlalchemy import delete, insert, select, update
@@ -31,6 +32,7 @@ from druks.services.exceptions import ServiceDisabledError
 from druks.workflows import AskReply, Workflow, step
 
 from . import actions, loader, schemas
+from .check import is_cron
 
 # The command of each ``shell``. A script with no ``shell`` is bash.
 COMMANDS = {"bash": "bash", "python": "python3"}
@@ -78,6 +80,10 @@ def declare_steps(
     fields of the record, or saved rows that the record lists, the body records a feed
     line with their names. After a step that its ``needs`` skipped, the body records a
     feed line with the name of the step, and the run has no answer of that step.
+
+    A workflow with a record and a cron in ``onSchedule`` also gets the step
+    ``schedule.tick`` and its ``dispatch``, as ``start_on_schedule`` and ``run_tick``
+    say.
 
     The first checkpoint and each step that changed the row start each run that the
     change starts, as ``start_on_change`` says. The body then records one feed line for
@@ -283,6 +289,9 @@ def declare_steps(
         }
 
     attributes["run_multistep"] = run_multistep
+    if workflow.record and workflow.runs.on_schedule and is_cron(workflow.runs.on_schedule):
+        attributes["schedule.tick"] = step(lambda self: start_on_schedule(self, workflow, records))
+        attributes["dispatch"] = classmethod(run_tick)
     return attributes
 
 
@@ -684,6 +693,48 @@ async def start_on_change(
             except PermissionDenied as error:
                 lines.append(f"{entry['workflow']} on row {entry['row']}: {error}")
     return lines
+
+
+async def start_on_schedule(
+    self: Workflow, workflow: schemas.AppWorkflow, records: dict[str, schemas.Record]
+) -> dict:
+    """Start a run of the workflow of ``self`` on each row of its record, in the order of
+    the ids, with no input, as the default account. A row with an empty need gets no run.
+    This is the step ``schedule.tick`` of the cron of ``workflow``. It reads the rows and
+    starts their runs in one transaction, as a change of a row does. So a tick that fails
+    starts no run, and a replay after DBOS recorded the step starts no run again. When
+    Druks stops after the commit and before DBOS records the step, the replay runs the
+    step again, and each row gets one more run, which waits.
+
+    Give the rows started, each with its run, and the rows not started, each with its
+    empty needs."""
+    cls = type(self)
+    module = sys.modules[cls.__module__]
+    async with step_session() as session:
+        rows = await session.scalars(select(cls.subject).order_by(cls.subject.id))
+        started = []
+        not_started = []
+        for row in rows.all():
+            needs = await actions.list_empty_needs(
+                session, module, workflow, records, loader.ManifestInput(), row
+            )
+            if needs:
+                not_started.append({"id": row.id, "key": row.key, "needs": needs})
+            else:
+                run_id = await cls.start(subject=row)
+                started.append({"id": row.id, "key": row.key, "run": run_id})
+        return {"started": started, "not_started": not_started}
+
+
+async def run_tick(cls: type[Workflow]) -> None:
+    """The ``dispatch`` of a workflow of a file with a record and a cron. Run its step
+    ``schedule.tick``, and set its result as the event ``tick`` of the tick in portable
+    JSON, which the Schedules page reads."""
+    # A tick has no run, so the step runs on a bare instance, which holds nothing.
+    result = await getattr(cls(), "schedule.tick")()
+    await DBOS.set_event_async(
+        "tick", result, serialization_type=WorkflowSerializationFormat.PORTABLE
+    )
 
 
 async def write_fields(
