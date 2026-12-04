@@ -76,7 +76,9 @@ def goes_in_line(run_id: sa.ColumnElement) -> sa.ColumnElement:
 
 
 def latest_invocations(schedule_names: list[str], limit: int) -> sa.Select:
-    """The newest invocations of each schedule, newest first. It includes manual triggers."""
+    """The newest invocations of each schedule, newest first. It includes manual triggers.
+    The tick of a workflow of a file with a record gives the number of rows that it started
+    and did not start, and the newest tick also the rows not started."""
     # DBOS indexes schedule_name. It does not index the workflow name.
     ranked = (
         sa.select(
@@ -101,8 +103,14 @@ def latest_invocations(schedule_names: list[str], limit: int) -> sa.Select:
         .where(workflow_status.c.schedule_name.in_(schedule_names))
         .subquery()
     )
+    tick = sa.cast(event_expression(ranked.c.run, "tick"), JSONB)
     return (
-        sa.select(ranked)
+        sa.select(
+            ranked,
+            sa.func.jsonb_array_length(tick["started"]).label("started"),
+            sa.func.jsonb_array_length(tick["not_started"]).label("not_started"),
+            sa.case((ranked.c.position == 1, tick["not_started"])).label("not_started_rows"),
+        )
         .where(ranked.c.position <= limit)
         .order_by(ranked.c.schedule_name, ranked.c.position)
     )
