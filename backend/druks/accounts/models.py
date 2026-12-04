@@ -41,6 +41,10 @@ class Account(Model, Uuid7Pk, ordering=("created_at", "id")):
     __table_args__ = (
         CheckConstraint("role IN ('admin', 'member')", name="accounts_role_allowed"),
         CheckConstraint("theme IN ('system', 'light', 'dark')", name="accounts_theme_allowed"),
+        CheckConstraint(
+            "chat_subscription IN ('anthropic', 'openai')",
+            name="accounts_chat_subscription_allowed",
+        ),
         Index(
             "accounts_default_idx", "is_default", unique=True, postgresql_where=text("is_default")
         ),
@@ -63,6 +67,9 @@ class Account(Model, Uuid7Pk, ordering=("created_at", "id")):
     )
     # The channel that gets this account's notifications. None sends them by direct message.
     notification_channel_id: Mapped[str | None] = mapped_column(String, default=None)
+    # The provider of the subscription that runs this person's own chats with Chat. None
+    # runs them as Chat's row says.
+    chat_subscription: Mapped[str | None] = mapped_column(String, default=None)
     created_at: Mapped[datetime] = mapped_column(default=Base.utc_now)
     # The database refuses to delete an account that is on a team, so a delete loads no team.
     teams: sqlalchemy.orm.WriteOnlyMapped["Team"] = relationship(

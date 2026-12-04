@@ -38,6 +38,7 @@ class PersonalSettingsResponse(Schema):
     timezone: str
     theme: Theme
     notification_channel_id: str | None
+    chat_subscription: Literal["anthropic", "openai"] | None
 
 
 class SettingsResponse(Schema):
@@ -61,6 +62,10 @@ class UpdatePersonalSettingsRequest(BaseModel):
     # Absent leaves the channel unchanged. Null sends notifications by direct message.
     notification_channel_id: str | None = Field(
         default=None, validation_alias="notificationChannelId"
+    )
+    # Absent leaves the subscription unchanged. Null follows Chat's row in Settings → Bots again.
+    chat_subscription: Literal["anthropic", "openai"] | None = Field(
+        default=None, validation_alias="chatSubscription"
     )
 
 

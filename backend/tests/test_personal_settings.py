@@ -44,6 +44,7 @@ async def test_account_creation_copies_defaults_once(tmp_path, druks_db, monkeyp
             "timezone": "America/New_York",
             "theme": "system",
             "notificationChannelId": None,
+            "chatSubscription": None,
         }
 
 
@@ -93,6 +94,32 @@ async def test_a_person_chooses_a_channel_the_bot_is_in(tmp_path, druks_db, slac
         direct = client.patch("/api/settings/personal", json={"notificationChannelId": None})
         assert direct.status_code == 200
         assert direct.json()["notificationChannelId"] is None
+
+
+async def test_a_person_chooses_a_subscription_that_they_connected_or_follows_the_team(
+    tmp_path, druks_db
+):
+    await connect_anthropic_subscription("op@example.com")
+    with settings_client(tmp_path) as client:
+        new = client.get("/api/settings/personal").json()["chatSubscription"]
+        saved = client.patch(
+            "/api/settings/personal", json={"chatSubscription": "anthropic"}
+        ).json()
+        unconnected = client.patch("/api/settings/personal", json={"chatSubscription": "openai"})
+        unknown = client.patch("/api/settings/personal", json={"chatSubscription": "gemini"})
+        absent = client.patch("/api/settings/personal", json={"theme": "dark"}).json()
+        cleared = client.patch("/api/settings/personal", json={"chatSubscription": None}).json()
+
+    assert new is None
+    assert saved["chatSubscription"] == "anthropic"
+    assert unconnected.status_code == 422
+    assert unconnected.json()["detail"] == (
+        "Connect your OpenAI subscription in Settings → Providers first."
+    )
+    assert unknown.status_code == 422
+    # Neither a refused value nor a change of another field changes the choice.
+    assert absent["chatSubscription"] == "anthropic"
+    assert cleared["chatSubscription"] is None
 
 
 async def test_a_person_without_slack_sees_the_public_channels_by_name(tmp_path, slack_channels):
@@ -214,7 +241,7 @@ async def test_personal_api_is_scoped_and_does_not_retime_schedules(
         alice = {IDENTITY_HEADER: "alice@example.com"}
         bob = {IDENTITY_HEADER: "bob@example.com"}
         inherited = client.get("/api/settings/personal", headers=alice).json()
-        assert set(inherited) == {"timezone", "theme", "notificationChannelId"}
+        assert set(inherited) == {"timezone", "theme", "notificationChannelId", "chatSubscription"}
         assert inherited["theme"] == "system"
         saved_theme = client.patch("/api/settings/personal", headers=alice, json={"theme": "dark"})
         assert saved_theme.status_code == 200

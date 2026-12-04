@@ -222,6 +222,10 @@ export function SettingsPages({
     'notificationChannelId' in personalEdits
       ? (personalEdits.notificationChannelId ?? null)
       : (personalQuery.data?.notificationChannelId ?? null)
+  const personalChatSubscription =
+    'chatSubscription' in personalEdits
+      ? (personalEdits.chatSubscription ?? null)
+      : (personalQuery.data?.chatSubscription ?? null)
   const personalChanges = Object.fromEntries(
     Object.entries(personalEdits).filter(([field, value]) =>
       value !== personalQuery.data?.[field as keyof UpdatePersonalSettingsRequest],
@@ -781,6 +785,9 @@ export function SettingsPages({
                     setPersonalEdits((current) => ({ ...current, notificationChannelId: value }))
                   }
                   notificationChannels={notificationChannelsQuery.data ?? []}
+                  chatSubscription={personalChatSubscription}
+                  setChatSubscription={(value) => setPersonalEdits((current) => ({ ...current, chatSubscription: value }))}
+                  subscriptions={subscriptionsQuery.data ?? []}
                   timezones={timezones}
                   clock={clock}
                   busy={saving}

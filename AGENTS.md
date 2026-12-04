@@ -42,7 +42,9 @@ For app-surface changes, inspect the proof app at
   settings plumbing in Druks. Keep domain-specific policy in the app.
 - One Druks installation serves one organization. Execution defaults and instruction
   overrides are shared. Accounts own credentials, personal preferences, and run
-  attribution. Do not add personal execution defaults.
+  attribution. Do not add personal execution defaults. The one exception is the
+  subscription that a person chooses for their own chats with Chat,
+  `Account.chat_subscription`.
 - Grow the author surface by parameter, not by namespace. If the SDK lacks a
   capability, widen the primitive that owns it. Add a keyword argument or a
   method to the class that holds the data. Do not add a namespace, facade,

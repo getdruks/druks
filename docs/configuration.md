@@ -199,7 +199,9 @@ One Druks installation serves one organization. Separate organizations use
 separate installations. **Settings → Instructions** owns the shared harness,
 model, billing, effort, fast mode, and timeout defaults. Every account uses
 these defaults. Shared instruction overrides take priority. A declared
-instruction timeout also takes priority over the installation default.
+instruction timeout also takes priority over the installation default. The one
+exception is what a person chooses for their own chats with Chat: see
+[Choose the model of your chats](chat.md#choose-the-model-of-your-chats).
 
 Effort is one of `low`, `medium`, `high`, `xhigh`, and `max`. Claude and Pi
 take the level as it is. Codex's scale ends at `xhigh`. It runs `max` as `xhigh`.
@@ -210,10 +212,11 @@ subscription that it runs on in its sandbox: claude.ai connectors or ChatGPT app
 For an agent, see [Talk to an agent](chat.md#talk-to-an-agent).
 See [Harnesses](#harnesses) for what the switch changes in a sandbox.
 
-**Settings → Preferences** edits, on your `Account`, the timezone, the theme, and where
-your notifications go. Druks copies the installation timezone when it
-creates an account. Later installation changes do not change existing account
-preferences. Each page saves its own draft. See [Notifications](#notifications).
+**Settings → Preferences** edits, on your `Account`, the timezone, the theme, where
+your notifications go, and the model of your own chats with Chat. Druks copies the
+installation timezone when it creates an account. Later installation changes do not
+change existing account preferences. Each page saves its own draft. See
+[Notifications](#notifications).
 
 Set the installation timezone at the top level of `druks.toml`, before the first table:
 
@@ -273,9 +276,13 @@ and default account as its scheduled ticks.
 
 The API exposes installation settings at `GET/PATCH /api/settings` and your
 preferences at `GET/PATCH /api/settings/personal`. The personal route uses the
-authenticated account. It returns `timezone`, `theme`, and
-`notificationChannelId`. It rejects execution settings. The installation API rejects
-timezone changes.
+authenticated account. It returns `timezone`, `theme`, `notificationChannelId`, and
+`chatSubscription`. `chatSubscription` is the provider of the subscription that runs your
+own chats with Chat: `anthropic`, `openai`, or `null`, which follows Chat's row. A
+`PATCH` without `chatSubscription` leaves it as it is, and `null` clears it. The route
+rejects a subscription that you have not connected. See
+[Choose the model of your chats](chat.md#choose-the-model-of-your-chats). The route
+rejects execution settings. The installation API rejects timezone changes.
 
 ## Core process settings
 

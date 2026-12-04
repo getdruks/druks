@@ -26,7 +26,7 @@ from druks.durable.models import Run
 from druks.files.constants import MAX_UPLOAD_BYTES
 from druks.files.datastructures import File
 from druks.files.storage import get_file_storage
-from druks.harnesses.config import AgentConfig, get_config, has_credential
+from druks.harnesses.config import AgentConfig, get_agent_execution, get_config, has_credential
 from druks.harnesses.exceptions import AgentConfigError, HarnessNotConnectedError, Retry
 from druks.harnesses.registry import get_harness, get_harnesses
 from druks.locks import lock
@@ -54,7 +54,7 @@ from druks.secrets.models import VaultSecret
 from druks.services import Connection
 from druks.services.exceptions import ServiceNotConnectedError
 from druks.settings import get_settings
-from druks.user_settings.models import InstallationSettings, SettingsOverride
+from druks.user_settings.models import InstallationSettings
 from druks.workspaces import Workspace
 
 from .bots.base import Bot
@@ -493,7 +493,15 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
                 if conversation.agent:
                     config = await conversation.agent.get_config(session)
                 else:
-                    config = await get_config(session, bot_id, conversation.account_id)
+                    subscription_provider = None
+                    if bot_id == get_app("chat").bot.id:
+                        subscription_provider = conversation.account.chat_subscription
+                    config = await get_config(
+                        session,
+                        bot_id,
+                        conversation.account_id,
+                        subscription_provider=subscription_provider,
+                    )
             except AgentConfigError as error:
                 raise ChatHarnessError(f"The agent cannot run: {error}") from error
             except HarnessNotConnectedError as error:
@@ -1153,16 +1161,20 @@ async def write_model_message(session: AsyncSession, account_id: str) -> str | N
             message = await onboarding.get_first_internal_message(session)
             settings = await InstallationSettings.get_or_create(session)
             bot = _get_bot(onboarding)
-            model = await SettingsOverride.agent_model(session, bot.id, settings=settings)
-            billing = await SettingsOverride.agent_billing(session, bot.id, settings=settings)
+            _, model, billing = await get_agent_execution(
+                session,
+                bot.id,
+                settings=settings,
+                subscription_provider=onboarding.account.chat_subscription,
+            )
             if (
                 not message
                 and await onboarding.get_onboarding_steps_done(session)
                 < onboarding.onboarding_steps
-                and await has_credential(session, model.value, billing.value, account_id=account_id)
+                and await has_credential(session, model, billing, account_id=account_id)
             ):
                 message = await onboarding.create_message(
-                    session, MODEL_MESSAGE.format(model=model.value), is_internal=True
+                    session, MODEL_MESSAGE.format(model=model), is_internal=True
                 )
                 await session.commit()
         if message and message.state == MessageState.PENDING:

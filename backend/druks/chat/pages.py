@@ -4,9 +4,9 @@ from druks import ui
 from druks.accounts import Account, current_account_id
 from druks.db import db_session
 from druks.harnesses import providers
-from druks.harnesses.config import has_credential
+from druks.harnesses.config import get_agent_execution, has_credential
 from druks.registry import get_app
-from druks.user_settings.models import InstallationSettings, SettingsOverride
+from druks.user_settings.models import InstallationSettings
 
 from .models import Conversation
 
@@ -19,37 +19,35 @@ CLAUDE_SIGN_IN_URL = "/api/chat/model/sign-ins/anthropic"
 @ui.page("/model")
 async def model_card():
     """The model card of Set up Druks. It says Connected when the Chat Bot, the agent of
-    Set up Druks, has a credential for the person. Else it offers each connect that gives one.
-    While only the welcome is there, a teammate gets Use this and the first person gets
-    Continue."""
+    Set up Druks, has a credential for the person, on their subscription when they chose
+    one. Else it offers each connect that gives one. While only the welcome is there, the
+    first person gets Continue, and a teammate chooses what their own chats run on: the
+    team's key or a subscription of their own."""
     session = db_session()
     account = await session.get(Account, current_account_id.get())
     settings = await InstallationSettings.get_or_create(session)
     bot = get_app("chat").bot
-    model = await SettingsOverride.agent_model(session, bot.id, settings=settings)
-    billing = await SettingsOverride.agent_billing(session, bot.id, settings=settings)
-    provider_id = model.value.partition("/")[0]
-    if await has_credential(session, model.value, billing.value, account_id=account.id):
-        if billing.value == "subscription":
+    _, model, billing = await get_agent_execution(
+        session, bot.id, settings=settings, subscription_provider=account.chat_subscription
+    )
+    provider_id = model.partition("/")[0]
+    onboarding = await Conversation.get_onboarding(session, account.id)
+    is_welcome_only = bool(onboarding and onboarding.message_count == 1)
+    if (account.is_default or not is_welcome_only) and await has_credential(
+        session, model, billing, account_id=account.id
+    ):
+        if billing == "subscription":
             name = f"Your {PLANS[provider_id]} plan"
         else:
             label = await providers.provider_label(session, provider_id)
             name = f"Your team's {label} key"
-        onboarding = await Conversation.get_onboarding(session, account.id)
         controls = []
         # Only the welcome is there: the credential came from outside the card, so no
         # connect started the agent's first turn.
-        if onboarding and onboarding.message_count == 1:
-            if account.is_default:
-                controls = [
-                    ui.Action(label="Continue", operation="continue_onboarding", tone="primary")
-                ]
-            else:
-                action = ui.Action(
-                    label="Use this", operation="continue_onboarding", tone="primary"
-                )
-                card = ui.Card(title=name, description="Ready now.", controls=[action])
-                return _get_card(account, ui.Cards(cards=[card], layout="stack"))
+        if is_welcome_only:
+            controls = [
+                ui.Action(label="Continue", operation="continue_onboarding", tone="primary")
+            ]
         return _get_card(
             account,
             ui.Callout(
@@ -61,18 +59,45 @@ async def model_card():
         providers.OpenAiProvider.id: _get_chatgpt_card,
     }
     # An admin's connect sets the shared defaults while they run on no credential, so that
-    # admin chooses. Everyone else connects what the Chat Bot runs on.
-    if account.is_admin and not await has_credential(
+    # admin chooses. A teammate chooses a subscription of their own, and the first person
+    # connects what the Chat Bot runs on.
+    is_admin_choice = account.is_admin and not await has_credential(
         session, settings.default_model, settings.default_billing
-    ):
-        cards = [await get_card(account.id) for get_card in sign_in_cards.values()]
+    )
+    if not account.is_default:
+        choices = []
+        _, team_model, team_billing = await get_agent_execution(session, bot.id, settings=settings)
+        if team_billing == "api_key" and await has_credential(session, team_model, team_billing):
+            label = await providers.provider_label(session, team_model.partition("/")[0])
+            choices.append(
+                _get_choice(f"Your team's {label} key", "Shared by the team. Ready now.", None)
+            )
+        for subscription_provider in PLANS:
+            _, subscription_model, subscription_billing = await get_agent_execution(
+                session, bot.id, settings=settings, subscription_provider=subscription_provider
+            )
+            name = f"Your {PLANS[subscription_provider]} plan"
+            if await has_credential(
+                session, subscription_model, subscription_billing, account_id=account.id
+            ):
+                choices.append(_get_choice(name, "Ready now.", subscription_provider))
+            else:
+                choices.append(await sign_in_cards[subscription_provider](account.id, name))
+        if is_admin_choice:
+            choices.append(_get_key_card())
+        return _get_card(account, ui.Cards(cards=choices, layout="stack"))
+    if is_admin_choice:
+        cards = [
+            await get_card(account.id, PLANS[card_provider_id])
+            for card_provider_id, get_card in sign_in_cards.items()
+        ]
         return _get_card(account, ui.Cards(cards=[*cards, _get_key_card()], layout="stack"))
-    if billing.value == "subscription":
+    if billing == "subscription":
         return _get_card(
             account,
             ui.Cards(
                 title=f"Your team runs on {PLANS[provider_id]}",
-                cards=[await sign_in_cards[provider_id](account.id)],
+                cards=[await sign_in_cards[provider_id](account.id, PLANS[provider_id])],
                 layout="stack",
             ),
         )
@@ -88,12 +113,13 @@ async def model_card():
     )
 
 
-async def _get_claude_card(account_id: str) -> ui.Card:
-    """The Claude card, in the state of the person's sign-in."""
+async def _get_claude_card(account_id: str, title: str) -> ui.Card:
+    """The Claude card, in the state of the person's sign-in. It is called ``title`` while
+    no sign-in waits."""
     sign_in = await providers.AnthropicProvider.get_sign_in(account_id)
     if providers.AnthropicProvider().sign_in == "token":
         return ui.Card(
-            title="Claude",
+            title=title,
             description="Claude Pro or Max plan. Runs Claude Code.",
             controls=[
                 ui.Action(
@@ -142,15 +168,16 @@ async def _get_claude_card(account_id: str) -> ui.Card:
             ],
         )
     return ui.Card(
-        title="Claude",
+        title=title,
         description="Claude Pro or Max plan. Runs Claude Code.",
         blocks=_get_ending(sign_in),
         controls=[ui.Link("Sign in with Claude", url=CLAUDE_SIGN_IN_URL)],
     )
 
 
-async def _get_chatgpt_card(account_id: str) -> ui.Card:
-    """The ChatGPT card, in the state of the person's sign-in."""
+async def _get_chatgpt_card(account_id: str, title: str) -> ui.Card:
+    """The ChatGPT card, in the state of the person's sign-in. It is called ``title`` while
+    no sign-in waits."""
     sign_in = await providers.OpenAiProvider.get_sign_in(account_id)
     if _is_waiting(sign_in):
         return ui.Card(
@@ -176,12 +203,30 @@ async def _get_chatgpt_card(account_id: str) -> ui.Card:
             ],
         )
     return ui.Card(
-        title="ChatGPT",
+        title=title,
         description="ChatGPT Plus or Pro plan. Runs Codex.",
         blocks=_get_ending(sign_in),
         controls=[
             ui.Action(
                 label="Sign in with ChatGPT", operation="sign_in_with_chatgpt", tone="primary"
+            )
+        ],
+    )
+
+
+def _get_choice(title: str, description: str, chat_subscription: str | None) -> ui.Card:
+    """A choice that the teammate can use now, with no sign-in: a subscription of theirs,
+    or the team's key for None. Use this makes it what their own chats run on, and starts
+    the agent's first turn."""
+    return ui.Card(
+        title=title,
+        description=description,
+        controls=[
+            ui.Action(
+                label="Use this",
+                operation="continue_onboarding",
+                arguments={"chat_subscription": chat_subscription},
+                tone="primary",
             )
         ],
     )
@@ -223,7 +268,7 @@ def _get_card(account: Account, block: ui.Block) -> ui.Page:
         )
     else:
         title = "Choose a model"
-        description = "Your agents run on the model that you choose here."
+        description = "Use the team's model, or connect your own plan."
     return ui.Page(title, blocks=[ui.Card(title=title, description=description, blocks=[block])])
 
 

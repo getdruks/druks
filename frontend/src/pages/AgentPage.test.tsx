@@ -33,7 +33,7 @@ function mount(account = admin, path = '/agents/agent-1', timezone?: string) {
   window.history.replaceState(null, '', path)
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const page = <Router><AgentPage id="agent-1" account={account} /></Router>
-  if (timezone) vi.spyOn(api, 'getPersonalSettings').mockResolvedValue({ timezone, theme: 'system', notificationChannelId: null })
+  if (timezone) vi.spyOn(api, 'getPersonalSettings').mockResolvedValue({ timezone, theme: 'system', notificationChannelId: null, chatSubscription: null })
   render(<QueryClientProvider client={client}>{timezone ? <UserPreferencesProvider accountId={account.id}>{page}</UserPreferencesProvider> : page}</QueryClientProvider>)
   return client
 }

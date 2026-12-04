@@ -24,7 +24,7 @@ from druks.models import Base, Model
 from druks.notifications.models import Notification
 from druks.registry import channel_registry, get_app, service_registry
 from druks.secrets.models import VaultSecret
-from druks.user_settings.models import InstallationSettings, SettingsOverride
+from druks.user_settings.models import InstallationSettings
 
 from .constants import (
     CANCEL_TURNS_WORKFLOW,
@@ -319,7 +319,7 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
         # The durable models load the chat package, and so this module, before Run exists.
         # The harness config loads this module through the notification outbox.
         from druks.durable.models import Run  # noqa: PLC0415
-        from druks.harnesses.config import has_credential  # noqa: PLC0415
+        from druks.harnesses.config import get_agent_execution, has_credential  # noqa: PLC0415
 
         # The last step: a run started from the conversation, in any state. Druks keeps no
         # card for the first job or the tools, so their steps are done only with it.
@@ -327,10 +327,13 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
             return self.onboarding_steps
         # Step 1: the Chat Bot, the agent of Set up Druks, has a credential for the person.
         settings = await InstallationSettings.get_or_create(session)
-        bot = get_app("chat").bot
-        model = await SettingsOverride.agent_model(session, bot.id, settings=settings)
-        billing = await SettingsOverride.agent_billing(session, bot.id, settings=settings)
-        if await has_credential(session, model.value, billing.value, account_id=self.account_id):
+        _, model, billing = await get_agent_execution(
+            session,
+            get_app("chat").bot.id,
+            settings=settings,
+            subscription_provider=self.account.chat_subscription,
+        )
+        if await has_credential(session, model, billing, account_id=self.account_id):
             # A teammate can have the credential before they come, as the team's key. So their
             # step also needs a message after the welcome: the model message, which Use this
             # or a connect writes, or their own.
