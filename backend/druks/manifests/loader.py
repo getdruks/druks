@@ -143,6 +143,15 @@ def declare_workflow_file(manifest: schemas.Workflow, step_files: dict[str, sche
     )
 
 
+def declare_step_file(manifest: schemas.Step) -> None:
+    """Make the instruction of a Step file with a ``prompt``, and file it in the registry
+    of the installation under the name of the file. It belongs to no app."""
+    [instruction] = declare_instructions(
+        [manifest], workflows=[], records={}, step_files={}
+    ).values()
+    instruction.register(registry.instruction_registry, manifest.name)
+
+
 def declare_service(manifest: schemas.Service) -> None:
     """Make the Service class of a Service file. Its card has one secret field for each
     secret of the file, and one text field for each fact. The class is in the module
@@ -300,14 +309,15 @@ def value_type(entry: schemas.Entry, records: dict[str, schemas.Record]):
 
 
 def declare_instructions(
-    instructions: list[schemas.Instruction],
+    instructions: list[schemas.Instruction] | list[schemas.Step],
     *,
     workflows: list[schemas.AppWorkflow] | list[schemas.Workflow],
     records: dict[str, schemas.Record],
     step_files: dict[str, schemas.Step],
 ) -> dict[str, Instruction]:
-    """Make one ``Instruction`` for each instruction of a manifest file, by its name. Its
-    contract has one field for each output that the agent gives. An output with a
+    """Make one ``Instruction`` for each instruction of a manifest file, and for a Step
+    file with a ``prompt``, by its name. Its contract has one field for each output
+    that the agent gives. An output with a
     ``value`` is not in the contract, because Druks fills it. A call keeps the
     ``markdown`` output of the contract as its document, under the label of the output,
     or else its name. ``workflows`` and ``records`` are those of the file."""
@@ -394,6 +404,7 @@ def declare_workflow(
                 workflow,
                 records=records,
                 instructions=instructions,
+                step_files=step_files,
                 givers=schemas.list_typed_values(workflow, records, instructions, step_files),
             ),
             "kind": workflow.name,
