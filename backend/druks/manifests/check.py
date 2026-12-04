@@ -525,8 +525,25 @@ class Installation:
             yield from self.check_workflow(
                 workflow, place, record, records, app.instructions, starters, prompts
             )
-            if workflow.runs.on_record_add or workflow.runs.on_record_change:
-                types = {field.name: field.type for field in record.fields}
+            schedule = workflow.runs.on_schedule
+            has_cron = schedule and is_cron(schedule)
+            # A change and a tick give no inputs, so only the row fills an input of their run.
+            bare_start, start = "", ""
+            if workflow.runs.on_record_change:
+                bare_start, start = "onRecordChange", "change"
+            elif has_cron:
+                bare_start, start = "onSchedule", "tick"
+            if has_cron and record and schemas.holds_a_sign_in(record, records):
+                yield (
+                    f"{place}runs.onSchedule",
+                    f"The workflow '{workflow.name}' runs 'onSchedule' with a cron, and the "
+                    f"rows of '{record.name}' hold a sign-in. A tick starts its runs as the "
+                    "default account, and a run on a sign-in must be the run of the person "
+                    "who signed in. Remove 'onSchedule', or use another record.",
+                )
+            if workflow.runs.on_record_add or bare_start:
+                types = {field.name: field.type for field in record.fields} if record else {}
+                no_field = f", which is no field of '{record.name}'" if record else ""
                 for index, entry in enumerate(workflow.inputs):
                     # A run reads an input named like a field from the row.
                     is_required = not entry.optional and entry.name not in types
@@ -544,14 +561,13 @@ class Installation:
                             "the workflow. Make the input optional, or remove "
                             "'onRecordAdd'.",
                         )
-                    elif workflow.runs.on_record_change and is_required:
+                    elif bare_start and is_required:
                         yield (
                             f"{place}inputs.{index}",
-                            f"The workflow '{workflow.name}' runs 'onRecordChange' and "
-                            f"requires the input '{entry.name}', which is no field of "
-                            f"'{record.name}'. A change gives no inputs, so no change can "
-                            "start the workflow. Make the input optional, or remove "
-                            "'onRecordChange'.",
+                            f"The workflow '{workflow.name}' runs '{bare_start}' and "
+                            f"requires the input '{entry.name}'{no_field}. A {start} gives "
+                            f"no inputs, so no {start} can start the workflow. Make the "
+                            f"input optional, or remove '{bare_start}'.",
                         )
                     # An input named like a field takes the type of the field.
                     declared = types.get(entry.name, entry.type)
@@ -565,6 +581,19 @@ class Installation:
                                 f"'{declared}'. Give the input one type in each workflow "
                                 "that runs 'onRecordAdd'.",
                             )
+            if bare_start:
+                unfilled = {entry.name for entry in workflow.inputs} - types.keys()
+                for name in workflow.needs:
+                    first = name.split(".")[0]
+                    if first in unfilled:
+                        yield (
+                            f"{place}needs",
+                            f"The workflow '{workflow.name}' runs '{bare_start}' and needs "
+                            f"'{name}' from the input '{first}'{no_field}. A "
+                            f"{start} gives no inputs, so the need is always empty, and no "
+                            f"{start} starts the workflow. Need a field of the record, or "
+                            "remove the need.",
+                        )
         yield from self.check_prompts(app.instructions, records, prompts)
         named = {instruction.name: instruction for instruction in app.instructions}
         placed = [
