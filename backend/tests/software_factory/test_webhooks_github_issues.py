@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock
 
 import druks.contrib.software_factory.subscribers as subs
 from conftest import connect_service
+from druks.contrib.software_factory.models import Project, ProjectRepo
 from druks.core.webhooks import github as github_webhooks
 from druks.core.webhooks.github import GitHubEvents
 from druks.testing import make_settings
@@ -105,7 +106,9 @@ async def test_the_apps_own_label_publishes(druks_db, tmp_path, monkeypatch):
     assert [event for event, _ in published] == ["issue.labeled"]
 
 
-async def test_the_trigger_label_dispatches_a_build_for_the_issue(monkeypatch):
+async def test_the_trigger_label_dispatches_a_build_for_the_issue(druks_db, monkeypatch):
+    project = await Project.create(name="widget")
+    project_repo = await ProjectRepo.create(project_id=project.id, full_name="acme/widget")
     settings = subs.SoftwareFactory.Settings(tracker="github", trigger_status="ready-for-agent")
 
     async def _settings(cls):
@@ -143,5 +146,6 @@ async def test_the_trigger_label_dispatches_a_build_for_the_issue(monkeypatch):
             "assignee_id": None,
             "assignee_email": None,
             "assignee_name": None,
-        }
+        },
+        project_repo=project_repo,
     )

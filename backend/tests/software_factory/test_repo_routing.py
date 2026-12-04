@@ -1,3 +1,5 @@
+import pytest
+from druks.contrib.software_factory.exceptions import TicketNotRoutable
 from druks.contrib.software_factory.models import Project, ProjectRepo
 
 
@@ -9,8 +11,9 @@ async def _register(druks_db, *full_names):
 
 
 async def _lookup(**signals):
-    defaults = {"project_name": None, "labels": []}
-    return await ProjectRepo.lookup(**{**defaults, **signals})
+    return await ProjectRepo.lookup(
+        {"identifier": "ACME-1", "project_name": None, "labels": [], **signals}
+    )
 
 
 async def test_label_wins_over_project_name(druks_db):
@@ -35,7 +38,8 @@ async def test_first_matching_label_wins(druks_db):
 
 async def test_no_signal_matches_any_repo(druks_db):
     await _register(druks_db, "octo/gadget")
-    assert await _lookup(project_name="Octo", labels=["bug"]) is None
+    with pytest.raises(TicketNotRoutable, match="ACME-1"):
+        await _lookup(project_name="Octo", labels=["bug"])
 
 
 async def test_underscore_in_bare_name_is_literal(druks_db):
@@ -51,7 +55,8 @@ async def test_percent_in_bare_name_is_literal(druks_db):
     """``%`` is a LIKE wildcard. A bare name that contains it must not bind to a
     repo it would only match as a wildcard."""
     await _register(druks_db, "octo/telemetry")
-    assert await _lookup(project_name="te%y") is None
+    with pytest.raises(TicketNotRoutable):
+        await _lookup(project_name="te%y")
 
 
 async def test_siblings_returns_only_other_repos_in_the_project(druks_db):

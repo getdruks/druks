@@ -1,14 +1,10 @@
 import logging
 
+from druks.contrib.software_factory import exceptions
 from druks.contrib.software_factory.app import SoftwareFactory
 from druks.contrib.software_factory.contracts import ReviewWork
 from druks.contrib.software_factory.datastructures import PullRequest
 from druks.contrib.software_factory.enums import Resolution, Status
-from druks.contrib.software_factory.exceptions import (
-    TicketAlreadyMerged,
-    TicketBlocked,
-    TicketNotRoutable,
-)
 from druks.contrib.software_factory.models import ProjectRepo, WorkItem
 from druks.contrib.software_factory.policy import CONFIG_FOLDER
 from druks.contrib.software_factory.ticketing.enums import TicketStatus
@@ -167,11 +163,12 @@ async def ticket_transition_drives_the_funnel(*, payload: dict) -> None:
         trigger = Status.READY_FOR_AGENT.label
     if payload["source"] == settings.tracker and payload["status"] == trigger:
         try:
-            await Build.dispatch(ticket=payload)
+            await Build.dispatch(ticket=payload, project_repo=await ProjectRepo.lookup(payload))
         except (
-            TicketAlreadyMerged,
-            TicketBlocked,
-            TicketNotRoutable,
+            exceptions.TicketAlreadyMerged,
+            exceptions.TicketBlocked,
+            exceptions.TicketRepoMismatch,
+            exceptions.TicketNotRoutable,
             ServiceNotConnectedError,
         ) as error:
             # The delivery succeeded. A raise answers 5xx. The tracker then delivers the same

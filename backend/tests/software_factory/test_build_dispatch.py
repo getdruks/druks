@@ -10,7 +10,7 @@ from druks.contrib.software_factory.enums import Resolution, Status
 from druks.contrib.software_factory.exceptions import (
     TicketAlreadyMerged,
     TicketBlocked,
-    TicketNotRoutable,
+    TicketRepoMismatch,
 )
 from druks.contrib.software_factory.models import Project, ProjectRepo, Ticket
 from druks.contrib.software_factory.ticketing.base import Tracker
@@ -50,6 +50,12 @@ def _ticket(item, **overrides) -> dict:
     return ticket
 
 
+async def _dispatch(item) -> str:
+    return await Build.dispatch(
+        ticket=_ticket(item), project_repo=await ProjectRepo.get(full_name=item.repo)
+    )
+
+
 async def test_dispatch_leaves_the_item_alone(druks_db, monkeypatch) -> None:
     """Dispatch starts the build and changes nothing else. The scheduled reaction
     clears the previous attempt (test_lane_reactions)."""
@@ -64,7 +70,7 @@ async def test_dispatch_leaves_the_item_alone(druks_db, monkeypatch) -> None:
         return "run-new"
 
     monkeypatch.setattr(Build, "start", classmethod(fake_start))
-    await Build.dispatch(ticket=_ticket(item))
+    await _dispatch(item)
 
     assert item.pr_number == 7
     assert item.branch == "agent/old"
@@ -83,7 +89,7 @@ async def test_dispatch_announces_and_refuses_without_github(druks_db, monkeypat
     monkeypatch.setattr(Build, "start", classmethod(fake_start))
 
     with pytest.raises(ServiceNotConnectedError):
-        await Build.dispatch(ticket=_ticket(item))
+        await _dispatch(item)
 
     assert not started
     events = list(await druks_db.scalars(select(Event)))
@@ -132,7 +138,7 @@ async def test_dispatch_refuses_a_merged_ticket_before_the_identity_check(
     monkeypatch.setattr(Build, "start", classmethod(fake_start))
 
     with pytest.raises(TicketAlreadyMerged):
-        await Build.dispatch(ticket=_ticket(item))
+        await _dispatch(item)
 
 
 async def test_dispatch_syncs_a_parked_build_instead_of_restarting(druks_db, monkeypatch) -> None:
@@ -149,38 +155,16 @@ async def test_dispatch_syncs_a_parked_build_instead_of_restarting(druks_db, mon
 
     monkeypatch.setattr(Build, "start", classmethod(fake_start))
 
-    assert await Build.dispatch(ticket=_ticket(item)) == run.id
+    assert await _dispatch(item) == run.id
     assert not started
 
 
-async def test_dispatch_refuses_an_unroutable_ticket_before_the_identity_check(
-    druks_db, monkeypatch
-) -> None:
-    started = []
+async def test_dispatch_refuses_another_repo_than_the_ticket_has(druks_db) -> None:
+    item = await make_test_work_item(repo="o/r", title="t", ticket_key="ACME-13")
+    other_repo = await ProjectRepo.create(project_id=item.project_id, full_name="o/other")
 
-    async def fake_start(cls, **kwargs):
-        started.append(kwargs)
-
-    monkeypatch.setattr(Build, "start", classmethod(fake_start))
-
-    with pytest.raises(TicketNotRoutable):
-        await Build.dispatch(
-            ticket={
-                "source": "linear",
-                "identifier": "ACME-11",
-                "status": "Ready",
-                "title": "t",
-                "url": "https://tracker.test/ACME-11",
-                "project_name": "no-such-project",
-                "labels": [],
-                "actor_id": None,
-                "assignee_id": None,
-                "assignee_email": None,
-                "assignee_name": None,
-            }
-        )
-
-    assert not started
+    with pytest.raises(TicketRepoMismatch, match="ACME-13 already has a build in o/r"):
+        await Build.dispatch(ticket=_ticket(item), project_repo=other_repo)
 
 
 async def test_update_clears_nullable_with_none_and_skips_omitted(druks_db) -> None:
@@ -279,7 +263,7 @@ async def test_dispatch_waits_on_an_open_blocker(druks_db, monkeypatch, started)
     _use_tracker(monkeypatch, tracker)
 
     with pytest.raises(TicketBlocked, match="ACME-20 is blocked by ACME-18, so"):
-        await Build.dispatch(ticket=_ticket(item))
+        await _dispatch(item)
 
     assert started == []
     [event] = await druks_db.scalars(select(Event))
@@ -406,7 +390,7 @@ async def test_dispatch_passes_the_done_blockers_to_the_build(druks_db, monkeypa
 
     monkeypatch.setattr(Build, "start", classmethod(fake_start))
 
-    await Build.dispatch(ticket=_ticket(item))
+    await _dispatch(item)
 
     assert started[0]["blockers"] == ["ACME-30", "ACME-31"]
 

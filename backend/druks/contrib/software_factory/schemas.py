@@ -166,7 +166,9 @@ class TicketEdit(BaseModel):
     description: str | None = None
     priority: Priority | None = None
     assignee_id: AssigneeId = None
-    repo: str | None = Field(default=None, description="a registered project repo, as owner/name")
+    repo: str | None = Field(
+        default=None, description="a repo that the GitHub App reaches, as owner/name"
+    )
     blocked_by: set[str] | None = Field(
         default=None,
         description="the identifier of every ticket that blocks this one; replaces the blockers",
