@@ -1096,14 +1096,30 @@ async def test_red_ci_goes_back_to_implement_before_the_review_until_the_cap(
     assert calls == expected
 
 
-async def test_a_round_that_pushes_nothing_goes_to_the_review_without_a_ci_wait(monkeypatch):
+@pytest.mark.parametrize("conclusion", ["green", "red"])
+async def test_a_round_that_pushes_nothing_reads_ci_again_then_goes_to_the_review(
+    monkeypatch, conclusion
+):
+    # The implementer can rerun a check that its diff did not break, so the head can turn
+    # green. A head that stays red does not go back to the implementer a second time.
     flow, calls = _implementing_build(
-        monkeypatch, max_revisions=5, heads=["a", "a"], conclusions=["red"], decisions=["approve"]
+        monkeypatch,
+        max_revisions=5,
+        heads=["a", "a"],
+        conclusions=["red", conclusion],
+        decisions=["approve"],
     )
 
     await flow._implement_phase()
 
-    assert calls == ["implement", "ci:red", "implement", "review", "work_gate"]
+    assert calls == [
+        "implement",
+        "ci:red",
+        "implement",
+        f"ci:{conclusion}",
+        "review",
+        "work_gate",
+    ]
 
 
 @pytest.mark.parametrize(

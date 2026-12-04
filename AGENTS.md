@@ -135,16 +135,18 @@ Run the backend gates:
 uv run ruff check backend druks-calls
 uv run ruff format --check backend druks-calls
 uv pip install -e backend/tests/druks-field_notes
-uv run pytest backend/
+uv run pytest backend/ -n auto --maxprocesses=8
 ```
 
 The suite collects the proof app, so `pytest backend/` fails at collection
-until that editable install has run.
+until that editable install has run. `-n auto --maxprocesses=8` runs one pytest-xdist worker per
+CPU, up to eight, and each worker gets its own database and Redis index (see
+`docs/development.md`). Leave `-n` off to debug one test.
 
 Before you push, run `druks-house-rules check --base origin/main`. Druks runs
 the same check on every pull request and posts it as the `druks-house-rules`
 check. Install the command with
-`uv tool install git+https://github.com/getdruks/druks-house-rules@v0.0.5`.
+`uv tool install git+https://github.com/getdruks/druks-house-rules@v0.1.0`.
 
 If the public app surface changed, also install and exercise the proof
 app as described in `docs/development.md`.
@@ -180,6 +182,10 @@ Use `<linear-ticket> -- <commit-msg>` for each commit message, for example
 `DRU-547 -- Deliver GitHub MCP to review workspaces`. If no Linear ticket
 exists, use only `<commit-msg>`. Do not add an issue or pull request number.
 GitHub adds the pull request number.
+
+Keep each pull request to a single commit. On every revision, fold the change
+into that commit with `git commit --amend`, then `git push --force-with-lease`.
+Do not add a second commit to squash later.
 
 ## Documentation discipline
 

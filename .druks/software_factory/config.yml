@@ -1,1 +1,18 @@
 on_approval: merge
+verification:
+  lint_commands:
+    - uv run ruff check backend druks-calls
+    - uv run ruff format --check backend druks-calls
+    - npm --prefix frontend run lint
+  typecheck_commands:
+    - npm --prefix frontend run build
+  test_commands:
+    - uv run pytest backend/ -n auto --maxprocesses=8
+    - npm --prefix frontend test
+    - cd druks-calls && uv run --locked pytest
+rig:
+  setup: .druks/software_factory/setup.sh
+  start: .druks/software_factory/start.sh
+  size:
+    cpu: 8
+    memory_gb: 16
