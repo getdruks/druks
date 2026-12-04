@@ -1732,7 +1732,7 @@ async def test_an_edit_writes_only_the_fields_that_it_gives_and_moves_updated_at
             select(table.c.title, table.c.stage, table.c.shelf, table.c.updated_at)
         )
     ).one()
-    assert edited.json() == {"id": book.json()["id"]}
+    assert edited.json() == {"id": book.json()["id"], "started": [], "not_started": []}
     assert tuple(row[:3]) == ("Dune", "read", shelf.json()["id"])
     assert row.updated_at > datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -1899,7 +1899,7 @@ async def test_a_remove_deletes_the_row_and_the_rows_it_lists_and_empties_a_link
             f"/api/remove_rows/actions/records/shelf/{shelf.json()['id']}"
         )
 
-    assert removed.status_code == 204
+    assert removed.status_code == 200
     assert not (await druks_db.scalars(select(records.Shelf.__table__.c.id))).all()
     assert not (await druks_db.scalars(select(books.c.id))).all()
     assert (await druks_db.execute(select(loans.c.reader, loans.c.book))).all() == [("ana", None)]

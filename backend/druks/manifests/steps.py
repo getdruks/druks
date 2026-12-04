@@ -23,8 +23,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from druks import models, ui
 from druks.durable import FatalError, Run, RunState
 from druks.durable.engine import step_session
+from druks.exceptions import PermissionDenied
 from druks.prompts.resolver import get_text_template
-from druks.registry import get_instruction, service_registry
+from druks.registry import get_instruction, get_workflow, service_registry
 from druks.services.base import ServiceField
 from druks.services.exceptions import ServiceDisabledError
 from druks.workflows import AskReply, Workflow, step
@@ -45,14 +46,16 @@ def declare_steps(
     workflow: schemas.AppWorkflow | schemas.Workflow,
     *,
     records: dict[str, schemas.Record],
+    workflows: list[schemas.AppWorkflow],
     instructions: dict[str, schemas.Instruction],
     step_files: dict[str, schemas.Step],
     givers: list[schemas.Entry],
 ) -> dict[str, Callable]:
     """The body of the ``Workflow`` class of ``workflow`` and the ``@step`` methods of
-    its steps, as attributes of the class. ``instructions`` are those of the file, by
-    name, and ``step_files`` are the Step files of the installation, by name.
-    ``givers`` give the type of an output with only a name.
+    its steps, as attributes of the class. ``workflows`` are those of the file, and a
+    change of the row starts them. ``instructions`` are those of the file, by name, and
+    ``step_files`` are the Step files of the installation, by name. ``givers`` give the
+    type of an output with only a name.
 
     The body first reads the values of the run, in one checkpoint. They are the inputs
     of the start and the two times that Druks gives. ``started_at`` is when the run first
@@ -75,6 +78,10 @@ def declare_steps(
     fields of the record, or saved rows that the record lists, the body records a feed
     line with their names. After a step that its ``needs`` skipped, the body records a
     feed line with the name of the step, and the run has no answer of that step.
+
+    The first checkpoint and each step that changed the row start each run that the
+    change starts, as ``start_on_change`` says. The body then records one feed line for
+    each workflow that did not start, and the run goes on.
 
     At an ``ask`` step, the run waits for a person, with the controls ``continue`` and
     ``stop``. The ask holds what ``get_asked`` gives for the values that the step names.
@@ -112,6 +119,7 @@ def declare_steps(
         given = self.input.model_dump(exclude_none=True)
         zone = ZoneInfo(self.account.local_timezone)
         fields = {}
+        not_started = []
         async with step_session() as session:
             run = await session.get(Run, self.workflow_id)
             started_at = (await run.get_first_started_at()).astimezone(zone)
@@ -147,7 +155,7 @@ def declare_steps(
                             ):
                                 values[entry.name] = entry.default
                     if fields:
-                        await write_fields(
+                        changed = await write_fields(
                             session,
                             module,
                             record,
@@ -156,7 +164,10 @@ def declare_steps(
                             fields=fields,
                             failure=f"The inputs of the workflow '{self.kind}'",
                         )
-        return {"values": values, "written": list(fields)}
+                        not_started = await start_on_change(
+                            self, session, module, workflows, records, changed
+                        )
+        return {"values": values, "written": list(fields), "not_started": not_started}
 
     # A step is the attribute ``step.<name>``, so this name is the name of no step.
     attributes = {"run.values": step(read_values)}
@@ -166,6 +177,7 @@ def declare_steps(
             record=record,
             columns=columns,
             records=records,
+            workflows=workflows,
             instruction=instructions.get(workflow_step.instruction),
             step_file=step_files.get(workflow_step.uses),
             givers=givers,
@@ -179,6 +191,8 @@ def declare_steps(
         values = read["values"]
         if read["written"]:
             await self.announce("fields.written", summary=f"inputs: {', '.join(read['written'])}")
+        for line in read["not_started"]:
+            await self.announce("workflow.not_started", summary=line)
         written = {}
         for workflow_step in workflow.steps:
             attribute = f"step.{workflow_step.name}"
@@ -226,7 +240,11 @@ def declare_steps(
                     answers = [
                         reply.answers.get(str(position), "") for position in range(len(questions))
                     ]
-                    result = {"answer": {"answers": answers}, "written": []}
+                    result = {
+                        "answer": {"answers": answers},
+                        "written": [],
+                        "not_started": [],
+                    }
             elif workflow_step.instruction or (step_file and step_file.prompt):
                 result = None
                 given = await getattr(self, f"{attribute}.read")(values)
@@ -254,6 +272,8 @@ def declare_steps(
                         "fields.written",
                         summary=f"{workflow_step.name}: {', '.join(result['written'])}",
                     )
+                for line in result["not_started"]:
+                    await self.announce("workflow.not_started", summary=line)
             else:
                 await self.announce("step.skipped", summary=workflow_step.name)
         return {
@@ -272,6 +292,7 @@ def declare_step(
     record: schemas.Record | None,
     columns: list[schemas.Field],
     records: dict[str, schemas.Record],
+    workflows: list[schemas.AppWorkflow],
     instruction: schemas.Instruction | None,
     step_file: schemas.Step | None,
     givers: list[schemas.Entry],
@@ -314,8 +335,9 @@ def declare_step(
     Druks checks the values and the answer against the outputs, and writes each one
     named like one of ``columns`` to that field of the row. An answer named like a
     ``many`` field of ``record`` that lists a record saves the rows of that field, as
-    ``save_rows`` says. A step that ran answers ``{"answer": ..., "written": ...}``:
-    its outputs, and what the feed line of the step names."""
+    ``save_rows`` says. A step that ran answers its outputs as ``answer``, what the feed
+    line of the step names as ``written``, and what ``start_on_change`` gives for its
+    change of the row as ``not_started``."""
     templates = {}
     filled_types = {}
     printed_types = {}
@@ -446,14 +468,16 @@ def declare_step(
                 if name in lists and rows is not None:
                     listed_rows[name] = rows
         written = list(fields)
+        not_started = []
         if fields or listed_rows:
             module = sys.modules[type(self).__module__]
             # One transaction, so a row that Druks refuses leaves each field and each
             # row of the step as it was.
             async with step_session() as session:
                 row = await self.subject
+                changed = []
                 if fields:
-                    await write_fields(
+                    changed += await write_fields(
                         session,
                         module,
                         record,
@@ -474,9 +498,15 @@ def declare_step(
                         failure=failure,
                     )
                     if any(counts.values()):
-                        saved = ", ".join(f"{count} {change}" for change, count in counts.items())
+                        saved = ", ".join(
+                            f"{count} {change}" for change, count in counts.items() if count
+                        )
                         written.append(f"{name} ({saved})")
-        return {"answer": answer, "written": written}
+                        changed.append((record.name, row.id))
+                not_started = await start_on_change(
+                    self, session, module, workflows, records, changed
+                )
+        return {"answer": answer, "written": written, "not_started": not_started}
 
     async def run_step(self: Workflow, values: dict) -> dict | None:
         failure = f"The step '{workflow_step.name}' of the workflow '{self.kind}'"
@@ -621,6 +651,41 @@ def get_reasons(error: pydantic.ValidationError) -> str:
     return "; ".join(reasons)
 
 
+async def start_on_change(
+    run: Workflow,
+    session: AsyncSession,
+    module: ModuleType,
+    workflows: list[schemas.AppWorkflow],
+    records: dict[str, schemas.Record],
+    changed: list[tuple[str, int]],
+) -> list[str]:
+    """Start each run that the change of the rows ``changed`` by a step of ``run``
+    starts, as ``actions.list_listeners`` says, with no input, as the account of
+    ``run``. The change starts no run of the workflow of ``run``, on any row. The runs
+    enter the queue in the transaction of ``session``, with the write of the step. So a
+    step that runs again after its write finds no change and starts nothing, and a
+    replay of ``run`` starts nothing.
+
+    Give one feed line for each workflow that did not start, with its row and its
+    reason: its empty needs, or why Druks refused the account."""
+    starts, not_started = await actions.list_listeners(session, module, workflows, records, changed)
+    own = run.kind.removeprefix(f"{run.app}.")
+    lines = [
+        f"{entry['workflow']} on row {entry['row']}: empty needs {', '.join(entry['needs'])}"
+        for entry in not_started
+        if entry["workflow"] != own
+    ]
+    for entry in starts:
+        if entry["workflow"] != own:
+            listener = get_workflow(f"{run.app}.{entry['workflow']}")
+            row = await session.get(listener.subject, entry["row"])
+            try:
+                await listener.start(subject=row)
+            except PermissionDenied as error:
+                lines.append(f"{entry['workflow']} on row {entry['row']}: {error}")
+    return lines
+
+
 async def write_fields(
     session: AsyncSession,
     module: ModuleType,
@@ -630,18 +695,13 @@ async def write_fields(
     row_id: int,
     fields: dict,
     failure: str,
-) -> None:
-    """Write ``fields`` to the row of ``record`` with the id ``row_id``. A link gives the
-    key of a row. A value that the row refuses fails the run, and the reason starts
-    with ``failure``."""
-    table = getattr(module, record.name).__table__
-    links = [field for field in record.fields if field.type in records and not field.many]
+) -> list[tuple[str, int]]:
+    """Write ``fields`` to the row of ``record`` with the id ``row_id``, and give the rows
+    that the write changed, as ``actions.update_row`` does. A value that the row refuses
+    fails the run, and the reason starts with ``failure``."""
     try:
-        link_columns = await actions.get_link_columns(
-            session, module, table, links, records, fields
-        )
-        await session.execute(
-            update(table).where(table.c.id == row_id).values(fields | link_columns)
+        return await actions.update_row(
+            session, module, record, records, row_id=row_id, values=fields
         )
     except HTTPException as error:
         raise FatalError(f"{failure} wrote no field: {error.detail}") from error
@@ -667,17 +727,19 @@ async def save_rows(
 
     A row whose key the owner row lists already takes each value of the new row. A row
     with a new key is added, and each other row stays. When the listed record has no
-    key, ``rows`` replace the rows of the owner row. A row that lists rows itself saves
-    them by the same rule, and a null there changes no row. A link gives the key of a
-    row. A key twice in ``rows``, and a row that the record refuses, fail the run, and
-    the reason starts with ``failure``."""
+    key, ``rows`` replace the rows of the owner row, unless they hold the same values in
+    the same order. A row that lists rows itself saves them by the same rule, and a null
+    there changes no row. A kept row counts as updated when one of its values differs,
+    or when a row that it lists changes. A link gives the key of a row. A key twice in
+    ``rows``, and a row that the record refuses, fail the run, and the reason starts
+    with ``failure``."""
     listed = records[field.type]
     table = getattr(module, listed.name).__table__
     owner_link = table.c[f"_{models.snake_name(owner.name)}_id"]
     key = next((each.name for each in listed.fields if each.key), None)
     links = [each for each in listed.fields if each.type in records and not each.many]
     lists = [each for each in listed.fields if each.type in records and each.many]
-    row_ids = {}
+    counts = {"removed": 0, "added": 0, "updated": 0}
     try:
         if key:
             keys = [row[key] for row in rows]
@@ -687,34 +749,55 @@ async def save_rows(
                     f"{failure} saved no row of '{field.name}': the key '{twice[0]}' is in "
                     "the answer more than once. Give each row a key of its own."
                 )
-            known = await session.execute(
-                select(table.c[key], table.c.id).where(
-                    owner_link == owner_id, table.c[key].in_(keys)
+        stored_rows = (
+            (
+                await session.execute(
+                    select(table).where(owner_link == owner_id).order_by(table.c.id)
                 )
             )
-            row_ids = dict(known.all())
-            counts = {"added": len(rows) - len(row_ids), "updated": len(row_ids)}
+            .mappings()
+            .all()
+        )
+        new_rows = [
+            {name: value for name, value in row.items() if name in table.c}
+            | await actions.get_link_columns(session, module, table, links, records, row)
+            # A link to the record of the owner writes this column too, and the row
+            # belongs to the row that lists it.
+            | {owner_link.name: owner_id}
+            for row in rows
+        ]
+        if key:
+            by_key = {stored[key]: stored for stored in stored_rows}
+            kept_rows = [by_key.get(row[key]) for row in rows]
         else:
-            removed = await session.execute(delete(table).where(owner_link == owner_id))
-            counts = {"removed": removed.rowcount, "added": len(rows)}
-        for row in rows:
-            values = (
-                {name: value for name, value in row.items() if name in table.c}
-                | await actions.get_link_columns(session, module, table, links, records, row)
-                # A link to the record of the owner writes this column too, and the row
-                # belongs to the row that lists it.
-                | {owner_link.name: owner_id}
-            )
-            if key and row[key] in row_ids:
-                row_id = row_ids[row[key]]
-                await session.execute(update(table).where(table.c.id == row_id).values(values))
+            # An insert leaves each column that the row does not give empty.
+            columns = [column.name for column in table.c if column.name != "id"]
+            kept_rows = [None] * len(rows)
+            if [{name: stored[name] for name in columns} for stored in stored_rows] == [
+                {name: values.get(name) for name in columns} for values in new_rows
+            ]:
+                kept_rows = list(stored_rows)
+            else:
+                removed = await session.execute(delete(table).where(owner_link == owner_id))
+                counts["removed"] = removed.rowcount
+        for row, values, stored in zip(rows, new_rows, kept_rows, strict=True):
+            is_updated = False
+            if stored:
+                row_id = stored["id"]
+                differing = {name: value for name, value in values.items() if value != stored[name]}
+                if differing:
+                    is_updated = True
+                    await session.execute(
+                        update(table).where(table.c.id == row_id).values(differing)
+                    )
             else:
                 row_id = await session.scalar(insert(table).values(values).returning(table.c.id))
+                counts["added"] += 1
             for each in lists:
                 # An empty list is an answer: it removes the rows of a record with no key.
                 # ast-grep-ignore: rule-2
                 if row[each.name] is not None:
-                    await save_rows(
+                    saved = await save_rows(
                         session,
                         module,
                         each,
@@ -724,6 +807,9 @@ async def save_rows(
                         rows=row[each.name],
                         failure=failure,
                     )
+                    is_updated = is_updated or any(saved.values())
+            if stored and is_updated:
+                counts["updated"] += 1
     except HTTPException as error:
         raise FatalError(f"{failure} saved no row of '{field.name}': {error.detail}") from error
     except IntegrityError as error:
