@@ -145,8 +145,9 @@ def declare_workflow_file(manifest: schemas.Workflow, step_files: dict[str, sche
 
 def declare_service(manifest: schemas.Service) -> None:
     """Make the Service class of a Service file. Its card has one secret field for each
-    secret of the file. The class is in the module ``druks_manifest_<name>``, which is
-    only a name, so the check tells it from a service that Python defines."""
+    secret of the file, and one text field for each fact. The class is in the module
+    ``druks_manifest_<name>``, which is only a name, so the check tells it from a service
+    that Python defines."""
     settings = pydantic.create_model(
         "Settings",
         **{
@@ -155,6 +156,10 @@ def declare_service(manifest: schemas.Service) -> None:
                 pydantic.Field(title=secret.label, description=secret.help),
             )
             for secret in manifest.secrets
+        },
+        **{
+            fact.name: (str, pydantic.Field(title=fact.label, description=fact.help))
+            for fact in manifest.facts
         },
     )
     type(
