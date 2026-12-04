@@ -24,9 +24,11 @@ from druks.apps import loader
 from druks.chat.models import Conversation, Message
 from druks.database import configure_session, get_session, session_scope
 from druks.durable import AgentCall, Run, RunState, WorkflowError
+from druks.durable.constants import REPLACE_WAITING_WORKFLOW, REPLACED_FAILURE
 from druks.durable.engine import configure_engine, get_dbos_client, init_dbos, launch, shutdown
 from druks.durable.enums import AgentCallStatus
 from druks.durable.models import Artifact
+from druks.durable.reads import get_subject_response
 from druks.events.models import Event
 from druks.harnesses.providers import AnthropicProvider
 from druks.manifests import actions
@@ -420,6 +422,19 @@ async def runtime(tmp_path_factory):
             # The key of a row is its text, and ``repo`` is the key of Peer.
             return await get_instruction("run_peers.scout")(record={"repo": str(peer)})
 
+    class AskAgain(Workflow):
+        """Starts ``ask_peer`` on its own Peer from its body, and returns the new run."""
+
+        app = ""
+        kind = "ask-peer-again"
+        subject = workflow.subject
+
+        async def run_multistep(self, questions: list[str]) -> str:
+            peer = await self.subject
+            return await get_workflow("run_peers.ask_peer").start(
+                {"questions": questions}, subject=peer
+            )
+
     schema_engine = create_engine(URL)
     init_db(schema_engine)
     with Session(schema_engine, expire_on_commit=False) as session:
@@ -450,7 +465,9 @@ async def runtime(tmp_path_factory):
     init_dbos()
     await launch()
     try:
-        yield SimpleNamespace(engine=engine, workflow=workflow, scout=Scout, peer=peer)
+        yield SimpleNamespace(
+            engine=engine, workflow=workflow, scout=Scout, ask_again=AskAgain, peer=peer
+        )
     finally:
         shutdown()
         await engine.dispose()
@@ -488,6 +505,17 @@ async def wait_for_the_end(engine, run_id):
             return run
         await asyncio.sleep(0.1)
     raise AssertionError(f"The run {run_id} did not end.")
+
+
+async def wait_for_the_state(engine, run_id, state):
+    deadline = asyncio.get_event_loop().time() + 15
+    while asyncio.get_event_loop().time() < deadline:
+        async with get_session(engine) as session:
+            run = await session.get(Run, run_id)
+        if run and run.state == state:
+            return run
+        await asyncio.sleep(0.1)
+    raise AssertionError(f"The run {run_id} is not {state}.")
 
 
 @pytest.fixture
@@ -1627,7 +1655,7 @@ async def test_a_remove_cancels_the_live_runs_of_the_row_and_of_its_listed_rows_
         assert not await session.scalar(select(peers.c.id).where(peers.c.id == peer_id))
 
 
-async def test_a_start_with_no_body_runs_as_the_caller_with_the_defaults_and_once_per_row(
+async def test_a_start_with_no_body_runs_as_the_caller_with_the_defaults_and_a_second_one_waits(
     runtime, monkeypatch
 ):
     started = []
@@ -1652,16 +1680,17 @@ async def test_a_start_with_no_body_runs_as_the_caller_with_the_defaults_and_onc
 
     async with asgi_client(api) as client:
         first = await client.post(path, headers={"Authorization": f"Bearer {token}"})
+        deadline = asyncio.get_event_loop().time() + 15
+        while not started and asyncio.get_event_loop().time() < deadline:
+            await asyncio.sleep(0.1)
         second = await client.post(path, headers={"Authorization": f"Bearer {token}"})
 
-    deadline = asyncio.get_event_loop().time() + 15
-    while not started and asyncio.get_event_loop().time() < deadline:
-        await asyncio.sleep(0.1)
     async with get_session(runtime.engine) as session:
         run = await session.get(Run, first.json())
+        waiting = await session.get(Run, second.json())
         await research.cancel(await session.get(research.subject, peer_id))
-    assert first.status_code == 202
-    assert second.json() == first.json()
+    assert (first.status_code, second.status_code) == (202, 202)
+    assert waiting.state == RunState.SCHEDULED
     assert run.account_id == caller.id
     # ``stars`` and ``repo`` are named like fields: the start requires neither, and the
     # field holds the value, not the default.
@@ -2101,3 +2130,130 @@ async def test_a_replay_fails_the_run_when_the_workflow_no_longer_takes_its_inpu
         "The workflow no longer takes the input of the run: budget: Field required. "
         "Start the workflow again."
     )
+
+
+async def test_a_start_on_a_row_with_a_going_run_waits_and_a_newer_start_replaces_it(runtime, box):
+    workflow = get_workflow("run_peers.ask_peer")
+    peer, going_id = await ask_peer(runtime, box, "getdruks/line", questions=["Which plan?"])
+    await wait_for_the_ask(runtime.engine, going_id)
+
+    replaced_id = await workflow.start({"questions": ["Which tier?"]}, subject=peer)
+    waiting_id = await workflow.start({"questions": ["Which price?"]}, subject=peer)
+
+    await wait_for_the_end(runtime.engine, replaced_id)
+    async with get_session(runtime.engine) as session:
+        going = await session.get(Run, going_id)
+        waiting = await session.get(Run, waiting_id)
+        status = (
+            await get_subject_response(
+                session,
+                peer.subject_type,
+                str(peer.id),
+                summary=peer.get_summary(),
+                kinds=[workflow.kind],
+            )
+        ).status
+    assert (going.state, waiting.state) == (RunState.PARKED, RunState.SCHEDULED)
+    assert (status.run, status.gate) == (going_id, "ask")
+
+    await answer_the_ask(runtime.engine, status.run, "continue", {"0": "Team"})
+
+    assert (await wait_for_the_end(runtime.engine, going_id)).state == RunState.FINISHED
+    _, ask = await wait_for_the_ask(runtime.engine, waiting_id)
+    assert [question["prompt"] for question in ask["questions"]] == ["Which price?"]
+    # DBOS commits a cancel before the task commits its reason, so the reason is read last.
+    async with get_session(runtime.engine) as session:
+        replaced = await session.get(Run, replaced_id)
+    assert (replaced.state, replaced.failure) == (RunState.CANCELLED, REPLACED_FAILURE)
+    await workflow.cancel(peer)
+
+
+async def test_a_start_that_is_rolled_back_makes_no_run_and_replaces_nothing(runtime, box):
+    workflow = get_workflow("run_peers.ask_peer")
+    peer, going_id = await ask_peer(runtime, box, "getdruks/rollback", questions=["Which plan?"])
+    await wait_for_the_ask(runtime.engine, going_id)
+    waiting_id = await workflow.start({"questions": ["Which tier?"]}, subject=peer)
+
+    with pytest.raises(RuntimeError):
+        async with session_scope(runtime.engine):
+            rolled_back_id = await workflow.start({"questions": ["Which price?"]}, subject=peer)
+            raise RuntimeError
+
+    async with get_session(runtime.engine) as session:
+        waiting = await session.get(Run, waiting_id)
+    assert waiting.state == RunState.SCHEDULED
+    assert not await DBOS.get_workflow_status_async(rolled_back_id)
+    assert not await DBOS.get_workflow_status_async(f"{REPLACE_WAITING_WORKFLOW}:{rolled_back_id}")
+    await workflow.cancel(peer)
+
+
+async def test_a_remove_cancels_the_going_run_and_the_waiting_run_of_the_row(runtime, box):
+    workflow = get_workflow("run_peers.ask_peer")
+    peer, going_id = await ask_peer(runtime, box, "getdruks/remove", questions=["Which plan?"])
+    await wait_for_the_ask(runtime.engine, going_id)
+    waiting_id = await workflow.start({"questions": ["Which tier?"]}, subject=peer)
+    api = FastAPI()
+    loader.load(api)
+    api.dependency_overrides[current_account] = lambda: Account(role=Role.ADMIN)
+
+    async with asgi_client(api) as client:
+        removed = await client.delete(f"/api/run_peers/actions/records/peer/{peer.id}")
+
+    assert waiting_id != going_id
+
+    runs = [await wait_for_the_end(runtime.engine, run_id) for run_id in (going_id, waiting_id)]
+    assert removed.status_code == 204
+    assert [run.state for run in runs] == [RunState.CANCELLED] * 2
+
+
+async def test_a_retry_goes_in_the_line_of_its_row_and_a_start_during_it_waits(runtime, box):
+    tracking = get_workflow("run_peers.track_peer")
+    peer = await add_row(runtime.engine, tracking.subject, repo="getdruks/retry-line")
+    release = asyncio.Event()
+    answers = iter([subprocess.CompletedProcess([], 1, stdout="", stderr="")])
+
+    async def script(command, **kwargs):
+        if answer := next(answers, None):
+            return answer
+        await release.wait()
+        return printing({})
+
+    box.script = AsyncMock(side_effect=script)
+    failed_id = await tracking.start(subject=peer)
+    await wait_for_the_end(runtime.engine, failed_id)
+    async with session_scope(runtime.engine) as session:
+        retry_id = await (await session.get(Run, failed_id)).retry()
+    await wait_for_the_state(runtime.engine, retry_id, RunState.RUNNING)
+
+    waiting_id = await tracking.start(subject=peer)
+    # DBOS reads its queues each second, so a run that does not wait goes within it.
+    await asyncio.sleep(2)
+
+    async with get_session(runtime.engine) as session:
+        waiting = await session.get(Run, waiting_id)
+    assert waiting.state == RunState.SCHEDULED
+    release.set()
+    for run_id in (retry_id, waiting_id):
+        assert (await wait_for_the_end(runtime.engine, run_id)).state == RunState.FINISHED
+
+
+async def test_a_start_in_a_workflow_body_waits_and_replaces_the_waiting_run(runtime, box):
+    workflow = get_workflow("run_peers.ask_peer")
+    peer, going_id = await ask_peer(runtime, box, "getdruks/body", questions=["Which plan?"])
+    await wait_for_the_ask(runtime.engine, going_id)
+    replaced_id = await workflow.start({"questions": ["Which tier?"]}, subject=peer)
+
+    starter_id = await runtime.ask_again.start(subject=peer, questions=["Which price?"])
+
+    await wait_for_the_end(runtime.engine, starter_id)
+    await wait_for_the_end(runtime.engine, replaced_id)
+    async with get_session(runtime.engine) as session:
+        runs = await Run.list_for_subject(
+            session, peer.subject_type, str(peer.id), kind=workflow.kind
+        )
+    assert [run.state for run in runs] == [
+        RunState.SCHEDULED,
+        RunState.CANCELLED,
+        RunState.PARKED,
+    ]
+    await workflow.cancel(peer)
