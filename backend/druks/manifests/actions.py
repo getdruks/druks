@@ -100,16 +100,22 @@ def declare_add(
 ) -> None:
     """Declare on ``router`` the route that adds a row of ``record``. Its body is the key
     of the record and the inputs of each workflow that runs ``onRecordAdd`` on it. An
-    input is required when one of these workflows requires it."""
+    input is required when one of these workflows requires it.
+
+    The add starts one run of each of these workflows on the new row, in the order of
+    the file, with the inputs that the workflow declares. A workflow with an empty
+    ``needs`` gets no run, and the add does not fail. The answer names each run that
+    started, and each workflow that did not start with its empty needs. The row and the
+    runs are one transaction."""
     module = sys.modules[f"{app.package}.manifest"]
     table = getattr(module, record.name).__table__
     key = next((field for field in record.fields if field.key), None)
-    entries = [
-        entry
+    listeners = [
+        workflow
         for workflow in manifest.workflows
         if workflow.record == record.name and workflow.runs.on_record_add
-        for entry in workflow.inputs
     ]
+    entries = [entry for workflow in listeners for entry in workflow.inputs]
     fields = {field.name: field for field in record.fields}
     body = {key.name: (loader.value_type(key, records), ...)} if key else {}
     for entry in entries:
@@ -146,7 +152,7 @@ def declare_add(
 
     async def add(values: body_model, session: SessionDep) -> dict:
         given = values.model_dump()
-        # An input that is no field is checked and not kept.
+        # An input that is no field goes to the runs and is not kept.
         row = {name: value for name, value in given.items() if name in fields}
         row |= await get_link_columns(session, module, table, links, records, row)
         try:
@@ -158,9 +164,22 @@ def declare_add(
                 f"A {record.name} with the key '{given[key.name]}' exists. Give another key.",
             ) from error
         added = await session.get(getattr(module, record.name), row_id)
-        return {"id": added.id, "key": added.key}
+        started = []
+        not_started = []
+        for workflow in listeners:
+            empty = await list_empty_needs(session, module, workflow, records, values, added)
+            if empty:
+                not_started.append({"workflow": workflow.name, "needs": empty})
+            else:
+                listener = app.workflows.get(f"{app.name}.{workflow.name}")
+                # A workflow reads only its own inputs in the body.
+                run_id = await listener.start(given, subject=added)
+                started.append({"workflow": workflow.name, "run": run_id})
+        return {"id": added.id, "key": added.key, "started": started, "not_started": not_started}
 
     add.__doc__ = " ".join(filter(None, [f"Add a {record.name}.", record.description]))
+    if listeners:
+        add.__doc__ += f" The add starts: {', '.join(workflow.name for workflow in listeners)}."
     router.add_api_route(
         f"/records/{models.snake_name(record.name)}/add",
         add,
@@ -329,68 +348,20 @@ def declare_start(
         if any(default is ... for _, default in body.values())
         else Body(default_factory=body_model)
     )
-    links = [
-        declaration
-        for declaration in declarations.values()
-        if declaration.type in records and not declaration.many
-    ]
-
-    async def read_field(
-        session: AsyncSession, owner: schemas.Record, row_id: int, path: list[str]
-    ):
-        # A link holds the id of a linked row, so the read goes on in that row. A listed
-        # record is no column: its rows link back to the row that lists them.
-        for name in path:
-            field = next(field for field in owner.fields if field.name == name)
-            if field.many and field.type in records:
-                listed = getattr(module, field.type).__table__
-                owner_link = listed.c[f"_{models.snake_name(owner.name)}_id"]
-                return (
-                    await session.scalars(select(listed.c.id).where(owner_link == row_id))
-                ).all()
-            table = getattr(module, owner.name).__table__
-            value = await session.scalar(select(table.c[name]).where(table.c.id == row_id))
-            if field.type not in records or not value:
-                return value
-            owner, row_id = records[field.type], value
-        return row_id
 
     async def start_run(
         session: AsyncSession, values: pydantic.BaseModel, row: models.StoredSubject | None
     ) -> str:
-        inputs = values.model_dump()
-        given = values.model_dump(exclude_none=True)
-        linked = {
-            link.name: await get_linked_row_id(session, module, link, records, given[link.name])
-            for link in links
-            if link.name in given
-        }
-        empty = []
-        for need in workflow.needs:
-            first, *rest = need.split(".")
-            if first in schemas.FACTS:
-                continue
-            value = None
-            if first in linked:
-                value = await read_field(
-                    session, records[declarations[first].type], linked[first], rest
-                )
-            elif first in given:
-                value = given[first]
-            elif row and first in field_names:
-                value = await read_field(session, record, row.id, [first, *rest])
-            # False and 0 are values.
-            # ast-grep-ignore: rule-2
-            if value is None or value in ("", []):
-                empty.append(f"'{need}'")
+        empty = await list_empty_needs(session, module, workflow, records, values, row)
         if empty:
+            names = ", ".join(f"'{need}'" for need in empty)
             raise HTTPException(
                 status.HTTP_422_UNPROCESSABLE_CONTENT,
                 f"The workflow '{workflow.name}' cannot start, because these needs are "
-                f"empty: {', '.join(empty)}. Give each a value in the call"
+                f"empty: {names}. Give each a value in the call"
                 f"{' or in the row' if record else ''}, then start the workflow again.",
             )
-        return await started.start(inputs, subject=row)
+        return await started.start(values.model_dump(), subject=row)
 
     if record:
 
@@ -424,6 +395,67 @@ def declare_start(
         operation_id=f"start_{workflow.name.replace('-', '_')}",
         tags=["agent"],
     )
+
+
+async def list_empty_needs(
+    session: AsyncSession,
+    module: ModuleType,
+    workflow: schemas.AppWorkflow | schemas.Workflow,
+    records: dict[str, schemas.Record],
+    values: pydantic.BaseModel,
+    row: models.StoredSubject | None,
+) -> list[str]:
+    """The ``needs`` of ``workflow`` that are empty for a start on ``row`` with the body
+    ``values``. Druks reads each need in the row that a link of the body names, or else
+    in the body, or else in ``row``. A link of the body whose key names no row is a 422.
+    ``module`` holds the tables of the records."""
+    given = values.model_dump(exclude_none=True)
+    record = records[workflow.record] if workflow.record else None
+    fields = record.fields if record else []
+    declarations = {
+        entry.name: schemas.find_declaration(entry, fields) for entry in workflow.inputs
+    }
+    linked = {
+        name: await get_linked_row_id(session, module, declaration, records, given[name])
+        for name, declaration in declarations.items()
+        if declaration.type in records and not declaration.many and name in given
+    }
+
+    async def read_field(owner: schemas.Record, row_id: int, path: list[str]):
+        # A link holds the id of a linked row, so the read goes on in that row. A listed
+        # record is no column: its rows link back to the row that lists them.
+        for name in path:
+            field = next(field for field in owner.fields if field.name == name)
+            if field.many and field.type in records:
+                listed = getattr(module, field.type).__table__
+                owner_link = listed.c[f"_{models.snake_name(owner.name)}_id"]
+                return (
+                    await session.scalars(select(listed.c.id).where(owner_link == row_id))
+                ).all()
+            table = getattr(module, owner.name).__table__
+            value = await session.scalar(select(table.c[name]).where(table.c.id == row_id))
+            if field.type not in records or not value:
+                return value
+            owner, row_id = records[field.type], value
+        return row_id
+
+    empty = []
+    for need in workflow.needs:
+        first, *rest = need.split(".")
+        if first in schemas.FACTS:
+            continue
+        value = None
+        if first in linked:
+            value = await read_field(records[declarations[first].type], linked[first], rest)
+        elif first in given:
+            value = given[first]
+        elif row and any(field.name == first for field in fields):
+            value = await read_field(record, row.id, [first, *rest])
+        # False and 0 are values.
+        # ast-grep-ignore: rule-2
+        if value is None or value in ("", []):
+            empty.append(need)
+    return empty
 
 
 async def get_row(

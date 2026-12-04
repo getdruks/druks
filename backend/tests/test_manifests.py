@@ -710,6 +710,16 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
             "'number'",
         ),
         (
+            "peer-tracker.yaml",
+            lambda manifest: manifest["workflows"][0]["inputs"].append(
+                {"name": "wanted", "type": "Product", "many": True}
+            ),
+            "workflows.0.inputs.1",
+            "The workflow 'compare_peer' runs 'onRecordAdd' and requires the input 'wanted', "
+            "which holds rows of 'Product'. The add takes no rows, so no add can start the "
+            "workflow. Make the input optional, or remove 'onRecordAdd'.",
+        ),
+        (
             "resend.yaml",
             lambda manifest: manifest.update(name="gmail"),
             "name",
