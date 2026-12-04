@@ -335,6 +335,12 @@ class WorkflowStep(Part):
                 "of the person, as workflow.answers. Remove 'outputs', or move them to "
                 "another step.",
             )
+        if self.uses and self.outputs:
+            raise PydanticCustomError(
+                "uses_with_outputs",
+                "The step has 'uses' and 'outputs'. A 'uses' step gives only the outputs "
+                "of its Step file. Remove 'outputs', or move them to another step.",
+            )
         if self.shell and not self.run:
             raise PydanticCustomError(
                 "shell_without_run",

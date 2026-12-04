@@ -33,7 +33,7 @@ def load_installed_apps() -> None:
     import druks.teams.models  # noqa: F401
 
     # druks.workflows imports this module, and the classes of a file are workflows.
-    from druks.manifests.loader import declare_app, declare_service, declare_workflow_file
+    from druks.manifests import loader as manifest_loader
 
     settings = get_settings()
     tables = settings.apps
@@ -85,12 +85,14 @@ def load_installed_apps() -> None:
                     f"'{subject_type}'. A record cannot take that name. Give the record "
                     "another name."
                 )
-        declare_app(manifests[path], step_files)
+        manifest_loader.declare_app(manifests[path], step_files)
     for manifest in manifests.values():
         if manifest.kind == "Workflow":
-            declare_workflow_file(manifest, step_files)
+            manifest_loader.declare_workflow_file(manifest, step_files)
         elif manifest.kind == "Service":
-            declare_service(manifest)
+            manifest_loader.declare_service(manifest)
+        elif manifest.kind == "Step" and manifest.prompt:
+            manifest_loader.declare_step_file(manifest)
     for name, table in tables.items():
         app = registry.app_registry.get(name)
         fields = app.settings_model.model_fields if app and app.settings_model else {}

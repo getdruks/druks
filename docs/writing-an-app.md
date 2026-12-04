@@ -2968,7 +2968,7 @@ First the check decides what one file can decide by itself:
   two inputs, no two outputs and no two `fields` of an input or an output.
 - A step has exactly one of `run`, `instruction`, `ask` and `uses`, or none
   of them when each of its outputs has a `value`. `shell` needs `run`. A step
-  with `ask` has no `outputs`.
+  with `ask` or `uses` has no `outputs`.
 - Each output of a step with `instruction` has a `value`. The agent answers
   only the outputs of the instruction.
 - An instruction has a `prompt`, or `skills` and no `prompt`.
@@ -3000,6 +3000,13 @@ services of the apps that the installation enables and the Service files.
   the app.
 - The `instruction` of a step is an instruction of the file. The `uses` of a
   step is a Step file.
+- No input and no output of a Step file has only a name. Each workflow that
+  uses the file has its own record, so no field gives the type. The `default`
+  of an input fits its type. A Step file with a `prompt` has at most one
+  `markdown` output.
+- Each required input of the Step file of a `uses` step has the name of an
+  input of the workflow, a field of its record or an output of an earlier step.
+  An input is required when it has no `optional` and no `default`.
 - Each entry of `onWorkflowFinished` is a Workflow file or a workflow of the
   same file.
 - The `watches` of a Watcher is a service.
@@ -3242,12 +3249,12 @@ is empty on the first run, and for a workflow with no record. A prompt, a
 name, such as `subject`.
 
 A run goes through the steps of its workflow from the top. Druks runs a `run`
-step, an `instruction` step, an `ask` step and a step with only `value`
-outputs. A step with `uses` fails the run yet, and the failure names the
-step.
+step, an `instruction` step, an `ask` step, a `uses` step and a step with only
+`value` outputs.
 
 A step with `secrets` gives its box the secrets that it lists. Only a step
-with `run` or `instruction` takes `secrets`. A name such as
+with `run` or `instruction` takes `secrets`. A `uses` step gives its box the
+`secrets` of its Step file. A name such as
 `cloudflare.api_token` is a secret field of the card of a service. The box
 holds a placeholder in `CLOUDFLARE_API_TOKEN`: the slug and the field, in upper
 case. The secrets proxy puts in the key only on requests to the host of the
@@ -3379,6 +3386,48 @@ the first, so `enrich` knows what `scout` found. A step that must start fresh
 names another instruction. The call waits for quota as each instruction call
 does.
 
+A `uses` step runs a Step file inside the run, as one step. A Step file holds
+a step that two or more workflows use: a script in `run`, or a `prompt` with
+its `skills`. It brings its own `secrets` and outputs:
+
+```yaml
+# wrangler-deploy-repo.yaml
+apiVersion: druks/v1
+kind: Step
+name: wrangler-deploy-repo
+inputs:
+  - {name: repo, type: repository}
+  - {name: branch, type: text, default: main}
+outputs:
+  - {name: url, type: text}
+secrets: [resend.api_key]
+run: |
+  ...
+
+# in an App file
+steps:
+  - name: publish
+    uses: wrangler-deploy-repo
+```
+
+A Step file reads only its inputs, so it runs the same in each workflow that
+uses it. Each input takes the value with its name: a value of the run, or
+else a field of the record. An input with no value takes its `default`. A
+required input with no value fails the run, and so does a value that does not
+fit the input. The failure names the input. To skip the step instead, put
+`needs` on the `uses` step. The
+script reads `{"record": null, "workflow": {...}}` on stdin, and a prompt
+reads `workflow.<name>`. `workflow` holds the inputs, `started_at` and
+`since`. Until Druks checks out a repository for a step, a `repository` input
+holds the name of the repository as a text.
+
+Druks checks the answer against the outputs of the Step file. An answer goes
+where the answer of a script goes: to the field with its name, or else it
+stays in the run. A Step file with a `prompt` is one instruction call, as an
+`instruction` step is, and its instruction has the name of the file. When two
+`uses` steps of a run name one such file, the second call goes on in the agent
+session of the first.
+
 An `ask` step asks a person and waits:
 
 ```yaml
@@ -3411,7 +3460,8 @@ instead, put `needs` on the `ask` step: a skipped step does not end the run.
 Each step is one checkpoint of the run, `<kind>.step.<name>`. An `ask` step is
 the checkpoint `<kind>.step.<name>.read`, and the run then waits on the gate
 `ask`. An `instruction`
-step is three: `<kind>.step.<name>.read` holds what the step read and whether
+step, and a `uses` step on a Step file with a `prompt`, is three:
+`<kind>.step.<name>.read` holds what the step read and whether
 its `needs` skipped it, `<kind>.step.<name>` holds the answer of the agent, and
 `<kind>.step.<name>.write` holds what the step wrote. A recovered run
 does not run a finished step again, and a step that the run skipped stays
