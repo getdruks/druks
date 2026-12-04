@@ -47,15 +47,6 @@ def get_routes(app: type[App], manifest: schemas.App) -> APIRouter:
             for field in record.fields
         )
     }
-
-    def lists_a_sign_in(record: schemas.Record) -> bool:
-        # The check refuses a circle of lists, so the walk ends.
-        return any(
-            field.type in signed_in or lists_a_sign_in(records[field.type])
-            for field in record.fields
-            if field.many and field.type in records
-        )
-
     for record in manifest.records:
         if record.name in signed_in:
             continue
@@ -70,7 +61,7 @@ def get_routes(app: type[App], manifest: schemas.App) -> APIRouter:
         ]
         if editable:
             declare_edit(router, app, record, editable, manifest, records)
-        if record.name in subjects and not lists_a_sign_in(record):
+        if record.name in subjects and not schemas.holds_a_sign_in(record, records):
             declare_remove(router, app, record, manifest, records)
     for workflow in manifest.workflows:
         if workflow.runs.on_demand and workflow.record not in signed_in:

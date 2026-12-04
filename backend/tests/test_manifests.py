@@ -360,6 +360,12 @@ def fields(manifest):
         ),
         (
             "osv-scan-dependencies.yaml",
+            lambda manifest: manifest["runs"].update(onSchedule="0 9 * * *"),
+            "",
+            "The workflow runs 'onSchedule', and a Workflow file belongs to no app",
+        ),
+        (
+            "osv-scan-dependencies.yaml",
             lambda manifest: manifest["steps"].append({"name": "approve", "ask": ["scan"]}),
             "",
             "a Workflow file has no record to show the question on",
@@ -469,6 +475,23 @@ def test_the_check_refuses_a_broken_copy_with_its_file_and_key(tmp_path, name, c
 
 def runs(manifest):
     return manifest["workflows"][0]["runs"]
+
+
+OPTIONAL_WANTED = {"name": "wanted", "type": "text", "optional": True}
+
+
+def schedule(manifest, record=None, **parts):
+    """Give the app the workflow ``check_daily``, which runs on a cron, on ``record`` or
+    on no record."""
+    workflow = {
+        "name": "check_daily",
+        "runs": {"onSchedule": "0 9 * * *"},
+        "steps": [{"name": "check", "run": "true"}],
+        **parts,
+    }
+    if record:
+        workflow["record"] = record
+    manifest["workflows"].append(workflow)
 
 
 def listen_to(manifest, on_event):
@@ -646,8 +669,8 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
         ),
         (
             "peer-tracker.yaml",
-            lambda manifest: manifest["workflows"][0]["needs"].append("brief.goal"),
-            "workflows.0.needs",
+            lambda manifest: manifest["workflows"][1].update(needs=["brief.goal"]),
+            "workflows.1.needs",
             "'brief.goal' names a value that no input and no field gives",
         ),
         (
@@ -763,6 +786,49 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
             "The workflow 'compare_peer' runs 'onRecordAdd' and requires the input 'wanted', "
             "which holds rows of 'Product'. The add takes no rows, so no add can start the "
             "workflow. Make the input optional, or remove 'onRecordAdd'.",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: schedule(manifest, inputs=[{"name": "wanted", "type": "text"}]),
+            "workflows.3.inputs.0",
+            "The workflow 'check_daily' runs 'onSchedule' and requires the input 'wanted'. A "
+            "tick gives no inputs, so no tick can start the workflow. Make the input optional, "
+            "or remove 'onSchedule'.",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: schedule(
+                manifest, "Product", needs=["wanted"], inputs=[OPTIONAL_WANTED]
+            ),
+            "workflows.3.needs",
+            "The workflow 'check_daily' runs 'onSchedule' and needs 'wanted' from the input "
+            "'wanted', which is no field of 'Product'. A tick gives no inputs, so the need is "
+            "always empty, and no tick starts the workflow. Need a field of the record, or "
+            "remove the need.",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: schedule(manifest, needs=["wanted"], inputs=[OPTIONAL_WANTED]),
+            "workflows.3.needs",
+            "The workflow 'check_daily' runs 'onSchedule' and needs 'wanted' from the input "
+            "'wanted'. A tick gives no inputs",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: (
+                manifest["workflows"][0]["inputs"].append(OPTIONAL_WANTED),
+                manifest["workflows"][0]["needs"].append("wanted"),
+            ),
+            "workflows.0.needs",
+            "The workflow 'compare_peer' runs 'onRecordChange' and needs 'wanted' from the "
+            "input 'wanted', which is no field of 'Peer'. A change gives no inputs",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: schedule(manifest, "Peer"),
+            "workflows.3.runs.onSchedule",
+            "The workflow 'check_daily' runs 'onSchedule' with a cron, and the rows of 'Peer' "
+            "hold a sign-in.",
         ),
         (
             "resend.yaml",
@@ -1101,6 +1167,11 @@ def give_an_input_an_empty_default(manifest):
     inputs(manifest).append({"name": "note", "type": "text", "optional": True, "default": None})
 
 
+def check_each_product_at_nine(manifest):
+    """A tick fills a need on a fact, on a field, and on an input named like a field."""
+    schedule(manifest, "Product", needs=["since", "profile"], inputs=[{"name": "profile"}])
+
+
 @pytest.mark.parametrize(
     "change",
     [
@@ -1117,6 +1188,7 @@ def give_an_input_an_empty_default(manifest):
         give_a_time_input_a_default,
         give_an_input_an_empty_default,
         list_features,
+        check_each_product_at_nine,
     ],
 )
 def test_the_check_accepts_each_shape_of_the_format(tmp_path, change):
