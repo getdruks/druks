@@ -25,7 +25,15 @@ from druks.chat.models import Conversation, Message
 from druks.database import configure_session, get_session, session_scope
 from druks.durable import AgentCall, Run, RunState, WorkflowError
 from druks.durable.constants import REPLACE_WAITING_WORKFLOW, REPLACED_FAILURE
-from druks.durable.engine import configure_engine, get_dbos_client, init_dbos, launch, shutdown
+from druks.durable.engine import (
+    apply_schedules,
+    configure_engine,
+    get_dbos_client,
+    init_dbos,
+    launch,
+    shutdown,
+    trigger_schedule,
+)
 from druks.durable.enums import AgentCallStatus
 from druks.durable.models import Artifact
 from druks.durable.reads import get_subject_response
@@ -43,10 +51,11 @@ from druks.settings import Settings, configure_settings, get_settings
 from druks.skills.datastructures import InstalledSkill
 from druks.skills.models import Skill, SkillCollection
 from druks.testing import asgi_client, init_db, worker_name
+from druks.user_settings.models import SettingsOverride
 from druks.workflows import Workflow, _fail_replay, _make_step
 from fastapi import FastAPI
 from pydantic import ValidationError, create_model
-from sqlalchemy import NullPool, create_engine, insert, select, update
+from sqlalchemy import NullPool, create_engine, delete, insert, select, update
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.orm import Session
 
@@ -428,6 +437,47 @@ workflows:
           - {name: rivals, optional: true}
 """
 
+# Each tick starts a run on each row of the record, so no other test adds a Contender. The
+# cron never fires during the tests: a test fires a tick with trigger_schedule.
+SCHEDULE_APP_FILE = """
+apiVersion: druks/v1
+kind: App
+name: watch_contenders
+records:
+  - name: Market
+    fields:
+      - {name: name, type: text, key: true}
+      - {name: profile, type: text}
+  - name: Contender
+    fields:
+      - {name: repo, type: text, key: true}
+      - {name: stars, type: number}
+      - {name: market, type: Market}
+      - {name: due, type: time}
+workflows:
+  - name: check_contender
+    record: Contender
+    runs:
+      onSchedule: "0 0 1 1 *"
+    needs: [market.profile]
+    inputs:
+      - {name: stars}
+      - {name: note, type: text, optional: true, default: Hello}
+    steps:
+      - {name: check, run: check}
+  - name: remind_contender
+    record: Contender
+    runs:
+      onSchedule: due
+    steps:
+      - {name: remind, run: remind}
+  - name: sum_up_week
+    runs:
+      onSchedule: "0 0 1 1 *"
+    steps:
+      - {name: sum, run: sum}
+"""
+
 
 @pytest.fixture(scope="module", autouse=True)
 async def runtime(tmp_path_factory):
@@ -453,6 +503,7 @@ async def runtime(tmp_path_factory):
     (data_dir / "manifests" / "check-any-peer.yaml").write_text(USES_WORKFLOW_FILE)
     (data_dir / "manifests" / "act-as-me.yaml").write_text(SIGN_IN_WORKFLOW_FILE)
     (data_dir / "manifests" / "track-brands.yaml").write_text(CHANGE_APP_FILE)
+    (data_dir / "manifests" / "watch-contenders.yaml").write_text(SCHEDULE_APP_FILE)
     shutil.copy(Path(__file__).parent / "vendor-review.yaml", data_dir / "manifests")
     shutil.copy(Path(__file__).parent / "resend.yaml", data_dir / "manifests")
     configure_settings(Settings(database_url=URL, data_dir=data_dir))  # pyright: ignore[reportCallIssue]
@@ -2719,3 +2770,164 @@ async def test_an_edit_whose_start_is_refused_changes_no_field_and_starts_no_run
             await session.scalar(select(brands.c.profile).where(brands.c.id == brand.id)) == "Old"
         )
     assert await list_runs(runtime, "compare_rival", rival) == []
+
+
+@pytest.fixture
+async def contenders(runtime):
+    """The workflow ``check_contender``, on a record with no row yet."""
+    workflow = get_workflow("watch_contenders.check_contender")
+    async with get_session(runtime.engine) as session:
+        await session.execute(delete(workflow.subject.__table__))
+        await session.commit()
+    return workflow
+
+
+async def add_contender(runtime, repo, *, profile):
+    """Add a Contender with 5 stars in a Market of its own, whose profile is ``profile``."""
+    workflow = get_workflow("watch_contenders.check_contender")
+    market_model = sys.modules[workflow.__module__].Market
+    market = await add_row(runtime.engine, market_model, name=repo, profile=profile)
+    return await add_row(runtime.engine, workflow.subject, repo=repo, stars=5, market=market.id)
+
+
+async def tick(kind):
+    """Fire one tick of the cron of ``kind`` now, and give the result of the tick once it
+    ended."""
+    tick_id = await trigger_schedule(kind)
+    await (await DBOS.retrieve_workflow_async(tick_id)).get_result()
+    return await DBOS.get_event_async(tick_id, "tick", timeout_seconds=0)
+
+
+async def get_default_account_id(engine):
+    async with get_session(engine) as session:
+        return await session.scalar(select(Account.id).where(Account.is_default))
+
+
+async def test_a_tick_starts_a_run_on_each_row_whose_needs_are_full_as_the_default_account(
+    runtime, box, contenders
+):
+    box.script = AsyncMock(return_value=printing({}))
+    first = await add_contender(runtime, "getdruks/first", profile="Tools")
+    empty = await add_contender(runtime, "getdruks/empty", profile=None)
+    last = await add_contender(runtime, "getdruks/last", profile="Apps")
+
+    result = await tick(contenders.kind)
+
+    runs = [await wait_for_the_end(runtime.engine, entry["run"]) for entry in result["started"]]
+    assert [(entry["id"], entry["key"]) for entry in result["started"]] == [
+        (first.id, "getdruks/first"),
+        (last.id, "getdruks/last"),
+    ]
+    assert result["not_started"] == [
+        {"id": empty.id, "key": "getdruks/empty", "needs": ["market.profile"]}
+    ]
+    default_account_id = await get_default_account_id(runtime.engine)
+    assert [(run.state, run.account_id) for run in runs] == [
+        (RunState.FINISHED, default_account_id)
+    ] * 2
+    # A tick gives no inputs: an input named like a field reads the row, and a default
+    # fills no input.
+    read = [
+        json.loads(call.kwargs["stdin"])["workflow"]
+        for call in box.script.await_args_list
+        if call.args[0][2] == "check"
+    ]
+    assert [(values["stars"], values["note"]) for values in read] == [(5, None)] * 2
+
+
+async def test_a_tick_on_a_row_with_a_going_run_waits_and_replaces_the_waiting_run(
+    runtime, box, contenders
+):
+    release = asyncio.Event()
+
+    async def script(command, **kwargs):
+        await release.wait()
+        return printing({})
+
+    box.script = AsyncMock(side_effect=script)
+    row = await add_contender(runtime, "getdruks/going", profile="Tools")
+    going_id = await contenders.start(subject=row)
+    await wait_for_the_state(runtime.engine, going_id, RunState.RUNNING)
+
+    [first_tick] = (await tick(contenders.kind))["started"]
+    mine_id = await contenders.start({"note": "Mine"}, subject=row)
+    [second_tick] = (await tick(contenders.kind))["started"]
+
+    for run_id in (mine_id, second_tick["run"]):
+        task = await DBOS.retrieve_workflow_async(f"{REPLACE_WAITING_WORKFLOW}:{run_id}")
+        await task.get_result()
+    async with get_session(runtime.engine) as session:
+        replaced = [await session.get(Run, run_id) for run_id in (first_tick["run"], mine_id)]
+    assert [(run.state, run.failure) for run in replaced] == [
+        (RunState.CANCELLED, REPLACED_FAILURE)
+    ] * 2
+    release.set()
+    for run_id in (going_id, second_tick["run"]):
+        assert (await wait_for_the_end(runtime.engine, run_id)).state == RunState.FINISHED
+
+
+async def test_a_replay_of_a_tick_starts_no_run_again_also_after_a_row_was_removed(
+    runtime, box, contenders
+):
+    box.script = AsyncMock(return_value=printing({}))
+    removed = await add_contender(runtime, "getdruks/removed", profile="Tools")
+    kept = await add_contender(runtime, "getdruks/kept", profile="Tools")
+    tick_id = await trigger_schedule(contenders.kind)
+    await (await DBOS.retrieve_workflow_async(tick_id)).get_result()
+    async with asgi_client(track_api()) as client:
+        deleted = await client.delete(
+            f"/api/watch_contenders/actions/records/contender/{removed.id}"
+        )
+    assert deleted.status_code == 200
+
+    # A fork from past the last step runs the body again on its recorded steps, as a
+    # recovery after a restart does.
+    replayed = await DBOS.fork_workflow_async(tick_id, 1000)
+    await replayed.get_result()
+
+    async with get_session(runtime.engine) as session:
+        runs = await Run.list_for_subject(
+            session, kept.subject_type, str(kept.id), kind=contenders.kind
+        )
+    assert len(runs) == 1
+
+
+async def test_a_tick_of_a_record_with_no_row_starts_nothing(runtime, contenders):
+    assert await tick(contenders.kind) == {"started": [], "not_started": []}
+
+
+async def test_a_tick_of_a_workflow_with_no_record_is_one_run_as_the_default_account(runtime, box):
+    box.script = AsyncMock(return_value=printing({}))
+
+    tick_id = await trigger_schedule("watch_contenders.sum_up_week")
+
+    run = await wait_for_the_end(runtime.engine, tick_id)
+    default_account_id = await get_default_account_id(runtime.engine)
+    assert (run.state, run.account_id) == (RunState.FINISHED, default_account_id)
+
+
+async def test_the_cron_of_a_file_is_a_schedule_that_an_override_changes_and_pauses(runtime):
+    kind = "watch_contenders.check_contender"
+    assert (await DBOS.get_schedule_async(kind))["schedule"] == "0 0 1 1 *"
+    assert not await DBOS.get_schedule_async("watch_contenders.remind_contender")
+
+    async with session_scope(runtime.engine) as session:
+        await SettingsOverride.set_workflow_setting(
+            session, kind=kind, field="schedule", value="0 0 2 1 *"
+        )
+        await SettingsOverride.set_workflow_setting(
+            session, kind=kind, field="schedule_enabled", value=False
+        )
+    async with session_scope(runtime.engine) as session:
+        await apply_schedules(session)
+
+    schedule = await DBOS.get_schedule_async(kind)
+    assert (schedule["schedule"], schedule["status"]) == ("0 0 2 1 *", "PAUSED")
+    async with session_scope(runtime.engine) as session:
+        await SettingsOverride.set_workflow_setting(
+            session, kind=kind, field="schedule", value=None
+        )
+        await SettingsOverride.set_workflow_setting(
+            session, kind=kind, field="schedule_enabled", value=None
+        )
+        await apply_schedules(session)

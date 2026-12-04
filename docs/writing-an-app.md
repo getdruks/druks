@@ -2979,6 +2979,9 @@ First the check decides what one file can decide by itself:
 - A Workflow file has no record, so it has no `onRecordAdd` and no `ask`
   step. An `ask` step shows its question on a record, so the check also
   refuses one in a workflow of an App file with no `record`.
+- A Workflow file has no `onSchedule`. It belongs to no app, so its runs
+  would start as the default account for each person, and no screen lists or
+  pauses its schedule. Move the workflow into an App file.
 - The `name` of a Step, Workflow or Watcher file is at least three lowercase
   words with hyphens between them, such as `wrangler-deploy-repo`. The `name`
   of a Service file is a slug, such as `resend`. The `name` of an App file is
@@ -3057,9 +3060,21 @@ services of the apps that the installation enables and the Service files.
   `onRecordChange` is that record, or a record that it links to: it has a
   field typed with the entry, or a `many` field that lists it. No change of
   another record reaches a row of the workflow.
-- A workflow that runs `onRecordChange` does not require an input that is no
-  field of its record. A change gives no inputs, so no change can start that
-  workflow. Make the input `optional`.
+- A workflow that runs `onRecordChange`, or `onSchedule` with a cron, does not
+  require an input that is no field of its record. A change and a tick give no
+  inputs, so neither can start that workflow. Make the input `optional`. The
+  rule holds also for an input with a `default`, because a `default` fills only
+  the start action.
+- A workflow that runs `onRecordChange`, or `onSchedule` with a cron, has no
+  name in `needs` that reads an input that is no field of its record. A change
+  and a tick give no inputs, so the need is always empty, and neither starts
+  the workflow. The rule holds also when the workflow runs `onDemand`. A need
+  on `started_at` or `since` stays.
+- A workflow on a record whose rows hold a sign-in has no cron in
+  `onSchedule`. A row holds a sign-in when a field of its record is typed with
+  a service, or when it lists rows that hold one. A tick starts its runs as the
+  default account, and a run on a sign-in must be the run of the person who
+  signed in.
 - An input with only a name has the name of a field of the record. An input
   or an output does not take the name `started_at`, `since` or `answers`,
   because Druks gives each run a value of that name. No input and output of a
@@ -3737,6 +3752,44 @@ Know three things when you write `onRecordChange`:
 - The rows that a step saves in a `many` field change the row that holds the
   field, not themselves. A workflow on the listed record starts for them when
   it names the record of the owner in `onRecordChange`.
+
+### A start by a schedule
+
+A cron in `onSchedule`, such as `"0 9 * * *"`, starts the workflow at each
+tick. Druks reads the cron in the timezone of the installation, as the cron of
+a Python workflow. A workflow on a record starts a run on each row of the
+record, in the order of the ids. A workflow with no record runs once at each
+tick. The runs start as the default account. The name of a `time` field in
+`onSchedule` starts nothing yet.
+
+A tick gives no inputs. An input named like a field reads the field, and an
+optional input is empty, also when it has a `default`. Druks reads the `needs`
+of the workflow for each row, as the start action does. A row with an empty
+need gets no run, and the tick goes on. The tick reads the rows and starts
+their runs in one transaction, so a tick that fails starts no run. A replay of
+the tick starts no run again. When Druks stops right after that transaction
+commits and before DBOS records it, the replay starts each run again, and the
+new run waits behind the first.
+
+The workflow shows on the Schedules page and in the settings of its app, with
+the cron of the file as its default. An operator changes the cron or pauses it
+there, as for a Python workflow. Run now starts a tick at once. For each tick of
+a workflow on a record, the Schedules page shows the number of rows that the
+tick started and did not start. It names each row that the newest tick did not
+start, with its empty needs. A tick that failed shows no numbers, and its reason
+is in the log.
+
+Know four things when you write a cron in `onSchedule`:
+
+- A tick starts a run on each row of the record. 200 Peers are 200 runs at each
+  tick, and Druks has no limit for it. Run now does the same, and each person
+  who can use the app can press it.
+- A start by a tick takes the place of the run that waits on the row, also a
+  run that a person started with inputs. Druks cancels that run with the reason
+  "A newer run replaced this run."
+- A row whose `needs` are empty gets no run at the tick. Only the Schedules page
+  names it.
+- A row starts at each tick, also when its repository has no new commit.
 
 ### Python code of an App file
 

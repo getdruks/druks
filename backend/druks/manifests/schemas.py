@@ -430,6 +430,23 @@ def list_typed_values(workflow, records, instructions, step_files) -> list[Entry
     return [giver for giver in givers if giver.is_typed]
 
 
+def holds_a_sign_in(record: "Record", records: dict[str, "Record"]) -> bool:
+    """Whether a row of ``record`` holds a sign-in: in a field typed with a service, or in
+    a row that it lists, at any depth. The walk visits each record once, so it ends also
+    for a file whose records list each other in a circle, which the check refuses."""
+    reached = {record.name}
+    walk = [record]
+    for current in walk:
+        for field in current.fields:
+            if field.type in records:
+                if field.many and field.type not in reached:
+                    reached.add(field.type)
+                    walk.append(records[field.type])
+            elif field.type and field.type not in TYPES:
+                return True
+    return False
+
+
 def find_declaration(entry: Entry, givers: list[Entry]) -> Entry | None:
     """The part that gives the type of ``entry``: the entry itself when it is typed,
     or else the first of ``givers`` with its name. An entry with only a name takes its
@@ -551,6 +568,18 @@ class Workflow(Manifest):
                 "The workflow runs 'onRecordChange', and a Workflow file has no record. "
                 "Remove 'onRecordChange', or move the workflow into the App file that "
                 "owns the record.",
+            )
+        return self
+
+    @model_validator(mode="after")
+    def refuse_a_schedule(self) -> "Workflow":
+        if self.runs.on_schedule:
+            raise PydanticCustomError(
+                "on_schedule_in_workflow_file",
+                "The workflow runs 'onSchedule', and a Workflow file belongs to no app. "
+                "Its runs would start as the default account for each person, and no "
+                "screen lists or pauses its schedule. Remove 'onSchedule', or move the "
+                "workflow into an App file.",
             )
         return self
 
