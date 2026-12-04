@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 import psycopg
 import pytest
-from conftest import connect_provider, make_agent_result, snapshot_apps
+from conftest import connect_provider, connect_service, make_agent_result, snapshot_apps
 from dbos import DBOS
 from druks import doctor
 from druks.accounts.context import current_account_id, current_conversation_id
@@ -32,7 +32,7 @@ from druks.harnesses.providers import AnthropicProvider
 from druks.manifests import actions
 from druks.models import Base
 from druks.notifications.services import get_rendered_ask, validate_in_app_answer
-from druks.registry import app_registry, get_instruction, get_workflow
+from druks.registry import app_registry, get_instruction, get_workflow, service_registry
 from druks.sandbox.host import Host
 from druks.settings import Settings, configure_settings, get_settings
 from druks.skills.datastructures import InstalledSkill
@@ -232,6 +232,10 @@ workflows:
     record: Peer
     steps:
       - {name: audit, instruction: audit_unready}
+  - name: audit_peer_with_resend
+    record: Peer
+    steps:
+      - {name: audit, instruction: audit, secrets: [resend.api_key]}
   - name: research_peer
     record: Peer
     runs:
@@ -289,6 +293,17 @@ outputs:
 steps:
   - {name: pick, instruction: suggest}
 """
+SIGN_IN_WORKFLOW_FILE = """
+apiVersion: druks/v1
+kind: Workflow
+name: act-as-me
+runs:
+  onDemand: true
+inputs:
+  - {name: me, type: linear, optional: true}
+steps:
+  - {name: act, run: "true", secrets: [me]}
+"""
 STEP_FILE = """
 apiVersion: druks/v1
 kind: Step
@@ -303,6 +318,7 @@ async def runtime(tmp_path_factory):
     and one row of its record."""
     original_settings = get_settings()
     apps = dict(app_registry._items)
+    services = dict(service_registry._items)
     restore_apps = snapshot_apps()
     tables = set(Base.metadata.tables)
     admin = psycopg.connect(f"{PG_BASE}/postgres", autocommit=True)
@@ -316,7 +332,9 @@ async def runtime(tmp_path_factory):
     (data_dir / "manifests" / "count-open-peers.yaml").write_text(WORKFLOW_FILE)
     (data_dir / "manifests" / "name-a-peer.yaml").write_text(INSTRUCTION_WORKFLOW_FILE)
     (data_dir / "manifests" / "check-a-peer.yaml").write_text(STEP_FILE)
+    (data_dir / "manifests" / "act-as-me.yaml").write_text(SIGN_IN_WORKFLOW_FILE)
     shutil.copy(Path(__file__).parent / "vendor-review.yaml", data_dir / "manifests")
+    shutil.copy(Path(__file__).parent / "resend.yaml", data_dir / "manifests")
     configure_settings(Settings(database_url=URL, data_dir=data_dir))  # pyright: ignore[reportCallIssue]
     loader.load_installed_apps()
     workflow = get_workflow("run_peers.score_peer")
@@ -371,6 +389,8 @@ async def runtime(tmp_path_factory):
         configure_settings(original_settings)
         app_registry._items.clear()
         app_registry._items.update(apps)
+        service_registry._items.clear()
+        service_registry._items.update(services)
         restore_apps()
         for name in set(Base.metadata.tables) - tables:
             Base.metadata.remove(Base.metadata.tables[name])
@@ -406,11 +426,13 @@ async def wait_for_the_end(engine, run_id):
 def box(monkeypatch):
     """The fake boxes of a run. A test gives it what its scripts, as ``script``, and its
     agent answer. Each box that a run asks for is a new one, ``host-1`` and up. ``log``
-    holds when each box started, ran an agent and was released."""
-    host = SimpleNamespace(log=[])
+    holds when each box started, ran an agent and was released. ``secrets`` holds the
+    entries that each box started with."""
+    host = SimpleNamespace(log=[], secrets=[])
 
     @asynccontextmanager
-    async def ephemeral(self, *, idempotency_key=None, **_kwargs):
+    async def ephemeral(self, *, idempotency_key=None, secrets=None, **_kwargs):
+        host.secrets.append(secrets)
         opened = sum(event == "start" for event, _ in host.log)
         record = SimpleNamespace(id=f"host-{opened + 1}", ssh_username="root")
         each = Host(record=record)  # type: ignore[arg-type]
@@ -1328,6 +1350,93 @@ async def test_a_listed_skill_that_is_disabled_or_not_added_fails_the_step_befor
     assert run.state == RunState.FAILED
     assert "not added or are disabled: gamma, delta." in run.failure
     assert "Settings → Skills" in run.failure
+    assert box.log == []
+
+
+@pytest.fixture
+async def resend_card(runtime):
+    """The card of the Service file resend with a pasted key, for one test."""
+    async with session_scope(runtime.engine):
+        await connect_service("resend", identity={}, secrets={"api_key": "re-key"})
+    yield
+    async with session_scope(runtime.engine) as session:
+        await service_registry.get("resend").disconnect(session)
+
+
+async def test_a_run_step_gets_the_secrets_that_it_lists_and_never_the_key(
+    runtime, box, resend_card
+):
+    shortlist = get_workflow("vendor_review.shortlist")
+    buyer = await add_row(runtime.engine, shortlist.subject, name="globex")
+    box.script = AsyncMock(return_value=printing({"plans": []}))
+
+    run = await wait_for_the_end(runtime.engine, await shortlist.start(subject=buyer))
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    [secrets] = box.secrets
+    entry = secrets["resend_api_key"]
+    assert (entry.auth_variable, entry.host) == ("RESEND_API_KEY", "api.resend.com")
+    assert "re-key" not in repr(secrets)
+
+
+async def test_an_instruction_step_gives_its_secrets_to_the_box_of_the_agent(
+    runtime, box, resend_card
+):
+    box.run_agent = AsyncMock(
+        return_value=make_agent_result({"verdict": "fine"}, agent="run_peers.audit")
+    )
+    audit = get_workflow("run_peers.audit_peer_with_resend")
+
+    run = await wait_for_the_end(runtime.engine, await audit.start({}, subject=runtime.peer))
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    [secrets] = box.secrets
+    assert secrets["resend_api_key"].auth_variable == "RESEND_API_KEY"
+
+
+async def test_a_step_whose_card_is_not_filled_fails_before_a_box_and_names_the_service(
+    runtime, box
+):
+    shortlist = get_workflow("vendor_review.shortlist")
+    buyer = await add_row(runtime.engine, shortlist.subject, name="initech")
+
+    run = await wait_for_the_end(runtime.engine, await shortlist.start(subject=buyer))
+
+    assert (run.state, run.failure) == (
+        RunState.FAILED,
+        "resend is not connected. Connect it in Settings → Connections → Services.",
+    )
+    assert box.log == []
+
+
+async def test_a_step_of_a_service_that_configuration_turns_off_fails_before_a_box(runtime, box):
+    shortlist = get_workflow("vendor_review.shortlist")
+    buyer = await add_row(runtime.engine, shortlist.subject, name="umbrella")
+    settings = get_settings()
+    configure_settings(settings.model_copy(update={"services": {"resend": {"enabled": False}}}))
+    try:
+        run = await wait_for_the_end(runtime.engine, await shortlist.start(subject=buyer))
+    finally:
+        configure_settings(settings)
+
+    assert (run.state, run.failure) == (
+        RunState.FAILED,
+        "Configuration disables resend. Remove [services.resend].",
+    )
+    assert box.log == []
+
+
+async def test_a_step_that_lists_a_sign_in_fails_before_a_box(runtime, box):
+    act = get_workflow("act-as-me")
+
+    run = await wait_for_the_end(runtime.engine, await act.start({}, subject=None))
+
+    assert (run.state, run.failure) == (
+        RunState.FAILED,
+        "The step 'act' of the workflow 'act-as-me' did not run. Druks cannot give a "
+        "sign-in to a box yet: me. Name a secret field of a service, such as "
+        "cloudflare.api_token.",
+    )
     assert box.log == []
 
 
