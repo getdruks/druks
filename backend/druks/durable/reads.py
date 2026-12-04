@@ -120,15 +120,15 @@ async def get_subject_response(
     summary: SubjectSummary,
     kinds: Sequence[str],
 ) -> SubjectResponse:
-    # list_for_subject is newest-first. runs[0] is the driving run that the status
-    # reads: the same row that get_latest_for_subject returns, with its calls already
-    # eager-loaded here.
     runs = await Run.list_for_subject(
         session, subject_type, subject_id, kinds=kinds, include_calls=True
     )
+    driving_runs = await Run.get_latest_for_subjects(
+        session, [(subject_type, subject_id)], kinds=kinds
+    )
     return SubjectResponse(
         summary=summary,
-        status=await _status(runs[0] if runs else None),
+        status=await _status(driving_runs.get((subject_type, subject_id))),
         timeline=await _timeline(runs),
     )
 
