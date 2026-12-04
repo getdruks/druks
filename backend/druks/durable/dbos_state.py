@@ -24,6 +24,7 @@ workflow_status = sa.Table(
     sa.Column("attributes", JSONB),
     sa.Column("queue_name", sa.String),
     sa.Column("deduplication_id", sa.String),
+    sa.Column("queue_partition_key", sa.String),
     sa.Column("forked_from", sa.String),
 )
 
@@ -53,6 +54,22 @@ def subject_filter(
             subject_workflow.c.workflow_uuid == run_id,
             subject_workflow.c.attributes["subject_type"].as_string() == subject_type,
             subject_workflow.c.attributes["subject_id"].as_string() == subject_id,
+        )
+        .exists()
+    )
+
+
+def goes_in_line(run_id: sa.ColumnElement) -> sa.ColumnElement:
+    # "This run goes in its line." A run in a line speaks for its subject while it goes,
+    # also when a newer run waits behind it or a newer run was replaced. A run with no
+    # partition key is in no line.
+    going = workflow_status.alias()
+    return (
+        sa.select(going.c.workflow_uuid)
+        .where(
+            going.c.workflow_uuid == run_id,
+            going.c.queue_partition_key.is_not(None),
+            going.c.status == "PENDING",
         )
         .exists()
     )
