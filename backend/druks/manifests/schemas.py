@@ -340,6 +340,12 @@ class WorkflowStep(Part):
                 "shell_without_run",
                 "The step has 'shell' and no 'run'. Add 'run', or remove 'shell'.",
             )
+        if self.secrets and not (self.run or self.instruction):
+            raise PydanticCustomError(
+                "secrets_without_box",
+                "The step has 'secrets' and no box of its own. Only a step with 'run' or "
+                "'instruction' takes 'secrets'. Remove 'secrets'.",
+            )
         return self
 
 
@@ -570,7 +576,7 @@ class Step(Manifest):
         return self
 
 
-class ServiceSecret(Part):
+class CardField(Part):
     name: Slug
     label: str | None = None
     help: str | None = None
@@ -578,13 +584,13 @@ class ServiceSecret(Part):
     @field_validator("name")
     @classmethod
     def refuse_a_name_of_a_model(cls, name: str) -> str:
-        # Each secret is one field of the Settings model of the service.
+        # Each secret and each fact is one field of the Settings model of the service.
         try:
             create_model("Settings", **{name: (SecretStr, ...)})
         except (TypeError, ValueError) as error:
             raise PydanticCustomError(
-                "secret_name",
-                "A pydantic model cannot take '{name}' as a field. Give the secret another name.",
+                "card_field_name",
+                "A pydantic model cannot take '{name}' as a field. Give it another name.",
                 {"name": name},
             ) from error
         return name
@@ -595,17 +601,24 @@ class Service(Manifest):
     name: Slug
     description: str | None = None
     host: str
-    secrets: Annotated[list[ServiceSecret], AfterValidator(refuse_a_name_twice)]
+    secrets: Annotated[list[CardField], AfterValidator(refuse_a_name_twice)]
+    # The fields of the card that are not secrets, such as the id of an account.
+    facts: Annotated[list[CardField], AfterValidator(refuse_a_name_twice)] = []
 
     @field_validator("secrets")
     @classmethod
-    def refuse_no_secret(cls, secrets: list[ServiceSecret]) -> list[ServiceSecret]:
+    def refuse_no_secret(cls, secrets: list[CardField]) -> list[CardField]:
         if secrets:
             return secrets
         raise PydanticCustomError(
             "no_secret",
             "A Service file has no secret, so its card has nothing to paste. Add a secret.",
         )
+
+    @model_validator(mode="after")
+    def refuse_a_name_in_both_lists(self) -> "Service":
+        refuse_a_name_twice([*self.secrets, *self.facts])
+        return self
 
 
 class WatcherRuns(Part):

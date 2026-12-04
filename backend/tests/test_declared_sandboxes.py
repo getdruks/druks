@@ -354,7 +354,9 @@ async def test_warm_lease_uses_workflow_template(monkeypatch):
     monkeypatch.setattr(workflow_module, "set_run_phase", AsyncMock())
 
     assert (
-        await workflow._lease_host(SimpleNamespace(secrets={}, secret_refs=[], secrets_hash=""), [])
+        await workflow._lease_host(
+            SimpleNamespace(secrets={}, secret_refs=[], secrets_hash=""), [], {}
+        )
         == "host-1"
     )
     resolve.assert_awaited_once_with(sandbox)
@@ -393,7 +395,13 @@ async def test_ephemeral_lease_uses_workflow_template_and_env(monkeypatch):
     monkeypatch.setattr(workflow_module, "set_run_phase", AsyncMock())
 
     async with workflow._workspace(
-        None, "summarize", [], workspace=Workspace(None), secrets={}, secrets_hash=""
+        None,
+        "summarize",
+        [],
+        workspace=Workspace(None),
+        secrets={},
+        secrets_hash="",
+        env={"ACME_ACCOUNT_ID": "acct-7"},
     ) as workspace:
         assert workspace.host is box
 
@@ -406,7 +414,7 @@ async def test_ephemeral_lease_uses_workflow_template_and_env(monkeypatch):
             "template": "template-1",
             "identity": None,
             "lease_seconds": WORKFLOW_HOST_LEASE_SECONDS,
-            "env": {"DATABASE_URL": "postgres://localhost"},
+            "env": {"DATABASE_URL": "postgres://localhost", "ACME_ACCOUNT_ID": "acct-7"},
         }
     ]
 
