@@ -56,6 +56,7 @@ workflows:
     inputs:
       - name: brief
         type: text
+        optional: true
     outputs:
       - name: url
     steps:
@@ -311,6 +312,16 @@ def fields(manifest):
                 manifest["workflows"][0]["runs"].pop("onRecordAdd"),
             ),
             "workflows.0",
+            "The workflow runs 'onRecordChange' and has no 'record'",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: (
+                manifest["workflows"][0].pop("record"),
+                manifest["workflows"][0]["runs"].pop("onRecordAdd"),
+                manifest["workflows"][0]["runs"].pop("onRecordChange"),
+            ),
+            "workflows.0",
             "The step 'review' asks a person, and the workflow has no 'record'",
         ),
         (
@@ -340,6 +351,12 @@ def fields(manifest):
             lambda manifest: manifest["runs"].update(onRecordAdd=True),
             "",
             "a Workflow file has no record",
+        ),
+        (
+            "osv-scan-dependencies.yaml",
+            lambda manifest: manifest["runs"].update(onRecordChange=["Peer"]),
+            "",
+            "The workflow runs 'onRecordChange', and a Workflow file has no record",
         ),
         (
             "osv-scan-dependencies.yaml",
@@ -523,6 +540,34 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
             lambda manifest: runs(manifest).update(onRecordChange=["Peer", "Feature"]),
             "workflows.0.runs.onRecordChange",
             "'Feature' names no record of the app",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: (
+                runs(manifest).update(onRecordChange=["Peer"]),
+                manifest["workflows"].append(
+                    {
+                        "name": "watch_product",
+                        "record": "Product",
+                        "runs": {"onRecordChange": ["Peer"]},
+                        "steps": [{"name": "work", "run": "true"}],
+                    }
+                ),
+            ),
+            "workflows.3.runs.onRecordChange",
+            "The workflow 'watch_product' works on 'Product', and 'Product' does not link to "
+            "'Peer', so no change of a 'Peer' reaches a row. Give 'Product' a field typed with "
+            "'Peer', or remove 'Peer' from 'onRecordChange'.",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: manifest["workflows"][0]["inputs"].append(
+                {"name": "wanted", "type": "text"}
+            ),
+            "workflows.0.inputs.1",
+            "The workflow 'compare_peer' runs 'onRecordChange' and requires the input 'wanted', "
+            "which is no field of 'Peer'. A change gives no inputs, so no change can start the "
+            "workflow. Make the input optional, or remove 'onRecordChange'.",
         ),
         (
             "peer-tracker.yaml",
@@ -775,7 +820,9 @@ def test_the_check_takes_a_value_of_an_instruction_that_reads_the_answer_of_its_
 
 def listen(manifest, starts):
     """Give the app one workflow for each name of ``starts``, on the record and with
-    the ``runs`` that the name maps to. A workflow with no record takes none."""
+    the ``runs`` that the name maps to. A workflow with no record takes none. Product
+    links to Peer, so a workflow on Product can listen to Peer."""
+    manifest["records"][1]["fields"].append({"name": "lead", "type": "Peer"})
     manifest["workflows"] = [
         {"name": name, "record": record, "runs": how, "steps": [{"name": "work", "run": "true"}]}
         for name, (record, how) in starts.items()

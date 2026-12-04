@@ -5,7 +5,7 @@ import shutil
 import subprocess
 import sys
 from contextlib import asynccontextmanager
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -30,6 +30,7 @@ from druks.durable.enums import AgentCallStatus
 from druks.durable.models import Artifact
 from druks.durable.reads import get_subject_response
 from druks.events.models import Event
+from druks.exceptions import PermissionDenied
 from druks.harnesses.providers import AnthropicProvider
 from druks.manifests import actions
 from druks.models import Base
@@ -41,7 +42,7 @@ from druks.sandbox.host import Host
 from druks.settings import Settings, configure_settings, get_settings
 from druks.skills.datastructures import InstalledSkill
 from druks.skills.models import Skill, SkillCollection
-from druks.testing import asgi_client, init_db
+from druks.testing import asgi_client, init_db, worker_name
 from druks.workflows import Workflow, _fail_replay, _make_step
 from fastapi import FastAPI
 from pydantic import ValidationError, create_model
@@ -53,7 +54,7 @@ from sqlalchemy.orm import Session
 # only before it starts, and only a real run writes its failure.
 
 PG_BASE = os.environ.get("DRUKS_TEST_PG", "postgresql://druks:druks@localhost:5432")
-DB = "druks_manifest_apps_durable_test"
+DB = worker_name("druks_manifest_apps_durable_test")
 URL = f"{PG_BASE.replace('postgresql://', 'postgresql+psycopg://')}/{DB}"
 
 APP_FILE = """
@@ -378,6 +379,54 @@ secrets: [resend.api_key]
 prompt: "Sum up {{ workflow.repo }}."
 skills: [alpha]
 """
+# A Rival names its Brand in ``brand``, and a Brand lists its Rivals in ``rivals``.
+CHANGE_APP_FILE = """
+apiVersion: druks/v1
+kind: App
+name: track_brands
+records:
+  - name: Brand
+    fields:
+      - {name: name, type: text, key: true}
+      - {name: profile, type: text, editable: true}
+      - {name: summary, type: text}
+      - {name: rivals, type: Rival, many: true}
+  - name: Rival
+    fields:
+      - {name: repo, type: text, key: true}
+      - {name: profile, type: text, editable: true}
+      - {name: due, type: time, editable: true}
+      - {name: brand, type: Brand, editable: true}
+workflows:
+  - name: compare_rival
+    record: Rival
+    runs:
+      onRecordAdd: true
+      onRecordChange: [Rival, Brand]
+    inputs:
+      - {name: brand, optional: true}
+    steps:
+      - {name: compare, run: compare}
+  - name: sum_up_brand
+    record: Brand
+    runs:
+      onRecordChange: [Brand]
+    needs: [profile]
+    steps:
+      - name: sum
+        run: sum
+        outputs:
+          - {name: summary, optional: true}
+      - {name: tell, run: tell}
+  - name: score_brand
+    record: Brand
+    steps:
+      - name: score
+        run: score
+        outputs:
+          - {name: profile, optional: true}
+          - {name: rivals, optional: true}
+"""
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -403,6 +452,7 @@ async def runtime(tmp_path_factory):
     (data_dir / "manifests" / "sum-up-a-peer.yaml").write_text(PROMPT_STEP_FILE)
     (data_dir / "manifests" / "check-any-peer.yaml").write_text(USES_WORKFLOW_FILE)
     (data_dir / "manifests" / "act-as-me.yaml").write_text(SIGN_IN_WORKFLOW_FILE)
+    (data_dir / "manifests" / "track-brands.yaml").write_text(CHANGE_APP_FILE)
     shutil.copy(Path(__file__).parent / "vendor-review.yaml", data_dir / "manifests")
     shutil.copy(Path(__file__).parent / "resend.yaml", data_dir / "manifests")
     configure_settings(Settings(database_url=URL, data_dir=data_dir))  # pyright: ignore[reportCallIssue]
@@ -1396,7 +1446,11 @@ async def test_an_instruction_step_of_a_workflow_file_calls_the_instruction_of_i
     steps = await get_dbos_client().list_workflow_steps_async(run_id)
     assert {step["function_name"]: step["output"] for step in steps}[
         "name-a-peer.step.pick.write"
-    ] == {"answer": {"peer": "getdruks/druks"}, "written": []}
+    ] == {
+        "answer": {"peer": "getdruks/druks"},
+        "written": [],
+        "not_started": [],
+    }
     assert box.run_agent.await_args.kwargs["prompt"] == "Name a peer for agents."
 
 
@@ -1647,7 +1701,7 @@ async def test_a_remove_cancels_the_live_runs_of_the_row_and_of_its_listed_rows_
         removed = await client.delete(f"/api/run_peers/actions/records/product/{product_id}")
 
     runs = [await wait_for_the_end(runtime.engine, run_id) for run_id in run_ids]
-    assert removed.status_code == 204
+    assert removed.status_code == 200
     assert [(run.state, run.failure) for run in runs] == [
         (RunState.CANCELLED, "The Product was removed.")
     ] * 2
@@ -1796,7 +1850,9 @@ async def test_an_add_starts_no_run_of_a_workflow_with_an_empty_need_and_starts_
         "id": added.json()["id"],
         "key": "second@example.com",
         "started": [{"workflow": "greet_lead", "run": added.json()["started"][0]["run"]}],
-        "not_started": [{"workflow": "route_lead", "needs": ["desk.label"]}],
+        "not_started": [
+            {"workflow": "route_lead", "row": added.json()["id"], "needs": ["desk.label"]}
+        ],
     }
     assert [run.id for run in runs if run.subject_key == "second@example.com"] == [
         added.json()["started"][0]["run"]
@@ -2202,7 +2258,7 @@ async def test_a_remove_cancels_the_going_run_and_the_waiting_run_of_the_row(run
     assert waiting_id != going_id
 
     runs = [await wait_for_the_end(runtime.engine, run_id) for run_id in (going_id, waiting_id)]
-    assert removed.status_code == 204
+    assert removed.status_code == 200
     assert [run.state for run in runs] == [RunState.CANCELLED] * 2
 
 
@@ -2257,3 +2313,409 @@ async def test_a_start_in_a_workflow_body_waits_and_replaces_the_waiting_run(run
         RunState.PARKED,
     ]
     await workflow.cancel(peer)
+
+
+def answering_scripts(box, **answers):
+    """Give each script of a run step the answer named like the script, and an empty
+    answer to each other script."""
+
+    async def script(command, **kwargs):
+        return printing(answers.get(command[2], {}))
+
+    box.script = AsyncMock(side_effect=script)
+
+
+def track_api():
+    api = FastAPI()
+    loader.load(api)
+    api.dependency_overrides[current_account] = lambda: Account(role=Role.ADMIN)
+    return api
+
+
+async def add_brand(runtime, name, **fields):
+    return await add_row(
+        runtime.engine, get_workflow("track_brands.sum_up_brand").subject, name=name, **fields
+    )
+
+
+async def add_rival(runtime, repo, brand=None, **fields):
+    """Add a Rival. A Rival of ``brand`` names it and is in its list."""
+    if brand:
+        fields |= {"brand": brand.id, "_brand_id": brand.id}
+    return await add_row(
+        runtime.engine, get_workflow("track_brands.compare_rival").subject, repo=repo, **fields
+    )
+
+
+async def list_started(runtime, answer: dict) -> list[tuple[str, str]]:
+    """Wait for the end of each run that an action names in ``started``, and give each
+    workflow with the key of the row of its run."""
+    started = []
+    for entry in answer["started"]:
+        run = await wait_for_the_end(runtime.engine, entry["run"])
+        started.append((entry["workflow"], run.subject_key))
+    return sorted(started)
+
+
+async def list_runs(runtime, kind, row):
+    """The runs of the workflow ``kind`` on ``row``, each once it ended."""
+    workflow = get_workflow(f"track_brands.{kind}")
+    async with get_session(runtime.engine) as session:
+        runs = await Run.list_for_subject(
+            session, workflow.subject.subject_type, str(row.id), kind=workflow.kind
+        )
+    return [await wait_for_the_end(runtime.engine, run.id) for run in runs]
+
+
+async def run_to_the_end(runtime, kind, row) -> Run:
+    run_id = await get_workflow(f"track_brands.{kind}").start(subject=row)
+    return await wait_for_the_end(runtime.engine, run_id)
+
+
+async def list_not_started_lines(runtime, run_id):
+    async with get_session(runtime.engine) as session:
+        lines = await session.scalars(
+            select(Event.payload["summary"].astext).where(
+                Event.type == "workflow.not_started", Event.payload["run"].astext == run_id
+            )
+        )
+        return lines.all()
+
+
+async def test_an_edit_that_changes_a_field_starts_the_listener_on_the_row_as_the_editor(
+    runtime, box
+):
+    answering_scripts(box)
+    rival = await add_rival(runtime, "getdruks/edit-field")
+    async with get_session(runtime.engine) as session:
+        editor = await Account.get_or_create(session, "editor@example.com")
+        _, token = await PersonalAccessToken.create(session, account_id=editor.id, name="edit")
+        await session.commit()
+    api = FastAPI()
+    loader.load(api)
+
+    async with asgi_client(api) as client:
+        edited = await client.post(
+            f"/api/track_brands/actions/records/rival/{rival.id}/edit",
+            json={"profile": "New"},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+    [run] = await list_runs(runtime, "compare_rival", rival)
+    assert edited.json() == {
+        "id": rival.id,
+        "started": [{"workflow": "compare_rival", "run": run.id}],
+        "not_started": [],
+    }
+    assert run.account_id == editor.id
+
+
+async def test_an_edit_that_gives_each_value_as_it_was_starts_nothing(runtime, box):
+    brand = await add_brand(runtime, "same-values")
+    rival = await add_rival(
+        runtime,
+        "getdruks/same-values",
+        brand,
+        profile="Old",
+        due=datetime(2026, 1, 1, 12, tzinfo=UTC),
+    )
+
+    async with asgi_client(track_api()) as client:
+        edited = await client.post(
+            f"/api/track_brands/actions/records/rival/{rival.id}/edit",
+            # The key of the Brand, and the same time in another offset.
+            json={"profile": "Old", "brand": "same-values", "due": "2026-01-01T13:00:00+01:00"},
+        )
+
+    assert edited.json() == {"id": rival.id, "started": [], "not_started": []}
+    assert await list_runs(runtime, "compare_rival", rival) == []
+
+
+async def test_an_edit_of_a_brand_starts_the_listener_on_each_rival_that_links_to_it(runtime, box):
+    answering_scripts(box)
+    brand = await add_brand(runtime, "fan-out")
+    other = await add_brand(runtime, "fan-out-other")
+    for repo in ("getdruks/fan-1", "getdruks/fan-2"):
+        await add_rival(runtime, repo, brand)
+    outside = await add_rival(runtime, "getdruks/fan-3", other)
+
+    async with asgi_client(track_api()) as client:
+        edited = await client.post(
+            f"/api/track_brands/actions/records/brand/{brand.id}/edit",
+            json={"profile": "New"},
+        )
+
+    assert await list_started(runtime, edited.json()) == [
+        ("compare_rival", "getdruks/fan-1"),
+        ("compare_rival", "getdruks/fan-2"),
+        ("sum_up_brand", "fan-out"),
+    ]
+    assert await list_runs(runtime, "compare_rival", outside) == []
+
+
+async def test_an_edit_that_moves_a_rival_starts_the_listeners_of_both_brands_and_of_the_rival_once(
+    runtime, box
+):
+    answering_scripts(box)
+    old = await add_brand(runtime, "move-old", profile="Old")
+    await add_brand(runtime, "move-new", profile="New")
+    rival = await add_rival(runtime, "getdruks/move", old)
+
+    async with asgi_client(track_api()) as client:
+        edited = await client.post(
+            f"/api/track_brands/actions/records/rival/{rival.id}/edit",
+            json={"brand": "move-new"},
+        )
+
+    assert await list_started(runtime, edited.json()) == [
+        ("compare_rival", "getdruks/move"),
+        ("sum_up_brand", "move-new"),
+        ("sum_up_brand", "move-old"),
+    ]
+
+
+async def test_an_add_of_a_rival_starts_the_listeners_of_its_brand_and_only_onrecordadd_on_it(
+    runtime, box
+):
+    answering_scripts(box)
+    brand = await add_brand(runtime, "add-owner", profile="Owner")
+    await add_rival(runtime, "getdruks/add-sibling", brand)
+
+    async with asgi_client(track_api()) as client:
+        added = await client.post(
+            "/api/track_brands/actions/records/rival/add",
+            json={"repo": "getdruks/add-new", "brand": "add-owner"},
+        )
+
+    assert await list_started(runtime, added.json()) == [
+        ("compare_rival", "getdruks/add-new"),
+        ("compare_rival", "getdruks/add-sibling"),
+        ("sum_up_brand", "add-owner"),
+    ]
+
+
+async def test_a_remove_of_a_rival_starts_the_listeners_of_its_brand_and_answers_200(runtime, box):
+    answering_scripts(box)
+    brand = await add_brand(runtime, "remove-owner", profile="Owner")
+    removed_rival = await add_rival(runtime, "getdruks/remove-listed", brand)
+    await add_rival(runtime, "getdruks/remove-kept", brand)
+
+    async with asgi_client(track_api()) as client:
+        removed = await client.delete(f"/api/track_brands/actions/records/rival/{removed_rival.id}")
+        removed_brand = await client.delete(f"/api/track_brands/actions/records/brand/{brand.id}")
+
+    assert removed.status_code == 200
+    assert await list_started(runtime, removed.json()) == [
+        ("compare_rival", "getdruks/remove-kept"),
+        ("sum_up_brand", "remove-owner"),
+    ]
+    # Postgres deletes the Rivals of the Brand with it, and they change nothing.
+    assert removed_brand.json() == {"started": [], "not_started": []}
+
+
+async def test_a_step_that_writes_a_field_starts_each_other_listener_and_not_its_own_workflow(
+    runtime, box
+):
+    answering_scripts(box, sum={"summary": "Busy"})
+    brand = await add_brand(runtime, "step-write", profile="Profile")
+    rival = await add_rival(runtime, "getdruks/step-write", brand)
+
+    run = await run_to_the_end(runtime, "sum_up_brand", brand)
+
+    [compared] = await list_runs(runtime, "compare_rival", rival)
+    assert compared.account_id == run.account_id
+    assert [each.id for each in await list_runs(runtime, "sum_up_brand", brand)] == [run.id]
+
+
+async def test_a_step_that_saves_the_same_rows_starts_nothing_and_one_more_row_starts_the_owner(
+    runtime, box
+):
+    brand = await add_brand(runtime, "step-rows", profile="Profile")
+    empty = {"profile": None, "due": None, "brand": None}
+    rows = [{"repo": "getdruks/rows-a"} | empty]
+    counts = []
+    for rivals in (rows, rows, [*rows, {"repo": "getdruks/rows-b"} | empty]):
+        answering_scripts(box, score={"rivals": rivals})
+        await run_to_the_end(runtime, "score_brand", brand)
+        counts.append(len(await list_runs(runtime, "sum_up_brand", brand)))
+
+    assert counts == [1, 1, 2]
+
+
+async def test_a_replay_of_the_run_that_wrote_starts_no_second_run(runtime, box):
+    release = asyncio.Event()
+
+    async def script(command, **kwargs):
+        if command[2] == "tell":
+            await release.wait()
+        return printing({"summary": "Replayed"} if command[2] == "sum" else {})
+
+    box.script = AsyncMock(side_effect=script)
+    brand = await add_brand(runtime, "step-replay", profile="Profile")
+    rival = await add_rival(runtime, "getdruks/step-replay", brand)
+    run_id = await get_workflow("track_brands.sum_up_brand").start(subject=brand)
+    deadline = asyncio.get_event_loop().time() + 15
+    while not await list_runs(runtime, "compare_rival", rival):
+        assert asyncio.get_event_loop().time() < deadline
+        await asyncio.sleep(0.1)
+
+    await replay(run_id)
+    release.set()
+
+    assert (await wait_for_the_end(runtime.engine, run_id)).state == RunState.FINISHED
+    assert len(await list_runs(runtime, "compare_rival", rival)) == 1
+
+
+async def test_a_replay_finishes_after_a_row_that_the_run_started_a_run_on_was_removed(
+    runtime, box
+):
+    release = asyncio.Event()
+
+    async def script(command, **kwargs):
+        if command[2] == "tell":
+            await release.wait()
+        return printing({"summary": "Removed"} if command[2] == "sum" else {})
+
+    box.script = AsyncMock(side_effect=script)
+    brand = await add_brand(runtime, "replay-removed", profile="Profile")
+    rival = await add_rival(runtime, "getdruks/replay-removed", brand)
+    run_id = await get_workflow("track_brands.sum_up_brand").start(subject=brand)
+    deadline = asyncio.get_event_loop().time() + 15
+    while not await list_runs(runtime, "compare_rival", rival):
+        assert asyncio.get_event_loop().time() < deadline
+        await asyncio.sleep(0.1)
+    async with asgi_client(track_api()) as client:
+        await client.delete(f"/api/track_brands/actions/records/rival/{rival.id}")
+    # The remove changed the brand, so a newer sum_up_brand waits in line. Its task that
+    # cancels the runs waiting before it must end before the replay puts the run back in line.
+    workflow = get_workflow("track_brands.sum_up_brand")
+    async with get_session(runtime.engine) as session:
+        runs = await Run.list_for_subject(
+            session, workflow.subject.subject_type, str(brand.id), kind=workflow.kind
+        )
+    (newer,) = [run.id for run in runs if run.id != run_id]
+    await (await DBOS.retrieve_workflow_async(f"{REPLACE_WAITING_WORKFLOW}:{newer}")).get_result()
+
+    await replay(run_id)
+    release.set()
+
+    run = await wait_for_the_end(runtime.engine, run_id)
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+
+
+async def test_a_listener_with_an_empty_need_gets_no_run_and_its_writer_tells_it(runtime, box):
+    answering_scripts(
+        box,
+        score={
+            "rivals": [{"repo": "getdruks/need-a", "profile": None, "due": None, "brand": None}]
+        },
+    )
+    brand = await add_brand(runtime, "empty-need", profile="Profile")
+
+    async with asgi_client(track_api()) as client:
+        edited = await client.post(
+            f"/api/track_brands/actions/records/brand/{brand.id}/edit",
+            json={"profile": None},
+        )
+    run = await run_to_the_end(runtime, "score_brand", brand)
+
+    assert edited.json() == {
+        "id": brand.id,
+        "started": [],
+        "not_started": [{"workflow": "sum_up_brand", "row": brand.id, "needs": ["profile"]}],
+    }
+    assert await list_not_started_lines(runtime, run.id) == [
+        f"sum_up_brand on row {brand.id}: empty needs profile"
+    ]
+    assert await list_runs(runtime, "sum_up_brand", brand) == []
+
+
+async def test_a_start_refused_for_the_account_of_the_writer_is_a_feed_line_and_the_writer_ends(
+    runtime, box, monkeypatch
+):
+    async def can_use_workflow(self, workflow):
+        return workflow.kind != "track_brands.compare_rival"
+
+    monkeypatch.setattr(Account, "can_use_workflow", can_use_workflow)
+    answering_scripts(box, sum={"summary": "Refused"})
+    brand = await add_brand(runtime, "step-refused", profile="Profile")
+    rival = await add_rival(runtime, "getdruks/step-refused", brand)
+
+    run = await run_to_the_end(runtime, "sum_up_brand", brand)
+
+    assert run.state == RunState.FINISHED
+    [line] = await list_not_started_lines(runtime, run.id)
+    assert line.startswith(f"compare_rival on row {rival.id}: op@example.com cannot use the app")
+    assert await list_runs(runtime, "compare_rival", rival) == []
+
+
+async def test_changes_while_a_run_goes_leave_one_run_waiting_and_replace_a_started_one(
+    runtime, box
+):
+    release = asyncio.Event()
+
+    async def script(command, **kwargs):
+        await release.wait()
+        return printing({})
+
+    box.script = AsyncMock(side_effect=script)
+    compare = get_workflow("track_brands.compare_rival")
+    await add_brand(runtime, "line-owner")
+    rival = await add_rival(runtime, "getdruks/line")
+    async with asgi_client(track_api()) as client:
+        path = f"/api/track_brands/actions/records/rival/{rival.id}/edit"
+        [going] = (await client.post(path, json={"profile": "First"})).json()["started"]
+        await wait_for_the_state(runtime.engine, going["run"], RunState.RUNNING)
+        started_id = await compare.start({"brand": "line-owner"}, subject=rival)
+        [second] = (await client.post(path, json={"profile": "Second"})).json()["started"]
+        [third] = (await client.post(path, json={"profile": "Third"})).json()["started"]
+        await wait_for_the_end(runtime.engine, second["run"])
+    release.set()
+
+    runs = {run.id: run for run in await list_runs(runtime, "compare_rival", rival)}
+    assert (runs[started_id].state, runs[started_id].failure) == (
+        RunState.CANCELLED,
+        REPLACED_FAILURE,
+    )
+    assert [runs[each["run"]].state for each in (going, second, third)] == [
+        RunState.FINISHED,
+        RunState.CANCELLED,
+        RunState.FINISHED,
+    ]
+
+
+async def test_an_answer_with_the_same_rows_of_a_record_with_no_key_keeps_them(runtime, box):
+    workflow = get_workflow("run_peers.read_product")
+    product = await add_row(runtime.engine, workflow.subject, repo="getdruks/same-sightings")
+    sightings = [{"place": "Pune"}, {"place": "Goa"}]
+
+    await answer_rows(runtime, box, workflow.kind, product, sightings=sightings)
+    run, feed = await answer_rows(runtime, box, workflow.kind, product, sightings=sightings)
+
+    assert (run.state, feed) == (RunState.FINISHED, [])
+
+
+async def test_an_edit_whose_start_is_refused_changes_no_field_and_starts_no_run(
+    runtime, box, monkeypatch
+):
+    async def can_use_workflow(self, workflow):
+        return workflow.kind != "track_brands.sum_up_brand"
+
+    monkeypatch.setattr(Account, "can_use_workflow", can_use_workflow)
+    brand = await add_brand(runtime, "edit-refused", profile="Old")
+    rival = await add_rival(runtime, "getdruks/edit-refused", brand)
+
+    # The edit starts compare_rival on the Rival before Druks refuses sum_up_brand.
+    with pytest.raises(PermissionDenied):
+        async with asgi_client(track_api()) as client:
+            await client.post(
+                f"/api/track_brands/actions/records/brand/{brand.id}/edit",
+                json={"profile": "New"},
+            )
+
+    brands = type(brand).__table__
+    async with get_session(runtime.engine) as session:
+        assert (
+            await session.scalar(select(brands.c.profile).where(brands.c.id == brand.id)) == "Old"
+        )
+    assert await list_runs(runtime, "compare_rival", rival) == []
