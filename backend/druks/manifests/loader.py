@@ -137,6 +137,7 @@ def declare_workflow_file(manifest: schemas.Workflow, step_files: dict[str, sche
     declare_workflow(
         manifest,
         records={},
+        workflows=[],
         instructions={instruction.name: instruction for instruction in manifest.instructions},
         step_files=step_files,
         attributes={"app": "", "manifest": manifest},
@@ -366,6 +367,7 @@ def declare_workflows(
         declare_workflow(
             workflow,
             records=records,
+            workflows=manifest.workflows,
             instructions=instructions,
             step_files=step_files,
             attributes=attributes,
@@ -376,6 +378,7 @@ def declare_workflow(
     workflow: schemas.AppWorkflow | schemas.Workflow,
     *,
     records: dict[str, schemas.Record],
+    workflows: list[schemas.AppWorkflow],
     instructions: dict[str, schemas.Instruction],
     step_files: dict[str, schemas.Step],
     attributes: dict,
@@ -384,8 +387,9 @@ def declare_workflow(
     ``attributes`` in its body. Its input model holds the inputs of the file. An
     optional input that a start leaves out is empty: a ``default`` fills only the start
     action. An input named like a field of the record is never required, because the
-    row has that field, and the run reads it there. ``instructions`` and ``step_files``
-    are those that the workflow can name, by name."""
+    row has that field, and the run reads it there. ``workflows`` are the workflows of
+    the file, which a change of a row starts. ``instructions`` and ``step_files`` are
+    those that the workflow can name, by name."""
     fields = records[workflow.record].fields if workflow.record else []
     field_names = {field.name for field in fields}
     inputs = {}
@@ -403,6 +407,7 @@ def declare_workflow(
             **steps.declare_steps(
                 workflow,
                 records=records,
+                workflows=workflows,
                 instructions=instructions,
                 step_files=step_files,
                 givers=schemas.list_typed_values(workflow, records, instructions, step_files),
