@@ -525,14 +525,16 @@ class Installation:
             yield from self.check_workflow(
                 workflow, place, record, records, app.instructions, starters, prompts
             )
-            if workflow.runs.on_record_add:
+            if workflow.runs.on_record_add or workflow.runs.on_record_change:
                 types = {field.name: field.type for field in record.fields}
                 for index, entry in enumerate(workflow.inputs):
+                    # A run reads an input named like a field from the row.
+                    is_required = not entry.optional and entry.name not in types
                     if (
-                        entry.many
+                        workflow.runs.on_record_add
+                        and is_required
+                        and entry.many
                         and entry.type in records
-                        and not entry.optional
-                        and entry.name not in types
                     ):
                         yield (
                             f"{place}inputs.{index}",
@@ -542,9 +544,18 @@ class Installation:
                             "the workflow. Make the input optional, or remove "
                             "'onRecordAdd'.",
                         )
+                    elif workflow.runs.on_record_change and is_required:
+                        yield (
+                            f"{place}inputs.{index}",
+                            f"The workflow '{workflow.name}' runs 'onRecordChange' and "
+                            f"requires the input '{entry.name}', which is no field of "
+                            f"'{record.name}'. A change gives no inputs, so no change can "
+                            "start the workflow. Make the input optional, or remove "
+                            "'onRecordChange'.",
+                        )
                     # An input named like a field takes the type of the field.
                     declared = types.get(entry.name, entry.type)
-                    if declared:
+                    if workflow.runs.on_record_add and declared:
                         first = add_forms.setdefault((record.name, entry.name), declared)
                         if first != declared:
                             yield (
@@ -763,6 +774,22 @@ class Installation:
                 yield (
                     f"{place}runs.onRecordChange",
                     f"'{name}' names no record of the app. Name one of its records.",
+                )
+            # A field with an unknown type takes its own refusal, and it can be the link.
+            elif (
+                name != record.name
+                and not any(field.type == name for field in fields.values())
+                and all(
+                    field.type in {None, *schemas.TYPES, *records, *self.secret_fields}
+                    for field in fields.values()
+                )
+            ):
+                yield (
+                    f"{place}runs.onRecordChange",
+                    f"The workflow '{workflow.name}' works on '{record.name}', and "
+                    f"'{record.name}' does not link to '{name}', so no change of a '{name}' "
+                    f"reaches a row. Give '{record.name}' a field typed with '{name}', or "
+                    f"remove '{name}' from 'onRecordChange'.",
                 )
         for name in workflow.runs.on_workflow_finished:
             if name not in self.workflows | starters:
