@@ -39,7 +39,7 @@ The header of the conversation shows the step that you are on:
 2. **Choose a first job.** It is done when the agent shows the tools card of the job.
 3. **Connect your tools.** It is done with the last step.
 4. **Start a first run.** It is done when a run starts from the conversation, also
-   after the run ends.
+   after the run ends. See [Start a first run](#start-a-first-run).
 
 A step is also done when a later step is done. So the second and third steps are
 done when a run starts from the conversation. A teammate has two steps: see
@@ -144,6 +144,30 @@ an admin connects it.
 Until you answer the card, it ends with **Skip the rest** and **Continue**. **Continue**
 shows only when each required tool is connected. Each button sends its label as your
 next message.
+
+### Start a first run
+
+The agent then asks for the inputs of the first task, such as which issue goes first. It
+asks with a [question](#questions) or a [form](#forms). Then it starts the task as a run
+from the conversation: with a tool of the app that you chose, or as a [task](#tasks) of
+your own. The agent does not do the task in its own turn, because the last step needs a
+run.
+
+The run reports in the conversation: see
+[Read replies and tool calls](#read-replies-and-tool-calls). Its status shows there and
+follows the run. A run that reports no status, such as a task of your own, shows a line
+while it runs. When the run waits for an approval, the agent asks you in the
+conversation: see [Agent access](#agent-access). The run also shows on the
+[Dashboard](concepts.md#current-work-on-the-dashboard).
+
+When the run starts, every step is done. In the same reply, the agent asks
+**What next?** with three choices:
+
+- **Get asked in Slack**: "Connect Slack, then answer from Slack."
+- **Add a schedule**: "Run a workflow on a timetable."
+- **Show me the Dashboard**: "This conversation stays here in Chat."
+
+The agent leaves out **Get asked in Slack** when `druks.toml` switches Slack off.
 
 ### Set up Druks for a teammate
 
