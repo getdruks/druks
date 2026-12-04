@@ -191,6 +191,24 @@ export interface RunSummary {
   agentCalls: AgentCallSummary[]
 }
 
+// Where a person's message is in its turn.
+export type MessageState = 'pending' | 'deferred' | 'delivered' | 'replied' | 'interrupted' | 'cancelled' | 'failed'
+
+// A row of an agent page: one of its runs, or what a person asked it in Chat or Slack.
+export type AgentRun = RunSummary & { type: 'run' }
+export interface AgentAsk {
+  type: 'ask'
+  id: string
+  body: string
+  state: MessageState
+  createdAt: string
+  accountUsername: string
+  source: string
+  room: string | null
+  // The cost of the turn that answered the ask.
+  costUsd: number
+}
+
 // One run with its app and its subject. ``subject`` is null for a run about no subject.
 export interface RunDetail {
   subject: { type: string; id: string } | null
@@ -980,7 +998,7 @@ export interface WorkflowSettingField {
   /** The value has newlines that matter, such as a pasted PEM. The shell shows a text area. */
   multiline: boolean
   overridden: boolean
-  /** A secret file sets the field, so the form cannot change or clear it. */
+  /** A secret file sets the field. The form cannot change or clear it. */
   managed: boolean
 }
 

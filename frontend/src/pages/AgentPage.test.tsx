@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Router } from 'wouter'
 
 import { api, ApiError } from '../api/client'
-import type { Account, AgentListEntry, AgentSchedule, RunSummary } from '../api/types'
+import type { Account, AgentAsk, AgentListEntry, AgentRun, AgentSchedule } from '../api/types'
 import { UserPreferencesProvider } from '../lib/preferences'
 import { AgentPage } from './AgentPage'
 
@@ -22,9 +22,9 @@ const schedule: AgentSchedule = {
   instruction: 'Sweep the dependencies', cron: '0 9 * * 1', timezone: 'UTC',
   nextRunAt: '2026-11-23T09:00:00Z', isEnabled: true, room: '#security', source: 'slack',
 }
-function run(id: string): RunSummary {
+function run(id: string): AgentRun {
   return {
-    id, app: 'chat', kind: 'chat.run_instruction', label: 'Run instruction', instruction: `Review ${id}`,
+    type: 'run', id, app: 'chat', kind: 'chat.run_instruction', label: 'Run instruction', instruction: `Review ${id}`,
     retryFrom: null, state: 'finished', gate: null, createdAt: '2026-11-20T10:00:00Z', updatedAt: '2026-11-20T10:05:00Z',
     accountUsername: member.username, source: 'web', scheduleId: null, room: null, agentCalls: [],
   }
@@ -111,6 +111,20 @@ describe('AgentPage', () => {
     expect(screen.getByRole('link', { name: 'Review 0' })).toBeTruthy()
     expect(window.location.pathname).toBe('/agents/agent-1')
     expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull()
+  })
+
+  it('shows what a person asked in Slack as a run with the cost of the answer', async () => {
+    const ask: AgentAsk = {
+      type: 'ask', id: 'ask', body: 'Which topic should we cover?', state: 'replied', createdAt: new Date().toISOString(),
+      accountUsername: member.username, source: 'slack', room: null, costUsd: 1.65,
+    }
+    vi.mocked(api.agentRuns).mockResolvedValue({ runs: [ask, run('0')], nextCursor: null })
+    mount(member)
+    expect(await screen.findByText('Which topic should we cover?')).toBeTruthy()
+    expect(screen.queryByRole('link', { name: 'Which topic should we cover?' })).toBeNull()
+    expect(screen.getByText(/^Finished · asked by you in Slack/)).toBeTruthy()
+    expect(screen.getByText('$1.65')).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Review 0' })).toBeTruthy()
   })
 
   it('shows a coworker the owner and controls only on their own schedules', async () => {

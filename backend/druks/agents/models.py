@@ -3,7 +3,7 @@ from datetime import datetime
 from typing import Self
 
 import sqlalchemy
-from sqlalchemy import ForeignKey, func, literal, select, text
+from sqlalchemy import ForeignKey, func, select, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
@@ -111,8 +111,8 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         name wins: "Security engineer" over "Security"."""
         lower_text = sqlalchemy.func.lower(text)
         lower_name = sqlalchemy.func.lower(cls.name)
-        # Both sides lower in Postgres: Python lowers "İ" to two characters, Postgres
-        # to one, so a mix would never match.
+        # Both sides lower in Postgres. Python lowers "İ" to two characters. Postgres lowers
+        # it to one. A mix would never match.
         next_character = sqlalchemy.func.substr(
             lower_text, sqlalchemy.func.length(lower_name) + 1, 1
         )
@@ -269,12 +269,11 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         conversation that runs it. ``agent_id`` names the published agent that the form
         edits, or the draft of a new agent after its first save. ``start_over`` puts an
         empty conversation in the preview's place. The draft must be able to run before
-        it answers a message, so only a start over takes a harness or a skill that
-        cannot run."""
+        it answers a message. Only a start over takes a harness or a skill that cannot run."""
         published = None
         conversation = None
         if agent_id:
-            # Deletion locks the agent first, so this does too.
+            # Deletion locks the agent first. This does too.
             agent = await session.scalar(
                 select(cls)
                 .where(cls.id == agent_id, cls.is_active)
@@ -361,7 +360,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
     ) -> None:
         if picture and picture != (self.picture and self.picture.id):
             record = await session.get(FileRecord, picture)
-            # The picture gets a public address, so it must be a file the editor uploaded.
+            # The picture gets a public address. It must be a file that the editor uploaded.
             if not record or record.deleted_at or record.uploaded_by != editor.id:
                 raise ValidationError(f"File {picture!r} is not a file you uploaded.")
             if record.content_type not in PICTURE_CONTENT_TYPES:
@@ -504,12 +503,10 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         kinds: Sequence[str],
         since: datetime,
     ) -> dict[str, dict]:
-        """Counts and the last ask since ``since``, without conversation content.
-        A person asks with a non-internal user message or a run of a usable workflow."""
+        """Counts and the last ask since ``since``, without conversation content. A person asks
+        with a non-internal user message or a run of a usable workflow. ``runs`` counts each."""
         runs = (
-            select(
-                Conversation.agent_id, Run.account_id, Run.created_at, literal(True).label("is_run")
-            )
+            select(Conversation.agent_id, Run.account_id, Run.created_at)
             .join(Conversation, Conversation.id == Run.conversation_id)
             .where(
                 Conversation.agent_id.in_(agent_ids),
@@ -519,12 +516,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             )
         )
         messages = (
-            select(
-                Conversation.agent_id,
-                Conversation.account_id,
-                Message.created_at,
-                literal(False).label("is_run"),
-            )
+            select(Conversation.agent_id, Conversation.account_id, Message.created_at)
             .join(Message, Message.conversation_id == Conversation.id)
             .where(
                 Conversation.agent_id.in_(agent_ids),
@@ -543,7 +535,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         for row in await session.execute(
             select(
                 asks.c.agent_id,
-                func.count().filter(asks.c.is_run).label("runs"),
+                func.count().label("runs"),
                 func.count(sqlalchemy.distinct(asks.c.account_id)).label("people"),
                 func.max(asks.c.created_at).label("last_ask_at"),
             ).group_by(asks.c.agent_id)
@@ -558,7 +550,6 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         """The address a channel's servers fetch the picture from, with no sign-in."""
         if self.picture:
             return f"{get_settings().urls.webhook_base}/media/{self.picture.id}"
-        return None
 
     async def get_config(self, session: AsyncSession) -> AgentConfig:
         """A private agent runs on its owner's subscription. A public agent runs on the
@@ -574,8 +565,8 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         try:
             return await self._build_config(session, account_id=None, billing="subscription")
         except AgentConfigError:
-            # The API key attempt already checked that the harness runs the model, so a
-            # config error here says only that the harness takes no subscription.
+            # The API key attempt already checked that the harness runs the model. A config
+            # error here says only that the harness takes no subscription.
             raise no_key from None
         except HarnessNotConnectedError as error:
             label = await provider_label(session, self.model.partition("/")[0])
@@ -604,7 +595,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             effort=settings.default_effort,
             timeout=settings.default_timeout,
             fast_mode=settings.fast_mode,
-            # A public agent runs on a subscription that is not the asker's, so it loads no apps.
+            # A public agent runs on a subscription that is not the asker's. It loads no apps.
             include_apps=settings.include_apps and self.is_private,
         )
 

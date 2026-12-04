@@ -1,6 +1,6 @@
 import type { PlanEntry, SessionNotification, SessionUpdate, ToolCall } from '@agentclientprotocol/sdk'
 
-import type { Account, Block, Field, FileSummary } from '../api/types'
+import type { Account, Block, Field, FileSummary, MessageState } from '../api/types'
 
 export interface ConversationSummary {
   id: string
@@ -26,7 +26,7 @@ export interface Message {
   blocks: ReplyBlock[]
   /** The address of the app page that the message shows after its text. */
   shownPage: string | null
-  state: 'pending' | 'deferred' | 'delivered' | 'replied' | 'interrupted' | 'cancelled' | 'failed' | null
+  state: MessageState | null
   replyTo: string | null
   createdAt: string
   deliveredAt: string | null
@@ -119,7 +119,7 @@ export type ConversationAction =
 export const initialConversation: ConversationState = { conversation: null, turns: {}, turnCosts: {}, error: null }
 
 /** The steps of Set up Druks, in order. Druks counts the steps that are done. A teammate
- * comes after the team set up Druks, so their steps are fewer. */
+ * comes after the team set up Druks. Their steps are fewer. */
 export function onboardingSteps(account: Account): string[] {
   return account.isDefault
     ? ['Connect a model', 'Choose a first job', 'Connect your tools', 'Start a first run']

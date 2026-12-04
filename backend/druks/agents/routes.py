@@ -1,4 +1,5 @@
 import logging
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -16,7 +17,7 @@ from druks.api.dependencies import SessionDep
 from druks.chat import service as chat_service
 from druks.chat.channels.base import Channel
 from druks.chat.channels.slack.channel import SlackChannel
-from druks.chat.models import Conversation
+from druks.chat.models import Conversation, Message
 from druks.chat.schemas import ConversationDetailResponse
 from druks.chat.workflows import DraftAgent, ImproveInstructions, RunInstruction
 from druks.durable.models import Run
@@ -300,14 +301,19 @@ async def get_agent(
     return details
 
 
-async def _agent_runs(session: AsyncSession, runs: list[Run]) -> list[dict]:
-    conversations = list(
-        await session.scalars(
-            select(Conversation).where(Conversation.id.in_([run.conversation_id for run in runs]))
+async def _agent_runs(
+    session: AsyncSession, runs: Sequence[Run], asks: Sequence[Message]
+) -> list[dict]:
+    """The rows of the agent page, newest first: its runs and what people asked it."""
+    conversations = {
+        conversation.id: conversation
+        for conversation in await session.scalars(
+            select(Conversation).where(
+                Conversation.id.in_([row.conversation_id for row in (*runs, *asks)])
+            )
         )
-    )
-    sources = {conversation.id: conversation.source for conversation in conversations}
-    rooms = await Channel.list_room_names(conversations)
+    }
+    rooms = await Channel.list_room_names(list(conversations.values()))
     crons = {
         schedule.id: schedule.cron
         for schedule in await session.scalars(
@@ -318,17 +324,32 @@ async def _agent_runs(session: AsyncSession, runs: list[Run]) -> list[dict]:
     }
     inputs = await Run.list_inputs([run.id for run in runs if run.kind == RunInstruction.kind])
     instructions = {run_id: arguments["instruction"] for run_id, arguments in inputs.items()}
-    return [
+    rows = [
         {
             **RunResponse.model_validate(run).model_dump(),
+            "type": "run",
             "instruction": instructions.get(run.id),
-            "source": sources[run.conversation_id],
+            "source": conversations[run.conversation_id].source,
             "room": rooms.get(run.conversation_id),
             "schedule_id": run.schedule_id,
             "schedule_cron": crons.get(run.schedule_id),
         }
         for run in runs
+    ] + [
+        {
+            "type": "ask",
+            "id": ask.id,
+            "body": ask.body,
+            "state": ask.state,
+            "created_at": ask.created_at,
+            "account_username": conversations[ask.conversation_id].account.username,
+            "source": conversations[ask.conversation_id].source,
+            "room": rooms.get(ask.conversation_id),
+            "cost_usd": ask.cost_usd,
+        }
+        for ask in asks
     ]
+    return sorted(rows, key=lambda row: (row["created_at"], row["id"]), reverse=True)
 
 
 @router.get(
@@ -343,7 +364,7 @@ async def list_agent_waiting_runs(
     runs = await Run.list_for_agent(
         session, agent.id, kinds=await account.list_usable_kinds(), waiting_for=account
     )
-    return await _agent_runs(session, runs)
+    return await _agent_runs(session, runs, asks=[])
 
 
 @router.get(
@@ -357,12 +378,21 @@ async def list_agent_runs(
     before: str | None = None,
 ) -> schemas.RunPageResponse:
     agent = await Agent.get_for_account(session, agent_id, account)
+    cursor = None
+    if before:
+        started = await session.scalar(
+            select(Run.created_at)
+            .where(Run.id == before)
+            .union_all(select(Message.created_at).where(Message.id == before))
+        )
+        cursor = (started, before)
     runs = await Run.list_for_agent(
-        session, agent.id, kinds=await account.list_usable_kinds(), limit=limit + 1, before=before
+        session, agent.id, kinds=await account.list_usable_kinds(), limit=limit + 1, before=cursor
     )
+    asks = await Message.list_for_agent(session, agent.id, limit=limit + 1, before=cursor)
+    rows = await _agent_runs(session, runs, asks)
     return schemas.RunPageResponse(
-        runs=await _agent_runs(session, runs[:limit]),
-        next_cursor=runs[limit - 1].id if len(runs) > limit else None,
+        runs=rows[:limit], next_cursor=rows[limit - 1]["id"] if len(rows) > limit else None
     )
 
 

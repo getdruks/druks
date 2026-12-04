@@ -10,7 +10,7 @@ from druks.accounts.models import Account
 from druks.agents.models import Agent
 from druks.chat.channels.slack.channel import SlackChannel
 from druks.chat.constants import CONVERSATION_HEADER
-from druks.chat.enums import ConversationKind, ConversationSource
+from druks.chat.enums import ConversationKind, ConversationSource, MessageRole
 from druks.chat.models import Conversation
 from druks.schedules.constants import SCHEDULE_HEADER
 from druks.schedules.models import Schedule
@@ -117,37 +117,38 @@ async def test_runs_page_by_start_and_id_and_read_instructions_and_rooms_in_grou
     monkeypatch.setattr(DBOS, "list_workflows_async", inputs)
     await druks_db.flush()
     headers = {IDENTITY_HEADER: owner.username}
+    url = f"/api/agents/{agent.id}/runs"
     with header_client(tmp_path) as client:
-        first = client.get(f"/api/agents/{agent.id}/runs?limit=2", headers=headers)
+        first = client.get(url, params={"limit": 1}, headers=headers)
         older = client.get(
-            f"/api/agents/{agent.id}/runs",
-            params={"before": first.json()["nextCursor"]},
-            headers=headers,
+            url, params={"before": first.json()["nextCursor"], "limit": 2}, headers=headers
         )
-        full_page = client.get(f"/api/agents/{agent.id}/runs?limit=3", headers=headers)
-    assert [row["id"] for row in first.json()["runs"] + older.json()["runs"]] == [
-        run.id for run in reversed(runs)
-    ]
-    assert first.json()["runs"][0]["instruction"] == f"Review {runs[-1].id}"
-    assert (
-        first.json()["runs"][0]["source"],
-        first.json()["runs"][0]["room"],
-        first.json()["runs"][0]["scheduleId"],
-    ) == (
+        oldest = client.get(url, params={"before": older.json()["nextCursor"]}, headers=headers)
+        full_page = client.get(url, params={"limit": 4}, headers=headers)
+    ask, *rows = first.json()["runs"] + older.json()["runs"] + oldest.json()["runs"]
+    assert (ask["type"], ask["body"], ask["state"], ask["source"], ask["room"]) == (
+        "ask",
+        "Private title",
+        "pending",
+        "slack",
+        "#security",
+    )
+    assert [row["id"] for row in rows] == [run.id for run in reversed(runs)]
+    assert rows[0]["instruction"] == f"Review {runs[-1].id}"
+    assert (rows[0]["source"], rows[0]["room"], rows[0]["scheduleId"]) == (
         "slack",
         "#security",
         "stopped-schedule",
     )
-    assert "Private title" not in first.text
-    assert not older.json()["nextCursor"]
-    assert len(full_page.json()["runs"]) == 3
+    assert not oldest.json()["nextCursor"]
+    assert len(full_page.json()["runs"]) == 4
     assert not full_page.json()["nextCursor"]
 
 
 @pytest.mark.parametrize(
     ("is_private", "viewer_name"), [(False, "member"), (True, "member"), (True, "admin")]
 )
-async def test_agent_reads_keep_other_accounts_conversation_and_schedule_content_private(
+async def test_agent_reads_show_asks_and_keep_replies_and_schedule_arguments_private(
     tmp_path: Path, druks_db, page_agent, monkeypatch, is_private: bool, viewer_name: str
 ):
     agent, owner = page_agent
@@ -160,6 +161,7 @@ async def test_agent_reads_keep_other_accounts_conversation_and_schedule_content
     conversation = await Conversation.create(
         druks_db, account_id=owner.id, body="Private title", agent_id=agent.id
     )
+    await conversation.create_message(druks_db, "Private reply", role=MessageRole.ASSISTANT)
     schedule = await Schedule.create(
         druks_db,
         account=owner,
@@ -204,10 +206,15 @@ async def test_agent_reads_keep_other_accounts_conversation_and_schedule_content
     assert [response.status_code for response in responses] == [expected_status] * 4
     if expected_status == 200:
         for response in responses:
-            assert "Private title" not in response.text
+            assert "Private reply" not in response.text
             assert "Private argument" not in response.text
             assert conversation.id not in response.text
-        assert responses[1].json()["runs"][0]["instruction"] == "Private task"
+        assert [response for response in responses if "Private title" in response.text] == [
+            responses[1]
+        ]
+        assert [
+            row.get("instruction") or row.get("body") for row in responses[1].json()["runs"]
+        ] == ["Private task", "Private title"]
         assert responses[2].json()[0]["instruction"] == "Private task"
         assert not responses[2].json()[0]["isEnabled"]
         assert not responses[2].json()[0]["nextRunAt"]

@@ -1,9 +1,10 @@
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from druks.accounts.schemas import AccountResponse
+from druks.chat.enums import MessageState
 from druks.durable.schemas import RunResponse
 from druks.schedules.schemas import AgentScheduleUsageResponse
 from druks.schemas import Schema
@@ -115,6 +116,7 @@ class AgentUsageResponse(Schema):
 
 
 class AgentRunResponse(RunResponse):
+    type: Literal["run"]
     # The task of a run that an instruction in words started.
     instruction: str | None
     source: str | None
@@ -123,8 +125,22 @@ class AgentRunResponse(RunResponse):
     schedule_cron: str | None
 
 
+class AgentAskResponse(Schema):
+    """What a person asked the agent in Chat or Slack, and the cost of the answer."""
+
+    type: Literal["ask"]
+    id: str
+    body: str
+    state: MessageState
+    created_at: datetime
+    account_username: str
+    source: str
+    room: str | None
+    cost_usd: float
+
+
 class RunPageResponse(Schema):
-    runs: list[AgentRunResponse]
+    runs: list[Annotated[AgentRunResponse | AgentAskResponse, Field(discriminator="type")]]
     next_cursor: str | None
 
 
