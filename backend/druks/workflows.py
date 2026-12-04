@@ -143,6 +143,7 @@ from druks.sandbox.rigs import AgentRig
 from druks.sandbox.templates import get_template_id
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
+from druks.services.exceptions import ServiceNotConnectedError
 from druks.settings import get_settings
 from druks.signals import publish
 from druks.skills.models import Skill
@@ -1061,6 +1062,53 @@ async def _execute_run(
     return result
 
 
+def _check_secrets(secrets: "tuple[ServiceField, ...]") -> None:
+    """Refuse a field in ``secrets=`` that no sandbox holds."""
+    for secret in secrets:
+        declared = f"{secret.service.__name__}.fields.{secret.name}"
+        if not secret.is_secret:
+            raise TypeError(
+                f"{declared} is not a secret field. No sandbox holds it. Remove it from secrets=."
+            )
+        if not secret.service.host:
+            raise TypeError(
+                f"{declared} goes to a sandbox. {secret.service.__name__} must declare "
+                "`host`, the one host that the sandbox can send the secret to. Set `host` on "
+                f"{secret.service.__name__}."
+            )
+        if secret.service.secret_kind != SecretKind.STATIC:
+            raise TypeError(
+                f"{declared} belongs to an App key, which issues tokens. No sandbox holds "
+                "it. Remove it from secrets=."
+            )
+
+
+async def _get_card_entries(
+    secrets: "tuple[ServiceField, ...]",
+) -> tuple[list[SecretRef], dict[str, str]]:
+    """What a box gets for the service secrets of one call: the entry of each secret, and
+    each fact of its card as the variable ``<SLUG>_<FIELD>``. A fact is a field of the card
+    that is not a secret. ``ServiceNotConnectedError`` when a card does not hold the
+    secret."""
+    refs = []
+    env = {}
+    # A box holds one entry under a name, so a secret that is named twice is one entry.
+    for secret in dict.fromkeys(secrets):
+        service = secret.service
+        card = await service.get()
+        if secret.name not in card.secrets:
+            raise ServiceNotConnectedError(
+                service.slug,
+                f"The card of {service.slug} has no '{secret.name}'. Enter it in Settings → "
+                "Connections → Services.",
+            )
+        refs.append(SecretRef(name=secret.secret_name, secret_id=card.id, host=service.host))
+        for name, fact in vars(service.fields).items():
+            if not fact.is_secret and name in card.identity:
+                env[f"{service.slug}_{name}".upper()] = str(card.identity[name])
+    return refs, env
+
+
 class Workflow:
     kind: ClassVar[str] = ""
     # The app that declares this workflow. It is class identity. Druks resolves it from the
@@ -1368,6 +1416,7 @@ class Workflow:
         workspace: Workspace,
         secrets: dict[str, Secret],
         secrets_hash: str,
+        env: dict[str, str],
     ) -> AsyncIterator[Workspace]:
         # A warm run attaches the VM that the run holds. The rest get a fresh ephemeral VM.
         # Either way, the workspace reads before the box and gets the VM for this call only.
@@ -1392,11 +1441,10 @@ class Workflow:
             else:
                 template = None
                 provider = None
-                env = None
                 if self.sandbox:
                     template = await get_template_id(self.sandbox)
                     provider = self.sandbox.provider
-                    env = self.sandbox.env or None
+                    env = {**self.sandbox.env, **env}
                     await set_run_phase("provisioning_vm")
                 # A box that fetches gets its own identity. The key names that identity. A
                 # replay then finds the box through the identity.
@@ -1419,7 +1467,7 @@ class Workflow:
                     template=template,
                     identity=identity,
                     lease_seconds=WORKFLOW_HOST_LEASE_SECONDS,
-                    env=env,
+                    env=env or None,
                 )
             await session.commit()
             try:
@@ -1437,15 +1485,23 @@ class Workflow:
                 raise
 
     async def exec(
-        self, command: list[str], *, timeout: float = 600.0, stdin: str = ""
+        self,
+        command: list[str],
+        *,
+        timeout: float = 600.0,
+        stdin: str = "",
+        secrets: "tuple[ServiceField, ...]" = (),
     ) -> subprocess.CompletedProcess[str]:
         """Run one command in a VM of this workflow's workspace, then release the VM.
         The VM comes from the workflow's sandbox template and holds the workspace's
-        secrets. The command reads ``stdin`` to its end. Call it from ``run()`` or
-        inside a ``@step``."""
+        secrets. It also holds ``secrets``, the service secrets of this call, such as
+        ``(Acme.fields.api_key,)``, and each fact of their cards as a variable. The
+        command reads ``stdin`` to its end. Call it from ``run()`` or inside a ``@step``."""
+        _check_secrets(secrets)
         async with step_session():
             subject = await self.subject
-            refs = await self.workspace_class.get_secret_refs(subject)
+            service_refs, env = await _get_card_entries(secrets)
+            refs = [*service_refs, *(await self.workspace_class.get_secret_refs(subject))]
             workspace = self.workspace_class(subject)
         digest = hashlib.sha256(json.dumps([ref.secret_id for ref in refs]).encode()).hexdigest()
         async with self._workspace(
@@ -1455,10 +1511,13 @@ class Workflow:
             workspace=workspace,
             secrets={},
             secrets_hash=digest,
+            env=env,
         ) as workspace:
             return await workspace.exec(command, timeout=timeout, stdin=stdin)
 
-    async def _lease_host(self, config: AgentConfig, refs: list[SecretRef]) -> str | None:
+    async def _lease_host(
+        self, config: AgentConfig, refs: list[SecretRef], env: dict[str, str]
+    ) -> str | None:
         # The warm VM. Druks provisions it once for each segment. Git carries the state.
         # Only the host id then matters across steps. A VM held across steps never
         # conflicts with replay.
@@ -1484,11 +1543,10 @@ class Workflow:
                 if not self._host:
                     template = None
                     provider = None
-                    env = None
                     if self.sandbox:
                         template = await get_template_id(self.sandbox)
                         provider = self.sandbox.provider
-                        env = self.sandbox.env or None
+                        env = {**self.sandbox.env, **env}
                         await set_run_phase("provisioning_vm")
                     # The key names the pasted key that the VM holds. A replay then finds
                     # its VM. A box that fetches gets its own identity. The key names that
@@ -1514,7 +1572,7 @@ class Workflow:
                         template=template,
                         identity=identity,
                         lease_seconds=WORKFLOW_HOST_LEASE_SECONDS,
-                        env=env,
+                        env=env or None,
                     )
                     self._host_secrets_hash = config.secrets_hash
             return self._host.id
@@ -2075,24 +2133,7 @@ class Instruction:
                 "Instruction(browser_client=...) needs browser=, the session that it drives. "
                 "Pass the session as browser=, or remove browser_client=."
             )
-        for secret in self.secrets:
-            declared = f"{secret.service.__name__}.fields.{secret.name}"
-            if not secret.is_secret:
-                raise TypeError(
-                    f"{declared} is not a secret field. No sandbox holds it. Remove it from "
-                    "secrets=."
-                )
-            if not secret.service.host:
-                raise TypeError(
-                    f"{declared} goes to a sandbox. {secret.service.__name__} must declare "
-                    "`host`, the one host that the sandbox can send the secret to. Set `host` on "
-                    f"{secret.service.__name__}."
-                )
-            if secret.service.secret_kind != SecretKind.STATIC:
-                raise TypeError(
-                    f"{declared} belongs to an App key, which issues tokens. No sandbox holds "
-                    "it. Remove it from secrets=."
-                )
+        _check_secrets(self.secrets)
 
     def __set_name__(self, owner: type, attribute: str) -> None:
         if self.id:  # The App already declares this instruction under another name.
@@ -2142,6 +2183,7 @@ class Instruction:
         contract: type[InstructionOutput] | None = None,
         agent_id: str | None = None,
         step: str | None = None,
+        secrets: "tuple[ServiceField, ...]" = (),
         **context: object,
     ):
         """Run the instruction as a durable step in the current workflow. Return its parsed
@@ -2154,7 +2196,9 @@ class Instruction:
         its instructions, its model, its billing, and only its skills. ``step`` names the
         checkpoint of the call, ``<kind>.step.<step>``, so that two calls of one
         instruction in a run are two checkpoints. With no ``step``, the checkpoint is
-        ``<kind>.agent.<id>``."""
+        ``<kind>.agent.<id>``. ``secrets`` names the service secrets of this call. The
+        sandbox holds them beside the secrets that the instruction declares."""
+        _check_secrets(secrets)
         if not self.id:
             # A loose instruction belongs to no App. Its settings, its registry entry and the
             # record of its call then all key on nothing.
@@ -2185,6 +2229,7 @@ class Instruction:
                     contract=contract,
                     agent_id=agent_id,
                     last_failure=last_failure,
+                    secrets=secrets,
                     **context,
                 )
 
@@ -2339,6 +2384,7 @@ class Instruction:
         contract: type[InstructionOutput] | None = None,
         agent_id: str | None = None,
         last_failure: str = "",
+        secrets: "tuple[ServiceField, ...]" = (),
         **context,
     ):
         """The raw execution: read what the call needs, provision or attach a host,
@@ -2441,17 +2487,14 @@ class Instruction:
                     if self.allow_rig:
                         mcp_servers = (*mcp_servers, server)
                     workflow._rig = rig
-                service_refs = []
-                for secret in self.secrets:
-                    # An optional service that is not connected gives the box no secrets.
-                    if secret.service.required or await secret.service.is_connected():
-                        service_refs.append(
-                            SecretRef(
-                                name=secret.secret_name,
-                                secret_id=(await secret.service.get()).id,
-                                host=secret.service.host,
-                            )
-                        )
+                # An optional service that is not connected gives the box no declared
+                # secret. A secret of the call always needs its card.
+                declared = [
+                    secret
+                    for secret in self.secrets
+                    if secret.service.required or await secret.service.is_connected()
+                ]
+                service_refs, env = await _get_card_entries((*declared, *secrets))
                 refs = [
                     *config.secret_refs,
                     *service_refs,
@@ -2515,7 +2558,7 @@ class Instruction:
             if self.browser or _in_after_agent.get():
                 scope = call_id
             else:
-                host_id = await workflow._lease_host(config, refs)
+                host_id = await workflow._lease_host(config, refs, env)
 
             # When the call has a host to run on, record it as RUNNING, so that the live step
             # shows while the agent runs. The id of the call names its transcript directory
@@ -2529,6 +2572,7 @@ class Instruction:
                 workspace=workspace,
                 secrets=config.secrets,
                 secrets_hash=config.secrets_hash,
+                env=env,
             ) as runner:
                 # The running call's box is this box when its identity found it again. This
                 # attempt then continues that call, under its id. It does not start a
