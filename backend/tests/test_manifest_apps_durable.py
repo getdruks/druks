@@ -102,6 +102,14 @@ records:
   - name: Sighting
     fields:
       - {name: place, type: text}
+  - name: Desk
+    fields:
+      - {name: code, type: text, key: true}
+      - {name: label, type: text}
+  - name: Lead
+    fields:
+      - {name: email, type: text, key: true}
+      - {name: desk, type: Desk}
   - name: Product
     fields:
       - {name: repo, type: text, key: true}
@@ -254,6 +262,26 @@ workflows:
       - {name: repo, optional: true, default: getdruks/other}
     steps:
       - {name: research, run: "true"}
+  - name: greet_lead
+    record: Lead
+    runs:
+      onRecordAdd: true
+    inputs:
+      - {name: note, type: text}
+      - {name: tone, type: text, optional: true, default: warm}
+    steps:
+      - {name: greet, run: cat}
+  - name: route_lead
+    record: Lead
+    runs:
+      onRecordAdd: true
+    needs: [desk.label]
+    inputs:
+      - {name: desk, optional: true}
+      - {name: backup, type: Desk, optional: true}
+      - {name: weight, type: number, optional: true, default: 2}
+    steps:
+      - {name: route, run: tee}
 """
 
 
@@ -1638,6 +1666,136 @@ async def test_a_start_with_no_body_runs_as_the_caller_with_the_defaults_and_onc
     # ``stars`` and ``repo`` are named like fields: the start requires neither, and the
     # field holds the value, not the default.
     assert started == [{"count": 3, "stars": None, "repo": None}]
+
+
+async def test_an_add_starts_a_run_on_the_new_row_as_the_caller_with_the_inputs_and_the_defaults(
+    runtime, monkeypatch
+):
+    started = []
+
+    async def wait(self, **inputs):
+        started.append(self.input.model_dump())
+        await asyncio.Event().wait()
+
+    research = get_workflow("vendor_review.research_vendor")
+    monkeypatch.setattr(research, "run_multistep", wait)
+    async with get_session(runtime.engine) as session:
+        caller = await Account.get_or_create(session, "adder@example.com")
+        _, token = await PersonalAccessToken.create(session, account_id=caller.id, name="add")
+        await session.commit()
+    api = FastAPI()
+    loader.load(api)
+
+    async with asgi_client(api) as client:
+        added = await client.post(
+            "/api/vendor_review/actions/records/vendor/add",
+            json={
+                "repo": "getdruks/druks",
+                "subject": "tools",
+                "brief": {"goal": "pick", "deadline": None},
+            },
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+    deadline = asyncio.get_event_loop().time() + 15
+    while not started and asyncio.get_event_loop().time() < deadline:
+        await asyncio.sleep(0.1)
+    async with get_session(runtime.engine) as session:
+        runs = (await session.scalars(select(Run).where(Run.kind == research.kind))).all()
+        await research.cancel(await session.get(research.subject, added.json()["id"]))
+    assert added.json()["started"] == [{"workflow": "research_vendor", "run": runs[0].id}]
+    assert [(run.account_id, run.subject_key) for run in runs] == [(caller.id, "getdruks/druks")]
+    assert started == [
+        {
+            "subject": "tools",
+            "from": None,
+            "count": 3,
+            "brief": {"goal": "pick", "deadline": None},
+        }
+    ]
+
+
+async def add_lead(runtime, **lead):
+    """Add a Lead with the add action, wait for the end of each run that the add
+    started, and give the answer of the add."""
+    api = FastAPI()
+    loader.load(api)
+    api.dependency_overrides[current_account] = lambda: Account(role=Role.ADMIN)
+    async with asgi_client(api) as client:
+        added = await client.post("/api/run_peers/actions/records/lead/add", json=lead)
+    for each in added.json().get("started", []):
+        await wait_for_the_end(runtime.engine, each["run"])
+    return added
+
+
+async def test_an_add_starts_each_workflow_and_a_run_reads_only_the_inputs_of_its_workflow(
+    runtime, box
+):
+    box.script = AsyncMock(return_value=printing({}))
+    route = get_workflow("run_peers.route_lead")
+    await add_row(runtime.engine, sys.modules[route.__module__].Desk, code="north", label="North")
+
+    added = await add_lead(runtime, email="first@example.com", note="hello", desk="north")
+
+    values = {}
+    for call in box.script.await_args_list:
+        read = json.loads(call.kwargs["stdin"])["workflow"]
+        values[call.args[0][2].strip()] = {
+            name: value for name, value in read.items() if name not in ("started_at", "since")
+        }
+    assert [each["workflow"] for each in added.json()["started"]] == ["greet_lead", "route_lead"]
+    # ``note`` is no field of Lead, and the run step reads it as ``workflow.note``.
+    assert values == {
+        "cat": {"note": "hello", "tone": "warm"},
+        "tee": {"desk": "north", "backup": None, "weight": 2},
+    }
+
+
+async def test_an_add_starts_no_run_of_a_workflow_with_an_empty_need_and_starts_the_others(
+    runtime, box
+):
+    box.script = AsyncMock(return_value=printing({}))
+    route = get_workflow("run_peers.route_lead")
+    await add_row(runtime.engine, sys.modules[route.__module__].Desk, code="bare")
+
+    added = await add_lead(runtime, email="second@example.com", note="hello", desk="bare")
+
+    async with get_session(runtime.engine) as session:
+        runs = (await session.scalars(select(Run))).all()
+    assert added.status_code == 201
+    assert added.json() == {
+        "id": added.json()["id"],
+        "key": "second@example.com",
+        "started": [{"workflow": "greet_lead", "run": added.json()["started"][0]["run"]}],
+        "not_started": [{"workflow": "route_lead", "needs": ["desk.label"]}],
+    }
+    assert [run.id for run in runs if run.subject_key == "second@example.com"] == [
+        added.json()["started"][0]["run"]
+    ]
+
+
+async def test_an_add_that_is_refused_leaves_no_row_and_no_run(runtime, box):
+    box.script = AsyncMock(return_value=printing({}))
+    route = get_workflow("run_peers.route_lead")
+
+    added = await add_lead(runtime, email="third@example.com", note="hello")
+    taken = await add_lead(runtime, email="third@example.com", note="again")
+    # ``greet_lead`` starts before the link of ``route_lead`` refuses the add.
+    unknown = await add_lead(runtime, email="fourth@example.com", note="hello", backup="zz")
+
+    leads = route.subject.__table__
+    async with get_session(runtime.engine) as session:
+        emails = await session.scalars(
+            select(leads.c.email).where(
+                leads.c.email.in_(["third@example.com", "fourth@example.com"])
+            )
+        )
+        runs = (await session.scalars(select(Run))).all()
+    assert (taken.status_code, unknown.status_code) == (409, 422)
+    assert emails.all() == ["third@example.com"]
+    assert [
+        run.id for run in runs if run.subject_key in ("third@example.com", "fourth@example.com")
+    ] == [added.json()["started"][0]["run"]]
 
 
 async def test_a_start_of_a_workflow_file_runs_once_as_the_caller_with_no_record(runtime):

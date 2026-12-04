@@ -1081,7 +1081,10 @@ async def test_an_app_file_gives_its_action_tools_to_the_accounts_that_can_use_t
             "vendor_tools_start_shortlist",
         ]
     } == {
-        "vendor_tools_add_vendor": "Add a Vendor. A company whose plans the team compares.",
+        "vendor_tools_add_vendor": (
+            "Add a Vendor. A company whose plans the team compares. The add starts: "
+            "research_vendor."
+        ),
         "vendor_tools_edit_vendor": "Edit a Vendor. A company whose plans the team compares.",
         "vendor_tools_remove_vendor": "Remove a Vendor. A company whose plans the team compares.",
         "vendor_tools_start_research_vendor": (
