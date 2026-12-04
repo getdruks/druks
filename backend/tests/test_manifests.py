@@ -150,6 +150,8 @@ steps:
 def services(declared_services):
     # The examples name two services that an app declares in Python.
     class Cloudflare(Service):
+        host = "api.cloudflare.com"
+
         class Settings(BaseModel):
             api_token: SecretStr
             account_id: str
@@ -184,7 +186,7 @@ VENDOR_REVIEW = Path(__file__).parent / "vendor-review.yaml"
 
 
 def test_the_check_accepts_an_app_file_with_each_shape_of_the_format():
-    check_manifests([VENDOR_REVIEW])
+    check_manifests([VENDOR_REVIEW, VENDOR_REVIEW.with_name("resend.yaml")])
 
 
 @pytest.mark.skipif(
@@ -380,6 +382,18 @@ def fields(manifest):
             "The name 'api_key' is here twice",
         ),
         (
+            "peer-tracker.yaml",
+            lambda manifest: step(manifest, "publish").update(secrets=["cloudflare.api_token"]),
+            "workflows.0.steps.3",
+            "The step has 'secrets' and no box of its own",
+        ),
+        (
+            "resend.yaml",
+            lambda manifest: manifest.update(facts=[{"name": "api_key"}]),
+            "",
+            "The name 'api_key' is here twice",
+        ),
+        (
             "resend.yaml",
             lambda manifest: manifest.update(secrets=[]),
             "secrets",
@@ -528,6 +542,12 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
             "secrets",
             "'account_id' is not a secret field of the service 'cloudflare'. "
             "Its secret fields are: api_token.",
+        ),
+        (
+            "wrangler-deploy-repo.yaml",
+            lambda manifest: manifest.update(secrets=["github.private_key"]),
+            "secrets",
+            "Druks gives no secret of the service 'github' to a box",
         ),
         (
             "peer-tracker.yaml",

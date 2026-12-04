@@ -66,7 +66,7 @@ workflows:
       onDemand: true
     steps:
       - name: pick
-        secrets: [linear.api_key]
+        secrets: [resend.api_key]
         run: |
           echo '{"plans": []}'
         outputs:
