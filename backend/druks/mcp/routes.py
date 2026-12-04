@@ -80,21 +80,36 @@ async def add_mcp_server(session: SessionDep, body: CreateMcpServerRequest) -> M
         raise HTTPException(
             status_code=409, detail=f"MCP server {body.name!r} already exists; remove it first."
         )
-    # A custom server is delivered enabled, so a blank url (an unreachable
-    # endpoint) or missing auth (unauthenticated) would break every agent VM.
-    # Reject here rather than persist a row that fails at delivery.
+    # A blank url is an unreachable endpoint in every agent VM. Reject it here
+    # rather than persist a row that fails at delivery.
     if not body.url.strip():
         raise HTTPException(status_code=422, detail=f"MCP server {body.name!r} needs a url.")
-    secret_headers = _valid_secret_headers(body.name, body.secret_headers)
-    account_id = current_account_id.get() if body.per_user else None
-    try:
-        await McpServer.create(
-            session,
-            name=body.name,
-            url=body.url,
-            secret_headers=secret_headers,
-            account_id=account_id,
+    if body.is_oauth and (body.secret_headers or body.per_user):
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"MCP server {body.name!r} signs in with OAuth, so it takes no key. "
+                "Remove secret_headers and per_user."
+            ),
         )
+    try:
+        if body.is_oauth:
+            # An OAuth server ships dark until its Connect lands.
+            await McpServer.create(
+                session, name=body.name, url=body.url, is_oauth=True, is_enabled=False
+            )
+        else:
+            # A server with a key is delivered enabled, so it needs its secret
+            # header now.
+            secret_headers = _valid_secret_headers(body.name, body.secret_headers)
+            account_id = current_account_id.get() if body.per_user else None
+            await McpServer.create(
+                session,
+                name=body.name,
+                url=body.url,
+                secret_headers=secret_headers,
+                account_id=account_id,
+            )
     except (InvalidServerNameError, ReservedServerNameError) as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     return await _response(session, body.name)

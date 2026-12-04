@@ -529,8 +529,9 @@ async def test_member_sets_a_personal_key_but_not_a_shared_key(tmp_path, druks_d
 async def test_routes_reject_creating_an_authless_custom_server(tmp_path, druks_db):
     url = "https://mcp.notion.com/sse"
     async with asgi_client(configure_app_for_test(settings=make_settings(tmp_path))) as client:
-        # A custom server is delivered enabled; without a secret header it
-        # cannot authenticate and breaks every run. Rejected at the boundary.
+        # A custom server without OAuth is delivered enabled; without a secret
+        # header it cannot authenticate and breaks every run. Rejected at the
+        # boundary.
         created = await client.post("/api/mcp-servers", json={"name": "notion", "url": url})
         assert created.status_code == 422
         assert "secret header" in created.text
@@ -554,6 +555,29 @@ async def test_routes_create_a_custom_server_with_a_secret_header(tmp_path, druk
     merged = (await McpServer._merged(druks_db))["acme"]
     assert merged["is_oauth"] is False
     assert merged["secret_headers"]["x-api-key"].secrets["value"] == "acme-key"
+
+
+async def test_routes_create_a_custom_oauth_server_disabled(tmp_path, druks_db):
+    async with asgi_client(configure_app_for_test(settings=make_settings(tmp_path))) as client:
+        created = await client.post(
+            "/api/mcp-servers",
+            json={"name": "emdash", "url": "https://blog.example/mcp", "is_oauth": True},
+        )
+        assert created.status_code == 200
+        body = created.json()
+        # No key authenticates it, so it stays off until Connect.
+        assert (body["isOauth"], body["isEnabled"]) == (True, False)
+
+
+@pytest.mark.parametrize("key", [{"secret_headers": _BEARER}, {"per_user": True}])
+async def test_routes_reject_a_custom_oauth_server_with_a_key(tmp_path, druks_db, key):
+    async with asgi_client(configure_app_for_test(settings=make_settings(tmp_path))) as client:
+        rejected = await client.post(
+            "/api/mcp-servers",
+            json={"name": "emdash", "url": "https://blog.example/mcp", "is_oauth": True, **key},
+        )
+        assert rejected.status_code == 422
+        assert "signs in with OAuth" in rejected.text
 
 
 async def test_routes_reject_a_custom_server_with_bad_header_parts(tmp_path, druks_db):

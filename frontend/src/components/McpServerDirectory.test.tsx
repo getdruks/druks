@@ -45,3 +45,19 @@ it('adds a directory server by name', async () => {
 
   expect(add).toHaveBeenCalledWith('linear')
 })
+
+it('adds a custom OAuth server without a key', async () => {
+  const create = vi.spyOn(api, 'createMcpServer').mockResolvedValue({ name: 'emdash' } as McpServer)
+  renderPane()
+
+  fireEvent.change(await screen.findByLabelText(/^Name/), { target: { value: 'emdash' } })
+  fireEvent.change(screen.getByLabelText(/^URL/), { target: { value: 'https://blog.example/mcp' } })
+  fireEvent.click(screen.getByLabelText('OAuth'))
+  fireEvent.click(screen.getByRole('button', { name: 'Add server' }))
+
+  expect(create).toHaveBeenCalledWith({
+    name: 'emdash',
+    url: 'https://blog.example/mcp',
+    is_oauth: true,
+  })
+})
