@@ -8,13 +8,14 @@ from pathlib import Path
 from types import ModuleType
 
 import pytest
-from druks import cli
+from druks import cli, signals
 from druks.accounts.dependencies import current_account
 from druks.accounts.enums import Role
 from druks.accounts.models import Account
 from druks.apps import loader
 from druks.durable.models import Artifact
 from druks.exceptions import PermissionDenied
+from druks.manifests import steps
 from druks.manifests.check import check_manifests
 from druks.manifests.exceptions import ManifestError, TableChangeError, TableMismatchError
 from druks.manifests.tables import change_file_tables, check_file_tables, list_table_changes
@@ -215,6 +216,37 @@ def test_the_command_reads_the_events_of_the_apps_that_the_installation_enables(
     cli.main()
 
     assert capsys.readouterr().out == f"{path}: ok\n"
+
+
+HEARD_PINGS = """
+workflows:
+  - name: note_ping
+    runs:
+      onEvent:
+        pinger.pinged: {}
+    inputs:
+      - {name: host, type: slug}
+    steps:
+      - {name: note, run: "true"}
+"""
+
+
+async def test_a_file_that_is_loaded_twice_starts_one_run_for_one_event(
+    manifests, pinger, druks_db, monkeypatch
+):
+    (manifests / "hear-pings.yaml").write_text(APP_FILE + HEARD_PINGS)
+    started = []
+
+    async def start_with_inputs(session, listener, given, subject, **options):
+        started.append(given)
+
+    monkeypatch.setattr(steps, "start_with_inputs", start_with_inputs)
+    loader.load_installed_apps()
+    loader.load_installed_apps()
+
+    await signals.publish("pinger.pinged", host="ana")
+
+    assert started == [{"host": "ana"}]
 
 
 RECORDS = """
