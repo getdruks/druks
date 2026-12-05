@@ -1582,6 +1582,7 @@ LINEAR_SERVICE = {
     "is_required": False,
     "purpose": "Read and update issues in Linear.",
 }
+TRACKER_SETTING = {"app": "software_factory", "field": "tracker", "value": "github"}
 
 
 @pytest.fixture
@@ -1593,9 +1594,14 @@ async def onboarding_turn(druks_db):
     return onboarding, await start_turn(druks_db, onboarding)
 
 
-async def put_services(tmp_path, services: list[dict], conversation_id: str):
+async def put_services(tmp_path, services: list[dict], conversation_id: str, settings=()):
     """Call chat_connect as the owner's agent does."""
-    return await put_tool(tmp_path, "/api/chat/services", {"services": services}, conversation_id)
+    return await put_tool(
+        tmp_path,
+        "/api/chat/onboarding/tools",
+        {"services": services, "settings": [*settings]},
+        conversation_id,
+    )
 
 
 async def connect_github(session) -> None:
@@ -1605,9 +1611,9 @@ async def connect_github(session) -> None:
     await session.commit()
 
 
-def get_connect_calls(services: list[dict]) -> dict[str, dict]:
+def get_connect_calls(services: list[dict], settings=()) -> dict[str, dict]:
     """The chat_connect call of a reply, as the adapter of each harness reports it."""
-    arguments = {"services": services}
+    arguments = {"services": services, "settings": [*settings]}
     return {
         "claude": {
             "toolCallId": "connect",
@@ -1632,12 +1638,12 @@ def get_connect_calls(services: list[dict]) -> dict[str, dict]:
     }
 
 
-async def show_tools_card(session, conversation, services: list[dict]) -> Message:
+async def show_tools_card(session, conversation, services: list[dict], settings=()) -> Message:
     reply = await conversation.create_message(
         session,
         "Connect these.",
         role=MessageRole.ASSISTANT,
-        tool_calls=[get_connect_calls(services)["claude"]],
+        tool_calls=[get_connect_calls(services, settings)["claude"]],
         harness="claude",
     )
     reply.shown_page = f"/chat/tools/{reply.id}"
@@ -1673,13 +1679,28 @@ async def test_connect_answers_whether_each_service_is_connected(
     onboarding, _ = onboarding_turn
     await connect_github(druks_db)
 
-    response = await put_services(tmp_path, [JIRA_SERVICE, GITHUB_SERVICE], onboarding.id)
+    response = await put_services(
+        tmp_path, [JIRA_SERVICE, GITHUB_SERVICE], onboarding.id, [TRACKER_SETTING]
+    )
 
     assert response.status_code == 200
     assert response.json() == [
         {"slug": "jira", "is_connected": False},
         {"slug": "github", "is_connected": True},
     ]
+
+
+@pytest.mark.parametrize("changes", [{"app": "gitlab"}, {"field": "board"}, {"value": "gitlab"}])
+async def test_connect_refuses_a_setting_that_no_app_takes(
+    druks_db, onboarding_turn, tmp_path, changes
+):
+    onboarding, _ = onboarding_turn
+
+    response = await put_services(
+        tmp_path, [GITHUB_SERVICE], onboarding.id, [{**TRACKER_SETTING, **changes}]
+    )
+
+    assert response.status_code == 422
 
 
 async def test_only_set_up_druks_shows_the_tools_card(
@@ -2815,7 +2836,9 @@ async def test_the_model_card_offers_only_what_gives_the_chat_bot_a_credential(d
             for row in card["cards"]
         }
 
-    claude = {"Claude": [("link", "Sign in with Claude", "/api/chat/model/sign-ins/anthropic")]}
+    claude = {
+        "Claude": [("link", "Sign in with Claude", "/api/chat/onboarding/model/sign-ins/anthropic")]
+    }
     chatgpt = {"ChatGPT": [("action", "Sign in with ChatGPT", "sign_in_with_chatgpt")]}
     add_key = {"An API key": [("action", "Add a key", "add_model_key")]}
     # The first connect of an admin sets the shared defaults, so that admin chooses.
@@ -2858,7 +2881,7 @@ async def test_the_card_shows_a_sign_in_while_it_waits_and_why_it_ended(
             clock.setattr(providers, "_utc_now", lambda: datetime.now(UTC) - timedelta(hours=1))
             flow_id = (await provider.start_sign_in(account.id))["connection_id"]
         expired = await read_model_card(client, "me@example.com")
-        await client.delete(f"/api/chat/model/sign-ins/{provider.id}", headers=headers)
+        await client.delete(f"/api/chat/onboarding/model/sign-ins/{provider.id}", headers=headers)
         cancelled = await read_model_card(client, "me@example.com")
 
     def get_state(card: dict) -> tuple[str, list[dict], list[str]]:
@@ -2918,7 +2941,7 @@ async def test_a_person_whose_team_has_a_model_continues_from_the_card(
         offered = await read_model_card(client, "member@example.com")
         [use_this] = offered["cards"][0]["controls"]
         response = await client.post(
-            "/api/chat/model/message", json=use_this["arguments"], headers=headers
+            "/api/chat/onboarding/model/message", json=use_this["arguments"], headers=headers
         )
         chosen = await read_model_card(client, "member@example.com")
 
@@ -2934,7 +2957,10 @@ async def test_a_person_whose_team_has_a_model_continues_from_the_card(
         for row in offered["cards"]
     ] == [
         ("Your team's Anthropic key", [("Use this", "continue_onboarding")]),
-        ("Your Claude plan", [("Sign in with Claude", "/api/chat/model/sign-ins/anthropic")]),
+        (
+            "Your Claude plan",
+            [("Sign in with Claude", "/api/chat/onboarding/model/sign-ins/anthropic")],
+        ),
         ("Your ChatGPT plan", [("Sign in with ChatGPT", "sign_in_with_chatgpt")]),
     ]
     # The agent's first turn started, so the card offers it no more.
@@ -2972,7 +2998,7 @@ async def test_a_teammate_who_uses_their_own_subscription_starts_set_up_druks_on
         offered = await read_model_card(client, "teammate@example.com")
         [use_this] = offered["cards"][1]["controls"]
         response = await client.post(
-            "/api/chat/model/message", json=use_this["arguments"], headers=headers
+            "/api/chat/onboarding/model/message", json=use_this["arguments"], headers=headers
         )
         chosen = await read_model_card(client, "teammate@example.com")
 
@@ -2990,8 +3016,12 @@ async def test_a_teammate_who_uses_their_own_subscription_starts_set_up_druks_on
 @pytest.mark.parametrize(
     ("sign_in", "path", "body"),
     [
-        ("oauth", "/api/chat/model/sign-ins/anthropic/code", {"code": "the-code"}),
-        ("setup_token", "/api/chat/model/sign-ins/anthropic/token", {"token": "sk-ant-oat01-x"}),
+        ("oauth", "/api/chat/onboarding/model/sign-ins/anthropic/code", {"code": "the-code"}),
+        (
+            "setup_token",
+            "/api/chat/onboarding/model/sign-ins/anthropic/token",
+            {"token": "sk-ant-oat01-x"},
+        ),
     ],
     ids=["code", "token"],
 )
@@ -3012,7 +3042,7 @@ async def test_a_teammates_claude_sign_in_on_the_card_chooses_their_subscription
         for username in ("op@example.com", "teammate@example.com"):
             headers = {IDENTITY_HEADER: username}
             if sign_in == "oauth":
-                await client.get("/api/chat/model/sign-ins/anthropic", headers=headers)
+                await client.get("/api/chat/onboarding/model/sign-ins/anthropic", headers=headers)
             response = await client.post(path, json=body, headers=headers)
             assert response.status_code == 204, response.text
         card = await read_model_card(client, "teammate@example.com")
@@ -3126,6 +3156,73 @@ async def test_the_tools_card_offers_continue_once_each_required_service_is_conn
     assert answered["controls"] == []
 
 
+async def test_an_admin_saves_a_setting_on_the_tools_card(druks_db, tmp_path):
+    owner = await Account.get_or_create(druks_db, "owner@example.com")
+    onboarding = await Conversation.create_onboarding(druks_db, account_id=owner.id)
+    await connect_github(druks_db)
+    card = await show_tools_card(druks_db, onboarding, [GITHUB_SERVICE], [TRACKER_SETTING])
+
+    async with asgi_client(header_app(tmp_path)) as client:
+        waiting = await read_tools_card(client, owner.username, card.id)
+        [_, row] = waiting["blocks"][0]["rows"]
+        [action] = row["cells"][1]["controls"]
+        operation = Chat.operations()[action["operation"]]
+        path = get_route_path(operation.path, action["arguments"])
+        headers = {IDENTITY_HEADER: owner.username}
+        # The card shows no trigger status, so the route saves none.
+        another = await client.request(
+            operation.method,
+            path,
+            json={"app": "software_factory", "field": "trigger_status"},
+            headers=headers,
+        )
+        response = await client.request(
+            operation.method,
+            path,
+            json={"app": action["arguments"]["app"], "field": action["arguments"]["field"]},
+            headers=headers,
+        )
+        saved = await read_tools_card(client, owner.username, card.id)
+
+    assert (another.status_code, response.status_code) == (404, 204), response.text
+    assert (row["cells"][0]["text"], row["cells"][0]["description"]) == (
+        "Tracker: github",
+        "A setting of Software Factory.",
+    )
+    assert [control["label"] for control in waiting["controls"]] == ["Skip the rest"]
+    assert saved["blocks"][0]["rows"][1]["cells"][1] == ui.StatusValue(
+        "Saved", tone="success"
+    ).model_dump(mode="json", by_alias=True)
+    assert [control["label"] for control in saved["controls"]] == ["Skip the rest", "Continue"]
+    # The settings page of the app reads the same settings.
+    assert (await SoftwareFactory.settings()).tracker == "github"
+
+
+async def test_only_an_admin_in_their_own_session_saves_a_setting(druks_db, tmp_path):
+    await Account.get_or_create(druks_db, "admin@example.com")
+    member = await Account.get_or_create(druks_db, "member@example.com")
+    onboarding = await Conversation.create_onboarding(druks_db, account_id=member.id)
+    card = await show_tools_card(druks_db, onboarding, [GITHUB_SERVICE], [TRACKER_SETTING])
+
+    async with asgi_client(header_app(tmp_path)) as client:
+        [_, row] = (await read_tools_card(client, member.username, card.id))["blocks"][0]["rows"]
+        path = f"/api/chat/onboarding/tools/{card.id}/settings"
+        setting = {"app": "software_factory", "field": "tracker"}
+        as_member = await client.put(path, json=setting, headers={IDENTITY_HEADER: member.username})
+        # The agent of an admin calls its tools with a token.
+        with_token = await client.put(
+            path,
+            json=setting,
+            headers={IDENTITY_HEADER: "admin@example.com", "Authorization": "Bearer token"},
+        )
+
+    assert row["cells"][1] == ui.TextValue("An admin saves it.").model_dump(
+        mode="json", by_alias=True
+    )
+    assert (as_member.status_code, with_token.status_code) == (403, 401)
+    assert (await SoftwareFactory.settings()).tracker == "linear"
+
+
 async def test_a_button_of_the_tools_card_sends_its_label_as_the_person_s_message(
     druks_db, tmp_path, monkeypatch
 ):
@@ -3171,7 +3268,12 @@ async def test_a_button_of_the_tools_card_sends_its_label_as_the_person_s_messag
         ),
         ("setup_token", "", "/api/providers/anthropic/sign-in/token", {"token": "sk-ant-oat01-x"}),
         ("oauth", "", "/api/providers/anthropic/key", {"key": "sk-ant-api03-key"}),
-        ("oauth", "", "/api/chat/model/keys", {"provider": "anthropic", "key": "sk-ant-api03-key"}),
+        (
+            "oauth",
+            "",
+            "/api/chat/onboarding/model/keys",
+            {"provider": "anthropic", "key": "sk-ant-api03-key"},
+        ),
     ],
     ids=["settings-sign-in", "settings-token", "settings-key", "card-key"],
 )

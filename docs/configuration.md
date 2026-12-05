@@ -775,7 +775,10 @@ for account and organization registration details.
 ## Ticketing integrations
 
 Select the tracker in **Software Factory → Settings**. The default is Linear.
-**none** leaves Software Factory without a ticket tracker.
+**none** leaves Software Factory without a ticket tracker. In Set up Druks, the agent
+asks where your tickets are when the first task is a build, and an admin saves the
+tracker on the [tools card](chat.md#connect-your-tools). That save changes only the
+tracker. The status settings keep their values.
 
 **Linear** and **Jira** are service identities. Connect them from **Settings →
 Connections → Services**. The Linear identity uses an API key and webhook

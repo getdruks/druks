@@ -8,7 +8,7 @@ from druks.db import db_session
 from druks.exceptions import ObjectNotFound
 from druks.harnesses import providers
 from druks.harnesses.config import get_agent_execution, has_credential
-from druks.registry import get_app, service_registry
+from druks.registry import app_registry, get_app, service_registry
 from druks.user_settings.models import InstallationSettings
 
 from .models import Conversation, Message
@@ -16,7 +16,7 @@ from .models import Conversation, Message
 # What the card calls a subscription at each provider.
 PLANS = {providers.AnthropicProvider.id: "Claude", providers.OpenAiProvider.id: "ChatGPT"}
 # The route that starts a Claude sign-in and opens claude.ai.
-CLAUDE_SIGN_IN_URL = "/api/chat/model/sign-ins/anthropic"
+CLAUDE_SIGN_IN_URL = "/api/chat/onboarding/model/sign-ins/anthropic"
 SERVICES_SETTINGS_URL = "/settings/connections?tab=services"
 
 
@@ -158,6 +158,45 @@ async def tools_card(message_id: str):
         rows.append(
             ui.TableRow([ui.TextValue(service.title, description=task_service.purpose), state])
         )
+    for task_setting in message.task_settings:
+        app = app_registry.get(task_setting.app)
+        model = app and app.settings_model
+        # The card also shows a call that Druks refused, and druks.toml can switch the
+        # app off after a reply showed its card.
+        if model and task_setting.field in model.model_fields:
+            is_saved = getattr(await app.settings(), task_setting.field) == task_setting.value
+            if is_saved:
+                state = ui.StatusValue("Saved", tone="success")
+            elif account.is_admin:
+                state = ui.ControlsValue(
+                    [
+                        ui.Action(
+                            label="Save",
+                            operation="save_task_setting",
+                            arguments={
+                                "message_id": message.id,
+                                "app": task_setting.app,
+                                "field": task_setting.field,
+                            },
+                        )
+                    ]
+                )
+            else:
+                state = ui.TextValue("An admin saves it.")
+            if not is_saved:
+                can_continue = False
+            title = model.model_fields[task_setting.field].title or task_setting.field
+            rows.append(
+                ui.TableRow(
+                    [
+                        ui.TextValue(
+                            f"{title}: {task_setting.value}",
+                            description=f"A setting of {app.title}.",
+                        ),
+                        state,
+                    ]
+                )
+            )
     newest = await session.scalar(
         select(Message.id)
         .where(Message.conversation_id == conversation.id)
