@@ -3105,12 +3105,23 @@ services of the apps that the installation enables and the Service files.
   with `onWorkflowFinished`, not with an event.
   `druks check manifest` loads the apps that the installation enables, as the
   start does, so it knows the events of their webhooks.
-  Each filter names a field of its event. On a workflow with a record, the
-  event has a field with the name of the `key` field of the record.
-- A workflow has no filter that asks for an event that Druks drops:
-  `author_is_bot: true`, `author_can_write: false` or `is_fork: true`, with the
-  value true or false. No such event starts a workflow. Another value, such as
-  the text `"true"`, is a filter like any other.
+  Each filter names a field of its event. On a workflow with a record, and in
+  the `saves` of a record, the event has a field with the name of the `key`
+  field of the record.
+- A workflow, or the `saves` of a record, has no filter that asks for an event
+  that Druks drops: `author_is_bot: true`, `author_can_write: false` or
+  `is_fork: true`, with the value true or false. No such event starts a
+  workflow or saves a row. Another value, such as the text `"true"`, is a
+  filter like any other.
+- A record with `saves` has a `key` field, and the key is not `editable`. No
+  record lists it in a `many` field, and its rows hold no sign-in.
+- For each event of the `saves` of its record, a workflow that runs
+  `onRecordAdd` does not require an input that is no field of the record and
+  that the event does not have, and it has no name in `needs` that reads such
+  an input. That event can never start the workflow, and the record has no add
+  action that could give the input. When the workflow also runs
+  `onRecordChange`, `onSchedule` or `onWorkflowFinished`, the rule of that start
+  refuses the input instead.
 - For each event of its `onEvent`, a workflow does not require an input that is
   no field of its record and that the event does not have, and it has no name in
   `needs` that reads such an input. That event can never start the workflow.
@@ -3121,8 +3132,8 @@ services of the apps that the installation enables and the Service files.
   record. The check then refuses a workflow that works on the listed record,
   a field without `many` that has the listed record as its type, and an
   `editable` field of the listed record. With no such output, the check
-  refuses a listed record that no workflow works on and that has no `saves`,
-  because nothing writes it. A listed record with a `key` field passes each
+  refuses a listed record that no workflow works on, because nothing writes
+  it. A listed record with a `key` field passes each
   of these.
 - Two records can list one record. A listed row belongs to one row of one of
   them. The check refuses a `many` field that lists the record that holds it.
@@ -3249,7 +3260,7 @@ answers with one value for each output of the instruction that has no
 | `text`, `markdown`, `slug`, `repository` | Text, at most `maxLength` characters. With no `maxLength`, `text` holds 2,000 characters, `markdown` 64,000 and `repository` 140. |
 | `number` | A number from `minimum` to `maximum`. |
 | `boolean` | True or false. |
-| `time` | A time. |
+| `time` | A time. A time with no offset is UTC. |
 | `choices` | One of the choices. |
 | A record, or a service | Text: the key of one row, or the id of one sign-in. |
 | `many` with a plain type | A list of at most `maxItems` values. |
@@ -3530,7 +3541,7 @@ table of the class, such as `insert(Peer.__table__).values(repo=...)`:
 | `time` | A time in UTC. |
 | A record | The id of one row of that record. |
 | A service | The id of one sign-in to that service. |
-| `many` with a plain type | One JSON column that holds the list. |
+| `many` with a plain type | One JSON column that holds the list. A list of times holds each time as its text in UTC, and Python reads each one back as a time. |
 | `many` with a record | No column. The listed record has one column `_<record>_id` for each record that lists it, and each row names the row that holds it in one of them. |
 
 The `key` field must have a value, and no two rows have the same key. The key
@@ -3923,6 +3934,99 @@ Know two things when you write `onWorkflowFinished`:
   of the same name. A value that does not fit shows when the run finishes, as a
   feed line.
 
+### A row that an event saves
+
+A record with `saves` keeps one row for each key that its events give. When a
+webhook of Druks publishes an event, Druks saves one row of each record of each
+enabled App file that names the event in `saves.onEvent` and whose filters
+match, in the order of the records in the file. The filters work as the filters
+of [`onEvent`](#a-start-by-an-event), and Druks drops the same three kinds of
+event before the filters, so a dropped event saves nothing. A record with
+`saves` needs no workflow.
+
+```yaml
+records:
+  - name: Ticket
+    fields:
+      - {name: url, type: text, key: true}
+      - {name: title, type: text}
+      - {name: labels, type: text, many: true}
+      - {name: stage, type: text, editable: true}
+    saves:
+      onEvent:
+        ticket.created: {}
+        ticket.updated: {}
+```
+
+The key of the row is the value of the event with the name of the key field.
+When a row has that key, Druks updates it. Else Druks adds the row. Two
+deliveries with the same new key make one row: the second one updates it.
+
+Each field with the name of a field of the event takes the value of the event,
+read at the top of the event, and else in its `payload`. A field with another
+name keeps its value: above, an event never touches `stage`. A name that the
+delivery does not have is left out, because two webhooks can declare one event
+with other fields. A value that the delivery has is written, also null, an
+empty text and an empty list, so an event can empty a field. A link field takes
+the key of the linked row, as the add does. A `many` field that lists a record
+takes nothing from an event. Druks reads each value as the type of its field
+before it compares it, so a time that arrives as a text equals the time that the
+row holds. A time with no offset is UTC. Druks writes only the values that differ, and an event that gives
+the values of the row changes nothing.
+
+Druks saves no field of the row when the key is empty or does not fit the type
+of the key, when Druks cannot read a value as the type of its field (a choice
+that is not listed, a text that is too long, a number for a text), or when the
+key of a link names no row.
+The log then gets one line with the event, the record and the reason. The other
+records, the workflows and the Python subscribers still get the event, and the
+sender gets a 200.
+
+A new row starts one run of each workflow that runs `onRecordAdd` on the record,
+in the order of the file. Each input that is no field of the record takes the
+value of the event with its name, when that value is not empty. An input takes
+no `default`. A changed row starts the workflows that a change of a row starts;
+see [A change of a row](#a-change-of-a-row). Each run starts as the person
+behind the event, as a run of `onEvent` does. A workflow that does not start
+because a value does not fit an input, because a need is empty, or because
+Druks refused the account, is skipped. The saved row then gets one feed line
+`workflow.not_started` with the reason, or the log gets the line when no
+workflow works on the record. These runs are runs of an add and of a change, so
+a run by a change replaces the run that waits on its row. A time that an event
+writes to a `time` field sets the timer of each workflow that runs `onSchedule`
+on that field. That timer starts its run as the default account.
+
+Druks saves the rows of all records first. It then starts the workflows that
+name the event in `onEvent`, so such a workflow finds the row that the same
+event added. The rows and the runs are in the transaction of the delivery. When
+a subscriber fails, the delivery rolls back, and no row and no run stay.
+
+Know these things when you write `saves`:
+
+- The key is one field. An event whose identity is two fields, such as a pull
+  request (`repo` and `pr_number`), has no key to save by.
+- An event writes over a field that a person edits or that a step writes, when
+  the event has a field of that name.
+- An event never removes a row. A person removes a row when a workflow works on
+  the record. The next event with that key adds the row again, and the
+  `onRecordAdd` workflows start again.
+- A workflow that runs `onRecordAdd` on the record and also names the event in
+  `onEvent` gets two runs for the event that adds the row. A workflow that names
+  the record in `onRecordChange` and the event in `onEvent` gets two runs for an
+  event that changes the row.
+- When one event saves two records and one links to the other, put the linked
+  record first in the file. Else the link names no row yet, and the row is not
+  saved.
+- `ticket.created` and `ticket.updated` of GitHub have no `author_is_bot` and no
+  `author_can_write`, so Druks drops none of them. Each person who can open or
+  edit an issue adds a row.
+- The check does not compare the type of a field with the value of the event.
+  A value that does not fit shows as a log line when the event arrives.
+- A record with `saves` that no workflow works on has no remove action and no
+  feed.
+- The check does not see a save, as it does not see `onEvent`. A workflow whose
+  step causes the event that saves its own record starts itself again.
+
 ### A start by an event
 
 When a webhook of Druks publishes an event, Druks starts each workflow of each
@@ -3971,7 +4075,9 @@ row.
 Each input with the name of a field of the event takes the value of the event,
 read as a filter name is read. An empty value is left out. An input named like a
 field of the record takes nothing from the event, because the run reads it from
-the row: an event never writes a value to a row. An input takes no `default`.
+the row. Only the `saves` of the record writes a value of an event to a row; see
+[A row that an event saves](#a-row-that-an-event-saves). An input takes no
+`default`.
 Druks reads the `needs` of the workflow with these inputs, as the start action
 does.
 
