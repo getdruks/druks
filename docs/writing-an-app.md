@@ -1684,7 +1684,8 @@ without a subject passes `subject=None`.
 
 When the subject is a row that you keep, list, edit, and show fields from,
 subclass `StoredSubject` instead of `Model`. The class name is the subject type:
-`Repository` becomes `repository`.
+`Repository` becomes `repository`. A class that sets `subject_type` in its body
+keeps that name instead.
 
 ```python
 from druks.db import StoredSubject

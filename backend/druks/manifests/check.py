@@ -191,6 +191,9 @@ class Installation:
         refusals = []
         holders = {}
         record_holders = {}
+        app_names = {
+            manifest.name for manifest in self.manifests.values() if manifest.kind == "App"
+        }
         for path, manifest in self.manifests.items():
             found = []
             holder = holders.setdefault(manifest.name, path)
@@ -217,6 +220,19 @@ class Installation:
                                     "of its runs. Give this record another name.",
                                 )
                             )
+                        table = f"{manifest.name}_{snake_name(record.name)}"
+                        # A table belongs to the app with the longest name that starts it.
+                        for other in sorted(app_names):
+                            if len(other) > len(manifest.name) and table.startswith(f"{other}_"):
+                                found.append(
+                                    (
+                                        f"records.{number}.name",
+                                        f"The record '{record.name}' makes the table "
+                                        f"'{table}', and each table that starts with "
+                                        f"'{other}_' belongs to the App file '{other}'. "
+                                        "Give this record another name.",
+                                    )
+                                )
                     found += self.check_app(manifest)
                 case "Workflow":
                     prompts = {}
