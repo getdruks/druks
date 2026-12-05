@@ -51,6 +51,11 @@ class UniqueKeyLoader(yaml.SafeLoader):
 # What a prompt and a value read. Druks gives nothing else.
 ROOTS = {"record", "workflow", "workspace"}
 
+# Druks drops an event with one of these values for each ``onEvent``, and no file can ask
+# for it: a comment of a bot, the work of a person who cannot write to the repository,
+# and a pull request from a fork. An event without the field is not dropped by it.
+DROPPED_EVENTS = {"author_is_bot": True, "author_can_write": False, "is_fork": True}
+
 # Each linter reads one script on stdin. It takes no configuration file, so a script
 # gets the same findings in each folder and on each machine.
 RUFF = ["ruff", "check", "--isolated", "--output-format", "json", "-"]
@@ -336,8 +341,7 @@ class Installation:
                 yield (
                     key,
                     f"'{name}' names no event. Name an event that a webhook of Druks "
-                    "publishes, such as repo.pushed, or workflow.finished, or the event "
-                    "of a Watcher file.",
+                    "publishes, such as repo.pushed, or the event of a Watcher file.",
                 )
                 continue
             for field in filters:
@@ -809,6 +813,8 @@ class Installation:
         )
 
         inputs = {entry.name for entry in workflow.inputs}
+        # The events that exist. An unknown one takes its own refusal.
+        events = [name for name in workflow.runs.on_event if name in self.events]
         for index, entry in enumerate(workflow.inputs):
             yield from self.check_type(entry, f"{place}inputs.{index}", records)
             if (
@@ -825,6 +831,17 @@ class Installation:
                     "empty. Make the input optional, and name it in 'needs' when the "
                     "workflow cannot run without it.",
                 )
+            elif not bare_start and not entry.optional and entry.name not in fields:
+                no_field = f", which is no field of '{record.name}'" if record else ""
+                for event in events:
+                    if entry.name not in self.events[event]:
+                        yield (
+                            f"{place}inputs.{index}",
+                            f"The workflow '{workflow.name}' runs 'onEvent' on '{event}' and "
+                            f"requires the input '{entry.name}'{no_field}. The event has no "
+                            f"field '{entry.name}', so no '{event}' can start the workflow. "
+                            f"Make the input optional, or remove '{event}' from 'onEvent'.",
+                        )
             if not schemas.find_declaration(entry, list(fields.values())):
                 yield (
                     f"{place}inputs.{index}",
@@ -880,6 +897,33 @@ class Installation:
                     "this file.",
                 )
         yield from self.check_events(workflow.runs.on_event, f"{place}runs.onEvent")
+        for name, filters in workflow.runs.on_event.items():
+            for field, value in filters.items():
+                # Only the JSON value is the kind that Druks drops. The text "true" is a
+                # filter like any other.
+                if field in DROPPED_EVENTS and value is DROPPED_EVENTS[field]:
+                    yield (
+                        f"{place}runs.onEvent.{name}",
+                        f"The filter '{field}: {json.dumps(value)}' asks for an event that "
+                        "Druks drops for each workflow: a comment of a bot, the work of a "
+                        "person who cannot write to the repository, or a pull request from "
+                        "a fork. No such event starts a workflow. Remove the filter.",
+                    )
+        if not bare_start:
+            unfilled = inputs - fields.keys()
+            for event in events:
+                for need in workflow.needs:
+                    first = need.split(".")[0]
+                    if first in unfilled and first not in self.events[event]:
+                        no_field = f", which is no field of '{record.name}'" if record else ""
+                        yield (
+                            f"{place}needs",
+                            f"The workflow '{workflow.name}' runs 'onEvent' on '{event}' and "
+                            f"needs '{need}' from the input '{first}'{no_field}. The event has "
+                            f"no field '{first}', so the need is always empty, and no "
+                            f"'{event}' starts the workflow. Need a field of the record or "
+                            "of the event, or remove the need.",
+                        )
         if record:
             keys = {field.name for field in record.fields if field.key}
             for name in workflow.runs.on_event:
