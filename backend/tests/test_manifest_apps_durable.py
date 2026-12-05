@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -9,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import psycopg
@@ -46,15 +48,29 @@ from druks.models import Base
 from druks.notifications.constants import SEND_WORKFLOW
 from druks.notifications.models import Notification
 from druks.notifications.services import get_rendered_ask, validate_in_app_answer
-from druks.registry import app_registry, get_instruction, get_workflow, service_registry
+from druks.registry import (
+    app_registry,
+    event_fields,
+    get_instruction,
+    get_workflow,
+    service_registry,
+    webhook_registry,
+)
 from druks.sandbox.host import Host
+from druks.secrets.datastructures import Audience
+from druks.secrets.enums import IdentityStatus
+from druks.secrets.models import VaultSecret
 from druks.settings import Settings, configure_settings, get_settings
 from druks.skills.datastructures import InstalledSkill
 from druks.skills.models import Skill, SkillCollection
+from druks.teams.models import Team
 from druks.testing import asgi_client, init_db, worker_name
 from druks.user_settings.models import SettingsOverride
+from druks.webhooks import Webhook
+from druks.webhooks.router import router as webhooks_router
 from druks.workflows import Workflow, _fail_replay, _make_step
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 from pydantic import ValidationError, create_model
 from sqlalchemy import NullPool, create_engine, delete, insert, select, update
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -585,6 +601,53 @@ workflows:
       - {name: sum, run: sum}
 """
 
+# The webhook ``Pushes`` of the runtime publishes these events. A test gives each push a repo
+# of its own, so that it starts runs only on its own rows.
+EVENT_APP_FILE = """
+apiVersion: druks/v1
+kind: App
+name: hear_pushes
+records:
+  - name: Site
+    fields:
+      - {name: repo, type: text, key: true}
+      - {name: branch, type: text}
+      - {name: note, type: text}
+      - {name: mirrors, type: Mirror, many: true}
+  - name: Mirror
+    fields:
+      - {name: repo, type: text, key: true}
+workflows:
+  - name: publish_site
+    record: Site
+    runs:
+      onEvent:
+        site.pushed: {to_default_branch: true}
+    needs: [note]
+    inputs:
+      - {name: branch, optional: true}
+      - {name: paths, type: text, many: true, optional: true}
+    steps:
+      - {name: publish, run: publish}
+  - name: mirror_site
+    record: Mirror
+    runs:
+      onEvent:
+        site.pushed: {}
+    steps:
+      - {name: mirror, run: mirror}
+  - name: note_push
+    runs:
+      onEvent:
+        site.pushed: {branch: main}
+        site.forked: {}
+    inputs:
+      - {name: repo, type: text}
+      - {name: paths, type: text, many: true, optional: true}
+    steps:
+      - {name: note, run: note}
+"""
+
 
 @pytest.fixture(scope="module", autouse=True)
 async def runtime(tmp_path_factory):
@@ -614,8 +677,42 @@ async def runtime(tmp_path_factory):
     (data_dir / "manifests" / "follow-teams.yaml").write_text(FINISH_APP_FILE)
     (data_dir / "manifests" / "scan-all-teams.yaml").write_text(SCAN_WORKFLOW_FILE)
     (data_dir / "manifests" / "file-scan-report.yaml").write_text(FILE_REPORT_WORKFLOW_FILE)
+    (data_dir / "manifests" / "hear-pushes.yaml").write_text(EVENT_APP_FILE)
     shutil.copy(Path(__file__).parent / "vendor-review.yaml", data_dir / "manifests")
     shutil.copy(Path(__file__).parent / "resend.yaml", data_dir / "manifests")
+    webhooks = dict(webhook_registry._items)
+    declared = {name: set(fields) for name, fields in event_fields.items()}
+
+    class Pushes(Webhook):
+        """Publishes the event ``event`` of the body with its ``facts``, as the GitHub user
+        ``person``, and then raises the error ``fail`` of the body, if any. The check of the
+        files reads its events."""
+
+        provider = "github"
+        category = "file-pushes"
+        events = {
+            "site.pushed": ["repo", "to_default_branch", "paths", "branch"],
+            "site.forked": ["repo", "is_fork", "author_is_bot", "author_can_write"],
+        }
+
+        async def request_is_authentic(self):
+            return True
+
+        def get_delivery_key(self):
+            return self.data["key"]
+
+        def get_action(self):
+            return "push"
+
+        def get_actor_id(self):
+            return self.data["person"]
+
+        async def on_push(self):
+            await self.publish(self.data["event"], **self.data["facts"])
+            if fail := self.data.get("fail"):
+                raise {"error": RuntimeError("down"), "refused": PermissionDenied("refused")}[fail]
+            return JSONResponse({"ok": True})
+
     configure_settings(Settings(database_url=URL, data_dir=data_dir))  # pyright: ignore[reportCallIssue]
     loader.load_installed_apps()
     workflow = get_workflow("run_peers.score_peer")
@@ -702,6 +799,9 @@ async def runtime(tmp_path_factory):
         shutdown()
         await engine.dispose()
         configure_settings(original_settings)
+        webhook_registry._items = webhooks
+        event_fields.clear()
+        event_fields.update(declared)
         app_registry._items.clear()
         app_registry._items.update(apps)
         service_registry._items.clear()
@@ -3533,3 +3633,344 @@ async def test_a_run_of_a_file_with_more_than_10_runs_above_it_fails_before_its_
     if state == RunState.FAILED:
         assert "the limit is 10" in run.failure
         assert stars is None
+
+
+PUBLISH = "hear_pushes.publish_site"
+MIRROR = "hear_pushes.mirror_site"
+NOTE = "hear_pushes.note_push"
+
+
+async def add_site(runtime, repo, **fields):
+    return await add_row(runtime.engine, get_workflow(PUBLISH).subject, repo=repo, **fields)
+
+
+async def deliver(event, *, person=None, key=None, fail=None, **facts):
+    """Deliver the event ``event`` with ``facts`` to the webhook ``Pushes``, as the GitHub
+    user ``person``, with the delivery key ``key`` or a new one. ``fail`` names the error
+    that the webhook raises after it published the event."""
+    api = FastAPI()
+    api.include_router(webhooks_router)
+    async with asgi_client(api) as client:
+        return await client.post(
+            "/_external/github/file-pushes/",
+            json={
+                "event": event,
+                "facts": facts,
+                "person": person,
+                "key": key or str(uuid4()),
+                "fail": fail,
+            },
+        )
+
+
+def push(repo, *, to_default_branch=True, branch="main", paths=("index.html",)):
+    return {
+        "repo": repo,
+        "to_default_branch": to_default_branch,
+        "payload": {"paths": list(paths), "branch": branch},
+    }
+
+
+async def list_run_ids(runtime, kind):
+    async with get_session(runtime.engine) as session:
+        return set((await session.scalars(select(Run.id).where(Run.kind == kind))).all())
+
+
+async def list_new_runs(runtime, kind, before):
+    """The runs of the workflow ``kind`` whose ids are not in ``before``, oldest first,
+    each once it ended."""
+    async with get_session(runtime.engine) as session:
+        run_ids = await session.scalars(
+            select(Run.id).where(Run.kind == kind, Run.id.not_in(before)).order_by(Run.id)
+        )
+        run_ids = run_ids.all()
+    return [await wait_for_the_end(runtime.engine, run_id) for run_id in run_ids]
+
+
+async def list_row_lines(runtime, row):
+    async with get_session(runtime.engine) as session:
+        lines = await session.scalars(
+            select(Event.payload["summary"].astext)
+            .where(
+                Event.type == "workflow.not_started",
+                Event.subject_type == row.subject_type,
+                Event.subject_id == str(row.id),
+            )
+            .order_by(Event.id)
+        )
+        return lines.all()
+
+
+async def link_github_user(runtime, username, user_id):
+    """An account whose GitHub sign-in is the GitHub user ``user_id``."""
+    async with session_scope(runtime.engine) as session:
+        account = await Account.get_or_create(session, username)
+        await VaultSecret.connect(
+            session,
+            audience=Audience.mcp("github"),
+            account_id=account.id,
+            refresh_token="token",
+            scopes=[],
+            identity={"authority": "https://github.com", "subject": user_id},
+            identity_status=IdentityStatus.RESOLVED,
+        )
+    return account
+
+
+async def test_a_push_starts_the_workflow_on_the_row_of_its_key_and_one_with_no_row_as_the_person(
+    runtime, box
+):
+    answering_scripts(box)
+    ana = await link_github_user(runtime, "ana@example.com", "ana-gh")
+    site = await add_site(runtime, "acme/push", branch="dev", note="ready")
+    notes = await list_run_ids(runtime, NOTE)
+
+    delivered = await deliver("site.pushed", person="ana-gh", **push("acme/push"))
+
+    assert delivered.status_code == 200
+    [published] = await list_team_runs(runtime, PUBLISH, site)
+    [noted] = await list_new_runs(runtime, NOTE, notes)
+    assert [run.state for run in (published, noted)] == [RunState.FINISHED] * 2
+    assert (published.account_id, noted.account_id) == (ana.id, ana.id)
+    assert (published.caused_by, noted.caused_by) == (None, None)
+    # 'branch' is a field of Site, so the run reads it from the row, and the push writes
+    # nothing to the row.
+    [read] = list_stdins(box, "publish")
+    assert (read["workflow"]["branch"], read["workflow"]["paths"]) == ("dev", ["index.html"])
+    [noted_read] = list_stdins(box, "note")
+    assert (noted_read["workflow"]["repo"], noted_read["workflow"]["paths"]) == (
+        "acme/push",
+        ["index.html"],
+    )
+    async with get_session(runtime.engine) as session:
+        sites = type(site).__table__
+        assert await session.scalar(select(sites.c.branch).where(sites.c.id == site.id)) == "dev"
+
+
+async def test_a_filter_on_a_top_field_and_one_on_the_payload_each_stop_another_value(runtime, box):
+    answering_scripts(box)
+    site = await add_site(runtime, "acme/filters", note="ready")
+    notes = await list_run_ids(runtime, NOTE)
+
+    # 'publish_site' filters on the top field 'to_default_branch', and 'note_push' on the
+    # field 'branch' of the payload.
+    await deliver("site.pushed", **push("acme/filters", to_default_branch=False))
+    [noted] = await list_new_runs(runtime, NOTE, notes)
+    await deliver("site.pushed", **push("acme/filters", branch="dev"))
+
+    [published] = await list_team_runs(runtime, PUBLISH, site)
+    assert (noted.state, published.state) == (RunState.FINISHED, RunState.FINISHED)
+    assert await list_new_runs(runtime, NOTE, notes | {noted.id}) == []
+
+
+async def test_druks_drops_a_fork_a_bot_and_a_person_who_cannot_write_for_each_workflow(
+    runtime, box
+):
+    answering_scripts(box)
+    notes = await list_run_ids(runtime, NOTE)
+    allowed = {"repo": "acme/drops", "is_fork": False, "author_is_bot": False}
+
+    for dropped in ({"is_fork": True}, {"author_is_bot": True}, {"author_can_write": False}):
+        await deliver("site.forked", **{**allowed, "author_can_write": True, **dropped})
+    await deliver("site.forked", **allowed, author_can_write=True)
+
+    [noted] = await list_new_runs(runtime, NOTE, notes)
+    assert noted.state == RunState.FINISHED
+
+
+async def test_a_key_of_no_row_starts_nothing_and_one_that_two_listed_rows_share_starts_each(
+    runtime, box
+):
+    answering_scripts(box)
+    mirror_model = sys.modules[get_workflow(MIRROR).__module__].Mirror
+    owners = [await add_site(runtime, f"acme/owner-{number}") for number in (1, 2)]
+    mirrors = [
+        await add_row(runtime.engine, mirror_model, repo="acme/listed", _site_id=owner.id)
+        for owner in owners
+    ]
+    events = await list_row_lines(runtime, owners[0])
+
+    await deliver("site.pushed", **push("acme/nowhere"))
+    await deliver("site.pushed", **push("acme/listed"))
+
+    for mirror in mirrors:
+        [run] = await list_team_runs(runtime, MIRROR, mirror)
+        assert run.state == RunState.FINISHED
+    assert await list_row_lines(runtime, owners[0]) == events
+
+
+async def test_an_empty_need_a_value_that_does_not_fit_and_a_refused_account_are_lines(
+    runtime, box, monkeypatch, caplog
+):
+    caplog.set_level(logging.INFO, logger=steps.__name__)
+    answering_scripts(box)
+    site = await add_site(runtime, "acme/skips")
+    sites = type(site).__table__
+    notes = await list_run_ids(runtime, NOTE)
+
+    needing = await deliver("site.pushed", **push("acme/skips"))
+    # The other workflow of the event still starts.
+    [noted] = await list_new_runs(runtime, NOTE, notes)
+    async with get_session(runtime.engine) as session:
+        await session.execute(update(sites).where(sites.c.id == site.id).values(note="ready"))
+        await session.commit()
+    not_fitting = await deliver(
+        "site.pushed", **push("acme/skips") | {"payload": {"paths": "index.html", "branch": "main"}}
+    )
+
+    async def exists_for_app(cls, session, app):
+        return True
+
+    monkeypatch.setattr(Team, "exists_for_app", classmethod(exists_for_app))
+    refused = await deliver("site.pushed", person="cy-gh", **push("acme/skips"))
+
+    assert [each.status_code for each in (needing, not_fitting, refused)] == [200] * 3
+    assert noted.state == RunState.FINISHED
+    assert await list_team_runs(runtime, PUBLISH, site) == []
+    lines = await list_row_lines(runtime, site)
+    assert lines[0] == f"publish_site on row {site.id}: empty needs note"
+    assert lines[1].startswith(f"publish_site on row {site.id}: paths")
+    assert lines[2].startswith(
+        f"publish_site on row {site.id}: A person with no account cannot use the app hear_pushes"
+    )
+    assert len(lines) == 3
+    logged = [record.getMessage() for record in caplog.records if record.name == steps.__name__]
+    assert [line.split(":")[0] for line in logged] == [
+        "The event site.pushed did not start note_push"
+    ] * 2
+
+
+async def test_a_delivery_with_no_person_starts_the_run_as_the_default_account(runtime, box):
+    answering_scripts(box)
+    site = await add_site(runtime, "acme/no-person", note="ready")
+
+    await deliver("site.pushed", **push("acme/no-person"))
+
+    [run] = await list_team_runs(runtime, PUBLISH, site)
+    assert run.account.username == "op@example.com"
+
+
+async def test_a_subscriber_that_raises_rolls_the_starts_back(runtime, box):
+    answering_scripts(box)
+    site = await add_site(runtime, "acme/rollback", note="ready")
+
+    # The webhook raises after every subscriber of the event ran.
+    with pytest.raises(RuntimeError):
+        await deliver("site.pushed", fail="error", **push("acme/rollback"))
+    refused = await deliver("site.pushed", fail="refused", **push("acme/rollback"))
+    await deliver("site.pushed", **push("acme/rollback"))
+
+    assert refused.json() == {"accepted": False, "refused": True}
+    [run] = await list_team_runs(runtime, PUBLISH, site)
+    assert run.state == RunState.FINISHED
+
+
+async def test_the_same_delivery_twice_starts_one_run(runtime, box):
+    answering_scripts(box)
+    site = await add_site(runtime, "acme/twice", note="ready")
+    key = str(uuid4())
+
+    for _ in range(2):
+        await deliver("site.pushed", key=key, **push("acme/twice"))
+
+    [run] = await list_team_runs(runtime, PUBLISH, site)
+    assert run.state == RunState.FINISHED
+
+
+async def wait_for_the_replace(run_id):
+    """Wait until the task that cancels the runs waiting before ``run_id`` ended."""
+    deadline = asyncio.get_event_loop().time() + 15
+    while asyncio.get_event_loop().time() < deadline:
+        status = await DBOS.get_workflow_status_async(f"{REPLACE_WAITING_WORKFLOW}:{run_id}")
+        if status and status.status == "SUCCESS":
+            return
+        await asyncio.sleep(0.1)
+    raise AssertionError(f"The replace task of {run_id} did not end.")
+
+
+async def has_a_replace(run_id):
+    return bool(await DBOS.get_workflow_status_async(f"{REPLACE_WAITING_WORKFLOW}:{run_id}"))
+
+
+def holding_publish(box):
+    """The script ``publish`` waits for the returned event, and each other script ends
+    well."""
+    release = asyncio.Event()
+
+    async def script(command, **kwargs):
+        if command[2] == "publish":
+            await release.wait()
+        return printing({})
+
+    box.script = AsyncMock(side_effect=script)
+    return release
+
+
+async def test_pushes_on_a_row_with_a_going_run_each_wait_and_a_later_start_replaces_none(
+    runtime, box
+):
+    workflow = get_workflow(PUBLISH)
+    release = holding_publish(box)
+    site = await add_site(runtime, "acme/line", note="ready")
+    going_id = await workflow.start(subject=site)
+    await wait_for_the_state(runtime.engine, going_id, RunState.RUNNING)
+
+    for _ in range(3):
+        await deliver("site.pushed", **push("acme/line"))
+    later_id = await workflow.start(subject=site)
+    await wait_for_the_replace(later_id)
+
+    async with get_session(runtime.engine) as session:
+        runs = await Run.list_for_subject(
+            session, site.subject_type, str(site.id), kind=workflow.kind
+        )
+    assert [run.state for run in sorted(runs, key=lambda run: run.id)] == [
+        RunState.RUNNING,
+        *[RunState.SCHEDULED] * 4,
+    ]
+    assert later_id in {run.id for run in runs}
+    pushed = {run.id for run in runs} - {going_id, later_id}
+    assert [await has_a_replace(run_id) for run_id in pushed] == [False] * 3
+    release.set()
+    ended = [await wait_for_the_end(runtime.engine, run.id) for run in runs]
+    assert [run.state for run in ended] == [RunState.FINISHED] * 5
+
+
+async def test_a_push_replaces_no_waiting_run_and_a_later_start_does_not_replace_its_retry(
+    runtime, box
+):
+    workflow = get_workflow(PUBLISH)
+    release = asyncio.Event()
+    failures = iter([True])
+
+    async def script(command, **kwargs):
+        if command[2] == "publish":
+            if next(failures, False):
+                return subprocess.CompletedProcess([], 1, stdout="", stderr="")
+            await release.wait()
+        return printing({})
+
+    box.script = AsyncMock(side_effect=script)
+    site = await add_site(runtime, "acme/retry-turn", note="ready")
+    await deliver("site.pushed", **push("acme/retry-turn"))
+    [failed] = await list_team_runs(runtime, PUBLISH, site)
+    going_id = await workflow.start(subject=site)
+    await wait_for_the_state(runtime.engine, going_id, RunState.RUNNING)
+    waiting_id = await workflow.start(subject=site)
+
+    await deliver("site.pushed", **push("acme/retry-turn"))
+    async with session_scope(runtime.engine) as session:
+        retry_id = await (await session.get(Run, failed.id)).retry()
+    later_id = await workflow.start(subject=site)
+    await wait_for_the_replace(later_id)
+
+    release.set()
+    ended = {run.id: run.state for run in await list_team_runs(runtime, PUBLISH, site)}
+    # A push queues no replace task, so it cancels no waiting run, and the later start
+    # replaced the run of the first start only.
+    pushed = set(ended) - {failed.id, going_id, waiting_id, retry_id, later_id}
+    assert [await has_a_replace(run_id) for run_id in (*pushed, retry_id)] == [False] * 2
+    assert ended.pop(waiting_id) == RunState.CANCELLED
+    assert ended.pop(failed.id) == RunState.FAILED
+    assert {ended[run_id] for run_id in (going_id, retry_id, later_id)} == {RunState.FINISHED}
+    assert sorted(ended.values()) == [RunState.FINISHED] * 4

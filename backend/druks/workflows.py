@@ -130,7 +130,6 @@ from druks.notifications.services import create_park_notification, get_run_card
 from druks.prompts.resolver import get_template, get_text_template
 from druks.registry import (
     Registry,
-    event_fields,
     get_app,
     get_app_by_module,
     get_app_name,
@@ -869,10 +868,6 @@ def task(
     return decorate(function) if function else decorate
 
 
-# The fields that a manifest file can filter on when a run finishes.
-event_fields[WorkflowEvent.FINISHED] = {"subject", "kind", "run", "result"}
-
-
 async def _emit_run_event(
     workflow_id: str,
     state: RunState,
@@ -1184,8 +1179,8 @@ class Workflow:
     # instance validates it again from the wire.
     _run_input_model: ClassVar[type[BaseModel] | None] = None
     # True puts the runs of each subject in a line: one run goes, and a newer start waits
-    # behind it and replaces the run that waited. The loader sets it for a workflow of a
-    # file with a record.
+    # behind it and replaces the run that waited, unless one of them waits its turn. The
+    # loader sets it for a workflow of a file with a record.
     _runs_wait_in_line: ClassVar[bool] = False
 
     class Settings(BaseModel):
@@ -1806,12 +1801,14 @@ class Workflow:
         *,
         subject: Subject | StoredSubject | None,
         account_id: str | None = None,
+        waits_its_turn: bool = False,
         **input_,
     ) -> str:
         """Start a run of the workflow and return the id of the run to follow. A subject
         has at most one active run of a workflow, and a start on a subject with a live run
         returns that run. A workflow whose runs wait in line returns a new run instead: it
-        waits behind the going run of the subject and replaces the run that waited. A start
+        waits behind the going run of the subject and replaces the run that waited. With
+        ``waits_its_turn``, it replaces no run, and no later start replaces it. A start
         inside a run records that run as the cause of the new run, ``Run.caused_by``.
 
         In a ``@step``, the run enters the queue through the session that the step
@@ -1892,6 +1889,10 @@ class Workflow:
                 # A start in a step gets no DBOS parent, so the run keeps its cause here. A
                 # retry is a DBOS fork, which copies the attributes.
                 options.setdefault("attributes", {})["caused_by"] = cause.workflow_id
+            if waits_its_turn and cls._runs_wait_in_line:
+                # Run.list_waiting_before leaves this run out. A retry is a DBOS fork, which
+                # copies the attributes, so a retry keeps its turn too.
+                options.setdefault("attributes", {})["waits_its_turn"] = True
             subject_record = subject.identity if subject else None
             if DBOS.workflow_id and not _in_step.get():
                 # In a workflow body, DBOS records the start as a child of the workflow. A
@@ -1920,7 +1921,7 @@ class Workflow:
                 # rollback then starts nothing. A @step is such a caller: DBOS starts a
                 # child only from a workflow body.
                 run_id = await enqueue_in_transaction(session, options, subject_record, arguments)
-            if cls._runs_wait_in_line:
+            if cls._runs_wait_in_line and not waits_its_turn:
                 # The replace enters the queue with the start, so a rollback replaces
                 # nothing. Its id is that of the run, so a replay queues it once.
                 replace_options: EnqueueOptions = {
