@@ -1883,6 +1883,43 @@ def test_the_check_refuses_a_record_name_that_another_app_file_has_taken(tmp_pat
     )
 
 
+def test_the_check_refuses_a_record_whose_table_starts_with_another_app_file(tmp_path):
+    shorter = tmp_path / "a.yaml"
+    shorter.write_text(
+        "apiVersion: druks/v1\nkind: App\nname: a\n"
+        "records: [{name: b_C, fields: [{name: title, type: text}]}]\n"
+    )
+    longer = tmp_path / "a_b.yaml"
+    longer.write_text(
+        "apiVersion: druks/v1\nkind: App\nname: a_b\n"
+        "records: [{name: C, fields: [{name: title, type: text}]}]\n"
+    )
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests([shorter, longer])
+
+    assert str(refused.value) == (
+        f"{shorter}: records.0.name: The record 'b_C' makes the table 'a_b_c', and each "
+        "table that starts with 'a_b_' belongs to the App file 'a_b'. Give this record "
+        "another name."
+    )
+
+
+def test_the_check_accepts_a_record_whose_table_starts_with_a_shorter_app_file(tmp_path):
+    shorter = tmp_path / "a.yaml"
+    shorter.write_text(
+        "apiVersion: druks/v1\nkind: App\nname: a\n"
+        "records: [{name: D, fields: [{name: title, type: text}]}]\n"
+    )
+    longer = tmp_path / "a_b.yaml"
+    longer.write_text(
+        "apiVersion: druks/v1\nkind: App\nname: a_b\n"
+        "records: [{name: C, fields: [{name: title, type: text}]}]\n"
+    )
+
+    check_manifests([shorter, longer])
+
+
 def test_the_check_refuses_a_name_that_an_installed_file_has_taken(tmp_path):
     installation = tmp_path / "manifests"
     installation.mkdir()
