@@ -3058,16 +3058,16 @@ services of the apps that the installation enables and the Service files.
   `onRecordChange` is that record, or a record that it links to: it has a
   field typed with the entry, or a `many` field that lists it. No change of
   another record reaches a row of the workflow.
-- A workflow that runs `onRecordChange`, or `onSchedule` with a cron, does not
-  require an input that is no field of its record. A change and a tick give no
-  inputs, so neither can start that workflow. Make the input `optional`. The
-  rule holds also for an input with a `default`, because a `default` fills only
-  the start action.
-- A workflow that runs `onRecordChange`, or `onSchedule` with a cron, has no
-  name in `needs` that reads an input that is no field of its record. A change
-  and a tick give no inputs, so the need is always empty, and neither starts
-  the workflow. The rule holds also when the workflow runs `onDemand`. A need
-  on `started_at` or `since` stays.
+- A workflow that runs `onRecordChange` or `onSchedule` does not require an
+  input that is no field of its record. A change, a tick and a start at a time
+  give no inputs, so none of them can start that workflow. Make the input
+  `optional`. The rule holds also for an input with a `default`, because a
+  `default` fills only the start action.
+- A workflow that runs `onRecordChange` or `onSchedule` has no name in `needs`
+  that reads an input that is no field of its record. A change, a tick and a
+  start at a time give no inputs, so the need is always empty, and none of them
+  starts the workflow. The rule holds also when the workflow runs `onDemand`. A
+  need on `started_at` or `since` stays.
 - A workflow on a record whose rows hold a sign-in has no cron in
   `onSchedule`. A row holds a sign-in when a field of its record is typed with
   a service, or when it lists rows that hold one. A tick starts its runs as the
@@ -3757,8 +3757,7 @@ A cron in `onSchedule`, such as `"0 9 * * *"`, starts the workflow at each
 tick. Druks reads the cron in the timezone of the installation, as the cron of
 a Python workflow. A workflow on a record starts a run on each row of the
 record, in the order of the ids. A workflow with no record runs once at each
-tick. The runs start as the default account. The name of a `time` field in
-`onSchedule` starts nothing yet.
+tick. The runs start as the default account.
 
 A tick gives no inputs. An input named like a field reads the field, and an
 optional input is empty, also when it has a `default`. Druks reads the `needs`
@@ -3788,6 +3787,42 @@ Know four things when you write a cron in `onSchedule`:
 - A row whose `needs` are empty gets no run at the tick. Only the Schedules page
   names it.
 - A row starts at each tick, also when its repository has no new commit.
+
+The name of a `time` field in `onSchedule`, such as `due`, starts the workflow
+once on a row, at the time that the field of the row holds:
+
+```yaml
+records:
+  - name: Peer
+    fields:
+      - {name: repo, type: text, key: true}
+      - {name: due, type: time, editable: true}
+workflows:
+  - name: remind_peer
+    record: Peer
+    runs:
+      onSchedule: due
+```
+
+- The run starts as the account that wrote the time: the person of the add or
+  the edit, or the account of the run whose step wrote it. When the field gets
+  back a time that it held before, the run starts as the account that first
+  wrote that time. A time field is allowed on a record whose rows hold a
+  sign-in.
+- A new time moves the start. An empty field or a removed row starts nothing.
+- A time that has passed when Druks writes it starts nothing. Give a time with
+  its time zone: Postgres reads a time with none in the time zone of the
+  database.
+- Druks reads `needs` at the time, not when it writes the time. A row with an
+  empty need gets no run, and its feed has one line `workflow.not_started` with
+  the reason. A start that Druks refuses for the account gets the same line.
+- A start at the time gives no inputs, as a tick.
+- When Druks is down at the time, the run starts when Druks is back.
+- Only a write sets the start. A row that held its time before the file named
+  the field in `onSchedule` gets no run until the field is written again.
+- A time field starts one run and never repeats. No page lists the starts that
+  wait for their time, and an operator cannot pause them. To stop one start,
+  empty the field.
 
 ### Python code of an App file
 

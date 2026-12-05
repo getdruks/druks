@@ -86,6 +86,7 @@ workflows:
     inputs:
       - name: brief
         type: text
+        optional: true
     steps:
       - name: score
         run: "true"
@@ -669,7 +670,10 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
         ),
         (
             "peer-tracker.yaml",
-            lambda manifest: manifest["workflows"][1].update(needs=["brief.goal"]),
+            # A start at the time would also refuse a need on an input.
+            lambda manifest: manifest["workflows"][1].update(
+                needs=["brief.goal"], runs={"onRecordAdd": True}
+            ),
             "workflows.1.needs",
             "'brief.goal' names a value that no input and no field gives",
         ),
@@ -822,6 +826,22 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
             "workflows.0.needs",
             "The workflow 'compare_peer' runs 'onRecordChange' and needs 'wanted' from the "
             "input 'wanted', which is no field of 'Peer'. A change gives no inputs",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: manifest["workflows"][1]["inputs"][0].pop("optional"),
+            "workflows.1.inputs.0",
+            "The workflow 'score_peer' runs 'onSchedule' and requires the input 'brief', which "
+            "is no field of 'Peer'. A start at the time gives no inputs, so no start at the "
+            "time can start the workflow. Make the input optional, or remove 'onSchedule'.",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: manifest["workflows"][1].update(needs=["brief"]),
+            "workflows.1.needs",
+            "The workflow 'score_peer' runs 'onSchedule' and needs 'brief' from the input "
+            "'brief', which is no field of 'Peer'. A start at the time gives no inputs, so the "
+            "need is always empty",
         ),
         (
             "peer-tracker.yaml",
@@ -1106,6 +1126,7 @@ def give_an_input_an_optional_part(manifest):
     manifest["workflows"][1]["inputs"].append(
         {
             "name": "plan",
+            "optional": True,
             "fields": [
                 {"name": "goal", "type": "text"},
                 {"name": "deadline", "type": "time", "optional": True},
@@ -1122,7 +1143,7 @@ def read_the_answers_in_a_prompt_that_two_steps_use(manifest):
 
 
 def name_an_input_subject(manifest):
-    manifest["workflows"][1]["inputs"].append({"name": "subject", "type": "text"})
+    manifest["workflows"][1]["inputs"].append({"name": "subject", "type": "text", "optional": True})
 
 
 def name_an_instruction_discover(manifest):
