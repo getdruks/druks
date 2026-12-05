@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { Link } from 'wouter'
 
 import { subjectApi } from '../api/client'
 import type { RunSummary } from '../api/types'
@@ -45,6 +46,11 @@ export function RunBlock({
         <span>{run.label}</span>
         <span className="dim">{run.state}</span>
         <span className="dim">{relTimeFromIso(run.updatedAt)}</span>
+        {run.causedBy && (
+          <span className="dim">
+            after <Link href={`/runs/${run.causedBy}`}>{run.causedBy}</Link>
+          </span>
+        )}
         {isActiveRun(run) && <CancelRun runId={run.id} />}
         {run.state === 'failed' && newest && <RetryRun runId={run.id} onRetried={onRetried} />}
       </div>
