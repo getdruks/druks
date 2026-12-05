@@ -56,11 +56,13 @@ class ClaudeHarness(Harness):
 
     @classmethod
     def list_mcp_arguments(cls, tool_calls: list[dict], server: str, tool: str) -> list[dict]:
-        """The adapter reports the name that Claude Code gives the tool."""
+        """The adapter reports the name that Claude Code gives the tool in its _meta. The
+        ACP schema that the bridge reads events with keeps no other name."""
         return [
             call.get("rawInput", {})
             for call in tool_calls
-            if call.get("name") == f"mcp__{server}__{tool}"
+            if call.get("_meta", {}).get("claudeCode", {}).get("toolName")
+            == f"mcp__{server}__{tool}"
         ]
 
     @classmethod

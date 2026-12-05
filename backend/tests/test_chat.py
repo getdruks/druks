@@ -1617,8 +1617,8 @@ def get_connect_calls(services: list[dict], settings=()) -> dict[str, dict]:
     return {
         "claude": {
             "toolCallId": "connect",
-            "name": "mcp__druks__chat_connect",
             "title": "mcp__druks__chat_connect",
+            "_meta": {"claudeCode": {"toolName": "mcp__druks__chat_connect"}},
             "rawInput": arguments,
             "textOffset": 0,
         },
@@ -1760,7 +1760,7 @@ async def test_a_reply_of_set_up_druks_shows_the_tools_card_of_its_last_connect_
         # The person stopped the turn.
         ("cancelled", {}),
         # The agent called another tool.
-        ("replied", {"name": "mcp__druks__chat_show"}),
+        ("replied", {"_meta": {"claudeCode": {"toolName": "mcp__druks__chat_show"}}}),
         # The services do not have the shape that the tool takes.
         ("replied", {"rawInput": {"services": [{"slug": "github"}]}}),
     ],
