@@ -45,10 +45,13 @@ A step is also done when a later step is done. So the second and third steps are
 done when a run starts from the conversation. A teammate has two steps: see
 [Set up Druks for a teammate](#set-up-druks-for-a-teammate).
 
-Until the last step is done, Druks opens on Set up Druks, and **Chat** in the
-sidebar leads to it. The Dashboard and every other page stay as they are. Set up
-Druks runs on the Chat Bot, with a setup instruction that Druks ships. After the
-last step, it stays in Chat as any other conversation.
+Druks requires only the first step. Until it is done, the Dashboard opens Set up Druks,
+because the Dashboard has nothing for a person with no model. Druks keeps the time when
+you finish that step, at your first message in Set up Druks or at the message that Druks
+writes there when your model connects. After that, the Dashboard opens as usual. Until
+the last step is done, **Chat** in the sidebar leads to Set up Druks. Every other page
+stays as it is. Set up Druks runs on the Chat Bot, with a setup instruction that Druks
+ships. After the last step, it stays in Chat as any other conversation.
 
 ### Connect a model
 

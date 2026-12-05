@@ -45,7 +45,7 @@ const SHELL_PAGES: Record<string, string> = {
   '/': 'Dashboard', '/events': 'Activity', '/usage': 'Usage', '/schedules': 'Schedules',
 }
 
-// Druks opens on Set up Druks, and Chat leads to it, until its steps are done.
+// Chat leads to Set up Druks until its steps are done.
 function unfinishedOnboardingPath(identity: Identity | undefined): string | undefined {
   return identity?.onboardingConversationId && identity.onboardingStepsDone !== onboardingSteps(identity.account).length
     ? `/chat/${identity.onboardingConversationId}`
@@ -232,11 +232,8 @@ function AppShell({
   })
   const onboardingPath = unfinishedOnboardingPath(identity.data)
   const chatPath = onboardingPath ?? '/chat'
-  // Only the first page of a visit opens Set up Druks, so the Dashboard stays a click away.
-  const [isEntry, setIsEntry] = useState(
-    () => window.location.pathname === `${ROUTER_BASE}/` && !window.history.state?.druksPosition,
-  )
-  if (isEntry && location !== '/') setIsEntry(false)
+  // The Dashboard has nothing for a person with no model, so it opens Set up Druks.
+  const setupPath = identity.data?.onboardedAt ? undefined : onboardingPath
   const rosterQuery = useQuery({
     queryKey: ['apps'],
     queryFn: api.listApps,
@@ -501,7 +498,7 @@ function AppShell({
       <main id="main-content" tabIndex={-1} className="app-main" data-app={app ?? undefined}>
         <Switch>
           <Route path="/">
-            {isEntry && onboardingPath ? <Redirect to={onboardingPath} replace /> : (
+            {setupPath ? <Redirect to={setupPath} replace /> : (
               <DashboardPage
                 apps={
                   rosterQuery.data?.filter((entry) => !entry.builtin).map((entry) => entry.name) ?? []

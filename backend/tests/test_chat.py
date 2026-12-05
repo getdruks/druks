@@ -2741,6 +2741,26 @@ async def test_the_tools_card_counts_the_second_step(druks_db):
     assert await teammate.get_onboarding_steps_done(druks_db) == 0
 
 
+async def test_the_first_message_of_an_account_in_set_up_druks_onboards_it(druks_db, tmp_path):
+    api = configure_app_for_test(
+        settings=make_settings(tmp_path, identity={"mode": "header", "header": "X-User"}),
+        authenticated=False,
+    )
+    headers = {"X-User": "new@example.com"}
+    async with asgi_client(api) as client:
+        opened = (await client.get("/api/auth/me", headers=headers)).json()
+        # A message in another conversation is no step of Set up Druks.
+        await client.post("/api/chat/conversations", json={"body": "Hi"}, headers=headers)
+        elsewhere = (await client.get("/api/auth/me", headers=headers)).json()
+        onboarding = await druks_db.get(Conversation, opened["onboardingConversationId"])
+        await onboarding.create_message(druks_db, "Set up Software Factory")
+        await druks_db.commit()
+        onboarded = (await client.get("/api/auth/me", headers=headers)).json()
+
+    assert (opened["onboardedAt"], elsewhere["onboardedAt"]) == (None, None)
+    assert onboarded["onboardedAt"]
+
+
 async def test_the_reads_mark_the_onboarding_and_the_identity_counts_its_steps(druks_db, tmp_path):
     api = configure_app_for_test(
         settings=make_settings(tmp_path, identity={"mode": "header", "header": "X-User"}),

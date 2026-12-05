@@ -70,6 +70,9 @@ class Account(Model, Uuid7Pk, ordering=("created_at", "id")):
     # The provider of the subscription that runs this person's own chats with Chat. None
     # runs them as Chat's row says.
     chat_subscription: Mapped[str | None] = mapped_column(String, default=None)
+    # When the person finished the step that Set up Druks requires: a model that runs
+    # their chats. None before that, and for an account with no Set up Druks.
+    onboarded_at: Mapped[datetime | None] = mapped_column(default=None)
     created_at: Mapped[datetime] = mapped_column(default=Base.utc_now)
     # The database refuses to delete an account that is on a team, so a delete loads no team.
     teams: sqlalchemy.orm.WriteOnlyMapped["Team"] = relationship(
