@@ -11,6 +11,7 @@ from druks import ui
 from druks.accounts.models import Account
 from druks.chat.channels.slack.channel import SlackChannel
 from druks.chat.channels.slack.constants import (
+    EDIT_TEXT_LIMIT,
     IMAGE_BYTES_LIMIT,
     LAYOUT_LABEL,
     LINK_BUTTON_ACTION_ID,
@@ -182,14 +183,16 @@ async def test_a_long_reply_before_a_question_loses_its_end_and_the_question_sta
 
     first_post, answer_edit, close_edit = slack.posts
     for post in slack.posts:
-        assert len(post["text"]) <= MARKDOWN_TEXT_LIMIT
-        assert post["text"].endswith("I compared both.\n\n…\n\nWhich database?")
-        assert post["blocks"][0] == {"type": "markdown", "text": post["text"]}
+        text = post["blocks"][0]["text"]
+        assert len(text) <= MARKDOWN_TEXT_LIMIT
+        assert text.endswith("I compared both.\n\n…\n\nWhich database?")
+    assert first_post["blocks"][0] == {"type": "markdown", "text": first_post["text"]}
     assert [button["text"]["text"] for button in first_post["blocks"][1]["elements"]] == [
         "Postgres",
         "MySQL",
     ]
     for edit, outcome in ((answer_edit, "<@U1> chose MySQL."), (close_edit, CLOSED_MESSAGE)):
+        assert len(edit["text"]) <= EDIT_TEXT_LIMIT
         assert edit["blocks"][1:] == [
             {"type": "section", "text": {"type": "mrkdwn", "text": outcome}}
         ]
