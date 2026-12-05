@@ -19,6 +19,8 @@ UNACCEPTED_AUTOMATION_REPLY = (
 WELCOME_TEMPLATE = "chat/channels/slack/welcome.md"
 # Slack's limit for the text of all the markdown blocks of one message.
 MARKDOWN_TEXT_LIMIT = 12_000
+# Slack's limit for the text field of an edit. The blocks of the edit show the whole message.
+EDIT_TEXT_LIMIT = 4_000
 # What ends a message that Druks cut to fit, in a paragraph of its own.
 TRUNCATION_MARKER = "\n\n…"
 # Slack's limits for a message of inputs, from the Block Kit reference.

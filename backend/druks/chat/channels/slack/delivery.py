@@ -1034,7 +1034,10 @@ async def deliver(
         try:
             if message_ts:
                 response = await client.chat_update(
-                    channel=channel, ts=message_ts, text=text, blocks=parts
+                    channel=channel,
+                    ts=message_ts,
+                    text=cut_markdown(text, slack.EDIT_TEXT_LIMIT),
+                    blocks=parts,
                 )
             elif user:
                 response = await client.chat_postEphemeral(
