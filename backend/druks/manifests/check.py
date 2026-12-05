@@ -216,7 +216,14 @@ class Installation:
                 case "Workflow":
                     prompts = {}
                     found += self.check_workflow(
-                        manifest, "", None, {}, manifest.instructions, self.workflows, prompts
+                        manifest,
+                        "",
+                        None,
+                        {},
+                        manifest.instructions,
+                        self.workflows,
+                        prompts,
+                        bare_start="",
                     )
                     found += self.check_prompts(manifest.instructions, {}, prompts)
                     found += self.check_unused_instructions(manifest.instructions, [manifest])
@@ -522,9 +529,6 @@ class Installation:
                     "records, or add the record.",
                 )
                 continue
-            yield from self.check_workflow(
-                workflow, place, record, records, app.instructions, starters, prompts
-            )
             schedule = workflow.runs.on_schedule
             has_cron = schedule and is_cron(schedule)
             # A change, a tick and a start at a time give no inputs, so only the row fills an
@@ -538,6 +542,31 @@ class Installation:
                 field.name == schedule and field.type == "time" for field in record.fields
             ):
                 bare_start, start = "onSchedule", "start at the time"
+            yield from self.check_workflow(
+                workflow,
+                place,
+                record,
+                records,
+                app.instructions,
+                starters,
+                prompts,
+                bare_start=bare_start,
+            )
+            if record:
+                for name in workflow.runs.on_workflow_finished:
+                    finished = next((each for each in app.workflows if each.name == name), None)
+                    # A name of a workflow of the file means that workflow, and else a
+                    # Workflow file, which has no record.
+                    finished_record = finished.record if finished else None
+                    if (finished or name in self.workflows) and finished_record != record.name:
+                        other = f"'{finished_record}'" if finished_record else "no record"
+                        yield (
+                            f"{place}runs.onWorkflowFinished",
+                            f"The workflow '{workflow.name}' works on '{record.name}' and runs "
+                            f"after '{name}', which works on {other}. Druks cannot tell which "
+                            f"'{record.name}' the new run works on. Name a workflow on "
+                            f"'{record.name}', or remove the record of '{workflow.name}'.",
+                        )
             if has_cron and record and schemas.holds_a_sign_in(record, records):
                 yield (
                     f"{place}runs.onSchedule",
@@ -751,9 +780,13 @@ class Installation:
                             ],
                         )
 
-    def check_workflow(self, workflow, place, record, records, instructions, starters, prompts):
+    def check_workflow(
+        self, workflow, place, record, records, instructions, starters, prompts, *, bare_start
+    ):
         """Check one workflow. Add the record and the values of each step that uses an
-        instruction to ``prompts``, so that ``check_prompts`` reads each prompt once."""
+        instruction to ``prompts``, so that ``check_prompts`` reads each prompt once.
+        ``bare_start`` names the start of the workflow that gives no inputs, and the app
+        loop refuses each required input that is no field for it."""
         fields = {field.name: field for field in record.fields} if record else {}
         sign_ins = {
             entry.name
@@ -778,6 +811,20 @@ class Installation:
         inputs = {entry.name for entry in workflow.inputs}
         for index, entry in enumerate(workflow.inputs):
             yield from self.check_type(entry, f"{place}inputs.{index}", records)
+            if (
+                workflow.runs.on_workflow_finished
+                and not bare_start
+                and not entry.optional
+                and entry.name not in fields
+            ):
+                no_field = f", which is no field of '{record.name}'" if record else ""
+                yield (
+                    f"{place}inputs.{index}",
+                    f"The workflow '{workflow.name}' runs 'onWorkflowFinished' and requires "
+                    f"the input '{entry.name}'{no_field}. A finished run can leave any value "
+                    "empty. Make the input optional, and name it in 'needs' when the "
+                    "workflow cannot run without it.",
+                )
             if not schemas.find_declaration(entry, list(fields.values())):
                 yield (
                     f"{place}inputs.{index}",
