@@ -1284,17 +1284,108 @@ def add_features_only_by_hand(manifest):
     )
 
 
-def save_features_from_an_event(manifest):
-    list_features(manifest, answer=False)
-    manifest["records"][2]["saves"] = {"onEvent": {"gmail.email_received": {}}}
+@pytest.mark.parametrize("change", [list_features, keep_the_rows_by_key, add_features_only_by_hand])
+def test_the_check_accepts_a_many_field_that_loses_no_rows(tmp_path, change):
+    check_manifests(write_installation(tmp_path, "peer-tracker.yaml", change))
+
+
+def save_mails(manifest, *, event="gmail.email_received", filters=None, key_name="sender", **key):
+    """Give the app the record ``Mail``, which the event ``event`` saves by its key
+    ``key_name``, with the parts ``key`` of the key field."""
+    manifest["records"].append(
+        {
+            "name": "Mail",
+            "fields": [
+                {"name": key_name, "type": "text", "key": True, **key},
+                {"name": "subject", "type": "text"},
+            ],
+            "saves": {"onEvent": {event: filters or {}}},
+        }
+    )
+
+
+def triage_mails(manifest, *, needs=(), **urgency):
+    """``triage_mail`` runs ``onRecordAdd`` on ``Mail``, with the input ``urgency``, which
+    no field and no field of the event has."""
+    save_mails(manifest)
+    manifest["workflows"].append(
+        {
+            "name": "triage_mail",
+            "record": "Mail",
+            "runs": {"onRecordAdd": True},
+            "needs": list(needs),
+            "inputs": [{"name": "urgency", "type": "text", **urgency}],
+            "steps": [{"name": "triage", "run": "true"}],
+        }
+    )
 
 
 @pytest.mark.parametrize(
-    "change",
-    [list_features, keep_the_rows_by_key, add_features_only_by_hand, save_features_from_an_event],
+    ("change", "key", "reason"),
+    [
+        (
+            lambda manifest: save_mails(manifest, key=False),
+            "records.2.saves",
+            "The record 'Mail' has 'saves' and no key.",
+        ),
+        (
+            lambda manifest: save_mails(manifest, key_name="mail_id"),
+            "records.2.saves.onEvent.gmail.email_received",
+            "The event 'gmail.email_received' has no field with the name of the key of the "
+            "record 'Mail', so it finds no row to save.",
+        ),
+        (
+            lambda manifest: save_mails(manifest, editable=True),
+            "records.2.saves",
+            "The record 'Mail' has 'saves', and a person edits its key 'sender'.",
+        ),
+        (
+            lambda manifest: save_mails(
+                manifest, event="pr.opened", filters={"is_fork": True}, key_name="repo"
+            ),
+            "records.2.saves.onEvent.pr.opened",
+            f"The filter 'is_fork: true' {DROPS}",
+        ),
+        (
+            lambda manifest: (
+                save_mails(manifest),
+                fields(manifest).append({"name": "mails", "type": "Mail", "many": True}),
+            ),
+            "records.2.saves",
+            "The record 'Mail' has 'saves', and 'Peer' lists it in a 'many' field.",
+        ),
+        (
+            lambda manifest: (
+                save_mails(manifest),
+                manifest["records"][2]["fields"].append({"name": "account", "type": "gmail"}),
+            ),
+            "records.2.saves",
+            "The record 'Mail' has 'saves', and its rows hold a sign-in.",
+        ),
+        (
+            triage_mails,
+            "workflows.3.inputs.0",
+            "The workflow 'triage_mail' runs 'onRecordAdd' on 'Mail', which the event "
+            "'gmail.email_received' saves, and requires the input 'urgency'",
+        ),
+        (
+            lambda manifest: triage_mails(manifest, needs=["urgency"], optional=True),
+            "workflows.3.needs",
+            "The workflow 'triage_mail' runs 'onRecordAdd' on 'Mail', which the event "
+            "'gmail.email_received' saves, and needs 'urgency' from the input 'urgency'",
+        ),
+    ],
 )
-def test_the_check_accepts_a_many_field_that_loses_no_rows(tmp_path, change):
-    check_manifests(write_installation(tmp_path, "peer-tracker.yaml", change))
+def test_the_check_refuses_a_record_that_no_event_can_save_or_an_add_it_cannot_start(
+    tmp_path, change, key, reason
+):
+    paths = write_installation(tmp_path, "peer-tracker.yaml", change)
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests(paths)
+
+    assert str(refused.value).startswith(f"{tmp_path / 'peer-tracker.yaml'}: {key}: {reason}")
+    assert len(str(refused.value).splitlines()) == 1
 
 
 def choose_the_stage_of_a_peer(manifest):

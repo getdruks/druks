@@ -334,8 +334,9 @@ class Installation:
             )
 
     def check_events(self, on_event, key):
-        """Yield a refusal for each event that does not exist, and for each filter on
-        a field that its event does not have."""
+        """Yield a refusal for each event that does not exist, for each filter on a
+        field that its event does not have, and for each filter that asks for a kind of
+        event that Druks drops."""
         for name, filters in on_event.items():
             if name not in self.events:
                 yield (
@@ -344,12 +345,22 @@ class Installation:
                     "publishes, such as repo.pushed, or the event of a Watcher file.",
                 )
                 continue
-            for field in filters:
+            for field, value in filters.items():
                 if field not in self.events[name]:
                     yield (
                         f"{key}.{name}",
                         f"The event '{name}' has no field '{field}'. Its fields are: "
                         f"{', '.join(sorted(self.events[name])) or 'none'}.",
+                    )
+                # Only the JSON value is the kind that Druks drops. The text "true" is a
+                # filter like any other.
+                if field in DROPPED_EVENTS and value is DROPPED_EVENTS[field]:
+                    yield (
+                        f"{key}.{name}",
+                        f"The filter '{field}: {json.dumps(value)}' asks for an event that "
+                        "Druks drops for each workflow: a comment of a bot, the work of a "
+                        "person who cannot write to the repository, or a pull request from "
+                        "a fork. No such event starts a workflow. Remove the filter.",
                     )
 
     def check_script(self, script, shell, key):
@@ -487,9 +498,52 @@ class Installation:
                 "these 'many' fields.",
             )
         for number, record in enumerate(app.records):
-            if record.saves:
-                yield from self.check_events(
-                    record.saves.on_event, f"records.{number}.saves.onEvent"
+            if not record.saves:
+                continue
+            place = f"records.{number}.saves"
+            yield from self.check_events(record.saves.on_event, f"{place}.onEvent")
+            key = next((field for field in record.fields if field.key), None)
+            if not key:
+                yield (
+                    place,
+                    f"The record '{record.name}' has 'saves' and no key. Druks finds the "
+                    "row of an event by its key, to update the row or to add it. Give "
+                    f"'{record.name}' a field with 'key: true'.",
+                )
+            else:
+                if key.editable:
+                    yield (
+                        place,
+                        f"The record '{record.name}' has 'saves', and a person edits its key "
+                        f"'{key.name}'. The next event with the old key then adds a second "
+                        f"row. Remove 'editable' from '{key.name}'.",
+                    )
+                for name in record.saves.on_event:
+                    # An unknown event takes its own refusal.
+                    if name in self.events and key.name not in self.events[name]:
+                        yield (
+                            f"{place}.onEvent.{name}",
+                            f"The event '{name}' has no field with the name of the key of "
+                            f"the record '{record.name}', so it finds no row to save. Its "
+                            f"fields are: {', '.join(sorted(self.events[name])) or 'none'}. "
+                            "Name the key of the record like one of them, or remove the "
+                            "event from 'saves'.",
+                        )
+            if record.name in listers:
+                yield (
+                    place,
+                    f"The record '{record.name}' has 'saves', and '{listers[record.name][0]}' "
+                    "lists it in a 'many' field. A listed row belongs to the row that lists "
+                    "it, and an event names no such row. Remove 'saves', or remove the "
+                    "'many' field.",
+                )
+            if schemas.holds_a_sign_in(record, records):
+                yield (
+                    place,
+                    f"The record '{record.name}' has 'saves', and its rows hold a sign-in. "
+                    "A row with a sign-in belongs to the person who signed in, and an event "
+                    "cannot give it that person yet. Remove 'saves', or remove the field "
+                    "typed with a service.",
                 )
         instructions = {}
         for number, instruction in enumerate(app.instructions):
@@ -607,6 +661,25 @@ class Installation:
                             f"no inputs, so no {start} can start the workflow. Make the "
                             f"input optional, or remove '{bare_start}'.",
                         )
+                    # 'onWorkflowFinished' already refuses a required input that is no
+                    # field.
+                    elif (
+                        workflow.runs.on_record_add
+                        and record.saves
+                        and is_required
+                        and not workflow.runs.on_workflow_finished
+                    ):
+                        for event in record.saves.on_event:
+                            if event in self.events and entry.name not in self.events[event]:
+                                yield (
+                                    f"{place}inputs.{index}",
+                                    f"The workflow '{workflow.name}' runs 'onRecordAdd' on "
+                                    f"'{record.name}', which the event '{event}' saves, and "
+                                    f"requires the input '{entry.name}'{no_field}. The event "
+                                    f"has no field '{entry.name}', so no '{event}' can start "
+                                    "the workflow. Make the input optional, or remove "
+                                    f"'{event}' from the 'saves' of '{record.name}'.",
+                                )
                     # An input named like a field takes the type of the field.
                     declared = types.get(entry.name, entry.type)
                     if workflow.runs.on_record_add and declared:
@@ -632,6 +705,25 @@ class Installation:
                             f"{start} starts the workflow. Need a field of the record, or "
                             "remove the need.",
                         )
+            elif workflow.runs.on_record_add and record.saves:
+                unfilled = {entry.name for entry in workflow.inputs} - types.keys()
+                for event in record.saves.on_event:
+                    for name in workflow.needs:
+                        first = name.split(".")[0]
+                        if (
+                            first in unfilled
+                            and event in self.events
+                            and first not in self.events[event]
+                        ):
+                            yield (
+                                f"{place}needs",
+                                f"The workflow '{workflow.name}' runs 'onRecordAdd' on "
+                                f"'{record.name}', which the event '{event}' saves, and needs "
+                                f"'{name}' from the input '{first}'{no_field}. The event has "
+                                f"no field '{first}', so the need is always empty, and no "
+                                f"'{event}' starts the workflow. Need a field of the record or "
+                                "of the event, or remove the need.",
+                            )
         yield from self.check_prompts(app.instructions, records, prompts)
         named = {instruction.name: instruction for instruction in app.instructions}
         placed = [
@@ -897,18 +989,6 @@ class Installation:
                     "this file.",
                 )
         yield from self.check_events(workflow.runs.on_event, f"{place}runs.onEvent")
-        for name, filters in workflow.runs.on_event.items():
-            for field, value in filters.items():
-                # Only the JSON value is the kind that Druks drops. The text "true" is a
-                # filter like any other.
-                if field in DROPPED_EVENTS and value is DROPPED_EVENTS[field]:
-                    yield (
-                        f"{place}runs.onEvent.{name}",
-                        f"The filter '{field}: {json.dumps(value)}' asks for an event that "
-                        "Druks drops for each workflow: a comment of a bot, the work of a "
-                        "person who cannot write to the repository, or a pull request from "
-                        "a fork. No such event starts a workflow. Remove the filter.",
-                    )
         if not bare_start:
             unfilled = inputs - fields.keys()
             for event in events:

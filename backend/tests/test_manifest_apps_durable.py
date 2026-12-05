@@ -648,6 +648,81 @@ workflows:
       - {name: note, run: note}
 """
 
+# The webhook ``Pushes`` publishes the events that these files save. A test gives each issue
+# a url of its own.
+SAVE_APP_FILE = """
+apiVersion: druks/v1
+kind: App
+name: save_issues
+records:
+  - name: Board
+    fields:
+      - {name: board, type: text, key: true}
+  - name: Remark
+    fields:
+      - {name: text, type: text, key: true}
+  - name: Issue
+    fields:
+      - {name: url, type: text, key: true}
+      - {name: title, type: text, maxLength: 20}
+      - {name: labels, type: text, many: true}
+      - {name: due, type: time}
+      - {name: seen, type: time, many: true}
+      - {name: count, type: number}
+      - {name: closed, type: boolean}
+      - {name: stage, type: text, editable: true}
+      - {name: board, type: Board}
+      - {name: notes, type: Remark, many: true}
+    saves:
+      onEvent:
+        issue.saved: {}
+        issue.filed: {kind: bug}
+workflows:
+  - name: triage_issue
+    record: Issue
+    runs:
+      onRecordAdd: true
+    needs: [title]
+    inputs:
+      - {name: brief, type: text}
+    steps:
+      - {name: triage, run: triage}
+  - name: sum_up_issue
+    record: Issue
+    runs:
+      onRecordChange: [Issue]
+    needs: [title]
+    steps:
+      - {name: sum, run: sum}
+  - name: note_issue
+    record: Issue
+    runs:
+      onEvent:
+        issue.saved: {}
+    steps:
+      - {name: note, run: note}
+  - name: remind_issue
+    record: Issue
+    runs:
+      onSchedule: due
+    steps:
+      - {name: remind, run: remind}
+"""
+
+LOG_APP_FILE = """
+apiVersion: druks/v1
+kind: App
+name: log_issues
+records:
+  - name: Entry
+    fields:
+      - {name: url, type: text, key: true}
+      - {name: title, type: text}
+    saves:
+      onEvent:
+        issue.saved: {}
+"""
+
 
 @pytest.fixture(scope="module", autouse=True)
 async def runtime(tmp_path_factory):
@@ -678,6 +753,8 @@ async def runtime(tmp_path_factory):
     (data_dir / "manifests" / "scan-all-teams.yaml").write_text(SCAN_WORKFLOW_FILE)
     (data_dir / "manifests" / "file-scan-report.yaml").write_text(FILE_REPORT_WORKFLOW_FILE)
     (data_dir / "manifests" / "hear-pushes.yaml").write_text(EVENT_APP_FILE)
+    (data_dir / "manifests" / "save-issues.yaml").write_text(SAVE_APP_FILE)
+    (data_dir / "manifests" / "log-issues.yaml").write_text(LOG_APP_FILE)
     shutil.copy(Path(__file__).parent / "vendor-review.yaml", data_dir / "manifests")
     shutil.copy(Path(__file__).parent / "resend.yaml", data_dir / "manifests")
     webhooks = dict(webhook_registry._items)
@@ -693,6 +770,16 @@ async def runtime(tmp_path_factory):
         events = {
             "site.pushed": ["repo", "to_default_branch", "paths", "branch"],
             "site.forked": ["repo", "is_fork", "author_is_bot", "author_can_write"],
+            "issue.saved": ["url", "title", "brief"],
+            "issue.filed": [
+                "url",
+                "kind",
+                "board",
+                "brief",
+                "is_fork",
+                "author_is_bot",
+                "author_can_write",
+            ],
         }
 
         async def request_is_authentic(self):
@@ -712,6 +799,26 @@ async def runtime(tmp_path_factory):
             if fail := self.data.get("fail"):
                 raise {"error": RuntimeError("down"), "refused": PermissionDenied("refused")}[fail]
             return JSONResponse({"ok": True})
+
+    class Edits(Pushes):
+        """Publishes each field of an issue. ``Pushes`` publishes a few of them, so a
+        delivery of ``Pushes`` lacks the others."""
+
+        path = "github/issue-edits/"
+        events = {
+            "issue.saved": [
+                "url",
+                "title",
+                "brief",
+                "labels",
+                "due",
+                "count",
+                "closed",
+                "board",
+                "notes",
+                "seen",
+            ]
+        }
 
     configure_settings(Settings(database_url=URL, data_dir=data_dir))  # pyright: ignore[reportCallIssue]
     loader.load_installed_apps()
@@ -3644,15 +3751,15 @@ async def add_site(runtime, repo, **fields):
     return await add_row(runtime.engine, get_workflow(PUBLISH).subject, repo=repo, **fields)
 
 
-async def deliver(event, *, person=None, key=None, fail=None, **facts):
-    """Deliver the event ``event`` with ``facts`` to the webhook ``Pushes``, as the GitHub
-    user ``person``, with the delivery key ``key`` or a new one. ``fail`` names the error
-    that the webhook raises after it published the event."""
+async def deliver(event, *, person=None, key=None, fail=None, path="file-pushes", **facts):
+    """Deliver the event ``event`` with ``facts`` to the webhook ``Pushes``, or the one of
+    ``path``, as the GitHub user ``person``, with the delivery key ``key`` or a new one.
+    ``fail`` names the error that the webhook raises after it published the event."""
     api = FastAPI()
     api.include_router(webhooks_router)
     async with asgi_client(api) as client:
         return await client.post(
-            "/_external/github/file-pushes/",
+            f"/_external/github/{path}/",
             json={
                 "event": event,
                 "facts": facts,
@@ -3974,3 +4081,245 @@ async def test_a_push_replaces_no_waiting_run_and_a_later_start_does_not_replace
     assert ended.pop(failed.id) == RunState.FAILED
     assert {ended[run_id] for run_id in (going_id, retry_id, later_id)} == {RunState.FINISHED}
     assert sorted(ended.values()) == [RunState.FINISHED] * 4
+
+
+TRIAGE = "save_issues.triage_issue"
+SUM_UP = "save_issues.sum_up_issue"
+NOTE_ISSUE = "save_issues.note_issue"
+REMIND_ISSUE = "save_issues.remind_issue"
+# A time far ahead, so that its timer never runs in a test.
+FAR = datetime(2100, 1, 1, tzinfo=UTC)
+
+
+async def get_saved(runtime, model, url):
+    """The row of ``model`` with the key ``url``, by the name of each field, or None."""
+    table = model.__table__
+    async with get_session(runtime.engine) as session:
+        rows = await session.execute(select(table).where(table.c.url == url))
+        return rows.mappings().one_or_none()
+
+
+def get_issue_model():
+    return get_workflow(TRIAGE).subject
+
+
+def get_board_model():
+    return sys.modules[get_issue_model().__module__].Board
+
+
+def get_entry_model():
+    return sys.modules["druks_manifest_log_issues.manifest"].Entry
+
+
+async def get_issue(runtime, url):
+    table = get_issue_model().__table__
+    async with get_session(runtime.engine) as session:
+        return await session.scalar(select(get_issue_model()).where(table.c.url == url))
+
+
+def edit(url, **facts):
+    """Each field of the issue ``url`` as the webhook ``Edits`` publishes it, with
+    ``facts``. ``notes`` lists a record, so it takes nothing from the event."""
+    issue = {"title": "T", "brief": "b", "labels": [], "due": None, "count": None, "closed": None}
+    return {
+        "path": "issue-edits",
+        "url": url,
+        **issue,
+        "board": None,
+        "notes": [],
+        "seen": [],
+        **facts,
+    }
+
+
+async def test_a_new_key_adds_the_row_and_starts_each_add_workflow_and_then_the_event_workflow(
+    runtime, box
+):
+    answering_scripts(box)
+    bo = await link_github_user(runtime, "bo@example.com", "bo-gh")
+    url = "https://issues/new"
+
+    delivered = await deliver(
+        "issue.saved", person="bo-gh", url=url, title="Crash", payload={"brief": "Look at it"}
+    )
+
+    assert delivered.status_code == 200
+    saved = await get_saved(runtime, get_issue_model(), url)
+    assert (saved["title"], saved["labels"], saved["stage"]) == ("Crash", None, None)
+    issue = await get_issue(runtime, url)
+    [triaged] = await list_team_runs(runtime, TRIAGE, issue)
+    [noted] = await list_team_runs(runtime, NOTE_ISSUE, issue)
+    assert (triaged.state, noted.state) == (RunState.FINISHED, RunState.FINISHED)
+    assert (triaged.account_id, noted.account_id) == (bo.id, bo.id)
+    [read] = list_stdins(box, "triage")
+    assert read["workflow"]["brief"] == "Look at it"
+    # An add is no change of the new row.
+    assert await list_team_runs(runtime, SUM_UP, issue) == []
+    # A file with no workflow saves the row too.
+    assert (await get_saved(runtime, get_entry_model(), url))["title"] == "Crash"
+
+
+async def test_a_known_key_writes_the_values_that_differ_and_starts_the_change_workflows(
+    runtime, box
+):
+    answering_scripts(box)
+    di = await link_github_user(runtime, "di@example.com", "di-gh")
+    url = "https://issues/known"
+    times = {"due": FAR.isoformat(), "seen": [FAR.isoformat()]}
+    await deliver("issue.saved", **edit(url, title="A", **times))
+    issue = await get_issue(runtime, url)
+
+    await deliver("issue.saved", person="di-gh", **edit(url, title="B", **times))
+    [summed] = await list_team_runs(runtime, SUM_UP, issue)
+    # The same times: with no offset, which is UTC, and in another time zone.
+    in_kolkata = FAR.astimezone(ZoneInfo("Asia/Kolkata")).isoformat()
+    await deliver(
+        "issue.saved", **edit(url, title="B", due="2100-01-01T00:00:00", seen=[in_kolkata])
+    )
+
+    assert (summed.state, summed.account_id) == (RunState.FINISHED, di.id)
+    assert [run.id for run in await list_team_runs(runtime, SUM_UP, issue)] == [summed.id]
+    saved = await get_saved(runtime, get_issue_model(), url)
+    assert (saved["title"], saved["due"], saved["seen"]) == ("B", FAR, [FAR])
+    assert len(await list_team_runs(runtime, TRIAGE, issue)) == 1
+
+
+async def test_a_name_that_the_delivery_lacks_keeps_its_field_and_an_empty_value_is_written(
+    runtime, box
+):
+    answering_scripts(box)
+    url = "https://issues/empty"
+    in_kolkata = FAR.astimezone(ZoneInfo("Asia/Kolkata")).isoformat()
+    full = {
+        "labels": ["a"],
+        "count": 3,
+        "closed": True,
+        "due": FAR.isoformat(),
+        "seen": [in_kolkata],
+    }
+    await deliver("issue.saved", **edit(url, **full))
+
+    # ``Pushes`` gives no labels, count, closed or due.
+    await deliver("issue.saved", url=url, title="", brief="b")
+    kept = await get_saved(runtime, get_issue_model(), url)
+    await deliver(
+        "issue.saved", **edit(url, title=None, labels=[], count=0, closed=False, due=None)
+    )
+    emptied = await get_saved(runtime, get_issue_model(), url)
+
+    assert kept["title"] == ""
+    assert (kept["labels"], kept["count"], kept["closed"], kept["due"]) == (["a"], 3, True, FAR)
+    assert [time.isoformat() for time in kept["seen"]] == [FAR.isoformat()]
+    assert (emptied["title"], emptied["labels"], emptied["count"], emptied["closed"]) == (
+        None,
+        [],
+        0,
+        False,
+    )
+    assert emptied["due"] is None
+    issue = await get_issue(runtime, url)
+    assert await list_team_runs(runtime, SUM_UP, issue) == []
+    assert (
+        await list_row_lines(runtime, issue)
+        == [f"sum_up_issue on row {issue.id}: empty needs title"] * 2
+    )
+
+
+async def test_a_filter_that_does_not_match_and_each_dropped_kind_save_nothing(runtime, box):
+    answering_scripts(box)
+    filed = {
+        "kind": "bug",
+        "brief": "b",
+        "board": None,
+        "is_fork": False,
+        "author_is_bot": False,
+        "author_can_write": True,
+    }
+
+    await deliver("issue.filed", url="https://issues/question", **filed | {"kind": "question"})
+    for number, dropped in enumerate(
+        ({"is_fork": True}, {"author_is_bot": True}, {"author_can_write": False})
+    ):
+        await deliver("issue.filed", url=f"https://issues/dropped-{number}", **filed | dropped)
+    board = await add_row(runtime.engine, get_board_model(), board="filed")
+    await deliver("issue.filed", url="https://issues/filed", **filed | {"board": "filed"})
+
+    urls = ["https://issues/question", *(f"https://issues/dropped-{n}" for n in range(3))]
+    assert [await get_issue(runtime, url) for url in urls] == [None] * 4
+    assert (await get_saved(runtime, get_issue_model(), "https://issues/filed"))[
+        "board"
+    ] == board.id
+
+
+async def test_a_key_or_a_value_that_does_not_fit_saves_nothing_and_gives_a_log_line(
+    runtime, box, caplog
+):
+    caplog.set_level(logging.INFO, logger=steps.__name__)
+    answering_scripts(box)
+    long_url = "https://issues/long"
+    link_url = "https://issues/no-board"
+    filed = {"kind": "bug", "brief": "b", "is_fork": False, "author_is_bot": False}
+
+    answers = [
+        await deliver("issue.saved", url="", title="T", brief="b"),
+        await deliver("issue.saved", url=5, title="T", brief="b"),
+        await deliver("issue.saved", url=long_url, title="T" * 21, brief="b"),
+        await deliver("issue.filed", url=link_url, board="nowhere", author_can_write=True, **filed),
+    ]
+
+    assert [answer.status_code for answer in answers] == [200] * 4
+    assert (await get_issue(runtime, long_url), await get_issue(runtime, link_url)) == (None, None)
+    # The other record of the event is still saved.
+    assert await get_saved(runtime, get_entry_model(), long_url)
+    logged = sorted(
+        record.getMessage() for record in caplog.records if "saved no" in record.getMessage()
+    )
+    assert logged == [
+        "The event issue.filed saved no Issue: 'board' gives the key 'nowhere', and it names "
+        "no row of 'Board'. Give the key of one row.",
+        "The event issue.saved saved no Entry: its key 'url' is empty.",
+        "The event issue.saved saved no Entry: url: Input should be a valid string",
+        "The event issue.saved saved no Issue: its key 'url' is empty.",
+        "The event issue.saved saved no Issue: title: String should have at most 20 characters",
+        "The event issue.saved saved no Issue: url: Input should be a valid string",
+    ]
+
+
+async def test_an_add_workflow_with_an_empty_need_gets_a_feed_line_and_the_row_stays(runtime, box):
+    answering_scripts(box)
+    url = "https://issues/no-title"
+
+    await deliver("issue.saved", url=url, title=None, brief="b")
+
+    issue = await get_issue(runtime, url)
+    assert await list_team_runs(runtime, TRIAGE, issue) == []
+    assert await list_row_lines(runtime, issue) == [
+        f"triage_issue on row {issue.id}: empty needs title"
+    ]
+    [noted] = await list_team_runs(runtime, NOTE_ISSUE, issue)
+    assert noted.state == RunState.FINISHED
+
+
+async def test_a_subscriber_that_raises_rolls_the_save_and_its_runs_back(runtime, box):
+    answering_scripts(box)
+    url = "https://issues/rollback"
+
+    with pytest.raises(RuntimeError):
+        await deliver("issue.saved", fail="error", url=url, title="T", brief="b")
+    await deliver("issue.saved", fail="refused", url=url, title="T", brief="b")
+    rolled_back = await get_issue(runtime, url)
+    await deliver("issue.saved", url=url, title="T", brief="b")
+
+    assert rolled_back is None
+    issue = await get_issue(runtime, url)
+    [triaged] = await list_team_runs(runtime, TRIAGE, issue)
+    assert triaged.state == RunState.FINISHED
+
+
+async def test_a_time_that_an_event_writes_sets_the_timer(runtime, box):
+    answering_scripts(box)
+    url = "https://issues/due"
+
+    await deliver("issue.saved", **edit(url, due=FAR.isoformat()))
+
+    assert await has_timer(REMIND_ISSUE, (await get_issue(runtime, url)).id, FAR)
