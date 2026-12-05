@@ -4,7 +4,7 @@ instructions, its workflows and its service."""
 import importlib.util
 import math
 import sys
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from importlib.machinery import ModuleSpec
 from typing import Annotated, ClassVar, Literal
@@ -12,11 +12,13 @@ from typing import Annotated, ClassVar, Literal
 import pydantic
 from blinker import signal
 from sqlalchemy import ForeignKey, Numeric, UniqueConstraint
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.types import TypeDecorator
 
 from druks import models, registry
 from druks.apps import App
+from druks.core.utils.time import ensure_utc
 from druks.services import Service
 from druks.workflows import Instruction, InstructionOutput, Workflow
 
@@ -42,6 +44,21 @@ class Number(TypeDecorator):
         if value is None:
             return value
         return int(value) if value == value.to_integral_value() else float(value)
+
+
+class Times(TypeDecorator):
+    """The column of a ``many`` field of the type ``time``. Postgres keeps the list as
+    JSON, which holds each time as its text in UTC, and Python reads each text back as a
+    time. So the list that Druks writes equals the list that it reads."""
+
+    impl = JSONB
+    cache_ok = True
+
+    def process_bind_param(self, value: list[datetime] | None, dialect: object) -> list | None:
+        return value and [ensure_utc(time).astimezone(UTC).isoformat() for time in value]
+
+    def process_result_value(self, value: list[str] | None, dialect: object) -> list | None:
+        return value and [datetime.fromisoformat(time) for time in value]
 
 
 class ManifestInput(pydantic.BaseModel):
@@ -93,7 +110,8 @@ def declare_app(manifest: schemas.App, step_files: dict[str, schemas.Step]) -> N
     """Make the App class of an App file and register it, with its instructions, its
     tables and its workflows. ``step_files`` holds the Step files of the installation
     by name. The package of the app is the package that ``python`` names, and
-    ``App.discover()`` loads its modules."""
+    ``App.discover()`` loads its modules. The class keeps the file as ``manifest``.
+    ``steps.start_on_event`` receives each event that the ``saves`` of a record names."""
     package = manifest.python
     if not package:
         # The app has no Python code. Its package is only in memory, so Druks finds no
@@ -110,6 +128,7 @@ def declare_app(manifest: schemas.App, step_files: dict[str, schemas.Step]) -> N
             **described,
             "package": package,
             "has_app_file": True,
+            "manifest": manifest,
             "_get_action_routes": classmethod(lambda app: actions.get_routes(app, manifest)),
         },
     )
@@ -125,6 +144,10 @@ def declare_app(manifest: schemas.App, step_files: dict[str, schemas.Step]) -> N
     registry.app_registry.register(app)
     declare_records(app, manifest)
     declare_workflows(app, manifest, step_files)
+    for record in manifest.records:
+        if record.saves:
+            for name in record.saves.on_event:
+                signal(name).connect(steps.start_on_event)
 
 
 def declare_workflow_file(manifest: schemas.Workflow, step_files: dict[str, schemas.Step]) -> None:
@@ -227,6 +250,8 @@ def declare_records(app: type[App], manifest: schemas.App) -> None:
             python_type = plain_types.get(field.type, str)
             if field.many:
                 python_type = list
+                if field.type == "time":
+                    column_type = [Times]
             elif field.type in records:
                 python_type = int
                 column_type = [
@@ -301,7 +326,8 @@ def value_type(entry: schemas.Entry, records: dict[str, schemas.Record]):
     elif entry.type == "boolean":
         python_type = bool
     elif entry.type == "time":
-        python_type = datetime
+        # A time with no offset is UTC, so it equals the time that a row holds.
+        python_type = Annotated[datetime, pydantic.AfterValidator(ensure_utc)]
     else:
         max_length = entry.max_length or MAX_LENGTHS.get(entry.type)
         python_type = Annotated[str, pydantic.Field(max_length=max_length)]

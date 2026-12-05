@@ -20,10 +20,12 @@ from dbos import DBOS, WorkflowSerializationFormat
 from fastapi import HTTPException
 from pydantic_core import to_json, to_jsonable_python
 from sqlalchemy import delete, insert, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks import models, registry, ui
+from druks.apps import App
 from druks.durable import FatalError, Run, RunState
 from druks.durable.engine import bound_session, step_session
 from druks.events.models import Event
@@ -707,24 +709,25 @@ def get_reasons(error: pydantic.ValidationError) -> str:
 
 
 async def start_on_change(
-    run: Workflow,
+    run: Workflow | None,
     session: AsyncSession,
     module: ModuleType,
     workflows: list[schemas.AppWorkflow],
     records: dict[str, schemas.Record],
     changed: list[tuple[str, int]],
 ) -> list[str]:
-    """Start each run that the change of the rows ``changed`` by a step of ``run``
-    starts, as ``actions.list_listeners`` says, with no input, as the account of
-    ``run``. The change starts no run of the workflow of ``run``, on any row. The runs
-    enter the queue in the transaction of ``session``, with the write of the step. So a
-    step that runs again after its write finds no change and starts nothing, and a
-    replay of ``run`` starts nothing.
+    """Start each run that the change of the rows ``changed`` by a step of ``run``, or
+    by an event when ``run`` is None, starts, as ``actions.list_listeners`` says, with
+    no input, as the account of ``run`` or the person of the event. The change starts no
+    run of the workflow of ``run``, on any row. The runs enter the queue in the
+    transaction of ``session``, with the write. So a step that runs again after its
+    write finds no change and starts nothing, and a replay of ``run`` starts nothing.
 
     Give one feed line for each workflow that did not start, with its row and its
     reason: its empty needs, or why Druks refused the account."""
     starts, not_started = await actions.list_listeners(session, module, workflows, records, changed)
-    own = run.kind.removeprefix(f"{run.app}.")
+    app = registry.get_app_name(module.__name__)
+    own = run.kind.removeprefix(f"{app}.") if run else None
     lines = [
         f"{entry['workflow']} on row {entry['row']}: empty needs {', '.join(entry['needs'])}"
         for entry in not_started
@@ -732,7 +735,7 @@ async def start_on_change(
     ]
     for entry in starts:
         if entry["workflow"] != own:
-            listener = registry.get_workflow(f"{run.app}.{entry['workflow']}")
+            listener = registry.get_workflow(f"{app}.{entry['workflow']}")
             row = await session.get(listener.subject, entry["row"])
             try:
                 await listener.start(subject=row)
@@ -833,12 +836,13 @@ async def start_with_inputs(
         return str(error)
 
 
-def read_event_value(published: dict, name: str):
+def read_event_value(published: dict, name: str, missing=None):
     """The value of ``name`` in an event: at its top, and else in its ``payload``. A
-    delivery of an event that two webhooks declare can lack a name: it is empty."""
+    delivery of an event that two webhooks declare can lack a name: then give
+    ``missing``."""
     if name in published:
         return published[name]
-    return published.get("payload", {}).get(name)
+    return published.get("payload", {}).get(name, missing)
 
 
 def is_empty(value) -> bool:
@@ -848,25 +852,36 @@ def is_empty(value) -> bool:
 
 
 async def start_on_event(name: str, **published) -> None:
-    """Start each workflow of the files that names the event ``name`` in ``onEvent`` and
-    whose filters equal the values of ``published``. ``signals.publish`` sends the name of
-    the event as the sender, so ``loader.declare_workflow`` connects this one function to
-    each event that a workflow names. blinker keeps a receiver once, so a file that is
-    loaded twice still starts one run. The starts enter the queue in the session of the
-    delivery, so they start when it commits.
+    """Save the rows of the event ``name``, and then start each workflow of the files
+    that names the event in ``onEvent``. A record or a workflow takes the event when its
+    filters equal the values of ``published``. ``signals.publish`` sends the name of the
+    event as the sender, so the loader connects this one function to each event that a
+    workflow or the ``saves`` of a record names. blinker keeps a receiver once, so a file
+    that is loaded twice still saves once and starts one run. The rows and the starts are
+    in the session of the delivery, so they stay and start only when it commits. A
+    workflow thus finds the row that the same event saved.
 
-    Druks drops an event of a kind in ``DROPPED_EVENTS`` for each workflow. A
-    workflow with a record starts on each row whose key equals the value of the event
-    with the name of the key, in the order of the ids. A value that does not fit the key
-    names no row. Each input that is no field of the record takes the value of the event
-    with its name, when that value is not empty. Each run waits its turn on its row, as
-    the person of the delivery.
-
-    A workflow that does not start for the reasons of ``start_with_inputs`` gives one
-    feed line ``workflow.not_started`` on its row, or one log line with no row."""
+    Druks drops an event of a kind in ``DROPPED_EVENTS``: it saves no row and starts no
+    workflow. Each record with ``saves``, in the order of the records of its file, saves
+    one row as ``save_row`` says. A workflow with a record starts on each row whose key
+    equals the value of the event with the name of the key, in the order of the ids. A
+    value that does not fit the key names no row. Each run of ``onEvent`` waits its turn
+    on its row, as the person of the delivery."""
     if any(read_event_value(published, field) is value for field, value in DROPPED_EVENTS.items()):
         return
     async with bound_session() as session:
+        for app in registry.app_registry.all():
+            if app.has_app_file:
+                for record in app.manifest.records:
+                    if not record.saves or name not in record.saves.on_event:
+                        continue
+                    filters = record.saves.on_event[name]
+                    if any(
+                        read_event_value(published, field) != value
+                        for field, value in filters.items()
+                    ):
+                        continue
+                    await save_row(session, app, record, name, published)
         for listener in registry.iter_workflows():
             manifest = vars(listener).get("manifest")
             if not manifest or name not in manifest.runs.on_event:
@@ -875,10 +890,8 @@ async def start_on_event(name: str, **published) -> None:
             if any(read_event_value(published, field) != value for field, value in filters.items()):
                 continue
             rows = [None]
-            fields = set()
             if manifest.record:
                 record = listener.records[manifest.record]
-                fields = {field.name for field in record.fields}
                 key = next(field for field in record.fields if field.key)
                 value = read_event_value(published, key.name)
                 if is_empty(value):
@@ -897,25 +910,127 @@ async def start_on_event(name: str, **published) -> None:
                         .order_by(table.c.id)
                     )
                 ).all()
-            given = {
-                entry.name: found
-                for entry in manifest.inputs
-                if entry.name not in fields
-                and not is_empty(found := read_event_value(published, entry.name))
-            }
             for row in rows:
-                reason = await start_with_inputs(session, listener, given, row, waits_its_turn=True)
-                if not reason:
-                    continue
-                if row:
-                    await Event.announce(
-                        session,
-                        row,
-                        "workflow.not_started",
-                        {"summary": f"{manifest.name} on row {row.id}: {reason}"},
-                    )
-                else:
-                    logger.info("The event %s did not start %s: %s", name, manifest.name, reason)
+                await start_from_event(session, name, listener, published, row, waits_its_turn=True)
+
+
+async def start_from_event(
+    session: AsyncSession,
+    name: str,
+    listener: type[Workflow],
+    published: dict,
+    row: models.StoredSubject | None,
+    *,
+    waits_its_turn: bool = False,
+) -> None:
+    """Start a run of the workflow ``listener`` of a file on ``row`` for the event
+    ``name``. Each input that is no field of the record takes the value of the event with
+    its name, when that value is not empty. A workflow that does not start for the
+    reasons of ``start_with_inputs`` gives one feed line ``workflow.not_started`` on its
+    row, or one log line with no row."""
+    manifest = listener.manifest
+    fields = set()
+    if manifest.record:
+        fields = {field.name for field in listener.records[manifest.record].fields}
+    given = {
+        entry.name: found
+        for entry in manifest.inputs
+        if entry.name not in fields
+        and not is_empty(found := read_event_value(published, entry.name))
+    }
+    reason = await start_with_inputs(session, listener, given, row, waits_its_turn=waits_its_turn)
+    if reason and row:
+        await Event.announce(
+            session,
+            row,
+            "workflow.not_started",
+            {"summary": f"{manifest.name} on row {row.id}: {reason}"},
+        )
+    elif reason:
+        logger.info("The event %s did not start %s: %s", name, manifest.name, reason)
+
+
+async def save_row(
+    session: AsyncSession, app: type[App], record: schemas.Record, name: str, published: dict
+) -> None:
+    """Save one row of ``record``, a record of the App file of ``app``, from the event
+    ``name`` with the values ``published``. Each field named like a field of the event
+    takes its value, read as the type of the field, when the delivery has it, also when
+    it is empty. A ``many`` field that lists a record takes nothing. A row with the key of
+    the event takes the values that differ. Else Druks adds the row, and two deliveries
+    with one new key make one row: the second one updates it.
+
+    A new row starts each workflow that runs ``onRecordAdd`` on the record, as
+    ``start_from_event`` says. A changed row starts the workflows that the change
+    starts, as ``start_on_change`` says, and gives its lines to the feed of the row, or
+    to the log when no workflow works on the record. An empty key, a value that does not
+    fit its field, and a link that names no row save nothing and give one log line."""
+    manifest = app.manifest
+    records = {each.name: each for each in manifest.records}
+    module = sys.modules[f"{app.package}.manifest"]
+    model = getattr(module, record.name)
+    table = model.__table__
+    key = next(field for field in record.fields if field.key)
+    saved = [
+        field
+        for field in record.fields
+        if field.name in registry.event_fields[name] and not (field.many and field.type in records)
+    ]
+    # No JSON value is Ellipsis, so it marks a name that the delivery lacks.
+    given = {
+        field.name: found
+        for field in saved
+        if (found := read_event_value(published, field.name, missing=...)) is not ...
+    }
+    if is_empty(given.get(key.name)):
+        logger.info("The event %s saved no %s: its key '%s' is empty.", name, record.name, key.name)
+        return
+    body_model = loader.create_model(
+        f"save_{models.snake_name(record.name)}",
+        {field.name: (loader.value_type(field, records) | None, None) for field in saved},
+        loader.ManifestInput,
+    )
+    links = [field for field in record.fields if field.type in records and not field.many]
+    try:
+        values = body_model.model_validate(given).model_dump(exclude_unset=True)
+        columns = values | await actions.get_link_columns(
+            session, module, table, links, records, values
+        )
+    except pydantic.ValidationError as error:
+        logger.info("The event %s saved no %s: %s", name, record.name, get_reasons(error))
+        return
+    except HTTPException as error:
+        logger.info("The event %s saved no %s: %s", name, record.name, error.detail)
+        return
+    row_id = await session.scalar(
+        pg_insert(table).values(columns).on_conflict_do_nothing().returning(table.c.id)
+    )
+    if row_id:
+        await actions.set_timers(
+            session, module, manifest.workflows, record, row_id=row_id, values=columns
+        )
+        listeners = [
+            app.workflows.get(f"{app.name}.{workflow.name}")
+            for workflow in manifest.workflows
+            if workflow.record == record.name and workflow.runs.on_record_add
+        ]
+        if listeners:
+            added = await session.get(model, row_id)
+            for listener in listeners:
+                await start_from_event(session, name, listener, published, added)
+        return
+    row_id = await session.scalar(select(table.c.id).where(table.c[key.name] == values[key.name]))
+    changed = await actions.update_row(
+        session, module, manifest.workflows, record, records, row_id=row_id, values=values
+    )
+    lines = await start_on_change(None, session, module, manifest.workflows, records, changed)
+    if any(workflow.record == record.name for workflow in manifest.workflows):
+        row = await session.get(model, row_id)
+        for line in lines:
+            await Event.announce(session, row, "workflow.not_started", {"summary": line})
+    else:
+        for line in lines:
+            logger.info("The event %s did not start %s", name, line)
 
 
 async def start_on_schedule(
