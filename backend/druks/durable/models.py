@@ -418,7 +418,8 @@ class Run(Base):
 
     @classmethod
     async def list_waiting_before(cls, session: AsyncSession, run_id: str) -> list["Run"]:
-        """The runs that still wait in the line of ``run_id`` and entered it before it."""
+        """The runs that still wait in the line of ``run_id`` and entered it before it,
+        except the runs that wait their turn."""
         later = workflow_status.alias()
         statement = (
             select(cls)
@@ -428,6 +429,7 @@ class Run(Base):
                 later.c.workflow_uuid == run_id,
                 workflow_status.c.status == "ENQUEUED",
                 workflow_status.c.created_at < later.c.created_at,
+                ~workflow_status.c.attributes.has_key("waits_its_turn"),
             )
         )
         return list(await session.scalars(statement))

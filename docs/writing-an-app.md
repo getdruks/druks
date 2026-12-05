@@ -1909,7 +1909,8 @@ fields. A field is a name that the webhook passes to `self.publish`, or a key of
 `payload`. `self.publish` raises for an event that `events` does not hold, and for
 an event whose fields are not the declared ones.
 [`druks check manifest`](#check-a-manifest-file) reads the declared events to check
-each `onEvent` of a manifest file.
+each `onEvent` of a manifest file, and each published event starts the workflows of
+the files that name it ([A start by an event](#a-start-by-an-event)).
 
 A delivery that is a person's request, such as a ticket's status change, names
 that person. Override `get_actor_id()` to return the provider's id for the person.
@@ -3097,12 +3098,22 @@ services of the apps that the installation enables and the Service files.
   name that record are a circle, because each one starts the other. The check
   does not see a start through `onEvent`.
 - Each `onEvent`, on a workflow or in the `saves` of a record, names an event
-  that exists. An event is one that a webhook of Druks declares in `events`,
-  `workflow.finished`, or the `emits` of a Watcher file of the installation.
+  that exists. An event is one that a webhook of Druks declares in `events`, or
+  the `emits` of a Watcher file of the installation. A file follows a workflow
+  with `onWorkflowFinished`, not with an event.
   `druks check manifest` loads the apps that the installation enables, as the
   start does, so it knows the events of their webhooks.
   Each filter names a field of its event. On a workflow with a record, the
   event has a field with the name of the `key` field of the record.
+- A workflow has no filter that asks for an event that Druks drops:
+  `author_is_bot: true`, `author_can_write: false` or `is_fork: true`, with the
+  value true or false. No such event starts a workflow. Another value, such as
+  the text `"true"`, is a filter like any other.
+- For each event of its `onEvent`, a workflow does not require an input that is
+  no field of its record and that the event does not have, and it has no name in
+  `needs` that reads such an input. That event can never start the workflow.
+  When the workflow also runs `onRecordChange`, `onSchedule` or
+  `onWorkflowFinished`, the rule of that start refuses the input instead.
 - A `many` field that lists a record with no `key` field loses no rows. An
   output of a step with the name of the field replaces all rows of that
   record. The check then refuses a workflow that works on the listed record,
@@ -3662,7 +3673,9 @@ read them. An `id` that names no row is a 404.
 A row has one going run of a workflow at a time. A start on a row with a going
 run makes a new run that waits, and the feed shows it as scheduled. The new run
 takes the place of the run that waited before: right after the start, Druks
-cancels that run with the reason "A newer run replaced this run." When the going
+cancels that run with the reason "A newer run replaced this run." A run that an
+event starts is never replaced, and it replaces no run
+([A start by an event](#a-start-by-an-event)). When the going
 run ends, the waiting run goes. While a run goes, it is the status of the row,
 and an answer to its question goes to it. A start on another row, or of another
 workflow on this row, does not wait. The start answers 202 with the id of the
@@ -3750,8 +3763,8 @@ Know three things when you write `onRecordChange`:
   writes a text again rarely writes the same text, so each such write is a
   change.
 - A start by a change takes the place of the run that waits on the row, also a
-  run that a person started with inputs. Druks cancels that run with the reason
-  "A newer run replaced this run."
+  run that a person started with inputs, but not a run that an event started.
+  Druks cancels that run with the reason "A newer run replaced this run."
 - The rows that a step saves in a `many` field change the row that holds the
   field, not themselves. A workflow on the listed record starts for them when
   it names the record of the owner in `onRecordChange`.
@@ -3787,8 +3800,8 @@ Know four things when you write a cron in `onSchedule`:
   tick, and Druks has no limit for it. Run now does the same, and each person
   who can use the app can press it.
 - A start by a tick takes the place of the run that waits on the row, also a
-  run that a person started with inputs. Druks cancels that run with the reason
-  "A newer run replaced this run."
+  run that a person started with inputs, but not a run that an event started.
+  Druks cancels that run with the reason "A newer run replaced this run."
 - A row whose `needs` are empty gets no run at the tick. Only the Schedules page
   names it.
 - A row starts at each tick, also when its repository has no new commit.
@@ -3907,6 +3920,111 @@ Know two things when you write `onWorkflowFinished`:
 - The check does not compare the type of an input with the input or the output
   of the same name. A value that does not fit shows when the run finishes, as a
   feed line.
+
+### A start by an event
+
+When a webhook of Druks publishes an event, Druks starts each workflow of each
+enabled App file and each Workflow file that names the event in `onEvent`. The
+events are those that a webhook declares in `events`;
+[GitHub facts](#github-facts) and [Tracker events](#tracker-events) list them. A filter is an equality match: Druks reads
+the value of the name at the top of the event, and else in its `payload`. The
+workflow starts only when each filter equals its value. An event with no filter
+(`{}`) always matches.
+
+```yaml
+workflows:
+  - name: publish_site
+    record: Peer
+    runs:
+      onEvent:
+        repo.pushed: {to_default_branch: true}
+    steps:
+      - {name: publish, uses: wrangler-deploy-repo}
+  - name: note_push
+    runs:
+      onEvent:
+        repo.pushed: {}
+    inputs:
+      - {name: repo, type: text}
+      - {name: paths, type: text, many: true, optional: true}
+    steps:
+      - {name: note, run: note}
+```
+
+Druks drops three kinds of event for each `onEvent`, before the filters, and a
+file cannot turn a drop off: an event whose `author_is_bot` is true (a comment of
+a bot), an event whose `author_can_write` is false (a comment, a review or a pull
+request of a person who cannot write to the repository), and an event whose
+`is_fork` is true (a pull request from a fork). An event that does not have the
+field is not dropped by it.
+
+A workflow with a record starts on each row whose key equals the value of the
+event with the name of the key field. No such row means no run, and nothing is
+recorded. An empty value, and a value that does not fit the type of the key,
+name no row. The key of a listed record is unique only among the rows of one
+owner row, so one event can find more than one row: the workflow starts on each
+of them, in the order of their ids. A workflow with no record starts with no
+row.
+
+Each input with the name of a field of the event takes the value of the event,
+read as a filter name is read. An empty value is left out. An input named like a
+field of the record takes nothing from the event, because the run reads it from
+the row: an event never writes a value to a row. An input takes no `default`.
+Druks reads the `needs` of the workflow with these inputs, as the start action
+does.
+
+The run starts as the person behind the event, as a run that a Python
+subscriber starts does. When the delivery names no person, the run starts as
+the default account. When the person has no Druks account, an app with a team
+refuses the start, and an app with no team or a Workflow file starts the run as
+the default account.
+
+A workflow that does not start because a value does not fit an input, because a
+need is empty, or because Druks refused the account, is skipped. With a row, the
+row gets one feed line `workflow.not_started` with the reason. With no row, the
+log gets one line with the workflow, the event and the reason. The other
+workflows and the Python subscribers still get the event, and the sender gets a
+200. A filter that does not match, a dropped event and a key that names no row
+leave no line.
+
+A run that an event starts waits its turn on its row: its start replaces no
+waiting run, and no later start replaces it, neither a change, a tick, a start at
+a time nor the Start action. A retry of such a run keeps its turn. So a row can
+have more than one waiting run of a workflow, one for each event, in the order
+of the events. In the short time between two of them, the newest waiting run is
+the status of the row. A workflow with no record has no line: each event starts
+a run that goes at once.
+
+The starts happen in the delivery of the webhook, in its transaction, and the
+runs enter the queue when the delivery commits. When a subscriber fails, the
+delivery rolls back, no run starts, and the provider sends the delivery again. A
+delivery whose key the webhook holds starts nothing. A run that an event starts
+has no cause.
+
+Know these things when you write `onEvent`:
+
+- Each event on a row is one run. Twenty pushes are twenty runs, one after the
+  other, and Druks has no limit for the line of a row.
+- An event of GitHub with no field that names its author is never dropped.
+  `ticket.created` and `ticket.updated` have none, so each person who can open
+  or edit an issue on the repository starts the workflow, also a person with no
+  Druks account. Druks refuses that person when the app has a team. With no
+  team, and in a Workflow file, the run starts as the default account. Give the
+  app a team when a stranger must not start its runs.
+- A push or a label of the bot of Druks itself is not dropped: these events
+  have no field that names a bot. A workflow that pushes to the branch that it
+  listens to starts itself again, one run at a time on a row.
+- When a Python subscriber refuses the person of a delivery, the webhook rolls
+  the delivery back and answers 200. The runs and the feed lines of the files in
+  that delivery are lost too, and the provider does not send it again.
+- The check does not see a start through `onEvent`, and a run that an event
+  starts has no cause, so the limit of 10 runs above a run does not count
+  across an event.
+- The check does not compare the type of an input with the value of the event.
+  A value that does not fit shows when the event arrives, as a feed line or a
+  log line.
+- A row that holds a sign-in gets no check of its owner: the run of the person
+  behind the event starts on it.
 
 ### Python code of an App file
 

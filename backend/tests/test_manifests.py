@@ -495,8 +495,21 @@ def schedule(manifest, record=None, **parts):
     manifest["workflows"].append(workflow)
 
 
+DROPS = (
+    "asks for an event that Druks drops for each workflow: a comment of a bot, the work of "
+    "a person who cannot write to the repository, or a pull request from a fork. No such "
+    "event starts a workflow. Remove the filter."
+)
+
+
 def listen_to(manifest, on_event):
     manifest["workflows"][2]["runs"]["onEvent"] = on_event
+
+
+def push_with_branch(manifest, **parts):
+    """``publish_site`` runs on each push, and it has the input ``branch``, which no push
+    gives."""
+    manifest["workflows"][2]["inputs"] = [{"name": "branch", "type": "text", **parts}]
 
 
 def answer_two_documents(manifest):
@@ -871,6 +884,41 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
         ),
         (
             "peer-tracker.yaml",
+            lambda manifest: listen_to(manifest, {"workflow.finished": {}}),
+            "workflows.2.runs.onEvent",
+            "'workflow.finished' names no event. Name an event that a webhook of Druks "
+            "publishes, such as repo.pushed, or the event of a Watcher file.",
+        ),
+        (
+            "peer-tracker.yaml",
+            push_with_branch,
+            "workflows.2.inputs.0",
+            "The workflow 'publish_site' runs 'onEvent' on 'repo.pushed' and requires the "
+            "input 'branch', which is no field of 'Peer'. The event has no field 'branch'",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: (
+                push_with_branch(manifest, optional=True),
+                manifest["workflows"][2].update(needs=["branch"]),
+            ),
+            "workflows.2.needs",
+            "The workflow 'publish_site' runs 'onEvent' on 'repo.pushed' and needs 'branch' "
+            "from the input 'branch', which is no field of 'Peer'. The event has no field "
+            "'branch', so the need is always empty",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: (
+                push_with_branch(manifest),
+                manifest["workflows"][2]["runs"].update(onSchedule="due"),
+            ),
+            "workflows.2.inputs.0",
+            "The workflow 'publish_site' runs 'onSchedule' and requires the input "
+            "'branch', which is no field of 'Peer'.",
+        ),
+        (
+            "peer-tracker.yaml",
             lambda manifest: listen_to(manifest, {"slack.bot_joined": {}}),
             "workflows.2.runs.onEvent.slack.bot_joined",
             "The event 'slack.bot_joined' has no field with the name of the key of the "
@@ -894,6 +942,35 @@ def test_the_check_refuses_a_name_that_nothing_gives(tmp_path, name, change, key
 
     assert str(refused.value).startswith(f"{tmp_path / name}: {key}: {reason}")
     assert len(str(refused.value).splitlines()) == 1
+
+
+def test_the_check_refuses_a_filter_on_an_event_that_druks_drops(tmp_path):
+    paths = write_installation(
+        tmp_path,
+        "peer-tracker.yaml",
+        lambda manifest: listen_to(
+            manifest,
+            {
+                "pr.opened": {"is_fork": True, "draft": True},
+                "pr.commented": {"author_is_bot": True, "author_can_write": False},
+                # A text is a filter like any other.
+                "pr.synchronized": {"is_fork": "true"},
+            },
+        ),
+    )
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests(paths)
+
+    assert {tuple(line.split(": ", 2)[1:]) for line in str(refused.value).splitlines()} == {
+        ("workflows.2.runs.onEvent.pr.opened", f"The filter 'is_fork: true' {DROPS}"),
+        ("workflows.2.runs.onEvent.pr.commented", f"The filter 'author_is_bot: true' {DROPS}"),
+        (
+            "workflows.2.runs.onEvent.pr.commented",
+            f"The filter 'author_can_write: false' {DROPS}",
+        ),
+    }
+    assert len(str(refused.value).splitlines()) == 3
 
 
 def test_the_check_takes_a_value_of_an_instruction_that_reads_the_answer_of_its_agent(tmp_path):
