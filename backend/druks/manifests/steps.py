@@ -9,6 +9,7 @@ checkpoint ``<kind>.step.<name>.read``, and then the run waits on the gate ``ask
 
 import sys
 from collections.abc import Callable
+from datetime import datetime
 from types import ModuleType
 from zoneinfo import ZoneInfo
 
@@ -24,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from druks import models, ui
 from druks.durable import FatalError, Run, RunState
 from druks.durable.engine import step_session
+from druks.events.models import Event
 from druks.exceptions import PermissionDenied
 from druks.prompts.resolver import get_text_template
 from druks.registry import get_instruction, get_workflow, service_registry
@@ -83,7 +85,8 @@ def declare_steps(
 
     A workflow with a record and a cron in ``onSchedule`` also gets the step
     ``schedule.tick`` and its ``dispatch``, as ``start_on_schedule`` and ``run_tick``
-    say.
+    say. A workflow with a record and a ``time`` field in ``onSchedule`` gets the step
+    ``schedule.time`` instead, which its timer runs, as ``start_at_time`` says.
 
     The first checkpoint and each step that changed the row start each run that the
     change starts, as ``start_on_change`` says. The body then records one feed line for
@@ -164,6 +167,7 @@ def declare_steps(
                         changed = await write_fields(
                             session,
                             module,
+                            workflows,
                             record,
                             records,
                             row_id=row.id,
@@ -289,9 +293,20 @@ def declare_steps(
         }
 
     attributes["run_multistep"] = run_multistep
-    if workflow.record and workflow.runs.on_schedule and is_cron(workflow.runs.on_schedule):
-        attributes["schedule.tick"] = step(lambda self: start_on_schedule(self, workflow, records))
-        attributes["dispatch"] = classmethod(run_tick)
+    if workflow.record and workflow.runs.on_schedule:
+        if is_cron(workflow.runs.on_schedule):
+            attributes["schedule.tick"] = step(
+                lambda self: start_on_schedule(self, workflow, records)
+            )
+            attributes["dispatch"] = classmethod(run_tick)
+        else:
+            # A timer starts its run once, so a failure that passes gets more attempts.
+            attributes["schedule.time"] = step(
+                lambda self, row_id, time, account_id: start_at_time(
+                    self, workflow, records, row_id=row_id, time=time, account_id=account_id
+                ),
+                retries=4,
+            )
     return attributes
 
 
@@ -489,6 +504,7 @@ def declare_step(
                     changed += await write_fields(
                         session,
                         module,
+                        workflows,
                         record,
                         records,
                         row_id=row.id,
@@ -499,6 +515,7 @@ def declare_step(
                     counts = await save_rows(
                         session,
                         module,
+                        workflows,
                         lists[name],
                         records,
                         owner=record,
@@ -737,9 +754,71 @@ async def run_tick(cls: type[Workflow]) -> None:
     )
 
 
+async def start_at_time(
+    self: Workflow,
+    workflow: schemas.AppWorkflow,
+    records: dict[str, schemas.Record],
+    *,
+    row_id: int,
+    time: datetime,
+    account_id: str,
+) -> None:
+    """Start a run of the workflow of ``self`` on the row with the id ``row_id``, with no
+    input, as the account ``account_id``, when the ``time`` field that ``onSchedule``
+    names still holds ``time``. A removed row, and a field that holds another time or
+    none, start nothing. This is the step ``schedule.time`` of the timer that
+    ``actions.set_timers`` sets. It reads the row and starts the run in one
+    transaction, as a tick does. When Druks stops after the commit and before DBOS
+    records the step, the step runs again, and the row gets one more run, which waits,
+    or one more feed line.
+
+    A row with an empty need, and a start that Druks refuses for the account, get no
+    run. The row then gets one feed line ``workflow.not_started`` with the reason."""
+    cls = type(self)
+    module = sys.modules[cls.__module__]
+    async with step_session() as session:
+        table = cls.subject.__table__
+        held = await session.scalar(
+            select(table.c[workflow.runs.on_schedule]).where(table.c.id == row_id)
+        )
+        # A removed row holds no time. Python compares two times by their instant.
+        if held == time:
+            row = await session.get(cls.subject, row_id)
+            reason = None
+            needs = await actions.list_empty_needs(
+                session, module, workflow, records, loader.ManifestInput(), row
+            )
+            if needs:
+                reason = f"empty needs {', '.join(needs)}"
+            else:
+                try:
+                    await cls.start(subject=row, account_id=account_id)
+                except PermissionDenied as error:
+                    reason = str(error)
+            if reason:
+                await Event.announce(
+                    session,
+                    row,
+                    "workflow.not_started",
+                    {"summary": f"{workflow.name} on row {row_id}: {reason}"},
+                )
+
+
+@DBOS.workflow(name=actions.TIMER_WORKFLOW)
+async def run_timer(kind: str, row_id: int, time: str, account_id: str) -> None:
+    """The timer that ``actions.set_timers`` sets. Run the step ``schedule.time`` of the
+    workflow ``kind``. A workflow that the files no longer hold, or that no longer runs
+    on a ``time`` field, starts nothing, and the timer finishes."""
+    workflow = get_workflow(kind)
+    if workflow and hasattr(workflow, "schedule.time"):
+        # A timer has no run, so the step runs on a bare instance, which holds nothing.
+        await getattr(workflow(), "schedule.time")(row_id, datetime.fromisoformat(time), account_id)
+
+
 async def write_fields(
     session: AsyncSession,
     module: ModuleType,
+    workflows: list[schemas.AppWorkflow],
     record: schemas.Record,
     records: dict[str, schemas.Record],
     *,
@@ -752,7 +831,7 @@ async def write_fields(
     fails the run, and the reason starts with ``failure``."""
     try:
         return await actions.update_row(
-            session, module, record, records, row_id=row_id, values=fields
+            session, module, workflows, record, records, row_id=row_id, values=fields
         )
     except HTTPException as error:
         raise FatalError(f"{failure} wrote no field: {error.detail}") from error
@@ -765,6 +844,7 @@ async def write_fields(
 async def save_rows(
     session: AsyncSession,
     module: ModuleType,
+    workflows: list[schemas.AppWorkflow],
     field: schemas.Field,
     records: dict[str, schemas.Record],
     *,
@@ -781,9 +861,10 @@ async def save_rows(
     key, ``rows`` replace the rows of the owner row, unless they hold the same values in
     the same order. A row that lists rows itself saves them by the same rule, and a null
     there changes no row. A kept row counts as updated when one of its values differs,
-    or when a row that it lists changes. A link gives the key of a row. A key twice in
-    ``rows``, and a row that the record refuses, fail the run, and the reason starts
-    with ``failure``."""
+    or when a row that it lists changes. A link gives the key of a row. Druks sets the
+    timers of each row that it adds or updates, as ``actions.set_timers`` says. A key
+    twice in ``rows``, and a row that the record refuses, fail the run, and the reason
+    starts with ``failure``."""
     listed = records[field.type]
     table = getattr(module, listed.name).__table__
     owner_link = table.c[f"_{models.snake_name(owner.name)}_id"]
@@ -841,8 +922,14 @@ async def save_rows(
                     await session.execute(
                         update(table).where(table.c.id == row_id).values(differing)
                     )
+                    await actions.set_timers(
+                        session, module, workflows, listed, row_id=row_id, values=differing
+                    )
             else:
                 row_id = await session.scalar(insert(table).values(values).returning(table.c.id))
+                await actions.set_timers(
+                    session, module, workflows, listed, row_id=row_id, values=values
+                )
                 counts["added"] += 1
             for each in lists:
                 # An empty list is an answer: it removes the rows of a record with no key.
@@ -851,6 +938,7 @@ async def save_rows(
                     saved = await save_rows(
                         session,
                         module,
+                        workflows,
                         each,
                         records,
                         owner=listed,
