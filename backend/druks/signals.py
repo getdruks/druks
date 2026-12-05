@@ -92,5 +92,6 @@ async def publish(name: str, **kwargs: Any) -> None:
     A subscriber exception propagates to the publisher: a webhook responds 5xx
     and the provider redelivers; the durable publish steps (run lifecycle,
     ``announce`` fan-out) enable DBOS retries. Delivery is therefore
-    at-least-once — subscribers must be idempotent."""
-    await signal(name).send_async(None, **kwargs)
+    at-least-once — subscribers must be idempotent. The name is the sender, so one
+    receiver of many signals knows which one it got."""
+    await signal(name).send_async(name, **kwargs)

@@ -10,6 +10,7 @@ from importlib.machinery import ModuleSpec
 from typing import Annotated, ClassVar, Literal
 
 import pydantic
+from blinker import signal
 from sqlalchemy import ForeignKey, Numeric, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.types import TypeDecorator
@@ -393,7 +394,8 @@ def declare_workflow(
     the file, which a change of a row starts. ``instructions`` and ``step_files`` are
     those that the workflow can name, by name. A cron in ``onSchedule`` is the ``every``
     of the class. The tick of a workflow with a record runs its ``dispatch``, which
-    ``steps.declare_steps`` gives, and the tick of a workflow with no record is the run."""
+    ``steps.declare_steps`` gives, and the tick of a workflow with no record is the run.
+    ``steps.start_on_event`` receives each event that ``onEvent`` names."""
     fields = records[workflow.record].fields if workflow.record else []
     field_names = {field.name for field in fields}
     inputs = {}
@@ -427,3 +429,5 @@ def declare_workflow(
             "every": every,
         },
     )
+    for name in workflow.runs.on_event:
+        signal(name).connect(steps.start_on_event)
