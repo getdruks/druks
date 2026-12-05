@@ -24,7 +24,7 @@ const getRun = vi.mocked(api.getRun)
 const failed: RunDetail = {
   subject: null,
   run: {
-    id: 'run-1', app: 'run_page_notes', kind: 'run_page_notes.digest', label: 'Digest', retryFrom: null, state: 'failed',
+    id: 'run-1', app: 'run_page_notes', kind: 'run_page_notes.digest', label: 'Digest', retryFrom: null, causedBy: null, state: 'failed',
     failure: 'the disk is full', gate: null, createdAt: '2026-11-17T10:00:00Z',
     updatedAt: '2026-11-17T10:01:00Z', accountUsername: 'op@example.com', agentCalls: [],
   },
@@ -48,6 +48,12 @@ it('opens a run about a work item on the work item page with the run selected', 
   const location = mount()
   await waitFor(() => expect(location.history.at(-1)).toBe('/run_page_notes/notes/7?run=run-1'))
   expect(location.history).toHaveLength(1)
+})
+
+it('links the run that started this run', async () => {
+  getRun.mockResolvedValue({ ...failed, run: { ...failed.run, causedBy: 'run-0' } })
+  mount()
+  expect((await screen.findByRole('link', { name: 'run-0' })).getAttribute('href')).toBe('/runs/run-0')
 })
 
 it('shows a run about no work item with why it failed', async () => {

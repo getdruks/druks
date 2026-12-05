@@ -22,13 +22,12 @@ from sqlalchemy import delete, insert, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from druks import models, ui
+from druks import models, registry, ui
 from druks.durable import FatalError, Run, RunState
 from druks.durable.engine import step_session
 from druks.events.models import Event
 from druks.exceptions import PermissionDenied
 from druks.prompts.resolver import get_text_template
-from druks.registry import get_instruction, get_workflow, service_registry
 from druks.services.base import ServiceField
 from druks.services.exceptions import ServiceDisabledError
 from druks.workflows import AskReply, Workflow, step
@@ -44,6 +43,8 @@ STDERR_END = 2_000
 # output and an output with ``fields`` do. An output of each other type is a text, and its
 # ``value`` gives the text of the template.
 TYPED = {"number", "boolean", "time"}
+# How many runs can be above a run of a file on its chain of causes.
+MAX_HOPS = 10
 
 
 def declare_steps(
@@ -100,6 +101,10 @@ def declare_steps(
     and the run ends there. The run also ends there, and asks nobody, when each value
     that the step names is empty.
 
+    When a workflow names the workflow in ``onWorkflowFinished``, the body ends with the
+    step ``run.listeners``, as ``start_on_finish`` says, and records one feed line for
+    each workflow that did not start. A run that a person stopped skips it.
+
     The body returns the outputs of the workflow that the run wrote."""
     record = records[workflow.record] if workflow.record else None
     columns = [
@@ -131,6 +136,15 @@ def declare_steps(
         not_started = []
         async with step_session() as session:
             run = await session.get(Run, self.workflow_id)
+            # The check refuses each circle of the files, so only a long chain, or the
+            # Python code of an app, reaches the limit.
+            hops = await run.get_hops()
+            if hops > MAX_HOPS:
+                raise FatalError(
+                    f"The workflow '{self.kind}' did not start, because a chain of {hops} runs "
+                    f"started it, and the limit is {MAX_HOPS}. Start the workflow by hand, or "
+                    "make the chain of 'onWorkflowFinished' and 'onRecordChange' shorter."
+                )
             started_at = (await run.get_first_started_at()).astimezone(zone)
             values |= {"started_at": started_at.isoformat(), "since": None}
             if record:
@@ -203,7 +217,10 @@ def declare_steps(
             await self.announce("fields.written", summary=f"inputs: {', '.join(read['written'])}")
         for line in read["not_started"]:
             await self.announce("workflow.not_started", summary=line)
+        # A step answer joins ``values``, so the inputs of the run are kept before.
+        held = {entry.name: values[entry.name] for entry in workflow.inputs}
         written = {}
+        is_stopped = False
         for workflow_step in workflow.steps:
             attribute = f"step.{workflow_step.name}"
             failure = f"The step '{workflow_step.name}' of the workflow '{self.kind}' did not run."
@@ -245,6 +262,7 @@ def declare_steps(
                         await self.announce(
                             "run.stopped", summary=f"{workflow_step.name}: stopped{person}"
                         )
+                        is_stopped = True
                         break
                     # The person answers only the questions that they choose.
                     answers = [
@@ -261,7 +279,7 @@ def declare_steps(
                 if given:
                     # The instruction of a Step file has the name of the file. A Workflow
                     # file has no app, and its name is its kind.
-                    instruction = get_instruction(
+                    instruction = registry.get_instruction(
                         step_file.name
                         if step_file
                         else f"{self.app or self.kind}.{workflow_step.instruction}"
@@ -286,13 +304,21 @@ def declare_steps(
                     await self.announce("workflow.not_started", summary=line)
             else:
                 await self.announce("step.skipped", summary=workflow_step.name)
-        return {
+        outputs = {
             output.name: written[output.name]
             for output in workflow.outputs
             if output.name in written
         }
+        # A person who stops the run says "do not go on", so the stop starts nothing.
+        if not is_stopped and list_finish_listeners(type(self)):
+            for line in await getattr(self, "run.listeners")(held | outputs):
+                await self.announce("workflow.not_started", summary=line)
+        return outputs
 
     attributes["run_multistep"] = run_multistep
+    # The run ends its body with this step, and only a run that finishes gets there.
+    # Its own work is done, so a failure that passes gets more attempts.
+    attributes["run.listeners"] = step(start_on_finish, retries=4)
     if workflow.record and workflow.runs.on_schedule:
         if is_cron(workflow.runs.on_schedule):
             attributes["schedule.tick"] = step(
@@ -589,7 +615,7 @@ def get_card_fields(names: list[str]) -> tuple[ServiceField, ...]:
     fields = []
     for name in names:
         slug, _, field = name.partition(".")
-        service = service_registry.get(slug)
+        service = registry.service_registry.get(slug)
         if not service:
             raise ServiceDisabledError(slug)
         fields.append(getattr(service.fields, field))
@@ -703,12 +729,94 @@ async def start_on_change(
     ]
     for entry in starts:
         if entry["workflow"] != own:
-            listener = get_workflow(f"{run.app}.{entry['workflow']}")
+            listener = registry.get_workflow(f"{run.app}.{entry['workflow']}")
             row = await session.get(listener.subject, entry["row"])
             try:
                 await listener.start(subject=row)
             except PermissionDenied as error:
                 lines.append(f"{entry['workflow']} on row {entry['row']}: {error}")
+    return lines
+
+
+def list_finish_listeners(finished: type[Workflow]) -> list[type[Workflow]]:
+    """The workflows of the files that name ``finished`` in ``onWorkflowFinished``. A
+    workflow of an App file names a workflow of its own file before a Workflow file of
+    the same name, so a finished Workflow file does not start it then."""
+    name = finished.kind.removeprefix(f"{finished.app}.")
+    return [
+        listener
+        for listener in registry.iter_workflows()
+        if (manifest := vars(listener).get("manifest"))
+        and name in manifest.runs.on_workflow_finished
+        and (
+            listener.app == finished.app
+            or not (finished.app or registry.get_workflow(f"{listener.app}.{name}"))
+        )
+    ]
+
+
+async def start_on_finish(self: Workflow, held: dict) -> list[str]:
+    """Start each workflow that ``list_finish_listeners`` gives for the finished run
+    ``self``, as the account of ``self``. This is the step ``run.listeners`` at the end of
+    the body. It reads the needs and starts the runs in one transaction, as a change of a
+    row does. So a replay after DBOS recorded the step starts nothing again. When Druks
+    stops after the commit and before DBOS records the step, the step runs again, and
+    each workflow gets one more run.
+
+    A workflow with a record starts on the row of ``self``, and one with no record
+    starts with no row. A row that is gone starts nothing. ``held`` holds the inputs and
+    the outputs of ``self``, by name. Each input of a workflow takes the value of its
+    name, when that value is not empty and the input is no field of the record of the
+    workflow: the run reads such an input from the row.
+
+    Give one feed line for each workflow that did not start on a row that is still
+    there, with its reason: a value that does not fit an input, its empty needs, or why
+    Druks refused the account."""
+    finished = type(self)
+    lines = []
+    async with step_session() as session:
+        row = await self.subject if finished.manifest.record else None
+        for listener in list_finish_listeners(finished):
+            manifest = listener.manifest
+            subject = None
+            fields = set()
+            if manifest.record:
+                if not row:
+                    continue
+                subject = row
+                fields = {field.name for field in listener.records[manifest.record].fields}
+            given = {
+                entry.name: held[entry.name]
+                for entry in manifest.inputs
+                if entry.name in held
+                and entry.name not in fields
+                # False and 0 are values.
+                # ast-grep-ignore: rule-2
+                and not (held[entry.name] is None or held[entry.name] in ("", []))
+            }
+            reason = None
+            try:
+                values = listener._run_input_model.model_validate(given)
+                needs = await actions.list_empty_needs(
+                    session,
+                    sys.modules[listener.__module__],
+                    manifest,
+                    listener.records,
+                    values,
+                    subject,
+                )
+                if needs:
+                    reason = f"empty needs {', '.join(needs)}"
+                else:
+                    await listener.start(given, subject=subject)
+            except pydantic.ValidationError as error:
+                reason = get_reasons(error)
+            except HTTPException as error:
+                reason = error.detail
+            except PermissionDenied as error:
+                reason = str(error)
+            if reason:
+                lines.append(f"{manifest.name}: {reason}")
     return lines
 
 
@@ -809,7 +917,7 @@ async def run_timer(kind: str, row_id: int, time: str, account_id: str) -> None:
     """The timer that ``actions.set_timers`` sets. Run the step ``schedule.time`` of the
     workflow ``kind``. A workflow that the files no longer hold, or that no longer runs
     on a ``time`` field, starts nothing, and the timer finishes."""
-    workflow = get_workflow(kind)
+    workflow = registry.get_workflow(kind)
     if workflow and hasattr(workflow, "schedule.time"):
         # A timer has no run, so the step runs on a bare instance, which holds nothing.
         await getattr(workflow(), "schedule.time")(row_id, datetime.fromisoformat(time), account_id)

@@ -56,6 +56,7 @@ const run = (app: string): RunSummary => ({
   kind: `${app}.review`,
   label: 'Review',
   retryFrom: null,
+  causedBy: null,
   state: 'parked',
   gate: 'review',
   inputRequest: { presentation: 'in_app', controls: [{ id: 'approve', note_required: false }] },
