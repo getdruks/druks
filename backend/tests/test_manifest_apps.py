@@ -542,6 +542,26 @@ async def test_init_db_makes_a_table_for_a_new_record_and_a_column_for_a_new_fie
     assert feature == {"id": ("INTEGER", False), "title": ("VARCHAR", False)}
 
 
+async def test_a_record_with_the_name_of_a_model_of_druks_keeps_its_table_and_subject_type(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(
+        manifests,
+        druks_db,
+        "model_names",
+        TRACKED
+        + "workflows:\n  - name: welcome_team\n    record: Team\n    steps:\n"
+        + '      - {name: welcome, run: "true"}\n',
+    )
+
+    assert [
+        mapper.class_ for mapper in Base.registry.mappers if mapper.class_.__name__ == "Team"
+    ] == [Team]
+    assert records.Team.__table__.name == "model_names_team"
+    assert records.Team.subject_type == "team"
+    assert records.Peer.__table__.name == "model_names_peer"
+
+
 async def test_a_removed_field_keeps_its_column_and_its_data_and_each_run_names_it(
     manifests, declared_services, druks_db, caplog
 ):
