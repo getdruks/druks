@@ -7,6 +7,7 @@ Step file with a ``prompt``, is three: ``<kind>.step.<name>.read``, the call
 ``<kind>.step.<name>``, and ``<kind>.step.<name>.write``. An ``ask`` step is the one
 checkpoint ``<kind>.step.<name>.read``, and then the run waits on the gate ``ask``."""
 
+import logging
 import sys
 from collections.abc import Callable
 from datetime import datetime
@@ -24,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks import models, registry, ui
 from druks.durable import FatalError, Run, RunState
-from druks.durable.engine import step_session
+from druks.durable.engine import bound_session, step_session
 from druks.events.models import Event
 from druks.exceptions import PermissionDenied
 from druks.prompts.resolver import get_text_template
@@ -33,7 +34,9 @@ from druks.services.exceptions import ServiceDisabledError
 from druks.workflows import AskReply, Workflow, step
 
 from . import actions, loader, schemas
-from .check import is_cron
+from .check import DROPPED_EVENTS, is_cron
+
+logger = logging.getLogger(__name__)
 
 # The command of each ``shell``. A script with no ``shell`` is bash.
 COMMANDS = {"bash": "bash", "python": "python3"}
@@ -790,34 +793,129 @@ async def start_on_finish(self: Workflow, held: dict) -> list[str]:
                 for entry in manifest.inputs
                 if entry.name in held
                 and entry.name not in fields
-                # False and 0 are values.
-                # ast-grep-ignore: rule-2
-                and not (held[entry.name] is None or held[entry.name] in ("", []))
+                and not is_empty(held[entry.name])
             }
-            reason = None
-            try:
-                values = listener._run_input_model.model_validate(given)
-                needs = await actions.list_empty_needs(
-                    session,
-                    sys.modules[listener.__module__],
-                    manifest,
-                    listener.records,
-                    values,
-                    subject,
-                )
-                if needs:
-                    reason = f"empty needs {', '.join(needs)}"
-                else:
-                    await listener.start(given, subject=subject)
-            except pydantic.ValidationError as error:
-                reason = get_reasons(error)
-            except HTTPException as error:
-                reason = error.detail
-            except PermissionDenied as error:
-                reason = str(error)
-            if reason:
+            if reason := await start_with_inputs(session, listener, given, subject):
                 lines.append(f"{manifest.name}: {reason}")
     return lines
+
+
+async def start_with_inputs(
+    session: AsyncSession,
+    listener: type[Workflow],
+    given: dict,
+    subject: models.StoredSubject | None,
+    *,
+    waits_its_turn: bool = False,
+) -> str | None:
+    """Start a run of the workflow ``listener`` of a file on ``subject`` with the inputs
+    ``given``, when they fit its inputs and leave none of its ``needs`` empty. Return why
+    it did not start: a value that does not fit an input, its empty needs, or why Druks
+    refused the account. Return None when it started."""
+    try:
+        values = listener._run_input_model.model_validate(given)
+        needs = await actions.list_empty_needs(
+            session,
+            sys.modules[listener.__module__],
+            listener.manifest,
+            listener.records,
+            values,
+            subject,
+        )
+        if needs:
+            return f"empty needs {', '.join(needs)}"
+        await listener.start(given, subject=subject, waits_its_turn=waits_its_turn)
+    except pydantic.ValidationError as error:
+        return get_reasons(error)
+    except HTTPException as error:
+        return error.detail
+    except PermissionDenied as error:
+        return str(error)
+
+
+def read_event_value(published: dict, name: str):
+    """The value of ``name`` in an event: at its top, and else in its ``payload``. A
+    delivery of an event that two webhooks declare can lack a name: it is empty."""
+    if name in published:
+        return published[name]
+    return published.get("payload", {}).get(name)
+
+
+def is_empty(value) -> bool:
+    # False and 0 are values.
+    # ast-grep-ignore: rule-2
+    return value is None or value in ("", [])
+
+
+async def start_on_event(name: str, **published) -> None:
+    """Start each workflow of the files that names the event ``name`` in ``onEvent`` and
+    whose filters equal the values of ``published``. ``signals.publish`` sends the name of
+    the event as the sender, so ``loader.declare_workflow`` connects this one function to
+    each event that a workflow names. blinker keeps a receiver once, so a file that is
+    loaded twice still starts one run. The starts enter the queue in the session of the
+    delivery, so they start when it commits.
+
+    Druks drops an event of a kind in ``DROPPED_EVENTS`` for each workflow. A
+    workflow with a record starts on each row whose key equals the value of the event
+    with the name of the key, in the order of the ids. A value that does not fit the key
+    names no row. Each input that is no field of the record takes the value of the event
+    with its name, when that value is not empty. Each run waits its turn on its row, as
+    the person of the delivery.
+
+    A workflow that does not start for the reasons of ``start_with_inputs`` gives one
+    feed line ``workflow.not_started`` on its row, or one log line with no row."""
+    if any(read_event_value(published, field) is value for field, value in DROPPED_EVENTS.items()):
+        return
+    async with bound_session() as session:
+        for listener in registry.iter_workflows():
+            manifest = vars(listener).get("manifest")
+            if not manifest or name not in manifest.runs.on_event:
+                continue
+            filters = manifest.runs.on_event[name]
+            if any(read_event_value(published, field) != value for field, value in filters.items()):
+                continue
+            rows = [None]
+            fields = set()
+            if manifest.record:
+                record = listener.records[manifest.record]
+                fields = {field.name for field in record.fields}
+                key = next(field for field in record.fields if field.key)
+                value = read_event_value(published, key.name)
+                if is_empty(value):
+                    continue
+                try:
+                    value = pydantic.TypeAdapter(
+                        loader.value_type(key, listener.records)
+                    ).validate_python(value)
+                except pydantic.ValidationError:
+                    continue
+                table = listener.subject.__table__
+                rows = (
+                    await session.scalars(
+                        select(listener.subject)
+                        .where(table.c[key.name] == value)
+                        .order_by(table.c.id)
+                    )
+                ).all()
+            given = {
+                entry.name: found
+                for entry in manifest.inputs
+                if entry.name not in fields
+                and not is_empty(found := read_event_value(published, entry.name))
+            }
+            for row in rows:
+                reason = await start_with_inputs(session, listener, given, row, waits_its_turn=True)
+                if not reason:
+                    continue
+                if row:
+                    await Event.announce(
+                        session,
+                        row,
+                        "workflow.not_started",
+                        {"summary": f"{manifest.name} on row {row.id}: {reason}"},
+                    )
+                else:
+                    logger.info("The event %s did not start %s: %s", name, manifest.name, reason)
 
 
 async def start_on_schedule(
