@@ -3,7 +3,7 @@ from contextlib import suppress
 from typing import Annotated
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Response, status
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, select
 
 from druks.accounts import Account, current_account
 from druks.api.exceptions import ToolNotAvailable, agent_error_responses
@@ -13,11 +13,12 @@ from druks.contrib.software_factory.exceptions import (
     AssigneeNotFound,
     PrefixTakenError,
     RepoTakenError,
+    RepoUnreachable,
     TicketAlreadyMerged,
     TicketBlocked,
     TicketBlocksItself,
     TicketNotFound,
-    TicketNotRoutable,
+    TicketRepoMismatch,
     TrackerNotConfigured,
     TrackerRefused,
 )
@@ -191,15 +192,6 @@ async def add_project_repo(
         full_name=full_name,
         purpose=body.purpose,
     )
-    # Re-bind matching work items that still point at a different project.
-    await db_session().execute(
-        update(WorkItem)
-        .where(
-            func.lower(WorkItem.repo) == full_name.lower(),
-            WorkItem.project_id != project.id,
-        )
-        .values(project_id=project.id)
-    )
     try:
         await Profile.dispatch(repo)
     except ServiceNotConnectedError:
@@ -289,7 +281,8 @@ async def list_work_items_history(
     tags=["agent"],
     responses=agent_error_responses(
         TicketNotFound("ENG-9999", "Linear"),
-        TicketNotRoutable("ENG-831"),
+        RepoUnreachable("acme/api"),
+        TicketRepoMismatch("ENG-831", "acme/api"),
         TicketBlocked("ENG-831", ["ENG-830"]),
         TicketAlreadyMerged("ENG-831"),
         TrackerRefused("GET /rest/api/3/issue/PROJ-7 -> 401: Unauthorized"),
@@ -301,11 +294,20 @@ async def start_work_item(
         ...,
         description="The tracker's ticket key, e.g. ENG-831, or owner/repo#12 for GitHub.",
     ),
+    repo: str = Body(
+        ...,
+        embed=True,
+        description=(
+            "The repository that the pull request goes to, in owner/name form: any "
+            "repository that the GitHub App reaches. Ask the person when they did not name it."
+        ),
+    ),
     account: Account = Depends(current_account),
 ) -> str:
-    """Open the build for a tracker ticket and return its run id. The build reports
-    to the chat that started it when it parks for approval, finishes, or fails. A ticket
-    with a build already in flight returns that run, which reports where it started."""
+    """Open the build for a tracker ticket in a repository and return its run id. The
+    build reports to the chat that started it when it parks for approval, finishes, or
+    fails. A ticket with a build already in flight returns that run, which reports where
+    it started. A ticket keeps the repository of its first build."""
     tracker = await SoftwareFactory.get_tracker()
     if not tracker:
         raise TrackerNotConfigured()
@@ -317,7 +319,7 @@ async def start_work_item(
         except tracker.known_exceptions as error:
             logger.warning("Could not read ticket %s.", ticket, exc_info=True)
             raise TrackerRefused(str(error)) from error
-    return await Build.dispatch(ticket=payload)
+    return await Build.dispatch(ticket=payload, project_repo=await ProjectRepo.get_or_create(repo))
 
 
 reviews_router = APIRouter(prefix="/reviews")
@@ -333,7 +335,10 @@ async def request_review(
     repo: str = Body(
         ...,
         embed=True,
-        description="A registered project repository in owner/name form.",
+        description=(
+            "The repository of the pull request, in owner/name form: any repository that "
+            "the GitHub App reaches."
+        ),
     ),
     pr_number: int = Body(
         ...,
@@ -350,7 +355,7 @@ async def request_review(
     account: Account = Depends(current_account),
 ) -> str:
     """Start a pull request review."""
-    project_repo = await ProjectRepo.get(full_name=repo)
+    project_repo = await ProjectRepo.get_or_create(repo)
     return await PullRequestReview.dispatch(
         repo=project_repo.full_name, pr_number=pr_number, account=account, note=note
     )
@@ -400,7 +405,10 @@ async def create_ticket(
         str,
         Body(
             embed=True,
-            description="the registered project repo this ticket's PR will target, as owner/name",
+            description=(
+                "the repo this ticket's PR will target, as owner/name: any repo that the "
+                "GitHub App reaches"
+            ),
         ),
     ],
     description: Annotated[str, Body(embed=True)] = "",
@@ -411,7 +419,7 @@ async def create_ticket(
 ) -> Ticket:
     """Create a ticket. Creating it in Ready for Agent opens a build."""
     return await Ticket.create(
-        project_repo=await ProjectRepo.get(full_name=repo),
+        project_repo=await ProjectRepo.get_or_create(repo),
         title=title,
         description=description,
         status=status,
@@ -451,7 +459,7 @@ async def update_ticket(identifier: str, edit: TicketEdit) -> Ticket:
     ``blocked_by`` replaces the blockers that the ticket has."""
     ticket = await require_ticket(identifier)
     if edit.repo:
-        ticket.project_repo = await ProjectRepo.get(full_name=edit.repo)
+        ticket.project_repo = await ProjectRepo.get_or_create(edit.repo)
     if edit.title:
         ticket.title = edit.title
     # An empty description is one the operator cleared.

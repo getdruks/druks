@@ -35,8 +35,11 @@ def _pin_settings(monkeypatch, **over):
     monkeypatch.setattr(subs.SoftwareFactory, "settings", classmethod(_settings))
 
 
-async def test_trigger_status_dispatches_build_with_the_webhook_payload(tmp_path, monkeypatch):
-    """The build funnel receives the normalized ticket payload without a refetch."""
+async def test_trigger_status_dispatches_build_with_the_webhook_payload(druks_db, monkeypatch):
+    """The build funnel receives the normalized ticket payload without a refetch, and the
+    repo that the project of the ticket names."""
+    project = await Project.create(name="acme-app")
+    project_repo = await ProjectRepo.create(project_id=project.id, full_name="acme/acme-app")
     _pin_settings(monkeypatch, trigger_status="Ready")
     build = AsyncMock()
     monkeypatch.setattr(subs.Build, "dispatch", build)
@@ -44,7 +47,7 @@ async def test_trigger_status_dispatches_build_with_the_webhook_payload(tmp_path
 
     await subs.ticket_transition_drives_the_funnel(payload=payload)
 
-    build.assert_awaited_once_with(ticket=payload)
+    build.assert_awaited_once_with(ticket=payload, project_repo=project_repo)
 
 
 async def test_the_in_progress_move_a_build_makes_dispatches_nothing(monkeypatch):
@@ -72,7 +75,9 @@ async def test_trigger_status_does_not_redispatch_a_merged_item(druks_db, monkey
     start = AsyncMock()
     monkeypatch.setattr(subs.Build, "start", start)
 
-    await subs.ticket_transition_drives_the_funnel(payload=_jira_payload(status="Ready"))
+    await subs.ticket_transition_drives_the_funnel(
+        payload=_jira_payload(status="Ready", labels=["gadget"])
+    )
 
     start.assert_not_awaited()
 
@@ -95,7 +100,9 @@ async def test_trigger_status_redispatches_a_closed_item(druks_db, monkeypatch):
     start = AsyncMock()
     monkeypatch.setattr(subs.Build, "start", start)
 
-    await subs.ticket_transition_drives_the_funnel(payload=_jira_payload(status="Ready"))
+    await subs.ticket_transition_drives_the_funnel(
+        payload=_jira_payload(status="Ready", labels=["gadget"])
+    )
 
     start.assert_awaited_once()
 
@@ -155,7 +162,11 @@ async def test_nonchosen_tracker_status_does_not_dispatch(monkeypatch):
     build.assert_not_called()
 
 
-async def test_the_board_triggers_on_ready_for_agent_whatever_the_status_setting(monkeypatch):
+async def test_the_board_triggers_on_ready_for_agent_whatever_the_status_setting(
+    druks_db, monkeypatch
+):
+    project = await Project.create(name="acme-app")
+    project_repo = await ProjectRepo.create(project_id=project.id, full_name="acme/acme-app")
     _pin_settings(monkeypatch, tracker="druks", trigger_status="Ready")
     build = AsyncMock()
     monkeypatch.setattr(subs.Build, "dispatch", build)
@@ -164,4 +175,4 @@ async def test_the_board_triggers_on_ready_for_agent_whatever_the_status_setting
     await subs.ticket_transition_drives_the_funnel(payload=payload)
     await subs.ticket_transition_drives_the_funnel(payload={**payload, "status": "Ready"})
 
-    build.assert_awaited_once_with(ticket=payload)
+    build.assert_awaited_once_with(ticket=payload, project_repo=project_repo)

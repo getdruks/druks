@@ -163,7 +163,6 @@ async def test_blank_text_and_unknown_ids_are_refused(druks_client):
     assert await status_of("post", _TICKETS, title="   ", repo=repo["fullName"]) == 422
     assert await status_of("patch", f"{_TICKETS}/{ticket['identifier']}", title=" ") == 422
     assert await status_of("post", f"{_TICKETS}/{ticket['identifier']}/comments", body="\n") == 422
-    assert await status_of("post", _TICKETS, title="t", repo="acme/nowhere") == 404
     assert (
         await status_of("patch", f"{_TICKETS}/{ticket['identifier']}", assignee_id="nobody") == 404
     )

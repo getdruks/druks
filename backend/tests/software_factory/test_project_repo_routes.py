@@ -1,6 +1,14 @@
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from conftest import connect_service
+from druks.contrib.software_factory.app import SoftwareFactory
+from druks.contrib.software_factory.models import WorkItem
+from druks.contrib.software_factory.ticketing.base import Tracker
+from druks.contrib.software_factory.workflows import Build, PullRequestReview
+from druks.core.apis.exceptions import GitHubAppNotInstalledError
+from druks.core.apis.github import GitHubAppClient
 from druks.db import db_session
 from fastapi.testclient import TestClient
 
@@ -216,3 +224,101 @@ async def test_the_repo_subject_read_side_mounts(client: TestClient, druks_db):
     detail = (await client.get(f"/api/software_factory/project_repo/{repo.id}")).json()
     assert detail["summary"]["fullName"] == "acme/widget"
     assert [entry["kind"] for entry in detail["timeline"]] == [Profile.kind]
+
+
+async def _connect_github(monkeypatch, *, reaches: bool) -> None:
+    async def get_installation(self, owner_or_repo: str) -> SimpleNamespace:
+        if reaches:
+            return SimpleNamespace(id=7)
+        raise GitHubAppNotInstalledError(owner_or_repo, app="druks-operator")
+
+    monkeypatch.setattr(GitHubAppClient, "get_installation", get_installation)
+    await connect_service(
+        "github",
+        identity={"app_id": "1", "slug": "druks-operator"},
+        secrets={"private_key": "operator-pem", "webhook_secret": "hook-secret"},
+    )
+
+
+async def test_a_first_review_registers_the_repo_and_dispatches_its_profile(
+    client: TestClient, monkeypatch
+):
+    """No project exists. The review of a repo that the App reaches registers the repo
+    as the Projects page does."""
+    calls = _stub_profile_dispatch(monkeypatch)
+    await _connect_github(monkeypatch, reaches=True)
+
+    async def start(cls, **kwargs):
+        return "review-run-id"
+
+    monkeypatch.setattr(PullRequestReview, "start", classmethod(start))
+
+    response = await client.post(
+        "/api/software_factory/reviews", json={"repo": "acme/widget", "prNumber": 7}
+    )
+
+    assert response.status_code == 202
+    (project,) = (await client.get("/api/software_factory/projects")).json()["projects"]
+    assert project["name"] == "widget"
+    (repo,) = project["repos"]
+    assert repo["fullName"] == "acme/widget"
+    assert calls == [{"repo_id": int(repo["id"]), "refresh_only": False}]
+
+
+async def test_a_first_build_registers_the_repo_and_opens_there(client: TestClient, monkeypatch):
+    """The project and the labels of the Linear ticket name no repo. The start names one
+    that the App reaches."""
+    _stub_profile_dispatch(monkeypatch)
+    await _connect_github(monkeypatch, reaches=True)
+
+    class _Tracker(Tracker):
+        async def get_ticket(self, key):
+            return {
+                "source": "linear",
+                "identifier": key,
+                "title": "Build the agent route",
+                "url": f"https://linear.app/acme/issue/{key}",
+                "project_name": "Q3 launch",
+                "labels": [],
+                "assignee_id": None,
+                "assignee_email": None,
+                "assignee_name": None,
+            }
+
+        async def get_status_name(self, key):
+            return "Backlog"
+
+        async def set_status(self, key, status):
+            pass
+
+        async def aclose(self):
+            pass
+
+    async def get_tracker(cls, source=None):
+        return _Tracker(status_names={})
+
+    async def start(cls, **kwargs):
+        return "build-run-id"
+
+    monkeypatch.setattr(SoftwareFactory, "get_tracker", classmethod(get_tracker))
+    monkeypatch.setattr(Build, "start", classmethod(start))
+
+    response = await client.post(
+        "/api/software_factory/work-items/ENG-831/start", json={"repo": "acme/widget"}
+    )
+
+    assert response.status_code == 202
+    item = await WorkItem.get_for_ticket_key(source="linear", ticket_key="ENG-831")
+    assert item.repo == "acme/widget"
+
+
+async def test_a_repo_that_the_app_cannot_reach_is_refused(client: TestClient, monkeypatch):
+    await _connect_github(monkeypatch, reaches=False)
+
+    response = await client.post(
+        "/api/software_factory/reviews", json={"repo": "acme/nowhere", "prNumber": 7}
+    )
+
+    assert response.status_code == 404
+    assert response.json()["code"] == "REPO_UNREACHABLE"
+    assert not (await client.get("/api/software_factory/projects")).json()["projects"]

@@ -2,7 +2,10 @@ from druks.api.exceptions import AgentApiError
 from druks.exceptions import DruksError
 
 
-class PrefixTakenError(DruksError):
+class PrefixTakenError(AgentApiError):
+    status_code = 409
+    code = "PREFIX_TAKEN"
+
     def __init__(self, name: str) -> None:
         super().__init__(
             f"Druks cannot derive an unused ticket prefix from project name {name!r}. "
@@ -49,10 +52,29 @@ class TrackerNotConfigured(AgentApiError):
         )
 
 
-class TicketNotRoutable(AgentApiError):
-    status_code = 409
-    code = "TICKET_NOT_ROUTABLE"
+class RepoUnreachable(AgentApiError):
+    status_code = 404
+    code = "REPO_UNREACHABLE"
 
+    def __init__(self, repo: str) -> None:
+        super().__init__(
+            f"The GitHub App cannot reach {repo}. Name the repo as owner/name, and add it "
+            "to the repositories of the App on GitHub."
+        )
+
+
+class TicketRepoMismatch(AgentApiError):
+    status_code = 409
+    code = "TICKET_REPO_MISMATCH"
+
+    def __init__(self, ticket: str, repo: str) -> None:
+        super().__init__(
+            f"{ticket} already has a build in {repo}, so no build starts in another repo. "
+            f"Start it with {repo}."
+        )
+
+
+class TicketNotRoutable(DruksError):
     def __init__(self, ticket: str) -> None:
         super().__init__(
             f"No project repo matches the project or labels of {ticket}, so no build starts. "

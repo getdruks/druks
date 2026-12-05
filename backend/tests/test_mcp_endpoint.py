@@ -808,7 +808,9 @@ async def test_software_factory_start_embeds_the_typed_ticket_error(
     monkeypatch.setattr(SoftwareFactory, "get_tracker", classmethod(_get_tracker))
 
     async with live(app), _client(app, pat_token) as client:
-        error = await _call_error(client, "software_factory_start", {"ticket": "ENG-9999"})
+        error = await _call_error(
+            client, "software_factory_start", {"ticket": "ENG-9999", "repo": "acme/app"}
+        )
 
     assert error == {
         "code": "TICKET_NOT_FOUND",
@@ -872,7 +874,9 @@ async def test_software_factory_start_opens_the_build_in_the_calling_chat(
 
     headers = {CONVERSATION_HEADER: conversation.id}
     async with live(app), _client(app, pat_token, headers=headers) as client:
-        result = await client.call_tool("software_factory_start", {"ticket": "ENG-831"})
+        result = await client.call_tool(
+            "software_factory_start", {"ticket": "ENG-831", "repo": "acme/app"}
+        )
 
     assert result.data == "build-run-id"
     assert started_in == [conversation.id]

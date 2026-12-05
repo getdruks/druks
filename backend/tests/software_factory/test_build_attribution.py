@@ -164,7 +164,8 @@ async def test_an_assignee_with_no_account_passes_no_account(druks_db, started):
             "assignee_id": "provider-user-1",
             "assignee_email": "boss@company.test",
             "assignee_name": "Boss",
-        }
+        },
+        project_repo=await ProjectRepo.get(full_name="company/app"),
     )
 
     assert not started[0]["account_id"]

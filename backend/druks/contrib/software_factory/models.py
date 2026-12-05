@@ -10,10 +10,16 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship, selectinload
 from druks.accounts import Account
 from druks.contrib.software_factory.contracts import ReviewWork
 from druks.contrib.software_factory.enums import Priority, Resolution, Status
-from druks.contrib.software_factory.exceptions import PrefixTakenError, TicketBlocksItself
+from druks.contrib.software_factory.exceptions import (
+    PrefixTakenError,
+    RepoUnreachable,
+    TicketBlocksItself,
+    TicketNotRoutable,
+)
 from druks.contrib.software_factory.policy import RepoPolicy
 from druks.contrib.software_factory.schemas import ProjectRepoSummary, WorkItemSummary
 from druks.contrib.software_factory.ticketing.enums import TicketStatus
+from druks.core.apis.exceptions import GitHubAppNotInstalledError
 from druks.core.services import Github
 from druks.db import StoredSubject, atomic, db_session
 from druks.models import Base
@@ -123,6 +129,45 @@ class ProjectRepo(StoredSubject):
         return self.full_name
 
     @classmethod
+    async def create(cls, **fields: object) -> "ProjectRepo":
+        """A saved repo. The work items of the repo that point at another project move
+        to its project."""
+        project_repo = await super().create(**fields)
+        await db_session().execute(
+            sa.update(WorkItem)
+            .where(
+                func.lower(WorkItem.repo) == project_repo.full_name.lower(),
+                WorkItem.project_id != project_repo.project_id,
+            )
+            .values(project_id=project_repo.project_id)
+        )
+        return project_repo
+
+    @classmethod
+    async def get_or_create(cls, full_name: str) -> "ProjectRepo":
+        """The project repo of ``full_name``. The first use of a repo registers it, as the
+        Projects page does: the repo joins the project of its own name, and its profile
+        starts. A repo that the GitHub App cannot reach raises ``RepoUnreachable``."""
+        from druks.contrib.software_factory.workflows import Profile
+
+        if project_repo := await cls.get_for_repo(full_name):
+            return project_repo
+        name = full_name.partition("/")[2]
+        # With no name after the owner, GitHub answers for the owner's account.
+        if not name:
+            raise RepoUnreachable(full_name)
+        try:
+            await (await Github.get_app_client()).get_installation(full_name)
+        except GitHubAppNotInstalledError as error:
+            raise RepoUnreachable(full_name) from error
+        project = await db_session().scalar(select(Project).where(Project.name == name))
+        if not project:
+            project = await Project.create(name=name)
+        project_repo = await cls.create(project=project, full_name=full_name)
+        await Profile.dispatch(project_repo)
+        return project_repo
+
+    @classmethod
     async def list_all(cls) -> list["ProjectRepo"]:
         statement = select(cls).join(Project).order_by(Project.name, cls.full_name)
         return list(await db_session().scalars(statement))
@@ -198,21 +243,17 @@ class ProjectRepo(StoredSubject):
         return project_repo
 
     @classmethod
-    async def lookup(
-        cls,
-        *,
-        project_name: str | None,
-        labels: list[str],
-    ) -> "ProjectRepo | None":
+    async def lookup(cls, ticket: dict) -> "ProjectRepo":
         """The PR target repo for the routing signals of a ticket: each label first, then
         the project name. A GitHub issue's repo arrives as its project, and a Jira project
-        can name a repo; a Linear project is an achievement and names none."""
-        for name in (*labels, project_name):
+        can name a repo; a Linear project is an achievement and names none. A ticket
+        whose signals name no repo raises ``TicketNotRoutable``."""
+        for name in (*ticket["labels"], ticket["project_name"]):
             if name:
                 row = await cls.get_for_name(name)
                 if row:
                     return row
-        return
+        raise TicketNotRoutable(ticket["identifier"])
 
 
 class WorkItem(StoredSubject):

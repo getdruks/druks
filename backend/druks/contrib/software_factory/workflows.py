@@ -38,7 +38,7 @@ from .constants import (
     TICKET_TOOLS,
 )
 from .datastructures import PullRequest
-from .exceptions import TicketAlreadyMerged, TicketBlocked, TicketNotRoutable
+from .exceptions import TicketAlreadyMerged, TicketBlocked, TicketRepoMismatch
 from .github import get_review_actor
 from .journal import BuildJournal
 from .policy import PlanGate, RepoPolicy
@@ -155,15 +155,19 @@ class Build(Workflow):
         )
 
     @classmethod
-    async def dispatch(cls, *, ticket: dict) -> str:
+    async def dispatch(cls, *, ticket: dict, project_repo: ProjectRepo) -> str:
         # A ticket at the trigger status, or an agent's start, opens a build. An active
-        # build announces nothing again. The ticket takes its status here.
+        # build announces nothing again. The ticket takes its status here. The first
+        # build of a ticket makes its work item in the project repo. The ticket keeps
+        # that repo.
         item = await WorkItem.get_for_ticket_key(
             source=ticket["source"], ticket_key=ticket["identifier"]
         )
         if item:
             if item.resolution == Resolution.MERGED:
                 raise TicketAlreadyMerged(ticket["identifier"])
+            if item.repo.lower() != project_repo.full_name.lower():
+                raise TicketRepoMismatch(ticket["identifier"], item.repo)
             await item.update(title=ticket["title"], ticket_url=ticket["url"])
             status = await item.get_status(workflow=cls)
             if status.is_active:
@@ -173,20 +177,14 @@ class Build(Workflow):
                 )
                 return status.run
         else:
-            project_repo = await ProjectRepo.lookup(
-                project_name=ticket["project_name"], labels=ticket["labels"]
+            item = await WorkItem.create(
+                project=project_repo.project,
+                source=ticket["source"],
+                title=ticket["title"] or ticket["identifier"],
+                ticket_key=ticket["identifier"],
+                ticket_url=ticket["url"],
+                repo=project_repo.full_name,
             )
-            if project_repo:
-                item = await WorkItem.create(
-                    project=project_repo.project,
-                    source=ticket["source"],
-                    title=ticket["title"] or ticket["identifier"],
-                    ticket_key=ticket["identifier"],
-                    ticket_url=ticket["url"],
-                    repo=project_repo.full_name,
-                )
-            else:
-                raise TicketNotRoutable(ticket["identifier"])
         try:
             await Github.get()
         except ServiceNotConnectedError as error:

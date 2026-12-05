@@ -218,36 +218,31 @@ def _tracker_stub(fake):
     return classmethod(get_tracker)
 
 
-def test_software_factory_start_dispatches_the_tracker_ticket(client: TestClient, monkeypatch):
+async def test_software_factory_start_dispatches_the_tracker_ticket(
+    client: TestClient, monkeypatch
+):
     # The run records the conversation, because the start dispatches in the agent's request.
     # The ticket stays where it is until the build moves it to In Progress.
+    project = await Project.create(name="Acme")
+    await ProjectRepo.create(project_id=project.id, full_name="acme/app")
     fake = _FakeTracker()
     monkeypatch.setattr(SoftwareFactory, "get_tracker", _tracker_stub(fake))
     dispatched = []
 
-    async def dispatch(cls, *, ticket):
-        dispatched.append(ticket)
+    async def dispatch(cls, *, ticket, project_repo):
+        dispatched.append((ticket["identifier"], project_repo.full_name))
         return "build-run-id"
 
     monkeypatch.setattr(Build, "dispatch", classmethod(dispatch))
 
-    response = client.post("/api/software_factory/work-items/ENG-831/start")
+    response = client.post(
+        "/api/software_factory/work-items/ENG-831/start", json={"repo": "acme/app"}
+    )
 
     assert response.status_code == 202
     assert response.json() == "build-run-id"
-    assert [ticket["identifier"] for ticket in dispatched] == ["ENG-831"]
+    assert dispatched == [("ENG-831", "acme/app")]
     assert fake.calls == [("get_ticket", "ENG-831"), "aclose"]
-
-
-def test_software_factory_start_answers_a_ticket_with_no_routable_repo(
-    client: TestClient, monkeypatch
-):
-    monkeypatch.setattr(SoftwareFactory, "get_tracker", _tracker_stub(_FakeTracker()))
-
-    response = client.post("/api/software_factory/work-items/ENG-831/start")
-
-    assert response.status_code == 409
-    assert response.json()["code"] == "TICKET_NOT_ROUTABLE"
 
 
 def test_software_factory_start_takes_a_github_key(client: TestClient, monkeypatch):
@@ -256,7 +251,9 @@ def test_software_factory_start_takes_a_github_key(client: TestClient, monkeypat
     fake = _FakeTracker()
     monkeypatch.setattr(SoftwareFactory, "get_tracker", _tracker_stub(fake))
 
-    client.post("/api/software_factory/work-items/acme/widget%2312/start")
+    client.post(
+        "/api/software_factory/work-items/acme/widget%2312/start", json={"repo": "acme/widget"}
+    )
 
     assert fake.calls[0] == ("get_ticket", "acme/widget#12")
 
@@ -267,7 +264,9 @@ def test_software_factory_start_translates_an_unknown_tracker_ticket(
     fake = _FakeTracker(error=UnknownTicketError("ENG-9999", "Linear"))
     monkeypatch.setattr(SoftwareFactory, "get_tracker", _tracker_stub(fake))
 
-    response = client.post("/api/software_factory/work-items/ENG-9999/start")
+    response = client.post(
+        "/api/software_factory/work-items/ENG-9999/start", json={"repo": "acme/app"}
+    )
 
     assert response.status_code == 404
     assert response.json() == {
@@ -281,7 +280,9 @@ def test_software_factory_start_translates_an_unknown_tracker_ticket(
 def test_software_factory_start_reports_a_missing_tracker_configuration(client: TestClient):
     # The default settings select Linear but carry no API key. No tracker resolves.
     # That is an error of the operator's configuration, not a 404 or a 500.
-    response = client.post("/api/software_factory/work-items/ENG-1/start")
+    response = client.post(
+        "/api/software_factory/work-items/ENG-1/start", json={"repo": "acme/app"}
+    )
 
     assert response.status_code == 503
     body = response.json()
@@ -293,25 +294,15 @@ def test_software_factory_start_reports_a_tracker_refusal(client: TestClient, mo
     fake = _FakeTracker(error=LinearAPIError("linear fell over"))
     monkeypatch.setattr(SoftwareFactory, "get_tracker", _tracker_stub(fake))
 
-    response = client.post("/api/software_factory/work-items/ENG-831/start")
+    response = client.post(
+        "/api/software_factory/work-items/ENG-831/start", json={"repo": "acme/app"}
+    )
 
     assert response.status_code == 502
     assert response.json() == {
         "code": "TRACKER_REFUSED",
         "message": "The ticket tracker refused the request: linear fell over",
         "retryable": False,
-    }
-
-
-def test_review_request_refuses_a_repo_that_is_not_registered(client: TestClient):
-    response = client.post(
-        "/api/software_factory/reviews", json={"repo": "acme/nowhere", "prNumber": 7}
-    )
-
-    assert response.status_code == 404
-    assert response.json() == {
-        "error": "HTTP_404",
-        "detail": "No project repo with full_name acme/nowhere",
     }
 
 
@@ -345,7 +336,10 @@ def test_agent_routes_sit_behind_the_gate(tmp_path, druks_db):
         assert anonymous.get("/api/gates/x").status_code == 401
         assert anonymous.get("/api/open-subjects").status_code == 401
         assert anonymous.get("/api/usage/summary").status_code == 401
-        assert anonymous.post("/api/software_factory/work-items/ENG-831/start").status_code == 401
+        start = anonymous.post(
+            "/api/software_factory/work-items/ENG-831/start", json={"repo": "acme/app"}
+        )
+        assert start.status_code == 401
 
 
 async def test_agent_errors_share_one_shape(client: TestClient, druks_db):
