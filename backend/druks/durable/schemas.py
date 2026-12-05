@@ -98,6 +98,7 @@ class RunResponse(Schema):
     kind: str
     label: DisplayLabel = Field(validation_alias="kind")
     retry_from: str | None = None
+    caused_by: str | None = None
     state: RunState
     failure: str | None = Field(default=None, validation_alias="failure_message")
     gate: str | None = Field(default=None, validation_alias="input_gate")
