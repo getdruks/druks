@@ -141,9 +141,18 @@ the Chat page, it reads the card again, so the row turns **Connected** with no r
 Only an admin connects a service of the installation. For a member, the row says that
 an admin connects it.
 
+A first task can also read a setting of its app that you choose, such as the tracker
+that Software Factory reads tickets from. The agent asks for the value, and names the
+app, the field, and the value in the same `chat_connect` call. Druks refuses a setting
+that the app does not declare, a secret, and a value that the settings of the app
+refuse. The card shows the setting as a row below the tools. For an admin, the row
+shows **Save**, which saves the value as the settings page of the app does. The row
+then shows **Saved**. Only an admin saves a setting of the installation. For a member,
+the row says that an admin saves it.
+
 Until you answer the card, it ends with **Skip the rest** and **Continue**. **Continue**
-shows only when each required tool is connected. Each button sends its label as your
-next message.
+shows only when each required tool is connected and each setting is saved. Each button
+sends its label as your next message.
 
 ### Start a first run
 

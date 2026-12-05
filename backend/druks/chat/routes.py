@@ -21,6 +21,7 @@ from druks.accounts.models import Account
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.agents.models import Agent
 from druks.api.dependencies import SessionDep
+from druks.apps.settings import field_kind, validate_setting_override
 from druks.durable.reads import list_active_runs_for_conversation
 from druks.durable.schemas import ActiveRunResponse
 from druks.exceptions import PermissionDenied
@@ -29,7 +30,7 @@ from druks.harnesses.exceptions import ConnectError, KeyCheckError
 from druks.harnesses.providers import AnthropicProvider, OpenAiProvider, get_provider
 from druks.notifications.models import Notification
 from druks.redis import get_client
-from druks.registry import service_registry
+from druks.registry import app_registry, service_registry
 from druks.sandbox.constants import SANDBOX_HOST_LEASE_SECONDS
 from druks.sandbox.exceptions import SandboxUploadError
 from druks.services.exceptions import OauthPageError
@@ -56,6 +57,7 @@ from .schemas import (
     ReminderResponse,
     RunStatusResponse,
     TaskService,
+    TaskSetting,
 )
 from .service import (
     blocks_key,
@@ -497,7 +499,7 @@ async def show(
     )
 
 
-@router.put("/services", operation_id="connect", tags=["agent"])
+@router.put("/onboarding/tools", operation_id="connect", tags=["agent"])
 async def connect(
     services: Annotated[
         list[TaskService],
@@ -507,17 +509,28 @@ async def connect(
             description="The services of the first task, in the order to show them.",
         ),
     ],
+    settings: Annotated[
+        list[TaskSetting],
+        Body(
+            default_factory=list,
+            description="The settings that a tool of the first task reads, each with the "
+            "value that the person chose.",
+        ),
+    ],
     conversation: Conversation | None = Depends(current_conversation),
 ) -> list[dict]:
     """Show the tools card of the first task in your reply in Set up Druks. Name each
     service that the task uses by its slug in your instruction. Mark a service required
     when the task cannot run without it. Give each service a purpose of one line, such as
-    "Read issues and open pull requests." The answer says for each service whether it is
-    connected now. Druks adds the card to your reply when your turn ends. The card ends
-    with Skip the rest and Continue, and the person's choice reaches you as their next
-    message. Call this tool before you write your reply. Write the reply after your last
-    tool call. Do not list the services in the reply. A second call in the turn replaces
-    the services."""
+    "Read issues and open pull requests." When a tool of the task reads a setting of its
+    app, and the person chose its value, name the setting: the app, the field, and the
+    value, in the type of the field. The card shows the setting, and an admin saves it
+    there. The answer says for each service whether it is connected now. Druks adds the
+    card to your reply when your turn ends. The card ends with Skip the rest and
+    Continue, and the person's choice reaches you as their next message. Call this tool
+    before you write your reply. Write the reply after your last tool call. Do not list
+    the services or the settings in the reply. A second call in the turn replaces the
+    services and the settings."""
     if not conversation or conversation.kind != ConversationKind.ONBOARDING:
         raise HTTPException(409, "Only Set up Druks shows the tools card. Call this tool there.")
     if unknown := [service.slug for service in services if service.slug not in service_registry]:
@@ -526,6 +539,26 @@ async def connect(
             f"These slugs name no service: {', '.join(unknown)}. Name each service by its "
             "slug in your instruction.",
         )
+    for setting in settings:
+        app = app_registry.get(setting.app)
+        model = app and app.settings_model
+        if (
+            not model
+            or setting.field not in model.model_fields
+            or field_kind(model.model_fields[setting.field]) == "secret"
+        ):
+            raise HTTPException(
+                422,
+                f"The app {setting.app} has no setting {setting.field} that the tools card "
+                "can show. Name a field of the app's settings, as a tool of the app gives "
+                "it. The card shows no secret.",
+            )
+        try:
+            validate_setting_override(
+                model, (await app.settings()).model_dump(), setting.field, setting.value
+            )
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
     return [
         {
             "slug": service.slug,
@@ -682,7 +715,7 @@ async def cancel_reminder(
     await session.commit()
 
 
-@router.get("/model/sign-ins/anthropic")
+@router.get("/onboarding/model/sign-ins/anthropic")
 async def sign_in_with_claude(
     account: Account = Depends(current_session_account),
 ) -> RedirectResponse:
@@ -695,7 +728,9 @@ async def sign_in_with_claude(
 
 
 @router.post(
-    "/model/sign-ins/anthropic/code", status_code=204, operation_id="finish_claude_sign_in"
+    "/onboarding/model/sign-ins/anthropic/code",
+    status_code=204,
+    operation_id="finish_claude_sign_in",
 )
 async def finish_claude_sign_in(
     session: SessionDep,
@@ -721,7 +756,9 @@ async def finish_claude_sign_in(
         await DBOS.start_workflow_async(deliver, conversation_id)
 
 
-@router.post("/model/sign-ins/anthropic/token", status_code=204, operation_id="paste_claude_token")
+@router.post(
+    "/onboarding/model/sign-ins/anthropic/token", status_code=204, operation_id="paste_claude_token"
+)
 async def paste_claude_token(
     session: SessionDep,
     token: Annotated[str, Body(embed=True)],
@@ -739,7 +776,9 @@ async def paste_claude_token(
         await DBOS.start_workflow_async(deliver, conversation_id)
 
 
-@router.post("/model/sign-ins/openai", status_code=204, operation_id="sign_in_with_chatgpt")
+@router.post(
+    "/onboarding/model/sign-ins/openai", status_code=204, operation_id="sign_in_with_chatgpt"
+)
 async def sign_in_with_chatgpt(
     session: SessionDep, account: Account = Depends(current_session_account)
 ) -> None:
@@ -761,7 +800,9 @@ async def sign_in_with_chatgpt(
     )
 
 
-@router.delete("/model/sign-ins/{provider_id}", status_code=204, operation_id="cancel_sign_in")
+@router.delete(
+    "/onboarding/model/sign-ins/{provider_id}", status_code=204, operation_id="cancel_sign_in"
+)
 async def cancel_sign_in(
     provider_id: Literal["anthropic", "openai"],
     account: Account = Depends(current_session_account),
@@ -770,7 +811,7 @@ async def cancel_sign_in(
     await get_provider(provider_id).end_sign_in(account.id)
 
 
-@router.post("/model/keys", status_code=204, operation_id="add_model_key")
+@router.post("/onboarding/model/keys", status_code=204, operation_id="add_model_key")
 async def add_model_key(
     session: SessionDep,
     provider: Annotated[Literal["anthropic", "openai"], Body(embed=True)],
@@ -788,7 +829,7 @@ async def add_model_key(
         await DBOS.start_workflow_async(deliver, conversation_id)
 
 
-@router.post("/model/message", status_code=204, operation_id="continue_onboarding")
+@router.post("/onboarding/model/message", status_code=204, operation_id="continue_onboarding")
 async def continue_onboarding(
     session: SessionDep,
     chat_subscription: Annotated[Literal["anthropic", "openai"] | None, Body(embed=True)] = None,
@@ -802,6 +843,44 @@ async def continue_onboarding(
         await account.update_preferences(chat_subscription=chat_subscription)
     if conversation_id := await write_model_message(session, account.id):
         await DBOS.start_workflow_async(deliver, conversation_id)
+
+
+@router.put(
+    "/onboarding/tools/{message_id}/settings", status_code=204, operation_id="save_task_setting"
+)
+async def save_task_setting(
+    message_id: str,
+    session: SessionDep,
+    app: Annotated[str, Body()],
+    field: Annotated[str, Body()],
+    account: Account = Depends(current_admin_account),
+) -> None:
+    """Save a setting that the tools card of the message shows, with the value that the
+    card shows, as the settings page of its app saves it."""
+    task_settings = []
+    message = await session.get(Message, message_id)
+    if message and await Conversation.get_for_account(session, message.conversation_id, account):
+        task_settings = message.task_settings
+    task_setting = next(
+        (
+            task_setting
+            for task_setting in task_settings
+            if (task_setting.app, task_setting.field) == (app, field)
+        ),
+        None,
+    )
+    named_app = app_registry.get(app)
+    if not task_setting or not named_app:
+        raise HTTPException(
+            404, f"The tools card of this message shows no setting {field} of the app {app}."
+        )
+    try:
+        await named_app.override_setting(field, task_setting.value)
+        problems = (await named_app.settings()).clean()
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    if problems:
+        raise HTTPException(422, problems)
 
 
 def _refuse_field(name: str, message: str) -> RequestValidationError:

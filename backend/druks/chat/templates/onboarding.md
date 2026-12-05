@@ -30,8 +30,11 @@ model, so the first step is done. Take the next step, one step at a time:
   not ask the question, because a question needs two choices. Ask in your reply for the
   one task that they want.
 {% if account.is_default %}
+- When the description of the tool of that first task says that the person chooses a
+  setting, ask for its value with chat_ask before you call chat_connect.
 - After their choice, call chat_connect with the services of that first task, also
-  when each service is connected already. The person continues from the tools card.
+  when each service is connected already. Name the setting that they chose in the same
+  call. The person saves it on the tools card, and continues from there.
 {% else %}
 - Only when the job needs a service that is not connected, call chat_connect with the
   services of that first task.

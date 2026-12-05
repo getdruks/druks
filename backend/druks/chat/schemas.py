@@ -77,8 +77,22 @@ class TaskService(BaseModel):
     ]
 
 
+class TaskSetting(BaseModel):
+    """A setting of an app that the first task of Set up Druks reads: the app, the field
+    of its settings, and the value that the person chose."""
+
+    app: Annotated[str, Field(description="The name of the app, as its tool gives it.")]
+    field: Annotated[str, Field(description="The name of a field of the app's settings.")]
+    value: Annotated[
+        bool | int | float | str,
+        Field(description="The value to save, in the type of the field."),
+    ]
+
+
 # The services of one chat_connect call.
 TASK_SERVICES = TypeAdapter(Annotated[list[TaskService], Field(min_length=1)])
+# The settings of one chat_connect call.
+TASK_SETTINGS = TypeAdapter(list[TaskSetting])
 
 
 class QuestionResponse(Schema):

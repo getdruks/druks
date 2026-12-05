@@ -43,7 +43,7 @@ from .constants import (
 )
 from .enums import ConversationKind, ConversationSource, MessageRole, MessageState
 from .exceptions import ReminderError
-from .schemas import TASK_SERVICES, TaskService
+from .schemas import TASK_SERVICES, TASK_SETTINGS, TaskService, TaskSetting
 
 if TYPE_CHECKING:
     from druks.agents.models import Agent
@@ -97,10 +97,9 @@ class Message(Base, Uuid7Pk):
         return self.body[start:]
 
     @property
-    def task_services(self) -> list[TaskService]:
-        """The services of the reply's tools card: what its last chat_connect call named.
-        Empty when the reply made no such call. An adapter reports the call, so it is also
-        empty when the call does not have the shape that the tool takes."""
+    def connect_arguments(self) -> dict:
+        """The arguments of the reply's last chat_connect call. Empty when the reply made
+        no such call."""
         # The harnesses load this module through the notification outbox.
         from druks.harnesses.registry import get_harness  # noqa: PLC0415
 
@@ -109,9 +108,24 @@ class Message(Base, Uuid7Pk):
             calls = get_harness(self.harness).list_mcp_arguments(
                 self.tool_calls, DRUKS_SERVER_NAME, CONNECT_TOOL
             )
-        if calls:
-            with suppress(ValidationError):
-                return TASK_SERVICES.validate_python(calls[-1].get("services"))
+        return calls[-1] if calls else {}
+
+    @property
+    def task_services(self) -> list[TaskService]:
+        """The services of the reply's tools card: what its last chat_connect call named.
+        Empty when the reply made no such call. An adapter reports the call, so it is also
+        empty when the call does not have the shape that the tool takes."""
+        with suppress(ValidationError):
+            return TASK_SERVICES.validate_python(self.connect_arguments.get("services"))
+        return []
+
+    @property
+    def task_settings(self) -> list[TaskSetting]:
+        """The settings of the reply's tools card: what its last chat_connect call named.
+        Empty when the call named none, or when they do not have the shape that the tool
+        takes."""
+        with suppress(ValidationError):
+            return TASK_SETTINGS.validate_python(self.connect_arguments.get("settings"))
         return []
 
     @property

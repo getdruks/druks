@@ -307,7 +307,11 @@ async def start_work_item(
     """Open the build for a tracker ticket in a repository and return its run id. The
     build reports to the chat that started it when it parks for approval, finishes, or
     fails. A ticket with a build already in flight returns that run, which reports where
-    it started. A ticket keeps the repository of its first build."""
+    it started. A ticket keeps the repository of its first build. The ticket comes from
+    the tracker that the `tracker` setting of the app `software_factory` names: `linear`,
+    `jira`, `github` for GitHub Issues, or `druks` for the tickets on this Druks. The
+    person chooses the tracker. Linear, Jira, and GitHub are services, and the tracker
+    reads no ticket until its service is connected."""
     tracker = await SoftwareFactory.get_tracker()
     if not tracker:
         raise TrackerNotConfigured()
