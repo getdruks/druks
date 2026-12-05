@@ -98,7 +98,7 @@ registerAppUI({
 
 const onboardingId = '01995a3c-0000-7000-8000-000000000001'
 const identity: Identity = {
-  authMode: 'none', account, onboardingConversationId: null, onboardingStepsDone: null,
+  authMode: 'none', account, onboardingConversationId: null, onboardingStepsDone: null, onboardedAt: null,
 }
 const onboarding: Identity = { ...identity, onboardingConversationId: onboardingId, onboardingStepsDone: 0 }
 const teammateOnboarding: Identity = { ...onboarding, account: { ...account, isDefault: false, role: 'member' } }
@@ -253,7 +253,8 @@ describe('command center navigation', () => {
     expect(screen.getByRole('link', { name: 'Dashboard' }).getAttribute('aria-current')).toBe('page')
   })
 
-  it('opens on Set up Druks until its steps are done, and the Dashboard stays a click away', async () => {
+  it('opens Set up Druks at the root until the person is onboarded', async () => {
+    vi.mocked(identityApi.me).mockResolvedValue(onboarding)
     renderApp('/', onboarding)
 
     expect(await screen.findByRole('heading', { name: `Conversation ${onboardingId}` })).toBeTruthy()
@@ -262,12 +263,21 @@ describe('command center navigation', () => {
     expect(within(work).getByRole('link', { name: 'Chat' }).getAttribute('href')).toBe(`/chat/${onboardingId}`)
     expect(screen.queryByRole('link', { name: /Onboarding/ })).toBeNull()
 
-    fireEvent.click(within(work).getByRole('link', { name: 'Dashboard' }))
-    expect(await screen.findByRole('heading', { name: 'Dashboard page' })).toBeTruthy()
     fireEvent.click(within(work).getByRole('link', { name: 'Activity' }))
     await screen.findByRole('heading', { name: 'Activity feed' })
+    fireEvent.click(within(work).getByRole('link', { name: 'Dashboard' }))
+    expect(await screen.findByRole('heading', { name: `Conversation ${onboardingId}` })).toBeTruthy()
     fireEvent.click(screen.getByRole('link', { name: 'Settings' }))
     expect(window.location.pathname).toBe('/settings/providers')
+  })
+
+  it('opens the Dashboard at the root for an onboarded person while Chat leads to Set up Druks', async () => {
+    const onboarded = { ...onboarding, onboardingStepsDone: 1, onboardedAt: '2026-12-05T09:00:00Z' }
+    vi.mocked(identityApi.me).mockResolvedValue(onboarded)
+    renderApp('/', onboarded)
+
+    expect(await screen.findByRole('heading', { name: 'Dashboard page' })).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Chat' }).getAttribute('href')).toBe(`/chat/${onboardingId}`)
   })
 
   it('opens a deep link as it is while Chat leads to Set up Druks', async () => {
