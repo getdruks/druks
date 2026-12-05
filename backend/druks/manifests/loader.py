@@ -276,11 +276,16 @@ def declare_records(app: type[App], manifest: schemas.App) -> None:
                             *owner_links, field.name, postgresql_nulls_not_distinct=True
                         )
                     )
+        if record.name in subjects:
+            attributes["subject_type"] = models.snake_name(record.name)
+        # A model of Druks or of a Python app has a CamelCase name, and a relationship
+        # finds a model by its class name, so the class takes the name of its app too.
         model = type(
-            record.name,
+            f"{app.name}_{record.name}",
             (models.StoredSubject if record.name in subjects else models.Model,),
             {
                 "__module__": name,
+                "__tablename__": f"{app.table_prefix}{models.snake_name(record.name)}",
                 "__annotations__": annotations,
                 "__table_args__": tuple(constraints),
                 **attributes,

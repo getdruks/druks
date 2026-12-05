@@ -184,7 +184,7 @@ class Model(Base):
 class StoredSubject(Model):
     """A row an app's runs are about — a work item, a repo, a document.
     Subclass it instead of ``Model``: the class name is the subject type, so
-    ``WorkItem`` is ``work_item``."""
+    ``WorkItem`` is ``work_item``, unless the class body sets ``subject_type``."""
 
     __abstract__ = True
 
@@ -195,7 +195,8 @@ class StoredSubject(Model):
     updated_at: Mapped[datetime] = mapped_column(default=Base.utc_now, onupdate=Base.utc_now)
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
-        cls.subject_type = snake_name(cls.__name__)
+        if "subject_type" not in cls.__dict__:
+            cls.subject_type = snake_name(cls.__name__)
         super().__init_subclass__(**kwargs)
 
     @property
