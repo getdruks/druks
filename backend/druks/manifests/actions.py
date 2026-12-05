@@ -5,21 +5,28 @@ App file are under ``/api/<app>/actions``, and the start of a Workflow file is u
 
 import json
 import sys
+from datetime import UTC, datetime
 from types import ModuleType
 from typing import Annotated
 
 import pydantic
+from dbos import EnqueueOptions
 from fastapi import APIRouter, Body, HTTPException, status
 from sqlalchemy import Table, delete, insert, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks import models, registry
+from druks.accounts.context import current_account_id
 from druks.api.dependencies import SessionDep
 from druks.apps import App
+from druks.durable.constants import TASK_QUEUE
+from druks.durable.engine import enqueue_in_transaction
 from druks.workflows import Workflow
 
 from . import loader, schemas
+
+TIMER_WORKFLOW = "druks.manifest_timer"
 
 
 class Edit(pydantic.BaseModel):
@@ -156,6 +163,7 @@ def declare_add(
                 status.HTTP_409_CONFLICT,
                 f"A {record.name} with the key '{given[key.name]}' exists. Give another key.",
             ) from error
+        await set_timers(session, module, manifest.workflows, record, row_id=row_id, values=row)
         added = await session.get(getattr(module, record.name), row_id)
         started = []
         not_started = []
@@ -224,7 +232,13 @@ def declare_edit(
         try:
             async with session.begin_nested():
                 changed = await update_row(
-                    session, module, record, records, row_id=row_id, values=given
+                    session,
+                    module,
+                    manifest.workflows,
+                    record,
+                    records,
+                    row_id=row_id,
+                    values=given,
                 )
         except IntegrityError as error:
             key = next(field.name for field in record.fields if field.key)
@@ -484,6 +498,7 @@ async def list_empty_needs(
 async def update_row(
     session: AsyncSession,
     module: ModuleType,
+    workflows: list[schemas.AppWorkflow],
     record: schemas.Record,
     records: dict[str, schemas.Record],
     *,
@@ -492,9 +507,10 @@ async def update_row(
 ) -> list[tuple[str, int]]:
     """Write ``values``, by the names of the fields of ``record``, to its row with the id
     ``row_id``. A link gives the key of a row. Druks writes only the columns whose value
-    differs. Give the rows that the write changed, each as the name of its record and
-    its id: the row when a column differs, and also the rows that listed it before and
-    list it now, when a link moves it to the list of another row."""
+    differs, and sets the timers of the columns that it writes, as ``set_timers`` says.
+    Give the rows that the write changed, each as the name of its record and its id: the
+    row when a column differs, and also the rows that listed it before and list it now,
+    when a link moves it to the list of another row."""
     table = getattr(module, record.name).__table__
     links = [field for field in record.fields if field.type in records and not field.many]
     columns = values | await get_link_columns(session, module, table, links, records, values)
@@ -504,6 +520,7 @@ async def update_row(
     changed = []
     if differing:
         await session.execute(update(table).where(table.c.id == row_id).values(differing))
+        await set_timers(session, module, workflows, record, row_id=row_id, values=differing)
         changed.append((record.name, row_id))
         for link in links:
             owner_link = f"_{models.snake_name(link.type)}_id"
@@ -514,6 +531,49 @@ async def update_row(
                     if owner_id
                 ]
     return changed
+
+
+async def set_timers(
+    session: AsyncSession,
+    module: ModuleType,
+    workflows: list[schemas.AppWorkflow],
+    record: schemas.Record,
+    *,
+    row_id: int,
+    values: dict,
+) -> None:
+    """Set a timer for each of ``workflows`` on ``record`` whose ``onSchedule`` names a
+    ``time`` field of ``values``, when the row with the id ``row_id`` holds a time in the
+    future there. ``values`` are the columns that Druks wrote to the row in the
+    transaction of ``session``.
+
+    The timer enters the queue in the transaction of ``session``, so a write that rolls
+    back sets no timer. At the time, it runs the step ``schedule.time`` of its workflow,
+    as the account that wrote the time. Its id is the workflow, the row and the instant,
+    so the same time written twice sets one timer, which keeps the account that first
+    wrote it. A time in the past sets no timer."""
+    app = registry.get_app_name(module.__name__)
+    table = getattr(module, record.name).__table__
+    now = datetime.now(UTC)
+    for workflow in workflows:
+        schedule = workflow.runs.on_schedule
+        # A write gives only the columns that it changes, and a cron is no column.
+        if workflow.record == record.name and schedule in values:
+            # Postgres keeps a time with no time zone in its own time zone. The timer
+            # compares its time with the row, so it takes the time that the row holds.
+            time = await session.scalar(select(table.c[schedule]).where(table.c.id == row_id))
+            if time and time > now:
+                instant = time.astimezone(UTC)
+                kind = f"{app}.{workflow.name}"
+                options: EnqueueOptions = {
+                    "workflow_name": TIMER_WORKFLOW,
+                    "queue_name": TASK_QUEUE,
+                    "workflow_id": f"{TIMER_WORKFLOW}:{kind}:{row_id}:{instant.isoformat()}",
+                    "delay_seconds": (instant - now).total_seconds(),
+                }
+                await enqueue_in_transaction(
+                    session, options, kind, row_id, instant.isoformat(), current_account_id.get()
+                )
 
 
 def list_owners(
