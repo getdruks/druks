@@ -40,7 +40,7 @@ from druks.durable.reads import get_subject_response
 from druks.events.models import Event
 from druks.exceptions import PermissionDenied
 from druks.harnesses.providers import AnthropicProvider
-from druks.manifests import actions
+from druks.manifests import actions, steps
 from druks.models import Base
 from druks.notifications.constants import SEND_WORKFLOW
 from druks.notifications.models import Notification
@@ -453,7 +453,12 @@ records:
       - {name: repo, type: text, key: true}
       - {name: stars, type: number}
       - {name: market, type: Market}
-      - {name: due, type: time}
+      - {name: due, type: time, editable: true}
+      - {name: reminders, type: Reminder, many: true}
+  - name: Reminder
+    fields:
+      - {name: note, type: text, key: true}
+      - {name: at, type: time}
 workflows:
   - name: check_contender
     record: Contender
@@ -469,8 +474,32 @@ workflows:
     record: Contender
     runs:
       onSchedule: due
+    needs: [market.profile]
     steps:
       - {name: remind, run: remind}
+  - name: welcome_contender
+    record: Contender
+    runs:
+      onRecordAdd: true
+    inputs:
+      - {name: market}
+      - {name: due}
+    steps:
+      - {name: welcome, run: welcome}
+  - name: plan_contender
+    record: Contender
+    steps:
+      - name: plan
+        run: plan
+        outputs:
+          - {name: due, optional: true}
+          - {name: reminders, optional: true}
+  - name: ping_reminder
+    record: Reminder
+    runs:
+      onSchedule: at
+    steps:
+      - {name: ping, run: ping}
   - name: sum_up_week
     runs:
       onSchedule: "0 0 1 1 *"
@@ -2931,3 +2960,293 @@ async def test_the_cron_of_a_file_is_a_schedule_that_an_override_changes_and_pau
             session, kind=kind, field="schedule_enabled", value=None
         )
         await apply_schedules(session)
+
+
+REMIND = "watch_contenders.remind_contender"
+
+
+@pytest.fixture(scope="module")
+async def writer(runtime):
+    """An account that writes times, the header of its token, and the API that it calls."""
+    async with get_session(runtime.engine) as session:
+        account = await Account.get_or_create(session, "writer@example.com")
+        _, token = await PersonalAccessToken.create(session, account_id=account.id, name="write")
+        await session.commit()
+    api = FastAPI()
+    loader.load(api)
+    return SimpleNamespace(id=account.id, headers={"Authorization": f"Bearer {token}"}, api=api)
+
+
+def soon(seconds=6):
+    """A time ``seconds`` from now, in whole seconds. Each write of a test ends before
+    it."""
+    return (datetime.now(UTC) + timedelta(seconds=seconds)).replace(microsecond=0)
+
+
+def get_timer_id(kind, row_id, time):
+    return f"{actions.TIMER_WORKFLOW}:{kind}:{row_id}:{time.astimezone(UTC).isoformat()}"
+
+
+async def wait_for_the_timer(kind, row_id, time):
+    await (await DBOS.retrieve_workflow_async(get_timer_id(kind, row_id, time))).get_result()
+
+
+async def has_timer(kind, row_id, time):
+    return bool(await DBOS.get_workflow_status_async(get_timer_id(kind, row_id, time)))
+
+
+async def call_contenders(writer, method, path, body=None):
+    """Call an action of watch_contenders as ``writer``."""
+    async with asgi_client(writer.api) as client:
+        return await client.request(
+            method,
+            f"/api/watch_contenders/actions/records/{path}",
+            json=body,
+            headers=writer.headers,
+        )
+
+
+async def edit_due(writer, contender, due):
+    return await call_contenders(
+        writer, "POST", f"contender/{contender.id}/edit", {"due": due and due.isoformat()}
+    )
+
+
+async def list_ended_runs(runtime, kind, row_id):
+    """The runs of the workflow ``kind`` on the row ``row_id``, each once it ended."""
+    workflow = get_workflow(kind)
+    async with get_session(runtime.engine) as session:
+        runs = await Run.list_for_subject(
+            session, workflow.subject.subject_type, str(row_id), kind=kind
+        )
+    return [await wait_for_the_end(runtime.engine, run.id) for run in runs]
+
+
+async def test_an_add_with_a_time_starts_one_run_at_that_time_as_the_account_of_the_add(
+    runtime, box, writer
+):
+    box.script = AsyncMock(return_value=printing({}))
+    market_model = sys.modules[get_workflow(REMIND).__module__].Market
+    await add_row(runtime.engine, market_model, name="timed-add", profile="Tools")
+    due = soon()
+
+    added = await call_contenders(
+        writer,
+        "POST",
+        "contender/add",
+        {"repo": "getdruks/timed-add", "market": "timed-add", "due": due.isoformat()},
+    )
+
+    row_id = added.json()["id"]
+    assert await list_ended_runs(runtime, REMIND, row_id) == []
+    await wait_for_the_timer(REMIND, row_id, due)
+    [run] = await list_ended_runs(runtime, REMIND, row_id)
+    assert (run.state, run.account_id) == (RunState.FINISHED, writer.id)
+    assert run.created_at >= due
+
+
+async def test_an_edit_to_a_new_time_starts_one_run_at_the_new_time_and_none_at_the_old_time(
+    runtime, box, writer
+):
+    box.script = AsyncMock(return_value=printing({}))
+    contender = await add_contender(runtime, "getdruks/timed-move", profile="Tools")
+    old, new = soon(6), soon(7)
+
+    await edit_due(writer, contender, old)
+    await edit_due(writer, contender, new)
+
+    await wait_for_the_timer(REMIND, contender.id, old)
+    await wait_for_the_timer(REMIND, contender.id, new)
+    # A run at the old time would start before the new time.
+    [run] = await list_ended_runs(runtime, REMIND, contender.id)
+    assert run.created_at >= new
+
+
+async def test_an_edit_that_empties_the_time_starts_nothing(runtime, box, writer):
+    contender = await add_contender(runtime, "getdruks/timed-empty", profile="Tools")
+    due = soon()
+
+    await edit_due(writer, contender, due)
+    await edit_due(writer, contender, None)
+
+    await wait_for_the_timer(REMIND, contender.id, due)
+    assert await list_ended_runs(runtime, REMIND, contender.id) == []
+
+
+async def test_a_removed_row_starts_nothing_at_its_time(runtime, box, writer):
+    contender = await add_contender(runtime, "getdruks/timed-remove", profile="Tools")
+    due = soon()
+    await edit_due(writer, contender, due)
+
+    removed = await call_contenders(writer, "DELETE", f"contender/{contender.id}")
+
+    assert removed.status_code == 200
+    await wait_for_the_timer(REMIND, contender.id, due)
+    assert await list_ended_runs(runtime, REMIND, contender.id) == []
+
+
+async def test_a_step_that_writes_the_time_starts_a_run_at_that_time_as_the_account_of_the_run(
+    runtime, box, writer
+):
+    contender = await add_contender(runtime, "getdruks/timed-step", profile="Tools")
+    due = soon(7)
+    box.script = AsyncMock(return_value=printing({"due": due.isoformat()}))
+
+    run_id = await get_workflow("watch_contenders.plan_contender").start(
+        subject=contender, account_id=writer.id
+    )
+
+    await wait_for_the_end(runtime.engine, run_id)
+    await wait_for_the_timer(REMIND, contender.id, due)
+    [run] = await list_ended_runs(runtime, REMIND, contender.id)
+    assert (run.state, run.account_id) == (RunState.FINISHED, writer.id)
+
+
+async def test_a_step_that_saves_a_listed_row_with_a_time_starts_the_workflow_on_that_row(
+    runtime, box, writer
+):
+    contender = await add_contender(runtime, "getdruks/timed-list", profile="Tools")
+    at = soon(7)
+    box.script = AsyncMock(
+        return_value=printing({"reminders": [{"note": "call", "at": at.isoformat()}]})
+    )
+
+    run_id = await get_workflow("watch_contenders.plan_contender").start(
+        subject=contender, account_id=writer.id
+    )
+
+    await wait_for_the_end(runtime.engine, run_id)
+    reminders = sys.modules[get_workflow(REMIND).__module__].Reminder.__table__
+    async with get_session(runtime.engine) as session:
+        reminder_id = await session.scalar(
+            select(reminders.c.id).where(reminders.c._contender_id == contender.id)
+        )
+    ping = "watch_contenders.ping_reminder"
+    await wait_for_the_timer(ping, reminder_id, at)
+    [run] = await list_ended_runs(runtime, ping, reminder_id)
+    assert (run.state, run.account_id) == (RunState.FINISHED, writer.id)
+
+
+async def test_a_failure_that_passes_at_the_time_gets_another_attempt(
+    runtime, box, writer, monkeypatch
+):
+    box.script = AsyncMock(return_value=printing({}))
+    contender = await add_contender(runtime, "getdruks/timed-retry", profile="Tools")
+    list_empty_needs = actions.list_empty_needs
+    failures = [RuntimeError("The database went away.")]
+
+    async def failing_once(*args, **kwargs):
+        if failures:
+            raise failures.pop()
+        return await list_empty_needs(*args, **kwargs)
+
+    monkeypatch.setattr(actions, "list_empty_needs", failing_once)
+    due = soon()
+    await edit_due(writer, contender, due)
+
+    await wait_for_the_timer(REMIND, contender.id, due)
+    [run] = await list_ended_runs(runtime, REMIND, contender.id)
+    assert (failures, run.state) == ([], RunState.FINISHED)
+
+
+async def test_a_timer_whose_workflow_no_longer_runs_on_a_time_field_starts_nothing(
+    runtime, writer
+):
+    contender = await add_contender(runtime, "getdruks/timed-gone", profile="Tools")
+    due = datetime.now(UTC).isoformat()
+
+    for kind in ("watch_contenders.check_contender", "watch_contenders.gone"):
+        timer = await DBOS.start_workflow_async(steps.run_timer, kind, contender.id, due, writer.id)
+        assert await timer.get_result() is None
+
+    assert await list_ended_runs(runtime, "watch_contenders.check_contender", contender.id) == []
+
+
+async def test_the_same_time_written_twice_starts_one_run(runtime, box, writer):
+    box.script = AsyncMock(return_value=printing({}))
+    contender = await add_contender(runtime, "getdruks/timed-twice", profile="Tools")
+    due, later = soon(8), soon(9)
+
+    await edit_due(writer, contender, due)
+    await edit_due(writer, contender, later)
+    # The same instant in another offset.
+    await edit_due(writer, contender, due.astimezone(ZoneInfo("Asia/Kolkata")))
+
+    await wait_for_the_timer(REMIND, contender.id, later)
+    assert len(await list_ended_runs(runtime, REMIND, contender.id)) == 1
+
+
+async def test_a_time_that_has_passed_when_it_is_written_sets_no_timer(runtime, writer):
+    contender = await add_contender(runtime, "getdruks/timed-past", profile="Tools")
+    future, past = soon(60), soon(-60)
+
+    await edit_due(writer, contender, future)
+    await edit_due(writer, contender, past)
+
+    assert [await has_timer(REMIND, contender.id, time) for time in (future, past)] == [
+        True,
+        False,
+    ]
+
+
+async def test_a_row_with_an_empty_need_at_the_time_gets_no_run_and_one_feed_line(runtime, writer):
+    workflow = get_workflow(REMIND)
+    market_model = sys.modules[workflow.__module__].Market
+    market = await add_row(runtime.engine, market_model, name="timed-need", profile="Tools")
+    contender = await add_row(
+        runtime.engine, workflow.subject, repo="getdruks/timed-need", market=market.id
+    )
+    due = soon()
+    await edit_due(writer, contender, due)
+
+    # Druks reads the needs at the time, not when the time is written.
+    markets = market_model.__table__
+    async with get_session(runtime.engine) as session:
+        await session.execute(update(markets).where(markets.c.id == market.id).values(profile=None))
+        await session.commit()
+
+    await wait_for_the_timer(REMIND, contender.id, due)
+    assert await list_ended_runs(runtime, REMIND, contender.id) == []
+    async with get_session(runtime.engine) as session:
+        lines = await session.scalars(
+            select(Event.payload["summary"].astext).where(
+                Event.type == "workflow.not_started",
+                Event.subject_type == workflow.subject.subject_type,
+                Event.subject_id == str(contender.id),
+            )
+        )
+        assert lines.all() == [
+            f"remind_contender on row {contender.id}: empty needs market.profile"
+        ]
+
+
+async def test_a_write_that_rolls_back_sets_no_timer(runtime, box, writer):
+    contender = await add_contender(runtime, "getdruks/timed-rollback", profile="Tools")
+    plan = get_workflow("watch_contenders.plan_contender")
+    kept, rolled_back = soon(60), soon(61)
+    # The second step writes the time first, then fails on the key twice, in one
+    # transaction.
+    box.script = AsyncMock(
+        side_effect=[
+            printing({"due": kept.isoformat()}),
+            printing(
+                {
+                    "due": rolled_back.isoformat(),
+                    "reminders": [{"note": "call"}, {"note": "call"}],
+                }
+            ),
+        ]
+    )
+
+    ended = [
+        await wait_for_the_end(
+            runtime.engine, await plan.start(subject=contender, account_id=writer.id)
+        )
+        for _ in range(2)
+    ]
+
+    assert [run.state for run in ended] == [RunState.FINISHED, RunState.FAILED]
+    assert [await has_timer(REMIND, contender.id, time) for time in (kept, rolled_back)] == [
+        True,
+        False,
+    ]

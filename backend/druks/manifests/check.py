@@ -527,12 +527,17 @@ class Installation:
             )
             schedule = workflow.runs.on_schedule
             has_cron = schedule and is_cron(schedule)
-            # A change and a tick give no inputs, so only the row fills an input of their run.
+            # A change, a tick and a start at a time give no inputs, so only the row fills an
+            # input of their run.
             bare_start, start = "", ""
             if workflow.runs.on_record_change:
                 bare_start, start = "onRecordChange", "change"
             elif has_cron:
                 bare_start, start = "onSchedule", "tick"
+            elif record and any(
+                field.name == schedule and field.type == "time" for field in record.fields
+            ):
+                bare_start, start = "onSchedule", "start at the time"
             if has_cron and record and schemas.holds_a_sign_in(record, records):
                 yield (
                     f"{place}runs.onSchedule",
