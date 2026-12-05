@@ -150,7 +150,7 @@ def state_expression(run_id: sa.ColumnElement, input_gate: sa.ColumnElement) -> 
 
 
 def subject_attribute_expression(run_id: sa.ColumnElement, name: str) -> sa.ColumnElement:
-    """The subject attribute recorded when this run started."""
+    """The attribute ``name`` that Workflow.start() recorded when this run started."""
     return (
         sa.select(workflow_status.c.attributes[name].as_string())
         .where(workflow_status.c.workflow_uuid == run_id)

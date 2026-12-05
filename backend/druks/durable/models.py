@@ -13,6 +13,7 @@ from sqlalchemy import (
     Select,
     String,
     func,
+    literal,
     select,
     tuple_,
     update,
@@ -106,6 +107,8 @@ class Run(Base):
         subject_attribute_expression(id, "subject_key")
     )
     retry_from: Mapped[str | None] = column_property(retry_from_expression(id))
+    # The run that started this one, when a run started it. Workflow.start() records it.
+    caused_by: Mapped[str | None] = column_property(subject_attribute_expression(id, "caused_by"))
     # The step that the run last pushed with set_run_phase, and when a timed one ends.
     # A run keeps its last phase after it stops running.
     phase: Mapped[str | None] = column_property(event_expression(id, "phase"))
@@ -557,6 +560,18 @@ class Run(Base):
             )
         return self.created_at
 
+    async def get_hops(self) -> int:
+        """How many runs are above this run on its chain of causes. A run that no run
+        started has 0."""
+        chain = select(literal(self.id, String).label("run_id")).cte(recursive=True)
+        chain = chain.union_all(
+            select(workflow_status.c.attributes["caused_by"].as_string()).where(
+                workflow_status.c.workflow_uuid == chain.c.run_id,
+                workflow_status.c.attributes["caused_by"].as_string().is_not(None),
+            )
+        )
+        return await self.session.scalar(select(func.count()).select_from(chain)) - 1
+
     async def get_ask(self) -> dict:
         # The parked ask with its label and its artifact. An in-app review's ask names
         # neither. A parked run cannot produce new artifacts. The latest resolves here
@@ -610,11 +625,12 @@ class Run(Base):
         )
 
     async def get_subject(self) -> dict[str, str] | None:
-        # Workflow.start() stamps it. A subjectless cron has none.
+        # Workflow.start() stamps it. A run with no subject has none, and its attributes
+        # can still hold its cause.
         attributes = await self.session.scalar(
             select(workflow_status.c.attributes).where(workflow_status.c.workflow_uuid == self.id)
         )
-        if attributes:
+        if attributes and "subject_type" in attributes:
             return {"type": attributes["subject_type"], "id": attributes["subject_id"]}
         return
 

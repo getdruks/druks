@@ -1814,7 +1814,8 @@ class Workflow:
         """Start a run of the workflow and return the id of the run to follow. A subject
         has at most one active run of a workflow, and a start on a subject with a live run
         returns that run. A workflow whose runs wait in line returns a new run instead: it
-        waits behind the going run of the subject and replaces the run that waited.
+        waits behind the going run of the subject and replaces the run that waited. A start
+        inside a run records that run as the cause of the new run, ``Run.caused_by``.
 
         In a ``@step``, the run enters the queue through the session that the step
         holds, and only when that session is one transaction: the run starts when the
@@ -1890,6 +1891,10 @@ class Workflow:
                     "subject_id": str(subject.id),
                     "subject_key": subject.key,
                 }
+            if cause := current_workflow.get(None):
+                # A start in a step gets no DBOS parent, so the run keeps its cause here. A
+                # retry is a DBOS fork, which copies the attributes.
+                options.setdefault("attributes", {})["caused_by"] = cause.workflow_id
             subject_record = subject.identity if subject else None
             if DBOS.workflow_id and not _in_step.get():
                 # In a workflow body, DBOS records the start as a child of the workflow. A

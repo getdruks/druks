@@ -186,6 +186,8 @@ export interface RunSummary {
   label: string
   // The run that this one retries. Null for a first run.
   retryFrom: string | null
+  // The run that started this one. Null for a run that no run started.
+  causedBy: string | null
   state: RunState
   failure?: string | null
   gate: string | null
