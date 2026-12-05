@@ -20,6 +20,7 @@ from druks.accounts.context import current_account_id, current_conversation_id
 from druks.accounts.dependencies import current_account
 from druks.accounts.enums import Role
 from druks.accounts.models import Account, PersonalAccessToken
+from druks.api import runs as runs_api
 from druks.apps import loader
 from druks.chat.models import Conversation, Message
 from druks.database import configure_session, get_session, session_scope
@@ -437,6 +438,83 @@ workflows:
           - {name: rivals, optional: true}
 """
 
+# ``compare_team`` runs after ``score_team`` on the same Squad, and ``report_scans`` runs
+# after the Workflow file ``scan-all-teams``, with no row.
+FINISH_APP_FILE = """
+apiVersion: druks/v1
+kind: App
+name: follow_teams
+records:
+  - name: Squad
+    fields:
+      - {name: name, type: text, key: true}
+      - {name: coach, type: text}
+workflows:
+  - name: score_team
+    record: Squad
+    inputs:
+      - {name: brief, type: text, optional: true}
+      - {name: title, type: text, optional: true}
+      - {name: coach, optional: true}
+    outputs:
+      - {name: score, optional: true}
+      - {name: grade, optional: true}
+      - {name: opponent, optional: true}
+    steps:
+      - name: rate
+        run: rate
+        outputs:
+          - {name: score, type: number, optional: true}
+          - {name: grade, type: text, optional: true}
+          - {name: opponent, type: text, optional: true}
+          - {name: coach, optional: true}
+      - {name: confirm, ask: [brief]}
+  - name: compare_team
+    record: Squad
+    runs:
+      onWorkflowFinished: [score_team]
+    needs: [score]
+    inputs:
+      - {name: brief, type: text, optional: true}
+      - {name: title, type: text, optional: true}
+      - {name: score, type: number, optional: true}
+      - {name: grade, type: number, optional: true}
+      - {name: opponent, type: Squad, optional: true}
+      - {name: coach, optional: true}
+    steps:
+      - {name: compare, run: compare}
+  - name: report_scans
+    runs:
+      onWorkflowFinished: [scan-all-teams]
+    inputs:
+      - {name: findings, type: text, optional: true}
+    steps:
+      - {name: report, run: report}
+"""
+SCAN_WORKFLOW_FILE = """
+apiVersion: druks/v1
+kind: Workflow
+name: scan-all-teams
+outputs:
+  - {name: findings, optional: true}
+steps:
+  - name: scan
+    run: scan
+    outputs:
+      - {name: findings, type: text, optional: true}
+"""
+FILE_REPORT_WORKFLOW_FILE = """
+apiVersion: druks/v1
+kind: Workflow
+name: file-scan-report
+runs:
+  onWorkflowFinished: [scan-all-teams]
+inputs:
+  - {name: findings, type: text, optional: true}
+steps:
+  - {name: file, run: file}
+"""
+
 # Each tick starts a run on each row of the record, so no other test adds a Contender. The
 # cron never fires during the tests: a test fires a tick with trigger_schedule.
 SCHEDULE_APP_FILE = """
@@ -533,6 +611,9 @@ async def runtime(tmp_path_factory):
     (data_dir / "manifests" / "act-as-me.yaml").write_text(SIGN_IN_WORKFLOW_FILE)
     (data_dir / "manifests" / "track-brands.yaml").write_text(CHANGE_APP_FILE)
     (data_dir / "manifests" / "watch-contenders.yaml").write_text(SCHEDULE_APP_FILE)
+    (data_dir / "manifests" / "follow-teams.yaml").write_text(FINISH_APP_FILE)
+    (data_dir / "manifests" / "scan-all-teams.yaml").write_text(SCAN_WORKFLOW_FILE)
+    (data_dir / "manifests" / "file-scan-report.yaml").write_text(FILE_REPORT_WORKFLOW_FILE)
     shutil.copy(Path(__file__).parent / "vendor-review.yaml", data_dir / "manifests")
     shutil.copy(Path(__file__).parent / "resend.yaml", data_dir / "manifests")
     configure_settings(Settings(database_url=URL, data_dir=data_dir))  # pyright: ignore[reportCallIssue]
@@ -565,6 +646,20 @@ async def runtime(tmp_path_factory):
                 {"questions": questions}, subject=peer
             )
 
+    class Relay(Workflow):
+        """Starts itself ``depth`` times, each run from the body of the run before, and
+        the last run starts ``score_peer`` on the Peer with the id ``peer_id``."""
+
+        app = ""
+        kind = "relay-peer"
+
+        async def run_multistep(self, depth: int, peer_id: int) -> str:
+            if depth:
+                return await Relay.start(subject=None, depth=depth - 1, peer_id=peer_id)
+            async with get_session(engine) as session:
+                peer = await session.get(workflow.subject, peer_id)
+            return await workflow.start({"title": "Hop", "stars": 3}, subject=peer)
+
     schema_engine = create_engine(URL)
     init_db(schema_engine)
     with Session(schema_engine, expire_on_commit=False) as session:
@@ -596,7 +691,12 @@ async def runtime(tmp_path_factory):
     await launch()
     try:
         yield SimpleNamespace(
-            engine=engine, workflow=workflow, scout=Scout, ask_again=AskAgain, peer=peer
+            engine=engine,
+            workflow=workflow,
+            scout=Scout,
+            ask_again=AskAgain,
+            relay=Relay,
+            peer=peer,
         )
     finally:
         shutdown()
@@ -3250,3 +3350,186 @@ async def test_a_write_that_rolls_back_sets_no_timer(runtime, box, writer):
         True,
         False,
     ]
+
+
+SCORE = "follow_teams.score_team"
+COMPARE = "follow_teams.compare_team"
+
+
+async def add_team(runtime, name, **fields):
+    return await add_row(runtime.engine, get_workflow(SCORE).subject, name=name, **fields)
+
+
+async def list_team_runs(runtime, kind, team):
+    """The runs of the workflow ``kind`` on ``team``, each once it ended."""
+    async with get_session(runtime.engine) as session:
+        runs = await Run.list_for_subject(session, team.subject_type, str(team.id), kind=kind)
+    return [await wait_for_the_end(runtime.engine, run.id) for run in runs]
+
+
+async def list_caused_runs(runtime, kind, cause):
+    """The runs of the workflow ``kind`` that the run ``cause`` started, each once it
+    ended."""
+    async with get_session(runtime.engine) as session:
+        run_ids = await session.scalars(
+            select(Run.id).where(Run.kind == kind, Run.caused_by == cause)
+        )
+        run_ids = run_ids.all()
+    return [await wait_for_the_end(runtime.engine, run_id) for run_id in run_ids]
+
+
+def list_stdins(box, script):
+    """What each call of the script ``script`` read on stdin."""
+    return [
+        json.loads(call.kwargs["stdin"])
+        for call in box.script.await_args_list
+        if call.args[0][2] == script
+    ]
+
+
+async def test_a_finished_run_starts_its_listener_on_its_row_with_its_values_by_name(runtime, box):
+    answering_scripts(box, rate={"score": 7, "coach": "New"})
+    team = await add_team(runtime, "finish-values", coach="Old")
+
+    run_id = await get_workflow(SCORE).start({"title": "In"}, subject=team)
+
+    finished = await wait_for_the_end(runtime.engine, run_id)
+    [compare] = await list_team_runs(runtime, COMPARE, team)
+    assert (finished.state, compare.state) == (RunState.FINISHED, RunState.FINISHED)
+    assert (compare.caused_by, compare.account_id) == (run_id, finished.account_id)
+    # The run read 'coach' from the row, which the step wrote after the finished run read it.
+    [read] = list_stdins(box, "compare")
+    assert {name: read["workflow"][name] for name in ("title", "score", "coach", "grade")} == {
+        "title": "In",
+        "score": 7,
+        "coach": "New",
+        "grade": None,
+    }
+    assert finished.caused_by is None
+
+
+async def test_a_finished_workflow_file_starts_listeners_with_no_row_and_a_retry_keeps_the_cause(
+    runtime, box
+):
+    filed = []
+
+    async def script(command, **kwargs):
+        if command[2] == "file":
+            filed.append(kwargs["stdin"])
+            # The first run of the listener Workflow file fails, and its retry ends well.
+            return subprocess.CompletedProcess([], len(filed) == 1, stdout="{}", stderr="")
+        return printing({"findings": "Two"} if command[2] == "scan" else {})
+
+    box.script = AsyncMock(side_effect=script)
+
+    scan_id = await get_workflow("scan-all-teams").start(subject=None)
+
+    await wait_for_the_end(runtime.engine, scan_id)
+    [report] = await list_caused_runs(runtime, "follow_teams.report_scans", scan_id)
+    [filing] = await list_caused_runs(runtime, "file-scan-report", scan_id)
+    assert (report.state, filing.state) == (RunState.FINISHED, RunState.FAILED)
+    assert [read["workflow"]["findings"] for read in list_stdins(box, "report")] == ["Two"]
+    api = FastAPI()
+    api.include_router(runs_api.router)
+    api.dependency_overrides[current_account] = lambda: Account(role=Role.ADMIN)
+    async with asgi_client(api) as client:
+        shown = await client.get(f"/api/runs/{filing.id}")
+        retried = await client.post(f"/api/runs/{filing.id}/retry")
+    assert (shown.json()["subject"], shown.json()["run"]["causedBy"]) == (None, scan_id)
+    retry = await wait_for_the_end(runtime.engine, retried.json()["run"])
+    assert (retry.state, retry.caused_by) == (RunState.FINISHED, scan_id)
+
+
+async def test_a_run_that_a_person_stops_at_an_ask_starts_nothing(runtime, box):
+    answering_scripts(box, rate={"score": 7})
+    team = await add_team(runtime, "finish-stop")
+
+    run_id = await get_workflow(SCORE).start({"brief": "Go on?"}, subject=team)
+    await wait_for_the_state(runtime.engine, run_id, RunState.PARKED)
+    await answer_the_ask(runtime.engine, run_id, "stop", {})
+
+    assert (await wait_for_the_end(runtime.engine, run_id)).state == RunState.FINISHED
+    assert await list_team_runs(runtime, COMPARE, team) == []
+
+
+async def test_a_listener_with_an_empty_need_gets_no_run_and_one_feed_line(runtime, box):
+    answering_scripts(box)
+    team = await add_team(runtime, "finish-need")
+
+    run_id = await get_workflow(SCORE).start(subject=team)
+
+    assert (await wait_for_the_end(runtime.engine, run_id)).state == RunState.FINISHED
+    assert await list_not_started_lines(runtime, run_id) == ["compare_team: empty needs score"]
+    assert await list_team_runs(runtime, COMPARE, team) == []
+
+
+@pytest.mark.parametrize(
+    ("answer", "reason"),
+    [
+        (
+            {"grade": "A"},
+            "compare_team: grade.int: Input should be a valid integer, unable to parse string as "
+            "an integer; grade.float: Input should be a valid number, unable to parse string as "
+            "a number",
+        ),
+        (
+            {"opponent": "nobody"},
+            "compare_team: 'opponent' gives the key 'nobody', and it names no row of 'Squad'. "
+            "Give the key of one row.",
+        ),
+    ],
+)
+async def test_a_value_that_does_not_fit_the_listener_starts_nothing_and_gives_one_feed_line(
+    runtime, box, answer, reason
+):
+    answering_scripts(box, rate={"score": 7} | answer)
+    team = await add_team(runtime, f"finish-{next(iter(answer))}")
+
+    run_id = await get_workflow(SCORE).start(subject=team)
+
+    assert (await wait_for_the_end(runtime.engine, run_id)).state == RunState.FINISHED
+    assert await list_not_started_lines(runtime, run_id) == [reason]
+    assert await list_team_runs(runtime, COMPARE, team) == []
+
+
+async def test_a_replay_of_a_finished_run_starts_its_listener_not_again(runtime, box):
+    answering_scripts(box, rate={"score": 7})
+    team = await add_team(runtime, "finish-replay")
+    run_id = await get_workflow(SCORE).start(subject=team)
+    await wait_for_the_end(runtime.engine, run_id)
+    await list_team_runs(runtime, COMPARE, team)
+
+    # A fork from past the last step runs the body again on its recorded steps, as a
+    # recovery after a restart does.
+    replayed = await DBOS.fork_workflow_async(run_id, 1000)
+    await replayed.get_result()
+
+    assert len(await list_team_runs(runtime, COMPARE, team)) == 1
+
+
+@pytest.mark.parametrize(("depth", "state"), [(9, RunState.FINISHED), (10, RunState.FAILED)])
+async def test_a_run_of_a_file_with_more_than_10_runs_above_it_fails_before_its_first_step(
+    runtime, box, depth, state
+):
+    box.script = AsyncMock(side_effect=[printing({"note": "Hop"}), printing({"stars": 12})])
+    peer = await add_row(runtime.engine, runtime.workflow.subject, repo=f"getdruks/hop-{depth}")
+
+    await runtime.relay.start(subject=None, depth=depth, peer_id=peer.id)
+
+    deadline = asyncio.get_event_loop().time() + 30
+    runs = []
+    while not runs and asyncio.get_event_loop().time() < deadline:
+        async with get_session(runtime.engine) as session:
+            runs = await Run.list_for_subject(
+                session, peer.subject_type, str(peer.id), kind=runtime.workflow.kind
+            )
+        await asyncio.sleep(0.1)
+    run = await wait_for_the_end(runtime.engine, runs[0].id)
+    table = runtime.workflow.subject.__table__
+    async with get_session(runtime.engine) as session:
+        assert await (await session.get(Run, run.id)).get_hops() == depth + 1
+        stars = await session.scalar(select(table.c.stars).where(table.c.id == peer.id))
+    assert run.state == state
+    if state == RunState.FAILED:
+        assert "the limit is 10" in run.failure
+        assert stars is None

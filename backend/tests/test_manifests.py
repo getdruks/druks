@@ -50,7 +50,7 @@ workflows:
     runs:
       onRecordAdd: true
       onRecordChange: [Peer, Product]
-      onWorkflowFinished: [osv-scan-dependencies, score_peer]
+      onWorkflowFinished: [score_peer]
       onDemand: true
     needs: [profile, product.profile]
     inputs:
@@ -928,8 +928,8 @@ def listen(manifest, starts):
         (
             {
                 "first": ("Peer", {"onWorkflowFinished": ["third"]}),
-                "second": ("Product", {"onRecordChange": ["Peer"]}),
-                "third": (None, {"onWorkflowFinished": ["second"]}),
+                "second": ("Peer", {"onRecordChange": ["Peer"]}),
+                "third": ("Peer", {"onWorkflowFinished": ["second"]}),
             },
             "'first' starts 'second', 'second' starts 'third', 'third' starts 'first'",
         ),
@@ -951,6 +951,108 @@ def test_the_check_refuses_workflows_that_start_each_other(tmp_path, starts, cha
         f"{tmp_path / 'peer-tracker.yaml'}: workflows.0.runs: These workflows start each "
         f"other with no end: {chain}. Remove one of these starts from 'onRecordChange' "
         "or 'onWorkflowFinished'."
+    )
+
+
+def listen_and_require(manifest, starts):
+    """Give the app the workflows of ``starts``, as ``listen`` does, and give the first
+    one the required input ``score``, which is no field of a record."""
+    listen(manifest, starts)
+    manifest["workflows"][0]["inputs"] = [{"name": "score", "type": "number"}]
+
+
+@pytest.mark.parametrize(
+    ("change", "key", "reason"),
+    [
+        (
+            lambda manifest: listen(
+                manifest,
+                {
+                    "compare": ("Peer", {"onWorkflowFinished": ["score"]}),
+                    "score": ("Product", {"onDemand": True}),
+                },
+            ),
+            "workflows.0.runs.onWorkflowFinished",
+            "The workflow 'compare' works on 'Peer' and runs after 'score', which works on "
+            "'Product'. Druks cannot tell which 'Peer' the new run works on. Name a workflow "
+            "on 'Peer', or remove the record of 'compare'.",
+        ),
+        (
+            lambda manifest: listen(
+                manifest, {"compare": ("Peer", {"onWorkflowFinished": ["osv-scan-dependencies"]})}
+            ),
+            "workflows.0.runs.onWorkflowFinished",
+            "The workflow 'compare' works on 'Peer' and runs after 'osv-scan-dependencies', "
+            "which works on no record. Druks cannot tell which 'Peer' the new run works on. "
+            "Name a workflow on 'Peer', or remove the record of 'compare'.",
+        ),
+        (
+            lambda manifest: listen_and_require(
+                manifest,
+                {
+                    "compare": ("Peer", {"onWorkflowFinished": ["score"]}),
+                    "score": ("Peer", {"onDemand": True}),
+                },
+            ),
+            "workflows.0.inputs.0",
+            "The workflow 'compare' runs 'onWorkflowFinished' and requires the input "
+            "'score', which is no field of 'Peer'. A finished run can leave any value empty. "
+            "Make the input optional, and name it in 'needs' when the workflow cannot run "
+            "without it.",
+        ),
+        (
+            lambda manifest: listen_and_require(
+                manifest,
+                {
+                    "compare": (
+                        "Peer",
+                        {"onWorkflowFinished": ["score"], "onRecordChange": ["Product"]},
+                    ),
+                    "score": ("Peer", {"onDemand": True}),
+                },
+            ),
+            "workflows.0.inputs.0",
+            "The workflow 'compare' runs 'onRecordChange' and requires the input 'score', "
+            "which is no field of 'Peer'. A change gives no inputs, so no change can start "
+            "the workflow. Make the input optional, or remove 'onRecordChange'.",
+        ),
+    ],
+)
+def test_the_check_refuses_a_workflow_that_a_finished_run_cannot_start(
+    tmp_path, change, key, reason
+):
+    paths = write_installation(tmp_path, "peer-tracker.yaml", change)
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests(paths)
+
+    assert str(refused.value) == f"{tmp_path / 'peer-tracker.yaml'}: {key}: {reason}"
+
+
+def test_the_check_refuses_a_workflow_file_that_requires_an_input_and_runs_after_another(
+    tmp_path,
+):
+    given = write_manifest(
+        tmp_path,
+        "osv-scan-dependencies.yaml",
+        lambda manifest: manifest.update(
+            name="osv-report-findings",
+            runs={"onWorkflowFinished": ["osv-scan-dependencies"]},
+            inputs=[{"name": "findings", "type": "text"}],
+        ),
+    )
+    given = given.rename(tmp_path / "osv-report-findings.yaml")
+    installation = tmp_path / "manifests"
+    installation.mkdir()
+    write_manifest(installation, "osv-scan-dependencies.yaml")
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests([given], installation=installation)
+
+    assert str(refused.value) == (
+        f"{given}: inputs.0: The workflow 'osv-report-findings' runs 'onWorkflowFinished' and "
+        "requires the input 'findings'. A finished run can leave any value empty. Make the "
+        "input optional, and name it in 'needs' when the workflow cannot run without it."
     )
 
 

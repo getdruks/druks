@@ -128,8 +128,7 @@ def declare_app(manifest: schemas.App, step_files: dict[str, schemas.Step]) -> N
 
 def declare_workflow_file(manifest: schemas.Workflow, step_files: dict[str, schemas.Step]) -> None:
     """Make the workflow and the instructions of a Workflow file, and file them in the
-    registries of the installation. They belong to no app. The workflow keeps its file,
-    and the start action reads it."""
+    registries of the installation. They belong to no app."""
     instructions = declare_instructions(
         manifest.instructions, workflows=[manifest], records={}, step_files=step_files
     )
@@ -141,7 +140,7 @@ def declare_workflow_file(manifest: schemas.Workflow, step_files: dict[str, sche
         workflows=[],
         instructions={instruction.name: instruction for instruction in manifest.instructions},
         step_files=step_files,
-        attributes={"app": "", "manifest": manifest},
+        attributes={"app": ""},
     )
 
 
@@ -385,7 +384,9 @@ def declare_workflow(
     attributes: dict,
 ) -> None:
     """Make the ``Workflow`` class of one workflow of a manifest file, with
-    ``attributes`` in its body. Its input model holds the inputs of the file. An
+    ``attributes`` in its body. The class keeps the workflow as ``manifest`` and
+    ``records`` by name, which the start action and a finish read. Its input model holds
+    the inputs of the file. An
     optional input that a start leaves out is empty: a ``default`` fills only the start
     action. An input named like a field of the record is never required, because the
     row has that field, and the run reads it there. ``workflows`` are the workflows of
@@ -419,6 +420,8 @@ def declare_workflow(
                 givers=schemas.list_typed_values(workflow, records, instructions, step_files),
             ),
             "kind": workflow.name,
+            "manifest": workflow,
+            "records": records,
             "_run_input_model": create_model(f"{workflow.name}_input", inputs, ManifestInput),
             "_runs_wait_in_line": bool(workflow.record),
             "every": every,
