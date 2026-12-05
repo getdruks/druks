@@ -25,7 +25,7 @@ const schedule: AgentSchedule = {
 function run(id: string): AgentRun {
   return {
     type: 'run', id, app: 'chat', kind: 'chat.run_task', label: 'Run task', task: `Review ${id}`,
-    retryFrom: null, state: 'finished', gate: null, createdAt: '2026-11-20T10:00:00Z', updatedAt: '2026-11-20T10:05:00Z',
+    retryFrom: null, causedBy: null, state: 'finished', gate: null, createdAt: '2026-11-20T10:00:00Z', updatedAt: '2026-11-20T10:05:00Z',
     accountUsername: member.username, source: 'web', scheduleId: null, room: null, agentCalls: [],
   }
 }

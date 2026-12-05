@@ -3013,7 +3013,12 @@ services of the apps that the installation enables and the Service files.
   input of the workflow, a field of its record or an output of an earlier step.
   An input is required when it has no `optional` and no `default`.
 - Each entry of `onWorkflowFinished` is a Workflow file or a workflow of the
-  same file.
+  same file. A workflow on a record names only workflows on the same record,
+  because Druks starts it on the row of the finished run.
+- A workflow that runs `onWorkflowFinished` requires no input that is no field
+  of its record, because a finished run can leave any value empty. Make the
+  input optional, and name it in `needs` when the workflow cannot run without
+  it.
 - The `watches` of a Watcher is a service.
 - A secret with a dot, such as `cloudflare.api_token`, is a secret field of
   that service. A secret with no dot, such as `account`, is a field of the
@@ -3825,6 +3830,85 @@ workflows:
 - A time field starts one run and never repeats. No page lists the starts that
   wait for their time, and an operator cannot pause them. To stop one start,
   empty the field.
+
+### A start after a workflow finishes
+
+When a run of a workflow of a file finishes, Druks starts each workflow that
+names it in `onWorkflowFinished`. A workflow of an App file names a workflow of
+its own file or a Workflow file. When both have the name, it means the workflow
+of its own file. A Workflow file names Workflow files. When a Workflow file
+finishes, Druks starts the workflows of each enabled App file and each Workflow
+file that name it.
+
+```yaml
+workflows:
+  - name: score_peer
+    record: Peer
+    outputs:
+      - {name: score, type: number}
+    steps:
+      - {name: rate, run: rate}
+  - name: compare_peer
+    record: Peer
+    runs:
+      onWorkflowFinished: [score_peer]
+    needs: [score]
+    inputs:
+      - {name: score, type: number, optional: true}
+    steps:
+      - {name: compare, run: compare}
+```
+
+Only a run that finishes starts them. A run that fails, or that an operator
+cancels, starts nothing. To react to a failure, a person retries the run. A run
+that a person stops at an `ask` step starts nothing, because Stop means "do not
+go on". A run that ends at an `ask` whose values are all empty finishes, so it
+starts them.
+
+A workflow on the record of the finished workflow starts on the row of the
+finished run. A workflow with no record starts with no row. When the row is
+gone, nothing starts on it.
+
+Each input of the new run with the name of an input or an output of the
+finished workflow takes the value of the finished run: the input as the run
+read it, or the output that the run wrote. An empty value is left out, and a
+step that its `needs` skipped gives no output. An input named like a field of
+the record of the new workflow takes nothing from the finished run, because the
+new run reads it from the row. An input takes no `default`. Druks reads the
+`needs` of the workflow with these inputs, as the start action does. The new run
+starts as the account of the finished run.
+
+The finished run starts these runs in its last step, in one transaction. A
+replay of the run starts nothing again. When Druks stops after that transaction
+commits and before DBOS records the step, the step runs again, and each workflow
+gets one more run. A workflow on a record waits behind the first run, and a
+workflow with no record runs twice. Each workflow that does not start gets one
+feed line `workflow.not_started` in the finished run, with its reason: a value
+that does not fit an input, its empty needs, or why Druks refused the account.
+For these reasons the finished run stays finished.
+
+The new run has its own entry in the feed, and its run page links the run that
+started it. Each run that another run starts keeps that run as its cause: a run
+that a change of a row starts, and a run that the Python code of an app starts,
+too. A retry keeps the cause.
+
+A run of a file fails before its first step when more than 10 runs are above it
+on its chain of causes, and its failure names the limit. The check refuses each
+circle of `onRecordChange` and `onWorkflowFinished`, so the limit stops a
+straight chain of 12 or more workflows, and a chain through the Python code of
+an app.
+
+Know two things when you write `onWorkflowFinished`:
+
+- A workflow can start twice for one run. When `compare_peer` also runs
+  `onRecordChange: [Peer]` and `score_peer` writes a field of the Peer, the
+  change starts `compare_peer`, and the finish starts it again. The second start
+  takes the place of the run that waits, so the row gets at most one more run. A
+  workflow with no record has no line: two finishes start two runs that go at
+  the same time.
+- The check does not compare the type of an input with the input or the output
+  of the same name. A value that does not fit shows when the run finishes, as a
+  feed line.
 
 ### Python code of an App file
 
