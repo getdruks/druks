@@ -249,6 +249,28 @@ async def test_a_file_that_is_loaded_twice_starts_one_run_for_one_event(
     assert started == [{"host": "ana"}]
 
 
+async def test_a_file_that_is_loaded_twice_saves_one_row_for_one_event(
+    manifests, pinger, druks_db, monkeypatch
+):
+    (manifests / "peer-tracker.yaml").write_text(APP_FILE + PINGS)
+    saved = []
+
+    async def save_row(session, app, record, name, published):
+        saved.append((record.name, published))
+
+    monkeypatch.setattr(steps, "save_row", save_row)
+    tables = set(Base.metadata.tables)
+    loader.load_installed_apps()
+    # A table is defined once in a process, so the second load makes it again.
+    for name in set(Base.metadata.tables) - tables:
+        Base.metadata.remove(Base.metadata.tables[name])
+    loader.load_installed_apps()
+
+    await signals.publish("pinger.pinged", host="ana")
+
+    assert saved == [("Ping", {"host": "ana"})]
+
+
 RECORDS = """
 records:
   - name: Peer
