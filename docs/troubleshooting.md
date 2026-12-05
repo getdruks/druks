@@ -68,6 +68,33 @@ docker compose up -d
 
 The installer runs the same commands in this order.
 
+### The tables of an App file do not match the file
+
+`web` compares the tables of each enabled App file with the file when it
+starts, and changes no table. When they differ, `web` does not start:
+
+```text
+The tables of the App file 'peer_tracker' do not match the file. `druks init-db` would add the column 'notes' to the table 'peer_tracker_peer'. To start Druks without the app, set `enabled = false` under `[apps.peer_tracker]` in druks.toml.
+Run `druks init-db`, then start Druks again.
+```
+
+The message has one line for each App file that differs, with each difference.
+A new or changed App file needs `druks init-db` before `web` starts:
+
+```bash
+docker compose run --rm web druks init-db
+docker compose restart web
+```
+
+When `druks init-db` refuses the change, such as a field whose type changed,
+the line is the refusal of `druks init-db`. Do what it says, then run
+`druks init-db` again. See
+[Install an App file](writing-an-app.md#install-an-app-file).
+
+To start Druks first and correct the file later, turn that app off in
+`druks.toml` and restart `web`. Druks then does not compare its tables. See
+[Disabled apps and services](configuration.md#disabled-apps-and-services).
+
 ## The dashboard is inaccessible
 
 The edge authenticates the request. Druks maps its asserted identity to an account.
@@ -230,6 +257,30 @@ Use the state to select the next action:
 Do not edit `durable_runs.state`. DBOS determines it, and the application cannot write it.
 Do not mark an orphaned run as scheduled. Preserve the database. Determine why
 the DBOS system state disappeared or why Druks uses the wrong database.
+
+### A run fails after its workflow changed
+
+After a restart, Druks replays each run in progress with the workflow that is
+installed now. A replay reuses a finished step only when the workflow has the
+same step at the same position. A replay also reads the input of the run again.
+
+- The failure "The run did the step 'step.scout'. The workflow now has the step
+  'step.find' there" means that a finished step of the run was renamed, removed
+  or moved, or that a step was added above it.
+- The failure "The workflow no longer takes the input of the run" names each
+  input that the workflow changed.
+
+Druks tells the person behind the run once, and does not repair the run. Start
+the workflow again.
+
+A replay sends no notification for a run that has a failure already. Thus a run
+can be `failed` with no notification, when Druks stopped after it recorded the
+failure and before it sent the notification. The failure is on the page of the
+run.
+
+A change to a step that the run did not reach yet fails nothing. To change a
+workflow with no failed run, see
+[Update and redeploy](deployment.md#update-and-redeploy).
 
 ## A run repeats or does not reflect new settings
 

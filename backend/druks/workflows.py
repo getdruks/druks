@@ -5,7 +5,7 @@ import inspect
 import json
 import random
 import subprocess
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -72,9 +72,13 @@ from druks.chat.service import (
 from druks.db import db_session
 from druks.durable.activity import set_run_phase
 from druks.durable.constants import (
+    INPUT_MISMATCH_FAILURE,
     NOTIFICATIONS_QUEUE,
+    REPLACE_WAITING_WORKFLOW,
     REPLACED_FAILURE,
     RUN_QUEUE,
+    STEP_MISMATCH_FAILURE,
+    SUBJECT_RUN_QUEUE,
     TASK_QUEUE,
 )
 from druks.durable.datastructures import Subject
@@ -121,10 +125,17 @@ from druks.harnesses.exceptions import (
 from druks.models import StoredSubject, snake_name
 from druks.notifications.constants import RUN_FAILED_MESSAGE, STATUS_REASON
 from druks.notifications.models import Notification
-from druks.notifications.outbox import queue_status_send, send_notification
+from druks.notifications.outbox import queue_send, queue_status_send, send_notification
 from druks.notifications.services import create_park_notification, get_run_card
-from druks.prompts.resolver import get_template
-from druks.registry import get_app, get_app_by_module, get_app_name, get_instruction
+from druks.prompts.resolver import get_template, get_text_template
+from druks.registry import (
+    Registry,
+    get_app,
+    get_app_by_module,
+    get_app_name,
+    get_instruction,
+    workflow_registry,
+)
 from druks.sandbox import gate as sandbox_gate
 from druks.sandbox.client import provisioning_key, sandbox_client
 from druks.sandbox.constants import RIG_LEASE_MARGIN_SECONDS, WORKFLOW_HOST_LEASE_SECONDS
@@ -135,6 +146,7 @@ from druks.sandbox.rigs import AgentRig
 from druks.sandbox.templates import get_template_id
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
+from druks.services.exceptions import ServiceNotConnectedError
 from druks.settings import get_settings
 from druks.signals import publish
 from druks.skills.models import Skill
@@ -452,6 +464,16 @@ class OperatorReply(Gate):
     note: str = ""
 
 
+class AskReply(Gate):
+    """The reply to the questions of an ``ask`` step of a manifest file. ``answers``
+    holds each answer that the person wrote, by the id of its question. ``stop`` ends
+    the run."""
+
+    name = "ask"
+    action: Literal["continue", "stop"]
+    answers: dict[str, str] = Field(default_factory=dict)
+
+
 class YesNo(Gate):
     """A built-in yes or no decision, with an optional note."""
 
@@ -629,13 +651,13 @@ async def _notify_failure(workflow_id: str, subject: dict | None, failure: str) 
 
 
 async def _create_failure_notification(
-    workflow_id: str, subject: dict | None, failure: str
+    workflow_id: str, subject: dict | None, failure: str, *, has_chat_report: bool = True
 ) -> str | None:
     async with step_session() as session:
         run = await session.get(Run, workflow_id)
         # The step reads the conversation when it runs. A run whose chat is still active
         # reported the failure there.
-        if run.conversation_id:
+        if run.conversation_id and has_chat_report:
             conversation = await session.get(Conversation, run.conversation_id)
             if conversation.is_active:
                 return
@@ -853,6 +875,7 @@ async def _emit_run_event(
     subject: dict | None,
     facts: dict | None = None,
     result=None,
+    is_checkpoint: bool = True,
 ) -> None:
     # The facts and the event commit in one memoized step. The facts are the gate, the ask
     # and the failure. DBOS owns the state. The signal publishes in a second step, so that
@@ -862,6 +885,9 @@ async def _emit_run_event(
     # Subscribers stay idempotent. They read the payload, never the derived Run.state.
     # ``subject`` comes from the arguments of the workflow. A replay then stamps the
     # same routing every time.
+    #
+    # ``is_checkpoint=False`` records the same transition with no step, for a replay that
+    # no longer fits its workflow: each step of such a replay can raise the mismatch again.
     left_gate: tuple[str, datetime] | None = None
 
     async def _transition() -> dict | None:
@@ -901,9 +927,12 @@ async def _emit_run_event(
                     )
                 return {"kind": run.kind, "subject": subject, "payload": payload}
 
-    transition = await DBOS.run_step_async(
-        StepOptions(name=f"run.{state.value}", **_IO_RETRIES), _transition
-    )
+    async def record(name: str, function: Callable):
+        if is_checkpoint:
+            return await DBOS.run_step_async(StepOptions(name=name, **_IO_RETRIES), function)
+        return await function()
+
+    transition = await record(f"run.{state.value}", _transition)
     # Only the execution that records the step traces the wait. A replay adds no trace.
     if left_gate:
         gate, parked_at = left_gate
@@ -921,9 +950,7 @@ async def _emit_run_event(
             )
 
     if transition:
-        await DBOS.run_step_async(
-            StepOptions(name=f"run.{state.value}:propagate", **_IO_RETRIES), _propagate
-        )
+        await record(f"run.{state.value}:propagate", _propagate)
 
 
 async def _log_run_event(
@@ -978,6 +1005,28 @@ async def _broadcast_fatal(error: FatalError) -> None:
     await DBOS.run_step_async(StepOptions(name=error.broadcast_topic, **_IO_RETRIES), _fan_out)
 
 
+async def _fail_replay(workflow_id: str, subject: dict | None, failure: str) -> None:
+    """Record ``failure`` on a run whose replay no longer fits its workflow, and tell its
+    person. It uses no DBOS step, because each step of such a replay can raise the
+    mismatch again. A run that has a failure already records nothing more, so a second
+    replay tells nobody twice."""
+    async with step_session() as session:
+        run = await session.get(Run, workflow_id)
+        recorded_failure = run.failure
+    if not recorded_failure:
+        facts = {**_GATE_CLEARED, "failure": failure}
+        await _emit_run_event(
+            workflow_id, RunState.FAILED, subject=subject, facts=facts, is_checkpoint=False
+        )
+        # The chat of the run reports a failure through a step, so here it reports none.
+        notification_id = await _create_failure_notification(
+            workflow_id, subject, failure, has_chat_report=False
+        )
+        # A send that the run starts takes a position of the replay. The outbox takes none.
+        async with step_session() as session:
+            await queue_send(session, await session.get(Notification, notification_id))
+
+
 async def _execute_run(
     workflow_id: str,
     kind: str,
@@ -1021,6 +1070,14 @@ async def _execute_run(
         result = await body()
     except (dbos_error.DBOSAwaitedWorkflowCancelledError, dbos_error.DBOSWorkflowCancelledError):
         raise
+    except dbos_error.DBOSUnexpectedStepError as error:
+        _, _, expected_name, recorded_name = error.inputs
+        failure = STEP_MISMATCH_FAILURE.format(
+            recorded=recorded_name.removeprefix(f"{kind}."),
+            expected=expected_name.removeprefix(f"{kind}."),
+        )
+        await _fail_replay(workflow_id, subject=subject, failure=failure)
+        raise
     except FatalError as error:
         await record_failed(error, code=error.code)
         if error.broadcast_topic:
@@ -1039,11 +1096,59 @@ async def _execute_run(
     return result
 
 
+def _check_secrets(secrets: "tuple[ServiceField, ...]") -> None:
+    """Refuse a field in ``secrets=`` that no sandbox holds."""
+    for secret in secrets:
+        declared = f"{secret.service.__name__}.fields.{secret.name}"
+        if not secret.is_secret:
+            raise TypeError(
+                f"{declared} is not a secret field. No sandbox holds it. Remove it from secrets=."
+            )
+        if not secret.service.host:
+            raise TypeError(
+                f"{declared} goes to a sandbox. {secret.service.__name__} must declare "
+                "`host`, the one host that the sandbox can send the secret to. Set `host` on "
+                f"{secret.service.__name__}."
+            )
+        if secret.service.secret_kind != SecretKind.STATIC:
+            raise TypeError(
+                f"{declared} belongs to an App key, which issues tokens. No sandbox holds "
+                "it. Remove it from secrets=."
+            )
+
+
+async def _get_card_entries(
+    secrets: "tuple[ServiceField, ...]",
+) -> tuple[list[SecretRef], dict[str, str]]:
+    """What a box gets for the service secrets of one call: the entry of each secret, and
+    each fact of its card as the variable ``<SLUG>_<FIELD>``. A fact is a field of the card
+    that is not a secret. ``ServiceNotConnectedError`` when a card does not hold the
+    secret."""
+    refs = []
+    env = {}
+    # A box holds one entry under a name, so a secret that is named twice is one entry.
+    for secret in dict.fromkeys(secrets):
+        service = secret.service
+        card = await service.get()
+        if secret.name not in card.secrets:
+            raise ServiceNotConnectedError(
+                service.slug,
+                f"The card of {service.slug} has no '{secret.name}'. Enter it in Settings → "
+                "Connections → Services.",
+            )
+        refs.append(SecretRef(name=secret.secret_name, secret_id=card.id, host=service.host))
+        for name, fact in vars(service.fields).items():
+            if not fact.is_secret and name in card.identity:
+                env[f"{service.slug}_{name}".upper()] = str(card.identity[name])
+    return refs, env
+
+
 class Workflow:
     kind: ClassVar[str] = ""
     # The app that declares this workflow. It is class identity. Druks resolves it from the
     # package registrations of the loader at definition time. It namespaces ``kind``. No
-    # run supplies it or stores it.
+    # run supplies it or stores it. The workflow of a Workflow file declares it empty: it
+    # belongs to the installation, and its kind is the name of the file.
     app: ClassVar[str] = ""
     # What this workflow's runs are about, written ``subject = WorkItem`` on the
     # subclass. None for a workflow about nothing, which declares no subject.
@@ -1073,6 +1178,10 @@ class Workflow:
     # The declared input model of the resolved body, or None for a run with no input. Each
     # instance validates it again from the wire.
     _run_input_model: ClassVar[type[BaseModel] | None] = None
+    # True puts the runs of each subject in a line: one run goes, and a newer start waits
+    # behind it and replaces the run that waited, unless one of them waits its turn. The
+    # loader sets it for a workflow of a file with a record.
+    _runs_wait_in_line: ClassVar[bool] = False
 
     class Settings(BaseModel):
         # The settings that an operator tunes. A workflow overrides this inner class to
@@ -1081,22 +1190,26 @@ class Workflow:
 
     def __init_subclass__(cls, **kwargs) -> None:
         super().__init_subclass__(**kwargs)
-        try:
-            app = get_app_by_module(cls.__module__)
-        except LookupError:
-            raise WorkflowError(
-                f"{cls.__module__} declares workflow {cls.__name__} outside every "
-                "app package. Declare it in a module of the app's package. Import that "
-                "module after the App class."
-            ) from None
-        cls.app = app.name
-        local_kind = cls.__dict__.get("kind") or snake_name(cls.__name__)
-        if "." in local_kind:
-            raise WorkflowError(
-                f"{cls.__name__}.kind {local_kind!r} must be a local name. The app "
-                "that declares it supplies the namespace. Remove the namespace from the kind."
-            )
-        cls.kind = f"{cls.app}.{local_kind}"
+        if "app" in cls.__dict__:
+            registry = workflow_registry
+        else:
+            try:
+                app = get_app_by_module(cls.__module__)
+            except LookupError:
+                raise WorkflowError(
+                    f"{cls.__module__} declares workflow {cls.__name__} outside every "
+                    "app package. Declare it in a module of the app's package. Import that "
+                    "module after the App class."
+                ) from None
+            cls.app = app.name
+            local_kind = cls.__dict__.get("kind") or snake_name(cls.__name__)
+            if "." in local_kind:
+                raise WorkflowError(
+                    f"{cls.__name__}.kind {local_kind!r} must be a local name. The app that "
+                    "declares it supplies the namespace. Remove the namespace from the kind."
+                )
+            cls.kind = f"{cls.app}.{local_kind}"
+            registry = app.workflows
         if (sandbox := cls.sandbox) and (sandbox.cpu or sandbox.memory_gb):
             raise WorkflowError(
                 f"{cls.__name__}.sandbox sets cpu or memory_gb. The box of an agent has the "
@@ -1124,12 +1237,15 @@ class Workflow:
                 "Declare the field on the app Settings."
             )
         cls._body_method = _resolve_body_method(cls)
-        # This runs before _wrap_steps, because the wrapper signature of run() is (*args, **kwargs).
-        cls._run_input_model = _input_model_from_signature(
-            getattr(cls, cls._body_method),
-            owner=f"{cls.__name__}.{cls._body_method}()",
-            model_name=f"{cls.__name__}Input",
-        )
+        # A workflow of a manifest file brings its input model. Its body has no signature
+        # to read. This runs before _wrap_steps, because the wrapper signature of run() is
+        # (*args, **kwargs).
+        if "_run_input_model" not in cls.__dict__:
+            cls._run_input_model = _input_model_from_signature(
+                getattr(cls, cls._body_method),
+                owner=f"{cls.__name__}.{cls._body_method}()",
+                model_name=f"{cls.__name__}Input",
+            )
         if cls._run_input_model:
             reserved_names = {"account_id", "subject"} & set(cls._run_input_model.model_fields)
             if reserved_names:
@@ -1158,7 +1274,7 @@ class Workflow:
             cls.dispatch = _bind_dispatch(vars(cls)["dispatch"])
         _wrap_steps(cls)
         _register_entry(cls)
-        app.workflows.register(cls)
+        registry.register(cls)
 
     def __init__(self) -> None:
         self._workflow_id: str = ""
@@ -1278,10 +1394,10 @@ class Workflow:
 
     async def _get_approver(self, username: str) -> str:
         """The approver of an ask: the username, as the account spells it. The account must
-        be able to use the workflow's app, because no other account can answer."""
+        be able to use the workflow, because no other account can answer."""
         async with step_session() as session:
             account = await Account.get(session, username=username)
-            if await account.can_use_app(get_app(self.app)):
+            if await account.can_use_workflow(type(self)):
                 return account.username
             raise PermissionDenied(
                 f"The approver {account.username} cannot use the app {self.app}. Add the "
@@ -1338,6 +1454,7 @@ class Workflow:
         workspace: Workspace,
         secrets: dict[str, Secret],
         secrets_hash: str,
+        env: dict[str, str],
     ) -> AsyncIterator[Workspace]:
         # A warm run attaches the VM that the run holds. The rest get a fresh ephemeral VM.
         # Either way, the workspace reads before the box and gets the VM for this call only.
@@ -1362,11 +1479,10 @@ class Workflow:
             else:
                 template = None
                 provider = None
-                env = None
                 if self.sandbox:
                     template = await get_template_id(self.sandbox)
                     provider = self.sandbox.provider
-                    env = self.sandbox.env or None
+                    env = {**self.sandbox.env, **env}
                     await set_run_phase("provisioning_vm")
                 # A box that fetches gets its own identity. The key names that identity. A
                 # replay then finds the box through the identity.
@@ -1389,7 +1505,7 @@ class Workflow:
                     template=template,
                     identity=identity,
                     lease_seconds=WORKFLOW_HOST_LEASE_SECONDS,
-                    env=env,
+                    env=env or None,
                 )
             await session.commit()
             try:
@@ -1407,14 +1523,23 @@ class Workflow:
                 raise
 
     async def exec(
-        self, command: list[str], *, timeout: float = 600.0
+        self,
+        command: list[str],
+        *,
+        timeout: float = 600.0,
+        stdin: str = "",
+        secrets: "tuple[ServiceField, ...]" = (),
     ) -> subprocess.CompletedProcess[str]:
         """Run one command in a VM of this workflow's workspace, then release the VM.
         The VM comes from the workflow's sandbox template and holds the workspace's
-        secrets. Call it from ``run()`` or inside a ``@step``."""
+        secrets. It also holds ``secrets``, the service secrets of this call, such as
+        ``(Acme.fields.api_key,)``, and each fact of their cards as a variable. The
+        command reads ``stdin`` to its end. Call it from ``run()`` or inside a ``@step``."""
+        _check_secrets(secrets)
         async with step_session():
             subject = await self.subject
-            refs = await self.workspace_class.get_secret_refs(subject)
+            service_refs, env = await _get_card_entries(secrets)
+            refs = [*service_refs, *(await self.workspace_class.get_secret_refs(subject))]
             workspace = self.workspace_class(subject)
         digest = hashlib.sha256(json.dumps([ref.secret_id for ref in refs]).encode()).hexdigest()
         async with self._workspace(
@@ -1424,10 +1549,13 @@ class Workflow:
             workspace=workspace,
             secrets={},
             secrets_hash=digest,
+            env=env,
         ) as workspace:
-            return await workspace.exec(command, timeout=timeout)
+            return await workspace.exec(command, timeout=timeout, stdin=stdin)
 
-    async def _lease_host(self, config: AgentConfig, refs: list[SecretRef]) -> str | None:
+    async def _lease_host(
+        self, config: AgentConfig, refs: list[SecretRef], env: dict[str, str]
+    ) -> str | None:
         # The warm VM. Druks provisions it once for each segment. Git carries the state.
         # Only the host id then matters across steps. A VM held across steps never
         # conflicts with replay.
@@ -1453,11 +1581,10 @@ class Workflow:
                 if not self._host:
                     template = None
                     provider = None
-                    env = None
                     if self.sandbox:
                         template = await get_template_id(self.sandbox)
                         provider = self.sandbox.provider
-                        env = self.sandbox.env or None
+                        env = {**self.sandbox.env, **env}
                         await set_run_phase("provisioning_vm")
                     # The key names the pasted key that the VM holds. A replay then finds
                     # its VM. A box that fetches gets its own identity. The key names that
@@ -1483,7 +1610,7 @@ class Workflow:
                         template=template,
                         identity=identity,
                         lease_seconds=WORKFLOW_HOST_LEASE_SECONDS,
-                        env=env,
+                        env=env or None,
                     )
                     self._host_secrets_hash = config.secrets_hash
             return self._host.id
@@ -1592,16 +1719,16 @@ class Workflow:
 
     @classmethod
     async def cancel(cls, subject: Subject | StoredSubject, *, failure: str | None = None) -> None:
+        """Cancel each live run of this workflow on ``subject``."""
         cls._validate_subject(subject)
         async with bound_session() as session:
-            run = await Run.get_latest_for_subject(
-                session,
-                subject_type=subject.subject_type,
-                subject_id=str(subject.id),
-                kind=cls.kind,
-            )
-            if run and run.is_active:
-                await run.cancel(failure=failure)
+            # Newest first: the waiting run ends before the cancel of the going run frees
+            # the line for it.
+            for run in await Run.list_for_subject(
+                session, subject.subject_type, str(subject.id), kind=cls.kind
+            ):
+                if run.is_active:
+                    await run.cancel(failure=failure)
 
     @classmethod
     async def answer(
@@ -1635,19 +1762,18 @@ class Workflow:
 
     @classmethod
     async def _get_run_account(cls, session: AsyncSession, account_id: str | None) -> Account:
-        """The account that a new run starts as. It must be able to use the workflow's app.
+        """The account that a new run starts as. It must be able to use the workflow.
         During a webhook delivery that names a person, the run starts as that person's account,
         also when the caller passes another ``account_id``."""
-        app = get_app(cls.app)
         if actor := current_actor.get():
             if owner_id := await VaultSecret.get_owner_id(
                 session, authority=actor.authority, subject=actor.user_id
             ):
                 account_id = owner_id
-            elif await Team.exists_for_app(session, app):
+            elif cls.app and await Team.exists_for_app(session, get_app(cls.app)):
                 # A person with no account is on no team.
                 raise PermissionDenied(
-                    f"A person with no account cannot use the app {app.name}. Sign in to "
+                    f"A person with no account cannot use the app {cls.app}. Sign in to "
                     "Druks first. Then ask an admin to add the account to a team that lists "
                     "the app."
                 )
@@ -1655,39 +1781,61 @@ class Workflow:
         if DBOS.workflow_id:
             # A replay runs the caller's body again. The step keeps the first answer. A later
             # change to a team then cannot refuse a run that started.
-            can_use_app = await DBOS.run_step_async(
-                StepOptions(name=f"{cls.kind}.can_use_app"), account.can_use_app, app
+            can_use_workflow = await DBOS.run_step_async(
+                StepOptions(name=f"{cls.kind}.can_use_app"), account.can_use_workflow, cls
             )
         else:
-            can_use_app = await account.can_use_app(app)
-        if can_use_app:
+            can_use_workflow = await account.can_use_workflow(cls)
+        if can_use_workflow:
             return account
         raise PermissionDenied(
-            f"{account.username} cannot use the app {app.name}. Ask an admin to add "
+            f"{account.username} cannot use the app {cls.app}. Ask an admin to add "
             f"{account.username} to a team that lists the app."
         )
 
     @classmethod
     async def start(
         cls,
+        inputs: Mapping[str, object] | None = None,
+        /,
         *,
         subject: Subject | StoredSubject | None,
         account_id: str | None = None,
+        waits_its_turn: bool = False,
         **input_,
     ) -> str:
         """Start a run of the workflow and return the id of the run to follow. A subject
-        has at most one active run of a workflow. For a subject with a live run, start()
-        returns that run. The run enters the shared queue, where any launched worker can run it.
+        has at most one active run of a workflow, and a start on a subject with a live run
+        returns that run. A workflow whose runs wait in line returns a new run instead: it
+        waits behind the going run of the subject and replaces the run that waited. With
+        ``waits_its_turn``, it replaces no run, and no later start replaces it. A start
+        inside a run records that run as the cause of the new run, ``Run.caused_by``.
+
+        In a ``@step``, the run enters the queue through the session that the step
+        holds, and only when that session is one transaction: the run starts when the
+        transaction commits, and a rollback starts nothing. A step whose operations each
+        commit on their own would start the run again on a retry, so there start()
+        raises.
 
         The input must match the body's signature. A bad shape fails here. ``subject`` has
-        no default. Pass ``subject=None`` for a run with no subject."""
-        if _in_step.get():
+        no default. Pass ``subject=None`` for a run with no subject. ``inputs`` gives the
+        input as one mapping in place of keyword arguments, so that an input of a manifest
+        file can take any name, also ``subject``."""
+        if inputs and input_:
             raise WorkflowError(
-                "start() cannot run inside a @step, because DBOS starts a run only from a "
-                "workflow body. Call it there."
+                "start() takes the input as one mapping or as keyword arguments. Pass one of them."
             )
+        input_ = inputs or input_
         cls._validate_subject(subject)
         async with bound_session() as session:
+            # atomic() reads the same flag. Outside one transaction the enqueue commits
+            # before DBOS records the step, and a retried step mints a new run id.
+            if _in_step.get() and not session.info.get("atomic", True):
+                raise WorkflowError(
+                    "start() cannot run inside a @step whose operations each commit on their "
+                    "own, because a retried step starts the run again. Call it in the "
+                    "workflow body."
+                )
             account = await cls._get_run_account(session, account_id or current_account_id.get())
             account_id = account.id
             arguments = {}
@@ -1714,14 +1862,21 @@ class Workflow:
                 "workflow_id": workflow_id,
             }
             if subject:
-                # A subject has at most one active run of each workflow kind. The
-                # deduplication of the DBOS queue enforces this rule. The enqueue claims the
-                # slot atomically.
-                #
-                # The workflow holds it while it is enqueued or pending. A parked run
-                # keeps it. DBOS frees it at the terminal outcome, also when DBOS stops the
-                # recovery of a dead workflow. Runs with no subject have no limit.
-                options["deduplication_id"] = f"{cls.kind}:{subject.subject_type}:{subject.id}"
+                key = f"{cls.kind}:{subject.subject_type}:{subject.id}"
+                if cls._runs_wait_in_line:
+                    # The queue runs one run of each key at a time, and a parked run holds
+                    # its key. DBOS refuses a deduplication id beside a partition key.
+                    options["queue_name"] = SUBJECT_RUN_QUEUE
+                    options["queue_partition_key"] = key
+                else:
+                    # A subject has at most one active run of each workflow kind. The
+                    # deduplication of the DBOS queue enforces this rule. The enqueue claims
+                    # the slot atomically.
+                    #
+                    # The workflow holds it while it is enqueued or pending. A parked run
+                    # keeps it. DBOS frees it at the terminal outcome, also when DBOS stops
+                    # the recovery of a dead workflow. Runs with no subject have no limit.
+                    options["deduplication_id"] = key
                 # Druks stamps the routing metadata as DBOS custom attributes, so that
                 # workflow_status itself answers "runs for this subject". The subject id is
                 # a string: the one shape that every reader compares.
@@ -1730,29 +1885,51 @@ class Workflow:
                     "subject_id": str(subject.id),
                     "subject_key": subject.key,
                 }
+            if cause := current_workflow.get(None):
+                # A start in a step gets no DBOS parent, so the run keeps its cause here. A
+                # retry is a DBOS fork, which copies the attributes.
+                options.setdefault("attributes", {})["caused_by"] = cause.workflow_id
+            if waits_its_turn and cls._runs_wait_in_line:
+                # Run.list_waiting_before leaves this run out. A retry is a DBOS fork, which
+                # copies the attributes, so a retry keeps its turn too.
+                options.setdefault("attributes", {})["waits_its_turn"] = True
             subject_record = subject.identity if subject else None
-            if DBOS.workflow_id:
-                # Inside a workflow, DBOS records the start as a child of the workflow. A
+            if DBOS.workflow_id and not _in_step.get():
+                # In a workflow body, DBOS records the start as a child of the workflow. A
                 # replay then finds the run. It does not start the run again.
-                deduplication = nullcontext()
-                if subject:
-                    deduplication = SetEnqueueOptions(
+                enqueue_options = nullcontext()
+                if cls._runs_wait_in_line:
+                    enqueue_options = SetEnqueueOptions(
+                        queue_partition_key=options["queue_partition_key"]
+                    )
+                elif subject:
+                    enqueue_options = SetEnqueueOptions(
                         deduplication_id=options["deduplication_id"],
                         duplication_policy="return-existing",
                     )
                 with (
                     SetWorkflowID(workflow_id),
                     SetWorkflowAttributes(options.get("attributes")),
-                    deduplication,
+                    enqueue_options,
                 ):
                     handle = await DBOS.enqueue_workflow_async(
-                        RUN_QUEUE, cls._entry, subject_record, arguments
+                        options["queue_name"], cls._entry, subject_record, arguments
                     )
                 run_id = handle.workflow_id
             else:
                 # Elsewhere the run enters the queue in the caller's transaction. A
-                # rollback then starts nothing.
+                # rollback then starts nothing. A @step is such a caller: DBOS starts a
+                # child only from a workflow body.
                 run_id = await enqueue_in_transaction(session, options, subject_record, arguments)
+            if cls._runs_wait_in_line and not waits_its_turn:
+                # The replace enters the queue with the start, so a rollback replaces
+                # nothing. Its id is that of the run, so a replay queues it once.
+                replace_options: EnqueueOptions = {
+                    "workflow_name": REPLACE_WAITING_WORKFLOW,
+                    "queue_name": TASK_QUEUE,
+                    "workflow_id": f"{REPLACE_WAITING_WORKFLOW}:{run_id}",
+                }
+                await enqueue_in_transaction(session, replace_options, run_id)
             if run_id != workflow_id:
                 # Another run holds the slot. That run is the live run of the subject.
                 return run_id
@@ -1792,6 +1969,16 @@ class Workflow:
             partial(cls.cancel, subject, failure=REPLACED_FAILURE),
         )
         return await cls.start(subject=subject, **input_)
+
+
+@DBOS.workflow(name=REPLACE_WAITING_WORKFLOW)
+async def replace_waiting(run_id: str) -> None:
+    """Cancel each run that still waits in the line of ``run_id`` and entered it before
+    that run. A run that DBOS started before this task read it goes on."""
+    # A rerun finds no run that it cancelled still waiting, so the body needs no step.
+    async with step_session() as session:
+        for run in await Run.list_waiting_before(session, run_id):
+            await run.cancel(failure=REPLACED_FAILURE)
 
 
 def _bind_dispatch(method: classmethod) -> classmethod:
@@ -1873,7 +2060,14 @@ def _bind_instance(
 async def _run_instance(cls: type[Workflow], subject: dict | None, input_: dict):
     async with step_session() as session:
         account = await Account.get_for_run(session, input_.get(_ACCOUNT_INPUT_KEY))
-    instance, run_kwargs = _bind_instance(cls, subject=subject, input_=input_, account=account)
+    try:
+        instance, run_kwargs = _bind_instance(cls, subject=subject, input_=input_, account=account)
+    except pydantic.ValidationError as error:
+        # start() checked this input, so only a workflow that changed after it refuses it.
+        reasons = "; ".join(f"{reason['loc'][0]}: {reason['msg']}" for reason in error.errors())
+        failure = INPUT_MISMATCH_FAILURE.format(reasons=reasons)
+        await _fail_replay(DBOS.workflow_id, subject=subject, failure=failure)
+        raise
     instance._workflow_id = DBOS.workflow_id  # type: ignore[assignment]
     # The workflow's span names the subject of the run, so that a trace store groups the
     # runs of a subject.
@@ -1978,6 +2172,8 @@ class Instruction:
     # The prompt template that ``run`` renders. It is None for an instruction that builds
     # its prompt inline and drives the harness itself, as planning does.
     prompt: str | None = None
+    # The prompt itself, for an instruction of a manifest file, which has no template file.
+    prompt_text: str | None = None
     # The declared run timeout in seconds. Each instruction can override it. None inherits
     # the harness default. How long a step can run is a fact about the task. The model
     # and the effort are the operator's, set in Settings.
@@ -1992,6 +2188,10 @@ class Instruction:
     # Each is a placeholder that the secrets proxy replaces with the secret at the host of
     # the service.
     secrets: "tuple[ServiceField, ...]" = ()
+    # The names of the skills that the call's sandbox holds, exactly. None gives each
+    # enabled skill that the workspace names, or the whole enabled catalog. An empty tuple
+    # gives no skill.
+    skills: tuple[str, ...] | None = None
     # The saved browser session that the call drives, with the client that Druks starts
     # beside Chrome for it. The call gets the ``browser`` MCP server beside the
     # servers that it has anyway.
@@ -2004,7 +2204,9 @@ class Instruction:
     allow_rig: bool = False
     # ``id`` is the instruction's durable key for the settings, the timeline, the registry
     # and the step name. It is ``<app>.<attribute>``, from the App that declares it.
-    # ``app`` is the name of that App. __set_name__ reads both from the class.
+    # ``app`` is the name of that App. __set_name__ reads both from the class. The loader
+    # gives an instruction of a Workflow file the id ``<file name>.<instruction>``, and
+    # no app.
     id: str = field(default="", init=False, compare=False)
     app: str = field(init=False, compare=False, default="")
     _after_agent: list[Callable[..., Awaitable[str | None]]] = field(
@@ -2012,6 +2214,11 @@ class Instruction:
     )
 
     def __post_init__(self) -> None:
+        if self.prompt and self.prompt_text:
+            raise TypeError(
+                "An instruction takes prompt=, the path of a template, or prompt_text=, the "
+                "prompt itself. Pass one of them."
+            )
         if self.browser and self.browser_client != BrowserClient.PINCHTAB:
             raise TypeError(
                 "An instruction with browser= needs browser_client=BrowserClient.PINCHTAB. "
@@ -2023,31 +2230,20 @@ class Instruction:
                 "Instruction(browser_client=...) needs browser=, the session that it drives. "
                 "Pass the session as browser=, or remove browser_client=."
             )
-        for secret in self.secrets:
-            declared = f"{secret.service.__name__}.fields.{secret.name}"
-            if not secret.is_secret:
-                raise TypeError(
-                    f"{declared} is not a secret field. No sandbox holds it. Remove it from "
-                    "secrets=."
-                )
-            if not secret.service.host:
-                raise TypeError(
-                    f"{declared} goes to a sandbox. {secret.service.__name__} must declare "
-                    "`host`, the one host that the sandbox can send the secret to. Set `host` on "
-                    f"{secret.service.__name__}."
-                )
-            if secret.service.secret_kind != SecretKind.STATIC:
-                raise TypeError(
-                    f"{declared} belongs to an App key, which issues tokens. No sandbox holds "
-                    "it. Remove it from secrets=."
-                )
+        _check_secrets(self.secrets)
 
     def __set_name__(self, owner: type, attribute: str) -> None:
         if self.id:  # The App already declares this instruction under another name.
             return
-        object.__setattr__(self, "id", f"{owner.name}.{attribute}")
-        object.__setattr__(self, "app", owner.name)
-        owner.instructions.register(self)
+        self.register(owner.instructions, f"{owner.name}.{attribute}", app=owner.name)
+
+    def register(self, registry: Registry, id: str, *, app: str = "") -> None:
+        """File the instruction in ``registry`` under ``id``. ``app`` is the name of the
+        App that holds it, and it is empty for an instruction of a Workflow file or of
+        a Step file."""
+        object.__setattr__(self, "id", id)
+        object.__setattr__(self, "app", app)
+        registry.register(self)
 
     @classmethod
     def get(cls, id: str) -> "Instruction":
@@ -2084,6 +2280,8 @@ class Instruction:
         *,
         contract: type[InstructionOutput] | None = None,
         agent_id: str | None = None,
+        step: str | None = None,
+        secrets: "tuple[ServiceField, ...]" = (),
         **context: object,
     ):
         """Run the instruction as a durable step in the current workflow. Return its parsed
@@ -2093,7 +2291,12 @@ class Instruction:
 
         ``contract`` overrides the output contract for this call, including schema
         generation and validation. ``agent_id`` runs the call as that saved agent: with
-        its instructions, its model, its billing, and only its skills."""
+        its instructions, its model, its billing, and only its skills. ``step`` names the
+        checkpoint of the call, ``<kind>.step.<step>``, so that two calls of one
+        instruction in a run are two checkpoints. With no ``step``, the checkpoint is
+        ``<kind>.agent.<id>``. ``secrets`` names the service secrets of this call. The
+        sandbox holds them beside the secrets that the instruction declares."""
+        _check_secrets(secrets)
         if not self.id:
             # A loose instruction belongs to no App. Its settings, its registry entry and the
             # record of its call then all key on nothing.
@@ -2103,6 +2306,15 @@ class Instruction:
             raise WorkflowError(
                 f"instruction {self.id!r} runs only inside a workflow. Call it from a workflow."
             )
+        if step and _in_step.get():
+            raise WorkflowError(
+                f"instruction {self.id!r} got step={step!r} inside a @step. The @step around "
+                "the call is its checkpoint. Remove step=, or call the instruction in the "
+                "workflow body."
+            )
+        checkpoint = f"{workflow.kind}.agent.{self.id}"
+        if step:
+            checkpoint = f"{workflow.kind}.step.{step}"
 
         async def _invoke(last_failure: str):
             with trace.get_tracer(__name__).start_as_current_span(
@@ -2115,6 +2327,7 @@ class Instruction:
                     contract=contract,
                     agent_id=agent_id,
                     last_failure=last_failure,
+                    secrets=secrets,
                     **context,
                 )
 
@@ -2145,7 +2358,7 @@ class Instruction:
         while True:
             try:
                 result = await DBOS.run_step_async(
-                    StepOptions(name=f"{workflow.kind}.agent.{self.id}"), _invoke, last_failure
+                    StepOptions(name=checkpoint), _invoke, last_failure
                 )
             except HarnessError as error:
                 last_failure = str(error)
@@ -2165,7 +2378,7 @@ class Instruction:
                     # Wait until the exhausted window of the provider resets. The latest usage
                     # scrape gives the time.
                     quota = await DBOS.run_step_async(
-                        StepOptions(name=f"{workflow.kind}.agent.{self.id}.retry_wait"),
+                        StepOptions(name=f"{checkpoint}.retry_wait"),
                         _quota_retry_wait,
                         self,
                         workflow.account_id,
@@ -2184,7 +2397,7 @@ class Instruction:
                         )
                     # A wait that a switch ends does not use the retry.
                     has_retried_quota = await self._wait_out_quota(
-                        workflow=workflow, quota=quota, agent_id=agent_id
+                        workflow=workflow, quota=quota, agent_id=agent_id, checkpoint=checkpoint
                     )
                     if workflow.conversation_id:
                         await _post_to_chat(
@@ -2210,9 +2423,12 @@ class Instruction:
                 workflow.journal.add(result)
                 return result
 
-    async def _wait_out_quota(self, workflow, quota: dict, agent_id: str | None) -> bool:
+    async def _wait_out_quota(
+        self, workflow, quota: dict, agent_id: str | None, checkpoint: str
+    ) -> bool:
         """Sleep until the quota resets. When the agent switches to another account,
-        model, or billing, return False early."""
+        model, or billing, return False early. ``checkpoint`` is the name of the
+        checkpoint of the call."""
         wait_seconds = quota["wait_seconds"]
         while wait_seconds > 0:
             if not await workflow.sleep(
@@ -2222,7 +2438,7 @@ class Instruction:
             # Every run that waits gets the wake. The step says how long this run still waits.
             # A replay then waits in the same way.
             wait_seconds = await DBOS.run_step_async(
-                StepOptions(name=f"{workflow.kind}.agent.{self.id}.wait_remaining"),
+                StepOptions(name=f"{checkpoint}.wait_remaining"),
                 _quota_wait_remaining,
                 self,
                 workflow.account_id,
@@ -2266,16 +2482,17 @@ class Instruction:
         contract: type[InstructionOutput] | None = None,
         agent_id: str | None = None,
         last_failure: str = "",
+        secrets: "tuple[ServiceField, ...]" = (),
         **context,
     ):
         """The raw execution: read what the call needs, provision or attach a host,
         run the harness, record the call. ``__call__`` makes the call durable and handles a
         call inside a step. Each read is a unit of work of its own. No connection then stays
         idle through the boot, the preparation, or the run."""
-        if not self.prompt:
+        if not (self.prompt or self.prompt_text):
             raise WorkflowError(
-                f"instruction {self.id!r} has no prompt template to render. Set its prompt= "
-                "to the path of the template."
+                f"instruction {self.id!r} has no prompt to render. Set its prompt= to the path "
+                "of a template, or its prompt_text= to the prompt itself."
             )
         contract = contract or self.contract
         workflow = current_workflow.get()
@@ -2368,17 +2585,14 @@ class Instruction:
                     if self.allow_rig:
                         mcp_servers = (*mcp_servers, server)
                     workflow._rig = rig
-                service_refs = []
-                for secret in self.secrets:
-                    # An optional service that is not connected gives the box no secrets.
-                    if secret.service.required or await secret.service.is_connected():
-                        service_refs.append(
-                            SecretRef(
-                                name=secret.secret_name,
-                                secret_id=(await secret.service.get()).id,
-                                host=secret.service.host,
-                            )
-                        )
+                # An optional service that is not connected gives the box no declared
+                # secret. A secret of the call always needs its card.
+                declared = [
+                    secret
+                    for secret in self.secrets
+                    if secret.service.required or await secret.service.is_connected()
+                ]
+                service_refs, env = await _get_card_entries((*declared, *secrets))
                 refs = [
                     *config.secret_refs,
                     *service_refs,
@@ -2399,7 +2613,10 @@ class Instruction:
                                 )
                 prompt_context = await workflow.get_prompt_context(**context)
                 # The override lookup reads the repository's credential from a row.
-                template = await get_template(self.prompt, repo=prompt_context.get("repo"))
+                if self.prompt_text:
+                    template = get_text_template(self.prompt_text)
+                else:
+                    template = await get_template(self.prompt, repo=prompt_context.get("repo"))
                 harness = config.harness_class(
                     model=config.model,
                     fast_mode=config.fast_mode,
@@ -2412,6 +2629,15 @@ class Instruction:
                     agent_instructions = agent.instructions
                     # An agent with no skills gets none, not the whole catalog.
                     skills = await agent.list_enabled_skills(session)
+                elif self.skills is not None:
+                    enabled = {skill.name for skill in await Skill.list_enabled(session)}
+                    if missing := [name for name in self.skills if name not in enabled]:
+                        raise FatalError(
+                            f"instruction {self.id!r} lists skills that are not added or are "
+                            f"disabled: {', '.join(missing)}. Add and enable each one in "
+                            "Settings → Skills."
+                        )
+                    skills = self.skills
                 else:
                     skills = [
                         skill.name
@@ -2430,7 +2656,7 @@ class Instruction:
             if self.browser or _in_after_agent.get():
                 scope = call_id
             else:
-                host_id = await workflow._lease_host(config, refs)
+                host_id = await workflow._lease_host(config, refs, env)
 
             # When the call has a host to run on, record it as RUNNING, so that the live step
             # shows while the agent runs. The id of the call names its transcript directory
@@ -2444,6 +2670,7 @@ class Instruction:
                 workspace=workspace,
                 secrets=config.secrets,
                 secrets_hash=config.secrets_hash,
+                env=env,
             ) as runner:
                 # The running call's box is this box when its identity found it again. This
                 # attempt then continues that call, under its id. It does not start a

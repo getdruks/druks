@@ -1,0 +1,83 @@
+apiVersion: druks/v1
+kind: App
+name: vendor_review
+description: Keeps the vendors that a team looks at and the plans that each one sells.
+records:
+  - name: Plan
+    fields:
+      - {name: code, type: slug, key: true}
+      - {name: summary, type: text}
+      - {name: tier, choices: [free, team, enterprise]}
+  - name: Vendor
+    description: A company whose plans the team compares.
+    fields:
+      - {name: repo, type: repository, key: true}
+      - {name: profile, type: markdown}
+      - {name: plans, type: Plan, many: true}
+      - {name: stage, choices: [new, watched, dropped], editable: true}
+  - name: Buyer
+    fields:
+      - {name: name, type: slug, key: true}
+      - {name: plans, type: Plan, many: true}
+instructions:
+  - name: discover
+    prompt: >-
+      Find the plans of {{ record.repo }}.
+      {% if workflow.answers %}The team answered: {{ workflow.answers }}{% endif %}
+    outputs:
+      - {name: questions, type: text, many: true}
+      - name: plans
+  - name: settings
+    prompt: "Judge each plan of {{ record.repo }} for {{ workflow.subject }}."
+    outputs:
+      - name: verdicts
+        many: true
+        fields:
+          - {name: plan_code, type: slug}
+          - {name: fit, choices: [good, poor]}
+          - {name: note, type: text, optional: true}
+      - {name: copy, type: markdown}
+workflows:
+  - name: research_vendor
+    record: Vendor
+    label: Research again
+    runs:
+      onRecordAdd: true
+      onDemand: true
+    inputs:
+      - {name: subject, type: text, maxLength: 5}
+      - {name: from, type: text, optional: true}
+      - {name: count, type: number, maximum: 5, optional: true, default: 3, help: How many plans to read.}
+      - name: brief
+        optional: true
+        fields:
+          - {name: goal, type: text}
+          - {name: deadline, type: time, optional: true}
+    outputs:
+      - name: profile
+    steps:
+      - {name: scout, instruction: discover}
+      - {name: clarify, ask: [questions]}
+      - {name: enrich, instruction: discover}
+      - {name: judge, instruction: settings}
+  - name: shortlist
+    record: Buyer
+    runs:
+      onDemand: true
+    steps:
+      - name: pick
+        secrets: [resend.api_key]
+        run: |
+          echo '{"plans": []}'
+        outputs:
+          - name: plans
+  - name: review_buyer
+    record: Buyer
+    outputs:
+      - name: plans
+    steps:
+      - name: read
+        run: |
+          echo '{"plans": []}'
+        outputs:
+          - name: plans

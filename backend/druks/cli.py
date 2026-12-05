@@ -16,11 +16,6 @@ def main() -> None:
     )
     makemigrations.add_argument("app", help="The installed app's name.")
     makemigrations.add_argument("-m", "--message", default="", help="Revision message (slug).")
-    check_app = subparsers.add_parser(
-        "check-app",
-        help="Load one installed app and check its contracts. Needs no database.",
-    )
-    check_app.add_argument("app", help="The installed app's name.")
     doctor_parser = subparsers.add_parser(
         "doctor",
         help=(
@@ -96,6 +91,34 @@ def main() -> None:
             "— keys /api/<name> and more."
         ),
     )
+    check_parser = subparsers.add_parser("check", help="Check a druks artifact.")
+    check_subparsers = check_parser.add_subparsers(dest="artifact", required=True)
+    manifest_parser = check_subparsers.add_parser(
+        "manifest",
+        help=(
+            "Check the shape, the names and the scripts of each manifest file: an App, "
+            "a Workflow, a Step, a Service or a Watcher. Needs no database."
+        ),
+    )
+    manifest_parser.add_argument("files", nargs="+", metavar="file", help="A manifest file.")
+    manifest_parser.add_argument(
+        "--installation",
+        metavar="dir",
+        help=(
+            "The folder of the installed manifest files. The check reads them "
+            "together with the given files."
+        ),
+    )
+    manifest_parser.add_argument(
+        "--no-lint",
+        action="store_true",
+        help="Do not lint the scripts with ruff and shellcheck. The check still parses them.",
+    )
+    app_parser = check_subparsers.add_parser(
+        "app",
+        help="Load one installed app and check its contracts. Needs no database.",
+    )
+    app_parser.add_argument("app", help="The installed app's name.")
     args = parser.parse_args()
 
     # Doctor must run before any shared setup that could itself crash
@@ -140,14 +163,38 @@ def main() -> None:
         return
 
     # An app's CI checks it with no configured install.
-    if args.command == "check-app":
+    if args.command == "check" and args.artifact == "app":
         from .apps.loader import load_app
 
         try:
             load_app(args.app).routers()
         except DruksError as error:
-            raise SystemExit(f"druks check-app: {error}") from error
+            raise SystemExit(f"druks check app: {error}") from error
         print(f"{args.app}: ok")
+        return
+
+    # An author checks a manifest file with no configured install.
+    if args.command == "check" and args.artifact == "manifest":
+        from pathlib import Path
+
+        from .apps.loader import discover_apps, register_enabled_apps
+        from .manifests.check import check_manifests
+        from .manifests.exceptions import ManifestError
+
+        # A file names the services and the events of the apps that the installation
+        # enables, as the start reads them.
+        register_enabled_apps(druks.settings.list_disabled_apps())
+        discover_apps()
+        try:
+            check_manifests(
+                [Path(file) for file in args.files],
+                installation=Path(args.installation) if args.installation else None,
+                lint=not args.no_lint,
+            )
+        except ManifestError as error:
+            raise SystemExit(f"druks check manifest:\n{error}") from error
+        for file in args.files:
+            print(f"{file}: ok")
         return
 
     settings = druks.settings.load_settings()

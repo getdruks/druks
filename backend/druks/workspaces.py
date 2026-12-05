@@ -112,11 +112,15 @@ class Workspace:
             for secret in await cls.get_secrets(subject)
         ]
 
-    async def exec(self, command: list[str], *, timeout: float) -> subprocess.CompletedProcess[str]:
-        """Run the command in the workspace's working directory."""
-        return await self.host.exec(
-            command, cwd=get_work_root(self.host.ssh_username), timeout=timeout
-        )
+    async def exec(
+        self, command: list[str], *, timeout: float, stdin: str = ""
+    ) -> subprocess.CompletedProcess[str]:
+        """Run the command in the workspace's working directory. The command reads
+        ``stdin`` to its end."""
+        work_root = get_work_root(self.host.ssh_username)
+        # A new box has no working directory. The agent path makes it the same way.
+        await self.host.exec(["mkdir", "-p", work_root], timeout=10.0)
+        return await self.host.exec(command, cwd=work_root, timeout=timeout, stdin=stdin)
 
     async def run_agent(
         self,
@@ -323,9 +327,11 @@ class RepoWorkspace(Workspace):
         await self.clone()
         await self.set_git_identity()
 
-    async def exec(self, command: list[str], *, timeout: float) -> subprocess.CompletedProcess[str]:
+    async def exec(
+        self, command: list[str], *, timeout: float, stdin: str = ""
+    ) -> subprocess.CompletedProcess[str]:
         await self.clone()
-        return await self.host.exec(command, cwd=self.repo_path, timeout=timeout)
+        return await self.host.exec(command, cwd=self.repo_path, timeout=timeout, stdin=stdin)
 
     async def get_diff(self, *, binary: bool = False) -> str:
         """The checkout's changes since it diverged from the default branch, untracked files

@@ -86,7 +86,8 @@ package use underscores. Its `pyproject.toml` contains:
 night_watch = "druks_night_watch.app:NightWatch"
 ```
 
-The app name must match `[a-z][a-z0-9_]*`. The command also accepts the
+The app name must match `[a-z][a-z0-9_]*`, and it cannot be `workflows`: Druks
+serves `/api/workflows` itself. The command also accepts the
 hyphenated spelling and converts it. The name becomes the API namespace, the table
 prefix, the suffix of the migration version table, and the settings namespace. The install of
 the distribution is the registration:
@@ -202,6 +203,19 @@ either. Decorate its operations that have side effects instead.
 An instruction that
 the orchestration body calls directly gets its own step. An instruction that a
 `@step` or `run()` calls shares the checkpoint of that caller.
+
+The checkpoint of a call in the body is `<kind>.agent.<instruction id>`. When
+the body calls one instruction more than once, give each call a `step`:
+
+```python
+found = await Vendors.discover(step="scout", record=record)
+more = await Vendors.discover(step="enrich", record=record)
+```
+
+The checkpoint of each call is then `<kind>.step.<step>`. `step` is not a
+value of the prompt. A later call of one instruction in a run still goes on in
+the agent session of the call before it. Druks refuses `step=` on a call inside
+a `@step` or `run()`, because that caller is the checkpoint.
 
 ### Declare the sandbox environment
 
@@ -696,9 +710,19 @@ It also refuses a field of a service with no `host`, or of a service that
 declares `jwt`. If a service with `required = False` is not connected, the
 sandbox gets no variable for it. The prompt must handle that case.
 
-A workflow that sets `steps_reuse_sandbox = True` binds the secrets of the call
-that creates the sandbox. Give the instructions of such a workflow the same
-`secrets`.
+A call takes more secrets for that call alone, as
+`await NightWatch.write_report(secrets=(Acme.fields.api_key,))`. The sandbox
+holds them beside the secrets that the instruction lists. A secret of a call
+always needs its card: if the card does not hold the secret, the call fails
+before its sandbox starts, also for a service with `required = False`.
+
+The sandbox also gets each fact of the card of a listed secret as a variable. A
+fact is a field of the card that is not a secret. Its variable has the same
+form, such as `ACME_ACCOUNT_ID` for the field `account_id`.
+
+A workflow that sets `steps_reuse_sandbox = True` binds the secrets and the
+facts of the call that creates the sandbox. Give the instructions of such a
+workflow the same `secrets`.
 
 For a credential that depends on the subject, such as one account's connection,
 override [`get_secrets(subject)`](#customize-the-workspace) on the workspace.
@@ -710,6 +734,34 @@ with no sign-in gets no variable.
 
 Do not ask the framework to infer domain side effects from agent prose.
 The prompt or a subsequent explicit step owns those actions.
+
+### Give an instruction its skills
+
+An instruction that needs skills lists them by name. An admin adds skills in
+**Settings → Skills**:
+
+```python
+class NightWatch(App):
+    name = "night_watch"
+
+    audit_site = Instruction(
+        prompt="night_watch/audit_site.md",
+        contract=AuditOutput,
+        skills=("seo-audit",),
+    )
+```
+
+The sandbox of each `audit_site` call holds exactly the listed skills. It does
+not hold the skills that the workspace names with `get_skills(subject)`. An
+empty tuple gives the call no skill. An instruction that sets no `skills` gets
+each enabled skill that the workspace names, or each enabled skill when the
+workspace names none. A skill that an admin enables later then reaches the
+call.
+
+If a listed skill is not added, or is disabled, the call fails before its box
+starts. The failure names each such skill. `druks doctor` names each
+instruction that lists a skill that is not added. A call that runs as a saved
+agent gets the skills of the agent.
 
 ### Give an agent one more turn
 
@@ -966,7 +1018,8 @@ those. A request then cannot select another repo or identity.
 A workspace defines the box from the subject alone, before the box
 exists. It does so through `get_secrets(subject)`, `get_mcp_servers(subject)`,
 and `get_skills(subject)`. `get_skills(subject)` names the skills that the box
-gets beside the enabled catalog.
+gets beside the enabled catalog. An instruction that
+[lists its skills](#give-an-instruction-its-skills) does not get them.
 
 `prepare()` readies the box when the box runs:
 read rows, call a service, upload a file, write a wrapper, run a command on
@@ -1073,6 +1126,22 @@ class Lint(Workflow):
 ```
 
 The result is a `subprocess.CompletedProcess`: `returncode`, `stdout`, and `stderr`.
+
+`stdin` gives the command a text, which the command reads to its end:
+
+```python
+result = await self.exec(["python3", "tally.py"], stdin=json.dumps({"rows": rows}))
+```
+
+With no `stdin`, the command reads an empty input.
+
+`secrets` gives the VM service secrets for this command, beside the secrets of
+the workspace. The VM gets them, and the facts of their cards, as
+[an instruction does](#give-an-instruction-a-service-secret):
+
+```python
+result = await self.exec(["./deploy.sh"], secrets=(Cloudflare.fields.api_token,))
+```
 
 Keep durable state outside the VM. A workflow can set
 `steps_reuse_sandbox = True` to retain one host across a segment. Druks releases
@@ -1615,7 +1684,8 @@ without a subject passes `subject=None`.
 
 When the subject is a row that you keep, list, edit, and show fields from,
 subclass `StoredSubject` instead of `Model`. The class name is the subject type:
-`Repository` becomes `repository`.
+`Repository` becomes `repository`. A class that sets `subject_type` in its body
+keeps that name instead.
 
 ```python
 from druks.db import StoredSubject
@@ -1807,13 +1877,13 @@ domain-neutral signal rather than contain workflow policy:
 ```python
 from fastapi.responses import JSONResponse
 
-from druks.signals import publish
 from druks.webhooks import Webhook, verify_hmac_sha256
 
 
 class NightWatchWebhook(Webhook):
     provider = "night_watch"
     category = "events"
+    events = {"report.approved": ["report_id", "approver"]}
 
     async def request_is_authentic(self) -> bool:
         verify_hmac_sha256(
@@ -1827,9 +1897,21 @@ class NightWatchWebhook(Webhook):
         return self.data["type"].replace(".", "_")
 
     async def on_report_approved(self) -> JSONResponse:
-        await publish("report.approved", payload=self.data)
+        await self.publish(
+            "report.approved",
+            report_id=self.data["report"]["id"],
+            payload={"approver": self.data["approver"]},
+        )
         return JSONResponse({"accepted": True})
 ```
+
+Declare each event that the webhook publishes in `events`, with the names of its
+fields. A field is a name that the webhook passes to `self.publish`, or a key of
+`payload`. `self.publish` raises for an event that `events` does not hold, and for
+an event whose fields are not the declared ones.
+[`druks check manifest`](#check-a-manifest-file) reads the declared events to check
+each `onEvent` of a manifest file, and each published event starts the workflows of
+the files that name it ([A start by an event](#a-start-by-an-event)).
 
 A delivery that is a person's request, such as a ticket's status change, names
 that person. Override `get_actor_id()` to return the provider's id for the person.
@@ -2054,8 +2136,8 @@ uv run druks makemigrations night_watch -m "add reports"
 uv run druks init-db
 ```
 
-Druks scopes autogeneration to the table prefix. It names the revisions
-`night_watch_0001`, `night_watch_0002`, and so on. It writes the version to
+Druks scopes autogeneration to the tables that the app's package declares. It names
+the revisions `night_watch_0001`, `night_watch_0002`, and so on. It writes the version to
 `alembic_version_night_watch`. Never write a revision manually. The one change
 that Alembic does not detect is a new member of an enum. That change needs one
 `drop_constraint` and one `create_check_constraint`.
@@ -2774,13 +2856,13 @@ fixtures directly without a `conftest.py` or `pytest_plugins` declaration:
 The fixtures are not autouse. A test that requests `druks_client` also gets
 `druks_db`. A test accesses Redis only if it requests `druks_redis`.
 
-`druks check-app` loads one installed app and checks its subjects, pages,
+`druks check app` loads one installed app and checks its subjects, pages,
 operations, and routers. It needs no database and no configured install. An
 app's CI can run it. It exits non-zero on the first contract that the app
 does not obey:
 
 ```bash
-druks check-app field_notes
+druks check app field_notes
 ```
 
 Run a workflow's body against a subject with no durable engine. The run has no
@@ -2836,6 +2918,1248 @@ On that database, the plugin creates `citext` and imports installed app models.
 It runs SQLAlchemy `create_all`. It builds the DBOS system tables through DBOS
 database migrations. It does not reset or drop a schema. It rolls back each test
 write through `druks_db`. `druks_redis` runs `FLUSHDB` on the test index.
+
+## Check a manifest file
+
+A manifest is one YAML file that declares an App, a Workflow, a Step, a Service
+or a Watcher. `druks check manifest` checks the shape of each file that it
+gets, then the names in the files, and then the scripts. It needs no database
+and no configured install.
+
+```bash
+druks check manifest site-builder.yaml wrangler-deploy-repo.yaml
+```
+
+The check reads the files as one installation. `--installation <dir>` adds
+every `*.yaml` file of that folder, which holds the files that are installed.
+A file that you give replaces the file of the folder with the same file name.
+
+```bash
+druks check manifest site-builder.yaml --installation manifests/
+```
+
+When the check refuses nothing, the command prints `ok` for each file.
+Otherwise it prints every refusal of every file and exits non-zero. A refusal
+names the file, the key when the refusal has one, and the reason:
+
+```text
+druks check manifest:
+site-builder.yaml: records.0.fields.1.name: A field cannot take the name 'status'. Druks keeps the names id, key, status, created_at and updated_at for its own values of a record. Give the field another name.
+```
+
+First the check decides what one file can decide by itself:
+
+- `apiVersion` is `druks/v1`, and `kind` is `App`, `Workflow`, `Step`,
+  `Service` or `Watcher`.
+- Keys are camelCase. The check refuses a key that the format does not have,
+  and a key that one part of the file has twice.
+- The check converts no value. It refuses `key: "yes"`, because `key` takes
+  `true` or `false`.
+- A type is `text`, `markdown`, `number`, `boolean`, `time`, `slug`,
+  `repository` or a name. A field of a record has a `type` or `choices`. A
+  field with `choices` and no `type` holds text.
+- No field of a record is named `status`. A record has at most one
+  `repository` field. A field of a record has no `optional`.
+- A record has at most one field with `key: true`. A `key` field has no
+  `many`, because a key holds one value.
+- The `name` of a record is letters, digits and underscores, and it starts
+  with a letter, such as `PeerRepo`. A record does not take the name of a
+  type, such as `text`.
+- `maxLength` is 1 or more, and `maxItems` is 0 or more.
+- A name is in its list once. No two fields of a record have one name, and no
+  two inputs, no two outputs and no two `fields` of an input or an output.
+- A step has exactly one of `run`, `instruction`, `ask` and `uses`, or none
+  of them when each of its outputs has a `value`. `shell` needs `run`. A step
+  with `ask` or `uses` has no `outputs`.
+- Each output of a step with `instruction` has a `value`. The agent answers
+  only the outputs of the instruction.
+- An instruction has a `prompt`, or `skills` and no `prompt`.
+- `label` on a workflow needs `onDemand`. `onRecordAdd` needs a workflow with a
+  `record`.
+- A Workflow file has no record, so it has no `onRecordAdd` and no `ask`
+  step. An `ask` step shows its question on a record, so the check also
+  refuses one in a workflow of an App file with no `record`.
+- A Workflow file has no `onSchedule`. It belongs to no app, so its runs
+  would start as the default account for each person, and no screen lists or
+  pauses its schedule. Move the workflow into an App file.
+- The `name` of a Step, Workflow or Watcher file is at least three lowercase
+  words with hyphens between them, such as `wrangler-deploy-repo`. The `name`
+  of a Service file is a slug, such as `resend`. The `name` of an App file is
+  a slug too, such as `peer_tracker`.
+- A Service file has at least one secret. The `name` of a secret is a slug,
+  such as `api_key`, and is in the file once. The check refuses a name that a
+  pydantic model cannot take as a field, such as `model_dump`.
+- The `name` of an instruction, of a workflow of an App file, of a field of a
+  record, of an input and of an output is a slug, such as `compare_peer`.
+
+When each file has the right shape, the check resolves the names. A name that
+points to nothing is a refusal. The services that a name can point to are the
+services of the apps that the installation enables and the Service files.
+
+- A name is taken once in an installation, by one App, Workflow, Step, Service
+  or Watcher. A Service file cannot take the slug of a service of Druks.
+- A type that is a name is a record of the app or a service. A field typed
+  with a service holds one sign-in, so only a service that people sign in to
+  can type a field. A Service file cannot.
+- The `record` of a workflow and each entry of `onRecordChange` are records of
+  the app.
+- The `instruction` of a step is an instruction of the file. The `uses` of a
+  step is a Step file.
+- No input and no output of a Step file has only a name. Each workflow that
+  uses the file has its own record, so no field gives the type. The `default`
+  of an input fits its type. A Step file with a `prompt` has at most one
+  `markdown` output.
+- Each required input of the Step file of a `uses` step has the name of an
+  input of the workflow, a field of its record or an output of an earlier step.
+  An input is required when it has no `optional` and no `default`.
+- Each entry of `onWorkflowFinished` is a Workflow file or a workflow of the
+  same file. A workflow on a record names only workflows on the same record,
+  because Druks starts it on the row of the finished run.
+- A workflow that runs `onWorkflowFinished` requires no input that is no field
+  of its record, because a finished run can leave any value empty. Make the
+  input optional, and name it in `needs` when the workflow cannot run without
+  it.
+- The `watches` of a Watcher is a service.
+- A secret with a dot, such as `cloudflare.api_token`, is a secret field of
+  that service. A secret with no dot, such as `account`, is a field of the
+  record that is typed with a service. In a Step file, and in a workflow with
+  no record, it is such an input.
+- `needs` and `ask` name an input, a field of the record, an output of an
+  earlier step, `started_at` or `since`. `needs` on a workflow names no
+  output. A name can go through a field that is typed with a record:
+  `product.profile`.
+- Each value that `ask` names is a text, a markdown, rows, or a `many` text.
+  The check refuses each other type, `started_at` and `since`, and a name
+  through a `many` field.
+- A prompt and a `value` are templates. They read only `record`, `workflow`
+  and `workspace`. Each `workflow.<name>` in one is an input, an output of an
+  earlier step, `started_at` or `since`. After an `ask` step it can also be
+  `answers`. The `value` of an output of an instruction can also read each
+  output that its agent answers. Each `record.<name>` is a field of the record. The check also
+  refuses a template that does not parse. The prompt of an instruction can
+  read a value that only some of the steps that use it have. The check refuses
+  only a name that no such step gives, and a step that does not have the value
+  reads it as empty.
+- No step has the name of a value of its workflow: an input, an output or a
+  field of the record.
+- No `needs` and no `ask` of a step reads through more than one link:
+  `product.profile` and never `product.owner.name`.
+- No output of a workflow has a `value`. A step gives the value, and the
+  output of the workflow names it.
+- An output with only a name has the name of a field of the record, or of a
+  typed output that a step, its instruction or its Step file gives. An output
+  is typed when it has a `type`, `choices`, `fields` or a `value`.
+- An output of an instruction with only a name gets one type from all the
+  workflows that use the instruction. The check refuses the output when two
+  of them give it another `type`, `choices`, `many`, limit or `fields`. Give
+  such an output a `type`.
+- `onSchedule` is a cron of five fields, or the name of a `time` field of the
+  record. On a Watcher it is a cron of five fields.
+- Two workflows that run `onRecordAdd` on one record give an input of one name
+  the same type. An input with the name of a field takes the type of the
+  field.
+- A workflow that runs `onRecordAdd` does not require an input that holds rows
+  of a record, unless the input has the name of a field. The add takes no
+  rows, so no add can start that workflow. Make the input `optional`.
+- A workflow that runs `onRecordChange` has a `record`. Each entry of
+  `onRecordChange` is that record, or a record that it links to: it has a
+  field typed with the entry, or a `many` field that lists it. No change of
+  another record reaches a row of the workflow.
+- A workflow that runs `onRecordChange` or `onSchedule` does not require an
+  input that is no field of its record. A change, a tick and a start at a time
+  give no inputs, so none of them can start that workflow. Make the input
+  `optional`. The rule holds also for an input with a `default`, because a
+  `default` fills only the start action.
+- A workflow that runs `onRecordChange` or `onSchedule` has no name in `needs`
+  that reads an input that is no field of its record. A change, a tick and a
+  start at a time give no inputs, so the need is always empty, and none of them
+  starts the workflow. The rule holds also when the workflow runs `onDemand`. A
+  need on `started_at` or `since` stays.
+- A workflow on a record whose rows hold a sign-in has no cron in
+  `onSchedule`. A row holds a sign-in when a field of its record is typed with
+  a service, or when it lists rows that hold one. A tick starts its runs as the
+  default account, and a run on a sign-in must be the run of the person who
+  signed in.
+- An input with only a name has the name of a field of the record. An input
+  or an output does not take the name `started_at`, `since` or `answers`,
+  because Druks gives each run a value of that name. No input and output of a
+  workflow have one name.
+- No two instructions of an App file have one name, and no two of its
+  workflows. An instruction has at most one `markdown` output, because one
+  call keeps one document.
+- An instruction that no step uses gives each of its outputs a `type` or a
+  `value`, because no workflow gives the type. This holds in an App file and
+  in a Workflow file.
+- No workflows start each other with no end. A workflow starts each other
+  workflow that names its record in `onRecordChange`, and each workflow that
+  names it in `onWorkflowFinished`. The check refuses a circle of any length,
+  in one App file or between Workflow files, and names its workflows. It
+  shows one circle at a time. A workflow that names its own record in
+  `onRecordChange` is not a circle. Two workflows of one record that each
+  name that record are a circle, because each one starts the other. The check
+  does not see a start through `onEvent`.
+- Each `onEvent`, on a workflow or in the `saves` of a record, names an event
+  that exists. An event is one that a webhook of Druks declares in `events`, or
+  the `emits` of a Watcher file of the installation. A file follows a workflow
+  with `onWorkflowFinished`, not with an event.
+  `druks check manifest` loads the apps that the installation enables, as the
+  start does, so it knows the events of their webhooks.
+  Each filter names a field of its event. On a workflow with a record, and in
+  the `saves` of a record, the event has a field with the name of the `key`
+  field of the record.
+- A workflow, or the `saves` of a record, has no filter that asks for an event
+  that Druks drops: `author_is_bot: true`, `author_can_write: false` or
+  `is_fork: true`, with the value true or false. No such event starts a
+  workflow or saves a row. Another value, such as the text `"true"`, is a
+  filter like any other.
+- A record with `saves` has a `key` field, and the key is not `editable`. No
+  record lists it in a `many` field, and its rows hold no sign-in.
+- For each event of the `saves` of its record, a workflow that runs
+  `onRecordAdd` does not require an input that is no field of the record and
+  that the event does not have, and it has no name in `needs` that reads such
+  an input. That event can never start the workflow, and the record has no add
+  action that could give the input. When the workflow also runs
+  `onRecordChange`, `onSchedule` or `onWorkflowFinished`, the rule of that start
+  refuses the input instead.
+- For each event of its `onEvent`, a workflow does not require an input that is
+  no field of its record and that the event does not have, and it has no name in
+  `needs` that reads such an input. That event can never start the workflow.
+  When the workflow also runs `onRecordChange`, `onSchedule` or
+  `onWorkflowFinished`, the rule of that start refuses the input instead.
+- A `many` field that lists a record with no `key` field loses no rows. An
+  output of a step with the name of the field replaces all rows of that
+  record. The check then refuses a workflow that works on the listed record,
+  a field without `many` that has the listed record as its type, and an
+  `editable` field of the listed record. With no such output, the check
+  refuses a listed record that no workflow works on, because nothing writes
+  it. A listed record with a `key` field passes each
+  of these.
+- Two records can list one record. A listed row belongs to one row of one of
+  them. The check refuses a `many` field that lists the record that holds it.
+  It also refuses records that list each other in a circle of any length,
+  and names them.
+- A `key` field is not typed with a record, because a key is a value of the
+  row itself. A `key` field typed with a service is valid: the key of such a
+  record is a sign-in.
+- A field, an input or an output that links to one row of a record holds the
+  key of that row. The check refuses it when the record has no `key` field.
+- The `default` of an input fits the type, the choices and the limits of the
+  input. For an input named like a field, they are those of the field. A
+  number is not a text, such as `"3"`. A time is a text, such as
+  `"2026-12-02T10:00:00Z"`.
+- An app does not take the name `workflows`. Druks keeps that name for its
+  own routes.
+- A record does not take a reserved name: `transcripts`, `pages`, `uploads`
+  or `actions`, in any case. Druks keeps these names for its own routes of
+  each app. A record also does not take the name of a service, because a
+  field of that type holds one sign-in.
+- A field does not take the name `id`, `key`, `status`, `created_at` or
+  `updated_at`. Druks keeps these names for its own values of a record. `key`
+  is the name that Druks shows for a row on each screen, run and event, and
+  `status` is the state of the latest run of a row. A field takes each other
+  name, such as `session` or `peer_id`.
+- No two records of the installation have one name, in one App file or in
+  two. The check compares the names in snake case, so `PeerRepo` and
+  `peer_repo` are one name.
+- `python` names one installed top-level package, with no dot. The check
+  looks at the package and runs none of its code. It refuses a package with a
+  `services` module, because each service is its own package or a Service
+  file. It refuses a `models` module and a `migrations/` folder, because the
+  file makes the tables of the app. It refuses a `manifest` module, because
+  Druks makes that module.
+
+A `run` step, a Step file and a Watcher each hold a script in `run`. `shell`
+says whether it is `python` or `bash`. A script with no `shell` is bash.
+
+- The check refuses a script that does not parse. It parses Python with
+  `compile()` and bash with `bash -n`, on the machine that runs the check. The
+  refusal names the line of the script.
+- `druks check manifest` also lints each script that parses: Python with
+  `ruff check` and bash with `shellcheck`. A finding is a refusal, with the
+  line, the tool and the code of the finding. Both tools run with their
+  defaults. They read no configuration file.
+- The lint needs ruff for a Python script and shellcheck for a bash script.
+  When the tool is not installed, the command stops and names the tool to
+  install. `--no-lint` skips the lint. The check still parses each script.
+
+```bash
+druks check manifest site-builder.yaml --no-lint
+```
+
+```text
+druks check manifest:
+wrangler-deploy-repo.yaml: run: Line 3 is not bash: syntax error: unexpected end of file. Correct it.
+peer-tracker.yaml: workflows.0.steps.1.run: Line 1: ruff F401: `os` imported but unused
+```
+
+## Install an App file
+
+Put the App file in `<DRUKS_DATA_DIR>/manifests/`, run `druks init-db`, and
+restart Druks. Druks reads
+every `*.yaml` file of the folder when it starts, and makes one app for each
+App file. The app has the `name`, the `icon` and the `description` of the file.
+Druks makes nothing from a Step or Watcher file yet.
+
+A Workflow file belongs to the installation, not to an app. Druks makes its
+workflow with the kind of the file name, such as `osv-scan-dependencies`, and
+each of its instructions with the id `<file name>.<name>`. Every account can
+use the workflow and open its runs, agent calls and artifacts. No team rule of
+an app applies to it. Settings and the dashboard do not list them yet.
+
+A Workflow file that runs `onDemand` has one start action, and a Workflow file
+with no `onDemand` has none. The action is the route
+`POST /api/workflows/<file name>/start`. The tool is `start_<file name>`, with
+each hyphen as an underscore, such as `start_osv_scan_dependencies`. The text
+of the tool is the `description` of the file, or else "Start
+osv-scan-dependencies.", and then the names of the inputs. Each account that
+is signed in can call the route and sees the tool. The run starts as that
+account, with no record. The body, the `default` of an input, the `needs` and
+the answer are those of the start of a workflow of an App file with no
+record, which this section describes below.
+
+A Service file belongs to the installation too. Druks makes a service with the
+slug of its `name`, and with its `host` and its `description`:
+
+```yaml
+apiVersion: druks/v1
+kind: Service
+name: resend
+description: Sends the email of an app.
+host: api.resend.com
+secrets:
+  - name: api_key
+    label: API key
+    help: Create a key at resend.com/api-keys.
+```
+
+The service has a card on the Services page, with one secret field for each
+entry of `secrets`. The `label` is the title of the field, and the `help` is
+its help text. A file can also list `facts`, with the same three words. A fact
+is a text field of the card that is not a secret, such as the id of an
+account. A name is in one of the two lists only. An admin pastes the secrets
+on the card and saves them. Like a
+service of Druks, `[services.<slug>]` in druks.toml can turn it off. Until an
+admin connects it, `druks doctor` shows it as pending. A Service file has no
+sign-in, so no field can be typed with it.
+
+Druks makes one instruction for each instruction of the file, with the id
+`<app>.<name>`, the `prompt` and the `description`. A prompt reads a value
+that the call does not give as empty. An instruction with `skills` and no
+`prompt` gets one fixed prompt: follow the skills. Settings lists it with each
+other instruction. Its agent gets no plugins and no MCP servers. Its box holds
+exactly the skills that it lists, and no skill when it lists none. A skill that
+an admin enables later does not change it. If a listed skill is not added, or is
+disabled, the step fails before its box starts, and the failure names the
+skill. Installing a file adds no skill. The agent
+answers with one value for each output of the instruction that has no
+`value`, and Druks keeps the answer as plain JSON:
+
+| Output | Answer |
+| --- | --- |
+| `text`, `markdown`, `slug`, `repository` | Text, at most `maxLength` characters. With no `maxLength`, `text` holds 2,000 characters, `markdown` 64,000 and `repository` 140. |
+| `number` | A number from `minimum` to `maximum`. |
+| `boolean` | True or false. |
+| `time` | A time. A time with no offset is UTC. |
+| `choices` | One of the choices. |
+| A record, or a service | Text: the key of one row, or the id of one sign-in. |
+| `many` with a plain type | A list of at most `maxItems` values. |
+| `many` with a record | A list of rows. A row has each field of the record, and each field but its `key` field can be empty. |
+| `fields` | One row with these fields. A field of the row can be empty only when it is `optional`. |
+
+An output with only a name takes the type, the `choices`, `many` and the
+limits of the field of the record with that name, or else of the output with
+that name. When more than one workflow uses the instruction, the first of
+them in the file gives the type. An `optional` output can be empty. A name of
+the file never becomes a name of Python, so an output and an instruction can
+take any name, such as `copy` or `settings`.
+
+Druks makes one workflow for each workflow of the file, with the kind
+`<app>.<name>`. A workflow with a `record` is about that record, and the app
+lists the record as a subject. The inputs of a start are the `inputs` of the
+workflow, with the types and the limits of the table above. An input that is
+not `optional` is required, except an input named like a field of the record:
+the row has that field. An optional input that a
+start leaves out is empty: a `default` fills only the start action.
+
+A run first reads its values, in one checkpoint, so a replay reads the same
+values. An input named like a field that the start leaves out takes the value
+of the field. Its `default` fills it only when the field is empty too: null, an
+empty text or an empty list. An input named like a field that the start gives
+goes to the field, when the row holds another value, and the feed of the row
+shows a line with the name of the field. `false`, `0` and an empty text are
+values that a start gives. A link input holds the key of the linked row. An
+input named like a field takes no other `type` and no other `many` than the
+field: the check refuses it.
+
+Druks gives each run two times, as texts in the time zone of the account of the
+run. `started_at` is when the run first started. A replay and a retry keep it.
+`since` is the `started_at` of the last run of the workflow on the row that
+finished. A run that failed or that a person cancelled does not count. `since`
+is empty on the first run, and for a workflow with no record. A prompt, a
+`value` and the JSON of a script read them as `workflow.started_at` and
+`workflow.since`.
+`Workflow.start()` takes the inputs as one mapping, so an input can take any
+name, such as `subject`.
+
+A run goes through the steps of its workflow from the top. Druks runs a `run`
+step, an `instruction` step, an `ask` step, a `uses` step and a step with only
+`value` outputs.
+
+A step with `secrets` gives its box the secrets that it lists. Only a step
+with `run` or `instruction` takes `secrets`. A `uses` step gives its box the
+`secrets` of its Step file. A name such as
+`cloudflare.api_token` is a secret field of the card of a service. The box
+holds a placeholder in `CLOUDFLARE_API_TOKEN`: the slug and the field, in upper
+case. The secrets proxy puts in the key only on requests to the host of the
+service, so the key never enters the box. The box also gets each fact of that
+card as a variable, such as `CLOUDFLARE_ACCOUNT_ID`. A script that needs another
+name copies the variable: `STRIPE_API_KEY=$STRIPE_SECRET_KEY stripe ...`. If
+the card does not hold the secret, the step fails before its box starts, and
+the failure names the service. The check refuses a secret of a service with no
+host, and of a service whose key issues tokens. A name with no dot is a
+sign-in that a field of the record holds. A step that lists one fails the run
+yet.
+
+A step with `needs` runs only when each value that it names has a value. Druks
+reads each name as a value of the run, or else as a field of the record, also
+through one link, such as `product.profile`. When the run and the record both
+have a value for the name, the value of the run counts. A need through a link
+reads the record, because a link input holds only the key of its row. A need is empty when it has no
+value, or holds an empty text, an empty list or `false`. The number 0 is a
+value, and a need that names `started_at` or `since` is never empty, because
+Druks gives them to each run. Druks skips a step with one empty need: the step starts no box and
+writes nothing, and the feed of the row shows a "Step skipped" line with the
+name of the step. The steps below still run, and the run has no answer of the
+skipped step: a template reads such an output as empty, and the JSON of a
+script does not hold its name.
+
+Druks fills an output that has a `value` itself, before the box of the step
+starts. The template reads `record` and `workflow`, as the JSON below holds
+them, so it reads the answers of the steps above and not those of its own
+step. No box exists then, so a `value` reads `workspace` as empty. An output with a `value` and no `type` is a `text`. What the output
+takes depends on its type:
+
+```yaml
+steps:
+  - name: total
+    outputs:
+      - {name: price, type: text, value: "{{ workflow.amount }} {{ workflow.currency | upper }}"}
+      - {name: stars, type: number, value: "{{ workflow.amount }}"}
+      - {name: labels, type: text, many: true, value: "{{ workflow.tags }}"}
+```
+
+- An output of the type `number`, `boolean` or `time`, a `many` output and an
+  output with `fields` keep the type of the expression. `stars` is a number and
+  `labels` is a list. A text that reads as a number or a list becomes one
+  there: the text `12` is the number 12.
+- An output of each other type takes the text that the template gives. A null
+  and a missing value read as an empty text there.
+
+Druks checks a filled value as it checks an answer of a script. A value that
+does not fit fails the run, and the failure names the step and the output. An
+value that is null, missing or an empty text fills nothing: the run fails when
+the output is not `optional`. A
+filled value goes where an answer goes.
+
+A `run` step runs its script in a box of its own: with `bash`, or with
+`python3` when `shell` is `python`. Nothing on disk passes from one step to the
+next. The script reads one JSON object on stdin:
+
+```json
+{
+  "record": {"name": "acme", "plans": [{"code": "team", "summary": null, "tier": "team"}]},
+  "workflow": {"subject": "Plans"}
+}
+```
+
+- `record` holds the fields of the row by name. It is `null` when the workflow
+  has no record. A link holds the fields of the linked row. A `many` field that
+  lists a record holds its rows. A link inside a linked or a listed row holds
+  the id of that row.
+- `workflow` holds the inputs of the run and the answers of the steps above it,
+  by name.
+
+The script prints one JSON object with the `outputs` of the step that have no
+`value`, and writes
+each other line to stderr. Druks checks the answer: each name, each type and
+each limit. An output that the script leaves out fails the run, unless the
+output is `optional`. A step with no `outputs` can print nothing. Each answer
+stays in the run, and a later step reads it as `workflow.<name>`.
+
+An answer named like a field of the record goes to that field when the step
+ends. A link field takes the key of a row. The feed of the row shows one
+"Fields written" line for each step that wrote fields, with the step and the
+names of the fields, such as `score: stars`.
+
+An answer named like a `many` field that lists a record saves its rows by the
+key of the listed record. A row with a known key takes each value of the new
+row. A row with a new key is added. Each other row stays, so no answer removes
+one row. A key names a row only among the rows of one owner row: the plan
+`team` of one Vendor and the plan `team` of another Vendor are two rows. A key
+twice in one answer fails the run. When the listed record has no key, the
+answer replaces the rows of the owner row. A row that lists rows itself saves
+them by the same rule, and a null there changes no row. The step saves its
+fields and its rows together, or none of them. The feed line gives the count
+of each change, such as `research: plans (1 added, 1 updated)`.
+
+The run fails, and the failure names the step, when the script exits with an
+error, or when a step with `outputs` prints no JSON or an answer that does not
+fit them. The failure holds the end of stderr, and the step writes no field. The timeout of
+a step is 10 minutes.
+
+An `instruction` step calls the instruction of the file that it names, once.
+The prompt reads `record` and `workflow` with the values that the JSON above
+holds. The agent answers in a box of its own, and Druks checks the answer
+against the outputs of the instruction. An answer goes where the answer of a
+script goes: to the field with its name, or else it stays in the run. An
+optional output that the agent leaves empty changes nothing. Druks fills each
+output of the instruction that has a `value` after the answer, so its template
+also reads the answer of the agent as `workflow.<name>`:
+
+```yaml
+instructions:
+  - name: discover
+    prompt: "Find the plans of {{ record.repo }}."
+    outputs:
+      - {name: questions, type: text, many: true}
+      - {name: asked, type: number, value: "{{ workflow.questions | length }}"}
+      - {name: report, type: markdown, label: Vendor report}
+workflows:
+  - name: research_vendor
+    record: Vendor
+    steps:
+      - {name: scout, instruction: discover}
+      - {name: enrich, needs: [questions], instruction: discover}
+```
+
+Druks keeps the `markdown` output of an instruction as the document of the
+call, under the `label` of the output, or else under its name. When two steps
+of a run call one instruction, the second call goes on in the agent session of
+the first, so `enrich` knows what `scout` found. A step that must start fresh
+names another instruction. The call waits for quota as each instruction call
+does.
+
+A `uses` step runs a Step file inside the run, as one step. A Step file holds
+a step that two or more workflows use: a script in `run`, or a `prompt` with
+its `skills`. It brings its own `secrets` and outputs:
+
+```yaml
+# wrangler-deploy-repo.yaml
+apiVersion: druks/v1
+kind: Step
+name: wrangler-deploy-repo
+inputs:
+  - {name: repo, type: repository}
+  - {name: branch, type: text, default: main}
+outputs:
+  - {name: url, type: text}
+secrets: [resend.api_key]
+run: |
+  ...
+
+# in an App file
+steps:
+  - name: publish
+    uses: wrangler-deploy-repo
+```
+
+A Step file reads only its inputs, so it runs the same in each workflow that
+uses it. Each input takes the value with its name: a value of the run, or
+else a field of the record. An input with no value takes its `default`. A
+required input with no value fails the run, and so does a value that does not
+fit the input. The failure names the input. To skip the step instead, put
+`needs` on the `uses` step. The
+script reads `{"record": null, "workflow": {...}}` on stdin, and a prompt
+reads `workflow.<name>`. `workflow` holds the inputs, `started_at` and
+`since`. Until Druks checks out a repository for a step, a `repository` input
+holds the name of the repository as a text.
+
+Druks checks the answer against the outputs of the Step file. An answer goes
+where the answer of a script goes: to the field with its name, or else it
+stays in the run. A Step file with a `prompt` is one instruction call, as an
+`instruction` step is, and its instruction has the name of the file. When two
+`uses` steps of a run name one such file, the second call goes on in the agent
+session of the first.
+
+An `ask` step asks a person and waits:
+
+```yaml
+steps:
+  - {name: scout, instruction: discover}
+  - {name: clarify, ask: [profile, questions]}
+  - {name: enrich, instruction: discover}
+```
+
+Each item of a `many` text that `ask` names is one question with a text box.
+Each other value is context above the questions: Druks shows a `markdown` as
+`ui.Markdown`, a `text` as `ui.Text`, and rows as a `ui.Table` with one column
+for each plain field. An empty value shows nothing. Druks reads each name as a
+`needs` name: a value of the run, or else a field of the record. The run waits
+on the page of the record, and Druks tells the account of the run, as for each
+run that waits. The person sees all questions together, with the controls
+Continue and Stop. A step with context and no question shows the context with
+the two controls.
+
+After Continue, each later step reads `workflow.answers`: one text for each
+question, in the order of the questions. A question that the person left empty
+gives an empty text. A later `ask` step replaces `workflow.answers`. After
+Stop, the run ends there as finished, and the feed of the row shows a "Run
+stopped" line with the name of the step and of the person. The steps below do
+not run, and the run returns the outputs that it wrote so far. When each value
+that `ask` names is empty, Druks asks nobody, and the run ends there as
+finished too, with no line on the feed. To go on with the steps below
+instead, put `needs` on the `ask` step: a skipped step does not end the run.
+
+Each step is one checkpoint of the run, `<kind>.step.<name>`. An `ask` step is
+the checkpoint `<kind>.step.<name>.read`, and the run then waits on the gate
+`ask`. An `instruction`
+step, and a `uses` step on a Step file with a `prompt`, is three:
+`<kind>.step.<name>.read` holds what the step read and whether
+its `needs` skipped it, `<kind>.step.<name>` holds the answer of the agent, and
+`<kind>.step.<name>.write` holds what the step wrote. A recovered run
+does not run a finished step again, and a step that the run skipped stays
+skipped, also when its need has a value by then. So a run that stopped after
+the agent answered does not call the agent again. A step that was running when
+Druks stopped runs again, in a new box, so write a script that can run twice. When the last step ends, the run returns the
+`outputs` of the workflow that the run wrote. When a chat started the run,
+Druks gives that result to the agent of the chat.
+
+Druks makes one table class for each record of the file, as a Python app
+writes in `models.py`. The table is `<app>_<record>`, with the record name in
+snake case. A record that a workflow of the file works on is a
+`StoredSubject`, and each other record is a `Model`. Each field is one column
+with the name of the field. A field is not an attribute of the class, so code
+of the `python` package writes and reads a row by the field names through the
+table of the class, such as `insert(Peer.__table__).values(repo=...)`:
+
+| Field | Column |
+| --- | --- |
+| `text`, `markdown`, `slug`, `repository` | Text. `choices` add no constraint. |
+| `number` | A number. 12 stays 12, and 1.5 stays 1.5. |
+| `boolean` | True or false. |
+| `time` | A time in UTC. |
+| A record | The id of one row of that record. |
+| A service | The id of one sign-in to that service. |
+| `many` with a plain type | One JSON column that holds the list. A list of times holds each time as its text in UTC, and Python reads each one back as a time. |
+| `many` with a record | No column. The listed record has one column `_<record>_id` for each record that lists it, and each row names the row that holds it in one of them. |
+
+The `key` field must have a value, and no two rows have the same key. The key
+of a listed record is unique only among the rows of one owner row. Each other
+column can be empty. A
+record shows itself by the value of its `key` field.
+
+Druks makes one add action for each record that a workflow of the file works
+on. The action is the route `POST /api/<app>/actions/records/<record>/add`,
+with the record name in snake case, and the tool `<app>_add_<record>` for
+agents. The text of the tool is "Add a Vendor.", then the `description` of
+the record, and then the workflows that the add starts: "The add starts:
+research_vendor." Each account that can use the app can add a row. A record with
+`saves` has no add action, because only its events add rows. A record with a
+field typed with a service has no action: no add, no edit, no remove, and no
+start of a workflow on it. A
+record that lists such a record, at any level, has no remove, because the
+remove would delete those rows too.
+
+The body of the add holds the `key` field and the inputs of each workflow that
+runs `onRecordAdd` on the record, with the types and the limits of the table
+above. An input that one of these workflows requires is required. An input
+that the call leaves out takes its `default`, or else stays empty. An input
+named like a field gives the value of that field. Druks checks each other
+input and gives it to the runs that the add starts, and does not keep it in
+the row. An input that holds rows of a record is not in the
+add. The `help` of an input, or else of the field that gives its type, is the
+description of its argument in the tool.
+
+The value of a field that links to a record is the key of one row of that
+record. When the record lists this record in a `many` field, the new row also
+joins the list of that row. A value outside the choices or the limits, or a
+key that names no row or more than one row, is a 422 that names the field, and
+Druks makes no row. A key that is taken is a 409 that names the key. The key of
+a listed record is taken only among the rows of its owner row.
+
+After the add saves the row, it starts one run of each workflow that runs
+`onRecordAdd` on the record, in the order of the file. Each run starts as the
+account that added the row, and gets the inputs that its workflow declares.
+The row and the runs are one transaction: when the add fails, Druks makes no
+row and starts no run.
+
+Druks reads the `needs` of each of these workflows as the start action does.
+When one is empty, the add starts no run of that workflow. This is no failure:
+the row stays, the other workflows start, and the add answers 201. Druks makes
+no failed run for that workflow, and nothing starts it later by itself. A
+person starts it when it also runs `onDemand`, or another start of the
+workflow does.
+
+The add answers 201 with the `id` and the key of the new row. `started` holds
+each workflow that started, with the id of its run. `not_started` holds each
+workflow that did not start, with its empty needs. Both lists are always in
+the answer:
+
+```json
+{
+  "id": 12,
+  "key": "getdruks/druks",
+  "started": [{"workflow": "research_vendor", "run": "0197c2f4-6f0e-7c3a-9d53-2f1f5a1f0b11"}],
+  "not_started": []
+}
+```
+
+A workflow `compare_peer` with `needs: [product.profile]` does not start on a
+Peer whose product has no profile. The answer of that add holds
+`"not_started": [{"workflow": "compare_peer", "row": 12, "needs": ["product.profile"]}]`,
+with the id of the row in `row`.
+
+A new row that joins the list of a row changes that row. The add then starts
+the workflows that the change starts, as [a change of a row](#a-change-of-a-row)
+says, but none on the new row: `onRecordAdd` is the start for the new row. The
+answer names these runs in the same `started` and `not_started`.
+
+Druks makes one edit action for each record with an `editable` field. A
+`many` field that lists a record is not in the edit. The
+action is the route `POST /api/<app>/actions/records/<record>/<row_id>/edit` and
+the tool `<app>_edit_<record>`, with the text "Edit a Vendor." and then the
+`description` of the record. The `row_id` is the id of the row. The body
+holds only the `editable` fields, and each one is optional. A field that the
+call leaves out keeps its value. A field given as null becomes empty, except a
+key. Druks writes only the columns of the fields that the call gives. A link
+field takes a key, as in the add, and the row moves to the list of the row that
+the key names. A key that a row of that list has is a 409. The tool drops
+an argument that is null, so an agent cannot empty a field with the tool.
+A field that is not `editable`, or a value that the add would
+refuse, is a 422. An `id` that names no row is a 404. A step can write the
+same field later, and the last write wins.
+
+The edit writes only the fields whose value differs. A link that names the row
+that it names already, and a time that is the same instant in another offset,
+are no change. The edit then starts the workflows that its change starts, as
+[a change of a row](#a-change-of-a-row) says. When it moves the row to the list
+of another row, it also changes the row that listed it before and the row that
+lists it now. The edit and its runs are one transaction. The edit answers 200
+with the `id`, and with `started` and `not_started` as in the add. An edit that
+changes nothing answers both lists empty.
+
+Druks makes one remove action for each record that a workflow of the file
+works on, a record with `saves` included. The action is the route
+`DELETE /api/<app>/actions/records/<record>/<row_id>` and the tool
+`<app>_remove_<record>`, with the text "Remove a Vendor." and then the
+`description` of the record. The remove first cancels the live runs of the row
+for each workflow of the record, the going run and the waiting run. It also
+cancels the live runs of each row that Postgres deletes with it: the rows that
+the row lists, and the rows that they list. Then it deletes the row, and
+Postgres empties each link to it. DBOS cancels a run at once, outside the
+transaction of the delete, so a run stays cancelled when the delete fails.
+
+A removed row that a row lists changes that row, and the remove starts the
+workflows that the change starts, as [a change of a row](#a-change-of-a-row)
+says. A row that Postgres deletes with the row, and a link that Postgres
+empties, change nothing. The remove answers 200 with `started` and
+`not_started`, as in the add.
+
+Druks makes one start action for each workflow that runs `onDemand`. A
+workflow with no `onDemand` has no start. For a workflow on a record, the
+action is the route
+`POST /api/<app>/actions/records/<record>/<row_id>/workflows/<workflow>/start`,
+and the run works on that row. For a workflow with no record, it is
+`POST /api/<app>/actions/workflows/<workflow>/start`. The tool is
+`<app>_start_<workflow>`, with the text "Start research_vendor on a Vendor."
+and then the names of the inputs: "Inputs: subject, from, count, brief." Each
+account that can use the app can start the workflow, and the run starts as that
+account.
+
+The body holds the inputs of the workflow, as in the add. An input that the
+call leaves out takes its `default`, or else stays empty. A start that requires
+no input takes no body. An input named like a field of the record is never
+required and takes no `default`: the row has that field. The start does not
+write an input to the row: the run does, in its first checkpoint. A link input takes a key, and a key that names no
+row or more than one row is a 422.
+
+Before the start, Druks reads each name of `needs`: the input of the call, or
+else the field of the row. A name with a dot, such as `product.profile`, goes
+through the link that the call gives, or else through the link of the row. A
+value is empty when it is null, an empty text or an empty list; `false` and `0`
+are values. A `many` field that lists a record is empty when it lists no row.
+When a name is empty, the start is a 422 that names each empty one, and no run
+starts. Druks gives `started_at` and `since` to the run, so the start does not
+read them. An `id` that names no row is a 404.
+
+A row has one going run of a workflow at a time. A start on a row with a going
+run makes a new run that waits, and the feed shows it as scheduled. The new run
+takes the place of the run that waited before: right after the start, Druks
+cancels that run with the reason "A newer run replaced this run." A run that an
+event starts is never replaced, and it replaces no run
+([A start by an event](#a-start-by-an-event)). When the going
+run ends, the waiting run goes. While a run goes, it is the status of the row,
+and an answer to its question goes to it. A start on another row, or of another
+workflow on this row, does not wait. The start answers 202 with the id of the
+new run, also when it waits:
+
+```json
+"0193f1d2-7c4e-7a10-9b5e-3f2a1c8d9e01"
+```
+
+`druks init-db` makes and changes these tables. An App file has no migration
+files: the command compares the tables in the database with each enabled App
+file, after the migrations of Druks and of each Python app. The changes of one
+run are one transaction, so a refusal changes no table:
+
+| Change of the file | What `druks init-db` does |
+| --- | --- |
+| A new record | Makes its table. |
+| A new field | Adds its column. |
+| A removed field | Keeps the column and its data. The column can be empty and is not unique. Each run logs the column. |
+| A removed record | Keeps the table and its data. Each run logs the table. |
+| Another type, such as `number` to `text`, or a plain type to `many` | Refuses the change. Put the old type back, or give the field a new name. |
+| A field that links another record | Refuses the change. Put the old record back, or give the field a new name. |
+| A record field that changes between one value and `many` | Keeps the old column, as for a removed field, and adds the new one. |
+| `choices`, or a change between `text`, `markdown`, `slug` and `repository` | Changes nothing, because each is a text column. |
+| Another `key` field | Moves the unique rule to the new key. |
+| A workflow for a record that had none | Adds `created_at` and `updated_at`, or makes the kept ones required again. Each row with no time takes the time of the change. |
+
+When the rows do not fit a change, such as a new `key` field on a table with
+rows, `druks init-db` changes nothing. The error names the app, the record and
+the column. Change the rows, or put the file back.
+
+A record cannot take the name of a subject of an installed Python app. Druks
+then does not start, and the error names the file and the record.
+
+Druks first runs the check of `druks check manifest` on the folder, as one
+installation and without the lint. The check knows the services and the events
+of each enabled Python app. When the check refuses a file, Druks does not
+start, and the error holds every refusal with its file. Correct the file or
+remove it.
+
+An App file cannot take the name of an installed Python app. To turn an App
+file off, set `[apps.<name>] enabled = false` in `druks.toml`. See
+[Disabled apps and services](configuration.md#disabled-apps-and-services).
+Druks reads the folder only when it starts. After you change a file, run
+`druks init-db` and restart Druks. When the tables do not match a file, Druks
+does not start. See
+[The tables of an App file do not match the file](troubleshooting.md#the-tables-of-an-app-file-do-not-match-the-file).
+
+### A change of a row
+
+A change of a row of the record R starts each workflow of the file that names
+R in `onRecordChange`. A workflow on R starts on the changed row. A workflow on
+another record starts on each of its rows that link to the changed row: through
+a field typed with R, or through a `many` field that lists the changed row. A
+link goes one level: a change of a Product does not reach a row that links to a
+Peer of that Product. A workflow on R does not start on the rows of R that link
+to the changed row through a field of R.
+
+A field changes when its new value differs from the old one. A `many` field
+that lists a record changes when a row joins the list, leaves it, or takes
+another value in one of its fields. The add, the edit and the remove change
+rows as their sections say. A step of a run changes its row when it writes a
+field with another value: an output, or an input named like a field. A step
+that saves rows in a `many` field changes the row that holds the field when one
+of the rows is new, gone or different.
+
+A start by a change gives no inputs. An input named like a field reads the
+field, and an optional input is empty. Druks reads the `needs` of the workflow
+as the start action does, and a workflow with an empty need gets no run. One
+action or one step starts a workflow at most once on a row. A change that a run
+makes starts no run of its own workflow, on any row. A run that an action
+starts runs as the account that called the action. A run that a step starts
+runs as the account of the run that wrote. The step starts it in the
+transaction of its write, so the write and the run commit together. A step
+that runs again then finds no change and starts nothing, and a replay of the
+run starts nothing. Each workflow that a step does
+not start gets one feed line in the run that wrote, with its row and its
+reason: its empty needs, or why Druks refused the account of the run. The run
+goes on.
+
+Know three things when you write `onRecordChange`:
+
+- A change of one row starts a run on each row that links to it. A Product with
+  200 Peers starts 200 runs, and Druks has no limit for it. An agent that
+  writes a text again rarely writes the same text, so each such write is a
+  change.
+- A start by a change takes the place of the run that waits on the row, also a
+  run that a person started with inputs, but not a run that an event started.
+  Druks cancels that run with the reason "A newer run replaced this run."
+- The rows that a step saves in a `many` field change the row that holds the
+  field, not themselves. A workflow on the listed record starts for them when
+  it names the record of the owner in `onRecordChange`.
+
+### A start by a schedule
+
+A cron in `onSchedule`, such as `"0 9 * * *"`, starts the workflow at each
+tick. Druks reads the cron in the timezone of the installation, as the cron of
+a Python workflow. A workflow on a record starts a run on each row of the
+record, in the order of the ids. A workflow with no record runs once at each
+tick. The runs start as the default account.
+
+A tick gives no inputs. An input named like a field reads the field, and an
+optional input is empty, also when it has a `default`. Druks reads the `needs`
+of the workflow for each row, as the start action does. A row with an empty
+need gets no run, and the tick goes on. The tick reads the rows and starts
+their runs in one transaction, so a tick that fails starts no run. A replay of
+the tick starts no run again. When Druks stops right after that transaction
+commits and before DBOS records it, the replay starts each run again, and the
+new run waits behind the first.
+
+The workflow shows on the Schedules page and in the settings of its app, with
+the cron of the file as its default. An operator changes the cron or pauses it
+there, as for a Python workflow. Run now starts a tick at once. For each tick of
+a workflow on a record, the Schedules page shows the number of rows that the
+tick started and did not start. It names each row that the newest tick did not
+start, with its empty needs. A tick that failed shows no numbers, and its reason
+is in the log.
+
+Know four things when you write a cron in `onSchedule`:
+
+- A tick starts a run on each row of the record. 200 Peers are 200 runs at each
+  tick, and Druks has no limit for it. Run now does the same, and each person
+  who can use the app can press it.
+- A start by a tick takes the place of the run that waits on the row, also a
+  run that a person started with inputs, but not a run that an event started.
+  Druks cancels that run with the reason "A newer run replaced this run."
+- A row whose `needs` are empty gets no run at the tick. Only the Schedules page
+  names it.
+- A row starts at each tick, also when its repository has no new commit.
+
+The name of a `time` field in `onSchedule`, such as `due`, starts the workflow
+once on a row, at the time that the field of the row holds:
+
+```yaml
+records:
+  - name: Peer
+    fields:
+      - {name: repo, type: text, key: true}
+      - {name: due, type: time, editable: true}
+workflows:
+  - name: remind_peer
+    record: Peer
+    runs:
+      onSchedule: due
+```
+
+- The run starts as the account that wrote the time: the person of the add or
+  the edit, or the account of the run whose step wrote it. When the field gets
+  back a time that it held before, the run starts as the account that first
+  wrote that time. A time field is allowed on a record whose rows hold a
+  sign-in.
+- A new time moves the start. An empty field or a removed row starts nothing.
+- A time that has passed when Druks writes it starts nothing. Give a time with
+  its time zone: Postgres reads a time with none in the time zone of the
+  database.
+- Druks reads `needs` at the time, not when it writes the time. A row with an
+  empty need gets no run, and its feed has one line `workflow.not_started` with
+  the reason. A start that Druks refuses for the account gets the same line.
+- A start at the time gives no inputs, as a tick.
+- When Druks is down at the time, the run starts when Druks is back.
+- Only a write sets the start. A row that held its time before the file named
+  the field in `onSchedule` gets no run until the field is written again.
+- A time field starts one run and never repeats. No page lists the starts that
+  wait for their time, and an operator cannot pause them. To stop one start,
+  empty the field.
+
+### A start after a workflow finishes
+
+When a run of a workflow of a file finishes, Druks starts each workflow that
+names it in `onWorkflowFinished`. A workflow of an App file names a workflow of
+its own file or a Workflow file. When both have the name, it means the workflow
+of its own file. A Workflow file names Workflow files. When a Workflow file
+finishes, Druks starts the workflows of each enabled App file and each Workflow
+file that name it.
+
+```yaml
+workflows:
+  - name: score_peer
+    record: Peer
+    outputs:
+      - {name: score, type: number}
+    steps:
+      - {name: rate, run: rate}
+  - name: compare_peer
+    record: Peer
+    runs:
+      onWorkflowFinished: [score_peer]
+    needs: [score]
+    inputs:
+      - {name: score, type: number, optional: true}
+    steps:
+      - {name: compare, run: compare}
+```
+
+Only a run that finishes starts them. A run that fails, or that an operator
+cancels, starts nothing. To react to a failure, a person retries the run. A run
+that a person stops at an `ask` step starts nothing, because Stop means "do not
+go on". A run that ends at an `ask` whose values are all empty finishes, so it
+starts them.
+
+A workflow on the record of the finished workflow starts on the row of the
+finished run. A workflow with no record starts with no row. When the row is
+gone, nothing starts on it.
+
+Each input of the new run with the name of an input or an output of the
+finished workflow takes the value of the finished run: the input as the run
+read it, or the output that the run wrote. An empty value is left out, and a
+step that its `needs` skipped gives no output. An input named like a field of
+the record of the new workflow takes nothing from the finished run, because the
+new run reads it from the row. An input takes no `default`. Druks reads the
+`needs` of the workflow with these inputs, as the start action does. The new run
+starts as the account of the finished run.
+
+The finished run starts these runs in its last step, in one transaction. A
+replay of the run starts nothing again. When Druks stops after that transaction
+commits and before DBOS records the step, the step runs again, and each workflow
+gets one more run. A workflow on a record waits behind the first run, and a
+workflow with no record runs twice. Each workflow that does not start gets one
+feed line `workflow.not_started` in the finished run, with its reason: a value
+that does not fit an input, its empty needs, or why Druks refused the account.
+For these reasons the finished run stays finished.
+
+The new run has its own entry in the feed, and its run page links the run that
+started it. Each run that another run starts keeps that run as its cause: a run
+that a change of a row starts, and a run that the Python code of an app starts,
+too. A retry keeps the cause.
+
+A run of a file fails before its first step when more than 10 runs are above it
+on its chain of causes, and its failure names the limit. The check refuses each
+circle of `onRecordChange` and `onWorkflowFinished`, so the limit stops a
+straight chain of 12 or more workflows, and a chain through the Python code of
+an app.
+
+Know two things when you write `onWorkflowFinished`:
+
+- A workflow can start twice for one run. When `compare_peer` also runs
+  `onRecordChange: [Peer]` and `score_peer` writes a field of the Peer, the
+  change starts `compare_peer`, and the finish starts it again. The second start
+  takes the place of the run that waits, so the row gets at most one more run. A
+  workflow with no record has no line: two finishes start two runs that go at
+  the same time.
+- The check does not compare the type of an input with the input or the output
+  of the same name. A value that does not fit shows when the run finishes, as a
+  feed line.
+
+### A row that an event saves
+
+A record with `saves` keeps one row for each key that its events give. When a
+webhook of Druks publishes an event, Druks saves one row of each record of each
+enabled App file that names the event in `saves.onEvent` and whose filters
+match, in the order of the records in the file. The filters work as the filters
+of [`onEvent`](#a-start-by-an-event), and Druks drops the same three kinds of
+event before the filters, so a dropped event saves nothing. A record with
+`saves` needs no workflow.
+
+```yaml
+records:
+  - name: Ticket
+    fields:
+      - {name: url, type: text, key: true}
+      - {name: title, type: text}
+      - {name: labels, type: text, many: true}
+      - {name: stage, type: text, editable: true}
+    saves:
+      onEvent:
+        ticket.created: {}
+        ticket.updated: {}
+```
+
+The key of the row is the value of the event with the name of the key field.
+When a row has that key, Druks updates it. Else Druks adds the row. Two
+deliveries with the same new key make one row: the second one updates it.
+
+Each field with the name of a field of the event takes the value of the event,
+read at the top of the event, and else in its `payload`. A field with another
+name keeps its value: above, an event never touches `stage`. A name that the
+delivery does not have is left out, because two webhooks can declare one event
+with other fields. A value that the delivery has is written, also null, an
+empty text and an empty list, so an event can empty a field. A link field takes
+the key of the linked row, as the add does. A `many` field that lists a record
+takes nothing from an event. Druks reads each value as the type of its field
+before it compares it, so a time that arrives as a text equals the time that the
+row holds. A time with no offset is UTC. Druks writes only the values that differ, and an event that gives
+the values of the row changes nothing.
+
+Druks saves no field of the row when the key is empty or does not fit the type
+of the key, when Druks cannot read a value as the type of its field (a choice
+that is not listed, a text that is too long, a number for a text), or when the
+key of a link names no row.
+The log then gets one line with the event, the record and the reason. The other
+records, the workflows and the Python subscribers still get the event, and the
+sender gets a 200.
+
+A new row starts one run of each workflow that runs `onRecordAdd` on the record,
+in the order of the file. Each input that is no field of the record takes the
+value of the event with its name, when that value is not empty. An input takes
+no `default`. A changed row starts the workflows that a change of a row starts;
+see [A change of a row](#a-change-of-a-row). Each run starts as the person
+behind the event, as a run of `onEvent` does. A workflow that does not start
+because a value does not fit an input, because a need is empty, or because
+Druks refused the account, is skipped. The saved row then gets one feed line
+`workflow.not_started` with the reason, or the log gets the line when no
+workflow works on the record. These runs are runs of an add and of a change, so
+a run by a change replaces the run that waits on its row. A time that an event
+writes to a `time` field sets the timer of each workflow that runs `onSchedule`
+on that field. That timer starts its run as the default account.
+
+Druks saves the rows of all records first. It then starts the workflows that
+name the event in `onEvent`, so such a workflow finds the row that the same
+event added. The rows and the runs are in the transaction of the delivery. When
+a subscriber fails, the delivery rolls back, and no row and no run stay.
+
+Know these things when you write `saves`:
+
+- The key is one field. An event whose identity is two fields, such as a pull
+  request (`repo` and `pr_number`), has no key to save by.
+- An event writes over a field that a person edits or that a step writes, when
+  the event has a field of that name.
+- An event never removes a row. A person removes a row when a workflow works on
+  the record. The next event with that key adds the row again, and the
+  `onRecordAdd` workflows start again.
+- A workflow that runs `onRecordAdd` on the record and also names the event in
+  `onEvent` gets two runs for the event that adds the row. A workflow that names
+  the record in `onRecordChange` and the event in `onEvent` gets two runs for an
+  event that changes the row.
+- When one event saves two records and one links to the other, put the linked
+  record first in the file. Else the link names no row yet, and the row is not
+  saved.
+- `ticket.created` and `ticket.updated` of GitHub have no `author_is_bot` and no
+  `author_can_write`, so Druks drops none of them. Each person who can open or
+  edit an issue adds a row.
+- The check does not compare the type of a field with the value of the event.
+  A value that does not fit shows as a log line when the event arrives.
+- A record with `saves` that no workflow works on has no remove action and no
+  feed.
+- The check does not see a save, as it does not see `onEvent`. A workflow whose
+  step causes the event that saves its own record starts itself again.
+
+### A start by an event
+
+When a webhook of Druks publishes an event, Druks starts each workflow of each
+enabled App file and each Workflow file that names the event in `onEvent`. The
+events are those that a webhook declares in `events`;
+[GitHub facts](#github-facts) and [Tracker events](#tracker-events) list them. A filter is an equality match: Druks reads
+the value of the name at the top of the event, and else in its `payload`. The
+workflow starts only when each filter equals its value. An event with no filter
+(`{}`) always matches.
+
+```yaml
+workflows:
+  - name: publish_site
+    record: Peer
+    runs:
+      onEvent:
+        repo.pushed: {to_default_branch: true}
+    steps:
+      - {name: publish, uses: wrangler-deploy-repo}
+  - name: note_push
+    runs:
+      onEvent:
+        repo.pushed: {}
+    inputs:
+      - {name: repo, type: text}
+      - {name: paths, type: text, many: true, optional: true}
+    steps:
+      - {name: note, run: note}
+```
+
+Druks drops three kinds of event for each `onEvent`, before the filters, and a
+file cannot turn a drop off: an event whose `author_is_bot` is true (a comment of
+a bot), an event whose `author_can_write` is false (a comment, a review or a pull
+request of a person who cannot write to the repository), and an event whose
+`is_fork` is true (a pull request from a fork). An event that does not have the
+field is not dropped by it.
+
+A workflow with a record starts on each row whose key equals the value of the
+event with the name of the key field. No such row means no run, and nothing is
+recorded. An empty value, and a value that does not fit the type of the key,
+name no row. The key of a listed record is unique only among the rows of one
+owner row, so one event can find more than one row: the workflow starts on each
+of them, in the order of their ids. A workflow with no record starts with no
+row.
+
+Each input with the name of a field of the event takes the value of the event,
+read as a filter name is read. An empty value is left out. An input named like a
+field of the record takes nothing from the event, because the run reads it from
+the row. Only the `saves` of the record writes a value of an event to a row; see
+[A row that an event saves](#a-row-that-an-event-saves). An input takes no
+`default`.
+Druks reads the `needs` of the workflow with these inputs, as the start action
+does.
+
+The run starts as the person behind the event, as a run that a Python
+subscriber starts does. When the delivery names no person, the run starts as
+the default account. When the person has no Druks account, an app with a team
+refuses the start, and an app with no team or a Workflow file starts the run as
+the default account.
+
+A workflow that does not start because a value does not fit an input, because a
+need is empty, or because Druks refused the account, is skipped. With a row, the
+row gets one feed line `workflow.not_started` with the reason. With no row, the
+log gets one line with the workflow, the event and the reason. The other
+workflows and the Python subscribers still get the event, and the sender gets a
+200. A filter that does not match, a dropped event and a key that names no row
+leave no line.
+
+A run that an event starts waits its turn on its row: its start replaces no
+waiting run, and no later start replaces it, neither a change, a tick, a start at
+a time nor the Start action. A retry of such a run keeps its turn. So a row can
+have more than one waiting run of a workflow, one for each event, in the order
+of the events. In the short time between two of them, the newest waiting run is
+the status of the row. A workflow with no record has no line: each event starts
+a run that goes at once.
+
+The starts happen in the delivery of the webhook, in its transaction, and the
+runs enter the queue when the delivery commits. When a subscriber fails, the
+delivery rolls back, no run starts, and the provider sends the delivery again. A
+delivery whose key the webhook holds starts nothing. A run that an event starts
+has no cause.
+
+Know these things when you write `onEvent`:
+
+- Each event on a row is one run. Twenty pushes are twenty runs, one after the
+  other, and Druks has no limit for the line of a row.
+- An event of GitHub with no field that names its author is never dropped.
+  `ticket.created` and `ticket.updated` have none, so each person who can open
+  or edit an issue on the repository starts the workflow, also a person with no
+  Druks account. Druks refuses that person when the app has a team. With no
+  team, and in a Workflow file, the run starts as the default account. Give the
+  app a team when a stranger must not start its runs.
+- A push or a label of the bot of Druks itself is not dropped: these events
+  have no field that names a bot. A workflow that pushes to the branch that it
+  listens to starts itself again, one run at a time on a row.
+- When a Python subscriber refuses the person of a delivery, the webhook rolls
+  the delivery back and answers 200. The runs and the feed lines of the files in
+  that delivery are lost too, and the provider does not send it again.
+- The check does not see a start through `onEvent`, and a run that an event
+  starts has no cause, so the limit of 10 runs above a run does not count
+  across an event.
+- The check does not compare the type of an input with the value of the event.
+  A value that does not fit shows when the event arrives, as a feed line or a
+  log line.
+- A row that holds a sign-in gets no check of its owner: the run of the person
+  behind the event starts on it.
+
+### Python code of an App file
+
+An App file holds no Python. When the app needs code that the file cannot
+say, such as a dashboard page or a webhook, the file names one installed
+package with `python`:
+
+```yaml
+python: acme_reports
+```
+
+That package is the package of the app. Druks loads its `pages`,
+`workflows`, `webhooks`, `routes` and `subscribers` modules, as it does for a
+Python app, and what they declare belongs to the app of the file. The records,
+the instructions and the workflows of the file stay in the file.
+
+Before Druks loads the modules of the package, it makes the classes of the
+file in the module `<package>.manifest`. This module is only in memory. Code
+of the package imports the classes from there:
+
+```python
+from druks import ui
+
+from acme_reports.manifest import Report
+```
+
+The package registers no app of its own, so it has no `druks.apps` entry
+point. The App file is the app. Two App files cannot name one package.
 
 ## Declare pages
 

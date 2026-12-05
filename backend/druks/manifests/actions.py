@@ -1,0 +1,731 @@
+"""The actions that Druks makes for the records and the workflows of an App file, and
+for each Workflow file. Each action is a route and a tool for agents. The actions of an
+App file are under ``/api/<app>/actions``, and the start of a Workflow file is under
+``/api/workflows``."""
+
+import json
+import sys
+from datetime import UTC, datetime
+from types import ModuleType
+from typing import Annotated
+
+import pydantic
+from dbos import EnqueueOptions
+from fastapi import APIRouter, Body, HTTPException, status
+from sqlalchemy import Table, delete, insert, select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from druks import models, registry
+from druks.accounts.context import current_account_id
+from druks.api.dependencies import SessionDep
+from druks.apps import App
+from druks.durable.constants import TASK_QUEUE
+from druks.durable.engine import enqueue_in_transaction
+from druks.workflows import Workflow
+
+from . import loader, schemas
+
+TIMER_WORKFLOW = "druks.manifest_timer"
+
+
+class Edit(pydantic.BaseModel):
+    """The body of an edit. It refuses a field that is not editable. If the edit
+    dropped that field, the caller would think that the edit wrote it."""
+
+    model_config = pydantic.ConfigDict(serialize_by_alias=True, extra="forbid")
+
+
+def get_routes(app: type[App], manifest: schemas.App) -> APIRouter:
+    """The actions of the App file of ``app``. A record that a workflow of the file works
+    on has an add and a remove. A record with ``saves`` has no add, because only its
+    events add rows. A record with an ``editable`` field has an edit. A workflow that
+    runs ``onDemand`` has a start. A record with a field typed with a service has no
+    action, and a workflow on it has no start, because its rows hold a sign-in. A record
+    that lists it has no remove, because the remove would delete those rows too."""
+    router = APIRouter(prefix="/actions")
+    records = {record.name: record for record in manifest.records}
+    subjects = {workflow.record for workflow in manifest.workflows}
+    signed_in = {
+        record.name
+        for record in manifest.records
+        if any(
+            field.type and field.type not in schemas.TYPES and field.type not in records
+            for field in record.fields
+        )
+    }
+    for record in manifest.records:
+        if record.name in signed_in:
+            continue
+        if record.name in subjects and not record.saves:
+            declare_add(router, app, record, manifest, records)
+        # The rows that a `many` field lists are rows of their own, so the edit of the
+        # row that lists them does not write them.
+        editable = [
+            field
+            for field in record.fields
+            if field.editable and not (field.many and field.type in records)
+        ]
+        if editable:
+            declare_edit(router, app, record, editable, manifest, records)
+        if record.name in subjects and not schemas.holds_a_sign_in(record, records):
+            declare_remove(router, app, record, manifest, records)
+    for workflow in manifest.workflows:
+        if workflow.runs.on_demand and workflow.record not in signed_in:
+            started = app.workflows.get(f"{app.name}.{workflow.name}")
+            declare_start(router, started, workflow, records)
+    return router
+
+
+def get_workflow_routes() -> APIRouter:
+    """The start of each Workflow file that runs ``onDemand``. A Workflow file belongs to
+    no app, so each account that is signed in can start it."""
+    router = APIRouter(prefix="/api")
+    for started in registry.workflow_registry.all():
+        # A class of Python that names no app is in the registry too, and it has no file.
+        manifest = vars(started).get("manifest")
+        if manifest and manifest.runs.on_demand:
+            declare_start(router, started, manifest, {})
+    return router
+
+
+def declare_add(
+    router: APIRouter,
+    app: type[App],
+    record: schemas.Record,
+    manifest: schemas.App,
+    records: dict[str, schemas.Record],
+) -> None:
+    """Declare on ``router`` the route that adds a row of ``record``. Its body is the key
+    of the record and the inputs of each workflow that runs ``onRecordAdd`` on it. An
+    input is required when one of these workflows requires it.
+
+    The add starts one run of each of these workflows on the new row, in the order of
+    the file, with the inputs that the workflow declares. A new row that joins the list
+    of a row changes that row, and the add then starts the workflows that the change
+    starts, as ``list_listeners`` says, but none on the new row. A workflow with an
+    empty ``needs`` gets no run, and the add does not fail. The answer names each run
+    that started, and each workflow that did not start with its row and its empty
+    needs. The row and the runs are one transaction."""
+    module = sys.modules[f"{app.package}.manifest"]
+    table = getattr(module, record.name).__table__
+    key = next((field for field in record.fields if field.key), None)
+    listeners = [
+        workflow
+        for workflow in manifest.workflows
+        if workflow.record == record.name and workflow.runs.on_record_add
+    ]
+    entries = [entry for workflow in listeners for entry in workflow.inputs]
+    fields = {field.name: field for field in record.fields}
+    body = {key.name: (loader.value_type(key, records), ...)} if key else {}
+    for entry in entries:
+        # The value of an input named like a field goes to that field, so it takes the
+        # type of the field.
+        declaration = fields.get(entry.name, entry)
+        # An add makes one row, so it takes no rows of a record.
+        if entry.name in body or (declaration.many and declaration.type in records):
+            continue
+        python_type = loader.value_type(declaration, records)
+        same_name = [other for other in entries if other.name == entry.name]
+        default = ...
+        if all(other.optional for other in same_name):
+            python_type = python_type | None
+            file_default = next(
+                (other.default for other in same_name if "default" in other.model_fields_set),
+                None,
+            )
+            # Pydantic does not convert a default, and the file gives a time as a text.
+            default = pydantic.TypeAdapter(python_type).validate_json(json.dumps(file_default))
+        if entry.help or declaration.help:
+            python_type = Annotated[
+                python_type, pydantic.Field(description=entry.help or declaration.help)
+            ]
+        body[entry.name] = (python_type, default)
+    body_model = loader.create_model(
+        f"add_{models.snake_name(record.name)}", body, loader.ManifestInput
+    )
+    links = [
+        field
+        for field in record.fields
+        if field.type in records and not field.many and field.name in body
+    ]
+
+    async def add(values: body_model, session: SessionDep) -> dict:
+        given = values.model_dump()
+        # An input that is no field goes to the runs and is not kept.
+        row = {name: value for name, value in given.items() if name in fields}
+        row |= await get_link_columns(session, module, table, links, records, row)
+        try:
+            async with session.begin_nested():
+                row_id = await session.scalar(insert(table).values(row).returning(table.c.id))
+        except IntegrityError as error:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                f"A {record.name} with the key '{given[key.name]}' exists. Give another key.",
+            ) from error
+        await set_timers(session, module, manifest.workflows, record, row_id=row_id, values=row)
+        added = await session.get(getattr(module, record.name), row_id)
+        started = []
+        not_started = []
+        for workflow in listeners:
+            empty = await list_empty_needs(session, module, workflow, records, values, added)
+            if empty:
+                not_started.append({"workflow": workflow.name, "row": row_id, "needs": empty})
+            else:
+                listener = app.workflows.get(f"{app.name}.{workflow.name}")
+                # A workflow reads only its own inputs in the body.
+                run_id = await listener.start(given, subject=added)
+                started.append({"workflow": workflow.name, "run": run_id})
+        starts, change_not_started = await list_listeners(
+            session,
+            module,
+            manifest.workflows,
+            records,
+            list_owners(records, record, added),
+            new_row=(record.name, row_id),
+        )
+        started += await start_listeners(session, app, starts)
+        not_started += change_not_started
+        return {"id": added.id, "key": added.key, "started": started, "not_started": not_started}
+
+    add.__doc__ = " ".join(filter(None, [f"Add a {record.name}.", record.description]))
+    if listeners:
+        add.__doc__ += f" The add starts: {', '.join(workflow.name for workflow in listeners)}."
+    router.add_api_route(
+        f"/records/{models.snake_name(record.name)}/add",
+        add,
+        methods=["POST"],
+        status_code=status.HTTP_201_CREATED,
+        operation_id=f"add_{models.snake_name(record.name)}",
+        tags=["agent"],
+    )
+
+
+def declare_edit(
+    router: APIRouter,
+    app: type[App],
+    record: schemas.Record,
+    editable: list[schemas.Field],
+    manifest: schemas.App,
+    records: dict[str, schemas.Record],
+) -> None:
+    """Declare on ``router`` the route that edits the ``editable`` fields of a row of
+    ``record``. Each field of the body is optional. A field that the call leaves out
+    keeps its value, and a field given as null becomes empty. A key cannot be empty.
+
+    The edit writes only the fields whose value differs, and then starts the workflows
+    that the change starts, as ``list_listeners`` says. The answer names each run that
+    started, and each workflow that did not start with its row and its empty needs. The
+    edit and the runs are one transaction."""
+    module = sys.modules[f"{app.package}.manifest"]
+    model = getattr(module, record.name)
+    body = {}
+    for field in editable:
+        python_type = loader.value_type(field, records)
+        body[field.name] = (python_type if field.key else python_type | None, None)
+    body_model = loader.create_model(f"edit_{models.snake_name(record.name)}", body, Edit)
+
+    async def edit(row_id: int, values: body_model, session: SessionDep) -> dict:
+        existing = await get_row(session, model, record, row_id)
+        given = values.model_dump(exclude_unset=True)
+        old_key = str(existing)
+        try:
+            async with session.begin_nested():
+                changed = await update_row(
+                    session,
+                    module,
+                    manifest.workflows,
+                    record,
+                    records,
+                    row_id=row_id,
+                    values=given,
+                )
+        except IntegrityError as error:
+            key = next(field.name for field in record.fields if field.key)
+            if key in given:
+                conflict = f"A {record.name} with the key '{given[key]}' exists. Give another key."
+            else:
+                # The key of a listed record is unique only among the rows of one owner
+                # row, so a move to the list of another row can find the key there.
+                conflict = (
+                    f"The list that the edit moves the {record.name} to has a "
+                    f"{record.name} with the key '{old_key}'. Link another row, or give "
+                    "another key."
+                )
+            raise HTTPException(status.HTTP_409_CONFLICT, conflict) from error
+        starts, not_started = await list_listeners(
+            session, module, manifest.workflows, records, changed
+        )
+        started = await start_listeners(session, app, starts)
+        return {"id": row_id, "started": started, "not_started": not_started}
+
+    edit.__doc__ = " ".join(filter(None, [f"Edit a {record.name}.", record.description]))
+    router.add_api_route(
+        f"/records/{models.snake_name(record.name)}/{{row_id}}/edit",
+        edit,
+        methods=["POST"],
+        operation_id=f"edit_{models.snake_name(record.name)}",
+        tags=["agent"],
+    )
+
+
+def declare_remove(
+    router: APIRouter,
+    app: type[App],
+    record: schemas.Record,
+    manifest: schemas.App,
+    records: dict[str, schemas.Record],
+) -> None:
+    """Declare on ``router`` the route that removes a row of ``record``. Postgres also
+    deletes the rows that the row lists, and empties each link to the row. The remove
+    first cancels the live runs of the row and of each row that Postgres deletes with
+    it. DBOS cancels a run at once, outside the transaction of the delete, so a run
+    stays cancelled when the delete fails.
+
+    A removed row that a row lists changes that row, and the remove then starts the
+    workflows that the change starts, as ``list_listeners`` says. A row that Postgres
+    deletes or empties changes nothing. The answer names each run that started, and each
+    workflow that did not start with its row and its empty needs."""
+    module = sys.modules[f"{app.package}.manifest"]
+    model = getattr(module, record.name)
+
+    async def remove(row_id: int, session: SessionDep) -> dict:
+        row = await get_row(session, model, record, row_id)
+        owners = list_owners(records, record, row)
+        removed = [(record, [row])]
+        # The loop also reads each pair that it adds, so it reaches the rows that a
+        # listed row lists.
+        for owner, rows in removed:
+            for name in {
+                field.type for field in owner.fields if field.many and field.type in records
+            }:
+                listed = getattr(module, name)
+                owner_link = listed.__table__.c[f"_{models.snake_name(owner.name)}_id"]
+                listed_rows = (
+                    await session.scalars(
+                        select(listed).where(owner_link.in_([each.id for each in rows]))
+                    )
+                ).all()
+                if listed_rows:
+                    removed.append((records[name], listed_rows))
+        for each, rows in removed:
+            for workflow in app.workflows.all():
+                if workflow.subject is getattr(module, each.name):
+                    for removed_row in rows:
+                        await workflow.cancel(
+                            removed_row, failure=f"The {record.name} was removed."
+                        )
+        await session.execute(delete(model.__table__).where(model.__table__.c.id == row_id))
+        starts, not_started = await list_listeners(
+            session, module, manifest.workflows, records, owners
+        )
+        started = await start_listeners(session, app, starts)
+        return {"started": started, "not_started": not_started}
+
+    remove.__doc__ = " ".join(filter(None, [f"Remove a {record.name}.", record.description]))
+    router.add_api_route(
+        f"/records/{models.snake_name(record.name)}/{{row_id}}",
+        remove,
+        methods=["DELETE"],
+        operation_id=f"remove_{models.snake_name(record.name)}",
+        tags=["agent"],
+    )
+
+
+def declare_start(
+    router: APIRouter,
+    started: type[Workflow],
+    workflow: schemas.AppWorkflow | schemas.Workflow,
+    records: dict[str, schemas.Record],
+) -> None:
+    """Declare on ``router`` the route that starts a run of ``started``, the class of
+    ``workflow``, on one row of its record when it has one. The text of the tool is the
+    ``description`` of a Workflow file, and a workflow of an App file has none. The body
+    holds the inputs of the workflow. An input that the call leaves out takes its
+    ``default``. An input named like a field of the record is never required and takes
+    no default, because the row has that field. The start does not write an input to the
+    row: the run does, in its first checkpoint.
+
+    A ``needs`` of the workflow names an input or a field, also through a link, such as
+    ``product.profile``. Before the start, Druks reads each one: the input of the call,
+    or else the field of the row. When one is empty, the start is a 422 and no run
+    starts. Druks gives ``started_at`` and ``since`` to the run, so a start does not
+    read them. On a row with a going run of the workflow, the start answers a new run that
+    waits behind it, and the new run replaces the run that waited before."""
+    # The class of a workflow of an App file is in the module of the tables of its app.
+    # A Workflow file has no table, so the start reads nothing from its module.
+    module = sys.modules[started.__module__]
+    record = records[workflow.record] if workflow.record else None
+    fields = record.fields if record else []
+    field_names = {field.name for field in fields}
+    declarations = {
+        entry.name: schemas.find_declaration(entry, fields) for entry in workflow.inputs
+    }
+    body = {}
+    for entry in workflow.inputs:
+        declaration = declarations[entry.name]
+        python_type = loader.value_type(declaration, records)
+        default = ...
+        if entry.name in field_names:
+            python_type, default = python_type | None, None
+        elif entry.optional:
+            python_type = python_type | None
+            # Pydantic does not convert a default, and the file gives a time as a text.
+            default = pydantic.TypeAdapter(python_type).validate_json(json.dumps(entry.default))
+        if entry.help or declaration.help:
+            python_type = Annotated[
+                python_type, pydantic.Field(description=entry.help or declaration.help)
+            ]
+        body[entry.name] = (python_type, default)
+    body_model = loader.create_model(f"start_{workflow.name}", body, loader.ManifestInput)
+    # A tool call with no arguments sends no body, so a start that requires no input
+    # takes none.
+    body_parameter = (
+        Body()
+        if any(default is ... for _, default in body.values())
+        else Body(default_factory=body_model)
+    )
+
+    async def start_run(
+        session: AsyncSession, values: pydantic.BaseModel, row: models.StoredSubject | None
+    ) -> str:
+        empty = await list_empty_needs(session, module, workflow, records, values, row)
+        if empty:
+            names = ", ".join(f"'{need}'" for need in empty)
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                f"The workflow '{workflow.name}' cannot start, because these needs are "
+                f"empty: {names}. Give each a value in the call"
+                f"{' or in the row' if record else ''}, then start the workflow again.",
+            )
+        return await started.start(values.model_dump(), subject=row)
+
+    if record:
+
+        async def start(
+            row_id: int, values: Annotated[body_model, body_parameter], session: SessionDep
+        ) -> str:
+            row = await get_row(session, started.subject, record, row_id)
+            return await start_run(session, values, row)
+
+        path = (
+            f"/records/{models.snake_name(record.name)}/{{row_id}}/workflows/{workflow.name}/start"
+        )
+    else:
+
+        async def start(values: Annotated[body_model, body_parameter], session: SessionDep) -> str:
+            return await start_run(session, values, None)
+
+        path = f"/workflows/{workflow.name}/start"
+
+    start.__doc__ = workflow.description or (
+        f"Start {workflow.name} on a {record.name}." if record else f"Start {workflow.name}."
+    )
+    if workflow.inputs:
+        start.__doc__ += f" Inputs: {', '.join(entry.name for entry in workflow.inputs)}."
+    router.add_api_route(
+        path,
+        start,
+        methods=["POST"],
+        status_code=status.HTTP_202_ACCEPTED,
+        # A Workflow file has hyphens in its name, and the name of a tool has none.
+        operation_id=f"start_{workflow.name.replace('-', '_')}",
+        tags=["agent"],
+    )
+
+
+async def list_empty_needs(
+    session: AsyncSession,
+    module: ModuleType,
+    workflow: schemas.AppWorkflow | schemas.Workflow,
+    records: dict[str, schemas.Record],
+    values: pydantic.BaseModel,
+    row: models.StoredSubject | None,
+) -> list[str]:
+    """The ``needs`` of ``workflow`` that are empty for a start on ``row`` with the body
+    ``values``. Druks reads each need in the row that a link of the body names, or else
+    in the body, or else in ``row``. A link of the body whose key names no row is a 422.
+    ``module`` holds the tables of the records."""
+    given = values.model_dump(exclude_none=True)
+    record = records[workflow.record] if workflow.record else None
+    fields = record.fields if record else []
+    declarations = {
+        entry.name: schemas.find_declaration(entry, fields) for entry in workflow.inputs
+    }
+    linked = {
+        name: await get_linked_row_id(session, module, declaration, records, given[name])
+        for name, declaration in declarations.items()
+        if declaration.type in records and not declaration.many and name in given
+    }
+
+    async def read_field(owner: schemas.Record, row_id: int, path: list[str]):
+        # A link holds the id of a linked row, so the read goes on in that row. A listed
+        # record is no column: its rows link back to the row that lists them.
+        for name in path:
+            field = next(field for field in owner.fields if field.name == name)
+            if field.many and field.type in records:
+                listed = getattr(module, field.type).__table__
+                owner_link = listed.c[f"_{models.snake_name(owner.name)}_id"]
+                return (
+                    await session.scalars(select(listed.c.id).where(owner_link == row_id))
+                ).all()
+            table = getattr(module, owner.name).__table__
+            value = await session.scalar(select(table.c[name]).where(table.c.id == row_id))
+            if field.type not in records or not value:
+                return value
+            owner, row_id = records[field.type], value
+        return row_id
+
+    empty = []
+    for need in workflow.needs:
+        first, *rest = need.split(".")
+        if first in schemas.FACTS:
+            continue
+        value = None
+        if first in linked:
+            value = await read_field(records[declarations[first].type], linked[first], rest)
+        elif first in given:
+            value = given[first]
+        elif row and any(field.name == first for field in fields):
+            value = await read_field(record, row.id, [first, *rest])
+        # False and 0 are values.
+        # ast-grep-ignore: rule-2
+        if value is None or value in ("", []):
+            empty.append(need)
+    return empty
+
+
+async def update_row(
+    session: AsyncSession,
+    module: ModuleType,
+    workflows: list[schemas.AppWorkflow],
+    record: schemas.Record,
+    records: dict[str, schemas.Record],
+    *,
+    row_id: int,
+    values: dict,
+) -> list[tuple[str, int]]:
+    """Write ``values``, by the names of the fields of ``record``, to its row with the id
+    ``row_id``. A link gives the key of a row. Druks writes only the columns whose value
+    differs, and sets the timers of the columns that it writes, as ``set_timers`` says.
+    Give the rows that the write changed, each as the name of its record and its id: the
+    row when a column differs, and also the rows that listed it before and list it now,
+    when a link moves it to the list of another row."""
+    table = getattr(module, record.name).__table__
+    links = [field for field in record.fields if field.type in records and not field.many]
+    columns = values | await get_link_columns(session, module, table, links, records, values)
+    stored = (await session.execute(select(table).where(table.c.id == row_id))).mappings().one()
+    # Python compares two times by their instant, and an int with a float by its value.
+    differing = {name: value for name, value in columns.items() if value != stored[name]}
+    changed = []
+    if differing:
+        await session.execute(update(table).where(table.c.id == row_id).values(differing))
+        await set_timers(session, module, workflows, record, row_id=row_id, values=differing)
+        changed.append((record.name, row_id))
+        for link in links:
+            owner_link = f"_{models.snake_name(link.type)}_id"
+            if owner_link in differing:
+                changed += [
+                    (link.type, owner_id)
+                    for owner_id in (stored[owner_link], differing[owner_link])
+                    if owner_id
+                ]
+    return changed
+
+
+async def set_timers(
+    session: AsyncSession,
+    module: ModuleType,
+    workflows: list[schemas.AppWorkflow],
+    record: schemas.Record,
+    *,
+    row_id: int,
+    values: dict,
+) -> None:
+    """Set a timer for each of ``workflows`` on ``record`` whose ``onSchedule`` names a
+    ``time`` field of ``values``, when the row with the id ``row_id`` holds a time in the
+    future there. ``values`` are the columns that Druks wrote to the row in the
+    transaction of ``session``.
+
+    The timer enters the queue in the transaction of ``session``, so a write that rolls
+    back sets no timer. At the time, it runs the step ``schedule.time`` of its workflow,
+    as the account that wrote the time. Its id is the workflow, the row and the instant,
+    so the same time written twice sets one timer, which keeps the account that first
+    wrote it. A time in the past sets no timer."""
+    app = registry.get_app_name(module.__name__)
+    table = getattr(module, record.name).__table__
+    now = datetime.now(UTC)
+    for workflow in workflows:
+        schedule = workflow.runs.on_schedule
+        # A write gives only the columns that it changes, and a cron is no column.
+        if workflow.record == record.name and schedule in values:
+            # Postgres keeps a time with no time zone in its own time zone. The timer
+            # compares its time with the row, so it takes the time that the row holds.
+            time = await session.scalar(select(table.c[schedule]).where(table.c.id == row_id))
+            if time and time > now:
+                instant = time.astimezone(UTC)
+                kind = f"{app}.{workflow.name}"
+                options: EnqueueOptions = {
+                    "workflow_name": TIMER_WORKFLOW,
+                    "queue_name": TASK_QUEUE,
+                    "workflow_id": f"{TIMER_WORKFLOW}:{kind}:{row_id}:{instant.isoformat()}",
+                    "delay_seconds": (instant - now).total_seconds(),
+                }
+                await enqueue_in_transaction(
+                    session, options, kind, row_id, instant.isoformat(), current_account_id.get()
+                )
+
+
+def list_owners(
+    records: dict[str, schemas.Record], record: schemas.Record, row: models.StoredSubject
+) -> list[tuple[str, int]]:
+    """The rows that list ``row``, a row of ``record``, each as the name of its record
+    and its id."""
+    owners = []
+    for owner in records.values():
+        if any(field.many and field.type == record.name for field in owner.fields):
+            # A listed row belongs to one owner row, so the columns of the others are empty.
+            owner_id = getattr(row, f"_{models.snake_name(owner.name)}_id")
+            if owner_id:
+                owners.append((owner.name, owner_id))
+    return owners
+
+
+async def list_listeners(
+    session: AsyncSession,
+    module: ModuleType,
+    workflows: list[schemas.AppWorkflow],
+    records: dict[str, schemas.Record],
+    changed: list[tuple[str, int]],
+    *,
+    new_row: tuple[str, int] | None = None,
+) -> tuple[list[dict], list[dict]]:
+    """The runs that a change of the rows ``changed`` starts. Each changed row is the
+    name of its record and its id.
+
+    A change of a row of the record R starts each of ``workflows`` that names R in
+    ``onRecordChange``. A workflow on R starts on the changed row. A workflow on another
+    record starts on each of its rows that link to the changed row: through a field
+    typed with R, or through a ``many`` field that lists the changed row. A workflow
+    starts at most once on a row, and no workflow starts on ``new_row``, the row of an
+    add.
+
+    Druks reads the ``needs`` of each start as the start action does, with no input.
+    Give the starts, each the workflow and the id of its row, and the workflows that do
+    not start, each with its row and its empty needs."""
+    targets = {}
+    for workflow in workflows:
+        for name, row_id in changed:
+            if name not in workflow.runs.on_record_change:
+                continue
+            if workflow.record == name:
+                targets[workflow.name, row_id] = workflow
+                continue
+            listening = getattr(module, workflow.record).__table__
+            changed_table = getattr(module, name).__table__
+            for field in records[workflow.record].fields:
+                if field.type == name:
+                    if field.many:
+                        # A listed row names the row that lists it.
+                        owner_link = f"_{models.snake_name(workflow.record)}_id"
+                        query = select(changed_table.c[owner_link]).where(
+                            changed_table.c.id == row_id
+                        )
+                    else:
+                        query = (
+                            select(listening.c.id)
+                            .where(listening.c[field.name] == row_id)
+                            .order_by(listening.c.id)
+                        )
+                    for linking_id in (await session.scalars(query)).all():
+                        if linking_id:
+                            targets[workflow.name, linking_id] = workflow
+    starts = []
+    not_started = []
+    for (name, row_id), workflow in targets.items():
+        if (workflow.record, row_id) == new_row:
+            continue
+        row = await session.get(getattr(module, workflow.record), row_id)
+        empty = await list_empty_needs(
+            session, module, workflow, records, loader.ManifestInput(), row
+        )
+        if empty:
+            not_started.append({"workflow": name, "row": row_id, "needs": empty})
+        else:
+            starts.append({"workflow": name, "row": row_id})
+    return starts, not_started
+
+
+async def start_listeners(session: AsyncSession, app: type[App], starts: list[dict]) -> list[dict]:
+    """Start a run of each of ``starts``, from ``list_listeners``, with no input, as the
+    caller. Give each workflow with the id of its run."""
+    started = []
+    for entry in starts:
+        listener = app.workflows.get(f"{app.name}.{entry['workflow']}")
+        row = await session.get(listener.subject, entry["row"])
+        started.append({"workflow": entry["workflow"], "run": await listener.start(subject=row)})
+    return started
+
+
+async def get_row(
+    session: AsyncSession, model: type[models.Model], record: schemas.Record, row_id: int
+):
+    """The row of ``model`` with the id ``row_id``. An id that names no row is a 404."""
+    row = await session.get(model, row_id)
+    if not row:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND,
+            f"Druks has no {record.name} with the id {row_id}. Give the id of a row.",
+        )
+    return row
+
+
+async def get_link_columns(
+    session: AsyncSession,
+    module: ModuleType,
+    table: Table,
+    links: list[schemas.Field],
+    records: dict[str, schemas.Record],
+    row: dict,
+) -> dict:
+    """The columns that the links of ``row`` write. A link gives the key of a row, and
+    its column takes the id of that row. A record that lists the linked record keeps
+    its rows by the column ``_<record>_id``, so that column takes the id too."""
+    columns = {}
+    for link in [link for link in links if link.name in row]:
+        row_id = None
+        # An empty text is a key too, and it names no row.
+        # ast-grep-ignore: rule-2
+        if row[link.name] is not None:
+            row_id = await get_linked_row_id(session, module, link, records, row[link.name])
+        columns[link.name] = row_id
+        owner_link = f"_{models.snake_name(link.type)}_id"
+        if owner_link in table.c:
+            columns[owner_link] = row_id
+    return columns
+
+
+async def get_linked_row_id(
+    session: AsyncSession,
+    module: ModuleType,
+    link: schemas.Entry,
+    records: dict[str, schemas.Record],
+    key: str,
+) -> int:
+    """The id of the row of the record that ``link`` is typed with, and whose key is
+    ``key``. A key that names no row or more than one row is a 422."""
+    linked = getattr(module, link.type).__table__
+    linked_key = next(field.name for field in records[link.type].fields if field.key)
+    # The key of a listed record is unique only among the rows of one owner row, so a
+    # key can name more than one row.
+    row_ids = (
+        await session.scalars(select(linked.c.id).where(linked.c[linked_key] == key).limit(2))
+    ).all()
+    if len(row_ids) != 1:
+        found = "more than one row" if row_ids else "no row"
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            f"'{link.name}' gives the key '{key}', and it names {found} of "
+            f"'{link.type}'. Give the key of one row.",
+        )
+    return row_ids[0]

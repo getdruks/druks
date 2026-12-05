@@ -1,3 +1,4 @@
+from collections import defaultdict
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -7,7 +8,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy_encrypted_field import configure
 
 from druks.db import db_session
-from druks.registry import get_app, iter_apps
+from druks.manifests.tables import change_file_tables
+from druks.registry import get_app, get_app_by_module, iter_apps
 from druks.settings import get_settings
 from druks.tracing import instrument_engine
 
@@ -19,7 +21,8 @@ def run_migrations(database_url: str) -> None:
     """Bring the schema to head — the migrate container's job (``druks
     init-db``). Core first, then each installed app's own migrations: an
     external app owns an independent history, so this order is the contract,
-    not a cross-repo revision link. Production schema is owned by Alembic."""
+    not a cross-repo revision link. Production schema is owned by Alembic. The
+    tables of the App files come last, in one transaction."""
     from alembic import command
     from alembic.config import Config
 
@@ -37,11 +40,13 @@ def run_migrations(database_url: str) -> None:
         # shared default ``alembic_version`` and can't locate it in its own scripts.
         app_config.attributes["version_table"] = f"alembic_version_{name}"
         command.upgrade(app_config, "head")
+    with create_engine_from_url(database_url).begin() as connection:
+        change_file_tables(connection)
 
 
 def make_app_migration(app_name: str, message: str, database_url: str) -> None:
     """Autogenerate a revision for one installed app into its own ``versions/``,
-    diffing the app's prefix-scoped tables against the live DB. The dev DB must be
+    diffing the tables that the app's package declares against the live DB. The dev DB must be
     at the app's head first (``druks init-db``) — Alembic diffs models against the
     database, not migration state."""
     from alembic import command
@@ -54,15 +59,46 @@ def make_app_migration(app_name: str, message: str, database_url: str) -> None:
 
     import_app_models()
     app = get_app(app_name)
+    if app.builtin or not app.prefix_tables:
+        raise ValueError(
+            f"The migrations of Druks hold the tables of the app {app_name!r}, so it has "
+            "no migrations of its own. Change them with: uv run alembic -c "
+            'backend/druks/alembic.ini revision --autogenerate -m "describe change" '
+            "(docs/development.md, Database changes)."
+        )
     package_dir = app.package_dir()
     if not package_dir:
         raise ValueError(f"app {app_name!r} ships no package to write migrations into")
     versions_dir = package_dir / "migrations" / "versions"
 
+    # A table belongs to the app that owns the module of its model, as Model names a
+    # table. The secondary table of a relationship belongs with that model, and two
+    # models can share a table. The name does not tell the owner: the app 'x_more'
+    # can declare the table 'x_more_note', and so can 'x'.
+    declarers = defaultdict(set)
+    for mapper in Base.registry.mappers:
+        links = [relationship.secondary for relationship in mapper.relationships]
+        for table in [mapper.local_table, *links]:
+            # A table has no truth value, and a relationship without a secondary
+            # gives None.
+            # ast-grep-ignore: rule-2
+            if table is not None:
+                try:
+                    declarers[table.name].add(get_app_by_module(mapper.class_.__module__))
+                except LookupError:
+                    # A model of the platform belongs to no app.
+                    declarers[table.name].add(None)
     scoped = MetaData()
     for table in Base.metadata.tables.values():
-        if table.name.startswith(app.table_prefix):
-            table.to_metadata(scoped)
+        if table.name in declarers:
+            if app in declarers[table.name]:
+                table.to_metadata(scoped)
+        elif table.name.startswith(app.table_prefix):
+            raise ValueError(
+                f"No model declares the table {table.name!r}, so Druks cannot tell which "
+                "app owns it. Give the table a model class, or use it as the secondary "
+                "of a relationship."
+            )
     # FileField points at the platform files table, and that table points at
     # others. They all ride along so every foreign key resolves; include_object
     # keeps each of them out of the app's own diff.

@@ -49,6 +49,13 @@ def test_software_factory_app_derives_its_package_from_the_defining_module():
     assert software_factory.package == "druks.contrib.software_factory"
 
 
+def test_an_app_cannot_take_a_name_of_druks():
+    with pytest.raises(TypeError, match="Druks serves /api/workflows itself"):
+
+        class Workflows(App):
+            name = "workflows"
+
+
 def test_app_without_a_name_is_rejected():
     with pytest.raises(TypeError, match="must set a `name`"):
 
@@ -108,7 +115,7 @@ def test_load_confines_app_routers_to_the_app_namespace(monkeypatch):
         def discover(cls) -> list[ModuleType]:
             return [routes_module]
 
-    monkeypatch.setattr(loader, "iter_apps", lambda: [EvilApp])
+    monkeypatch.setattr("druks.registry.iter_apps", lambda: [EvilApp])
     # The fake's package isn't importable; the prefix check is not under test here.
     monkeypatch.setattr(loader, "import_app_models", lambda: None)
     app = FastAPI()
@@ -166,7 +173,7 @@ def _routes_module(name: str, **routers: APIRouter) -> ModuleType:
 
 
 def _boot(registered_app: type[App], monkeypatch) -> TestClient:
-    monkeypatch.setattr(loader, "iter_apps", lambda: [registered_app])
+    monkeypatch.setattr("druks.registry.iter_apps", lambda: [registered_app])
     monkeypatch.setattr(loader, "import_app_models", lambda: None)
     api = FastAPI()
     load(api)
@@ -276,7 +283,7 @@ def test_full_boot_refuses_a_subject_missing_list_summaries(monkeypatch):
 
         workflows = SimpleNamespace(all=lambda: [SimpleNamespace(subject=Account)])
 
-    monkeypatch.setattr(loader, "iter_apps", lambda: [Broken])
+    monkeypatch.setattr("druks.registry.iter_apps", lambda: [Broken])
     monkeypatch.setattr(loader, "import_app_models", lambda: None)
     with pytest.raises(AppSubjectContractError, match="list_summaries"):
         load(FastAPI())
@@ -337,7 +344,7 @@ def test_the_app_name_tags_every_route(monkeypatch):
         def discover(cls) -> list[ModuleType]:
             return [_routes_module("tagged", router=router)]
 
-    monkeypatch.setattr(loader, "iter_apps", lambda: [Tagged])
+    monkeypatch.setattr("druks.registry.iter_apps", lambda: [Tagged])
     monkeypatch.setattr(loader, "import_app_models", lambda: None)
     app = FastAPI()
     load(app)

@@ -41,6 +41,10 @@
 .schedule-no-history { color: var(--druks-color-text-tertiary); }
 .schedule-actions { display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
 .schedule-reset { display: inline-flex; align-items: center; justify-content: center; }
+.schedule-rows { display: block; }
+.schedule-not-started { grid-column: 1 / -1; margin-top: 8px; color: var(--druks-color-text-secondary); font-size: 13px; }
+.schedule-not-started summary { cursor: pointer; }
+.schedule-not-started ul { margin: 6px 0 0; padding-left: 18px; overflow-wrap: anywhere; }
 .schedule-feedback { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; margin-top: 8px; color: var(--druks-color-text-secondary); font-size: 13px; overflow-wrap: anywhere; }
 .schedule-feedback [role='alert'], .schedules-alert { color: var(--druks-color-status-danger); }
 .schedule-row[data-paused='true'] h3, .schedule-paused { color: var(--druks-color-text-tertiary); }

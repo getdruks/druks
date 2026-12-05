@@ -3,10 +3,11 @@ import importlib.util
 from importlib.metadata import entry_points
 from typing import TYPE_CHECKING
 
+from druks import models, registry
 from druks.apps import App
-from druks.models import Base
-from druks.registry import app_registry, iter_apps
-from druks.settings import get_settings
+from druks.manifests.check import check_manifests
+from druks.manifests.exceptions import ManifestError
+from druks.settings import get_settings, list_disabled_apps
 
 from . import exceptions
 from .settings import field_kind
@@ -21,24 +22,91 @@ _GROUP = "druks.apps"
 
 
 def load_installed_apps() -> None:
-    """Fill the apps registry with every installed app that druks.toml leaves
-    enabled, and check that each secret file of an app names a Secret setting of it.
-    A process calls this once where it starts."""
+    """Fill the apps registry with every installed app and every App file of
+    ``<data_dir>/manifests/`` that druks.toml leaves enabled. Check the manifest files
+    of that folder as one installation, file the workflow and the instructions of each
+    Workflow file in the registries of the installation, and register the service of
+    each Service file. Check that each secret file of an app names a Secret setting of
+    it. A process calls this once where it starts."""
     # A model can name a model of another package: Account.teams names Team. The
     # name resolves only when that package is loaded, so a process loads it here.
     import druks.teams.models  # noqa: F401
 
-    tables = get_settings().apps
+    # druks.workflows imports this module, and the classes of a file are workflows.
+    from druks.manifests import loader as manifest_loader
+
+    settings = get_settings()
+    tables = settings.apps
     entries = entry_points(group=_GROUP)
+    disabled = list_disabled_apps()
+    registry.app_registry.clear()
+    registry.workflow_registry.clear()
+    registry.instruction_registry.clear()
+    register_enabled_apps(disabled)
+    manifests = {}
+    if any(settings.manifests_dir.glob("*.yaml")):
+        discover_apps()
+        manifests = check_manifests([], installation=settings.manifests_dir)
+    installed = {entry.name for entry in entries}
+    files = {manifest.name: path for path, manifest in manifests.items() if manifest.kind == "App"}
+    for name, path in files.items():
+        if name in installed:
+            raise ManifestError(
+                f"{path}: name: An installed Python app has the name '{name}'. An App "
+                "file cannot take it. Give the app of the file another name."
+            )
     for name in tables:
-        if name not in entries.names:
+        if name not in installed | set(files):
             raise exceptions.AppNotFound(
                 f"druks.toml or a secret file configures the app {name!r}, and no installed "
-                f"package provides it. Remove [apps.{name}] and each file apps.{name}.*."
+                f"package and no App file provides it. Remove [apps.{name}] and each file "
+                f"apps.{name}.*."
             )
-    disabled = {name for name, table in tables.items() if not table.get("enabled", True)}
-    app_registry.clear()
-    for entry in entries:
+    step_files = {
+        manifest.name: manifest for manifest in manifests.values() if manifest.kind == "Step"
+    }
+    subject_apps = {
+        workflow.subject.subject_type: app.name
+        for app in registry.app_registry.all()
+        for workflow in app.workflows.all()
+        if workflow.subject
+    }
+    for name, path in files.items():
+        if name in disabled:
+            continue
+        for number, record in enumerate(manifests[path].records):
+            subject_type = models.snake_name(record.name)
+            if subject_type in subject_apps:
+                # A run names its subject by the type alone, and the type of a
+                # record is its bare name.
+                raise ManifestError(
+                    f"{path}: records.{number}.name: The Python app "
+                    f"'{subject_apps[subject_type]}' has a subject of the type "
+                    f"'{subject_type}'. A record cannot take that name. Give the record "
+                    "another name."
+                )
+        manifest_loader.declare_app(manifests[path], step_files)
+    for manifest in manifests.values():
+        if manifest.kind == "Workflow":
+            manifest_loader.declare_workflow_file(manifest, step_files)
+        elif manifest.kind == "Service":
+            manifest_loader.declare_service(manifest)
+        elif manifest.kind == "Step" and manifest.prompt:
+            manifest_loader.declare_step_file(manifest)
+    for name, table in tables.items():
+        app = registry.app_registry.get(name)
+        fields = app.settings_model.model_fields if app and app.settings_model else {}
+        for field in set(table) - {"enabled"}:
+            if field not in fields or field_kind(fields[field]) != "secret":
+                raise exceptions.SecretFileError(
+                    f"The file apps.{name}.{field} in DRUKS_SECRETS_DIR names no Secret "
+                    "setting of an enabled app. Remove the file."
+                )
+
+
+def register_enabled_apps(disabled: set[str]) -> None:
+    """Register each installed Python app that is not in ``disabled``."""
+    for entry in entry_points(group=_GROUP):
         if entry.name in disabled:
             continue
         app = entry.load()
@@ -49,16 +117,17 @@ def load_installed_apps() -> None:
                 f"app {entry.name!r} entry point resolves to an App named "
                 f"{app.name!r} — the entry-point name must match App.name"
             )
-        app_registry.register(app)
-    for name, table in tables.items():
-        app = app_registry.get(name)
-        fields = app.settings_model.model_fields if app and app.settings_model else {}
-        for field in set(table) - {"enabled"}:
-            if field not in fields or field_kind(fields[field]) != "secret":
-                raise exceptions.SecretFileError(
-                    f"The file apps.{name}.{field} in DRUKS_SECRETS_DIR names no Secret "
-                    "setting of an enabled app. Remove the file."
-                )
+        registry.app_registry.register(app)
+
+
+def discover_apps() -> None:
+    """Import the models and the modules of each registered app. A service and an event
+    register when Python imports the module that declares them, and a manifest file can
+    name each one. The start and ``druks check manifest`` both call this, so that the
+    two refuse the same files."""
+    for app in registry.app_registry.all():
+        import_app_models(app)
+        app.discover()
 
 
 def load_app(name: str) -> type[App]:
@@ -157,7 +226,7 @@ def _tables_declared_in(package: str) -> set[str]:
     # it first: an app entry module pulls its own models in, and a sibling's.
     return {
         mapper.local_table.name
-        for mapper in Base.registry.mappers
+        for mapper in models.Base.registry.mappers
         if mapper.class_.__module__.startswith(f"{package}.") and mapper.local_table is not None
     }
 
@@ -167,10 +236,10 @@ def import_app_models(only: type[App] | None = None) -> None:
     metadata before ``create_all`` or autogenerate. Defaults to every installed
     app (boot, migrations); pass ``only`` to register a single app's tables
     for a headless load. A separately-shipped app's tables must carry its
-    ``<name>_`` prefix — the platform scopes its migrations by that prefix, so an
-    unprefixed table would be invisible to them and fails the load instead. Builtin
-    apps are exempt: their schema is core's."""
-    selected = [only] if only else iter_apps()
+    ``<name>_`` prefix, so that its schema cannot collide with core or with another
+    app. An unprefixed table fails the load. Builtin apps are exempt: their schema is
+    core's."""
+    selected = [only] if only else registry.iter_apps()
     for app in selected:
         name = f"{app.package}.models"
         if not importlib.util.find_spec(name):
@@ -217,13 +286,25 @@ def mount(api: "FastAPI", app: type[App], modules: list["ModuleType"]) -> None:
 
 
 def load(api: "FastAPI") -> None:
-    """API boot: for each app — discover, validate subjects and pages, mount."""
+    """API boot: for each app — discover, validate subjects and pages, mount. Then mount
+    the start of each Workflow file, for each account that is signed in."""
+    # Local, as in mount: the loader stays importable headlessly.
+    from fastapi import Depends
+
+    from druks.accounts.dependencies import current_account
+    from druks.chat.dependencies import current_conversation
+    from druks.manifests.actions import get_workflow_routes
+
     # The table-prefix check runs here, not just in makemigrations — an author
     # who hand-writes migrations still can't boot with an unprefixed table.
     import_app_models()
-    for app in iter_apps():
+    for app in registry.iter_apps():
         modules = app.discover()
         app.subjects()
         app.navigation_pages()
         app.operations()
         mount(api, app, modules)
+    api.include_router(
+        get_workflow_routes(),
+        dependencies=[Depends(current_account), Depends(current_conversation)],
+    )

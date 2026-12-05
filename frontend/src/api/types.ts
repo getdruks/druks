@@ -46,12 +46,23 @@ export interface DashboardOverview {
   lastFailedAt: string | null
 }
 
+export interface RowNotStarted {
+  id: number
+  key: string
+  needs: string[]
+}
+
 export interface ScheduledRun {
   run: string
   status: string
   createdAt: string
   startedAt: string | null
   finishedAt: string | null
+  // Only a finished tick of a workflow of a file with a record gives these. Only the
+  // newest tick gives its rows.
+  started: number | null
+  notStarted: number | null
+  notStartedRows: RowNotStarted[] | null
 }
 
 export interface DashboardSchedule {
@@ -175,6 +186,8 @@ export interface RunSummary {
   label: string
   // The run that this one retries. Null for a first run.
   retryFrom: string | null
+  // The run that started this one. Null for a run that no run started.
+  causedBy: string | null
   state: RunState
   failure?: string | null
   gate: string | null
