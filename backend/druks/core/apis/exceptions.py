@@ -13,6 +13,30 @@ class GitHubAppNotInstalledError(DruksError):
             "repo (or add it to the installation's selected repositories)."
         )
         self.repo = repo
+        self.app = app
+
+
+class RepositoryNotFoundError(DruksError):
+    """GitHub finds no repository with the name, through the App and with no token.
+    GitHub answers so for a name that does not exist, and for a private repository that
+    the App does not cover, so that nobody can test which private repositories exist.
+    ``app`` is the slug of the GitHub App of the installation, empty when it has none."""
+
+    def __init__(self, repo: str, *, app: str) -> None:
+        if app:
+            cause = f"it is private and the GitHub App {app} is not installed on it"
+            fix = "install the App on the repository"
+        else:
+            cause = (
+                "it is private, and Druks reads a private repository only through the GitHub "
+                "App of the installation"
+            )
+            fix = "connect the GitHub App and install it on the repository"
+        super().__init__(
+            f"Druks cannot read the repository '{repo}'. It does not exist, or {cause}. "
+            f"Check the name, or {fix}, and try again."
+        )
+        self.repo = repo
 
 
 class GitHubAppNotActiveError(DruksError):

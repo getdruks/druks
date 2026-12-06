@@ -103,6 +103,10 @@ instructions:
       - name: stars
       - {name: report, type: markdown, label: Peer report, optional: true}
       - {name: asked, type: number, value: "{{ workflow.questions | length }}"}
+  - name: locate
+    prompt: Find the home of {{ record.repo }}.
+    outputs:
+      - {name: home, type: repository}
   - name: audit
     skills: [alpha]
     outputs:
@@ -268,6 +272,10 @@ workflows:
       - {name: first, instruction: review}
       - {name: second, needs: [questions], instruction: review}
       - {name: close, run: cat}
+  - name: locate_peer
+    record: Peer
+    steps:
+      - {name: locate, instruction: locate}
   - name: audit_peer
     record: Peer
     steps:
@@ -378,6 +386,17 @@ inputs:
   - {name: repo, type: text, optional: true}
 steps:
   - {name: look, uses: check-a-peer}
+"""
+REPO_WORKFLOW_FILE = """
+apiVersion: druks/v1
+kind: Workflow
+name: read-a-repo
+runs:
+  onDemand: true
+inputs:
+  - {name: repo, type: repository}
+steps:
+  - {name: read, run: cat}
 """
 STEP_FILE = """
 apiVersion: druks/v1
@@ -746,6 +765,7 @@ async def runtime(tmp_path_factory):
     (data_dir / "manifests" / "check-a-peer.yaml").write_text(STEP_FILE)
     (data_dir / "manifests" / "sum-up-a-peer.yaml").write_text(PROMPT_STEP_FILE)
     (data_dir / "manifests" / "check-any-peer.yaml").write_text(USES_WORKFLOW_FILE)
+    (data_dir / "manifests" / "read-a-repo.yaml").write_text(REPO_WORKFLOW_FILE)
     (data_dir / "manifests" / "act-as-me.yaml").write_text(SIGN_IN_WORKFLOW_FILE)
     (data_dir / "manifests" / "track-brands.yaml").write_text(CHANGE_APP_FILE)
     (data_dir / "manifests" / "watch-contenders.yaml").write_text(SCHEDULE_APP_FILE)
@@ -1599,16 +1619,16 @@ async def test_an_instruction_of_an_app_file_runs_and_its_answer_is_a_step_resul
     ]
 
 
-def answering(*answers: dict | BaseException) -> AsyncMock:
-    """An agent of ``run_peers.review`` that gives ``answers`` in turn, and raises an
-    answer that is an error. It keeps a session file for each call, as a harness does."""
+def answering(*answers: dict | BaseException, agent: str = "run_peers.review") -> AsyncMock:
+    """An agent of ``agent`` that gives ``answers`` in turn, and raises an answer that is
+    an error. It keeps a session file for each call, as a harness does."""
 
     async def run_agent(harness, manifest, *, artifact_dir, call_id, **_kwargs):
         (artifact_dir / call_id).mkdir(parents=True)
         (artifact_dir / call_id / harness.session_filename).write_text("")
         answer = next(remaining)
         if type(answer) is dict:
-            return make_agent_result(answer, agent="run_peers.review")
+            return make_agent_result(answer, agent=agent)
         raise answer
 
     remaining = iter(answers)
@@ -1647,6 +1667,44 @@ async def test_an_instruction_step_fills_its_prompt_and_a_later_step_reads_its_a
         "report": "# Druks",
         "asked": 0,
     } | await get_times(runtime.engine, run_id)
+
+
+async def locate(runtime, box, repo, *answers):
+    """Run ``locate_peer`` for a new Peer with an agent that gives ``answers`` in turn,
+    and give the ended run."""
+    workflow = get_workflow("run_peers.locate_peer")
+    peer = await add_row(runtime.engine, workflow.subject, repo=repo)
+    box.run_agent = answering(*answers, agent="run_peers.locate")
+    return await wait_for_the_end(runtime.engine, await workflow.start(subject=peer))
+
+
+async def test_an_answer_that_is_no_repository_goes_back_to_the_agent_with_the_reason(runtime, box):
+    run = await locate(
+        runtime,
+        box,
+        "getdruks/located",
+        {"home": "https://github.com/acme/site"},
+        {"home": "acme/site"},
+    )
+
+    second = box.run_agent.await_args_list[1].kwargs["prompt"]
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    assert "'https://github.com/acme/site' is no repository. Give it as 'owner/name'" in second
+
+
+async def test_a_second_answer_that_does_not_fit_fails_the_run_in_words_that_a_person_reads(
+    runtime, box
+):
+    run = await locate(runtime, box, "getdruks/lost", {"home": "acme"}, {"home": "acme"})
+
+    assert (run.state, run.failure) == (
+        RunState.FAILED,
+        "The agent of the step 'locate' of the workflow 'run_peers.locate_peer' gave an answer "
+        "that does not fit its outputs: home: 'acme' is no repository. Give it as "
+        "'owner/name', such as 'acme/site' (the agent gave \"acme\"). The answer must fit "
+        "these outputs. When a run fails with this reason, start the workflow again, or make "
+        "the prompt of the instruction 'run_peers.locate' ask for these outputs.",
+    )
 
 
 async def test_two_steps_on_one_instruction_are_two_checkpoints_in_one_session_and_two_boxes(
@@ -2296,6 +2354,23 @@ async def test_a_start_of_a_workflow_file_runs_once_as_the_caller_with_no_record
     assert [(run.id, run.account_id, run.subject_key) for run in runs] == [
         (started.json(), caller.id, None)
     ]
+
+
+async def test_a_run_of_a_start_reads_a_repository_as_github_names_it(runtime, box, monkeypatch):
+    async def get_public_repository(repo):
+        return {"full_name": repo.lower()}
+
+    monkeypatch.setattr("druks.core.apis.github.get_public_repository", get_public_repository)
+    box.script = AsyncMock(return_value=subprocess.CompletedProcess([], 0, stdout="", stderr=""))
+    api = FastAPI()
+    loader.load(api)
+    api.dependency_overrides[current_account] = lambda: Account(role=Role.ADMIN)
+
+    async with asgi_client(api) as client:
+        started = await client.post("/api/workflows/read-a-repo/start", json={"repo": "ACME/Site"})
+
+    await wait_for_the_end(runtime.engine, started.json())
+    assert json.loads(box.script.await_args.kwargs["stdin"])["workflow"]["repo"] == "acme/site"
 
 
 async def test_a_start_with_an_empty_need_is_refused_and_starts_no_run(runtime):
