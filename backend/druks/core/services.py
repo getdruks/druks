@@ -193,6 +193,27 @@ class GithubApp(Service):
         return github.GitHubClient(token, app_id=row.identity["app_id"], slug=row.identity["slug"])
 
     @classmethod
+    async def get_repository(cls, repo: str) -> dict:
+        """The repository ``owner/name`` as GitHub answers it: through the installation
+        that covers it, or else with no token, which reaches a public repository. The
+        read with no token also serves an installation that has no GitHub App.
+        ``RepositoryNotFoundError`` when neither read finds it."""
+        try:
+            client = await cls.get_client(repo)
+        except ServiceNotConnectedError:
+            app = ""
+        except exceptions.GitHubAppNotInstalledError as error:
+            app = error.app
+        else:
+            return await client.get_repository(repo)
+        try:
+            return await github.get_public_repository(repo)
+        except RequestFailed as error:
+            if error.response.status_code != 404:
+                raise
+            raise exceptions.RepositoryNotFoundError(repo, app=app) from error
+
+    @classmethod
     async def revoke_tokens(cls, owner_or_repo: str) -> None:
         """Revoke every token the vault keeps for the installation that covers a
         repository or an account, so the next fetch mints a new one. GitHub can refuse

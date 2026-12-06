@@ -659,6 +659,16 @@ async def download_public_tarball(repo: str) -> bytes:
         return response.content
 
 
+async def get_public_repository(repo: str) -> dict:
+    """A *public* repository, read with no token, unlike ``GitHubClient.get_repository``.
+    GitHub answers the name of a renamed repository with the repository under its new
+    name."""
+    owner, name = repo.split("/", 1)
+    async with GitHub(timeout=DEFAULT_TIMEOUT, auto_retry=RETRY_SERVER_ERROR) as github:
+        response = await github.rest.repos.async_get(owner, name)
+        return response.parsed_data.model_dump()
+
+
 def _build_review_comments(comments: list[ReviewComment]) -> list[dict[str, Any]]:
     result: list[dict[str, Any]] = []
     for comment in comments:
