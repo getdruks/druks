@@ -462,6 +462,34 @@ def fields(manifest):
             "workflows.0.outputs.0.value",
             "The output 'url' of the workflow has a 'value'. Only an output of a step takes one",
         ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: manifest["workflows"][0]["inputs"].append(
+                {"name": "home", "type": "repository"}
+            ),
+            "workflows.0.inputs",
+            "The workflow 'compare_peer' has the field 'repo' and the input 'home', each of the "
+            "type 'repository'. A run works in one repository.",
+        ),
+        (
+            "osv-scan-dependencies.yaml",
+            lambda manifest: manifest.update(
+                inputs=[
+                    {"name": "repo", "type": "repository"},
+                    {"name": "mirror", "type": "repository"},
+                ]
+            ),
+            "inputs",
+            "The workflow 'osv-scan-dependencies' has the input 'repo' and the input 'mirror'",
+        ),
+        (
+            "osv-scan-dependencies.yaml",
+            lambda manifest: manifest.update(
+                inputs=[{"name": "repo", "type": "repository", "optional": True, "default": "osv"}]
+            ),
+            "inputs.0.default",
+            "The default \"osv\" of the input 'repo' does not fit its type",
+        ),
     ],
 )
 def test_the_check_refuses_a_broken_copy_with_its_file_and_key(tmp_path, name, change, key, reason):
@@ -472,6 +500,27 @@ def test_the_check_refuses_a_broken_copy_with_its_file_and_key(tmp_path, name, c
 
     (refusal,) = [line for line in str(refused.value).splitlines() if reason in line]
     assert refusal.startswith(f"{path}: {key}")
+
+
+def test_the_check_counts_an_input_named_like_the_field_once_and_lets_a_step_file_take_two(
+    tmp_path,
+):
+    paths = write_installation(
+        tmp_path,
+        "peer-tracker.yaml",
+        lambda manifest: manifest["workflows"][0]["inputs"].append(
+            {"name": "repo", "type": "repository"}
+        ),
+    )
+    write_manifest(
+        tmp_path,
+        "wrangler-deploy-repo.yaml",
+        lambda manifest: manifest["inputs"].append(
+            {"name": "mirror", "type": "repository", "optional": True}
+        ),
+    )
+
+    check_manifests(paths)
 
 
 def runs(manifest):
