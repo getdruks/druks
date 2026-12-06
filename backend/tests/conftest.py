@@ -375,6 +375,19 @@ def _no_druks_namespace_fetches(monkeypatch):
     monkeypatch.setattr("druks.apps.config.fetch_file", _none)
 
 
+@pytest.fixture(autouse=True)
+def _no_github_repository_reads(monkeypatch):
+    """Answer each read of a repository with no token as GitHub answers a public
+    repository, under the name that the read gives. Tests connect no GitHub App, so each
+    add, edit and start that gives a repository reads it with no token. A test of the
+    read patches ``get_public_repository`` itself."""
+
+    async def _public(repo):
+        return {"full_name": repo}
+
+    monkeypatch.setattr("druks.core.apis.github.get_public_repository", _public)
+
+
 @pytest.fixture
 def manager_keys(monkeypatch):
     assertion._verifier.cache_clear()

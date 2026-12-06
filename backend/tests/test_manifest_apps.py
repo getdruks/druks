@@ -5,14 +5,18 @@ import textwrap
 from datetime import UTC, datetime
 from importlib.metadata import EntryPoint, entry_points
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
+from typing import Any
 
+import httpx
 import pytest
 from druks import cli, signals
 from druks.accounts.dependencies import current_account
 from druks.accounts.enums import Role
 from druks.accounts.models import Account
 from druks.apps import loader
+from druks.core.apis.exceptions import GitHubAppNotInstalledError
+from druks.core.services import Github
 from druks.durable.models import Artifact
 from druks.exceptions import PermissionDenied
 from druks.manifests import steps
@@ -37,6 +41,8 @@ from druks.teams.models import Team
 from druks.testing import asgi_client, configure_app_for_test, make_settings, seed_call, seed_run
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from githubkit.exception import RequestFailed
+from githubkit.response import Response
 from pydantic import ValidationError
 from sqlalchemy import insert, inspect, select, text, update
 from sqlalchemy.exc import IntegrityError
@@ -2003,6 +2009,223 @@ workflows:
     steps:
       - {name: answer, run: "true"}
 """
+
+
+SITES = """
+records:
+  - name: Site
+    fields:
+      - {name: repo, type: repository, key: true, editable: true}
+      - {name: notes, type: markdown, editable: true}
+workflows:
+  - name: read_site
+    record: Site
+    runs:
+      onRecordAdd: true
+      onDemand: true
+    inputs:
+      - {name: repo, optional: true}
+    steps:
+      - {name: read, run: "true"}
+  - name: compare_repos
+    runs:
+      onDemand: true
+    inputs:
+      - {name: repos, type: repository, many: true}
+    steps:
+      - {name: compare, run: "true"}
+"""
+
+
+def answer_repository(repo: str, status_code: int):
+    """GitHub's answer to the read of ``repo`` with ``status_code``, as githubkit raises
+    it."""
+    request = httpx.Request("GET", f"https://api.github.com/repos/{repo}")
+    return RequestFailed(Response(httpx.Response(status_code, request=request), Any))
+
+
+@pytest.fixture
+def github(monkeypatch):
+    """GitHub with the App ``acme-druks``, which covers ``acme/site``. ``acme/secret`` is
+    private, GitHub answers ``acme/down`` with a 503, and each other repository is
+    public. GitHub names a repository in lower case. Give each repository that Druks
+    read, in turn."""
+    read = []
+
+    async def get_client(repo):
+        read.append(repo)
+        if repo.lower() != "acme/site":
+            raise GitHubAppNotInstalledError(repo, app="acme-druks")
+
+        async def get_repository(repo):
+            return {"full_name": repo.lower()}
+
+        return SimpleNamespace(get_repository=get_repository)
+
+    async def get_public_repository(repo):
+        if repo == "acme/secret":
+            raise answer_repository(repo, 404)
+        if repo == "acme/down":
+            raise answer_repository(repo, 503)
+        return {"full_name": repo.lower()}
+
+    monkeypatch.setattr(Github, "get_client", get_client)
+    monkeypatch.setattr("druks.core.apis.github.get_public_repository", get_public_repository)
+    return read
+
+
+async def test_an_add_keeps_a_repository_as_github_names_it_and_one_repository_is_one_key(
+    manifests, declared_services, druks_db, github
+):
+    records = await load_records(manifests, druks_db, "add_repos", SITES)
+    sites = records.Site.__table__
+
+    async with asgi_client(mount_app_files()) as client:
+        covered = await client.post(
+            "/api/add_repos/actions/records/site/add", json={"repo": "acme/site"}
+        )
+        public = await client.post(
+            "/api/add_repos/actions/records/site/add", json={"repo": "PyThOn/CPython"}
+        )
+        again = await client.post(
+            "/api/add_repos/actions/records/site/add", json={"repo": "ACME/Site"}
+        )
+
+    rows = (await druks_db.execute(select(sites.c.repo).order_by(sites.c.id))).scalars().all()
+    assert (covered.status_code, public.status_code) == (201, 201)
+    assert [each["workflow"] for each in covered.json()["started"]] == ["read_site"]
+    assert rows == ["acme/site", "python/cpython"]
+    assert again.json()["detail"] == "A Site with the key 'acme/site' exists. Give another key."
+
+
+async def test_an_add_of_a_repository_that_github_does_not_find_or_does_not_answer_adds_no_row(
+    manifests, declared_services, druks_db, github
+):
+    records = await load_records(manifests, druks_db, "add_unread_repos", SITES)
+    sites = records.Site.__table__
+
+    async with asgi_client(mount_app_files()) as client:
+        secret = await client.post(
+            "/api/add_unread_repos/actions/records/site/add", json={"repo": "acme/secret"}
+        )
+        down = await client.post(
+            "/api/add_unread_repos/actions/records/site/add", json={"repo": "acme/down"}
+        )
+
+    assert (secret.status_code, down.status_code) == (422, 502)
+    assert secret.json()["detail"] == (
+        "Druks cannot read the repository 'acme/secret'. It does not exist, or it is private "
+        "and the GitHub App acme-druks is not installed on it. Check the name, or install the "
+        "App on the repository, and try again."
+    )
+    assert down.json()["detail"] == (
+        "GitHub answered the read of the repository 'acme/down' with the status 503. Try "
+        "again later."
+    )
+    assert (await druks_db.execute(select(sites.c.repo))).all() == []
+
+
+async def test_with_no_github_app_druks_reads_a_repository_with_no_token(
+    manifests, declared_services, druks_db, monkeypatch
+):
+    async def get_public_repository(repo):
+        if repo == "acme/secret":
+            raise answer_repository(repo, 404)
+        return {"full_name": repo}
+
+    monkeypatch.setattr("druks.core.apis.github.get_public_repository", get_public_repository)
+    await load_records(manifests, druks_db, "add_appless_repos", SITES)
+
+    async with asgi_client(mount_app_files()) as client:
+        public = await client.post(
+            "/api/add_appless_repos/actions/records/site/add", json={"repo": "acme/site"}
+        )
+        secret = await client.post(
+            "/api/add_appless_repos/actions/records/site/add", json={"repo": "acme/secret"}
+        )
+
+    assert public.status_code == 201
+    assert secret.json()["detail"] == (
+        "Druks cannot read the repository 'acme/secret'. It does not exist, or it is private, "
+        "and Druks reads a private repository only through the GitHub App of the "
+        "installation. Check the name, or connect the GitHub App and install it on the "
+        "repository, and try again."
+    )
+
+
+async def test_an_add_refuses_a_value_that_is_no_repository_and_does_not_ask_github(
+    manifests, declared_services, druks_db, github
+):
+    await load_records(manifests, druks_db, "add_bad_repos", SITES)
+    values = ["banana", "https://github.com/acme/site", "acme//site", "/site", ""]
+
+    async with asgi_client(mount_app_files()) as client:
+        refused = [
+            await client.post("/api/add_bad_repos/actions/records/site/add", json={"repo": value})
+            for value in values
+        ]
+
+    assert [
+        (answer.json()["detail"][0]["loc"], answer.json()["detail"][0]["msg"]) for answer in refused
+    ] == [
+        (
+            ["body", "repo"],
+            f"'{value}' is no repository. Give it as 'owner/name', such as 'acme/site'.",
+        )
+        for value in values
+    ]
+    assert github == []
+
+
+async def test_an_edit_reads_a_repository_that_it_gives_and_writes_the_name_that_github_gives(
+    manifests, declared_services, druks_db, github
+):
+    records = await load_records(manifests, druks_db, "edit_repos", SITES)
+    sites = records.Site.__table__
+
+    async with asgi_client(mount_app_files()) as client:
+        site = await client.post(
+            "/api/edit_repos/actions/records/site/add", json={"repo": "acme/site"}
+        )
+        edit = f"/api/edit_repos/actions/records/site/{site.json()['id']}/edit"
+        secret = await client.post(edit, json={"repo": "acme/secret"})
+        renamed = await client.post(edit, json={"repo": "PyThOn/CPython"})
+        reads = len(github)
+        notes = await client.post(edit, json={"notes": "Read it."})
+
+    assert secret.status_code == 422
+    assert (renamed.status_code, notes.status_code) == (200, 200)
+    assert (await druks_db.execute(select(sites.c.repo, sites.c.notes))).all() == [
+        ("python/cpython", "Read it.")
+    ]
+    assert len(github) == reads
+
+
+async def test_a_start_reads_each_repository_that_it_gives_name_by_name(
+    manifests, declared_services, druks_db, github
+):
+    await load_records(manifests, druks_db, "start_repos", SITES)
+    compare = "/api/start_repos/actions/workflows/compare_repos/start"
+
+    async with asgi_client(mount_app_files()) as client:
+        site = await client.post(
+            "/api/start_repos/actions/records/site/add", json={"repo": "acme/site"}
+        )
+        start = (
+            f"/api/start_repos/actions/records/site/{site.json()['id']}/workflows/read_site/start"
+        )
+        reads = len(github)
+        from_the_row = await client.post(start)
+        unread = len(github) == reads
+        secret = await client.post(start, json={"repo": "acme/secret"})
+        listed = await client.post(compare, json={"repos": ["acme/site", "PyThOn/CPython"]})
+        one_secret = await client.post(compare, json={"repos": ["acme/site", "acme/secret"]})
+
+    assert (from_the_row.status_code, listed.status_code) == (202, 202)
+    assert unread
+    assert (secret.status_code, one_secret.status_code) == (422, 422)
+    assert "'acme/secret'" in one_secret.json()["detail"]
+    assert github[-4:] == ["acme/site", "PyThOn/CPython", "acme/site", "acme/secret"]
 
 
 def test_a_record_that_events_save_has_no_add_and_one_that_no_workflow_works_on_has_none(

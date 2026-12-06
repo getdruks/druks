@@ -2960,6 +2960,11 @@ First the check decides what one file can decide by itself:
   field with `choices` and no `type` holds text.
 - No field of a record is named `status`. A record has at most one
   `repository` field. A field of a record has no `optional`.
+- A workflow has at most one repository: the `repository` field of its
+  record, and each input typed `repository`. An input named like the field is
+  that field. A run works in one repository, so give each other value the type
+  `text`. A Step file can have more than one `repository` input, because it
+  runs in the checkout of the workflow that uses it.
 - A record has at most one field with `key: true`. A `key` field has no
   `many`, because a key holds one value.
 - The `name` of a record is letters, digits and underscores, and it starts
@@ -3256,7 +3261,8 @@ answers with one value for each output of the instruction that has no
 
 | Output | Answer |
 | --- | --- |
-| `text`, `markdown`, `slug`, `repository` | Text, at most `maxLength` characters. With no `maxLength`, `text` holds 2,000 characters, `markdown` 64,000 and `repository` 140. |
+| `text`, `markdown`, `slug` | Text, at most `maxLength` characters. With no `maxLength`, `text` holds 2,000 characters and `markdown` 64,000. |
+| `repository` | A repository of GitHub as `owner/name`, such as `acme/site`: one owner, one slash and one name, with the characters that GitHub allows. At most `maxLength` characters, or 140 with no `maxLength`. |
 | `number` | A number from `minimum` to `maximum`. |
 | `boolean` | True or false. |
 | `time` | A time. A time with no offset is UTC. |
@@ -3265,6 +3271,12 @@ answers with one value for each output of the instruction that has no
 | `many` with a plain type | A list of at most `maxItems` values. |
 | `many` with a record | A list of rows. A row has each field of the record, and each field but its `key` field can be empty. |
 | `fields` | One row with these fields. A field of the row can be empty only when it is `optional`. |
+
+When the answer of the agent does not fit, Druks asks the agent once more and
+gives it the reason. When the second answer does not fit either, the run fails.
+The failure names the step, the workflow, and each output that does not fit
+with the value that the agent gave. It says to start the workflow again, or to
+make the prompt ask for the outputs.
 
 An output with only a name takes the type, the `choices`, `many` and the
 limits of the field of the record with that name, or else of the output with
@@ -3577,6 +3589,26 @@ key that names no row or more than one row, is a 422 that names the field, and
 Druks makes no row. A key that is taken is a 409 that names the key. The key of
 a listed record is taken only among the rows of its owner row.
 
+Druks asks GitHub about each `repository` value of the body: the `key` field,
+and each input of the type `repository`. A `many` value is read name by name.
+When the GitHub App of the installation covers the repository, Druks reads it
+through the App. Else Druks reads it with no token, which works for a public
+repository, also when GitHub is not connected. The row keeps the name as
+GitHub spells it, so `ACME/Site` becomes `acme/site`, and a renamed repository
+takes its new name. So one repository is one key, and the row gets the events
+of GitHub, which carry that name. When GitHub finds the repository through
+neither read, the add is a 422 that names the repository: it does not exist,
+or it is private and the GitHub App of the installation is not installed on
+it. The message names the App, or says to connect one when the installation
+has none. Each other answer of GitHub is a 502 that names its status, and so is no
+answer.
+Druks reads before it writes, so a refused add makes no row and starts no run.
+Druks does not ask GitHub about a repository that an event saves, that an
+agent or a script answers, that an event or a finished workflow gives to a
+start, or that a person answers to an `ask` step. Nor does it ask about a
+repository inside the `fields` of an input, in a row of a record, or in the
+key that a link gives. Such a value only has the form `owner/name`.
+
 After the add saves the row, it starts one run of each workflow that runs
 `onRecordAdd` on the record, in the order of the file. Each run starts as the
 account that added the row, and gets the inputs that its workflow declares.
@@ -3626,7 +3658,8 @@ field takes a key, as in the add, and the row moves to the list of the row that
 the key names. A key that a row of that list has is a 409. The tool drops
 an argument that is null, so an agent cannot empty a field with the tool.
 A field that is not `editable`, or a value that the add would
-refuse, is a 422. An `id` that names no row is a 404. A step can write the
+refuse, is a 422. Druks asks GitHub about a `repository` value that the edit
+gives, as the add does. An `id` that names no row is a 404. A step can write the
 same field later, and the last write wins.
 
 The edit writes only the fields whose value differs. A link that names the row
@@ -3671,7 +3704,9 @@ call leaves out takes its `default`, or else stays empty. A start that requires
 no input takes no body. An input named like a field of the record is never
 required and takes no `default`: the row has that field. The start does not
 write an input to the row: the run does, in its first checkpoint. A link input takes a key, and a key that names no
-row or more than one row is a 422.
+row or more than one row is a 422. Druks asks GitHub about each `repository`
+value that the start gives, as the add does, and the run gets the name as
+GitHub spells it.
 
 Before the start, Druks reads each name of `needs`: the input of the call, or
 else the field of the row. A name with a dot, such as `product.profile`, goes

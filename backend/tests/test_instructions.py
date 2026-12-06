@@ -1018,6 +1018,14 @@ async def test_body_level_invalid_output_retries_once_then_reraises(
     assert sandbox.run_agent.await_count == 2
     # Both attempts return the same payload. They fail with the same message.
     assert str(raised.value) in sandbox.run_agent.await_args.kwargs["prompt"]
+    # A call with no ``step`` names its instruction.
+    assert str(raised.value) == (
+        "The agent of the instruction 'agent_probes.dummy' in the workflow 'test' gave an "
+        "answer that does not fit its outputs: ok: Field required; unexpected: Extra inputs "
+        "are not permitted (the agent gave true). The answer must fit these outputs. When a run "
+        "fails with this reason, start the workflow again, or make the prompt of the "
+        "instruction 'agent_probes.dummy' ask for these outputs."
+    )
     sleep.assert_awaited_once_with(0.0)
     current_run._reap_run.assert_not_awaited()
     calls = await AgentCall.list_for_run(db_session(), "wf-9")
