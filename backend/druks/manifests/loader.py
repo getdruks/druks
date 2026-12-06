@@ -336,6 +336,14 @@ def value_type(entry: schemas.Entry, records: dict[str, schemas.Record]):
     else:
         max_length = entry.max_length or MAX_LENGTHS.get(entry.type)
         python_type = Annotated[str, pydantic.Field(max_length=max_length)]
+        if entry.type == "repository":
+            python_type = Annotated[
+                python_type,
+                schemas.named(
+                    schemas.REPOSITORY,
+                    "is no repository. Give it as 'owner/name', such as 'acme/site'.",
+                ),
+            ]
     if entry.many:
         python_type = Annotated[list[python_type], pydantic.Field(max_length=entry.max_items)]
     return python_type
