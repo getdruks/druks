@@ -211,6 +211,8 @@ _in_step: ContextVar[bool] = ContextVar("_in_step", default=False)
 _QUOTA_FALLBACK_WAIT_SECONDS = 30 * 60
 _QUOTA_MAX_WAIT_SECONDS = 6 * 60 * 60
 _REAP_BEFORE_WAIT_SECONDS = 120
+# The length of a value of an answer that does not fit, in the failure that names it.
+_ANSWER_LENGTH = 80
 # The topic that a run listens on while it waits for the end of a quota window. A changed
 # provider or account arrives on it.
 _QUOTA_TOPIC = "agents.quota"
@@ -2330,6 +2332,7 @@ class Instruction:
                     contract=contract,
                     agent_id=agent_id,
                     last_failure=last_failure,
+                    step=step,
                     secrets=secrets,
                     **context,
                 )
@@ -2485,6 +2488,7 @@ class Instruction:
         contract: type[InstructionOutput] | None = None,
         agent_id: str | None = None,
         last_failure: str = "",
+        step: str | None = None,
         secrets: "tuple[ServiceField, ...]" = (),
         **context,
     ):
@@ -2786,7 +2790,9 @@ class Instruction:
                     await AgentCall.finish(engine, call_id=call_id, result=result)
                     raise result.error
                 try:
-                    output, workspace_files = self._parse_output(contract, result)
+                    output, workspace_files = self._parse_output(
+                        contract, result, step=step, workflow_kind=workflow.kind
+                    )
                     if workspace_files:
                         # The files come from the box. Druks records them while the box runs.
                         async with step_session() as session:
@@ -2830,18 +2836,40 @@ class Instruction:
         return context_on_box
 
     def _parse_output(
-        self, contract: type[InstructionOutput], result: "AgentResult"
+        self,
+        contract: type[InstructionOutput],
+        result: "AgentResult",
+        *,
+        step: str | None,
+        workflow_kind: str,
     ) -> tuple[InstructionOutput, list[File]]:
+        """The answer of the agent as ``contract``. An answer that does not fit fails with
+        one reason for two readers: Druks gives it to the agent for its second try, and a
+        run that fails shows it to a person."""
         workspace_files: list[File] = []
         try:
             output = contract.model_validate(
                 result.output, context={"workspace_files": workspace_files}
             )
         except pydantic.ValidationError as error:
+            reasons = []
+            for detail in error.errors():
+                place = ".".join(map(str, detail["loc"]))
+                reason = detail["msg"].removesuffix(".")
+                if place:
+                    reason = f"{place}: {reason}"
+                if detail["type"] != "missing":
+                    given = json.dumps(detail["input"], default=str)
+                    if len(given) > _ANSWER_LENGTH:
+                        given = given[: _ANSWER_LENGTH - 1] + "…"
+                    reason += f" (the agent gave {given})"
+                reasons.append(reason)
+            where = f"the step '{step}' of" if step else f"the instruction '{self.id}' in"
             raise HarnessInvalidOutputError(
-                f"instruction {self.id!r} returned a payload that fails "
-                f"{contract.__name__}: {error}. Make the prompt ask for the shape of "
-                f"{contract.__name__}."
+                f"The agent of {where} the workflow '{workflow_kind}' gave an answer that "
+                f"does not fit its outputs: {'; '.join(reasons)}. The answer must fit these "
+                "outputs. When a run fails with this reason, start the workflow again, or make "
+                f"the prompt of the instruction '{self.id}' ask for these outputs."
             ) from error
         return output, workspace_files
 

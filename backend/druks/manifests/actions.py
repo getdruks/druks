@@ -12,6 +12,7 @@ from typing import Annotated
 import pydantic
 from dbos import EnqueueOptions
 from fastapi import APIRouter, Body, HTTPException, status
+from githubkit.exception import RequestError, RequestFailed
 from sqlalchemy import Table, delete, insert, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,6 +21,8 @@ from druks import models, registry
 from druks.accounts.context import current_account_id
 from druks.api.dependencies import SessionDep
 from druks.apps import App
+from druks.core.apis.exceptions import RepositoryNotFoundError
+from druks.core.services import Github
 from druks.durable.constants import TASK_QUEUE
 from druks.durable.engine import enqueue_in_transaction
 from druks.workflows import Workflow
@@ -117,11 +120,14 @@ def declare_add(
     ]
     entries = [entry for workflow in listeners for entry in workflow.inputs]
     fields = {field.name: field for field in record.fields}
+    # The value of an input named like a field goes to that field, so it takes the type
+    # of the field.
+    declarations = {entry.name: fields.get(entry.name, entry) for entry in entries}
+    if key:
+        declarations[key.name] = key
     body = {key.name: (loader.value_type(key, records), ...)} if key else {}
     for entry in entries:
-        # The value of an input named like a field goes to that field, so it takes the
-        # type of the field.
-        declaration = fields.get(entry.name, entry)
+        declaration = declarations[entry.name]
         # An add makes one row, so it takes no rows of a record.
         if entry.name in body or (declaration.many and declaration.type in records):
             continue
@@ -151,7 +157,7 @@ def declare_add(
     ]
 
     async def add(values: body_model, session: SessionDep) -> dict:
-        given = values.model_dump()
+        given = await check_repositories(values.model_dump(), declarations)
         # An input that is no field goes to the runs and is not kept.
         row = {name: value for name, value in given.items() if name in fields}
         row |= await get_link_columns(session, module, table, links, records, row)
@@ -224,10 +230,11 @@ def declare_edit(
         python_type = loader.value_type(field, records)
         body[field.name] = (python_type if field.key else python_type | None, None)
     body_model = loader.create_model(f"edit_{models.snake_name(record.name)}", body, Edit)
+    declarations = {field.name: field for field in editable}
 
     async def edit(row_id: int, values: body_model, session: SessionDep) -> dict:
         existing = await get_row(session, model, record, row_id)
-        given = values.model_dump(exclude_unset=True)
+        given = await check_repositories(values.model_dump(exclude_unset=True), declarations)
         old_key = str(existing)
         try:
             async with session.begin_nested():
@@ -398,7 +405,8 @@ def declare_start(
                 f"empty: {names}. Give each a value in the call"
                 f"{' or in the row' if record else ''}, then start the workflow again.",
             )
-        return await started.start(values.model_dump(), subject=row)
+        given = await check_repositories(values.model_dump(), declarations)
+        return await started.start(given, subject=row)
 
     if record:
 
@@ -665,6 +673,38 @@ async def start_listeners(session: AsyncSession, app: type[App], starts: list[di
         row = await session.get(listener.subject, entry["row"])
         started.append({"workflow": entry["workflow"], "run": await listener.start(subject=row)})
     return started
+
+
+async def check_repositories(values: dict, declarations: dict[str, schemas.Entry]) -> dict:
+    """``values`` with each repository that it gives as GitHub names it. ``declarations``
+    gives the part that types each name. GitHub answers the name in its own case, and the
+    new name of a renamed repository, so a row keeps the name that the events of GitHub
+    carry. A repository that GitHub does not find is a 422, and each other answer of
+    GitHub is a 502, so the action writes nothing and starts nothing."""
+    checked = dict(values)
+    for name, declaration in declarations.items():
+        # The edit leaves out the fields that it does not change, and null empties one.
+        if declaration.type != "repository" or not values.get(name):
+            continue
+        full_names = []
+        for repo in values[name] if declaration.many else [values[name]]:
+            try:
+                full_names.append((await Github.get_repository(repo))["full_name"])
+            except RepositoryNotFoundError as error:
+                raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
+            except RequestFailed as error:
+                raise HTTPException(
+                    status.HTTP_502_BAD_GATEWAY,
+                    f"GitHub answered the read of the repository '{repo}' with the status "
+                    f"{error.response.status_code}. Try again later.",
+                ) from error
+            except RequestError as error:
+                raise HTTPException(
+                    status.HTTP_502_BAD_GATEWAY,
+                    f"GitHub did not answer the read of the repository '{repo}'. Try again later.",
+                ) from error
+        checked[name] = full_names if declaration.many else full_names[0]
+    return checked
 
 
 async def get_row(
