@@ -58,6 +58,8 @@ TYPES = ("text", "markdown", "number", "boolean", "time", "slug", "repository")
 FACTS = {"started_at", "since"}
 # A type can name a record, so the two names have one pattern.
 RECORD_NAME = r"[A-Za-z][A-Za-z0-9_]*"
+# A repository of GitHub: the characters that GitHub allows in an owner and in a name.
+REPOSITORY = r"[A-Za-z0-9_-]+/[A-Za-z0-9._-]+"
 TypeName = Annotated[
     str,
     named(

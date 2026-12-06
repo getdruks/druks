@@ -975,6 +975,21 @@ class Installation:
                 yield from self.check_default(
                     entry, fields.get(entry.name, entry), f"{place}inputs.{index}", records
                 )
+        # An input named like a field is that field.
+        repositories = [
+            f"the field '{name}'" for name, field in fields.items() if field.type == "repository"
+        ] + [
+            f"the input '{entry.name}'"
+            for entry in workflow.inputs
+            if entry.type == "repository" and entry.name not in fields
+        ]
+        if len(repositories) > 1:
+            yield (
+                f"{place}inputs",
+                f"The workflow '{workflow.name}' has {' and '.join(repositories)}, each of the "
+                "type 'repository'. A run works in one repository. Keep one, and give each "
+                "other one the type 'text'.",
+            )
         for name in workflow.runs.on_record_change:
             if name not in records:
                 yield (
