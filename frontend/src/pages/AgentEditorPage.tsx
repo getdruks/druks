@@ -393,7 +393,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
           <div className="druks-section-header agents-section-head"><div><h2 id="s-instructions">Instructions</h2><p>The agent reads these before every message.</p></div><Button size="compact" disabled={busy || Boolean(improvement) || !draft.instructions.trim()} onClick={() => void improveInstructions()}><Sparkles size={16} aria-hidden="true" />{assistance === 'instructions' ? 'Improving instructions…' : 'Improve with AI'}</Button></div>
           <MarkdownEditor
             id="agent-instructions"
-            field={{ name: 'instructions', label: 'Instructions', placeholder: 'Say who the agent is, how it works, and what it must never do.', rows: 17, isRequired: false }}
+            field={{ name: 'instructions', label: 'Instructions', placeholder: 'Say the area the agent works in, how it works, and what it must never do.', rows: 17, isRequired: false }}
             value={draft.instructions}
             onChange={(_, instructions) => change({ instructions })}
             describedBy="agent-instructions-help"

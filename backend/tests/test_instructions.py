@@ -379,7 +379,7 @@ async def _create_agent(skills: list[str]) -> Agent:
     )
 
 
-async def test_a_call_as_an_agent_runs_its_model_with_its_skills(
+async def test_a_call_as_an_agent_runs_its_prompt_model_and_skills(
     druks_db, tmp_path, monkeypatch, current_run
 ):
     sandbox = _patch_runtime(monkeypatch, tmp_path, {"ok": True})
@@ -391,6 +391,8 @@ async def test_a_call_as_an_agent_runs_its_model_with_its_skills(
     harness, manifest = sandbox.run_agent.await_args.args
     assert harness.model == "anthropic/claude-sonnet-4-6"
     assert manifest.skills == ("alpha",)
+    prompt = sandbox.run_agent.await_args.kwargs["prompt"]
+    assert prompt.startswith("You are Price watcher.\n\nWatches prices.\n\nReport prices in euros.")
 
 
 async def test_a_call_as_an_agent_with_no_skills_gets_none(
