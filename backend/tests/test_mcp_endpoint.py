@@ -224,7 +224,7 @@ async def test_tools_list_pins_platform_and_app_tools(app, pat_token, mode):
         "chat_ask",
         "chat_show",
         "chat_connect",
-        "chat_run_instruction",
+        "chat_run_task",
         "chat_start_conversation",
         "chat_list_reminders",
         "chat_create_reminder",
@@ -937,10 +937,10 @@ async def test_a_schedule_calls_its_tool_as_its_owner_from_its_chat(
         druks_db,
         account=account,
         conversation_id=conversation.id,
-        tool="chat_run_instruction",
-        arguments={"instruction": "Check the release"},
+        tool="chat_run_task",
+        arguments={"task": "Check the release"},
         cron="0 9 * * *",
-        tool_names=["chat_run_instruction"],
+        tool_names=["chat_run_task"],
     )
     await druks_db.commit()
 

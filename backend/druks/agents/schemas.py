@@ -117,8 +117,8 @@ class AgentUsageResponse(Schema):
 
 class AgentRunResponse(RunResponse):
     type: Literal["run"]
-    # The task of a run that an instruction in words started.
-    instruction: str | None
+    # The task in words of a run that chat_run_task started.
+    task: str | None
     source: str | None
     room: str | None
     schedule_id: str | None

@@ -409,8 +409,8 @@ select **Edit**, or **Delete** in the menu.
 
 Each run that waits for you has an **Answer** link. These use the
 [Dashboard's waiting rule](concepts.md#current-work-on-the-dashboard), and appear
-even when they are older than the recent runs. Recent runs show the instruction
-of a task, or the workflow's name, with the state, person, source, time, and cost.
+even when they are older than the recent runs. Recent runs show the words of a
+task, or the workflow's name, with the state, person, source, time, and cost.
 A scheduled run keeps the schedule's id after the schedule stops. **Show more**
 loads older runs on this page.
 
@@ -944,7 +944,7 @@ An agent's page lists the schedules that report in the agent's conversations.
 Each row shows the cadence, its destination, who set it, and either its next
 time or **Paused**. When Druks cannot state a cadence in words, the row shows its cron.
 A schedule that reports at the top of a channel shows the channel's name.
-A `chat_run_instruction` schedule shows its instruction to everyone who can open
+A `chat_run_task` schedule shows its task to everyone who can open
 the agent page. Other rows show the tool's name. Other arguments and conversation
 titles stay private. A timezone that differs from yours appears beside the cadence.
 A person sees the schedules whose tool belongs to an app that they can use.
@@ -956,21 +956,21 @@ schedule stays paused after a page reload, because the switch reads its state fr
 ## Tasks
 
 Some asks fit no tool, such as "get the price from this site every 2 hours".
-For these, the agent calls `chat_run_instruction` with the task in words. The
-tool starts a `chat.run_instruction` run in a fresh sandbox. Like every run, it shows
+For these, the agent calls `chat_run_task` with the task in words. The
+tool starts a `chat.run_task` run in a fresh sandbox. Like every run, it shows
 on the run page with its cost.
 
 In the sandbox, the conversation's agent does the
 task with its instructions and its model, on its billing, and with only its
 picked skills. In a chat without an agent, the call uses the model that Settings gives the
-`chat.run_instruction` instruction, and every enabled skill. The run
+`chat.run_task` instruction, and every enabled skill. The run
 belongs to the person in the chat and reports the task with its answer, or its
 failure, to the conversation.
 
 To repeat a task, the agent schedules the tool:
 
 ```json
-{"tool": "chat_run_instruction", "arguments": {"instruction": "Visit acme.test/kettle and get the price."}, "cron": "0 */2 * * *"}
+{"tool": "chat_run_task", "arguments": {"task": "Visit acme.test/kettle and get the price."}, "cron": "0 */2 * * *"}
 ```
 
 ## WhatsApp

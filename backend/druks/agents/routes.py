@@ -19,7 +19,7 @@ from druks.chat.channels.base import Channel
 from druks.chat.channels.slack.channel import SlackChannel
 from druks.chat.models import Conversation, Message
 from druks.chat.schemas import ConversationDetailResponse
-from druks.chat.workflows import DraftAgent, ImproveInstructions, RunInstruction
+from druks.chat.workflows import DraftAgent, ImproveInstructions, RunTask
 from druks.durable.models import Run
 from druks.durable.schemas import RunResponse
 from druks.exceptions import PermissionDenied, ValidationError
@@ -322,13 +322,13 @@ async def _agent_runs(
             )
         )
     }
-    inputs = await Run.list_inputs([run.id for run in runs if run.kind == RunInstruction.kind])
-    instructions = {run_id: arguments["instruction"] for run_id, arguments in inputs.items()}
+    inputs = await Run.list_inputs([run.id for run in runs if run.kind == RunTask.kind])
+    tasks = {run_id: arguments["task"] for run_id, arguments in inputs.items()}
     rows = [
         {
             **RunResponse.model_validate(run).model_dump(),
             "type": "run",
-            "instruction": instructions.get(run.id),
+            "task": tasks.get(run.id),
             "source": conversations[run.conversation_id].source,
             "room": rooms.get(run.conversation_id),
             "schedule_id": run.schedule_id,
@@ -422,11 +422,7 @@ async def list_agent_schedules(
     return [
         {
             **AgentScheduleResponse.model_validate(schedule).model_dump(),
-            "instruction": (
-                schedule.arguments.get("instruction")
-                if schedule.tool == "chat_run_instruction"
-                else None
-            ),
+            "task": schedule.arguments.get("task") if schedule.tool == "chat_run_task" else None,
             "next_run_at": schedule.next_run_at if states[schedule.schedule_name] else None,
             "is_enabled": states[schedule.schedule_name],
             "room": rooms.get(schedule.conversation_id),

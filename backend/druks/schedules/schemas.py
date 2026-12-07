@@ -43,7 +43,7 @@ class AgentScheduleResponse(Schema):
 
 
 class AgentScheduleListResponse(AgentScheduleResponse):
-    instruction: str | None
+    task: str | None
     next_run_at: datetime | None
     is_enabled: bool
     room: str | None

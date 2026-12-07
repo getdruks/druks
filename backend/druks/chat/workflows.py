@@ -21,21 +21,21 @@ from .models import Conversation
 from .service import deliver, publish, write_model_message
 
 
-class RunInstruction(Workflow):
+class RunTask(Workflow):
     """Does a task that a person gave in a chat, in a fresh box, as the chat's agent. The
     run reports the task and its answer to the chat."""
 
-    async def run(self, instruction: str) -> dict[str, str]:
+    async def run(self, task: str) -> dict[str, str]:
         conversation = await db_session().get(Conversation, self.conversation_id)
         if not conversation.is_active:
             raise FatalError("The conversation was deleted.")
         # The agent can change owner or turn private after the conversation began.
         if conversation.agent and not conversation.account.can_talk_to(conversation.agent):
             raise PermissionDenied(PRIVATE_AGENT_MESSAGE)
-        answer = await Chat.run_instruction(agent_id=conversation.agent_id, instruction=instruction)
+        answer = await Chat.run_task(agent_id=conversation.agent_id, task=task)
         # A schedule starts the run outside any turn, so the chat holds no call that names
         # this run. The task in the result tells the agent which ask the answer is for.
-        return {"task": instruction, "answer": answer}
+        return {"task": task, "answer": answer}
 
 
 class DraftAgent(Workflow):

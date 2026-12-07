@@ -183,7 +183,7 @@ export interface RunSummary {
   createdAt: string
   updatedAt: string
   accountUsername: string
-  instruction?: string | null
+  task?: string | null
   source?: string | null
   room?: string | null
   scheduleId?: string | null
@@ -747,7 +747,7 @@ export interface AgentSchedule {
   accountId: string
   accountUsername: string
   tool: string
-  instruction: string | null
+  task: string | null
   cron: string
   timezone: string
   nextRunAt: string | null

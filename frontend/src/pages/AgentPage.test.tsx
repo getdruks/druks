@@ -18,13 +18,13 @@ const agent: AgentListEntry = {
   billing: { method: 'api_key', providerLabel: 'Anthropic', account: null },
 }
 const schedule: AgentSchedule = {
-  id: 'sweep', accountId: admin.id, accountUsername: admin.username, tool: 'chat_run_instruction',
-  instruction: 'Sweep the dependencies', cron: '0 9 * * 1', timezone: 'UTC',
+  id: 'sweep', accountId: admin.id, accountUsername: admin.username, tool: 'chat_run_task',
+  task: 'Sweep the dependencies', cron: '0 9 * * 1', timezone: 'UTC',
   nextRunAt: '2026-11-23T09:00:00Z', isEnabled: true, room: '#security', source: 'slack',
 }
 function run(id: string): AgentRun {
   return {
-    type: 'run', id, app: 'chat', kind: 'chat.run_instruction', label: 'Run instruction', instruction: `Review ${id}`,
+    type: 'run', id, app: 'chat', kind: 'chat.run_task', label: 'Run task', task: `Review ${id}`,
     retryFrom: null, state: 'finished', gate: null, createdAt: '2026-11-20T10:00:00Z', updatedAt: '2026-11-20T10:05:00Z',
     accountUsername: member.username, source: 'web', scheduleId: null, room: null, agentCalls: [],
   }
@@ -128,7 +128,7 @@ describe('AgentPage', () => {
   })
 
   it('shows a coworker the owner and controls only on their own schedules', async () => {
-    vi.mocked(api.agentSchedules).mockResolvedValue([schedule, { ...schedule, id: 'mine', accountId: member.id, accountUsername: member.username, instruction: 'Check the gate' }])
+    vi.mocked(api.agentSchedules).mockResolvedValue([schedule, { ...schedule, id: 'mine', accountId: member.id, accountUsername: member.username, task: 'Check the gate' }])
     mount(member)
     expect(await screen.findByText('Owned by Sam Lee')).toBeTruthy()
     expect(screen.queryByRole('link', { name: 'Edit' })).toBeNull()
