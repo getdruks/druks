@@ -178,6 +178,8 @@ def services(declared_services):
             account_id: str
 
     class Gmail(Service):
+        host = "gmail.googleapis.com"
+
         class Authentication(auth.Authentication):
             sign_in = auth.SignIn(
                 authorization_endpoint="https://accounts.google.com/o/oauth2/v2/auth",
@@ -741,7 +743,7 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
             "peer-tracker.yaml",
             lambda manifest: step(manifest, "tabulate").update(secrets=["profile"]),
             "workflows.0.steps.1.secrets",
-            "'profile' names nothing that is typed with a service",
+            "'profile' names no sign-in that a box can get",
         ),
         (
             "peer-tracker.yaml",
@@ -1093,6 +1095,25 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
             "records.1.saves.onEvent",
             "'gmail.email_recieved' names no event",
         ),
+        (
+            "osv-scan-dependencies.yaml",
+            lambda manifest: (
+                manifest.update(inputs=[{"name": "me", "type": "gmail", "optional": True}]),
+                manifest["steps"][0].update(secrets=["me"]),
+            ),
+            "steps.0.secrets",
+            "'me' names no sign-in that a box can get.",
+        ),
+        (
+            "mailbox.yaml",
+            lambda manifest: (
+                fields(manifest)[0].update(type="github"),
+                fields(manifest).append({"name": "site", "type": "repository"}),
+            ),
+            "workflows.0.steps.0.secrets",
+            "The workflow 'sort_mail' works in the field 'site', and its step 'sort' gives its "
+            "box the sign-in to github.",
+        ),
     ],
 )
 def test_the_check_refuses_a_name_that_nothing_gives(tmp_path, name, change, key, reason):
@@ -1103,6 +1124,61 @@ def test_the_check_refuses_a_name_that_nothing_gives(tmp_path, name, change, key
 
     assert str(refused.value).startswith(f"{tmp_path / name}: {key}: {reason}")
     assert len(str(refused.value).splitlines()) == 1
+
+
+def test_the_check_refuses_a_sign_in_in_a_box_of_a_service_that_declares_no_host(tmp_path):
+    class Outlook(Service):
+        class Authentication(auth.Authentication):
+            sign_in = auth.SignIn(
+                authorization_endpoint="https://login.example.com/authorize",
+                token_endpoint="https://login.example.com/token",
+                identity_endpoint="https://login.example.com/me",
+                identity_key="email",
+            )
+
+    paths = write_installation(
+        tmp_path, "mailbox.yaml", lambda manifest: fields(manifest)[0].update(type="outlook")
+    )
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests(paths)
+
+    assert str(refused.value) == (
+        f"{tmp_path / 'mailbox.yaml'}: workflows.0.steps.0.secrets: 'account' holds a "
+        "sign-in to 'outlook', and that service declares no host. A box sends a sign-in only "
+        "to the host of its service. Name a sign-in of a service that declares a host."
+    )
+
+
+SIGN_IN_STEP_FILE = """
+apiVersion: druks/v1
+kind: Step
+name: label-my-mail
+inputs:
+  - {name: account, type: gmail}
+secrets: [account]
+run: "true"
+"""
+
+
+def test_the_check_refuses_a_step_file_whose_sign_in_is_no_key_of_the_row(tmp_path):
+    def rename_the_key(manifest):
+        fields(manifest)[0].update(name="inbox")
+        fields(manifest).append({"name": "account", "type": "text"})
+        manifest["workflows"][0].update(steps=[{"name": "label", "uses": "label-my-mail"}])
+
+    paths = write_installation(tmp_path, "mailbox.yaml", rename_the_key)
+    (tmp_path / "label-my-mail.yaml").write_text(SIGN_IN_STEP_FILE)
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests([*paths, tmp_path / "label-my-mail.yaml"])
+
+    assert str(refused.value) == (
+        f"{tmp_path / 'mailbox.yaml'}: workflows.0.steps.0.uses: The Step file 'label-my-mail' "
+        "gives its box the sign-in 'account', and the key of the record is no 'gmail' named "
+        "'account'. A Step file gets only the sign-in that the key of the row holds. Use it "
+        "in a workflow whose record has that key."
+    )
 
 
 def test_the_check_refuses_a_filter_on_an_event_that_druks_drops(tmp_path):
