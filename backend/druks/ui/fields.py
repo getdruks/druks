@@ -115,7 +115,7 @@ class SecretField(PageField):
     field: Literal["secret"] = "secret"
 
 
-Field = Annotated[
+Cell = Annotated[
     TextField
     | TextAreaField
     | NumberField
@@ -129,3 +129,20 @@ Field = Annotated[
     | SecretField,
     Discriminator("field"),
 ]
+
+
+class RowsField(PageField):
+    """A table of rows that the operator fills, one column for each of ``fields``. The
+    shell sends a list of objects, each with the values of one row under the names of
+    its fields, and leaves out a cell that is empty. With ``is_many`` false the field
+    holds at most one row, and the shell sends that row as an object, or null when
+    there is none. A row holds no rows, so a column is never a ``RowsField``."""
+
+    field: Literal["rows"] = "rows"
+    fields: list[Cell]
+    value: list[dict] = []
+    max_rows: int | None = None
+    is_many: bool = True
+
+
+Field = Annotated[Cell | RowsField, Discriminator("field")]

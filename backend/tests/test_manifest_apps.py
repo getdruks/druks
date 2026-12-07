@@ -2307,7 +2307,11 @@ workflows:
 async def test_a_record_whose_add_the_form_cannot_give_whole_has_no_add_form(
     manifests, declared_services, druks_db, pinger
 ):
-    await load_records(manifests, druks_db, "no_forms", NO_FORMS)
+    nested = NO_FORMS.replace(
+        "          - {name: url, type: text}",
+        "          - name: links\n            fields:\n              - {name: url, type: text}",
+    )
+    await load_records(manifests, druks_db, "no_forms", nested)
 
     async with asgi_client(mount_app_files()) as client:
         page = (await client.get("/api/no_forms/pages")).json()
@@ -2767,6 +2771,35 @@ async def test_a_start_of_a_workflow_with_no_record_reads_each_need_in_the_call(
         "Give each a value in the call, then start the workflow again."
     )
     assert started.status_code == 202
+
+
+async def test_a_start_that_leaves_out_a_required_input_with_a_default_takes_the_default(
+    manifests, declared_services, druks_db, monkeypatch
+):
+    stock = """
+  - name: stock_shelves
+    runs:
+      onDemand: true
+    inputs:
+      - {name: floor, type: text, default: ground}
+      - {name: count, type: number, default: 0}
+    steps:
+      - {name: stock, run: "true"}
+"""
+    await load_records(manifests, druks_db, "start_defaults", SHELVES + stock)
+    started = []
+
+    async def start(inputs, subject=None):
+        started.append(inputs)
+        return "run-1"
+
+    monkeypatch.setattr(get_workflow("start_defaults.stock_shelves"), "start", start)
+
+    async with asgi_client(mount_app_files()) as client:
+        answer = await client.post("/api/start_defaults/actions/workflows/stock_shelves/start")
+
+    assert answer.status_code == 202
+    assert started == [{"floor": "ground", "count": 0}]
 
 
 async def test_a_remove_deletes_the_row_and_the_rows_it_lists_and_empties_a_link_to_them(
@@ -3396,3 +3429,238 @@ async def test_a_page_of_the_python_package_for_a_record_replaces_the_page_of_it
 
     assert [page.name for page in pages] == ["plan_detail"]
     assert again == pages
+
+
+WORKFLOW_CARDS = """
+  - name: stock_shelves
+    label: Stock now
+    runs:
+      onDemand: true
+    inputs:
+      - {name: floor, type: text, default: ground}
+      - name: crates
+        many: true
+        maxItems: 3
+        default: [{size: 2, note: null}]
+        fields:
+          - {name: size, type: number}
+          - {name: note, type: text, optional: true}
+      - name: brief
+        optional: true
+        fields:
+          - {name: goal, type: text}
+    steps:
+      - {name: stock, run: "true"}
+  - name: nest_shelves
+    runs:
+      onDemand: true
+    inputs:
+      - name: rooms
+        many: true
+        fields:
+          - name: walls
+            many: true
+            fields:
+              - {name: width, type: number}
+    steps:
+      - {name: nest, run: "true"}
+"""
+
+
+def read_workflow_cards(page):
+    """Each card of the section "Workflows" of ``page``, by its title."""
+    section = next(block for block in page["blocks"] if block.get("name") == "workflows")
+    return {block["title"]: block for block in section["blocks"] if block["block"] == "card"}
+
+
+def read_card(card):
+    """The facts of ``card`` as label and shown value, and its form or its text."""
+    facts, rest = card["blocks"][0], card["blocks"][1]
+    shown = [
+        (
+            fact["label"],
+            fact["value"].get("text", fact["value"].get("when")),
+            (fact["value"].get("link") or {}).get("url"),
+        )
+        for fact in facts["facts"]
+    ]
+    return shown, rest
+
+
+async def test_the_home_page_lists_each_workflow_with_no_record_that_runs_on_demand(
+    manifests, declared_services, druks_db
+):
+    await load_records(manifests, druks_db, "home_starts", SHELVES + WORKFLOW_CARDS)
+
+    async with asgi_client(mount_app_files()) as client:
+        empty = (await client.get("/api/home_starts/pages")).json()
+        await seed_run(druks_db, kind="home_starts.count_shelves", state="finished")
+        newest = await seed_run(druks_db, kind="home_starts.count_shelves")
+        page = (await client.get("/api/home_starts/pages")).json()
+
+    cards = read_workflow_cards(page)
+    assert list(cards) == ["Count shelves", "Stock shelves", "Nest shelves"]
+    assert read_card(read_workflow_cards(empty)["Count shelves"])[0] == [
+        ("Latest run", "No runs yet.", None)
+    ]
+    facts, _ = read_card(cards["Count shelves"])
+    assert facts[0] == ("Latest run", "running", f"/runs/{newest.id}")
+    assert facts[1][0] == "Started"
+    _, form = read_card(cards["Stock shelves"])
+    assert form["action"] == {
+        **form["action"],
+        "label": "Stock now",
+        "operation": "start_stock_shelves",
+    }
+    floor, crates, brief = form["fields"]
+    assert (floor["field"], floor["value"], floor["isRequired"]) == ("text", "ground", True)
+    assert (crates["field"], crates["isMany"], crates["maxRows"], crates["value"]) == (
+        "rows",
+        True,
+        3,
+        [{"size": 2, "note": None}],
+    )
+    assert [
+        (column["name"], column["field"], column["isRequired"]) for column in crates["fields"]
+    ] == [
+        ("size", "number", True),
+        ("note", "text", False),
+    ]
+    assert (brief["isMany"], brief["maxRows"], brief["value"]) == (False, 1, [])
+    _, nested = read_card(cards["Nest shelves"])
+    assert nested == {
+        **nested,
+        "block": "text",
+        "text": "Start it from Chat: a form cannot hold its inputs.",
+    }
+
+
+async def test_a_start_from_the_rows_of_a_form_gives_the_workflow_its_rows(
+    manifests, declared_services, druks_db, monkeypatch
+):
+    await load_records(manifests, druks_db, "rows_start", SHELVES + WORKFLOW_CARDS)
+    started = []
+
+    async def start(inputs, subject=None):
+        started.append(inputs)
+        return "run-1"
+
+    monkeypatch.setattr(get_workflow("rows_start.stock_shelves"), "start", start)
+    path = "/api/rows_start/actions/workflows/stock_shelves/start"
+
+    async with asgi_client(mount_app_files()) as client:
+        answer = await client.post(
+            path,
+            json={
+                "crates": [{"size": 1, "note": None}, {"size": 4, "note": "top"}],
+                "brief": {"goal": "a"},
+            },
+        )
+        # A form sends an empty cell as null.
+        refused = await client.post(path, json={"crates": [{"size": None, "note": "a"}]})
+
+    assert answer.status_code == 202
+    assert started == [
+        {
+            "floor": "ground",
+            "crates": [{"size": 1, "note": None}, {"size": 4, "note": "top"}],
+            "brief": {"goal": "a"},
+        }
+    ]
+    assert refused.json()["detail"][0]["loc"][:4] == ["body", "crates", 0, "size"]
+
+
+async def test_the_add_form_and_the_start_form_of_a_row_hold_an_input_with_fields_as_rows(
+    manifests, declared_services, druks_db, pinger
+):
+    records = await load_records(manifests, druks_db, "rows_forms", NO_FORMS)
+    brief = await add_row(druks_db, records.Brief, {"topic": "dune"})
+
+    async with asgi_client(mount_app_files()) as client:
+        home = (await client.get("/api/rows_forms/pages")).json()
+        row = (await client.get(f"/api/rows_forms/pages/brief/{brief}")).json()
+
+    [_, sources] = read_form(home, "brief")["fields"]
+    _, _, forms = read_row_page(row)
+    assert (sources["name"], sources["field"]) == ("sources", "rows")
+    assert read_form(home, "ping") is None
+    assert "Write brief" not in forms
+
+
+WORKFLOW_FILES = {
+    "osv-scan-deps.yaml": """
+apiVersion: druks/v1
+kind: Workflow
+name: osv-scan-deps
+description: Scans the dependencies of a repository.
+runs:
+  onDemand: true
+inputs:
+  - {name: depth, type: number, default: 2}
+steps:
+  - {name: scan, run: "true"}
+""",
+    "nightly-sweep-repos.yaml": """
+apiVersion: druks/v1
+kind: Workflow
+name: nightly-sweep-repos
+steps:
+  - {name: sweep, run: "true"}
+""",
+}
+
+
+async def test_the_workflows_page_lists_each_workflow_file_that_runs_on_demand(
+    manifests, declared_services, druks_db, monkeypatch
+):
+    for name, file in WORKFLOW_FILES.items():
+        (manifests / name).write_text(file)
+    loader.load_installed_apps()
+    started = []
+
+    async def start(inputs, subject=None):
+        started.append(inputs)
+        return "run-1"
+
+    monkeypatch.setattr(get_workflow("osv-scan-deps"), "start", start)
+
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get("/api/core/pages/workflows")).json()
+        posted = await client.post("/api/workflows/osv-scan-deps/start")
+
+    [card] = page["blocks"]
+    assert (page["title"], card["title"], card["description"]) == (
+        "Workflows",
+        "Osv scan deps",
+        "Scans the dependencies of a repository.",
+    )
+    _, form = read_card(card)
+    assert (form["action"]["label"], form["fields"][0]["value"]) == ("Start osv scan deps", 2)
+    operation = get_app("core").operations()["start_osv_scan_deps"]
+    assert (operation.method, operation.path) == ("POST", "/api/workflows/osv-scan-deps/start")
+    assert "start_nightly_sweep_repos" not in get_app("core").operations()
+    assert posted.status_code == 202
+    assert started == [{"depth": 2}]
+
+
+async def test_the_workflows_page_with_no_workflow_file_says_so(manifests, druks_db):
+    loader.load_installed_apps()
+
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get("/api/core/pages/workflows")).json()
+
+    assert page["blocks"][0]["block"] == "empty_state"
+
+
+async def test_the_newest_run_of_a_workflow_is_the_newest_that_the_caller_may_see(
+    manifests, declared_services, druks_db
+):
+    ana, bo, row = await add_mailbox(manifests, druks_db, "mail_latest")
+    shared = await seed_run(druks_db, kind="mail_latest.sort_mail", subject=row, account_id=bo.id)
+    owned = await seed_run(druks_db, kind="mail_latest.sort_mail", subject=row, account_id=ana.id)
+
+    for_ana = await Run.get_latest_for_kinds(druks_db, ["mail_latest.sort_mail"], ana.id)
+    for_bo = await Run.get_latest_for_kinds(druks_db, ["mail_latest.sort_mail"], bo.id)
+
+    assert for_ana["mail_latest.sort_mail"].id == owned.id
+    assert for_bo["mail_latest.sort_mail"].id == shared.id

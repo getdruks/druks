@@ -3268,6 +3268,16 @@ account, with no record. The body, the `default` of an input, the `needs` and
 the answer are those of the start of a workflow of an App file with no
 record, which this section describes below.
 
+The page Workflows, a link in the sidebar of Druks at `/core/workflows`, lists
+each Workflow file that runs `onDemand`, by name, for every account. Every page
+of Druks belongs to an app, and a Workflow file belongs to none, so Core, the
+built-in app of Druks, keeps this page. The top bar of the page thus shows
+"Core". Each
+shows its `description`, its latest run that you may see, and a form that
+starts it, as [the home page of an App file](#the-home-page-of-an-app-file)
+shows a workflow with no record. The name of the file is its title, with each
+hyphen as a space: "Osv scan dependencies".
+
 A Service file belongs to the installation too. Druks makes a service with the
 slug of its `name`, and with its `host` and its `description`:
 
@@ -3620,7 +3630,8 @@ row whose key is a sign-in are only for the person who signed in: see
 The body of the add holds the `key` field and the inputs of each workflow that
 runs `onRecordAdd` on the record, with the types and the limits of the table
 above. An input that one of these workflows requires is required. An input
-that the call leaves out takes its `default`, or else stays empty. An input
+that the call leaves out takes its `default`, a required one too, or else stays
+empty. An input
 that is not required and holds an empty text stays empty. An input
 named like a field gives the value of that field. Druks checks each other
 input and gives it to the runs that the add starts, and does not keep it in
@@ -3748,8 +3759,8 @@ account that can use the app can start the workflow, and the run starts as that
 account.
 
 The body holds the inputs of the workflow, as in the add. An input that the
-call leaves out takes its `default`, or else stays empty. An input that is not
-required and holds an empty text stays empty. A start that requires
+call leaves out takes its `default`, a required one too, or else stays empty.
+An input that is not required and holds an empty text stays empty. A start that requires
 no input takes no body. An input named like a field of the record is never
 required and takes no `default`: the row has that field. The start does not
 write an input to the row: the run does, in its first checkpoint. A link input takes a key, and a key that names no
@@ -3883,6 +3894,7 @@ field of its type:
 | A record | A select of the keys of the rows of that record. |
 | `many` with a plain type or `choices` | A text box with one value on each line. |
 | A service | A select of your own sign-ins to the service. |
+| An input with `fields` | A table of rows, with a column for each field. With `many`, "Add row" adds a row up to `maxItems`. With no `many`, the table holds one row at most. An empty cell is null. |
 
 An option of a sign-in shows its login and its email, such as
 "ana (ana@example.com)", and sends its login, else its email. When you have
@@ -3891,9 +3903,26 @@ form, a link such as "Connect a Gmail sign-in" opens the sign-in at the
 service, and the service sends you back to the home page, where the new
 sign-in is an option. Anything you typed in the form before is lost.
 
-When the add holds an input with `fields`, the list has no form, because a
-form that leaves out a value would make an add that fails. A record with
-`saves` has no add, so its list has no form either.
+When a field of an input with `fields` has `fields` of its own, the list has
+no form, because a form cannot hold rows inside a row, and a form that leaves
+out a value would make an add that fails. A record with `saves` has no add, so
+its list has no form either.
+
+Under the lists, a part "Workflows" holds each workflow of the file with no
+`record` that runs `onDemand`, in the order of the file. Each shows:
+
+- its latest run that you may see, with its state and when it started, which
+  opens the page of the run, or "No runs yet.";
+- a form that starts it, with one field for each input, as the add form has.
+  Each field starts with the `default` of its input. Its button is the `label`
+  of the workflow, or "Start" and its name. A link connects a sign-in for each
+  service that the form asks for.
+
+The part does not update while the run moves. A start reads the page again,
+so the new run shows. When the inputs hold rows inside a row, the part says
+"Start it from Chat: a form cannot hold its inputs." in place of the form. The
+question of an `ask` step of such a run is on the page of the run and on the
+Dashboard, because the run has no row.
 
 When the `python` package of the file declares a page at `/`, that page is the
 home page instead.
@@ -3926,8 +3955,8 @@ starts with the value of the row. Under that, each workflow of the record that
 runs `onDemand` has a form that starts it on the row. Its button is the
 `label` of the workflow, or "Start" and its name. Each input starts with its
 `default`. An input named like a field starts empty, and a start that leaves
-it empty takes the value of the row. A workflow whose start takes an input with
-`fields` has no form. Remove asks first, cancels the runs of the row that still
+it empty takes the value of the row. A workflow whose inputs hold rows inside a
+row has no form. Remove asks first, cancels the runs of the row that still
 go, and opens the home page.
 
 When the `python` package of the file declares a page with `subject=` for a

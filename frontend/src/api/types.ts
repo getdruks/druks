@@ -460,7 +460,10 @@ interface FieldBase {
 
 // One named input. An action collects it before it runs. A page filter
 // collects it in the URL query.
-export type Field =
+export type Field = Cell | RowsField
+
+// A field that one cell of a row can be: any field but a table of rows.
+export type Cell =
   | (FieldBase & { field: 'text'; value: string; placeholder: string })
   | (FieldBase & {
       field: 'text_area'
@@ -490,6 +493,16 @@ export type Field =
   | (FieldBase & { field: 'upload'; accept: string })
   | (FieldBase & { field: 'multi_upload'; accept: string })
   | (FieldBase & { field: 'secret' })
+
+// A table of rows. It sends a list of objects, or with ``isMany`` false one object or
+// null. An empty cell is null.
+export type RowsField = FieldBase & {
+  field: 'rows'
+  fields: Cell[]
+  value: Record<string, unknown>[]
+  maxRows: number | null
+  isMany: boolean
+}
 
 // A control that calls one of the app's own operations. The shell finds the method
 // and the URL of the operation in the roster.

@@ -67,12 +67,21 @@ def get_workflow_routes() -> APIRouter:
     """The start of each Workflow file that runs ``onDemand``. A Workflow file belongs to
     no app, so each account that is signed in can start it."""
     router = APIRouter(prefix="/api")
+    for started, manifest in list_workflow_files():
+        declare_start(router, started, manifest, {})
+    return router
+
+
+def list_workflow_files() -> list[tuple[type[Workflow], schemas.Workflow]]:
+    """Each Workflow file that runs ``onDemand``, with its class, by name. Its start, the
+    Workflows page and the operations of ``core`` list the same files."""
+    files = []
     for started in registry.workflow_registry.all():
         # A class of Python that names no app is in the registry too, and it has no file.
         manifest = vars(started).get("manifest")
         if manifest and manifest.runs.on_demand:
-            declare_start(router, started, manifest, {})
-    return router
+            files.append((started, manifest))
+    return sorted(files, key=lambda file: file[1].name)
 
 
 @dataclass(frozen=True)
@@ -169,6 +178,24 @@ def list_start_entries(
     return entries
 
 
+def get_body_field(entry: BodyEntry, records: dict[str, schemas.Record]) -> tuple:
+    """The type and the default of ``entry`` in the body of an add or a start. A value
+    that the call leaves out takes its ``default``, also when the value is required: the
+    default gives it. A value that is not required takes an empty text as no value."""
+    python_type = loader.value_type(entry.declaration, records)
+    default = ...
+    if not entry.is_required:
+        python_type = take_empty_as_none(python_type)
+    # A default of 0 or false is a default.
+    # ast-grep-ignore: rule-2
+    if not entry.is_required or entry.default is not None:
+        # Pydantic does not convert a default, and the file gives a time as a text.
+        default = pydantic.TypeAdapter(python_type).validate_json(json.dumps(entry.default))
+    if entry.help:
+        python_type = Annotated[python_type, pydantic.Field(description=entry.help)]
+    return python_type, default
+
+
 def take_empty_as_none(python_type):
     """``python_type`` for a value that a body may leave out, which takes an empty text as
     no value. A form sends an empty text for a value that the person left empty."""
@@ -217,17 +244,7 @@ def declare_add(
     fields = {field.name: field for field in record.fields}
     entries = list_add_entries(record, manifest, records)
     declarations = {entry.name: entry.declaration for entry in entries}
-    body = {}
-    for entry in entries:
-        python_type = loader.value_type(entry.declaration, records)
-        default = ...
-        if not entry.is_required:
-            python_type = take_empty_as_none(python_type)
-            # Pydantic does not convert a default, and the file gives a time as a text.
-            default = pydantic.TypeAdapter(python_type).validate_json(json.dumps(entry.default))
-        if entry.help:
-            python_type = Annotated[python_type, pydantic.Field(description=entry.help)]
-        body[entry.name] = (python_type, default)
+    body = {entry.name: get_body_field(entry, records) for entry in entries}
     body_model = loader.create_model(
         f"add_{models.snake_name(record.name)}", body, loader.ManifestInput
     )
@@ -452,17 +469,7 @@ def declare_start(
     record = records[workflow.record] if workflow.record else None
     entries = list_start_entries(workflow, records)
     declarations = {entry.name: entry.declaration for entry in entries}
-    body = {}
-    for entry in entries:
-        python_type = loader.value_type(entry.declaration, records)
-        default = ...
-        if not entry.is_required:
-            python_type = take_empty_as_none(python_type)
-            # Pydantic does not convert a default, and the file gives a time as a text.
-            default = pydantic.TypeAdapter(python_type).validate_json(json.dumps(entry.default))
-        if entry.help:
-            python_type = Annotated[python_type, pydantic.Field(description=entry.help)]
-        body[entry.name] = (python_type, default)
+    body = {entry.name: get_body_field(entry, records) for entry in entries}
     body_model = loader.create_model(f"start_{workflow.name}", body, loader.ManifestInput)
     # A tool call with no arguments sends no body, so a start that requires no input
     # takes none.

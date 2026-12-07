@@ -40,7 +40,70 @@ async def get_home_page(app: type[App], manifest: schemas.App) -> ui.Page:
         sections.append(
             ui.Section(name=model.subject_type, title=label, follows=model, blocks=blocks)
         )
+    workflows = [
+        workflow
+        for workflow in manifest.workflows
+        if not workflow.record and workflow.runs.on_demand
+    ]
+    if workflows:
+        kinds = [f"{app.name}.{workflow.name}" for workflow in workflows]
+        cards, signs_in = await get_workflow_cards(module, workflows, kinds, records)
+        links = [
+            ui.Link(
+                f"Connect a {service.title} sign-in", url=getattr(app, service.slug).connect_url
+            )
+            for service in signs_in
+        ]
+        sections.append(ui.Section(name="workflows", title="Workflows", blocks=[*cards, *links]))
     return ui.Page(app.name.replace("_", " "), description=app.description, blocks=sections)
+
+
+async def get_workflow_cards(
+    module, workflows: list, kinds: list[str], records: dict
+) -> tuple[list[ui.Card], list]:
+    """A card for each of ``workflows``, a workflow with no record that runs
+    ``onDemand``, whose runs have the kind of the same place in ``kinds``. A card has the
+    ``description`` of a Workflow file, the newest run of the workflow that the caller
+    may see, and a form that starts it, with a field for each input, as
+    ``get_form_field`` says. Its button is the ``label`` of the workflow. A form cannot
+    give rows inside a row, so the card of a workflow whose start takes them says so.
+    Also gives each service that the forms ask for a sign-in of, so the page can link
+    to the sign-in. ``module`` holds the tables of the records of an App file."""
+    services = {service.slug: service for service in registry.service_registry.declared()}
+    latest = await Run.get_latest_for_kinds(db_session(), kinds, current_account_id.get())
+    cards = []
+    signs_in = {}
+    for workflow, kind in zip(workflows, kinds, strict=True):
+        name = schemas.make_label(workflow.name)
+        run = latest.get(kind)
+        if run:
+            facts = [
+                ui.Fact("Latest run", ui.TextValue(run.state, link=ui.Link(url=f"/runs/{run.id}"))),
+                ui.Fact("Started", ui.TimeValue(run.created_at)),
+            ]
+        else:
+            facts = [ui.Fact("Latest run", ui.TextValue("No runs yet."))]
+        blocks = [ui.Facts(facts)]
+        entries = actions.list_start_entries(workflow, records)
+        if holds_rows_in_a_row(entries):
+            blocks.append(ui.Text("Start it from Chat: a form cannot hold its inputs."))
+        else:
+            fields = []
+            for entry in entries:
+                if entry.declaration.type in services:
+                    signs_in[entry.declaration.type] = services[entry.declaration.type]
+                fields.append(await get_form_field(module, entry, records, services))
+            blocks.append(
+                ui.Form(
+                    fields=fields,
+                    action=ui.Action(
+                        label=workflow.label or f"Start {name.lower()}",
+                        operation=actions.get_start_operation(workflow),
+                    ),
+                )
+            )
+        cards.append(ui.Card(title=name, description=workflow.description or "", blocks=blocks))
+    return cards, list(signs_in.values())
 
 
 async def get_add_blocks(
@@ -49,12 +112,12 @@ async def get_add_blocks(
     """The form that adds a row of ``record``, with a field for each value of the body
     of its add, as ``get_form_field`` says, and under it a link that connects a sign-in
     for each service that the form asks for. A record with ``saves`` has no add. A form
-    cannot give an input with ``fields``, so a record whose add takes one has no form: a
-    form that leaves out a value would make an add that fails."""
+    cannot give rows inside a row, so a record whose add takes them has no form: a form
+    that leaves out a value would make an add that fails."""
     if record.saves:
         return []
     entries = actions.list_add_entries(record, manifest, records)
-    if any(getattr(entry.declaration, "fields", []) for entry in entries):
+    if holds_rows_in_a_row(entries):
         return []
     services = {service.slug: service for service in registry.service_registry.declared()}
     signs_in = {
@@ -81,8 +144,9 @@ async def get_form_field(
     """The field of a form for ``entry``, a value of the body of an add, an edit or a
     start, which starts with the ``default`` of the entry. A link to a row is a select of
     the keys of the rows of its record, a sign-in is a select of the sign-ins of the
-    caller, as ``get_sign_in_field`` says, and a list holds one value on each line.
-    ``services`` gives each declared service by its slug."""
+    caller, as ``get_sign_in_field`` says, a list holds one value on each line, and a
+    value with ``fields`` is a table of rows, as ``get_rows_field`` says. ``services``
+    gives each declared service by its slug."""
     declaration = entry.declaration
     default = entry.default
     shared = {
@@ -91,6 +155,8 @@ async def get_form_field(
         "help_text": entry.help or "",
         "is_required": entry.is_required,
     }
+    if getattr(declaration, "fields", []):
+        return await get_rows_field(module, entry, records, services, shared)
     if declaration.type in services:
         return await get_sign_in_field(services[declaration.type], shared, default or "")
     if declaration.many:
@@ -124,6 +190,43 @@ async def get_form_field(
         case "repository":
             return ui.TextField(**shared, placeholder="owner/name", value=default or "")
     return ui.TextField(**shared, value=default or "")
+
+
+async def get_rows_field(
+    module, entry: actions.BodyEntry, records: dict, services: dict, shared: dict
+) -> ui.RowsField:
+    """A table of rows for ``entry``, a value with ``fields``, with a column for each of
+    its fields, made as ``get_form_field`` makes a field, which starts empty. A value
+    with no ``many`` holds one row. The rows start with the ``default`` of the entry.
+    ``shared`` holds what each field of the form takes."""
+    declaration = entry.declaration
+    columns = [
+        await get_form_field(
+            module,
+            actions.BodyEntry(
+                field.name, field, field.get_label(), field.help, field.is_required, None
+            ),
+            records,
+            services,
+        )
+        for field in declaration.fields
+    ]
+    rows = entry.default if declaration.many else [entry.default]
+    return ui.RowsField(
+        **shared,
+        fields=columns,
+        value=[row for row in rows or [] if row],
+        max_rows=declaration.max_items if declaration.many else 1,
+        is_many=declaration.many,
+    )
+
+
+def holds_rows_in_a_row(entries: list[actions.BodyEntry]) -> bool:
+    """Whether a value of ``entries`` holds a field with ``fields`` of its own. A form
+    cannot give rows inside a row."""
+    return any(
+        field.fields for entry in entries for field in getattr(entry.declaration, "fields", [])
+    )
 
 
 async def get_sign_in_field(service, shared: dict, value: str) -> ui.SelectField:
@@ -488,8 +591,8 @@ async def get_start_blocks(
     ``row``, with a field for each input, as ``get_form_field`` says, and a link that
     connects a sign-in for each service that the forms ask for. Its button is the
     ``label`` of the workflow. An input named like a field takes the value of the row
-    when the form leaves it empty. A form cannot give an input with ``fields``, so a
-    workflow whose start takes one has no form."""
+    when the form leaves it empty. A form cannot give rows inside a row, so a workflow
+    whose start takes them has no form."""
     services = {service.slug: service for service in registry.service_registry.declared()}
     field_names = {field.name for field in record.fields}
     blocks = []
@@ -498,7 +601,7 @@ async def get_start_blocks(
         if workflow.record != record.name or not workflow.runs.on_demand:
             continue
         entries = actions.list_start_entries(workflow, records)
-        if any(getattr(entry.declaration, "fields", []) for entry in entries):
+        if holds_rows_in_a_row(entries):
             continue
         fields = []
         for entry in entries:
