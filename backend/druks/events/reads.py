@@ -14,10 +14,14 @@ if TYPE_CHECKING:
 
 
 async def list_topics(
-    session: AsyncSession, app: str | None, *, apps: "Sequence[type[App]]"
+    session: AsyncSession,
+    app: str | None,
+    *,
+    apps: "Sequence[type[App]]",
+    account_id: str | None,
 ) -> list[dict[str, str]]:
     statement = (
-        Event.get_history(apps=apps, app=app)
+        Event.get_history(apps=apps, account_id=account_id, app=app)
         .with_only_columns(Event.app, Event.type)
         .distinct()
         .order_by(Event.app, Event.type)

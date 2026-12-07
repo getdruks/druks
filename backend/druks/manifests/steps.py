@@ -1156,7 +1156,10 @@ async def start_on_schedule(
     self: Workflow, workflow: schemas.AppWorkflow, records: dict[str, schemas.Record]
 ) -> dict:
     """Start a run of the workflow of ``self`` on each row of its record, in the order of
-    the ids, with no input, as the default account. A row with an empty need gets no run.
+    the ids, with no input, as the owner of the row when the row belongs to one account,
+    else as the default account. A row with an empty need gets no run. A start that Druks
+    refuses for the account gets no run, and the row gets one feed line
+    ``workflow.not_started`` with the reason, as a time field does.
     This is the step ``schedule.tick`` of the cron of ``workflow``.
 
     A row of a record with a ``repository`` field that holds a value starts only when its
@@ -1172,7 +1175,8 @@ async def start_on_schedule(
     replay runs the step again. A row with no repository then gets one more run, which
     waits; a row with a repository finds the waiting run and gets none.
 
-    Give the rows started, each with its run; the rows not started, each with its empty
+    Each row shows by its key, or by "row <id>" when it belongs to one account. Give the
+    rows started, each with its run; the rows not started, each with its empty
     needs; the rows whose repository has no new commit, each with the commit that its
     newest run pinned, or None when that run has not pinned yet; and the rows whose head
     GitHub did not give, each with the reason."""
@@ -1187,6 +1191,15 @@ async def start_on_schedule(
         ),
         None,
     )
+    # The Schedules page shows a tick to each person who can use the app. A row of a class
+    # with an owner shows there by its id, not by its key, which is the login of its owner.
+    # A SQL expression has no truth value.
+    # ast-grep-ignore: rule-2
+    is_owned = cls.subject.owner_id is not None
+
+    def name(row) -> str:
+        return f"row {row.id}" if is_owned else row.key
+
     not_started = []
     unchanged = []
     to_read = []
@@ -1201,7 +1214,7 @@ async def start_on_schedule(
                 session, module, workflow, records, loader.ManifestInput(), row
             )
             if needs:
-                not_started.append({"id": row.id, "key": row.key, "needs": needs})
+                not_started.append({"id": row.id, "key": name(row), "needs": needs})
                 continue
             repo = repos.get(row.id)
             if not repo:
@@ -1214,9 +1227,9 @@ async def start_on_schedule(
             )
             pin = await read_pin(newest.id, cls.kind) if newest else None
             if pin:
-                to_read.append((row.id, row.key, repo, pin))
+                to_read.append((row.id, name(row), repo, pin))
             elif newest and newest.state in ACTIVE_STATES:
-                unchanged.append({"id": row.id, "key": row.key, "commit": None})
+                unchanged.append({"id": row.id, "key": name(row), "commit": None})
             else:
                 ready.append(row.id)
     unread = []
@@ -1239,8 +1252,19 @@ async def start_on_schedule(
             select(cls.subject).where(cls.subject.id.in_(ready)).order_by(cls.subject.id)
         )
         for row in rows.all():
-            run_id = await cls.start(subject=row)
-            started.append({"id": row.id, "key": row.key, "run": run_id})
+            # A row with an owner starts as its owner, and each other row as the default
+            # account. One refused account does not stop the other rows.
+            try:
+                run_id = await cls.start(subject=row, account_id=row.owner_id)
+            except PermissionDenied as error:
+                await Event.announce(
+                    session,
+                    row,
+                    "workflow.not_started",
+                    {"summary": f"{workflow.name} on row {row.id}: {error}"},
+                )
+                continue
+            started.append({"id": row.id, "key": name(row), "run": run_id})
     unchanged.sort(key=lambda entry: entry["id"])
     return {
         "started": started,
