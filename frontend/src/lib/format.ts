@@ -92,6 +92,27 @@ export function zonedParts(d: Date, timeZone: string): _DateParts {
   }
 }
 
+// The text of a datetime-local input, "2026-12-07T09:30", for a time in ``timeZone``.
+export function zonedInput(iso: string, timeZone: string): string {
+  const p = zonedParts(new Date(iso), timeZone)
+  const two = (n: number) => String(n).padStart(2, '0')
+  return `${p.year}-${two(p.month)}-${two(p.day)}T${two(p.hour)}:${two(p.minute)}`
+}
+
+// The UTC time, as ISO text, of a wall time "2026-12-07T09:30" in ``timeZone``. The first
+// guess reads the wall time as UTC. The zone's offset at that guess corrects it, and a
+// second pass takes the offset at the result, which differs when a DST change lies
+// between the two.
+export function zonedToUtc(wall: string, timeZone: string): string {
+  const wanted = Date.parse(`${wall}Z`)
+  const offset = (at: number) => {
+    const p = zonedParts(new Date(at), timeZone)
+    return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute) - at
+  }
+  const first = wanted - offset(wanted)
+  return new Date(wanted - offset(first)).toISOString()
+}
+
 export function calendarDaysSince(date: Date, timeZone: string, now = new Date()): number {
   const today = zonedParts(now, timeZone)
   const day = zonedParts(date, timeZone)

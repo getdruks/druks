@@ -2,6 +2,7 @@
 
 import sys
 
+import pydantic
 from sqlalchemy import func, inspect, select
 
 from druks import models, ui
@@ -9,14 +10,14 @@ from druks.accounts.context import current_account_id
 from druks.apps import App
 from druks.db import db_session
 
-from . import schemas
+from . import actions, loader, schemas
 
 
 async def get_home_page(app: type[App], manifest: schemas.App) -> ui.Page:
     """The home page of the App file of ``app``. It has one live table for each record
-    that a workflow of the file works on, in the order of the file. The ``columns`` of
-    the record give the columns, as ``list_columns`` says, and ``get_cells`` gives the
-    cells of a row."""
+    that a workflow of the file works on, in the order of the file, and under it the
+    form that adds a row, as ``get_add_form`` says. The ``columns`` of the record give
+    the columns, as ``list_columns`` says, and ``get_cells`` gives the cells of a row."""
     module = sys.modules[f"{app.package}.manifest"]
     records = {record.name: record for record in manifest.records}
     subjects = {workflow.record for workflow in manifest.workflows}
@@ -36,24 +37,91 @@ async def get_home_page(app: type[App], manifest: schemas.App) -> ui.Page:
             ui.TableColumn(titles[name] if name in titles else fields[name].get_label())
             for name in columns
         ]
-        sections.append(
-            ui.Section(
-                name=model.subject_type,
-                title=label,
-                follows=model,
-                blocks=[
-                    ui.Table(
-                        columns=headers,
-                        rows=[
-                            ui.TableRow(get_cells(model, record, records, columns, lookups, row))
-                            for row in rows
-                        ],
-                        empty=ui.EmptyState(f"No {label} yet."),
-                    )
+        blocks = [
+            ui.Table(
+                columns=headers,
+                rows=[
+                    ui.TableRow(get_cells(model, record, records, columns, lookups, row))
+                    for row in rows
                 ],
+                empty=ui.EmptyState(f"No {label} yet."),
             )
+        ]
+        form = await get_add_form(module, record, manifest, records)
+        if form:
+            blocks.append(form)
+        sections.append(
+            ui.Section(name=model.subject_type, title=label, follows=model, blocks=blocks)
         )
     return ui.Page(app.name.replace("_", " "), description=app.description, blocks=sections)
+
+
+async def get_add_form(
+    module, record: schemas.Record, manifest: schemas.App, records: dict
+) -> ui.Form | None:
+    """The form that adds a row of ``record``, with a field for each value of the body
+    of its add, as ``get_add_field`` says. A record with ``saves`` has no add. A form
+    cannot name a sign-in or give an input with ``fields``, so a record whose add takes
+    one has no form: a form that leaves out a value would make an add that fails."""
+    if record.saves:
+        return None
+    entries = actions.list_add_entries(record, manifest, records)
+    for entry in entries:
+        declaration = entry.declaration
+        # A type that is no type of the format and no record is a service.
+        signs_in = declaration.type and declaration.type not in [*schemas.TYPES, *records]
+        if signs_in or getattr(declaration, "fields", []):
+            return None
+    label = schemas.make_label(record.name)
+    return ui.Form(
+        title=f"Add {label}",
+        fields=[await get_add_field(module, entry, records) for entry in entries],
+        action=ui.Action(label="Add", operation=f"add_{models.snake_name(record.name)}"),
+    )
+
+
+async def get_add_field(module, entry: actions.AddEntry, records: dict) -> ui.Field:
+    """The field of the add form for ``entry``. A link to a row is a select of the keys
+    of the rows of its record, and a list holds one value on each line."""
+    declaration = entry.declaration
+    default = entry.default
+    shared = {
+        "name": entry.name,
+        "label": entry.label,
+        "help_text": entry.help or "",
+        "is_required": entry.is_required,
+    }
+    if declaration.many:
+        values = "\n".join(str(each) for each in default or [])
+        return ui.TextAreaField(**shared, is_list=True, value=values)
+    if declaration.choices:
+        options = [ui.Option(choice, value=choice) for choice in declaration.choices]
+        return ui.SelectField(**shared, options=options, value=default or "")
+    if declaration.type in records:
+        # The check refuses a link to a row that holds a sign-in, so each row is for all.
+        linked = getattr(module, declaration.type).__table__
+        key = next(field.name for field in records[declaration.type].fields if field.key)
+        keys = await db_session().scalars(select(linked.c[key]).order_by(linked.c[key]))
+        options = [ui.Option(str(each), value=str(each)) for each in keys]
+        return ui.SelectField(**shared, options=options, value=default or "")
+    match declaration.type:
+        case "markdown":
+            return ui.TextAreaField(**shared, is_markdown=True, value=default or "")
+        case "number":
+            return ui.NumberField(
+                **shared, minimum=declaration.minimum, maximum=declaration.maximum, value=default
+            )
+        case "boolean":
+            # A required box must be ticked, and the box sends false as a value too.
+            return ui.CheckboxField(**{**shared, "is_required": False}, value=bool(default))
+        case "time":
+            # The file gives a time as text, and the body reads one with no offset as UTC.
+            python_type = loader.value_type(declaration, records) | None
+            time = pydantic.TypeAdapter(python_type).validate_python(default)
+            return ui.DateTimeField(**shared, value=time)
+        case "repository":
+            return ui.TextField(**shared, placeholder="owner/name", value=default or "")
+    return ui.TextField(**shared, value=default or "")
 
 
 def list_columns(record: schemas.Record) -> list[str]:

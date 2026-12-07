@@ -3,6 +3,8 @@ import { useId, useRef, useState } from 'react'
 import type { Field, Option } from '../api/types'
 import { MarkdownEditor } from './MarkdownEditor'
 import { Select } from '../components/Control'
+import { zonedInput, zonedToUtc } from '../lib/format'
+import { useTimezone } from '../lib/preferences'
 
 /** Every input in a form, with the value that the operator gave it so far, and what
  * the server said about it. */
@@ -105,6 +107,7 @@ function Input({
   isTitle: boolean
 }) {
   const picker = useRef<HTMLInputElement>(null)
+  const timeZone = useTimezone()
   const shared = {
     id,
     // The name has the scope of the id. Two radio groups with one name become one
@@ -168,6 +171,18 @@ function Input({
           />
         )
       }
+      if (field.isList) {
+        return (
+          <ListArea
+            key={resets}
+            field={field}
+            shared={shared}
+            value={value as string[]}
+            onChange={onChange}
+            onBlur={onBlur}
+          />
+        )
+      }
       return (
         <textarea
           {...shared}
@@ -177,6 +192,18 @@ function Input({
           value={String(value ?? '')}
           onChange={(event) => onChange(field.name, event.target.value)}
           onBlur={onBlur}
+        />
+      )
+    case 'date_time':
+      return (
+        <input
+          {...shared}
+          className="dui-input"
+          type="datetime-local"
+          value={value ? zonedInput(String(value), timeZone) : ''}
+          onChange={(event) =>
+            onChange(field.name, event.target.value ? zonedToUtc(event.target.value, timeZone) : null)
+          }
         />
       )
     case 'number':
@@ -425,5 +452,38 @@ function MultiSelect({
       />
       {choices}
     </div>
+  )
+}
+
+/** A text area with one value on each line. It keeps the text that the operator types,
+ * blank lines too, and gives the form the lines as a list, trimmed, with no blank one. */
+function ListArea({
+  field,
+  shared,
+  value,
+  onChange,
+  onBlur,
+}: {
+  field: Extract<Field, { field: 'text_area' }>
+  shared: Record<string, unknown>
+  value: string[]
+  onChange: (name: string, value: unknown) => void
+  onBlur?: () => void
+}) {
+  const [text, setText] = useState(value.join('\n'))
+  return (
+    <textarea
+      {...shared}
+      className="dui-input"
+      rows={field.rows}
+      placeholder={field.placeholder}
+      value={text}
+      onChange={(event) => {
+        setText(event.target.value)
+        const lines = event.target.value.split('\n').map((line) => line.trim())
+        onChange(field.name, lines.filter(Boolean))
+      }}
+      onBlur={onBlur}
+    />
   )
 }
