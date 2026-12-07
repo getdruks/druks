@@ -440,8 +440,8 @@ async def seed_note_run(session, *, note=None, state: str = "running", **kwargs)
 
 @pytest.fixture
 def direct_steps(monkeypatch):
-    """Run each DBOS step in place, and return the options of each step that ran. A run that
-    parks sends its account no notification."""
+    """Run each DBOS step in place, and return the options of each step that ran. A patch
+    applies, as in a new run. A run that parks sends its account no notification."""
     steps = []
 
     async def call_through(options, function, *args, **kwargs):
@@ -449,6 +449,7 @@ def direct_steps(monkeypatch):
         return await function(*args, **kwargs)
 
     monkeypatch.setattr(DBOS, "run_step_async", call_through)
+    monkeypatch.setattr(DBOS, "patch_async", AsyncMock(return_value=True))
     monkeypatch.setattr("druks.workflows._notify_account", AsyncMock())
     return steps
 
