@@ -2966,7 +2966,8 @@ First the check decides what one file can decide by itself:
   record, and each input typed `repository`. An input named like the field is
   that field. A run works in one repository, so give each other value the type
   `text`. A Step file can have more than one `repository` input, because it
-  runs in the checkout of the workflow that uses it.
+  runs in the checkout of the workflow that uses it. See
+  [A run in its repository](#a-run-in-its-repository).
 - A record has at most one field with `key: true`. A `key` field has no
   `many`, because a key holds one value.
 - The `name` of a record is letters, digits and underscores, and it starts
@@ -3264,7 +3265,7 @@ answers with one value for each output of the instruction that has no
 | Output | Answer |
 | --- | --- |
 | `text`, `markdown`, `slug` | Text, at most `maxLength` characters. With no `maxLength`, `text` holds 2,000 characters and `markdown` 64,000. |
-| `repository` | A repository of GitHub as `owner/name`, such as `acme/site`: one owner, one slash and one name, with the characters that GitHub allows. At most `maxLength` characters, or 140 with no `maxLength`. |
+| `repository` | A repository of GitHub as `owner/name`, such as `acme/site`: one owner, one slash and one name, with the characters that GitHub allows. At most `maxLength` characters, or 140 with no `maxLength`. A run works in a checkout of it: see [A run in its repository](#a-run-in-its-repository). |
 | `number` | A number from `minimum` to `maximum`. |
 | `boolean` | True or false. |
 | `time` | A time. A time with no offset is UTC. |
@@ -3485,8 +3486,9 @@ fit the input. The failure names the input. To skip the step instead, put
 `needs` on the `uses` step. The
 script reads `{"record": null, "workflow": {...}}` on stdin, and a prompt
 reads `workflow.<name>`. `workflow` holds the inputs, `started_at` and
-`since`. Until Druks checks out a repository for a step, a `repository` input
-holds the name of the repository as a text.
+`since`. A `repository` input holds the name of the repository as a text: a
+Step file runs in the checkout of the run, as
+[A run in its repository](#a-run-in-its-repository) says.
 
 Druks checks the answer against the outputs of the Step file. An answer goes
 where the answer of a script goes: to the field with its name, or else it
@@ -3609,7 +3611,9 @@ Druks does not ask GitHub about a repository that an event saves, that an
 agent or a script answers, that an event or a finished workflow gives to a
 start, or that a person answers to an `ask` step. Nor does it ask about a
 repository inside the `fields` of an input, in a row of a record, or in the
-key that a link gives. Such a value only has the form `owner/name`.
+key that a link gives. Such a value only has the form `owner/name`. A run reads
+its repository again when it starts, as
+[A run in its repository](#a-run-in-its-repository) says.
 
 After the add saves the row, it starts one run of each workflow that runs
 `onRecordAdd` on the record, in the order of the file. Each run starts as the
@@ -3772,6 +3776,75 @@ Druks reads the folder only when it starts. After you change a file, run
 `druks init-db` and restart Druks. When the tables do not match a file, Druks
 does not start. See
 [The tables of an App file do not match the file](troubleshooting.md#the-tables-of-an-app-file-do-not-match-the-file).
+
+### A run in its repository
+
+A run works in a checkout of its repository, at the commit that it reads when
+it starts. Take this workflow:
+
+```yaml
+records:
+  - name: Site
+    fields:
+      - {name: repo, type: repository, key: true}
+      - {name: summary, type: markdown}
+workflows:
+  - name: sum_up
+    record: Site
+    runs: {onDemand: true}
+    steps:
+      - {name: count, run: 'echo "{\"lines\": $(git rev-list --count HEAD)}"', outputs: [{name: lines, type: number}]}
+      - {name: write, instruction: write}
+instructions:
+  - name: write
+    prompt: "Read the code in {{ workspace.repo_path }} and write a summary."
+    outputs: [{name: summary}]
+```
+
+**The repository of a run.** It is the `repository` field of the record of the
+workflow, as the row holds it after the run reads its values. A workflow with
+no such field takes its input typed `repository`, as a Workflow file does.
+These give no checkout: an empty value, a `many` input, the `repository` field
+of a linked row, and a `repository` input of a Step file. A run with no
+repository works in an empty work folder.
+
+**The pin.** When the run starts, after it reads its values, Druks reads the
+head commit of the default branch of the repository at GitHub, in a checkpoint
+of its own. It reads through the GitHub App when the App covers the
+repository, and else with no token, which works for a public repository. The
+run keeps the repository and the commit: a replay, a retry and a wait at an
+`ask` step keep them, and so does a step that writes another repository to the
+field. The next run reads the field again. Each run with a repository reads
+once at GitHub, also a run whose steps open no box. GitHub answers 60 reads an
+hour with no token.
+
+**The checkout.** Before each instruction step and each `run` step, Druks
+clones the repository into a new box, with all its history, and moves the
+default branch to the pinned commit. Each step gets its own box and its own
+clone, so a later step sees no file or commit of an earlier step: a step gives
+its work to a later step through its outputs. A step of a Step file that a
+`uses` step runs works in the same checkout. A `run` step runs its script in
+the checkout, and a prompt reads its path as `{{ workspace.repo_path }}`,
+which is empty in a run with no repository. A step with only `value` outputs,
+and an `ask` step, open no box.
+
+**The token.** When the GitHub App covers the repository, each box holds a
+token that reaches only that repository, and git in an instruction step
+commits as the bot of the App. When the App does not cover it, the box holds
+no GitHub token, and git clones the public repository with no token. Druks has
+no rule for a push.
+
+**When it fails.** The run fails with one of these messages:
+
+| Message | What to do |
+|---|---|
+| `Druks cannot read the repository 'acme/site'. It does not exist, or it is private and the GitHub App acme-druks is not installed on it. …` | Check the name, or install the App on the repository. Druks reads once and starts no box. |
+| `Druks could not read the head commit of the repository 'acme/site': GitHub answered with the status 502. Start the workflow again later.`, or `…: GitHub did not answer. …` | Druks reads four more times before it fails. Start the workflow again later. |
+| `The repository 'acme/site' is empty. Push a first commit to it, then start the workflow again.` | Push a first commit. |
+| `The commit … that the run pinned is no longer in the repository 'acme/site', for example after a force push. Start the workflow again.` | Start the workflow again, at the new head. |
+| `git clone https://github.com/acme/site failed: …` | The step fails with the reason of git. A clone has 600 seconds. |
+
+See also [A run fails at its repository](troubleshooting.md#a-run-fails-at-its-repository).
 
 ### A change of a row
 

@@ -721,7 +721,8 @@ def step(method: Callable | None = None, *, name: str | None = None, retries: in
     """Mark a helper method of ``run_multistep()`` as a durable step. Druks memoizes its
     return, which a replay reuses. An interrupted step can run again. `name=` pins the
     durable name of the step, independent of the name of the method. `retries=` sets the
-    retries after the first attempt. A leading `_` is only Python privacy."""
+    retries after the first attempt. A ``FatalError`` gets none: it ends the step at once.
+    A leading `_` is only Python privacy."""
 
     def stamp(function: Callable) -> Callable:
         function._durable_step = True  # type: ignore[attr-defined]
@@ -2032,6 +2033,7 @@ def _make_step(kind: str, name: str, method: Callable, retries: int) -> Callable
         if retries > 0:
             options["retries_allowed"] = True
             options["max_attempts"] = retries + 1
+            options["should_retry"] = lambda error: not isinstance(error, FatalError)
         return await DBOS.run_step_async(options, _do)
 
     _step.__name__ = name

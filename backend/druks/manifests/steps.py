@@ -1,11 +1,13 @@
-"""How a run of a workflow of a manifest file goes through its steps. The first
-checkpoint of a run, ``<kind>.run.values``, reads the values that each step reads as
-``workflow``, so a replay reads the same values. Each step is one checkpoint of the run,
-named ``<kind>.step.<name>``, so a replay does not run a finished step again, and a step
-that the run skipped stays skipped. An ``instruction`` step, and a ``uses`` step on a
-Step file with a ``prompt``, is three: ``<kind>.step.<name>.read``, the call
-``<kind>.step.<name>``, and ``<kind>.step.<name>.write``. An ``ask`` step is the one
-checkpoint ``<kind>.step.<name>.read``, and then the run waits on the gate ``ask``."""
+"""How a run of a workflow of a manifest file goes through its steps. The first checkpoint
+of a run, ``<kind>.run.values``, reads the values that each step reads as ``workflow``,
+so a replay reads the same values. A run with a repository then reads the commit that it
+works at in ``<kind>.run.repository``, as ``pin_repository`` says. Each step is one
+checkpoint of the run, named ``<kind>.step.<name>``, so a replay does not run a finished
+step again, and a step that the run skipped stays skipped. An ``instruction`` step, and
+a ``uses`` step on a Step file with a ``prompt``, is three: ``<kind>.step.<name>.read``,
+the call ``<kind>.step.<name>``, and ``<kind>.step.<name>.write``. An ``ask`` step is
+the one checkpoint ``<kind>.step.<name>.read``, and then the run waits on the gate
+``ask``."""
 
 import logging
 import sys
@@ -17,23 +19,32 @@ from zoneinfo import ZoneInfo
 import jinja2
 import pydantic
 from dbos import DBOS, WorkflowSerializationFormat
+from dbos import error as dbos_error
 from fastapi import HTTPException
+from githubkit.exception import RequestError, RequestFailed
 from pydantic_core import to_json, to_jsonable_python
 from sqlalchemy import delete, insert, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import druks.workflows
 from druks import models, registry, ui
 from druks.apps import App
+from druks.core.apis.exceptions import GitHubUnavailableError, RepositoryNotFoundError
+from druks.core.services import Github
 from druks.durable import FatalError, Run, RunState
 from druks.durable.engine import bound_session, step_session
 from druks.events.models import Event
 from druks.exceptions import PermissionDenied
 from druks.prompts.resolver import get_text_template
+from druks.sandbox import repo as checkout
+from druks.sandbox.datastructures import SandboxSecret
+from druks.sandbox.exceptions import CommitNotFound
 from druks.services.base import ServiceField
 from druks.services.exceptions import ServiceDisabledError
 from druks.workflows import AskReply, Workflow, step
+from druks.workspaces import RepoWorkspace
 
 from . import actions, loader, schemas
 from .check import DROPPED_EVENTS, is_cron
@@ -50,6 +61,70 @@ STDERR_END = 2_000
 TYPED = {"number", "boolean", "time"}
 # How many runs can be above a run of a file on its chain of causes.
 MAX_HOPS = 10
+
+
+class PinnedWorkspace(RepoWorkspace):
+    """The checkout of the repository of a run of a file, at the commit that the run
+    pinned when it started. Its box holds a token that reaches only that repository when
+    the GitHub App covers it, and no GitHub token when the App does not. Git then reads a
+    public repository with no token, and nobody authors its commits."""
+
+    def __init__(self, subject) -> None:
+        super().__init__(subject)
+        # The run sets its pin before it asks for a box.
+        self.pin = druks.workflows.current_workflow.get().pin
+
+    @property
+    def repo(self) -> str:
+        return self.pin["repo"]
+
+    @property
+    def ref(self) -> None:
+        return None
+
+    @property
+    def commit(self) -> str:
+        return self.pin["commit"]
+
+    @classmethod
+    async def get_secrets(cls, subject) -> list[SandboxSecret]:
+        pin = druks.workflows.current_workflow.get().pin
+        if not pin["covered"]:
+            return []
+        return [
+            SandboxSecret(
+                name=cls.github.slug,
+                secret_id=(await cls.github.get()).id,
+                resources=(pin["repo"],),
+                host=cls.github.host,
+            )
+        ]
+
+    async def clone(self) -> None:
+        try:
+            if self.pin["covered"]:
+                await super().clone()
+            else:
+                # A new token would come from the App, which does not cover the repository.
+                await checkout.ensure(
+                    self.host,
+                    repo_url=f"https://github.com/{self.repo}",
+                    ref=None,
+                    target_path=self.repo_path,
+                    commit=self.commit,
+                )
+        except CommitNotFound as error:
+            raise FatalError(
+                f"The commit {self.commit} that the run pinned is no longer in the "
+                f"repository '{self.repo}', for example after a force push. Start the "
+                "workflow again."
+            ) from error
+
+    async def prepare(self) -> None:
+        if self.pin["covered"]:
+            await super().prepare()
+        else:
+            await self.clone()
 
 
 def declare_steps(
@@ -198,8 +273,60 @@ def declare_steps(
                         )
         return {"values": values, "written": list(fields), "not_started": not_started}
 
+    # The run's own repository: a field of its record, or else an input. A list of
+    # repositories is data for the steps, and gives no checkout.
+    repository_field = next(
+        (field for field in columns if field.type == "repository" and not field.many), None
+    )
+    repository_input = next(
+        (entry for entry in workflow.inputs if entry.type == "repository" and not entry.many),
+        None,
+    )
+
+    async def pin_repository(self: Workflow, values: dict) -> dict | None:
+        """The repository of the run and the head commit of its default branch, as GitHub
+        answers them now, and whether the GitHub App covers the repository. None when the
+        run has no repository. A repository that GitHub does not find, or that holds no
+        commit, fails the run at once: a new read would find none either."""
+        if repository_field:
+            # The row, after the first checkpoint wrote to it what the start gave.
+            async with step_session() as session:
+                module = sys.modules[type(self).__module__]
+                row = await self.subject
+                repo = (await read_record(session, module, record, records, row.id))[
+                    repository_field.name
+                ]
+        else:
+            repo = values[repository_input.name]
+        if not repo:
+            return None
+        failure = f"Druks could not read the head commit of the repository '{repo}'"
+        try:
+            commit, covered = await Github.get_head_commit(repo)
+        except RepositoryNotFoundError as error:
+            raise FatalError(str(error)) from error
+        except RequestFailed as error:
+            status = error.response.status_code
+            # GitHub's answer for a repository with no commit.
+            if status == 409:
+                raise FatalError(
+                    f"The repository '{repo}' is empty. Push a first commit to it, then start "
+                    "the workflow again."
+                ) from error
+            raise GitHubUnavailableError(
+                f"{failure}: GitHub answered with the status {status}. Start the workflow "
+                "again later."
+            ) from error
+        except RequestError as error:
+            raise GitHubUnavailableError(
+                f"{failure}: GitHub did not answer. Start the workflow again later."
+            ) from error
+        return {"repo": repo, "commit": commit, "covered": covered}
+
     # A step is the attribute ``step.<name>``, so this name is the name of no step.
     attributes = {"run.values": step(read_values)}
+    if repository_field or repository_input:
+        attributes["run.repository"] = step(pin_repository, retries=4)
     for workflow_step in workflow.steps:
         methods = declare_step(
             workflow_step,
@@ -222,6 +349,17 @@ def declare_steps(
             await self.announce("fields.written", summary=f"inputs: {', '.join(read['written'])}")
         for line in read["not_started"]:
             await self.announce("workflow.not_started", summary=line)
+        if repository_field or repository_input:
+            try:
+                pin = await getattr(self, "run.repository")(values)
+            except dbos_error.DBOSMaxStepRetriesExceeded as error:
+                # DBOS tries the read again on each failure, and keeps them. The last one
+                # says why the run stops.
+                raise error.errors[-1] from error
+            if pin:
+                # Each box of the run reads the pin, on each replay too.
+                self.pin = pin
+                self.workspace_class = PinnedWorkspace
         # A step answer joins ``values``, so the inputs of the run are kept before.
         held = {entry.name: values[entry.name] for entry in workflow.inputs}
         written = {}
