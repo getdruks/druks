@@ -57,6 +57,7 @@ async def get_overview(
             kinds=list(owners),
             states=(RunState.PARKED, RunState.RUNNING, RunState.FAILED, RunState.ORPHANED),
             include_subjectless=True,
+            account_id=account.id,
         )
         .order_by(None)
         .subquery()

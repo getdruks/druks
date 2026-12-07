@@ -24,6 +24,8 @@ class Subject:
     instead."""
 
     subject_type: ClassVar[str]
+    # A subject that is no row belongs to no account.
+    owner_id: ClassVar[None] = None
 
     id: str
 
@@ -57,6 +59,12 @@ class Subject:
         """The subject this id names. Ids reach the read side as free text off a URL,
         so override to return None for a shape this subject could never wear."""
         return cls(id=id)
+
+    @classmethod
+    async def get_for_account(cls, id: str, account_id: str | None) -> Self | None:
+        """The subject this id names, as the account ``account_id`` reads it. A subject that
+        is no row belongs to no account, so this is ``get_or_none``."""
+        return await cls.get_or_none(id)
 
     @classmethod
     async def get(cls, id: str) -> Self:

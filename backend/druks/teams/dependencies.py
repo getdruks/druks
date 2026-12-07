@@ -53,11 +53,12 @@ async def require_named_app_access(app: str, account: Account = Depends(current_
 async def require_run_access(
     request: Request, session: SessionDep, account: Account = Depends(current_account)
 ) -> None:
-    """The caller must be able to use the run's workflow. The route answers an unknown run."""
+    """The caller must be able to use the run's workflow, and own the row that the run works
+    on when that row belongs to one account. The route answers an unknown run."""
     run = await session.get(Run, request.path_params["run"])
     if run:
         workflow = run.workflow
-        if not workflow:
+        if not workflow or run.is_hidden_from(account.id):
             raise ObjectNotFound("run", {"id": run.id})
         if not await account.can_use_workflow(workflow):
             raise PermissionDenied(
@@ -69,12 +70,12 @@ async def require_run_access(
 async def require_call_access(
     request: Request, session: SessionDep, account: Account = Depends(current_account)
 ) -> None:
-    """The caller must be able to use the workflow of the call's run. The route answers an
-    unknown call."""
+    """The caller must be able to use the workflow of the call's run, and see the run, as
+    ``require_run_access`` says. The route answers an unknown call."""
     call = await session.get(AgentCall, request.path_params["call"])
     if call:
         workflow = call.run.workflow
-        if not workflow:
+        if not workflow or call.run.is_hidden_from(account.id):
             raise ObjectNotFound("agent call", {"id": call.id})
         if not await account.can_use_workflow(workflow):
             raise PermissionDenied(
@@ -86,13 +87,13 @@ async def require_call_access(
 async def require_artifact_access(
     request: Request, session: SessionDep, account: Account = Depends(current_account)
 ) -> None:
-    """The caller must be able to use the workflow of the artifact's call. The route answers
-    an unknown artifact."""
+    """The caller must be able to use the workflow of the artifact's call, and see its run,
+    as ``require_run_access`` says. The route answers an unknown artifact."""
     artifact = await session.get(Artifact, request.path_params["artifact_id"])
     if artifact:
         call = await AgentCall.get(session, artifact.agent_call_id)
         workflow = call.run.workflow
-        if not workflow:
+        if not workflow or call.run.is_hidden_from(account.id):
             raise ObjectNotFound("artifact", {"id": artifact.id})
         if not await account.can_use_workflow(workflow):
             raise PermissionDenied(
@@ -122,14 +123,19 @@ async def require_file_access(
 async def require_notification_access(
     request: Request, session: SessionDep, account: Account = Depends(current_account)
 ) -> None:
-    """The caller must be able to use the workflow of the notification's run. The route
-    answers an unknown notification. A notification with no run passes. When the app of
-    the run is not installed, Druks answers as for an unknown notification."""
+    """The caller must be able to use the workflow of the notification's run, and see the
+    run, as ``require_run_access`` says. The route answers an unknown notification. A
+    notification with no run passes. When the app of the run is not installed, Druks
+    answers as for an unknown notification."""
     notification = await session.get(Notification, request.path_params["notification_id"])
     if notification and notification.run_id:
         run = await session.get(Run, notification.run_id)
         workflow = run.workflow
-        if not workflow or (workflow.app and workflow.app not in app_registry):
+        if (
+            not workflow
+            or (workflow.app and workflow.app not in app_registry)
+            or run.is_hidden_from(account.id)
+        ):
             raise ObjectNotFound("notification", {"id": notification.id})
         if not await account.can_use_workflow(workflow):
             raise PermissionDenied(

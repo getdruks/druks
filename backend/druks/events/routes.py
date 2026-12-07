@@ -45,6 +45,7 @@ async def list_feed(
     _check_range(from_at, until)
     history = Event.get_history(
         apps=await account.list_usable_apps(),
+        account_id=account.id,
         app=app,
         search=search,
         topic=topic,
@@ -69,7 +70,9 @@ async def list_feed_topics(
     app: Annotated[str | None, Query()] = None,
     account: Account = Depends(current_account),
 ) -> list[dict[str, str]]:
-    return await reads.list_topics(session, app, apps=await account.list_usable_apps())
+    return await reads.list_topics(
+        session, app, apps=await account.list_usable_apps(), account_id=account.id
+    )
 
 
 @router.get("/{seq}/destinations", response_model=FeedDestinations, response_model_by_alias=True)
@@ -77,7 +80,9 @@ async def get_feed_destinations(
     session: SessionDep, seq: int, account: Account = Depends(current_account)
 ) -> FeedDestinations:
     event = await session.scalar(
-        Event.get_history(apps=await account.list_usable_apps()).where(Event.id == seq)
+        Event.get_history(apps=await account.list_usable_apps(), account_id=account.id).where(
+            Event.id == seq
+        )
     )
     if not event:
         raise HTTPException(
@@ -101,6 +106,7 @@ async def stream_feed(
     _check_range(from_at, until)
     history = Event.get_history(
         apps=await account.list_usable_apps(),
+        account_id=account.id,
         app=app,
         search=search,
         topic=topic,
