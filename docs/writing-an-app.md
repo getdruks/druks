@@ -3881,11 +3881,18 @@ field of its type:
 | `choices` | A select of the choices. |
 | A record | A select of the keys of the rows of that record. |
 | `many` with a plain type or `choices` | A text box with one value on each line. |
+| A service | A select of your own sign-ins to the service. |
 
-When the add holds a value that its form cannot give, the list has no form,
-because a form that leaves out a value would make an add that fails. These
-are a value typed with a service, which names a sign-in, and an input with
-`fields`. A record with `saves` has no add, so its list has no form either.
+An option of a sign-in shows its login and its email, such as
+"ana (ana@example.com)", and sends its login, else its email. When you have
+no sign-in to the service, the select is empty and its help says so. Under the
+form, a link such as "Connect a Gmail sign-in" opens the sign-in at the
+service, and the service sends you back to the home page, where the new
+sign-in is an option. Anything you typed in the form before is lost.
+
+When the add holds an input with `fields`, the list has no form, because a
+form that leaves out a value would make an add that fails. A record with
+`saves` has no add, so its list has no form either.
 
 When the `python` package of the file declares a page at `/`, that page is the
 home page instead.
@@ -3915,8 +3922,10 @@ A person gives a sign-in by its login or its email at the service, such as
 `ana@example.com`, in the add, in an edit of the key and in an input of a
 start. Druks compares it with the sign-ins of the caller, with no case, and
 keeps the id of the one that matches. The value is never the sign-in of
-another person. When no sign-in matches, the action is a 422 that lists the
-sign-ins of the caller:
+another person. The add form of the home page lists only the caller's
+sign-ins, and links the page that connects a new one, as
+[The home page of an App file](#the-home-page-of-an-app-file) says. When no
+sign-in matches, the action is a 422 that lists the sign-ins of the caller:
 
 ```text
 You have no sign-in to gmail as 'bo@example.com'. Connect it in Settings, or give the login or the email of one of your sign-ins: ana@example.com.
