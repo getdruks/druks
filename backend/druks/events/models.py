@@ -2,7 +2,19 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import ColumnElement, Index, Select, Text, and_, cast, func, not_, select, text
+from sqlalchemy import (
+    ColumnElement,
+    Index,
+    Select,
+    Text,
+    and_,
+    cast,
+    func,
+    not_,
+    or_,
+    select,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
@@ -62,6 +74,7 @@ class Event(Base):
         cls,
         *,
         apps: "Sequence[type[App]]",
+        account_id: str | None,
         app: str | None = None,
         search: str | None = None,
         topic: str | None = None,
@@ -70,9 +83,24 @@ class Event(Base):
     ) -> Select[tuple["Event"]]:
         """The recorded Activity that matches these filters, as a query. Search reads the
         recorded key literally; from is inclusive and until is exclusive. Only the
-        Activity of ``apps`` matches."""
-        owners = [owner.name for owner in apps if not owner.builtin]
-        statement = select(cls).where(cls.app.in_(owners))
+        Activity of ``apps`` matches. The Activity of a row of a class with an
+        ``owner_id`` matches only for its owner ``account_id``; once the row is gone it
+        matches for nobody."""
+        owners = [owner for owner in apps if not owner.builtin]
+        statement = select(cls).where(cls.app.in_([owner.name for owner in owners]))
+        for owner in owners:
+            for subject in owner.subjects():
+                # A SQL expression has no truth value.
+                # ast-grep-ignore: rule-2
+                if subject.owner_id is not None:
+                    own = select(cast(subject.id, Text)).where(subject.owner_id == account_id)
+                    statement = statement.where(
+                        or_(
+                            cls.app != owner.name,
+                            cls.subject_type.is_distinct_from(subject.subject_type),
+                            cls.subject_id.in_(own),
+                        )
+                    )
         if app:
             statement = statement.where(cls.app == app)
         if search and search.strip():

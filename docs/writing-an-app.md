@@ -3097,11 +3097,14 @@ services of the apps that the installation enables and the Service files.
   start at a time give no inputs, so the need is always empty, and none of them
   starts the workflow. The rule holds also when the workflow runs `onDemand`. A
   need on `started_at` or `since` stays.
-- A workflow on a record whose rows hold a sign-in has no cron in
-  `onSchedule` and no `onEvent`. A row holds a sign-in when the key of its
-  record is typed with a service. A tick starts its runs as the default
-  account, and an event as the person of the delivery or the default account.
-  A run on a sign-in must be the run of the person who signed in.
+- A workflow on a record whose rows hold a sign-in has no `onEvent`. A row
+  holds a sign-in when the key of its record is typed with a service. An event
+  starts its runs as the person of the delivery or the default account, and a
+  run on a sign-in must be the run of the person who signed in.
+- A workflow with no record does not run `onWorkflowFinished` after a workflow
+  on a record whose rows hold a sign-in. Its run would get the values of the
+  run of the person who signed in, and a run with no record shows to each
+  person who can use the app.
 - An input with only a name has the name of a field of the record. An input
   or an output does not take the name `started_at`, `since` or `answers`,
   because Druks gives each run a value of that name. No input and output of a
@@ -3833,18 +3836,35 @@ When the sign-in is deleted, Druks deletes the row. A revoked sign-in keeps its
 row, so its owner can remove it. A new consent of the same sign-in keeps its
 id, so the row shows the login that the sign-in has after it.
 
-Only the owner of the row sees it on the board of its record, and only the
-owner can edit it, remove it and start a workflow on it. For each other
-account, the row does not exist: each of these actions is a 404 that names the
-id. An agent acts as the account that it runs for.
+Only the owner of the row sees it on the board of its record and on its page,
+and only the owner can edit it, remove it and start a workflow on it. For each
+other account, the row does not exist: each of these reads and actions is a
+404 that names the id. An agent acts as the account that it runs for.
+
+The runs on the row are the owner's too. Each one starts as the owner, so the
+account of the run names the owner, also after the row is removed. For each
+other account, admins too, the run, its stop, retry and answer, its agent
+calls, its documents and its notifications are a 404. An answer to its
+question from another account, also from an approver that the question names,
+is refused: "Only the person who owns … can answer this run." The lists show
+them only to the owner too: the open work of `list_open_subjects`, the
+Dashboard, the runs of an agent and the Activity feed. The Activity of a
+removed row shows to nobody. The Schedules page, which each person who can use
+the app sees, names such a row as `row <id>`, not by the login of its sign-in. A link in a
+message names nobody, so its answer is refused too, and the line gives the
+page of the run, where the owner answers. A workflow with no record does not
+run after a workflow on such a record, because its run would show the values
+of the owner to each person who can use the app.
 
 Only a person names a sign-in, so no output is typed with a service, and no
 output of a step has the name of the key. An input typed with a service has no
-`default` and no `many`. A workflow on such a record has no cron in
-`onSchedule` and no `onEvent`, its `onRecordChange` names only its own record,
-and the record has no `saves`, because these starts do not run as the owner. A
-change of the row, a time and `onWorkflowFinished` start as the owner, because
-only the owner and the runs of the owner write the row.
+`default` and no `many`. A workflow on such a record has no `onEvent`, its
+`onRecordChange` names only its own record, and the record has no `saves`,
+because these starts do not run as the owner. A change of the row, a time and
+`onWorkflowFinished` start as the owner, because only the owner and the runs of
+the owner write the row. A tick of a cron starts each row as its owner. When
+Druks refuses the owner, because no team of the owner lists the app, the row
+gets no run and one feed line `workflow.not_started` with the reason.
 
 The App file asks for the scopes that the service names for such a field:
 `field_scopes` of its sign-in client. A sign-in that Druks connected before
@@ -3972,7 +3992,11 @@ A cron in `onSchedule`, such as `"0 9 * * *"`, starts the workflow at each
 tick. Druks reads the cron in the timezone of the installation, as the cron of
 a Python workflow. A workflow on a record starts a run on each row of the
 record, in the order of the ids. A workflow with no record runs once at each
-tick. The runs start as the default account.
+tick. The runs start as the default account, and a run on a row that holds a
+sign-in as the owner of the row (see
+[A row that holds a sign-in](#a-row-that-holds-a-sign-in)). A start that Druks
+refuses for the account gets no run: the row gets one feed line
+`workflow.not_started` with the reason, and the tick goes on.
 
 A tick gives no inputs. An input named like a field reads the field, and an
 optional input is empty, also when it has a `default`. Druks reads the `needs`

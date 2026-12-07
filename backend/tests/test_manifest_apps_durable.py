@@ -621,6 +621,22 @@ steps:
 
 # Each tick starts a run on each row of the record, so no other test adds a Contender. The
 # cron never fires during the tests: a test fires a tick with trigger_schedule.
+SIGN_IN_SCHEDULE_APP_FILE = """
+apiVersion: druks/v1
+kind: App
+name: sort_inboxes
+records:
+  - name: Inbox
+    fields:
+      - {name: account, type: linear, key: true}
+workflows:
+  - name: sort_inbox
+    record: Inbox
+    runs:
+      onSchedule: "0 0 1 1 *"
+    steps:
+      - {name: sort, run: "true"}
+"""
 SCHEDULE_APP_FILE = """
 apiVersion: druks/v1
 kind: App
@@ -841,6 +857,7 @@ async def runtime(tmp_path_factory):
     (data_dir / "manifests" / "act-as-me.yaml").write_text(SIGN_IN_WORKFLOW_FILE)
     (data_dir / "manifests" / "track-brands.yaml").write_text(CHANGE_APP_FILE)
     (data_dir / "manifests" / "watch-contenders.yaml").write_text(SCHEDULE_APP_FILE)
+    (data_dir / "manifests" / "sort-inboxes.yaml").write_text(SIGN_IN_SCHEDULE_APP_FILE)
     (data_dir / "manifests" / "follow-teams.yaml").write_text(FINISH_APP_FILE)
     (data_dir / "manifests" / "scan-all-teams.yaml").write_text(SCAN_WORKFLOW_FILE)
     (data_dir / "manifests" / "file-scan-report.yaml").write_text(FILE_REPORT_WORKFLOW_FILE)
@@ -3590,6 +3607,58 @@ async def test_a_tick_of_a_workflow_with_no_record_is_one_run_as_the_default_acc
     run = await wait_for_the_end(runtime.engine, tick_id)
     default_account_id = await get_default_account_id(runtime.engine)
     assert (run.state, run.account_id) == (RunState.FINISHED, default_account_id)
+
+
+async def sign_in_to_linear(runtime, username):
+    """An account signed in to Linear, and the id of its sign-in."""
+    async with session_scope(runtime.engine) as session:
+        account = await Account.get_or_create(session, username)
+        sign_in = await VaultSecret.connect(
+            session,
+            Audience.service("linear"),
+            account_id=account.id,
+            refresh_token="token",
+            scopes=[],
+            identity={"email": username},
+        )
+    return account, sign_in.id
+
+
+async def test_a_tick_starts_a_row_with_a_sign_in_as_its_owner_and_a_refused_owner_is_a_feed_line(
+    runtime, box, monkeypatch
+):
+    box.script = AsyncMock(return_value=printing({}))
+    workflow = get_workflow("sort_inboxes.sort_inbox")
+    ana, ana_sign_in = await sign_in_to_linear(runtime, "ana-inbox@example.com")
+    bo, bo_sign_in = await sign_in_to_linear(runtime, "bo-inbox@example.com")
+    ana_row = await add_row(runtime.engine, workflow.subject, account=ana_sign_in)
+    bo_row = await add_row(runtime.engine, workflow.subject, account=bo_sign_in)
+
+    async def can_use_workflow(self, workflow):
+        return self.id != bo.id
+
+    monkeypatch.setattr(Account, "can_use_workflow", can_use_workflow)
+
+    result = await tick(workflow.kind)
+
+    [started] = result["started"]
+    run = await wait_for_the_end(runtime.engine, started["run"])
+    assert (started["id"], run.state, run.account_id) == (ana_row.id, RunState.FINISHED, ana.id)
+    # The Schedules page shows the tick to each person who can use the app.
+    assert started["key"] == f"row {ana_row.id}"
+    async with get_session(runtime.engine) as session:
+        lines = await session.scalars(
+            select(Event.payload["summary"].astext).where(
+                Event.type == "workflow.not_started",
+                Event.subject_type == workflow.subject.subject_type,
+                Event.subject_id == str(bo_row.id),
+            )
+        )
+        assert lines.all() == [
+            f"sort_inbox on row {bo_row.id}: bo-inbox@example.com cannot use the app "
+            "sort_inboxes. Ask an admin to add bo-inbox@example.com to a team that lists "
+            "the app."
+        ]
 
 
 async def test_the_cron_of_a_file_is_a_schedule_that_an_override_changes_and_pauses(runtime):

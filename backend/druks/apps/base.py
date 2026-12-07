@@ -919,9 +919,9 @@ class App:
             )
 
         async def subject_response(
-            session: AsyncSession, subject_id: str, kinds: list[str]
+            session: AsyncSession, subject_id: str, account_id: str, kinds: list[str]
         ) -> SubjectResponse | None:
-            if subject := await subject_class.get_or_none(id=subject_id):
+            if subject := await subject_class.get_for_account(subject_id, account_id):
                 return await reads.get_subject_response(
                     session,
                     subject_type,
@@ -960,7 +960,7 @@ class App:
 
             async def snapshot() -> SubjectResponse | None:
                 async with session_scope(engine) as session:
-                    return await subject_response(session, subject_id, kinds)
+                    return await subject_response(session, subject_id, account.id, kinds)
 
             return EventStream(stream(snapshot))
 
@@ -971,7 +971,7 @@ class App:
             session: SessionDep, subject_id: str, account: Account = Depends(current_account)
         ) -> SubjectResponse:
             response = await subject_response(
-                session, subject_id, await account.list_usable_kinds()
+                session, subject_id, account.id, await account.list_usable_kinds()
             )
             if not response:
                 raise HTTPException(
