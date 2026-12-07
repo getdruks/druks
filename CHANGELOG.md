@@ -3,6 +3,169 @@
 All notable changes to Druks. Versions follow [semantic versioning](https://semver.org);
 while Druks is pre-1.0, a minor bump may break compatibility.
 
+## [0.14.0] — 2026-12-07
+
+### Breaking changes
+
+- **An app declares instructions, not agents.** `druks.workflows.Instruction`
+  replaces `druks.agents.Agent`, `InstructionOutput` replaces `AgentOutput`, and
+  `Instruction.get(id)` replaces `Agent.get(id)`. `Bot` and `BotUser` come from
+  `druks.chat`. `druks.agents` now holds the agents that people save. Settings →
+  Agents is Settings → Instructions, and the settings API names its maps
+  `instructionHarnesses`, `instructionModels`, and so on, with the source value
+  `override`.
+- **Each thing that an app declares belongs to its `App` class.** A workflow,
+  task, instruction, page, and browser session needs one. `app.workflows` and
+  `app.instructions` are the app's own registries, and `.all()` replaces
+  `App.workflows()` and `App.agents()`. An instruction takes no explicit `id`. A
+  page outside an app's package raises `PageRouteError`.
+- **A step commits each operation on its own.** `druks.db.atomic()` groups the
+  writes that must land together. `Workspace.setup()` is gone: reads move to
+  `prepare()`, and `get_skills(subject)` replaces the `skills` attribute.
+  `start()` refuses a call from a `@step`, and a body parameter named `subject`
+  fails at class definition.
+- **Other author names changed.** `get_access_token(min_ttl_seconds=)` replaces
+  `cached=`. `status.phase` replaces `subject.get_phase()`. `File.read_bytes()`
+  replaces `File.open()`. `TextAreaField(is_markdown=)` replaces `markdown=`.
+  `run.failure_message` is a property.
+- **Shared settings and connections need an admin.** Each account is an admin or
+  a member. Existing accounts become admins, and a new account joins as a
+  member. A shared write comes from the browser only, never from a token.
+- **Notification destinations are gone.** Each notification goes to one account:
+  to the Slack channel that the person chooses in Settings → Preferences, else
+  to their Slack DM, and always to the bell. `gateParkDestinationId` is gone.
+- **A Slack room message needs a tag, in a thread too.** `chat_require_tag` turns
+  this off for one thread. The personal default in Preferences is gone. The last
+  agent named in a thread owns the thread.
+- **`software_factory_start` needs `repo`.** The ticket tools take `repo` as
+  `owner/name` in place of `repo_id`.
+- **A Jira delivery needs the `x-jira-initiator` header.** Without it, Druks
+  answers 400.
+- **The images moved to `ghcr.io/getdruks`.** The `ghcr.io/czpython` images are
+  gone. The Compose file pins the Drukbox images.
+
+### Added
+
+- **Agents.** A person saves an agent with a name, a description, instructions,
+  skills, a harness and a model, and makes it private or public. The Agents page
+  lists, creates, edits, duplicates, and deletes agents. **Describe the job**
+  drafts an agent, **Improve with AI** proposes better instructions, and **Try
+  it** is a chat with the unsaved draft. An agent's page shows what waits for
+  you, its recent runs and asks, its schedules, and the cost of the last 7 days.
+- **Talk to an agent.** Pick an agent in the web chat, or write
+  `@Druks <agent name>` in Slack. An admin gives a public agent a Slack channel,
+  and its replies show its name and picture. A private agent runs on its owner's
+  subscription. A public agent runs on the installation's API key, else on the
+  unattended account's subscription. Each person gets their own box with the
+  agent's skills.
+- **An agent works on a schedule.** `create_schedule`, `list_schedules`,
+  `change_schedule`, and `stop_schedule` call a tool on a cron, in the person's
+  timezone. A schedule can report in a Slack channel. `chat_run_task` runs a task
+  that no tool does, in a fresh box.
+- **Teams.** An admin groups people into teams that list apps. A member uses an
+  app that a team of theirs lists, or that no team lists. Druks checks at its
+  borders: routes, MCP tools, `Workflow.start()`, runs, transcripts, files, and
+  answers from Slack or a link.
+- **Personal notifications.** A person hears when a subscription disconnects,
+  three days before an Anthropic sign-in expires, and when a run that no chat
+  started fails. Each run has a page at `/runs/<id>`.
+- **Set up Druks.** A new account opens on a pinned Set up Druks conversation. It
+  connects a model, offers a first task for each app, connects the task's
+  services and settings from a card, and starts a first run. A person can run
+  their own chats on their own Claude or ChatGPT subscription.
+- **The chat agent asks and shows.** `chat_ask` asks a question with choices or a
+  form, and `chat_show` shows `druks.ui` blocks. A message can show an app page.
+  The web chat draws all three.
+- **Slack draws approvals and replies with its own blocks:** facts, tables,
+  charts, images, cards, columns, and progress. An approval takes its questions
+  and note as inputs, runs an app's actions and forms as the person who clicks,
+  and shows its answer in place of the buttons. A run that a Slack chat started
+  asks in that thread. The bot reads the attachments and blocks of other
+  messages, and answers a workflow or another bot after an admin accepts it.
+- **A run keeps one status message.** `Workflow.report(blocks)` posts it and
+  edits it as the run moves, in Slack and in the web chat.
+- **More workflow tools.** `Workflow.replace()` starts a run in place of the
+  subject's active run. `get_cost()` and `get_duration()` read the run's cost and
+  working time. `sleep()` waits without parking. `review(approver=)` names the
+  one account that answers, and every gate's reply carries `answered_by`.
+- **A rig runs the heavy commands of a build.** `Workspace.get_rig(subject)` names
+  a bigger box, `Sandbox` takes `cpu`, `memory_gb`, and `env`, and
+  `Instruction(allow_rig=True)` gives the call `provision_rig`.
+- **A later call of an instruction continues the session of the last one** in the
+  same run, on Claude Code.
+- **More author tools.** `Service.prepare_sandbox()`, `Webhook.get_actor_id()`,
+  `GitHubClient.dispatch_workflow()` and `get_workflow_run()`,
+  `RepoWorkspace.get_diff(binary=True)`, `MultiSelectField(is_searchable=True)`,
+  `Chart(kind="pie")`, and a plain string or number wherever a page takes a
+  value.
+- **Software Factory builds in order.** A build waits for its open blockers on
+  Linear, GitHub, Jira, and the board, and a done ticket starts the tickets it
+  blocks. A build reads the merged pull requests that it builds on, waits for CI
+  before its review, and keeps a pull request that is not ready in draft. On
+  Linear, a spike splits into one ticket for each repository. A repository's
+  `config.yml` can declare the `environment` of its builds, and a tool registers
+  a repository the first time that it names one.
+- **Operations.** `traces.endpoint` sends OTLP traces, and `log_format = "json"`
+  writes JSON logs. `urls.mcp_url` gives boxes their own address for `/mcp`. A
+  file `apps.<app>.<field>` in `DRUKS_SECRETS_DIR` sets an app's secret setting.
+  `list_run_secrets` shows which secrets a run's sandboxes got. A custom MCP
+  server can use OAuth. One calls server can serve more than one Druks.
+- **The installer builds the sandbox templates and runs `druks doctor`.**
+  `DRUKS_REPO` and `DRUKS_SKIP_PULL` install a fork or a local image.
+
+### Changed
+
+- **A run or a task starts only when its transaction commits**, and a request
+  commits before it answers.
+- **A changed credential reaches the sandboxes that hold it.** A reconnect, a new
+  key, or a disconnect refreshes them.
+- **A usage-limit wait is clearer.** The chat hears when the run waits and when it
+  continues. The wait ends early when the provider or the account changes. Druks
+  waits for the window that is exhausted, and a Claude spend cap fails at once.
+- **Each app reads only its own runs** when two apps work on one subject, and a
+  subject status shows the run's phase.
+- **A chat hears more about its runs:** a cancel, a finish with its subject, a
+  build's pull request, and a short summary with a link when a run waits. The web
+  chat shows the active runs and hides the messages that Druks writes for the
+  agent.
+- **A chat uses the person's timezone** for schedules, reminders, and the time
+  that opens each turn.
+- **A retried agent call knows that it is a retry**, and why the last attempt
+  failed. A retried run restarts at the step where it stopped.
+- **A notification opens with a card of its app and its subject.** A gate that
+  times out says "Nobody answered the question in time."
+- **A parked run with no worker is cancelled** one hour after its question
+  expires. `druks doctor` no longer reports it.
+- **GitHub calls time out after 30 seconds** and fail at once on a rate limit.
+- **Druks sends `[sandbox] provider` to Drukbox** for every box and template, and
+  builds the browser template only when an app declares a browser session.
+- **OpenCode stays on the provider of its model.** Its default model is
+  `anthropic/claude-sonnet-4-6`.
+- **Claude chat sessions disallow the cron and monitor tools.**
+- **The Slack manifest asks for `chat:write.customize` and `files:write`.**
+- **The bundled Postgres listens on `127.0.0.1` only.**
+- **The dashboard says when a session at the edge expired**, and the Overview shows
+  work that has not started apart from work that needs you.
+
+### Fixed
+
+- **Only a review of the pull request's latest commit answers a build**, and
+  Druks asks GitHub whether a member or a collaborator can write.
+- **A build credits its dispatcher by their GitHub sign-in**, never by a Druks
+  username or email.
+- **Druks records the tokens and the cost of every model call:** a Claude call
+  that times out, a Codex call from its stdout, and the subagents of Codex and
+  OpenCode calls. Codex reasoning tokens count once.
+- **A Claude agent submits its structured output once.**
+- **Codex and OpenCode chats get a name**, and a chat answer over 2 MiB arrives
+  whole.
+- **A refused checkout retries with a new token**, and a clone failure names the
+  App permission that is missing.
+- **A local install creates and installs its GitHub App.**
+- **An OpenAI subscription whose refresh token is dead is revoked.**
+- **A call is answered when the Voice card has no voice name.**
+- **Sixteen packages with known vulnerabilities are upgraded.**
+
 ## [0.13.0] — 2026-11-05
 
 ### Breaking changes
