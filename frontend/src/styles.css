@@ -872,6 +872,7 @@ textarea.set-textarea { background-image: none; height: auto; min-height: 96px; 
   padding-left: 1.4em;
 }
 .markdown-content:not(.druks-prose) li { margin-bottom: 0.2em; }
+.markdown-content ol ol { list-style-type: lower-alpha; }
 .markdown-content:not(.druks-prose) li > ul,
 .markdown-content:not(.druks-prose) li > ol { margin-top: 0.2em; margin-bottom: 0.2em; }
 .markdown-content:not(.druks-prose) code {

@@ -58,6 +58,10 @@ const cases: Record<string, string> = {
   h4: '#### Deep heading\n',
   blockquote: '> quote\n> more\n',
   numberedText: 'Step 1. Do it\n1) not a list?\n',
+  letteredSteps: '1. Process each one:\n   a. Check the status.\n   b. Merge it.\n2. Report.\n',
+  nestedSteps: '1. Process each one:\n   1. Check the status.\n   2. Merge it.\n2. Report.\n',
+  initial: 'A. Smith wrote this.\n',
+  codeInStep: '1. Run this:\n\n   ```sh\n   gh pr list\n   ```\n2. Report.\n',
   hr: 'a\n\n***\n\nb\n',
   indentedCode: '    code line\n',
   security: '# Security engineer\n\nYou are the team\'s security engineer.\n\n## How you work\n- Read the whole diff.\n- Name the file.\n',
@@ -101,6 +105,18 @@ function renderEditor(value: string) {
   const editor = (view.container.querySelector('.tiptap') as TiptapEditorHTMLElement).editor!
   return { ...view, onChange, editor }
 }
+
+it.each([
+  ['draws lettered lines as the text of their step', cases.letteredSteps!, 2, 0],
+  ['draws an indented numbered list as steps under a step', cases.nestedSteps!, 4, 0],
+  ['draws a sentence that starts with an initial as text', cases.initial!, 0, 0],
+  ['keeps a code block in a numbered step', cases.codeInStep!, 2, 1],
+])('%s, as standard Markdown reads it', (_, source, items, blocks) => {
+  const { container } = renderEditor(source)
+
+  expect(screen.queryAllByRole('listitem')).toHaveLength(items)
+  expect(container.querySelectorAll('pre')).toHaveLength(blocks)
+})
 
 it.each(Object.entries(cases))('keeps untouched %s source after editing another block', (name, source) => {
   const value = `Edit here.\n\n${source}`

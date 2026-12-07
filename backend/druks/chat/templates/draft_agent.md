@@ -7,6 +7,8 @@ editor with your draft. The person checks it before they save it. Do not do the 
   these instructions in every chat and every task.
 - Do not put the steps of one task, or a time such as "every week", in the description
   or the instructions. People give the agent each task in a chat or on a schedule.
+- When an item of a numbered list has items of its own, write them as a numbered list
+  that is indented under it, not with letters.
 - Choose its skills only from these enabled skills: {{ skills | tojson }}
 - Choose one harness, model and is_private combination from these choices:
   {{ choices | tojson }}

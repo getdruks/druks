@@ -13,6 +13,7 @@ import {
 } from 'lucide-react'
 import { Markdown } from '@tiptap/markdown'
 import CodeBlock from '@tiptap/extension-code-block'
+import { OrderedList } from '@tiptap/extension-list'
 import Placeholder from '@tiptap/extension-placeholder'
 import { EditorContent, useEditor, useEditorState, type MarkdownParseHelpers, type MarkdownToken } from '@tiptap/react'
 import { BubbleMenu } from '@tiptap/react/menus'
@@ -29,6 +30,14 @@ const InstructionMarkdown = Markdown.extend({
     // XML tags are prompt text, including names that HTML also uses.
     return token.block ? helpers.createNode('paragraph', undefined, [{ type: 'text', text: token.raw!.replace(/[\r\n]+$/, '') }]) : null
   },
+})
+
+// Tiptap also reads a letter or a roman numeral as the marker of a numbered list, which
+// standard Markdown and the read view do not. It then draws "A. Smith wrote this." as a
+// list, and loses a code block in a numbered item. This tokenizer matches nothing, so the
+// standard parser reads each numbered list.
+const StandardOrderedList = OrderedList.extend({
+  markdownTokenizer: { name: 'orderedList', level: 'block', start: () => -1, tokenize: () => undefined },
 })
 
 const FencedCodeBlock = CodeBlock.extend({
@@ -105,10 +114,12 @@ export function MarkdownEditor({
     extensions: [
       StarterKit.configure({
         underline: false,
+        orderedList: false,
         ...(toolbar ? { trailingNode: false as const, codeBlock: false as const } : {}),
         heading: { levels: toolbar ? [1, 2, 3, 4, 5, 6] : [1, 2, 3] },
         link: { openOnClick: false },
       }),
+      StandardOrderedList,
       ...(toolbar ? [FencedCodeBlock] : []),
       toolbar ? InstructionMarkdown : Markdown,
       Placeholder.configure({ placeholder: field.placeholder }),
