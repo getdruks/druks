@@ -7,7 +7,7 @@ from datetime import datetime
 from functools import partial
 from typing import Any, Literal
 
-import httpx
+import httpx2
 from githubkit import AppAuthStrategy, GitHub, TokenAuthStrategy
 from githubkit.exception import GraphQLFailed, RequestFailed
 from githubkit.retry import RETRY_SERVER_ERROR
@@ -24,7 +24,7 @@ GITHUB_AUTHORITY = "https://github.com"
 
 # githubkit waits with no limit unless it gets a timeout. The read limit applies to
 # each read, not to the whole response, so a large tarball still downloads.
-DEFAULT_TIMEOUT = httpx.Timeout(30.0, connect=5.0, write=10.0, pool=5.0)
+DEFAULT_TIMEOUT = httpx2.Timeout(30.0, connect=5.0, write=10.0, pool=5.0)
 
 
 @dataclass(frozen=True)
