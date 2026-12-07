@@ -189,6 +189,9 @@ class StoredSubject(Model):
     __abstract__ = True
 
     subject_type: ClassVar[str]
+    # The account that a row belongs to, as a mapped attribute, when each row belongs to
+    # one person. The board then lists only the rows of the caller.
+    owner_id = None
 
     id: Mapped[int] = mapped_column(primary_key=True)
     created_at: Mapped[datetime] = mapped_column(default=Base.utc_now)
@@ -238,13 +241,18 @@ class StoredSubject(Model):
     async def list_summaries(cls, account_id: str | None) -> "Sequence[SubjectSummary]":
         """The rows on this class's board, in the class's ordering or newest movement
         first, each as its summary. ``account_id`` is the caller, or None outside a
-        request; this shared board ignores it. Override to scope the board by caller
-        or to select differently."""
+        request. A class with an ``owner_id`` lists only the rows of the caller, and each
+        other class shares its board. Override to select differently."""
         from druks.db import db_session
 
         ordering = cls._get_order_by() or [cls.updated_at.desc(), cls.id.desc()]
+        statement = select(cls)
+        # A SQL expression has no truth value.
+        # ast-grep-ignore: rule-2
+        if cls.owner_id is not None:
+            statement = statement.where(cls.owner_id == account_id)
         # The first hundred cover a board; a bigger one selects for itself.
-        statement = select(cls).order_by(*ordering).limit(100)
+        statement = statement.order_by(*ordering).limit(100)
         return [row.get_summary() for row in await db_session().scalars(statement)]
 
     @classmethod

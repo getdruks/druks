@@ -27,8 +27,8 @@ records:
         type: markdown
       - name: product
         type: Product
-      - name: account
-        type: gmail
+      - name: notes
+        type: text
       - name: due
         type: time
   - name: Product
@@ -66,7 +66,6 @@ workflows:
         run: |
           print("{}")
         shell: python
-        secrets: [account]
       - name: review
         ask: [profile]
       - name: publish
@@ -98,6 +97,26 @@ workflows:
     steps:
       - name: publish
         uses: wrangler-deploy-repo
+""",
+    "mailbox.yaml": """
+apiVersion: druks/v1
+kind: App
+name: mailbox
+records:
+  - name: Mailbox
+    fields:
+      - name: account
+        type: gmail
+        key: true
+workflows:
+  - name: sort_mail
+    record: Mailbox
+    runs:
+      onDemand: true
+    steps:
+      - name: sort
+        run: "true"
+        secrets: [account]
 """,
     "wrangler-deploy-repo.yaml": """
 apiVersion: druks/v1
@@ -907,10 +926,93 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
         ),
         (
             "peer-tracker.yaml",
-            lambda manifest: schedule(manifest, "Peer"),
+            lambda manifest: (add_inboxes(manifest), schedule(manifest, "Inbox")),
             "workflows.3.runs.onSchedule",
-            "The workflow 'check_daily' runs 'onSchedule' with a cron, and the rows of 'Peer' "
+            "The workflow 'check_daily' runs 'onSchedule' with a cron, and the rows of 'Inbox' "
             "hold a sign-in.",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: fields(manifest).append({"name": "account", "type": "gmail"}),
+            "records.0.fields.5",
+            "The field 'account' is typed with the service 'gmail' and is no key.",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: (
+                add_inboxes(manifest),
+                fields(manifest).append({"name": "inbox", "type": "Inbox"}),
+            ),
+            "records.0.fields.5.type",
+            "'inbox' is typed with the record 'Inbox', and the key of 'Inbox' is a sign-in.",
+        ),
+        (
+            "mailbox.yaml",
+            lambda manifest: manifest["workflows"][0]["steps"][0].update(
+                outputs=[{"name": "account", "value": "me@example.com"}]
+            ),
+            "workflows.0.steps.0",
+            "The output 'account' would give a sign-in",
+        ),
+        (
+            "osv-scan-dependencies.yaml",
+            lambda manifest: manifest["steps"][0].update(
+                outputs=[{"name": "me", "type": "gmail", "value": "me@example.com"}]
+            ),
+            "steps.0",
+            "The output 'me' would give a sign-in",
+        ),
+        (
+            "osv-scan-dependencies.yaml",
+            lambda manifest: manifest.update(
+                inputs=[{"name": "me", "type": "gmail", "optional": True, "default": "a@b.c"}]
+            ),
+            "inputs.0.default",
+            "The input 'me' is typed with the service 'gmail' and has a default.",
+        ),
+        (
+            "osv-scan-dependencies.yaml",
+            lambda manifest: manifest.update(
+                inputs=[{"name": "me", "type": "gmail", "many": True, "optional": True}]
+            ),
+            "inputs.0.many",
+            "The input 'me' is typed with the service 'gmail' and holds more than one sign-in.",
+        ),
+        (
+            "mailbox.yaml",
+            lambda manifest: (
+                manifest["records"][0]["fields"][0].update(name="sender"),
+                manifest["workflows"][0]["steps"][0].update(secrets=["sender"]),
+                manifest["workflows"][0]["runs"].update(onEvent={"gmail.email_received": {}}),
+            ),
+            "workflows.0.runs.onEvent",
+            "The workflow 'sort_mail' runs 'onEvent', and the rows of 'Mailbox' hold a sign-in.",
+        ),
+        (
+            "mailbox.yaml",
+            lambda manifest: (
+                manifest["records"].append(
+                    {"name": "Item", "fields": [{"name": "code", "type": "slug", "key": True}]}
+                ),
+                manifest["records"][0]["fields"].append(
+                    {"name": "items", "type": "Item", "many": True}
+                ),
+            ),
+            "records.0.fields.1",
+            "The field 'items' lists the record 'Item', and the key of 'Mailbox' is a sign-in.",
+        ),
+        (
+            "mailbox.yaml",
+            lambda manifest: (
+                manifest["records"].append(
+                    {"name": "Project", "fields": [{"name": "code", "type": "slug", "key": True}]}
+                ),
+                manifest["records"][0]["fields"].append({"name": "project", "type": "Project"}),
+                manifest["workflows"][0]["runs"].update(onRecordChange=["Project"]),
+            ),
+            "workflows.0.runs.onRecordChange",
+            "The workflow 'sort_mail' runs 'onRecordChange' on 'Project', and the rows of "
+            "'Mailbox' hold a sign-in.",
         ),
         (
             "resend.yaml",
@@ -1338,6 +1440,13 @@ def test_the_check_accepts_a_many_field_that_loses_no_rows(tmp_path, change):
     check_manifests(write_installation(tmp_path, "peer-tracker.yaml", change))
 
 
+def add_inboxes(manifest):
+    """Give the app the record ``Inbox``, whose key is a sign-in to Gmail."""
+    manifest["records"].append(
+        {"name": "Inbox", "fields": [{"name": "account", "type": "gmail", "key": True}]}
+    )
+
+
 def save_mails(manifest, *, event="gmail.email_received", filters=None, key_name="sender", **key):
     """Give the app the record ``Mail``, which the event ``event`` saves by its key
     ``key_name``, with the parts ``key`` of the key field."""
@@ -1404,10 +1513,7 @@ def triage_mails(manifest, *, needs=(), **urgency):
             "The record 'Mail' has 'saves', and 'Peer' lists it in a 'many' field.",
         ),
         (
-            lambda manifest: (
-                save_mails(manifest),
-                manifest["records"][2]["fields"].append({"name": "account", "type": "gmail"}),
-            ),
+            lambda manifest: save_mails(manifest, type="gmail"),
             "records.2.saves",
             "The record 'Mail' has 'saves', and its rows hold a sign-in.",
         ),
