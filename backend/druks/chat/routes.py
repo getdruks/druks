@@ -526,7 +526,7 @@ async def connect(
     app, and the person chose its value, name the setting: the app, the field, and the
     value, in the type of the field. The card shows the setting, and an admin saves it
     there. The answer says for each service whether it is connected now. Druks adds the
-    card to your reply when your turn ends. The card ends with Skip the rest and
+    card below your reply when your turn ends. The card ends with Skip the rest and
     Continue, and the person's choice reaches you as their next message. Call this tool
     before you write your reply. Write the reply after your last tool call. Do not list
     the services or the settings in the reply. A second call in the turn replaces the

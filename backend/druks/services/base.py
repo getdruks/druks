@@ -553,6 +553,14 @@ class Service:
         return await cls.Authentication.issue_token(resources, name=name)
 
     @classmethod
+    async def is_set_up(cls) -> bool:
+        """Whether the service's card is stored, from druks.toml or the Services page. The
+        service connects once the card holds what it acts with."""
+        return bool(
+            await VaultSecret.lookup(db_session(), cls.secret_kind, Audience.service(cls.slug))
+        )
+
+    @classmethod
     async def is_connected(cls) -> bool:
         """Whether the acting way that is present has what it needs: a pasted key's secrets
         on the row, or the installed app's grant. A service that only signs people in is

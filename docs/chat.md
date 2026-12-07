@@ -70,7 +70,7 @@ These are the ways to connect a model:
 - **Sign in with Claude** opens claude.ai in a new window. Approve Druks there, and
   claude.ai shows a code. Paste the code in the card, and select **Connect**. When a
   code fails, the card says why and keeps the sign-in: paste again, or select
-  **Open claude.ai again**. The sign-in expires after ten minutes. On an installation
+  **Cancel** and start again. The sign-in expires after ten minutes. On an installation
   that signs in to Anthropic with `setup_token`, the card asks for a setup token
   instead. See [Harnesses](configuration.md#harnesses).
 - **Sign in with ChatGPT** shows a one-time code and a link to the OpenAI page. In
@@ -146,13 +146,16 @@ Only an admin connects a service of the installation. For a member, the row says
 an admin connects it.
 
 A first task can also read a setting of its app that you choose, such as the tracker
-that Software Factory reads tickets from. The agent asks for the value, and names the
-app, the field, and the value in the same `chat_connect` call. Druks refuses a setting
-that the app does not declare, a secret, and a value that the settings of the app
-refuse. The card shows the setting as a row below the tools. For an admin, the row
-shows **Save**, which saves the value as the settings page of the app does. The row
-then shows **Saved**. Only an admin saves a setting of the installation. For a member,
-the row says that an admin saves it.
+that Software Factory reads tickets from. The agent asks for the value. It offers a
+value that names a service only when an admin set that service up, also when it is not
+connected yet. When one value is left, the agent takes it and asks nothing. It names
+the app, the field, and the value in the same `chat_connect` call. Druks refuses a
+setting that the app does not declare, a secret, and a value that the settings of the
+app refuse. The card shows the setting as a row below the tools. For an admin, the row
+shows **Save** until an admin saves the value, also when the value is the default.
+**Save** saves the value as the settings page of the app does. The row then shows
+**Saved**. Only an admin saves a setting of the installation. For a member, the row
+says that an admin saves it.
 
 Until you answer the card, it ends with **Skip the rest** and **Continue**. **Continue**
 shows only when each required tool is connected and each setting is saved. Each button
@@ -160,11 +163,13 @@ sends its label as your next message.
 
 ### Start a first run
 
-The agent then asks for the inputs of the first task, such as which issue goes first. It
-asks with a [question](#questions) or a [form](#forms). Then it starts the task as a run
-from the conversation. It starts the run with a tool of the app that you chose, or as
-a [task](#tasks) of your own. The agent does not do the task in its own turn, because
-the last step needs a run.
+The first task starts only when each service that it requires is connected. Until then,
+the agent asks for no inputs. It says which service the task waits for, and points to
+the tools card. When each one is connected, the agent asks for the inputs of the first
+task, such as which issue goes first. It asks with a [question](#questions) or a
+[form](#forms). Then it starts the task as a run from the conversation. It starts the
+run with a tool of the app that you chose, or as a [task](#tasks) of your own. The agent
+does not do the task in its own turn, because the last step needs a run.
 
 The run reports in the conversation: see
 [Read replies and tool calls](#read-replies-and-tool-calls). Its status shows there and
