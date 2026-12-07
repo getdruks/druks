@@ -582,8 +582,12 @@ function problems(
   const loose: string[] = []
   let redactForm = false
   for (const one of error.detail as { loc?: unknown[]; msg?: string }[]) {
-    const name = one.loc?.at(-1)
-    const said = one.msg ?? 'is not valid'
+    const loc = one.loc ?? []
+    // A value inside the rows of a field names the field before the row and the column.
+    const at = loc.findIndex((part) => typeof part === 'string' && fieldNames.includes(part))
+    const name = at === -1 ? loc.at(-1) : loc[at]
+    const [row, column] = at === -1 ? [] : loc.slice(at + 1)
+    const said = (typeof row === 'number' ? `Row ${row + 1}, ${String(column)}: ` : '') + (one.msg ?? 'is not valid')
     if (typeof name === 'string' && fieldNames.includes(name)) {
       fields[name] = secretNames.includes(name) ? SECRET_MESSAGE : said
       continue
@@ -617,6 +621,8 @@ function startingValue(field: Field): [string, unknown] {
   // into a file input, and the browser would refuse it if it tried.
   if (field.field === 'upload') return [field.name, null]
   if (field.field === 'secret') return [field.name, '']
+  // A field of one row holds that row, or null, as the operation takes it.
+  if (field.field === 'rows') return [field.name, field.isMany ? field.value : (field.value[0] ?? null)]
   if (field.field === 'text_area' && field.isList) {
     const lines = field.value.split('\n').map((line) => line.trim())
     return [field.name, lines.filter(Boolean)]
