@@ -1,4 +1,5 @@
 import asyncio
+import os
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -16,10 +17,13 @@ from druks.db import db_session
 from druks.durable.exceptions import FatalError
 from druks.exceptions import SessionNotBoundError
 from druks.harnesses.claude import ClaudeHarness
+from druks.manifests.steps import PinnedWorkspace
 from druks.sandbox import SandboxSecret
+from druks.sandbox import repo as checkout
 from druks.sandbox.exceptions import ExecFailed
 from druks.sandbox.layout import get_repo_root, get_work_root
 from druks.secrets.models import VaultSecret
+from druks.workflows import current_workflow
 from druks.workspaces import RepoWorkspace, Workspace
 
 _CONFIG = SimpleNamespace(
@@ -97,7 +101,9 @@ async def test_repo_workspace_prepares_the_clone_and_the_identity(
     workspace = RepoWorkspace(subject)
     workspace.host = host  # type: ignore[assignment]
 
-    async def _ensure(_host: Any, *, repo_url: str, ref: str | None, target_path: str) -> None:
+    async def _ensure(
+        _host: Any, *, repo_url: str, ref: str | None, target_path: str, commit: None
+    ) -> None:
         host.events.append(("clone", repo_url, ref, target_path))
 
     async def _git_identity(self: RepoWorkspace) -> None:
@@ -265,7 +271,9 @@ def _refuse_checkouts(monkeypatch: pytest.MonkeyPatch, *answers: str) -> list[st
     """Each checkout fails with the next answer; an empty answer succeeds."""
     asked: list[str] = []
 
-    async def _ensure(_host: Any, *, repo_url: str, ref: str | None, target_path: str) -> None:
+    async def _ensure(
+        _host: Any, *, repo_url: str, ref: str | None, target_path: str, commit: None
+    ) -> None:
         asked.append(repo_url)
         if answer := answers[len(asked) - 1]:
             raise ExecFailed(f"git clone {repo_url} failed: {answer}", exit_code=128)
@@ -343,3 +351,91 @@ async def test_a_checkout_refused_to_an_app_without_contents_names_the_permissio
         await workspace.clone()
 
     assert len(asked) == 1
+
+
+class _LocalHost:
+    """A box that runs each command here, where git reads ``https://github.com/acme/site``
+    from the folder ``origin``."""
+
+    ssh_username = "exedev"
+
+    def __init__(self, origin: Path, root: Path) -> None:
+        self.root = root
+        self.env = {
+            **os.environ,
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": f"url.{origin}.insteadOf",
+            "GIT_CONFIG_VALUE_0": "https://github.com/acme/site",
+        }
+
+    async def exec(
+        self, command: list[str], *, cwd: str = "", timeout: float = 30.0
+    ) -> subprocess.CompletedProcess[str]:
+        home = str(self.root)
+        command = [part.replace("/home/exedev", home) for part in command]
+        return subprocess.run(command, capture_output=True, text=True, env=self.env)
+
+
+def _origin(tmp_path: Path) -> tuple[Path, list[str]]:
+    """A repository with two commits on ``main``, and the sha of each."""
+    origin = tmp_path / "origin"
+    identity = ("-c", "user.name=dev", "-c", "user.email=dev@example.com")
+    subprocess.run(["git", "init", "-q", "-b", "main", str(origin)], check=True)
+    shas = []
+    for text in ("first", "second"):
+        (origin / "notes.txt").write_text(text)
+        subprocess.run(["git", "-C", str(origin), "add", "notes.txt"], check=True)
+        subprocess.run(
+            ["git", "-C", str(origin), *identity, "commit", "-q", "-m", text], check=True
+        )
+        shas.append(
+            subprocess.run(
+                ["git", "-C", str(origin), "rev-parse", "HEAD"],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+        )
+    return origin, shas
+
+
+async def test_a_clone_at_a_commit_moves_the_default_branch_there(tmp_path: Path):
+    origin, (first, _) = _origin(tmp_path)
+    host = _LocalHost(origin, tmp_path / "box")
+
+    await checkout.clone(
+        host,  # type: ignore[arg-type]
+        repo_url="https://github.com/acme/site",
+        ref=None,
+        commit=first,
+    )
+
+    clone = tmp_path / "box" / get_repo_root("exedev").removeprefix("/home/exedev/")
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(clone), *args], check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    assert (git("branch", "--show-current"), git("rev-parse", "HEAD")) == ("main", first)
+    assert git("branch", "--format=%(refname:short)") == "main"
+    assert (clone / "notes.txt").read_text() == "first"
+
+
+async def test_a_pinned_commit_that_is_gone_fails_the_step_in_plain_words(tmp_path: Path):
+    origin, _ = _origin(tmp_path)
+    run = SimpleNamespace(pin={"repo": "acme/site", "commit": "0" * 40, "covered": False})
+    token = current_workflow.set(run)  # type: ignore[arg-type]
+    workspace = PinnedWorkspace(None)
+    workspace.host = _LocalHost(origin, tmp_path / "box")  # type: ignore[assignment]
+
+    try:
+        with pytest.raises(FatalError) as raised:
+            await workspace.clone()
+    finally:
+        current_workflow.reset(token)
+
+    assert str(raised.value) == (
+        f"The commit {'0' * 40} that the run pinned is no longer in the repository "
+        "'acme/site', for example after a force push. Start the workflow again."
+    )

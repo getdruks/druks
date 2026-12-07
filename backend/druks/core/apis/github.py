@@ -225,6 +225,12 @@ class GitHubClient:
         response = await self._github.rest.repos.async_get(owner, name)
         return response.parsed_data.model_dump()
 
+    async def get_head_commit(self, repo: str) -> str:
+        """The sha of the head commit of the default branch of ``repo``."""
+        owner, name = repo.split("/", 1)
+        response = await self._github.rest.repos.async_get_commit(owner, name, "HEAD")
+        return response.parsed_data.sha
+
     async def get_issue(self, repo: str, issue_number: int) -> dict[str, Any]:
         owner, name = repo.split("/", 1)
         response = await self._github.rest.issues.async_get(owner, name, issue_number)
@@ -667,6 +673,15 @@ async def get_public_repository(repo: str) -> dict:
     async with GitHub(timeout=DEFAULT_TIMEOUT, auto_retry=RETRY_SERVER_ERROR) as github:
         response = await github.rest.repos.async_get(owner, name)
         return response.parsed_data.model_dump()
+
+
+async def get_public_head_commit(repo: str) -> str:
+    """The sha of the head commit of the default branch of a *public* repository, read
+    with no token, unlike ``GitHubClient.get_head_commit``."""
+    owner, name = repo.split("/", 1)
+    async with GitHub(timeout=DEFAULT_TIMEOUT, auto_retry=RETRY_SERVER_ERROR) as github:
+        response = await github.rest.repos.async_get_commit(owner, name, "HEAD")
+        return response.parsed_data.sha
 
 
 def _build_review_comments(comments: list[ReviewComment]) -> list[dict[str, Any]]:
