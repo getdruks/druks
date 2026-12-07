@@ -282,6 +282,25 @@ A change to a step that the run did not reach yet fails nothing. To change a
 workflow with no failed run, see
 [Update and redeploy](deployment.md#update-and-redeploy).
 
+### A run fails at its repository
+
+A run with a repository reads the head commit of the repository when it
+starts, and clones it before each step that opens a box. Its failure names the
+cause:
+
+- "Druks cannot read the repository … It does not exist, or it is private and
+  the GitHub App … is not installed on it": check the name of the repository,
+  or install the App on it. Druks did not read again.
+- "Druks could not read the head commit of the repository …: GitHub answered
+  with the status …" or "…: GitHub did not answer": Druks read five times.
+  Start the workflow again later.
+- "The repository … is empty": push a first commit.
+- "The commit … that the run pinned is no longer in the repository", for
+  example after a force push: start the workflow again.
+- "git clone … failed": the step fails with the reason of git.
+
+See [A run in its repository](writing-an-app.md#a-run-in-its-repository).
+
 ## A run repeats or does not reflect new settings
 
 Completed durable operations reuse their recorded result. Settings read inside

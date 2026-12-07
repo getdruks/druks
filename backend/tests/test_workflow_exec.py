@@ -67,6 +67,7 @@ async def test_exec_runs_the_command_in_a_box_with_the_repo_cloned(survey):
         repo_url="https://github.com/acme/widgets",
         ref=None,
         target_path=get_repo_root("exedev"),
+        commit=None,
     )
     survey.box.exec.assert_awaited_once_with(
         ["druks-house-rules", "check"],
