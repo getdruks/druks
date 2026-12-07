@@ -1495,8 +1495,16 @@ async def test_a_form_and_an_action_with_fields_go_out_as_inputs_above_their_but
         _form(extra_actions=[_action(label="H" * 76, operation="clear_gist")]),
         # Slack has no input for a file.
         _form(fields=[ui.UploadField(name="photo", label="Photo")]),
+        # Slack answers a text input with one text, not a list.
+        _form(fields=[ui.TextAreaField(name="tags", label="Tags", is_list=True)]),
     ],
-    ids=["sends-on-change", "input-past-a-limit", "button-past-a-limit", "field-with-no-input"],
+    ids=[
+        "sends-on-change",
+        "input-past-a-limit",
+        "button-past-a-limit",
+        "field-with-no-input",
+        "list-field",
+    ],
 )
 async def test_a_form_that_slack_cannot_draw_whole_goes_out_as_its_text_with_no_input(
     druks_db, slack, block
