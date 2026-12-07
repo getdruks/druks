@@ -433,20 +433,12 @@ def list_typed_values(workflow, records, instructions, step_files) -> list[Entry
 
 
 def holds_a_sign_in(record: "Record", records: dict[str, "Record"]) -> bool:
-    """Whether a row of ``record`` holds a sign-in: in a field typed with a service, or in
-    a row that it lists, at any depth. The walk visits each record once, so it ends also
-    for a file whose records list each other in a circle, which the check refuses."""
-    reached = {record.name}
-    walk = [record]
-    for current in walk:
-        for field in current.fields:
-            if field.type in records:
-                if field.many and field.type not in reached:
-                    reached.add(field.type)
-                    walk.append(records[field.type])
-            elif field.type and field.type not in TYPES:
-                return True
-    return False
+    """Whether a row of ``record`` holds a sign-in: its key is typed with a service. The
+    check refuses each other field typed with a service, so the key is the only one."""
+    return any(
+        field.key and field.type and field.type not in TYPES and field.type not in records
+        for field in record.fields
+    )
 
 
 def find_declaration(entry: Entry, givers: list[Entry]) -> Entry | None:
