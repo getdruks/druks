@@ -347,15 +347,8 @@ def declare_steps(
         is_stopped = False
         for workflow_step in workflow.steps:
             attribute = f"step.{workflow_step.name}"
-            failure = f"The step '{workflow_step.name}' of the workflow '{self.kind}' did not run."
             step_file = step_files.get(workflow_step.uses)
             secrets = (step_file or workflow_step).secrets
-            if sign_ins := [name for name in secrets if "." not in name]:
-                raise FatalError(
-                    f"{failure} Druks cannot give a sign-in to a box yet: "
-                    f"{', '.join(sign_ins)}. Name a secret field of a service, such as "
-                    "cloudflare.api_token."
-                )
             if workflow_step.ask:
                 result = None
                 given = await getattr(self, f"{attribute}.read")(values)
@@ -410,7 +403,7 @@ def declare_steps(
                     )
                     agent_answer = await instruction(
                         step=workflow_step.name,
-                        secrets=get_card_fields(secrets),
+                        secrets=get_box_secrets(secrets, record, given),
                         **given,
                     )
                     result = await getattr(self, f"{attribute}.write")(given, agent_answer)
@@ -557,6 +550,12 @@ def declare_step(
     )
     column_names = {field.name for field in columns}
     link_names = {field.name for field in columns if field.type in records}
+    # The check lets a name with no dot name only the key of the row, typed with a service.
+    sign_ins = {
+        name: next(field.type for field in columns if field.name == name)
+        for name in holder.secrets
+        if "." not in name
+    }
     lists = {
         field.name: field
         for field in (record.fields if record else [])
@@ -599,7 +598,34 @@ def declare_step(
                     "in a field of the record or in an earlier step."
                 ) from error
             facts = {name: values[name] for name in schemas.FACTS}
-            return {"record": None, "workflow": facts | checked.model_dump(mode="json")}
+            given = {"record": None, "workflow": facts | checked.model_dump(mode="json")}
+        if sign_ins:
+            # A sign-in can change while a run waits, so each step reads it again before
+            # its box starts.
+            app = registry.get_app(self.app)
+            async with step_session():
+                for name, slug in sign_ins.items():
+                    handle = getattr(app, slug)
+                    connection = await handle.get((given["record"] or given["workflow"])[name])
+                    failure = (
+                        f"The step '{workflow_step.name}' of the workflow '{self.kind}' did "
+                        f"not run. The sign-in to {slug} of this row"
+                    )
+                    if not connection:
+                        raise FatalError(
+                            f"{failure} is revoked. Connect it again in Settings, then start "
+                            "the workflow again."
+                        )
+                    if connection.account_id != self.account_id:
+                        raise FatalError(
+                            f"{failure} belongs to another person. Only the person who "
+                            "signed in runs a workflow with their sign-in."
+                        )
+                    if missing := sorted(set(handle.scopes) - set(connection.scopes or [])):
+                        raise FatalError(
+                            f"{failure} does not grant {', '.join(missing)}. Connect it "
+                            "again in Settings, then start the workflow again."
+                        )
         return given
 
     async def fill(self: Workflow, given: dict) -> list[pydantic.BaseModel]:
@@ -695,7 +721,7 @@ def declare_step(
             completed = await self.exec(
                 command,
                 stdin=to_json(given).decode(),
-                secrets=get_card_fields(holder.secrets),
+                secrets=get_box_secrets(holder.secrets, record, given),
             )
             stderr = completed.stderr[-STDERR_END:]
             stderr_end = f" The end of its stderr:\n{stderr}" if stderr else ""
@@ -732,18 +758,29 @@ def declare_step(
     return {f"step.{workflow_step.name}": run_step}
 
 
-def get_card_fields(names: list[str]) -> tuple[ServiceField, ...]:
-    """The field of a card for each name of the ``secrets`` of a step, such as
-    ``cloudflare.api_token``. ``ServiceDisabledError`` when druks.toml turns the service
-    off."""
-    fields = []
+def get_box_secrets(
+    names: list[str], record: schemas.Record | None, given: dict
+) -> tuple[ServiceField | SandboxSecret, ...]:
+    """What the box of a step gets for each name of its ``secrets``, from ``given``,
+    what the step read. A name such as ``cloudflare.api_token`` is that field of the card
+    of the service. A name with no dot is the key of ``record``, typed with a service:
+    the box gets the sign-in that the key holds, under the slug of the service, as chat
+    gives a sign-in. ``ServiceDisabledError`` when druks.toml turns the service off."""
+    secrets = []
     for name in names:
         slug, _, field = name.partition(".")
+        # A name with no dot is the key of the row, typed with its service.
+        slug = slug if field else next(entry.type for entry in record.fields if entry.name == name)
         service = registry.service_registry.get(slug)
         if not service:
             raise ServiceDisabledError(slug)
-        fields.append(getattr(service.fields, field))
-    return tuple(fields)
+        if field:
+            secrets.append(getattr(service.fields, field))
+        else:
+            # A Step file reads no record, and its input of that name holds the key.
+            values = given["record"] or given["workflow"]
+            secrets.append(SandboxSecret(name=slug, secret_id=values[name], host=service.host))
+    return tuple(secrets)
 
 
 def read_value(name: str, given: dict, link_names: set[str]):

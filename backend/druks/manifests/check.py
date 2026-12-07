@@ -16,6 +16,7 @@ from croniter import croniter
 from jinja2 import meta, nodes
 
 from druks.apps.base import RESERVED_NAMES, RESERVED_SEGMENTS
+from druks.core.services import Github
 from druks.models import snake_name
 from druks.registry import event_fields, service_registry
 from druks.secrets.enums import SecretKind
@@ -168,9 +169,10 @@ class Installation:
             for service in service_registry.declared()
             if not (service.host and service.secret_kind == SecretKind.STATIC)
         }
-        # A field typed with a service holds one sign-in.
+        # A field typed with a service holds one sign-in. A box sends a sign-in only to
+        # the host of its service, so each one maps to that host.
         self.sign_in_services = {
-            service.slug
+            service.slug: service.host
             for service in service_registry.declared()
             if service.Authentication.has_sign_in()
         }
@@ -358,15 +360,26 @@ class Installation:
             )
 
     def check_secret(self, secret, key, sign_ins):
+        """``sign_ins`` gives the service of each name with no dot that can give a sign-in
+        to a box: the key of the record, or an input of a Step file."""
         slug, _, field = secret.partition(".")
         if not field:
             if secret not in sign_ins:
                 yield (
                     key,
-                    f"'{secret}' names nothing that is typed with a service. Name a field "
-                    "of the record that is typed with a service, or such an input where "
-                    "there is no record, or a secret field of a service, such as "
+                    f"'{secret}' names no sign-in that a box can get. A name with no dot "
+                    "names the key of the record when the key is typed with a service, or "
+                    "an input of a Step file that is typed with a service. A workflow with "
+                    "no record gets no sign-in, because each person who can use it sees "
+                    "its runs. Name such a key, or a secret field of a service, such as "
                     "cloudflare.api_token.",
+                )
+            elif not self.sign_in_services[sign_ins[secret]]:
+                yield (
+                    key,
+                    f"'{secret}' holds a sign-in to '{sign_ins[secret]}', and that service "
+                    "declares no host. A box sends a sign-in only to the host of its "
+                    "service. Name a sign-in of a service that declares a host.",
                 )
         elif slug not in self.secret_fields:
             yield (
@@ -981,11 +994,7 @@ class Installation:
         sign_in_key = None
         if record and schemas.holds_a_sign_in(record, records):
             sign_in_key = next(field.name for field in record.fields if field.key)
-        sign_ins = {
-            entry.name
-            for entry in (record.fields if record else workflow.inputs)
-            if entry.type in self.secret_fields
-        }
+        sign_ins = {sign_in_key: fields[sign_in_key].type} if sign_in_key else {}
         numbered = {
             instruction.name: (number, instruction)
             for number, instruction in enumerate(instructions)
@@ -1072,6 +1081,20 @@ class Installation:
                 "type 'repository'. A run works in one repository. Keep one, and give each "
                 "other one the type 'text'.",
             )
+        # The box of a run in its repository holds the token of the GitHub App under the
+        # name of the service, and a box holds one secret under a name.
+        if repositories and sign_ins.get(sign_in_key) == Github.slug:
+            for number, step in enumerate(workflow.steps):
+                holder = self.steps.get(step.uses, step)
+                if any("." not in secret for secret in holder.secrets):
+                    yield (
+                        f"{place}steps.{number}.secrets",
+                        f"The workflow '{workflow.name}' works in {repositories[0]}, and its "
+                        f"step '{step.name}' gives its box the sign-in to {Github.slug}. The "
+                        f"box of the run holds the token of the GitHub App as {Github.slug} "
+                        "already, and a box holds one secret under a name. Remove the "
+                        "sign-in from the step, or give the repository the type 'text'.",
+                    )
         for name in workflow.runs.on_record_change:
             if name != record.name and schemas.holds_a_sign_in(record, records):
                 yield (
@@ -1237,6 +1260,20 @@ class Installation:
                     "its instructions, or add the instruction.",
                 )
             if step.uses in self.steps:
+                types = {entry.name: entry.type for entry in self.steps[step.uses].inputs}
+                for secret in self.steps[step.uses].secrets:
+                    if (
+                        types.get(secret) in self.sign_in_services
+                        and sign_ins.get(secret) != types[secret]
+                    ):
+                        yield (
+                            f"{key}.uses",
+                            f"The Step file '{step.uses}' gives its box the sign-in "
+                            f"'{secret}', and the key of the record is no '{types[secret]}' "
+                            f"named '{secret}'. A Step file gets only the sign-in that the "
+                            "key of the row holds. Use it in a workflow whose record has "
+                            "that key.",
+                        )
                 for entry in self.steps[step.uses].inputs:
                     if (
                         entry.is_required
@@ -1314,7 +1351,9 @@ class Installation:
                 yield from check_template(
                     output.value, f"outputs.{index}.value", {}, [(None, values)]
                 )
-        sign_ins = {entry.name for entry in step.inputs if entry.type in self.secret_fields}
+        sign_ins = {
+            entry.name: entry.type for entry in step.inputs if entry.type in self.sign_in_services
+        }
         for secret in step.secrets:
             yield from self.check_secret(secret, "secrets", sign_ins)
         if step.prompt:
