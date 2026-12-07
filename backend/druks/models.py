@@ -239,10 +239,16 @@ class StoredSubject(Model):
 
     @classmethod
     async def list_summaries(cls, account_id: str | None) -> "Sequence[SubjectSummary]":
+        """The rows of ``list_for_account``, each as its summary. Override to select
+        differently."""
+        return [row.get_summary() for row in await cls.list_for_account(account_id)]
+
+    @classmethod
+    async def list_for_account(cls, account_id: str | None) -> list[Self]:
         """The rows on this class's board, in the class's ordering or newest movement
-        first, each as its summary. ``account_id`` is the caller, or None outside a
-        request. A class with an ``owner_id`` lists only the rows of the caller, and each
-        other class shares its board. Override to select differently."""
+        first. ``account_id`` is the caller, or None outside a request. A class with an
+        ``owner_id`` lists only the rows of the caller, and each other class shares its
+        board."""
         from druks.db import db_session
 
         ordering = cls._get_order_by() or [cls.updated_at.desc(), cls.id.desc()]
@@ -253,7 +259,7 @@ class StoredSubject(Model):
             statement = statement.where(cls.owner_id == account_id)
         # The first hundred cover a board; a bigger one selects for itself.
         statement = statement.order_by(*ordering).limit(100)
-        return [row.get_summary() for row in await db_session().scalars(statement)]
+        return list(await db_session().scalars(statement))
 
     @classmethod
     async def get_for_account(

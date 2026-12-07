@@ -53,6 +53,13 @@ def refuse_a_name_twice(parts: list) -> list:
     return parts
 
 
+def make_label(name: str) -> str:
+    """The label that Druks shows for ``name`` when the file gives none: ``compared_at``
+    is "Compared at"."""
+    words = name.replace("_", " ")
+    return words[:1].upper() + words[1:]
+
+
 TYPES = ("text", "markdown", "number", "boolean", "time", "slug", "repository")
 # What Druks gives each run under ``workflow``, beside its inputs and its outputs.
 FACTS = {"started_at", "since"}
@@ -149,6 +156,9 @@ class Entry(Part):
         """Whether the entry says what it holds, so that it needs no other part of
         that name to give its type."""
         return bool(self.type or self.choices)
+
+    def get_label(self) -> str:
+        return self.label or make_label(self.name)
 
 
 class Field(Entry):
