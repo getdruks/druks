@@ -286,6 +286,15 @@ class Installation:
                 "field. A field typed with a service holds one sign-in. Type the field with "
                 "a service that people sign in to.",
             )
+        elif entry.type in records and schemas.holds_a_sign_in(records[entry.type], records):
+            yield (
+                f"{key}.type",
+                f"'{entry.name}' is typed with the record '{entry.type}', and the key of "
+                f"'{entry.type}' is a sign-in. A row with a sign-in belongs to the person who "
+                "signed in, so no other row and no value names it. Type "
+                f"'{entry.name}' with another record, or make '{entry.type}' the record of "
+                "the workflow.",
+            )
         # An input and an output can hold fields. A field of a record cannot.
         for index, field in enumerate(getattr(entry, "fields", [])):
             if not field.is_typed:
@@ -317,6 +326,36 @@ class Installation:
                     "does not fit its type, its choices or its limits. Give a default "
                     "that fits, or remove it.",
                 )
+
+    def check_sign_in_input(self, entry, key):
+        """Only a person names a sign-in: in the call of a start or an add, among the
+        sign-ins of that person."""
+        if entry.type in self.sign_in_services:
+            if "default" in entry.model_fields_set:
+                yield (
+                    f"{key}.default",
+                    f"The input '{entry.name}' is typed with the service '{entry.type}' and "
+                    "has a default. A default would name the sign-in of one person for "
+                    "each person who starts the workflow. Remove the default.",
+                )
+            if entry.many:
+                yield (
+                    f"{key}.many",
+                    f"The input '{entry.name}' is typed with the service '{entry.type}' and "
+                    "holds more than one sign-in. A box holds one sign-in of a service. "
+                    "Remove 'many'.",
+                )
+
+    def check_sign_in_answer(self, answer, key, sign_in_key):
+        """An agent or a script never names a sign-in. ``sign_in_key`` is the key of the
+        record of the workflow when that key is a sign-in, because an answer with its name
+        writes it."""
+        if answer.type in self.sign_in_services or answer.name == sign_in_key:
+            yield (
+                key,
+                f"The output '{answer.name}' would give a sign-in, and only the person who "
+                "signed in names a sign-in. Give the output another name and another type.",
+            )
 
     def check_secret(self, secret, key, sign_ins):
         slug, _, field = secret.partition(".")
@@ -486,6 +525,27 @@ class Installation:
             for index, field in enumerate(record.fields):
                 key = f"records.{number}.fields.{index}"
                 yield from self.check_type(field, key, records)
+                if (
+                    field.many
+                    and field.type in records
+                    and schemas.holds_a_sign_in(record, records)
+                ):
+                    yield (
+                        key,
+                        f"The field '{field.name}' lists the record '{field.type}', and the "
+                        f"key of '{record.name}' is a sign-in. A listed row would belong to "
+                        "the person who signed in, and only the row with the sign-in names "
+                        f"that person. Remove 'many', or give '{field.type}' a sign-in key of "
+                        "its own.",
+                    )
+                if field.type in self.sign_in_services and not field.key:
+                    yield (
+                        key,
+                        f"The field '{field.name}' is typed with the service '{field.type}' "
+                        "and is no key. A row with a sign-in belongs to the person who signed "
+                        "in, so the sign-in names the row. Make it the key of "
+                        f"'{record.name}', or move it to a record of its own.",
+                    )
                 if field.key and field.type in records:
                     yield (
                         key,
@@ -641,6 +701,14 @@ class Installation:
                             f"'{record.name}' the new run works on. Name a workflow on "
                             f"'{record.name}', or remove the record of '{workflow.name}'.",
                         )
+            if workflow.runs.on_event and record and schemas.holds_a_sign_in(record, records):
+                yield (
+                    f"{place}runs.onEvent",
+                    f"The workflow '{workflow.name}' runs 'onEvent', and the rows of "
+                    f"'{record.name}' hold a sign-in. An event starts its runs as the person of "
+                    "the delivery or the default account, and a run on a sign-in must be the "
+                    "run of the person who signed in. Remove 'onEvent', or use another record.",
+                )
             if has_cron and record and schemas.holds_a_sign_in(record, records):
                 yield (
                     f"{place}runs.onSchedule",
@@ -900,6 +968,10 @@ class Installation:
         ``bare_start`` names the start of the workflow that gives no inputs, and the app
         loop refuses each required input that is no field for it."""
         fields = {field.name: field for field in record.fields} if record else {}
+        # A step writes an answer named like a field to the row, so it would write the key.
+        sign_in_key = None
+        if record and schemas.holds_a_sign_in(record, records):
+            sign_in_key = next(field.name for field in record.fields if field.key)
         sign_ins = {
             entry.name
             for entry in (record.fields if record else workflow.inputs)
@@ -925,6 +997,7 @@ class Installation:
         events = [name for name in workflow.runs.on_event if name in self.events]
         for index, entry in enumerate(workflow.inputs):
             yield from self.check_type(entry, f"{place}inputs.{index}", records)
+            yield from self.check_sign_in_input(entry, f"{place}inputs.{index}")
             if (
                 workflow.runs.on_workflow_finished
                 and not bare_start
@@ -991,7 +1064,15 @@ class Installation:
                 "other one the type 'text'.",
             )
         for name in workflow.runs.on_record_change:
-            if name not in records:
+            if name != record.name and schemas.holds_a_sign_in(record, records):
+                yield (
+                    f"{place}runs.onRecordChange",
+                    f"The workflow '{workflow.name}' runs 'onRecordChange' on '{name}', and the "
+                    f"rows of '{record.name}' hold a sign-in. Any person who can use the app "
+                    f"changes a '{name}', and a run on a sign-in must be the run of the person "
+                    f"who signed in. Name only '{record.name}', or use another record.",
+                )
+            elif name not in records:
                 yield (
                     f"{place}runs.onRecordChange",
                     f"'{name}' names no record of the app. Name one of its records.",
@@ -1114,6 +1195,8 @@ class Installation:
             if step.run:
                 yield from self.check_script(step.run, step.shell, f"{key}.run")
             given = self.list_answers(step, instructions)
+            for answer in given:
+                yield from self.check_sign_in_answer(answer, key, sign_in_key)
             for index, output in enumerate(step.outputs):
                 outputs.append((f"{key}.outputs.{index}", output))
                 if step.instruction and not output.value:
@@ -1177,6 +1260,7 @@ class Installation:
                     "Give the output a 'type'.",
                 )
         for index, output in enumerate(workflow.outputs):
+            yield from self.check_sign_in_answer(output, f"{place}outputs.{index}", sign_in_key)
             if output.name in inputs:
                 yield (
                     f"{place}outputs.{index}.name",
@@ -1212,9 +1296,11 @@ class Installation:
                         "'type', 'choices' or 'fields'.",
                     )
         for index, entry in enumerate(step.inputs):
+            yield from self.check_sign_in_input(entry, f"inputs.{index}")
             if entry.is_typed:
                 yield from self.check_default(entry, entry, f"inputs.{index}", {})
         for index, output in enumerate(step.outputs):
+            yield from self.check_sign_in_answer(output, f"outputs.{index}", None)
             if output.value:
                 yield from check_template(
                     output.value, f"outputs.{index}.value", {}, [(None, values)]
