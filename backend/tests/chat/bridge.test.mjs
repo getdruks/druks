@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import { test } from "node:test";
 
 const sdk = pathToFileURL(process.env.CHAT_TEST_SDK).href;
@@ -278,9 +279,19 @@ test("The bridge streams detached turns, isolates archives, cancels, and reloads
   await fs.mkdir(home);
   const second = await launch(home, "two");
   assert.equal((await request(port, { method: "ping" })).version, "two");
+  // An archive from before turn costs has no cost in its session.json.
+  const legacy = path.join(temporary, "legacy");
+  await fs.mkdir(legacy);
+  const execute = promisify(execFile);
+  await execute("tar", ["-xzf", tokenArchive, "-C", legacy]);
+  const { cost: _, ...legacySession } = JSON.parse(await fs.readFile(path.join(legacy, "session.json"), "utf8"));
+  await fs.writeFile(path.join(legacy, "session.json"), JSON.stringify(legacySession));
+  await execute("tar", ["-czf", tokenArchive, "-C", legacy, "session.json", "files"]);
   assert.equal((await request(port, { ...codex, archivePath: tokenArchive })).ok, true);
   await request(port, { method: "prompt", conversationId: id(5), messageId: message(26), content: text("tokens") });
   const restoredTokens = await until(() => status(id(5)), result => result.status === "replied");
+  assert.equal(restoredTokens.cost, 0);
+  assert.equal(restoredTokens.costBefore, 0);
   assert.deepEqual(restoredTokens.usageBefore, tokens.usage);
   assert.deepEqual(restoredTokens.usage, {
     ...tokens.usage,
