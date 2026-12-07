@@ -28,6 +28,13 @@ function readState(directory) {
   return state;
 }
 
+function readSession(directory) {
+  const session = { sessionId: "", harness: "", cost: 0 };
+  // The archive of an older Druks saved a session without the newer fields.
+  Object.assign(session, JSON.parse(fs.readFileSync(path.join(directory, "session.json"), "utf8")));
+  return session;
+}
+
 // An adapter can repeat a whole file in rawOutput, content and _meta of a tool call.
 // Postgres and the Chat page need only the start of each string.
 const toolResultLimit = 16384;
@@ -180,7 +187,7 @@ class Conversation {
       const restored = path.join(this.root, "restored");
       fs.mkdirSync(restored, { recursive: true });
       await execute("tar", ["-xzf", request.archivePath, "-C", restored]);
-      const saved = JSON.parse(fs.readFileSync(path.join(restored, "session.json"), "utf8"));
+      const saved = readSession(restored);
       // A conversation that moved to another harness starts a fresh session; Postgres keeps its messages.
       if (saved.harness === request.harness) {
         this.state.sessionId = saved.sessionId;
