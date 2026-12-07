@@ -35,6 +35,7 @@ from druks.core.apis.exceptions import GitHubUnavailableError, RepositoryNotFoun
 from druks.core.services import Github
 from druks.durable import FatalError, Run, RunState
 from druks.durable.engine import bound_session, step_session
+from druks.durable.enums import ACTIVE_STATES
 from druks.events.models import Event
 from druks.exceptions import PermissionDenied
 from druks.prompts.resolver import get_text_template
@@ -300,27 +301,7 @@ def declare_steps(
             repo = values[repository_input.name]
         if not repo:
             return None
-        failure = f"Druks could not read the head commit of the repository '{repo}'"
-        try:
-            commit, covered = await Github.get_head_commit(repo)
-        except RepositoryNotFoundError as error:
-            raise FatalError(str(error)) from error
-        except RequestFailed as error:
-            status = error.response.status_code
-            # GitHub's answer for a repository with no commit.
-            if status == 409:
-                raise FatalError(
-                    f"The repository '{repo}' is empty. Push a first commit to it, then start "
-                    "the workflow again."
-                ) from error
-            raise GitHubUnavailableError(
-                f"{failure}: GitHub answered with the status {status}. Start the workflow "
-                "again later."
-            ) from error
-        except RequestError as error:
-            raise GitHubUnavailableError(
-                f"{failure}: GitHub did not answer. Start the workflow again later."
-            ) from error
+        commit, covered = await read_head_commit(repo)
         return {"repo": repo, "commit": commit, "covered": covered}
 
     # A step is the attribute ``step.<name>``, so this name is the name of no step.
@@ -1176,30 +1157,139 @@ async def start_on_schedule(
 ) -> dict:
     """Start a run of the workflow of ``self`` on each row of its record, in the order of
     the ids, with no input, as the default account. A row with an empty need gets no run.
-    This is the step ``schedule.tick`` of the cron of ``workflow``. It reads the rows and
-    starts their runs in one transaction, as a change of a row does. So a tick that fails
-    starts no run, and a replay after DBOS recorded the step starts no run again. When
-    Druks stops after the commit and before DBOS records the step, the replay runs the
-    step again, and each row gets one more run, which waits.
+    This is the step ``schedule.tick`` of the cron of ``workflow``.
 
-    Give the rows started, each with its run, and the rows not started, each with its
-    empty needs."""
+    A row of a record with a ``repository`` field that holds a value starts only when its
+    repository has a commit that no run covers. The newest run of the workflow on the row
+    that did not fail covers it: a run that waits, or works with no pin yet, pins the
+    newest commit when it gets there, and a run with a pin covers the head of the default
+    branch when its pin names this repository at that commit.
+
+    The tick reads the rows and the runs, then reads the heads at GitHub with no
+    transaction open, then starts the runs in one transaction, as a change of a row does.
+    So a tick that fails starts no run, and a replay after DBOS recorded the step starts
+    no run again. When Druks stops after the commit and before DBOS records the step, the
+    replay runs the step again. A row with no repository then gets one more run, which
+    waits; a row with a repository finds the waiting run and gets none.
+
+    Give the rows started, each with its run; the rows not started, each with its empty
+    needs; the rows whose repository has no new commit, each with the commit that its
+    newest run pinned, or None when that run has not pinned yet; and the rows whose head
+    GitHub did not give, each with the reason."""
     cls = type(self)
     module = sys.modules[cls.__module__]
+    table = cls.subject.__table__
+    repository = next(
+        (
+            field.name
+            for field in records[workflow.record].fields
+            if field.type == "repository" and not field.many
+        ),
+        None,
+    )
+    not_started = []
+    unchanged = []
+    to_read = []
+    ready = []
     async with step_session() as session:
-        rows = await session.scalars(select(cls.subject).order_by(cls.subject.id))
-        started = []
-        not_started = []
-        for row in rows.all():
+        rows = (await session.scalars(select(cls.subject).order_by(cls.subject.id))).all()
+        repos = {}
+        if repository:
+            repos = dict((await session.execute(select(table.c.id, table.c[repository]))).all())
+        for row in rows:
             needs = await actions.list_empty_needs(
                 session, module, workflow, records, loader.ManifestInput(), row
             )
             if needs:
                 not_started.append({"id": row.id, "key": row.key, "needs": needs})
+                continue
+            repo = repos.get(row.id)
+            if not repo:
+                ready.append(row.id)
+                continue
+            runs = await Run.list_for_subject(session, row.subject_type, str(row.id), cls.kind)
+            newest = next(
+                (run for run in runs if run.state not in (RunState.FAILED, RunState.ORPHANED)),
+                None,
+            )
+            pin = await read_pin(newest.id, cls.kind) if newest else None
+            if pin:
+                to_read.append((row.id, row.key, repo, pin))
+            elif newest and newest.state in ACTIVE_STATES:
+                unchanged.append({"id": row.id, "key": row.key, "commit": None})
             else:
-                run_id = await cls.start(subject=row)
-                started.append({"id": row.id, "key": row.key, "run": run_id})
-        return {"started": started, "not_started": not_started}
+                ready.append(row.id)
+    unread = []
+    for row_id, key, repo, pin in to_read:
+        try:
+            head, _ = await read_head_commit(repo)
+        except (FatalError, GitHubUnavailableError) as error:
+            logger.warning("The tick of %s did not read the row %s: %s", cls.kind, key, error)
+            unread.append({"id": row_id, "key": key, "reason": str(error)})
+            continue
+        # GitHub names a repository with no case.
+        if pin["repo"].lower() == repo.lower() and pin["commit"] == head:
+            unchanged.append({"id": row_id, "key": key, "commit": head})
+        else:
+            ready.append(row_id)
+    started = []
+    async with step_session() as session:
+        # A row removed since the first read is gone, and gets no run.
+        rows = await session.scalars(
+            select(cls.subject).where(cls.subject.id.in_(ready)).order_by(cls.subject.id)
+        )
+        for row in rows.all():
+            run_id = await cls.start(subject=row)
+            started.append({"id": row.id, "key": row.key, "run": run_id})
+    unchanged.sort(key=lambda entry: entry["id"])
+    return {
+        "started": started,
+        "not_started": not_started,
+        "unchanged": unchanged,
+        "unread": unread,
+    }
+
+
+async def read_pin(run_id: str, kind: str) -> dict | None:
+    """The pin of the run ``run_id`` of the workflow ``kind``: the answer of its step
+    ``run.repository``. None when the run has not pinned, or has no repository."""
+    # Inside a step DBOS runs this read directly and records nothing.
+    steps = await DBOS.list_workflow_steps_async(run_id)
+    return next(
+        (
+            entry["output"]
+            for entry in steps
+            if entry["function_name"] == f"{kind}.run.repository" and not entry["error"]
+        ),
+        None,
+    )
+
+
+async def read_head_commit(repo: str) -> tuple[str, bool]:
+    """The head commit of the default branch of ``repo``, as GitHub answers it now, and
+    whether the GitHub App covers the repository. A repository that GitHub does not
+    find, or that holds no commit, raises ``FatalError``: a new read would find none
+    either. Any other failure raises ``GitHubUnavailableError``."""
+    failure = f"Druks could not read the head commit of the repository '{repo}'"
+    try:
+        return await Github.get_head_commit(repo)
+    except RepositoryNotFoundError as error:
+        raise FatalError(str(error)) from error
+    except RequestFailed as error:
+        status = error.response.status_code
+        # GitHub's answer for a repository with no commit.
+        if status == 409:
+            raise FatalError(
+                f"The repository '{repo}' is empty. Push a first commit to it, then start "
+                "the workflow again."
+            ) from error
+        raise GitHubUnavailableError(
+            f"{failure}: GitHub answered with the status {status}. Start the workflow again later."
+        ) from error
+    except RequestError as error:
+        raise GitHubUnavailableError(
+            f"{failure}: GitHub did not answer. Start the workflow again later."
+        ) from error
 
 
 async def run_tick(cls: type[Workflow]) -> None:
