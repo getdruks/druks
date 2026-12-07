@@ -11,15 +11,16 @@ from typing import Annotated, ClassVar, Literal
 
 import pydantic
 from blinker import signal
-from sqlalchemy import ForeignKey, Numeric, UniqueConstraint
+from sqlalchemy import ForeignKey, Numeric, UniqueConstraint, select
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, column_property, mapped_column, relationship
 from sqlalchemy.types import TypeDecorator
 
 from druks import models, registry
 from druks.apps import App
 from druks.core.utils.time import ensure_utc
-from druks.services import Service
+from druks.secrets.models import VaultSecret
+from druks.services import Connection, Service
 from druks.workflows import Instruction, InstructionOutput, Workflow
 
 from . import actions, schemas, steps
@@ -121,10 +122,19 @@ def declare_app(manifest: schemas.App, step_files: dict[str, schemas.Step]) -> N
             ModuleSpec(package, None, is_package=True)
         )
     described = manifest.model_dump(include={"name", "icon", "description"}, exclude_none=True)
+    # A field typed with a service asks for the scopes that the service names for it.
+    scoped = {
+        service.slug: service.with_scopes(*service.Authentication.get_client().field_scopes)
+        for service in registry.service_registry.declared()
+        for record in manifest.records
+        for field in record.fields
+        if field.type == service.slug
+    }
     app = type(
         manifest.name,
         (App,),
         {
+            **scoped,
             **described,
             "package": package,
             "has_app_file": True,
@@ -226,6 +236,7 @@ def declare_records(app: type[App], manifest: schemas.App) -> None:
             if field.many and field.type in records:
                 owners.setdefault(field.type, []).append(record.name)
     plain_types = {"number": float, "boolean": bool, "time": datetime}
+    services = {service.slug: service for service in registry.service_registry.declared()}
     for record in manifest.records:
         annotations = {}
         attributes = {}
@@ -259,6 +270,9 @@ def declare_records(app: type[App], manifest: schemas.App) -> None:
                         f"{app.table_prefix}{models.snake_name(field.type)}.id", ondelete="SET NULL"
                     )
                 ]
+            elif field.type in services:
+                # A row with a sign-in goes when its sign-in goes.
+                column_type = [ForeignKey("vault.id", ondelete="CASCADE")]
             elif field.type == "number":
                 column_type = [Number]
             annotations[attribute] = (
@@ -268,7 +282,20 @@ def declare_records(app: type[App], manifest: schemas.App) -> None:
             attributes[attribute] = mapped_column(
                 field.name, *column_type, unique=field.key and not owner_links
             )
-            if field.key:
+            if field.key and field.type in services:
+                # The check makes a field typed with a service the key, so the key names
+                # the owner of the row. The row shows itself by the login of the sign-in.
+                annotations["sign_in"] = Mapped[VaultSecret]
+                attributes["sign_in"] = relationship(lazy="joined")
+                attributes["owner_id"] = column_property(
+                    select(VaultSecret.account_id)
+                    .where(VaultSecret.id == attributes[attribute].column)
+                    .scalar_subquery()
+                )
+                attributes["__str__"] = lambda self, service=services[field.type]: (
+                    Connection(service, self.sign_in).names or [self.sign_in.id]
+                )[0]
+            elif field.key:
                 attributes["__str__"] = lambda self, key=attribute: str(getattr(self, key))
                 if owner_links:
                     constraints.append(
