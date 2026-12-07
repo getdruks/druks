@@ -309,6 +309,12 @@ function ScheduleRow({ schedule, edits, onEdit, onSaving, isAdmin }: {
           {lastRun.notStartedRows.map((row) => <li key={row.id}><code>{row.key}</code> · empty: {row.needs.join(', ')}</li>)}
         </ul>
       </details> : null}
+      {lastRun?.unreadRows?.length ? <details className="schedule-not-started">
+        <summary>Rows whose repository was not read at the last run</summary>
+        <ul>
+          {lastRun.unreadRows.map((row) => <li key={row.id}><code>{row.key}</code> · {row.reason}</li>)}
+        </ul>
+      </details> : null}
       {(pending || error || notice || hasEdits) && <div className="schedule-feedback">
         {error ? <>
           <span role="alert">{error.message}</span>
@@ -327,5 +333,7 @@ function runDescription(run: ScheduledRun, timezone: string): string {
 }
 
 function rowCounts(run: ScheduledRun): string {
-  return `${run.started} started, ${run.notStarted} not started`
+  // Only a record with a repository has unchanged rows, so a count of none says nothing.
+  const unchanged = run.unchanged ? `, ${run.unchanged} unchanged` : ''
+  return `${run.started} started, ${run.notStarted} not started${unchanged}`
 }

@@ -3814,7 +3814,9 @@ run keeps the repository and the commit: a replay, a retry and a wait at an
 `ask` step keep them, and so does a step that writes another repository to the
 field. The next run reads the field again. Each run with a repository reads
 once at GitHub, also a run whose steps open no box. GitHub answers 60 reads an
-hour with no token.
+hour with no token. A cron tick compares the pin with the head of the
+repository, and starts no run when nothing new was pushed, as
+[A start by a schedule](#a-start-by-a-schedule) says.
 
 **The checkout.** Before each instruction step and each `run` step, Druks
 clones the repository into a new box, with all its history, and moves the
@@ -3900,31 +3902,56 @@ tick. The runs start as the default account.
 A tick gives no inputs. An input named like a field reads the field, and an
 optional input is empty, also when it has a `default`. Druks reads the `needs`
 of the workflow for each row, as the start action does. A row with an empty
-need gets no run, and the tick goes on. The tick reads the rows and starts
-their runs in one transaction, so a tick that fails starts no run. A replay of
-the tick starts no run again. When Druks stops right after that transaction
-commits and before DBOS records it, the replay starts each run again, and the
-new run waits behind the first.
+need gets no run, and the tick goes on.
+
+A record with a `repository` field gets a check of the commit at each tick.
+Druks takes the newest run of the workflow on the row that did not fail,
+whoever started it. A run that a person stopped counts.
+
+- No run, or a run with no pin that finished or stopped: the row starts.
+- A run that waits, or works and has not pinned yet: no run. That run pins the
+  newest commit when it gets there, so Druks reads nothing at GitHub.
+- A run with a pin: Druks reads the head of the default branch at GitHub, as
+  the pin does. The row starts when the head or the repository differs from
+  the pin, and else the row is unchanged.
+- GitHub does not give the head: no run on the row, and the tick goes on. The
+  next tick tries again.
+
+A row with an empty repository, and a `repository` field with `many: true`,
+start at each tick. See [A run in its repository](#a-run-in-its-repository)
+for the pin.
+
+The tick reads the rows and their runs, then reads the heads at GitHub, then
+starts the runs in one transaction, so a tick that fails starts no run. A
+replay of the tick starts no run again. When Druks stops right after that
+transaction commits and before DBOS records it, the replay runs the tick again.
+A row with no repository then gets a new run, which waits behind the first. A
+row with a repository finds the run that waits, and gets none.
 
 The workflow shows on the Schedules page and in the settings of its app, with
 the cron of the file as its default. An operator changes the cron or pauses it
 there, as for a Python workflow. Run now starts a tick at once. For each tick of
 a workflow on a record, the Schedules page shows the number of rows that the
-tick started and did not start. It names each row that the newest tick did not
-start, with its empty needs. A tick that failed shows no numbers, and its reason
-is in the log.
+tick started and did not start, and the number of unchanged rows when a
+record with a `repository` field has any. It names each row that the newest tick did not
+start, with its empty needs, and each row whose head it could not read, with
+the reason. A tick that failed shows no numbers, and its reason is in the log.
 
 Know four things when you write a cron in `onSchedule`:
 
 - A tick starts a run on each row of the record. 200 Peers are 200 runs at each
-  tick, and Druks has no limit for it. Run now does the same, and each person
+  tick, or, with a `repository` field, one run for each Peer with a new commit.
+  Druks has no limit for it. Run now does the same, and each person
   who can use the app can press it.
 - A start by a tick takes the place of the run that waits on the row, also a
   run that a person started with inputs, but not a run that an event started.
   Druks cancels that run with the reason "A newer run replaced this run."
+  On a record with a `repository` field, a run that waits keeps its place,
+  and the tick starts nothing on the row.
 - A row whose `needs` are empty gets no run at the tick. Only the Schedules page
   names it.
-- A row starts at each tick, also when its repository has no new commit.
+- A row whose repository has no new commit gets no run. A workflow about
+  issues, not code, on such a record runs only after a push.
 
 The name of a `time` field in `onSchedule`, such as `due`, starts the workflow
 once on a row, at the time that the field of the row holds:

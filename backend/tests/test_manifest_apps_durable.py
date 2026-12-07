@@ -450,6 +450,23 @@ workflows:
       - {name: clarify, ask: [questions]}
       - {name: write, instruction: write}
 """
+# The tick of review_site starts a run on each row of Website, so only its own tests add one.
+REPO_SCHEDULE_APP_FILE = """
+apiVersion: druks/v1
+kind: App
+name: review_sites
+records:
+  - name: Website
+    fields:
+      - {name: repo, type: repository, key: true}
+workflows:
+  - name: review_site
+    record: Website
+    runs:
+      onSchedule: "0 0 1 1 *"
+    steps:
+      - {name: read, run: cat}
+"""
 STEP_FILE = """
 apiVersion: druks/v1
 kind: Step
@@ -820,6 +837,7 @@ async def runtime(tmp_path_factory):
     (data_dir / "manifests" / "read-a-repo.yaml").write_text(REPO_WORKFLOW_FILE)
     (data_dir / "manifests" / "scan-many-repos.yaml").write_text(REPOS_WORKFLOW_FILE)
     (data_dir / "manifests" / "sum-sites.yaml").write_text(SITE_APP_FILE)
+    (data_dir / "manifests" / "review-sites.yaml").write_text(REPO_SCHEDULE_APP_FILE)
     (data_dir / "manifests" / "act-as-me.yaml").write_text(SIGN_IN_WORKFLOW_FILE)
     (data_dir / "manifests" / "track-brands.yaml").write_text(CHANGE_APP_FILE)
     (data_dir / "manifests" / "watch-contenders.yaml").write_text(SCHEDULE_APP_FILE)
@@ -3556,7 +3574,12 @@ async def test_a_replay_of_a_tick_starts_no_run_again_also_after_a_row_was_remov
 
 
 async def test_a_tick_of_a_record_with_no_row_starts_nothing(runtime, contenders):
-    assert await tick(contenders.kind) == {"started": [], "not_started": []}
+    assert await tick(contenders.kind) == {
+        "started": [],
+        "not_started": [],
+        "unchanged": [],
+        "unread": [],
+    }
 
 
 async def test_a_tick_of_a_workflow_with_no_record_is_one_run_as_the_default_account(runtime, box):
@@ -4650,3 +4673,188 @@ async def test_a_time_that_an_event_writes_sets_the_timer(runtime, box):
     await deliver("issue.saved", **edit(url, due=FAR.isoformat()))
 
     assert await has_timer(REMIND_ISSUE, (await get_issue(runtime, url)).id, FAR)
+
+
+@pytest.fixture
+async def sites(runtime, monkeypatch):
+    """The workflow ``review_site`` on a record with no row yet, and the head of each
+    repository, which a test moves. A head that is a number is the status of GitHub's
+    error. Each read of a head at GitHub is in ``sites.reads``."""
+    workflow = get_workflow("review_sites.review_site")
+    async with get_session(runtime.engine) as session:
+        await session.execute(delete(workflow.subject.__table__))
+        await session.commit()
+    heads = {}
+    reads = []
+
+    async def get_public_head_commit(repo):
+        reads.append(repo)
+        head = heads[repo]
+        if isinstance(head, int):
+            raise answer_head(repo, head)
+        return head
+
+    monkeypatch.setattr("druks.core.apis.github.get_public_head_commit", get_public_head_commit)
+    return SimpleNamespace(workflow=workflow, heads=heads, reads=reads)
+
+
+async def add_reviewed_site(runtime, sites, repo, head):
+    sites.heads[repo] = head
+    return await add_row(runtime.engine, sites.workflow.subject, repo=repo)
+
+
+async def tick_and_finish(runtime, sites):
+    """Fire a tick, and wait for the end of each run that it started."""
+    result = await tick(sites.workflow.kind)
+    for entry in result["started"]:
+        await wait_for_the_end(runtime.engine, entry["run"])
+    return result
+
+
+def blocking(box) -> asyncio.Event:
+    """Make each script of ``box`` wait for the event that this gives."""
+    release = asyncio.Event()
+
+    async def script(command, **kwargs):
+        await release.wait()
+        return printing({})
+
+    box.script = AsyncMock(side_effect=script)
+    return release
+
+
+async def test_a_tick_starts_a_row_only_when_its_repository_has_a_new_commit(runtime, box, sites):
+    box.script = AsyncMock(return_value=printing({}))
+    site = await add_reviewed_site(runtime, sites, "acme/site", "a1b2c3")
+
+    first = await tick_and_finish(runtime, sites)
+    second = await tick_and_finish(runtime, sites)
+    sites.heads["acme/site"] = "d4e5f6"
+    third = await tick_and_finish(runtime, sites)
+
+    assert [entry["id"] for entry in first["started"]] == [site.id]
+    assert (second["started"], second["unchanged"]) == (
+        [],
+        [{"id": site.id, "key": "acme/site", "commit": "a1b2c3"}],
+    )
+    assert ([entry["id"] for entry in third["started"]], third["unchanged"]) == ([site.id], [])
+    # The first tick finds no run, so it reads no head: the pins of two runs, two ticks.
+    assert sites.reads == ["acme/site"] * 4
+
+
+async def test_a_tick_passes_over_a_failed_run_and_counts_a_stopped_one(runtime, box, sites):
+    site = await add_reviewed_site(runtime, sites, "acme/site", "a1b2c3")
+    box.script = AsyncMock(return_value=printing({}))
+    await tick_and_finish(runtime, sites)
+    sites.heads["acme/site"] = "d4e5f6"
+    box.script = AsyncMock(return_value=subprocess.CompletedProcess([], 1, stdout="", stderr=""))
+    [failed] = (await tick_and_finish(runtime, sites))["started"]
+
+    release = blocking(box)
+    [again] = (await tick(sites.workflow.kind))["started"]
+    # The run pinned before its box step.
+    while not box.script.await_count:
+        await asyncio.sleep(0.05)
+    async with get_session(runtime.engine) as session:
+        row = await session.get(sites.workflow.subject, site.id)
+    await sites.workflow.cancel(row)
+    stopped = await wait_for_the_end(runtime.engine, again["run"])
+    after_stop = await tick(sites.workflow.kind)
+    release.set()
+
+    async with get_session(runtime.engine) as session:
+        assert (await session.get(Run, failed["run"])).state == RunState.FAILED
+    assert stopped.state == RunState.CANCELLED
+    assert (after_stop["started"], after_stop["unchanged"]) == (
+        [],
+        [{"id": site.id, "key": "acme/site", "commit": "d4e5f6"}],
+    )
+
+
+async def test_a_tick_starts_no_second_run_behind_a_run_that_covers_the_head(runtime, box, sites):
+    release = blocking(box)
+    site = await add_reviewed_site(runtime, sites, "acme/site", "a1b2c3")
+    going_id = await sites.workflow.start(subject=site)
+    await wait_for_the_state(runtime.engine, going_id, RunState.RUNNING)
+    while not box.script.await_count:
+        await asyncio.sleep(0.05)
+
+    pinned = await tick(sites.workflow.kind)
+    await sites.workflow.start(subject=site)
+    reads = len(sites.reads)
+    behind_waiting = await tick(sites.workflow.kind)
+    reads_behind_waiting = len(sites.reads) - reads
+    await sites.workflow.cancel(site)
+    sites.heads["acme/site"] = "d4e5f6"
+    release.set()
+    await wait_for_the_end(runtime.engine, going_id)
+    moved = await tick_and_finish(runtime, sites)
+
+    assert pinned["unchanged"] == [{"id": site.id, "key": "acme/site", "commit": "a1b2c3"}]
+    # The waiting run pins the newest commit when it runs, so the tick reads no head.
+    assert behind_waiting["unchanged"] == [{"id": site.id, "key": "acme/site", "commit": None}]
+    assert reads_behind_waiting == 0
+    assert [entry["id"] for entry in moved["started"]] == [site.id]
+
+
+async def test_a_tick_starts_a_row_whose_repository_changed_since_its_run(runtime, box, sites):
+    box.script = AsyncMock(return_value=printing({}))
+    site = await add_reviewed_site(runtime, sites, "acme/site", "a1b2c3")
+    sites.heads["acme/web"] = "a1b2c3"
+    await tick_and_finish(runtime, sites)
+    table = sites.workflow.subject.__table__
+    async with get_session(runtime.engine) as session:
+        await session.execute(update(table).where(table.c.id == site.id).values(repo="acme/web"))
+        await session.commit()
+
+    result = await tick_and_finish(runtime, sites)
+
+    assert [entry["id"] for entry in result["started"]] == [site.id]
+
+
+async def test_a_tick_names_a_row_whose_head_it_cannot_read_and_goes_on(runtime, box, sites):
+    box.script = AsyncMock(return_value=printing({}))
+    gone = await add_reviewed_site(runtime, sites, "acme/gone", "a1b2c3")
+    limited = await add_reviewed_site(runtime, sites, "acme/limited", "a1b2c3")
+    moved = await add_reviewed_site(runtime, sites, "acme/moved", "a1b2c3")
+    await tick_and_finish(runtime, sites)
+    sites.heads.update({"acme/gone": 404, "acme/limited": 403, "acme/moved": "d4e5f6"})
+
+    result = await tick_and_finish(runtime, sites)
+
+    assert [entry["id"] for entry in result["started"]] == [moved.id]
+    assert result["unread"] == [
+        {
+            "id": gone.id,
+            "key": "acme/gone",
+            "reason": str(RepositoryNotFoundError("acme/gone", app="")),
+        },
+        {
+            "id": limited.id,
+            "key": "acme/limited",
+            "reason": "Druks could not read the head commit of the repository 'acme/limited': "
+            "GitHub answered with the status 403. Start the workflow again later.",
+        },
+    ]
+
+
+async def test_a_tick_starts_no_run_on_a_row_removed_while_it_read_the_heads(
+    runtime, box, sites, monkeypatch
+):
+    box.script = AsyncMock(return_value=printing({}))
+    await add_reviewed_site(runtime, sites, "acme/site", "a1b2c3")
+    await tick_and_finish(runtime, sites)
+    sites.heads["acme/site"] = "d4e5f6"
+    read = steps.read_head_commit
+
+    async def read_and_remove(repo):
+        async with get_session(runtime.engine) as session:
+            await session.execute(delete(sites.workflow.subject.__table__))
+            await session.commit()
+        return await read(repo)
+
+    monkeypatch.setattr(steps, "read_head_commit", read_and_remove)
+
+    result = await tick(sites.workflow.kind)
+
+    assert (result["started"], result["unread"]) == ([], [])
