@@ -1,3 +1,4 @@
+import contextlib
 import os
 import shutil
 import sys
@@ -11,6 +12,7 @@ from typing import Any
 import httpx
 import pytest
 from druks import cli, signals
+from druks.accounts.context import current_account_id
 from druks.accounts.dependencies import current_account
 from druks.accounts.enums import Role
 from druks.accounts.models import Account
@@ -35,6 +37,8 @@ from druks.registry import (
     service_registry,
     webhook_registry,
 )
+from druks.secrets.datastructures import Audience
+from druks.secrets.models import VaultSecret
 from druks.services import Service, auth
 from druks.settings import Settings, configure_settings
 from druks.teams.models import Team
@@ -44,7 +48,7 @@ from fastapi.testclient import TestClient
 from githubkit.exception import RequestFailed
 from githubkit.response import Response
 from pydantic import ValidationError
-from sqlalchemy import insert, inspect, select, text, update
+from sqlalchemy import delete, func, insert, inspect, select, text, update
 from sqlalchemy.exc import IntegrityError
 
 
@@ -57,7 +61,8 @@ def declare_gmail():
                 authorization_endpoint="https://accounts.google.com/o/oauth2/v2/auth",
                 token_endpoint="https://oauth2.googleapis.com/token",
                 identity_endpoint="https://openidconnect.googleapis.com/v1/userinfo",
-                identity_key="email",
+                identity_key="sub",
+                field_scopes=("https://www.googleapis.com/auth/gmail.modify",),
             )
 
 
@@ -301,8 +306,6 @@ records:
         type: time
       - name: product
         type: Product
-      - name: account
-        type: gmail
       - name: tags
         type: text
         many: true
@@ -321,6 +324,11 @@ records:
     fields:
       - name: title
         type: text
+        key: true
+  - name: Inbox
+    fields:
+      - name: account
+        type: gmail
         key: true
 workflows:
   - name: compare_peer
@@ -359,15 +367,22 @@ async def test_each_record_of_an_app_file_is_a_table_with_a_column_for_each_fiel
 
     def read_tables(sync):
         inspector = inspect(sync)
-        return {
-            table: {
-                column["name"]: (str(column["type"]), column["nullable"])
-                for column in inspector.get_columns(f"record_columns_{table}")
-            }
-            for table in ("peer", "product", "feature")
-        }, inspector.get_check_constraints("record_columns_peer")
+        return (
+            {
+                table: {
+                    column["name"]: (str(column["type"]), column["nullable"])
+                    for column in inspector.get_columns(f"record_columns_{table}")
+                }
+                for table in ("peer", "product", "feature", "inbox")
+            },
+            inspector.get_check_constraints("record_columns_peer"),
+            [
+                (key["constrained_columns"], key["referred_table"], key["options"])
+                for key in inspector.get_foreign_keys("record_columns_inbox")
+            ],
+        )
 
-    tables, checks = await (await druks_db.connection()).run_sync(read_tables)
+    tables, checks, inbox_links = await (await druks_db.connection()).run_sync(read_tables)
 
     assert tables == {
         "peer": {
@@ -383,7 +398,6 @@ async def test_each_record_of_an_app_file_is_a_table_with_a_column_for_each_fiel
             "active": ("BOOLEAN", True),
             "due": ("TIMESTAMP", True),
             "product": ("INTEGER", True),
-            "account": ("VARCHAR", True),
             "tags": ("JSONB", True),
         },
         "product": {"id": ("INTEGER", False), "name": ("VARCHAR", False)},
@@ -393,8 +407,10 @@ async def test_each_record_of_an_app_file_is_a_table_with_a_column_for_each_fiel
             "_product_id": ("INTEGER", True),
             "title": ("VARCHAR", False),
         },
+        "inbox": {"id": ("INTEGER", False), "account": ("VARCHAR", False)},
     }
     assert not checks
+    assert inbox_links == [(["account"], "vault", {"ondelete": "CASCADE"})]
 
 
 async def add_row(session, record, values):
@@ -1737,43 +1753,191 @@ async def test_a_field_that_the_add_leaves_out_takes_the_default_of_its_input(
     assert tuple(book) == ("new", datetime(2026, 12, 2, 10, tzinfo=UTC))
 
 
-SIGNED_IN = """
+MAILBOXES = """
 records:
-  - name: Crew
+  - name: Mailbox
     fields:
-      - {name: code, type: slug, key: true}
-      - {name: members, type: Member, many: true}
-  - name: Member
-    fields:
-      - {name: handle, type: slug, key: true, editable: true}
-      - {name: mailbox, type: gmail}
+      - {name: account, type: gmail, key: true}
+      - {name: label, type: text, editable: true}
 workflows:
-  - name: check_crew
-    record: Crew
+  - name: sort_mail
+    record: Mailbox
     runs:
       onDemand: true
     steps:
-      - {name: check, run: "true"}
-  - name: check_member
-    record: Member
-    runs:
-      onDemand: true
-    steps:
-      - {name: check, run: "true"}
+      - {name: sort, run: "true"}
 """
 
 
-def test_a_record_with_a_sign_in_has_no_action_or_start_and_one_that_lists_it_has_no_remove(
-    manifests, declared_services
+async def sign_in_to_gmail(session, account, email, *, sub="1"):
+    """Connect ``account`` to Gmail as ``email``, and give the id of the sign-in."""
+    connection = await VaultSecret.connect(
+        session,
+        Audience.service("gmail"),
+        account_id=account.id,
+        refresh_token="refresh-token",
+        scopes=[],
+        identity={"sub": sub, "email": email},
+    )
+    return connection.id
+
+
+async def load_mailboxes(manifests, session, name):
+    """Load the App file ``name`` with ``MAILBOXES``, and give two accounts: Ana, signed
+    in to Gmail as ana@example.com, and Bo, signed in as bo@example.com."""
+    await load_records(manifests, session, name, MAILBOXES)
+    ana = await Account.get_or_create(session, "ana@example.com")
+    bo = await Account.get_or_create(session, "bo@example.com")
+    await sign_in_to_gmail(session, ana, "Ana@Example.com")
+    await sign_in_to_gmail(session, bo, "bo@example.com", sub="2")
+    return ana, bo
+
+
+@contextlib.asynccontextmanager
+async def call_as(account):
+    """A client of the web app that ``account`` calls, as the request of a person sets it."""
+    token = current_account_id.set(account.id)
+    try:
+        async with asgi_client(mount_app_files(account)) as client:
+            yield client
+    finally:
+        current_account_id.reset(token)
+
+
+async def test_a_record_whose_key_is_a_sign_in_has_each_action_and_asks_for_its_scopes(
+    manifests, declared_services, druks_db
 ):
-    declare_gmail()
-    (manifests / "signed-in.yaml").write_text(
-        APP_FILE.replace("peer_tracker", "add_signed_in") + SIGNED_IN
+    await load_records(manifests, druks_db, "mail_actions", MAILBOXES)
+
+    assert list(get_app("mail_actions").operations()) == [
+        "add_mailbox",
+        "edit_mailbox",
+        "remove_mailbox",
+        "start_sort_mail",
+    ]
+    assert "https://www.googleapis.com/auth/gmail.modify" in service_registry.get("gmail").scopes()
+
+
+async def test_an_add_keeps_the_sign_in_of_the_caller_and_shows_its_email(
+    manifests, declared_services, druks_db
+):
+    ana, _ = await load_mailboxes(manifests, druks_db, "mail_adds")
+
+    async with call_as(ana) as client:
+        added = await client.post(
+            "/api/mail_adds/actions/records/mailbox/add", json={"account": "ana@EXAMPLE.com"}
+        )
+        again = await client.post(
+            "/api/mail_adds/actions/records/mailbox/add", json={"account": "ana@example.com"}
+        )
+        others = await client.post(
+            "/api/mail_adds/actions/records/mailbox/add", json={"account": "bo@example.com"}
+        )
+
+    table = sys.modules["druks_manifest_mail_adds.manifest"].Mailbox.__table__
+    kept = await druks_db.scalar(select(table.c.account))
+    assert (added.status_code, added.json()["key"]) == (201, "Ana@Example.com")
+    assert kept == (
+        await druks_db.scalar(select(VaultSecret.id).where(VaultSecret.account_id == ana.id))
+    )
+    assert again.json()["detail"] == (
+        "A Mailbox with the key 'ana@example.com' exists. Give another key."
+    )
+    assert (others.status_code, others.json()["detail"]) == (
+        422,
+        "You have no sign-in to gmail as 'bo@example.com'. Connect it in Settings, or give "
+        "the login or the email of one of your sign-ins: Ana@Example.com.",
     )
 
-    loader.load_installed_apps()
 
-    assert list(get_app("add_signed_in").operations()) == ["add_crew", "start_check_crew"]
+async def test_only_the_person_who_signed_in_sees_and_changes_a_row_with_a_sign_in(
+    manifests, declared_services, druks_db
+):
+    ana, bo = await load_mailboxes(manifests, druks_db, "mail_owners")
+    async with call_as(ana) as client:
+        added = await client.post(
+            "/api/mail_owners/actions/records/mailbox/add", json={"account": "ana@example.com"}
+        )
+    row_id = added.json()["id"]
+    await druks_db.execute(update(VaultSecret).values(revoked_at=datetime.now(UTC)))
+
+    async with call_as(bo) as client:
+        board = await client.get("/api/mail_owners/mailbox")
+        edit = await client.post(
+            f"/api/mail_owners/actions/records/mailbox/{row_id}/edit", json={"label": "x"}
+        )
+        start = await client.post(
+            f"/api/mail_owners/actions/records/mailbox/{row_id}/workflows/sort_mail/start"
+        )
+        remove = await client.delete(f"/api/mail_owners/actions/records/mailbox/{row_id}")
+    async with call_as(ana) as client:
+        own_board = await client.get("/api/mail_owners/mailbox")
+        own_edit = await client.post(
+            f"/api/mail_owners/actions/records/mailbox/{row_id}/edit", json={"label": "work"}
+        )
+
+    refused = f"Druks has no Mailbox with the id {row_id}. Give the id of a row."
+    assert board.json()["rows"] == []
+    assert [each.json()["detail"] for each in (edit, start, remove)] == [refused] * 3
+    assert [row["summary"]["key"] for row in own_board.json()["rows"]] == ["Ana@Example.com"]
+    assert own_edit.status_code == 200
+
+
+async def test_a_start_keeps_the_sign_in_of_the_caller_that_an_input_names(
+    manifests, declared_services, druks_db, monkeypatch
+):
+    ana, _ = await load_mailboxes(manifests, druks_db, "mail_starts")
+    notify = """
+  - name: notify
+    runs:
+      onDemand: true
+    inputs:
+      - {name: sender, type: gmail}
+    steps:
+      - {name: send, run: "true"}
+"""
+    await load_records(manifests, druks_db, "mail_starts", MAILBOXES + notify)
+    started = []
+
+    async def start(inputs, subject=None):
+        started.append(inputs)
+        return "run-1"
+
+    monkeypatch.setattr(get_workflow("mail_starts.notify"), "start", start)
+    path = "/api/mail_starts/actions/workflows/notify/start"
+
+    async with call_as(ana) as client:
+        kept = await client.post(path, json={"sender": "ana@example.com"})
+        refused = await client.post(path, json={"sender": "bo@example.com"})
+
+    sign_in = await druks_db.scalar(select(VaultSecret.id).where(VaultSecret.account_id == ana.id))
+    assert kept.status_code == 202
+    assert started == [{"sender": sign_in}]
+    assert refused.status_code == 422
+
+
+async def test_the_table_of_a_record_whose_key_is_a_sign_in_matches_its_file_after_init_db(
+    manifests, declared_services, druks_db
+):
+    await load_records(manifests, druks_db, "mail_tables", MAILBOXES)
+    connection = await druks_db.connection()
+
+    await connection.run_sync(check_file_tables)
+
+
+async def test_a_row_with_a_sign_in_goes_when_its_sign_in_goes(
+    manifests, declared_services, druks_db
+):
+    ana, _ = await load_mailboxes(manifests, druks_db, "mail_deletes")
+    async with call_as(ana) as client:
+        await client.post(
+            "/api/mail_deletes/actions/records/mailbox/add", json={"account": "ana@example.com"}
+        )
+
+    await druks_db.execute(delete(VaultSecret).where(VaultSecret.account_id == ana.id))
+
+    table = sys.modules["druks_manifest_mail_deletes.manifest"].Mailbox.__table__
+    assert await druks_db.scalar(select(func.count()).select_from(table)) == 0
 
 
 async def test_a_person_who_cannot_use_the_app_cannot_add_a_row(

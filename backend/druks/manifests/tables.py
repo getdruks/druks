@@ -112,6 +112,12 @@ def list_table_changes(
     scoped = MetaData()
     for table in records:
         Base.metadata.tables[table].to_metadata(scoped)
+        # A field typed with a service links the table of Druks that keeps the sign-in.
+        # Alembic compares only the tables of the app, and needs only the linked column.
+        for link in Base.metadata.tables[table].foreign_keys:
+            linked = link.column.table.name
+            if linked not in records and linked not in scoped.tables:
+                Table(linked, scoped, Column(link.column.name, link.column.type, primary_key=True))
     context = MigrationContext.configure(
         connection,
         opts={
