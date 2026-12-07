@@ -3700,8 +3700,8 @@ action is the route `POST /api/<app>/actions/records/<record>/<row_id>/edit` and
 the tool `<app>_edit_<record>`, with the text "Edit a Vendor." and then the
 `description` of the record. The `row_id` is the id of the row. The body
 holds only the `editable` fields, and each one is optional. A field that the
-call leaves out keeps its value. A field given as null becomes empty, except a
-key. Druks writes only the columns of the fields that the call gives. A link
+call leaves out keeps its value. A field given as null or as an empty text
+becomes empty, except a key. Druks writes only the columns of the fields that the call gives. A link
 field takes a key, as in the add, and the row moves to the list of the row that
 the key names. A key that a row of that list has is a 409. The tool drops
 an argument that is null, so an agent cannot empty a field with the tool.
@@ -3748,7 +3748,8 @@ account that can use the app can start the workflow, and the run starts as that
 account.
 
 The body holds the inputs of the workflow, as in the add. An input that the
-call leaves out takes its `default`, or else stays empty. A start that requires
+call leaves out takes its `default`, or else stays empty. An input that is not
+required and holds an empty text stays empty. A start that requires
 no input takes no body. An input named like a field of the record is never
 required and takes no `default`: the row has that field. The start does not
 write an input to the row: the run does, in its first checkpoint. A link input takes a key, and a key that names no
@@ -3851,7 +3852,7 @@ name and the id of the row, such as "peer 3". Each cell shows its field:
 | `number` | The number. |
 | `boolean` | "Yes" or "No". |
 | `time` | The time. |
-| The key | The key, which opens the page of the row. |
+| The key | The key, which opens [the page of the row](#the-page-of-a-row). |
 | A record | The key of the linked row. It opens the page of that row when a workflow works on its record. |
 | `many` with a record | The number of rows that the field lists. |
 | `many` with a plain type | The values, joined by commas. |
@@ -3896,6 +3897,41 @@ form that leaves out a value would make an add that fails. A record with
 
 When the `python` package of the file declares a page at `/`, that page is the
 home page instead.
+
+### The page of a row
+
+Each row of a record that a workflow of the file works on has a page, at
+`/<app>/<record>/<id>`. The key cell of the home page opens it, and so does a
+decision on the Dashboard. The title of the page is the key of the row, or the
+name of the record and the id of the row for a record with no key. The page
+of a row that holds a sign-in opens only for the person who signed in. For
+anyone else it says that no such row exists.
+
+The page shows the work of the row in one part that updates while runs move:
+
+- Where the work on the row stands, as the status cell of the home page shows
+  it, and then each field of the row with its cell, in the order of the file. A
+  link opens the page of the linked row. A `markdown` field shows as formatted
+  text under its label.
+- The question of an `ask` step that waits on the row, with its answer.
+- For each `many` field that lists a record, a table of the rows that it lists,
+  in the `columns` of the listed record. A row of a record that no workflow
+  works on has no page, so its key opens nothing and it has no `status`.
+- The latest ten runs of the workflows of the file on the row, newest first.
+  Each opens the page of the run, which shows the whole run.
+
+Under it, a form edits the row when the record has an `editable` field. It has
+one field for each value of the edit, as the add form has, and each field
+starts with the value of the row. Under that, each workflow of the record that
+runs `onDemand` has a form that starts it on the row. Its button is the
+`label` of the workflow, or "Start" and its name. Each input starts with its
+`default`. An input named like a field starts empty, and a start that leaves
+it empty takes the value of the row. A workflow whose start takes an input with
+`fields` has no form. Remove asks first, cancels the runs of the row that still
+go, and opens the home page.
+
+When the `python` package of the file declares a page with `subject=` for a
+record, that page is the page of its rows instead.
 
 ### A row that holds a sign-in
 

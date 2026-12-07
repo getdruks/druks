@@ -225,14 +225,15 @@ class Run(Base):
         *,
         kinds: Sequence[str] | None = None,
         include_calls: bool = False,
+        limit: int | None = None,
     ) -> list["Run"]:
         # Every run about this subject, newest first. Workflow.start() stamps the subject
         # on each run. A subject's lifecycle spans many runs. Its status is theirs
         # aggregated. The order is by start, not by last touch. Which run began most
         # recently never changes. updated_at moves and can lift an older run over a newer
         # one. created_at holds whole seconds. The uuid7 id settles runs that started
-        # within the same second. ``kind`` narrows to one workflow's runs, and ``kinds``
-        # to the runs of those workflows.
+        # within the same second. ``kind`` narrows to one workflow's runs, ``kinds``
+        # to the runs of those workflows, and ``limit`` to the newest runs.
         statement = (
             select(cls)
             .where(subject_filter(cls.id, subject_type, subject_id))
@@ -245,7 +246,7 @@ class Run(Base):
             statement = statement.where(cls.kind.in_(kinds))
         if include_calls:
             statement = statement.options(selectinload(cls.agent_calls))
-        return list(await session.scalars(statement))
+        return list(await session.scalars(statement.limit(limit)))
 
     @staticmethod
     async def list_inputs(run_ids: Sequence[str]) -> dict[str, dict]:
