@@ -129,6 +129,12 @@ class RowNotStarted(Schema):
     needs: list[str]
 
 
+class RowNotRead(Schema):
+    id: int
+    key: str
+    reason: str
+
+
 class ScheduledRun(Schema):
     model_config = ConfigDict(from_attributes=True)
 
@@ -142,6 +148,8 @@ class ScheduledRun(Schema):
     started: int | None
     not_started: int | None
     not_started_rows: list[RowNotStarted] | None
+    unchanged: int | None
+    unread_rows: list[RowNotRead] | None
 
 
 class DashboardSchedule(Schema):

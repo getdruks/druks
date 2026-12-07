@@ -110,6 +110,8 @@ async def test_schedule_history_is_bounded_and_excludes_downstream_runs(
         "started": None,
         "notStarted": None,
         "notStartedRows": None,
+        "unchanged": None,
+        "unreadRows": None,
     }
 
 
@@ -130,6 +132,8 @@ async def test_schedule_history_gives_the_rows_that_each_finished_tick_started_a
                 {"id": 1, "key": "getdruks/a", "needs": ["profile"]},
                 {"id": 2, "key": "getdruks/b", "needs": ["profile", "market.name"]},
             ],
+            "unchanged": [{"id": 3, "key": "acme/site", "commit": "a1b2c3"}],
+            "unread": [{"id": 4, "key": "acme/gone", "reason": "Gone."}],
         },
     }
     for index, (name, result) in enumerate(ticks.items()):
@@ -155,7 +159,14 @@ async def test_schedule_history_gives_the_rows_that_each_finished_tick_started_a
 
     row = next(row for row in response.json()["rows"] if row["kind"] == Summarize.kind)
     assert [
-        (run["run"], run["started"], run["notStarted"], run["notStartedRows"])
+        (
+            run["run"],
+            run["started"],
+            run["notStarted"],
+            run["notStartedRows"],
+            run["unchanged"],
+            run["unreadRows"],
+        )
         for run in row["runs"]
     ] == [
         (
@@ -166,9 +177,12 @@ async def test_schedule_history_gives_the_rows_that_each_finished_tick_started_a
                 {"id": 1, "key": "getdruks/a", "needs": ["profile"]},
                 {"id": 2, "key": "getdruks/b", "needs": ["profile", "market.name"]},
             ],
+            1,
+            [{"id": 4, "key": "acme/gone", "reason": "Gone."}],
         ),
-        ("failed", None, None, None),
-        ("older", 1, 1, None),
+        ("failed", None, None, None, None, None),
+        # A tick from before the commit check gives no unchanged count.
+        ("older", 1, 1, None, None, None),
     ]
 
 
