@@ -14,7 +14,7 @@ const daily: DashboardSchedule = {
   app: 'notes', kind: 'notes.daily_digest', cron: '0 * * * *', defaultCron: '*/15 * * * *',
   enabled: false, timezone: 'Europe/Madrid', nextRunAt: null, runs: [],
 }
-const NO_ROWS = { started: null, notStarted: null, notStartedRows: null }
+const NO_ROWS = { started: null, notStarted: null, notStartedRows: null, unchanged: null, unreadRows: null }
 const schedules = vi.mocked(api.dashboardSchedules)
 const save = vi.mocked(api.updateAppSettings)
 const trigger = vi.mocked(api.runSchedule)
@@ -260,20 +260,25 @@ it('shows counts, the next invocation, and accessible recorded history', async (
   expect(screen.queryByText(/not started/)).toBeNull()
 })
 
-it('shows the rows that each tick started and the rows that the newest tick did not start', async () => {
+it('shows the rows that each tick started, and the rows that the newest tick did not start or did not read', async () => {
   savedRows = [{ ...daily, enabled: true, runs: [
     { run: 'new', status: 'SUCCESS', createdAt: '2026-09-19T10:00:00Z', startedAt: '2026-09-19T10:00:00Z', finishedAt: '2026-09-19T10:00:02Z',
-      started: 12, notStarted: 1, notStartedRows: [{ id: 7, key: 'getdruks/druks', needs: ['product.profile'] }] },
+      started: 12, notStarted: 1, notStartedRows: [{ id: 7, key: 'getdruks/druks', needs: ['product.profile'] }],
+      unchanged: 4, unreadRows: [{ id: 9, key: 'acme/gone', reason: 'Druks cannot read the repository.' }] },
     { run: 'old', status: 'SUCCESS', createdAt: '2026-09-19T09:00:00Z', startedAt: '2026-09-19T09:00:00Z', finishedAt: '2026-09-19T09:00:02Z',
-      started: 10, notStarted: 3, notStartedRows: null },
+      started: 10, notStarted: 3, notStartedRows: null, unchanged: 0, unreadRows: [] },
   ] }]
   mount()
   const form = await screen.findByRole('form', { name: 'Daily Digest' })
-  expect(within(form).getByText('12 started, 1 not started')).toBeTruthy()
+  expect(within(form).getByText('12 started, 1 not started, 4 unchanged')).toBeTruthy()
   const invocations = within(form).getAllByRole('listitem')
   expect(invocations[0]!.getAttribute('aria-label')).toContain('10 started, 3 not started')
+  // A record with no repository has no unchanged rows to count.
+  expect(invocations[0]!.getAttribute('aria-label')).not.toContain('unchanged')
   fireEvent.click(within(form).getByText('Rows not started at the last run'))
   expect(within(form).getByText('getdruks/druks').closest('li')!.textContent).toBe('getdruks/druks · empty: product.profile')
+  fireEvent.click(within(form).getByText('Rows whose repository was not read at the last run'))
+  expect(within(form).getByText('acme/gone').closest('li')!.textContent).toBe('acme/gone · Druks cannot read the repository.')
 })
 
 it('triggers a paused schedule without changing its settings and allows retry', async () => {
