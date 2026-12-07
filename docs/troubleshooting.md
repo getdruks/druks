@@ -313,6 +313,11 @@ names the others:
 - A row named with a reason: GitHub did not give the head. The reason is the
   one that a run gives at its pin, as above. The next tick tries again.
 
+A row that holds a sign-in starts as its owner. When Druks refuses the owner,
+the row gets the feed line "… on row …: … cannot use the app …". Ask an admin
+to add the owner to a team that lists the app; the next tick starts the row.
+See [A row that holds a sign-in](writing-an-app.md#a-row-that-holds-a-sign-in).
+
 See [A start by a schedule](writing-an-app.md#a-start-by-a-schedule).
 
 ### An add says you have no sign-in to a service
