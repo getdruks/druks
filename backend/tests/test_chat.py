@@ -2882,7 +2882,8 @@ async def test_the_model_card_offers_only_what_gives_the_chat_bot_a_credential(d
 @pytest.mark.parametrize(
     ("provider", "row", "title", "controls", "start"),
     [
-        (AnthropicProvider, 0, "Claude", ["Cancel"], "Sign in with Claude"),
+        # The Claude card's Cancel sits beside Connect, in its form.
+        (AnthropicProvider, 0, "Claude", [], "Sign in with Claude"),
         (OpenAiProvider, 1, "ChatGPT", ["Cancel", "Open OpenAI"], "Sign in with ChatGPT"),
     ],
 )

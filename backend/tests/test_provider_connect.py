@@ -277,7 +277,7 @@ async def test_sign_in_with_claude_connects_with_the_code_that_claude_ai_shows(
     claude = waiting["cards"][0]
     _, form = claude["blocks"]
     assert [field["name"] for field in form["fields"]] == ["code"]
-    assert [control["label"] for control in claude["controls"]] == ["Cancel"]
+    assert [extra["label"] for extra in form["extraActions"]] == ["Cancel"]
     # A failed code keeps the flow, so a later code for it still connects.
     assert [error.json()["detail"] for error in (refused, mismatched)] == [
         [{"loc": ["body", "code"], "msg": message, "type": "value_error"}]
