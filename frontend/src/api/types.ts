@@ -52,6 +52,12 @@ export interface RowNotStarted {
   needs: string[]
 }
 
+export interface RowNotRead {
+  id: number
+  key: string
+  reason: string
+}
+
 export interface ScheduledRun {
   run: string
   status: string
@@ -63,6 +69,9 @@ export interface ScheduledRun {
   started: number | null
   notStarted: number | null
   notStartedRows: RowNotStarted[] | null
+  // A tick from before the commit check of a repository gives neither.
+  unchanged: number | null
+  unreadRows: RowNotRead[] | null
 }
 
 export interface DashboardSchedule {
