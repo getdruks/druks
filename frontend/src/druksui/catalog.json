@@ -485,6 +485,38 @@
           "isRequired": false
         },
         {
+          "field": "rows",
+          "name": "crates",
+          "label": "Crates",
+          "helpText": "",
+          "isRequired": false,
+          "value": [{"size": 2, "note": null}],
+          "maxRows": 3,
+          "isMany": true,
+          "fields": [
+            {
+              "field": "number",
+              "name": "size",
+              "label": "Size",
+              "value": null,
+              "minimum": null,
+              "maximum": null,
+              "step": null,
+              "helpText": "",
+              "isRequired": true
+            },
+            {
+              "field": "text",
+              "name": "note",
+              "label": "Note",
+              "value": "",
+              "placeholder": "",
+              "helpText": "",
+              "isRequired": false
+            }
+          ]
+        },
+        {
           "field": "number",
           "name": "budget",
           "label": "Budget",

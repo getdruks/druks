@@ -774,6 +774,81 @@ describe('submitting a form', () => {
     expect(callOperation.mock.calls[0]?.[2]).toEqual({ tags: ['fast', 'small'] })
   })
 
+  const CRATES: Field = {
+    field: 'rows',
+    name: 'crates',
+    label: 'Crates',
+    helpText: '',
+    isRequired: false,
+    value: [{ size: 2, note: null }],
+    maxRows: 2,
+    isMany: true,
+    fields: [
+      { field: 'number', name: 'size', label: 'Size', helpText: '', isRequired: true, value: null, minimum: null, maximum: null, step: null },
+      { field: 'text', name: 'note', label: 'Note', helpText: '', isRequired: false, value: '', placeholder: '' },
+    ],
+  }
+
+  it('sends the rows of a rows field as a list of objects, an empty cell as null', async () => {
+    renderBlocks([form([CRATES], action({ refresh: 'none' }))])
+
+    expect(screen.getByLabelText<HTMLInputElement>('Size, row 1').value).toBe('2')
+    fireEvent.click(screen.getByRole('button', { name: 'Add row' }))
+    expect(screen.queryByRole('button', { name: 'Add row' })).toBeNull()
+    fireEvent.change(screen.getByLabelText('Size, row 2'), { target: { value: '5' } })
+    fireEvent.change(screen.getByLabelText('Note, row 2'), { target: { value: 'top' } })
+    fireEvent.change(screen.getByLabelText('Note, row 2'), { target: { value: '' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(callOperation).toHaveBeenCalled())
+    expect(callOperation.mock.calls[0]?.[2]).toEqual({
+      crates: [{ size: 2, note: null }, { size: 5, note: null }],
+    })
+  })
+
+  it('removes a row of a rows field', async () => {
+    renderBlocks([form([CRATES], action({ refresh: 'none' }))])
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove row 1' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(callOperation).toHaveBeenCalled())
+    expect(callOperation.mock.calls[0]?.[2]).toEqual({ crates: [] })
+  })
+
+  it('sends the one row of a rows field that is not many as an object, and none as null', async () => {
+    const brief: Field = { ...CRATES, name: 'brief', label: 'Brief', value: [], maxRows: 1, isMany: false }
+    renderBlocks([form([brief], action({ refresh: 'none' }))])
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(callOperation).toHaveBeenCalledTimes(1))
+    fireEvent.click(screen.getByRole('button', { name: 'Add row' }))
+    fireEvent.change(screen.getByLabelText('Size, row 1'), { target: { value: '3' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(callOperation).toHaveBeenCalledTimes(2))
+    expect(callOperation.mock.calls.map((call) => call[2])).toEqual([
+      { brief: null },
+      { brief: { size: 3, note: null } },
+    ])
+  })
+
+  it('shows an error in a row under its rows field, with the row and the column', async () => {
+    callOperation.mockRejectedValueOnce(
+      new ApiError('validation', 422, [
+        { loc: ['body', 'crates', 0, 'size', 'int'], msg: 'Input should be a valid integer' },
+      ]),
+    )
+    renderBlocks([form([CRATES], action({ refresh: 'none' }))])
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    expect(await screen.findByRole('alert')).toHaveProperty(
+      'textContent',
+      'Row 1, size: Input should be a valid integer',
+    )
+  })
+
   it('fills the path from the payload and sends what is left as the body', async () => {
     renderBlocks([
       form(
