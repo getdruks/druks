@@ -72,6 +72,9 @@ class Client(Way):
     # "subject" for GitHub. When set, people sign in through the client, and a fresh
     # sign-in that matches an existing connection for the same owner updates that row.
     identity_key: str = ""
+    # The scopes that a field of an App file typed with the service asks for. Druks adds
+    # them to the consent ask of each App file with such a field.
+    field_scopes: tuple[str, ...] = ()
 
     @property
     def fields(self) -> dict[str, tuple[Any, FieldInfo]]:

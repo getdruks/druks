@@ -315,6 +315,20 @@ names the others:
 
 See [A start by a schedule](writing-an-app.md#a-start-by-a-schedule).
 
+### An add says you have no sign-in to a service
+
+"You have no sign-in to … as '…'. Connect it in Settings, or give the login or
+the email of one of your sign-ins: …" means that the value names no sign-in of
+the caller to that service. Give the login or the email of one of the sign-ins
+that the line lists. When it lists none, or not the one you want, connect the
+account to the service in Settings, then add the row again. Nobody can give the
+sign-in of another person.
+
+A row whose key is the sign-in of another person is not on your board, and
+each action on it answers "Druks has no … with the id …".
+
+See [A row that holds a sign-in](writing-an-app.md#a-row-that-holds-a-sign-in).
+
 ## A run repeats or does not reflect new settings
 
 Completed durable operations reuse their recorded result. Settings read inside
