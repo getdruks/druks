@@ -322,7 +322,7 @@ async def test_chat_links_a_number_without_an_admin_account(
     assert [agent["name"] for agent in chat["instructions"]] == [
         "chat.draft_agent",
         "chat.improve_instructions",
-        "chat.run_instruction",
+        "chat.run_task",
         "chat.bot",
     ]
 

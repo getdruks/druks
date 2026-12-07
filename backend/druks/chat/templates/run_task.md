@@ -3,7 +3,7 @@ work, so decide on your own.
 
 The task:
 
-{{ instruction }}
+{{ task }}
 
 Return what the person asked for as the `answer` field of your structured output.
 Write it for the person.

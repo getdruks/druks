@@ -60,10 +60,10 @@ async def test_delete_keeps_links_and_stops_runs_turns_schedules_and_reports(
             druks_db,
             account=account,
             conversation_id=conversation.id,
-            tool="chat_run_instruction",
-            arguments={"instruction": "Review"},
+            tool="chat_run_task",
+            arguments={"task": "Review"},
             cron="0 9 * * *",
-            tool_names=["chat_run_instruction"],
+            tool_names=["chat_run_task"],
         )
         for account, conversation in zip((owner, coworker), conversations, strict=True)
     ]
@@ -302,10 +302,10 @@ async def test_stop_keeps_the_schedule_and_refuses_change_or_resume(
         druks_db,
         account=owner,
         conversation_id=conversation.id,
-        tool="chat_run_instruction",
-        arguments={"instruction": "Review"},
+        tool="chat_run_task",
+        arguments={"task": "Review"},
         cron="0 9 * * *",
-        tool_names=["chat_run_instruction"],
+        tool_names=["chat_run_task"],
     )
     monkeypatch.setattr(DBOS, "delete_schedule_async", AsyncMock())
     monkeypatch.setattr(DBOS, "list_schedules_async", AsyncMock(return_value=[]))

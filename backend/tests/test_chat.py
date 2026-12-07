@@ -58,7 +58,7 @@ from druks.chat.exceptions import (
 )
 from druks.chat.forms import parse_fields
 from druks.chat.models import Conversation, Message
-from druks.chat.workflows import RunInstruction, poll_sign_in
+from druks.chat.workflows import RunTask, poll_sign_in
 from druks.contrib.software_factory.app import SoftwareFactory
 from druks.database import get_session, session_scope
 from druks.durable.constants import NOTIFICATIONS_QUEUE, TASK_QUEUE
@@ -4267,21 +4267,21 @@ async def test_an_agent_starts_a_task_run_only_from_a_chat(
 ):
     started_from = []
 
-    async def start(*, subject, instruction):
-        started_from.append((subject, instruction, current_conversation_id.get()))
+    async def start(*, subject, task):
+        started_from.append((subject, task, current_conversation_id.get()))
         return "run-1"
 
-    monkeypatch.setattr(RunInstruction, "start", start)
+    monkeypatch.setattr(RunTask, "start", start)
     api = configure_app_for_test(
         settings=make_settings(tmp_path, identity={"mode": "header", "header": "X-User"}),
         authenticated=False,
     )
     owner = {"X-User": "owner@example.com"}
-    task = {"instruction": "Get the price of the blue kettle."}
+    task = {"task": "Get the price of the blue kettle."}
     async with asgi_client(api) as client:
-        nowhere = await client.post("/api/chat/instructions", json=task, headers=owner)
+        nowhere = await client.post("/api/chat/tasks", json=task, headers=owner)
         started = await client.post(
-            "/api/chat/instructions",
+            "/api/chat/tasks",
             json=task,
             headers={**owner, CONVERSATION_HEADER: conversation.id},
         )
@@ -4307,18 +4307,18 @@ async def test_a_task_run_refuses_once_a_public_agent_turns_private(druks_db, mo
         **{**AGENT, "is_private": True},
     )
     await druks_db.commit()
-    run_instruction = AsyncMock()
-    monkeypatch.setattr(Chat, "run_instruction", run_instruction)
+    run_task = AsyncMock()
+    monkeypatch.setattr(Chat, "run_task", run_task)
 
     with pytest.raises(PermissionDenied, match=re.escape(PRIVATE_AGENT_MESSAGE)):
         await run_workflow(
-            RunInstruction,
+            RunTask,
             account_id=other.id,
-            instruction="Get the price of the blue kettle.",
+            task="Get the price of the blue kettle.",
             **{_CONVERSATION_INPUT_KEY: conversation.id},
         )
 
-    run_instruction.assert_not_awaited()
+    run_task.assert_not_awaited()
 
 
 async def test_a_task_run_fails_once_its_chat_is_deleted_with_its_agent(druks_db):
@@ -4332,9 +4332,9 @@ async def test_a_task_run_fails_once_its_chat_is_deleted_with_its_agent(druks_db
 
     with pytest.raises(FatalError, match="The conversation was deleted"):
         await run_workflow(
-            RunInstruction,
+            RunTask,
             account_id=owner.id,
-            instruction="Get the price of the blue kettle.",
+            task="Get the price of the blue kettle.",
             **{_CONVERSATION_INPUT_KEY: conversation.id},
         )
 
@@ -4347,13 +4347,13 @@ async def test_a_task_run_does_the_task_as_the_chats_agent(druks_db, monkeypatch
         druks_db, account_id=owner.id, body="Get the price", agent_id=agent.id
     )
     await druks_db.commit()
-    run_instruction = AsyncMock(return_value="The blue kettle costs 40 euros.")
-    monkeypatch.setattr(Chat, "run_instruction", run_instruction)
+    run_task = AsyncMock(return_value="The blue kettle costs 40 euros.")
+    monkeypatch.setattr(Chat, "run_task", run_task)
 
     answer = await run_workflow(
-        RunInstruction,
+        RunTask,
         account_id=owner.id,
-        instruction="Get the price of the blue kettle.",
+        task="Get the price of the blue kettle.",
         **{_CONVERSATION_INPUT_KEY: conversation.id},
     )
 
@@ -4361,8 +4361,8 @@ async def test_a_task_run_does_the_task_as_the_chats_agent(druks_db, monkeypatch
         "task": "Get the price of the blue kettle.",
         "answer": "The blue kettle costs 40 euros.",
     }
-    kwargs = run_instruction.await_args.kwargs
-    assert (kwargs["agent_id"], kwargs["instruction"]) == (
+    kwargs = run_task.await_args.kwargs
+    assert (kwargs["agent_id"], kwargs["task"]) == (
         agent.id,
         "Get the price of the blue kettle.",
     )

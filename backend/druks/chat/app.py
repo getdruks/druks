@@ -15,9 +15,9 @@ class Chat(App):
     description = "Live agent conversations."
     builtin = True
     bot = Bot(prompt="chat/bot.md", access=BotAccess.PRIVATE)
-    run_instruction = Instruction(
+    run_task = Instruction(
         description="does a task that a person gave in a chat, in a fresh box",
-        prompt="chat/run_instruction.md",
+        prompt="chat/run_task.md",
         contract=AnswerOutput,
     )
     # The agent editor waits while each of these runs, so each gets three minutes. Neither

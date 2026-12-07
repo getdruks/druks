@@ -363,12 +363,12 @@ async def test_three_tools_are_refused_for_a_preview(druks_db, editor, client):
         "create_schedule": (
             "POST",
             "/api/schedules",
-            {"tool": "chat_run_instruction", "arguments": {}, "cron": "0 9 * * *"},
+            {"tool": "chat_run_task", "arguments": {}, "cron": "0 9 * * *"},
         ),
         "change_schedule": (
             "PUT",
             "/api/schedules/missing",
-            {"tool": "chat_run_instruction", "arguments": {}, "cron": "0 9 * * *"},
+            {"tool": "chat_run_task", "arguments": {}, "cron": "0 9 * * *"},
         ),
         "chat_create_reminder": (
             "POST",

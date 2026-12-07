@@ -68,7 +68,7 @@ from .service import (
     upload_file,
     write_model_message,
 )
-from .workflows import RunInstruction, wait_for_sign_in
+from .workflows import RunTask, wait_for_sign_in
 
 router = APIRouter()
 
@@ -568,9 +568,9 @@ async def connect(
     ]
 
 
-@router.post("/instructions", operation_id="run_instruction", status_code=202, tags=["agent"])
-async def run_instruction(
-    instruction: Annotated[
+@router.post("/tasks", operation_id="run_task", status_code=202, tags=["agent"])
+async def run_task(
+    task: Annotated[
         str, Body(embed=True, description="The task, in words, as the person gave it.")
     ],
 ) -> str:
@@ -581,7 +581,7 @@ async def run_instruction(
     own. Do other work yourself."""
     if not current_conversation_id.get():
         raise HTTPException(422, "This call comes from no chat. Start a task from a chat.")
-    return await RunInstruction.start(subject=None, instruction=instruction)
+    return await RunTask.start(subject=None, task=task)
 
 
 @router.post(

@@ -86,7 +86,7 @@ async def test_waiting_matches_the_dashboard_beyond_recent_runs(
     assert len(recent) == 5
 
 
-async def test_runs_page_by_start_and_id_and_read_instructions_and_rooms_in_groups(
+async def test_runs_page_by_start_and_id_and_read_tasks_and_rooms_in_groups(
     tmp_path: Path, druks_db, page_agent, monkeypatch
 ):
     agent, owner = page_agent
@@ -99,9 +99,7 @@ async def test_runs_page_by_start_and_id_and_read_instructions_and_rooms_in_grou
     monkeypatch.setattr(SlackChannel, "list_channel_names", rooms)
     runs = []
     for _ in range(3):
-        run = await seed_run(
-            druks_db, kind="chat.run_instruction", account_id=owner.id, state="finished"
-        )
+        run = await seed_run(druks_db, kind="chat.run_task", account_id=owner.id, state="finished")
         run.conversation_id = conversation.id
         run.created_at = datetime(2026, 1, 1, tzinfo=UTC)
         runs.append(run)
@@ -109,7 +107,7 @@ async def test_runs_page_by_start_and_id_and_read_instructions_and_rooms_in_grou
     inputs = AsyncMock(
         side_effect=lambda **query: [
             SimpleNamespace(
-                workflow_id=run_id, input={"args": [None, {"instruction": f"Review {run_id}"}]}
+                workflow_id=run_id, input={"args": [None, {"task": f"Review {run_id}"}]}
             )
             for run_id in query["workflow_ids"]
         ]
@@ -134,7 +132,7 @@ async def test_runs_page_by_start_and_id_and_read_instructions_and_rooms_in_grou
         "#security",
     )
     assert [row["id"] for row in rows] == [run.id for run in reversed(runs)]
-    assert rows[0]["instruction"] == f"Review {runs[-1].id}"
+    assert rows[0]["task"] == f"Review {runs[-1].id}"
     assert (rows[0]["source"], rows[0]["room"], rows[0]["scheduleId"]) == (
         "slack",
         "#security",
@@ -166,21 +164,17 @@ async def test_agent_reads_show_asks_and_keep_replies_and_schedule_arguments_pri
         druks_db,
         account=owner,
         conversation_id=conversation.id,
-        tool="chat_run_instruction",
-        arguments={"instruction": "Private task", "secret": "Private argument"},
+        tool="chat_run_task",
+        arguments={"task": "Private task", "secret": "Private argument"},
         cron="0 9 * * 1",
-        tool_names=["chat_run_instruction"],
+        tool_names=["chat_run_task"],
     )
-    run = await seed_run(
-        druks_db, kind="chat.run_instruction", account_id=owner.id, state="finished"
-    )
+    run = await seed_run(druks_db, kind="chat.run_task", account_id=owner.id, state="finished")
     run.conversation_id = conversation.id
     run.schedule_id = schedule.id
     inputs = AsyncMock(
         return_value=[
-            SimpleNamespace(
-                workflow_id=run.id, input={"args": [None, {"instruction": "Private task"}]}
-            )
+            SimpleNamespace(workflow_id=run.id, input={"args": [None, {"task": "Private task"}]})
         ]
     )
     monkeypatch.setattr(DBOS, "list_workflows_async", inputs)
@@ -212,10 +206,11 @@ async def test_agent_reads_show_asks_and_keep_replies_and_schedule_arguments_pri
         assert [response for response in responses if "Private title" in response.text] == [
             responses[1]
         ]
-        assert [
-            row.get("instruction") or row.get("body") for row in responses[1].json()["runs"]
-        ] == ["Private task", "Private title"]
-        assert responses[2].json()[0]["instruction"] == "Private task"
+        assert [row.get("task") or row.get("body") for row in responses[1].json()["runs"]] == [
+            "Private task",
+            "Private title",
+        ]
+        assert responses[2].json()[0]["task"] == "Private task"
         assert not responses[2].json()[0]["isEnabled"]
         assert not responses[2].json()[0]["nextRunAt"]
 
@@ -276,22 +271,22 @@ async def test_schedule_header_is_bound_to_its_account_and_conversation(
         druks_db,
         account=owner,
         conversation_id=conversation.id,
-        tool="chat_run_instruction",
-        arguments={"instruction": "Review"},
+        tool="chat_run_task",
+        arguments={"task": "Review"},
         cron="0 9 * * *",
-        tool_names=["chat_run_instruction"],
+        tool_names=["chat_run_task"],
     )
     await druks_db.flush()
     headers = {IDENTITY_HEADER: owner.username, SCHEDULE_HEADER: schedule.id}
     with header_client(tmp_path) as client:
         refused = client.post(
-            "/api/chat/instructions",
-            json={"instruction": "Review"},
+            "/api/chat/tasks",
+            json={"task": "Review"},
             headers={**headers, CONVERSATION_HEADER: other.id},
         )
         foreign = client.post(
-            "/api/chat/instructions",
-            json={"instruction": "Review"},
+            "/api/chat/tasks",
+            json={"task": "Review"},
             headers={
                 IDENTITY_HEADER: coworker.username,
                 SCHEDULE_HEADER: schedule.id,
@@ -302,7 +297,7 @@ async def test_schedule_header_is_bound_to_its_account_and_conversation(
 
 
 @pytest.mark.parametrize("is_room", [False, True])
-async def test_schedules_keep_their_source_without_slack_or_an_instruction(
+async def test_schedules_keep_their_source_without_slack_or_a_task(
     tmp_path: Path, druks_db, page_agent, monkeypatch, is_room: bool
 ):
     agent, owner = page_agent
@@ -318,10 +313,10 @@ async def test_schedules_keep_their_source_without_slack_or_an_instruction(
         druks_db,
         account=owner,
         conversation_id=conversation.id,
-        tool="chat_run_instruction",
-        arguments={"task": "Not an instruction"},
+        tool="chat_run_task",
+        arguments={"note": "Not a task"},
         cron="0 9 * * *",
-        tool_names=["chat_run_instruction"],
+        tool_names=["chat_run_task"],
     )
     states = AsyncMock(return_value=[{"schedule_name": schedule.schedule_name, "status": "ACTIVE"}])
     monkeypatch.setattr(DBOS, "list_schedules_async", states)
@@ -337,6 +332,6 @@ async def test_schedules_keep_their_source_without_slack_or_an_instruction(
     [row] = response.json()
     assert row["source"] == "slack"
     assert row["room"] == ("#security" if is_room else None)
-    assert not row["instruction"]
+    assert not row["task"]
     assert "Private DM" not in response.text
-    assert "Not an instruction" not in response.text
+    assert "Not a task" not in response.text

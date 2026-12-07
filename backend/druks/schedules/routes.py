@@ -74,7 +74,7 @@ async def create_schedule(
 ) -> dict:
     """Call one of your tools again and again on a cron, as the person in this chat. For
     example, schedule a tool that starts a run. When none of your tools does the task,
-    schedule chat_run_instruction with the task in words. Each call goes through the same
+    schedule chat_run_task with the task in words. Each call goes through the same
     checks as when you call the tool. Its runs report to this chat. With room, they
     report at the top of that room, where everyone in it reads them. The bot and the person
     must both be members of the room. Local time is the timezone that each turn opens

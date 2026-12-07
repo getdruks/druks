@@ -95,7 +95,7 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
   }
 
   async function changeSchedule(schedule: AgentSchedule, action: 'switch' | 'delete') {
-    if (action === 'delete' && !window.confirm(`Delete the schedule ${schedule.instruction ?? schedule.tool}?`)) return
+    if (action === 'delete' && !window.confirm(`Delete the schedule ${schedule.task ?? schedule.tool}?`)) return
     setBusy(schedule.id)
     setError(null)
     try {
@@ -161,7 +161,7 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
     </div>}
     {waitingQuery.isError && <p role="alert">Could not load the runs that wait for you. <Button onClick={() => void waitingQuery.refetch()}>Try again</Button></p>}
     {waiting.map((run) => <div key={run.id} className="druks-callout druks-callout--info agents-callout agents-detail-callout" role="status">
-      <CircleHelp size={20} aria-hidden="true" /><div><strong>It waits for your answer</strong><span>{run.inputRequest?.label ?? run.instruction ?? run.label} · <RunOrigin run={run} account={account} /> · <RelTime iso={run.updatedAt} /></span></div>
+      <CircleHelp size={20} aria-hidden="true" /><div><strong>It waits for your answer</strong><span>{run.inputRequest?.label ?? run.task ?? run.label} · <RunOrigin run={run} account={account} /> · <RelTime iso={run.updatedAt} /></span></div>
       <Link className="druks-button druks-button--primary druks-button--compact" href={`/runs/${run.id}`}>Answer</Link>
     </div>)}
     <div className="agents-detail-columns"><div className="agents-detail-main">
@@ -178,7 +178,7 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
               : runState === 'scheduled' ? 'Queued' : runState.charAt(0).toUpperCase() + runState.slice(1)
             return <li className="agents-item" key={run.id}>
               <span className="agents-dot" style={{ background: STATES[runState].color }} aria-hidden="true" />
-              <span className="agents-item-text">{run.type === 'ask' ? <strong>{run.body}</strong> : <Link href={`/runs/${run.id}`}>{run.instruction ?? run.label}</Link>}<span>{state} · <RunOrigin run={run} account={account} /> · {run.type === 'run' && run.scheduleId ? <time dateTime={run.createdAt}>{calendarDaysSince(new Date(run.createdAt), timezone) < 7 ? `${new Intl.DateTimeFormat('en-GB', { timeZone: timezone, weekday: 'long' }).format(new Date(run.createdAt))} ${clockTime(run.createdAt, timezone)}` : absTimeCompact(run.createdAt, timezone)}</time> : <RelTime iso={run.createdAt} />}</span></span>
+              <span className="agents-item-text">{run.type === 'ask' ? <strong>{run.body}</strong> : <Link href={`/runs/${run.id}`}>{run.task ?? run.label}</Link>}<span>{state} · <RunOrigin run={run} account={account} /> · {run.type === 'run' && run.scheduleId ? <time dateTime={run.createdAt}>{calendarDaysSince(new Date(run.createdAt), timezone) < 7 ? `${new Intl.DateTimeFormat('en-GB', { timeZone: timezone, weekday: 'long' }).format(new Date(run.createdAt))} ${clockTime(run.createdAt, timezone)}` : absTimeCompact(run.createdAt, timezone)}</time> : <RelTime iso={run.createdAt} />}</span></span>
               <span className="agents-cost">{money(run.type === 'ask' ? run.costUsd : run.agentCalls.reduce((sum, call) => sum + (call.costUsd ?? 0), 0))}</span>
             </li>
           })}
@@ -192,7 +192,7 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
         {schedulesQuery.isSuccess && schedules.length === 0 && <p className="agents-card-empty">No schedules yet. In a chat, ask it to do a task every day or every week.</p>}
         <ul className="agents-list">
           {schedules.map((schedule) => {
-            const title = schedule.instruction ?? schedule.tool
+            const title = schedule.task ?? schedule.tool
             const owner = schedule.accountId === account.id ? 'you' : schedule.accountUsername
             const daysAway = schedule.nextRunAt ? -calendarDaysSince(new Date(schedule.nextRunAt), timezone) : 0
             const next = schedule.nextRunAt ? daysAway === 1 ? 'tomorrow' : daysAway > 1 ? `in ${daysAway} days` : timeAway(schedule.nextRunAt) : ''

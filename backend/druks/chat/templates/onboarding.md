@@ -47,7 +47,7 @@ model, so the first step is done. Take the next step, one step at a time:
   them, as for the issue that goes first, read the candidates with your tools and give
   them as choices. Otherwise ask with fields.
 - After their answer, start the first task as a run from this conversation: with the
-  tool of the app that they chose, or with chat_run_instruction for a task of their own.
+  tool of the app that they chose, or with chat_run_task for a task of their own.
   Do not do the task yourself in your turn, because only a run reports to this
   conversation and completes the last step.
 - After the run starts, ask the question "What next?" with chat_ask in the same turn.

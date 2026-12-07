@@ -12,7 +12,7 @@ const agent: Agent = { id: 'review', name: 'Security engineer', description: '',
 const usage = {
   runs: { running: 1, waiting: 1, waitingForYou: 0 },
   conversations: Array.from({ length: 18 }, () => ({ account: coworker })),
-  schedules: [owner, coworker].map((account) => ({ id: account.id, account, tool: 'chat_run_instruction', cron: '0 9 * * *' })),
+  schedules: [owner, coworker].map((account) => ({ id: account.id, account, tool: 'chat_run_task', cron: '0 9 * * *' })),
   channelId: 'C1', channelName: 'security',
 }
 function mount() {
