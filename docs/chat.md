@@ -5,8 +5,8 @@ icon: "messages-square"
 ---
 
 Chat lets you talk to an agent that acts on Druks as your account.
-A conversation is a live agent session, not a workflow. It has no gate, and it
-does not park. Chat does not add entries to Activity.
+A conversation is a live agent session, not a workflow. It has no gate. It does
+not park. Chat does not add entries to Activity.
 
 Only the creator can read a conversation or receive its live events. Operators
 do not see the chats of an app's WhatsApp numbers. The people who hold the
@@ -27,15 +27,16 @@ OpenCode answers with another model of that provider.
 
 ## Set up Druks
 
-Druks starts a conversation called **Set up Druks** for each new account: at the
-first visit in `none` mode, and at the first sign-in in `header` or `jwt` mode. It is
-pinned in Chat. Druks writes the first message itself, because no model is connected
-yet.
+Druks starts a conversation called **Set up Druks** for each new account. In `none`
+mode, it starts at the first visit. In `header` or `jwt` mode, it starts at the first
+sign-in. Druks pins it in Chat. Druks writes the first message itself, because no
+model is connected yet.
 
 The header of the conversation shows the step that you are on:
 
-1. **Connect a model.** It is done when the Chat Bot has a credential for you: your own
-   plan on subscription billing, or the installation's key on API key billing.
+1. **Connect a model.** It is done when the Chat Bot has a credential for you. On
+   subscription billing, that is your own plan. On API key billing, it is the
+   installation's key.
 2. **Choose a first job.** It is done when the agent shows the tools card of the job.
 3. **Connect your tools.** It is done with the last step.
 4. **Start a first run.** It is done when a run starts from the conversation, also
@@ -47,11 +48,11 @@ done when a run starts from the conversation. A teammate has two steps: see
 
 Druks requires only the first step. Until it is done, the Dashboard opens Set up Druks,
 because the Dashboard has nothing for a person with no model. Druks keeps the time when
-you finish that step, at your first message in Set up Druks or at the message that Druks
-writes there when your model connects. After that, the Dashboard opens as usual. Until
-the last step is done, **Chat** in the sidebar leads to Set up Druks. Every other page
-stays as it is. Set up Druks runs on the Chat Bot, with a setup instruction that Druks
-ships. After the last step, it stays in Chat as any other conversation.
+you finish that step. That time is your first message in Set up Druks, or the message
+that Druks writes there when your model connects. After that, the Dashboard opens as
+usual. Until the last step is done, **Chat** in the sidebar leads to Set up Druks. Every
+other page stays as it is. Set up Druks runs on the Chat Bot, with a setup instruction
+that Druks ships. After the last step, it stays in Chat as any other conversation.
 
 ### Connect a model
 
@@ -77,10 +78,10 @@ These are the ways to connect a model:
   Security** first. Then enter the code on the OpenAI page, and approve Druks. The
   card turns Connected also when you close Druks before you approve, because a
   workflow waits for your approval. The code expires after 15 minutes.
-- **Add a key** shows only to an admin. A key belongs to the installation, and every
+- **Add a key** shows only to an admin. A key belongs to the installation. Every
   person can use it. Choose Anthropic or OpenAI, and paste the key. Druks lists the
   models of the provider with the key before it stores it. When the provider refuses
-  the key, the card says why, and Druks stores nothing.
+  the key, Druks stores nothing. The card says why.
 
 The card takes no key of another provider, because an agent on such a provider
 refuses to run: see [Harnesses](configuration.md#harnesses).
@@ -88,9 +89,9 @@ refuses to run: see [Harnesses](configuration.md#harnesses).
 **Cancel** ends a sign-in. When a sign-in expires or fails, the card says so and offers
 a new one.
 
-When the Chat Bot has a credential for you, the card shows **Connected**, and the header
+When the Chat Bot has a credential for you, the card shows **Connected**. The header
 moves to the next step. After your connect, Druks writes a message for the agent that
-names the Chat Bot's model, and the agent's first turn starts with no message from you.
+names the Chat Bot's model. Then the agent's first turn starts with no message from you.
 Druks writes this message once. A connect in **Settings → Providers** does the same.
 
 The credential can also come from another person: for example, another admin adds the
@@ -140,7 +141,7 @@ first way to connect that the page of the service offers:
   the service, as for Jira.
 
 The install and the page that creates the app open in a new tab. When you come back to
-the Chat page, it reads the card again, so the row turns **Connected** with no reload.
+the Chat page, it reads the card again. Thus, the row turns **Connected** with no reload.
 Only an admin connects a service of the installation. For a member, the row says that
 an admin connects it.
 
@@ -161,9 +162,9 @@ sends its label as your next message.
 
 The agent then asks for the inputs of the first task, such as which issue goes first. It
 asks with a [question](#questions) or a [form](#forms). Then it starts the task as a run
-from the conversation: with a tool of the app that you chose, or as a [task](#tasks) of
-your own. The agent does not do the task in its own turn, because the last step needs a
-run.
+from the conversation. It starts the run with a tool of the app that you chose, or as
+a [task](#tasks) of your own. The agent does not do the task in its own turn, because
+the last step needs a run.
 
 The run reports in the conversation: see
 [Read replies and tool calls](#read-replies-and-tool-calls). Its status shows there and
@@ -196,15 +197,15 @@ The welcome says what is set up already:
 
 Druks leaves out a list that is empty. The header of the conversation has two steps:
 
-1. **Choose a model.** It is done when the model of the teammate's chats has a
-   credential and a message follows the welcome, such as the message that names the
-   model.
+1. **Choose a model.** It is done when two things are true. The model of the
+   teammate's chats has a credential. A message follows the welcome, such as the
+   message that names the model.
 2. **Choose a first job.** It is done when a run starts from the conversation. The
    agent shows the [tools card](#connect-your-tools) only when the job needs a service
    that is not connected.
 
-The model card is called **Choose a model**, and it says "Use the team's model, or
-connect your own plan." The teammate chooses what their own chats run on:
+The title of the model card is **Choose a model**. The card says "Use the team's
+model, or connect your own plan." The teammate chooses what their own chats run on:
 
 1. **Your team's key**, with **Use this**. The card shows it only when Chat's row runs
    on API key billing and the installation has the key.
@@ -219,7 +220,7 @@ no credential of the installation, an admin teammate also sees **Add a key**.
 [Choose the model of your chats](#choose-the-model-of-your-chats). Then Druks writes the
 message that names the model, and the agent's first turn starts, as after a connect.
 Until then, the message box stays closed. After that, the card shows **Connected** with
-the choice, and the header moves to the second step. A key that an admin adds stores no
+the choice. The header moves to the second step. A key that an admin adds stores no
 choice.
 
 ## Choose the model of your chats
@@ -274,6 +275,9 @@ and **Discard** on Edit clear it. A change to the saved agent also clears an old
 that box on New agent and from the empty Agents list. **Fill in the form** proposes
 a name, description, instructions, enabled skills, model, and access. It changes no
 owner, picture, or Slack channel. The badge marks the drafted form.
+The draft says who the agent is and how it works. It does not include a task or a
+time for a task. Give the agent a task in a chat, or ask it there for a
+[schedule](#schedules).
 **Change the description** opens the box again.
 If you edited the filled fields, Druks asks before a new draft replaces them.
 
@@ -287,8 +291,8 @@ three minutes for each run.
 
 The draft uses only model and access choices
 that a plan or an API key can pay for. Neither action creates an agent or a conversation.
-An unknown skill is left out. An unavailable model falls back to the form's model
-and access when they can run, or to the first available choice.
+Druks drops an unknown skill from the draft. An unavailable model falls back to the
+form's model and access when they can run, or to the first available choice.
 Only **Create agent** or **Save changes** saves the form, with the usual validation.
 
 ### Try the draft
@@ -314,12 +318,12 @@ discarding changes to a saved agent keeps its preview.
 
 The preview uses Chat's messages, tools, questions, and run reports. The agent
 sees the same tools as in Chat. The server refuses `create_schedule`,
-`change_schedule`, and `create_reminder` in a preview, and a preview has no number
+`change_schedule`, and `create_reminder` in a preview. A preview has no number
 for `start_conversation`. Other tools run as in Chat.
-The preview stays out of Chat's list, agent activity and weekly cost, the agent
-page's runs and waiting work, access warnings, delete counts, channel routing,
-and reminders. Its turns still have cost records. Its runs can report into the
-preview and remain in Activity and the Dashboard.
+The preview stays out of Chat's list, agent activity and weekly cost, and the
+agent page's runs and waiting work. It also stays out of access warnings, delete
+counts, channel routing, and reminders. Its turns still have cost records. Its runs
+can report into the preview and remain in Activity and the Dashboard.
 
 ### Save or delete an agent
 
@@ -342,8 +346,8 @@ Its picker lists only agents that you can use.
 **Duplicate first** in the delete dialog creates a private copy for you. The dialog
 stays open. **Delete agent** then deletes the original.
 
-The Agents page lists only the agents that you can use, admins included:
-your own agents under **Yours**, and other people's public agents under **From coworkers**.
+The Agents page lists only the agents that you can use, admins included. Your own
+agents show under **Yours**. Other people's public agents show under **From coworkers**.
 An admin can still open another account's private agent from its link.
 Search matches names and descriptions.
 Each row opens the agent page. Its menu offers Duplicate to everyone who can see it.
@@ -366,10 +370,10 @@ it. The conversation keeps its agent. Once a private agent has another owner,
 or a public agent turns private, the next turn of everyone but its current owner
 fails.
 Before a change from **Everyone** to **Only you**, the editor lists the other
-accounts with conversations or schedules, the schedules that stop, the Slack
-channel that is removed, and who pays after the change. Save removes that channel and stops
-the schedules of accounts other than the owner. The owner or an admin can make
-this change. The conversations stay.
+accounts with conversations or schedules. It also lists the schedules that stop, the
+Slack channel that Save removes, and who pays after the change. Save removes that
+channel and stops the schedules of accounts other than the owner. The owner or an
+admin can make this change. The conversations stay.
 Each turn adds the agent's instructions to the Chat prompt. The turn runs on
 the agent's harness and model, with the tool sign-ins of the person who asks.
 Druks saves an agent only on a harness that Chat runs on: Claude, Codex, or
@@ -449,8 +453,8 @@ and WhatsApp, a turn takes every pending message of the conversation.
 
 **Stop** appears beside **Send** during Connecting and while a turn runs.
 It cancels only that message, not the conversation. Other queued messages
-go next. Sandbox startup continues. The next message reuses the sandbox, or
-the sandbox expires with its lease.
+go next. Sandbox startup continues. The next message reuses the sandbox.
+Otherwise, the sandbox expires with its lease.
 
 A cancelled turn shows **Cancelled**. Druks keeps the text that the agent
 already sent. **Send again** saves a new message with the same text and file.
@@ -545,7 +549,7 @@ In the web chat, select a row to answer with the label of its choice. Click the 
 or press its number. You can also move between the rows with the up and down arrow
 keys, then press Enter. To answer in your own words, write in **Other** and press
 Enter, or write your answer in the message field. Your answer is your next message, as
-if you wrote it in the message field, and it starts the agent's next turn. The keys work
+if you wrote it in the message field. It starts the agent's next turn. The keys work
 while the focus is in the question. A question takes the focus when it shows, unless
 you are writing in the message field.
 
@@ -745,8 +749,8 @@ When the run ends, Druks adds an internal message with its result, whether or
 not the run waited for an answer. When a run returns nothing, Druks adds a message
 that says the run ended. A review that posts itself is such a run. The agent then
 tells you in its own words.
-When the agent no longer answers you, Druks posts a line itself in place of an
-internal message that starts a turn, and no agent turn runs. The line says what
+When the agent no longer answers you, Druks posts a line itself. The line takes the
+place of an internal message that starts a turn. No agent turn runs. The line says what
 happened to the run and why the agent does not tell you. It links to the run
 when `urls.endpoint` is set.
 In a Slack conversation, a workflow that reports its status keeps that status in
@@ -762,9 +766,9 @@ the MCP address and edge requirements.
 
 ## Execution and recovery
 
-Each account has one leased sandbox for its conversations with the Bot, one for
-each agent it talks to, and one for each draft it tests. Start over reuses the
-draft's sandbox. These sandboxes are separate. When a sandbox's
+Each account has one leased sandbox for its conversations with the Bot. It also has
+one for each agent that it talks to, and one for each draft that it tests. Start over
+reuses the draft's sandbox. These sandboxes are separate. When a sandbox's
 credentials change, the next turn replaces that sandbox. A turn
 still running in the old sandbox ends as `interrupted`. A detached
 bridge runs in the sandbox and starts one ACP adapter per conversation. Druks
@@ -774,7 +778,7 @@ Postgres stores conversations and messages. A reply links to the message it
 answers. It keeps the tool calls that it made and the harness that wrote it. A
 web reply also keeps its question.
 A web or Slack reply keeps its blocks. The tools card of a reply comes from the
-`chat_connect` call that the reply keeps among its tool calls, so Druks stores
+`chat_connect` call that the reply keeps among its tool calls. Thus, Druks stores
 nothing else for the card. Your messages have seven durable
 states: `pending`, `deferred`, `delivered`, `replied`, `interrupted`,
 `cancelled`, and `failed`. A `delivered` message is the one the agent is
@@ -919,7 +923,7 @@ channel. The agent gives the channel to `create_schedule` as `room`. Druks
 refuses when you or the bot are not members of the channel, or when your Slack
 account is not connected. The agent tells you why. Druks keeps one internal
 conversation for the channel: see [Rooms](#rooms). Each report starts the
-agent's turn there, and the agent's reply is a new message in the channel. A
+agent's turn there. The agent's reply is a new message in the channel. A
 failed run and a question of a run show there too. The chat where you asked
 hears nothing. To report in another place, stop the schedule and make a new one.
 
@@ -931,7 +935,7 @@ calls already started go on. An admin can also stop another person's schedule.
 
 An agent's page lists the schedules that report in the agent's conversations.
 Each row shows the cadence, its destination, who set it, and either its next
-time or **Paused**. A cadence that cannot be stated in words shows its cron.
+time or **Paused**. When Druks cannot state a cadence in words, the row shows its cron.
 A schedule that reports at the top of a channel shows the channel's name.
 A `chat_run_instruction` schedule shows its instruction to everyone who can open
 the agent page. Other rows show the tool's name. Other arguments and conversation
@@ -1214,19 +1218,19 @@ it. A tag that names no agent reaches the thread's agent:
 `@Druks make it shorter`. A tag that names another agent moves the thread to that
 agent. From then on, a tag with no name reaches the new agent, from anyone. A
 thread has no time limit. In a thread where nobody named an agent, a tag with no
-name reaches the channel's agent, or else the Bot. When you cannot talk to the
-agent, because you named it or because it owns the thread, the bot says why in
-the thread and drops the message. Name an agent that you can talk to. The bot
+name reaches the channel's agent, or else the Bot. Sometimes you cannot talk to
+the agent that you named, or to the agent that owns the thread. Then the bot says why
+in the thread and drops the message. Name an agent that you can talk to. The bot
 drops an untagged reply of yours for such an agent and says nothing. The same
 tag works in a direct message, where a name without the tag reaches the Bot.
 
 Tell the agent to answer your replies without a tag. Your untagged replies in
 that thread then reach the thread's agent, as a tag that names no agent does.
 The agent records your choice with `chat_require_tag`. The choice has no time
-limit, and it stays when the thread moves to another agent. It holds for you and
+limit. It stays when the thread moves to another agent. It holds for you and
 for that thread only: everyone else in the thread still tags the bot. An agent's
-name counts only after a tag. Tell the agent to answer only when you tag it, and
-a tag is required again.
+name counts only after a tag. Tell the agent to answer only when you tag it. Then
+your replies need a tag again.
 
 An admin can give a public agent one Slack channel, under **Slack channel**
 when they create or edit the agent. A channel that another agent has shows as
@@ -1364,7 +1368,7 @@ removes every linked number first.
    new conversation for the caller.
 2. Druks tells Twilio to stream the call's audio to the calls server.
 3. The voice model answers. It first says that it is an automated assistant
-   and that the call is transcribed.
+   and that Druks transcribes the call.
 
 Druks rejects a call to a number that is not linked, and a call while the Voice
 card is disconnected.
@@ -1397,7 +1401,7 @@ An operator who can use the number's app can read its calls:
    caller's number, the start time, and the length.
 3. Select a call to read its transcript.
 
-A call belongs to the number's bot account, and nobody signs in as that
+A call belongs to the number's bot account. Nobody signs in as that
 account. As a result, every operator who can use the app can read calls. Other
 conversations are for their creator only. A removed number keeps its calls. An
-access token cannot read calls, and the Chat page does not show them.
+access token cannot read calls. The Chat page does not show them.
