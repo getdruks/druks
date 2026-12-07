@@ -437,6 +437,10 @@ the word:
   works
 - "idle" otherwise.
 
+Under the word, the cell says when the run that it describes started, such as
+"Started 5m ago". The exact time shows on hover. A subject with no run shows the
+word "idle" and no time.
+
 `subjects()` on a block or a page gives the `(subject_type, subject_id)` of every
 `SubjectStatus` and `GateControls` inside it, at any depth. Druks gets the status
 of each one in that read.
