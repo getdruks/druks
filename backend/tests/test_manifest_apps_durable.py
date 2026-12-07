@@ -9,13 +9,21 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
+import httpx
 import psycopg
 import pytest
-from conftest import connect_provider, connect_service, make_agent_result, snapshot_apps
+from conftest import (
+    PINNED,
+    connect_provider,
+    connect_service,
+    make_agent_result,
+    snapshot_apps,
+)
 from dbos import DBOS
 from druks import doctor
 from druks.accounts.context import current_account_id, current_conversation_id
@@ -25,6 +33,8 @@ from druks.accounts.models import Account, PersonalAccessToken
 from druks.api import runs as runs_api
 from druks.apps import loader
 from druks.chat.models import Conversation, Message
+from druks.core.apis.exceptions import RepositoryNotFoundError
+from druks.core.apis.github import GitHubAppClient, GitHubClient
 from druks.database import configure_session, get_session, session_scope
 from druks.durable import AgentCall, Run, RunState, WorkflowError
 from druks.durable.constants import REPLACE_WAITING_WORKFLOW, REPLACED_FAILURE
@@ -57,6 +67,8 @@ from druks.registry import (
     webhook_registry,
 )
 from druks.sandbox.host import Host
+from druks.sandbox.layout import get_repo_root, get_work_root
+from druks.sandbox.models import SandboxIdentity, SecretRef
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import IdentityStatus
 from druks.secrets.models import VaultSecret
@@ -71,6 +83,8 @@ from druks.webhooks.router import router as webhooks_router
 from druks.workflows import Workflow, _fail_replay, _make_step
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
+from githubkit.exception import RequestFailed, RequestTimeout
+from githubkit.response import Response
 from pydantic import ValidationError, create_model
 from sqlalchemy import NullPool, create_engine, delete, insert, select, update
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -394,9 +408,47 @@ name: read-a-repo
 runs:
   onDemand: true
 inputs:
-  - {name: repo, type: repository}
+  - {name: repo, type: repository, optional: true}
 steps:
   - {name: read, run: cat}
+  - {name: count, run: cat}
+"""
+REPOS_WORKFLOW_FILE = """
+apiVersion: druks/v1
+kind: Workflow
+name: scan-many-repos
+runs:
+  onDemand: true
+inputs:
+  - {name: repos, type: repository, many: true}
+steps:
+  - {name: scan, run: cat}
+"""
+SITE_APP_FILE = """
+apiVersion: druks/v1
+kind: App
+name: sum_sites
+records:
+  - name: Codebase
+    fields:
+      - {name: repo, type: repository, key: true}
+      - {name: summary, type: text}
+instructions:
+  - name: write
+    prompt: "Read the code in {{ workspace.repo_path }}."
+    outputs:
+      - {name: summary, type: text}
+workflows:
+  - name: sum_up
+    record: Codebase
+    runs:
+      onDemand: true
+    inputs:
+      - {name: questions, type: text, many: true}
+    steps:
+      - {name: count, run: cat}
+      - {name: clarify, ask: [questions]}
+      - {name: write, instruction: write}
 """
 STEP_FILE = """
 apiVersion: druks/v1
@@ -766,6 +818,8 @@ async def runtime(tmp_path_factory):
     (data_dir / "manifests" / "sum-up-a-peer.yaml").write_text(PROMPT_STEP_FILE)
     (data_dir / "manifests" / "check-any-peer.yaml").write_text(USES_WORKFLOW_FILE)
     (data_dir / "manifests" / "read-a-repo.yaml").write_text(REPO_WORKFLOW_FILE)
+    (data_dir / "manifests" / "scan-many-repos.yaml").write_text(REPOS_WORKFLOW_FILE)
+    (data_dir / "manifests" / "sum-sites.yaml").write_text(SITE_APP_FILE)
     (data_dir / "manifests" / "act-as-me.yaml").write_text(SIGN_IN_WORKFLOW_FILE)
     (data_dir / "manifests" / "track-brands.yaml").write_text(CHANGE_APP_FILE)
     (data_dir / "manifests" / "watch-contenders.yaml").write_text(SCHEDULE_APP_FILE)
@@ -953,8 +1007,8 @@ async def test_a_start_takes_the_inputs_as_one_mapping_or_as_keywords_never_both
         await runtime.workflow.start({"title": "Druks"}, subject=runtime.peer, depth=2)
 
 
-async def wait_for_the_end(engine, run_id):
-    deadline = asyncio.get_event_loop().time() + 15
+async def wait_for_the_end(engine, run_id, *, timeout: float = 15):
+    deadline = asyncio.get_event_loop().time() + timeout
     while asyncio.get_event_loop().time() < deadline:
         async with get_session(engine) as session:
             run = await session.get(Run, run_id)
@@ -980,8 +1034,9 @@ def box(monkeypatch):
     """The fake boxes of a run. A test gives it what its scripts, as ``script``, and its
     agent answer. Each box that a run asks for is a new one, ``host-1`` and up. ``log``
     holds when each box started, ran an agent and was released. ``secrets`` holds the
-    entries that each box started with."""
-    host = SimpleNamespace(log=[], secrets=[])
+    entries that each box started with. ``checkouts`` holds each git command of a clone,
+    with its box."""
+    host = SimpleNamespace(log=[], secrets=[], checkouts=[])
 
     @asynccontextmanager
     async def ephemeral(self, *, idempotency_key=None, secrets=None, **_kwargs):
@@ -993,6 +1048,12 @@ def box(monkeypatch):
         async def exec(command, **kwargs):
             # The workspace makes its work root before each command.
             if command[0] == "mkdir":
+                return subprocess.CompletedProcess(command, 0, "", "")
+            # The checkout of a run's repository: each box is new, and holds no clone.
+            if command[0] == "test":
+                return subprocess.CompletedProcess(command, 1, "", "")
+            if command[0] == "git" or "git clone" in command[-1]:
+                host.checkouts.append((each.id, command))
                 return subprocess.CompletedProcess(command, 0, "", "")
             return await host.script(command, **kwargs)
 
@@ -2371,6 +2432,197 @@ async def test_a_run_of_a_start_reads_a_repository_as_github_names_it(runtime, b
 
     await wait_for_the_end(runtime.engine, started.json())
     assert json.loads(box.script.await_args.kwargs["stdin"])["workflow"]["repo"] == "acme/site"
+
+
+def get_pins(box) -> list[tuple[str, str]]:
+    """Each box that cloned, with the commit that it moved the default branch to."""
+    return [
+        (host_id, command[-1])
+        for host_id, command in box.checkouts
+        if command[:4] == ["git", "-C", get_repo_root("root"), "reset"]
+    ]
+
+
+def answer_head(repo: str, status_code: int):
+    """GitHub's answer to the read of the head commit of ``repo`` with ``status_code``, as
+    githubkit raises it."""
+    request = httpx.Request("GET", f"https://api.github.com/repos/{repo}/commits/HEAD")
+    return RequestFailed(Response(httpx.Response(status_code, request=request), Any))
+
+
+async def test_a_run_pins_the_head_of_its_repository_once_and_each_box_clones_it_there(
+    runtime, box, monkeypatch
+):
+    reads = []
+
+    async def get_public_head_commit(repo):
+        reads.append(repo)
+        # A push after the pin moves the head.
+        return PINNED if len(reads) == 1 else "f" * 40
+
+    monkeypatch.setattr("druks.core.apis.github.get_public_head_commit", get_public_head_commit)
+    box.script = AsyncMock(return_value=printing({}))
+    box.run_agent = AsyncMock(
+        return_value=make_agent_result({"summary": "small"}, agent="sum_sites.write")
+    )
+    summing = get_workflow("sum_sites.sum_up")
+    site = await add_row(runtime.engine, summing.subject, repo="acme/site")
+
+    run_id = await summing.start({"questions": ["Which part?"]}, subject=site)
+    await wait_for_the_ask(runtime.engine, run_id)
+    await replay(run_id)
+    await wait_for_the_ask(runtime.engine, run_id)
+    await answer_the_ask(runtime.engine, run_id, "continue", {"0": "All"})
+
+    run = await wait_for_the_end(runtime.engine, run_id)
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    assert reads == ["acme/site"]
+    assert get_pins(box) == [("host-1", PINNED), ("host-2", PINNED)]
+    clones = [command[-1] for _, command in box.checkouts if command[0] == "sh"]
+    assert len(clones) == 2
+    assert all("git clone https://github.com/acme/site " in clone for clone in clones)
+    assert box.script.await_args.kwargs["cwd"] == get_repo_root("root")
+    assert box.run_agent.await_args.kwargs["prompt"] == (
+        f"Read the code in {get_repo_root('root')}."
+    )
+    # The App does not cover the repository, so no box holds a GitHub token.
+    assert not any("github" in secrets for secrets in box.secrets)
+
+
+@pytest.fixture
+async def github_app(runtime, monkeypatch):
+    """A GitHub App connected for one test, which covers each repository."""
+
+    async def get_installation(self, owner_or_repo):
+        return SimpleNamespace(id=7, app_slug="acme-druks", permissions=SimpleNamespace())
+
+    async def create_installation_token(self, installation_id, repositories=()):
+        return "ghs_run", datetime.now(UTC) + timedelta(hours=1)
+
+    async def get_head_commit(self, repo):
+        return PINNED
+
+    async def get_public_head_commit(repo):
+        raise AssertionError("the App covers the repository")
+
+    monkeypatch.setattr(GitHubAppClient, "get_installation", get_installation)
+    monkeypatch.setattr(GitHubAppClient, "create_installation_token", create_installation_token)
+    monkeypatch.setattr(GitHubClient, "get_head_commit", get_head_commit)
+    monkeypatch.setattr("druks.core.apis.github.get_public_head_commit", get_public_head_commit)
+    async with session_scope(runtime.engine):
+        await connect_service(
+            "github", identity={"app_id": "1", "slug": "acme-druks"}, secrets={"private_key": "pem"}
+        )
+    yield
+    async with session_scope(runtime.engine) as session:
+        await service_registry.get("github").disconnect(session)
+
+
+async def test_each_box_of_a_run_on_a_covered_repository_gets_a_token_for_it(
+    runtime, box, github_app
+):
+    box.script = AsyncMock(return_value=printing({}))
+
+    run_id = await get_workflow("read-a-repo").start({"repo": "acme/site"}, subject=None)
+
+    run = await wait_for_the_end(runtime.engine, run_id)
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    assert get_pins(box) == [("host-1", PINNED), ("host-2", PINNED)]
+    assert [secrets["github"].host for secrets in box.secrets] == ["github.com"] * 2
+    async with get_session(runtime.engine) as session:
+        resources = await session.scalars(
+            select(SecretRef.resources)
+            .join(SandboxIdentity)
+            .where(SandboxIdentity.run_id == run_id, SecretRef.name == "github")
+        )
+        assert resources.all() == [["acme/site"]] * 2
+
+
+async def test_a_run_on_a_repository_that_github_does_not_find_fails_at_once(
+    runtime, box, monkeypatch
+):
+    head = AsyncMock(side_effect=answer_head("acme/gone", 404))
+    monkeypatch.setattr("druks.core.apis.github.get_public_head_commit", head)
+
+    run_id = await get_workflow("read-a-repo").start({"repo": "acme/gone"}, subject=None)
+
+    run = await wait_for_the_end(runtime.engine, run_id)
+    assert (run.state, run.failure) == (
+        RunState.FAILED,
+        str(RepositoryNotFoundError("acme/gone", app="")),
+    )
+    assert head.await_count == 1
+    assert box.log == []
+
+
+async def test_a_run_on_an_empty_repository_fails_in_plain_words(runtime, box, monkeypatch):
+    monkeypatch.setattr(
+        "druks.core.apis.github.get_public_head_commit",
+        AsyncMock(side_effect=answer_head("acme/new", 409)),
+    )
+
+    run_id = await get_workflow("read-a-repo").start({"repo": "acme/new"}, subject=None)
+
+    run = await wait_for_the_end(runtime.engine, run_id)
+    assert (run.state, run.failure) == (
+        RunState.FAILED,
+        "The repository 'acme/new' is empty. Push a first commit to it, then start the "
+        "workflow again.",
+    )
+
+
+async def test_a_failure_of_github_that_passes_gets_another_read(runtime, box, monkeypatch):
+    head = AsyncMock(side_effect=[answer_head("acme/site", 502), PINNED])
+    monkeypatch.setattr("druks.core.apis.github.get_public_head_commit", head)
+    box.script = AsyncMock(return_value=printing({}))
+
+    run_id = await get_workflow("read-a-repo").start({"repo": "acme/site"}, subject=None)
+
+    run = await wait_for_the_end(runtime.engine, run_id)
+    assert (run.state, run.failure, head.await_count) == (RunState.FINISHED, None, 2)
+    assert get_pins(box) == [("host-1", PINNED), ("host-2", PINNED)]
+
+
+@pytest.mark.parametrize(
+    ("answer", "said"),
+    [
+        (answer_head("acme/site", 502), "GitHub answered with the status 502"),
+        (RequestTimeout(httpx.ConnectTimeout("no answer")), "GitHub did not answer"),
+    ],
+)
+async def test_a_failure_of_github_that_stays_fails_the_run_and_names_github(
+    runtime, box, monkeypatch, answer, said
+):
+    head = AsyncMock(side_effect=answer)
+    monkeypatch.setattr("druks.core.apis.github.get_public_head_commit", head)
+
+    run_id = await get_workflow("read-a-repo").start({"repo": "acme/site"}, subject=None)
+
+    run = await wait_for_the_end(runtime.engine, run_id, timeout=60)
+    assert (run.state, run.failure) == (
+        RunState.FAILED,
+        f"Druks could not read the head commit of the repository 'acme/site': {said}. "
+        "Start the workflow again later.",
+    )
+    assert (head.await_count, box.log) == (5, [])
+
+
+async def test_a_run_with_no_repository_value_reads_nothing_and_clones_nothing(
+    runtime, box, monkeypatch
+):
+    head = AsyncMock(return_value=PINNED)
+    monkeypatch.setattr("druks.core.apis.github.get_public_head_commit", head)
+    box.script = AsyncMock(return_value=printing({}))
+
+    first = await get_workflow("read-a-repo").start({}, subject=None)
+    listed = await get_workflow("scan-many-repos").start({"repos": ["acme/site"]}, subject=None)
+
+    for run_id in (first, listed):
+        run = await wait_for_the_end(runtime.engine, run_id)
+        assert (run.state, run.failure) == (RunState.FINISHED, None)
+    head.assert_not_awaited()
+    assert box.checkouts == []
+    assert {call.kwargs["cwd"] for call in box.script.await_args_list} == {get_work_root("root")}
 
 
 async def test_a_start_with_an_empty_need_is_refused_and_starts_no_run(runtime):
