@@ -301,6 +301,20 @@ cause:
 
 See [A run in its repository](writing-an-app.md#a-run-in-its-repository).
 
+### A cron tick starts no run on a row
+
+On a record with a `repository` field, a tick starts a run only for a row with
+a commit that no run covers. The Schedules page counts the unchanged rows and
+names the others:
+
+- Unchanged: the newest run that did not fail pinned the head of the
+  repository, or it waits or works and pins it when it gets there. Push a
+  commit, or start the workflow on the row by hand.
+- A row named with a reason: GitHub did not give the head. The reason is the
+  one that a run gives at its pin, as above. The next tick tries again.
+
+See [A start by a schedule](writing-an-app.md#a-start-by-a-schedule).
+
 ## A run repeats or does not reflect new settings
 
 Completed durable operations reuse their recorded result. Settings read inside
