@@ -112,7 +112,8 @@ def declare_app(manifest: schemas.App, step_files: dict[str, schemas.Step]) -> N
     tables and its workflows. ``step_files`` holds the Step files of the installation
     by name. The package of the app is the package that ``python`` names, and
     ``App.discover()`` loads its modules. The class keeps the file as ``manifest``. Its
-    home page is ``pages.get_home_page``, unless the package declares a page at ``/``.
+    home page is ``pages.get_home_page``, unless the package declares a page at ``/``, and
+    ``pages.discover`` declares the page of a row of each record that a workflow works on.
     ``steps.start_on_event`` receives each event that the ``saves`` of a record names."""
     package = manifest.python
     if not package:
@@ -145,6 +146,7 @@ def declare_app(manifest: schemas.App, step_files: dict[str, schemas.Step]) -> N
             "manifest": manifest,
             "_get_action_routes": classmethod(lambda app: actions.get_routes(app, manifest)),
             "_get_home_page": classmethod(lambda app: pages.get_home_page(app, manifest)),
+            "discover": classmethod(lambda app: pages.discover(app, manifest)),
         },
     )
     instructions = declare_instructions(
