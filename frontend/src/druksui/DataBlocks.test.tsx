@@ -316,6 +316,56 @@ describe('values', () => {
     expect(screen.getByText('idle')).toBeTruthy()
   })
 
+  it('says when the run of a subject started, with the exact time on hover', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-08-29T09:19:02Z'))
+    try {
+      renderBlocks([
+        {
+          block: 'list',
+          title: '',
+          items: [
+            subjectStatus({ state: 'finished', run: 'run-1', triggeredAt: '2026-08-29T09:14:02Z' }),
+            subjectStatus({
+              state: 'failed',
+              run: 'run-2',
+              failure: 'The crawl timed out.',
+              triggeredAt: '2026-08-29T07:19:02Z',
+            }),
+          ],
+        },
+      ])
+    } finally {
+      vi.useRealTimers()
+    }
+
+    const started = screen.getByText('5m ago')
+    expect(started.tagName).toBe('TIME')
+    expect(started.getAttribute('dateTime')).toBe('2026-08-29T09:14:02Z')
+    expect(started.getAttribute('title')).toBe('2026-08-29 09:14:02')
+    expect(started.parentElement?.textContent).toBe('Started 5m ago')
+    expect(screen.getByText('idle')).toBeTruthy()
+    expect(screen.getByText('2h ago')).toBeTruthy()
+    expect(screen.getByText('failed')).toBeTruthy()
+    expect(screen.getByText('The crawl timed out.')).toBeTruthy()
+  })
+
+  it('says no time for a subject that no run drives', () => {
+    const { container } = renderBlocks([
+      {
+        block: 'list',
+        title: '',
+        items: [
+          subjectStatus({}),
+          { value: 'subject_status', subject: { subjectType: 'note', subjectId: '8' }, working: 'auditing' },
+        ],
+      },
+    ])
+
+    expect(screen.getByText('idle')).toBeTruthy()
+    expect(container.querySelector('time')).toBeNull()
+  })
+
   it('writes the phase of a run that waits, not the app word', () => {
     renderBlocks([
       {

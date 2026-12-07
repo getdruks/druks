@@ -15,7 +15,7 @@ import type {
 } from '../api/types'
 import { RelTime } from '../components/RelTime'
 import { phaseLine } from '../lib/phase'
-import { useTimezone } from '../lib/preferences'
+import { useFormatters } from '../lib/preferences'
 import { ActionButton } from './Form'
 import { LinkControl } from './LinkControl'
 import { HasTextFormContext } from './pages'
@@ -85,17 +85,25 @@ function subjectStatusWord(
 
 /** The state of the work on one subject. It shows the shell's word for the run,
  * the phase of a run that starts or waits, the app's verb while the agent works,
- * and the message of a run that stopped. */
+ * when that run started, and the message of a run that stopped. */
 function SubjectStatus({ value: { status, working } }: { value: SubjectStatusValue }) {
-  const timezone = useTimezone()
+  const { timezone, absTime } = useFormatters()
   if (!status) return null
   const [label, tone] = subjectStatusWord(status, working, timezone)
   const word = <span className={`dui-status dui-status-${tone}`}>{label}</span>
-  if (!status.failure) return word
+  if (!status.triggeredAt && !status.failure) return word
   return (
     <span className="dui-value">
       {word}
-      <span className="dui-value-desc dim">{status.failure}</span>
+      {status.triggeredAt && (
+        <span className="dui-value-desc dim">
+          Started{' '}
+          <time dateTime={status.triggeredAt} title={absTime(status.triggeredAt)}>
+            <RelTime iso={status.triggeredAt} />
+          </time>
+        </span>
+      )}
+      {status.failure && <span className="dui-value-desc dim">{status.failure}</span>}
     </span>
   )
 }
