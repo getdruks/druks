@@ -65,7 +65,7 @@ def get_model(
         transcription = InputAudioTranscription(model=voice["transcription_model"])
         audio = AudioConfiguration(
             input=AudioInput(transcription=transcription),
-            output=AudioOutput(voice=voice["voice_name"] or None),
+            output=AudioOutput(voice=voice.get("voice_name")),
         )
         settings = OpenAIRealtimeLLMService.Settings(
             model=model_id,
@@ -80,7 +80,7 @@ def get_model(
         )
     # The Voice card takes only an OpenAI or a Google model.
     settings = GeminiLiveLLMService.Settings(model=model_id, system_instruction=instructions)
-    if voice["voice_name"]:
+    if voice.get("voice_name"):
         settings.voice = voice["voice_name"]
     # Gemini Live reports no turns of the caller, and the silence timer needs them.
     return (

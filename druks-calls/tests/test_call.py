@@ -3,7 +3,8 @@ import json
 from unittest.mock import AsyncMock
 
 import httpx
-from calls.call import Call
+import pytest
+from calls.call import Call, get_model
 from fastapi import WebSocket
 from pipecat.adapters.schemas.tools_schema import ToolsSchema
 from pipecat.pipeline.worker import PipelineWorker
@@ -36,7 +37,6 @@ def test_the_oldest_pickup_answer_can_run_a_call(monkeypatch):
         "voice": {
             "model": "openai/gpt-realtime-mini",
             "api_key": "a-key",
-            "voice_name": "",
             "transcription_model": "gpt-4o-mini-transcribe",
         },
         "limits": {"max_call_seconds": 300, "no_speech_seconds": 15},
@@ -84,3 +84,24 @@ def test_the_oldest_pickup_answer_can_run_a_call(monkeypatch):
         {"action": "line", "token": "a-token", "sequence": 1, "role": "user", "text": "Hello."},
         {"action": "ended", "token": "a-token"},
     ]
+
+
+@pytest.mark.parametrize(
+    "card, openai_voice, google_voice",
+    [({}, None, "Charon"), ({"voice_name": "marin"}, "marin", "marin")],
+)
+def test_the_voice_name_picks_the_voice(card, openai_voice, google_voice):
+    voice = {"api_key": "a-key", "transcription_model": "gpt-4o-mini-transcribe", **card}
+    pickup = {"prompt": "Help with tickets.", "facts": {}, "limits": {"no_speech_seconds": 15}}
+    tools = ToolsSchema(standard_tools=[])
+
+    openai, _, _ = get_model(
+        pickup={**pickup, "voice": {**voice, "model": "openai/gpt-realtime-mini"}}, tools=tools
+    )
+    google, _, _ = get_model(
+        pickup={**pickup, "voice": {**voice, "model": "google/gemini-2.5-flash-native-audio"}},
+        tools=tools,
+    )
+
+    assert openai.settings.session_properties.audio.output.voice == openai_voice
+    assert google.settings.voice == google_voice
