@@ -58,6 +58,13 @@ class Agent(Model, Uuid7Pk, SoftDelete):
     # A channel shows the picture on the agent's replies.
     picture: Mapped[File | None] = FileField()
 
+    @property
+    def prompt(self) -> str:
+        """What the agent reads in every chat and task: its name, its description, then its
+        instructions. A preview in the editor can have no name yet."""
+        name = f"You are {self.name}." if self.name else ""
+        return "\n\n".join(part for part in (name, self.description, self.instructions) if part)
+
     @classmethod
     async def list_for_account(cls, session: AsyncSession, account: Account) -> list["Agent"]:
         return list(

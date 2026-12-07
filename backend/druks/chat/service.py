@@ -176,7 +176,7 @@ async def get_agent(
     if is_shared_thread and account_type in (AccountKind.BOT, AccountKind.BOT_ADMIN):
         prompt = f"{prompt}\n\n{THREAD_PROMPT}"
     if conversation.agent:
-        prompt = f"{prompt}\n\n{conversation.agent.instructions}"
+        prompt = f"{prompt}\n\n{conversation.agent.prompt}"
     if conversation.kind == ConversationKind.ONBOARDING:
         instruction = await render_prompt(
             ONBOARDING_PROMPT, account=conversation.account, services=service_registry.all()

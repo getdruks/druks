@@ -2093,7 +2093,7 @@ class Instruction:
 
         ``contract`` overrides the output contract for this call, including schema
         generation and validation. ``agent_id`` runs the call as that saved agent: with
-        its instructions, its model, its billing, and only its skills."""
+        its prompt, its model, its billing, and only its skills."""
         if not self.id:
             # A loose instruction belongs to no App. Its settings, its registry entry and the
             # record of its call then all key on nothing.
@@ -2406,10 +2406,10 @@ class Instruction:
                     effort=config.effort,
                     continued_session=continued_session,
                 )
-                agent_instructions = ""
+                agent_prompt = ""
                 if agent_id:
                     agent = await Agent.get(session, id=agent_id)
-                    agent_instructions = agent.instructions
+                    agent_prompt = agent.prompt
                     # An agent with no skills gets none, not the whole catalog.
                     skills = await agent.list_enabled_skills(session)
                 else:
@@ -2464,8 +2464,8 @@ class Instruction:
                 context_on_box.setdefault("workflow", workflow)
                 context_on_box["workspace"] = runner
                 prompt = await template.render_async(**context_on_box)
-                if agent_instructions:
-                    prompt = f"{agent_instructions}\n\n{prompt}"
+                if agent_prompt:
+                    prompt = f"{agent_prompt}\n\n{prompt}"
                 hooks = {}
                 if self._after_agent:
                     hooks["after_agent"] = partial(

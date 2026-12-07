@@ -269,8 +269,10 @@ The new conversation page also lists the installed apps.
 
 An agent can answer a conversation instead of the Bot. Select **New agent** on
 the **Agents** page. New agent and Edit use the same editor. Give it a name,
-a picture, a description, markdown instructions, and skills. The model picker
-groups models by the harness that runs them and shows why a model cannot run.
+a picture, a description, markdown instructions, and skills. The agent reads its
+name and its description before its instructions, in every chat and every task.
+The model picker groups models by the harness that runs them and shows why a model
+cannot run.
 Choose **Only you** for a private agent or **Everyone** for a public agent.
 The editor names who pays, including when an admin edits another owner's agent.
 The browser keeps an unsaved draft through a reload. **Discard draft** on New agent
