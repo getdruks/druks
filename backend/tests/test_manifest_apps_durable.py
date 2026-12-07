@@ -2884,7 +2884,7 @@ async def test_an_ask_step_with_no_question_shows_a_text_and_rows_as_its_context
 
     text, table = ask["context"]
     assert (text["block"], text["text"]) == ("text", "getdruks/rows")
-    assert [column["label"] for column in table["columns"]] == ["repo", "stars"]
+    assert [column["label"] for column in table["columns"]] == ["Repo", "Stars"]
     assert [[cell["text"] for cell in row["cells"]] for row in table["rows"]] == [
         ["getdruks/listed", "4"]
     ]

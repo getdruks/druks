@@ -401,6 +401,42 @@ class Installation:
                 "service.",
             )
 
+    def check_columns(self, record, key, subjects):
+        """Refuse each name of the ``columns`` of ``record`` that a list cannot show, and
+        ``columns`` that leave out the key of a record that a workflow works on."""
+        fields = {field.name: field for field in record.fields}
+        for name in dict.fromkeys(record.columns):
+            if name != "status" and name not in fields:
+                yield (
+                    key,
+                    f"The column '{name}' of '{record.name}' is no field of the record. Name "
+                    "a field of the record, or 'status'.",
+                )
+            elif record.columns.count(name) > 1:
+                yield (
+                    key,
+                    f"The column '{name}' of '{record.name}' is here twice. Name it once.",
+                )
+            elif name in fields and fields[name].type == "markdown":
+                yield (
+                    key,
+                    f"The column '{name}' of '{record.name}' is a markdown field, and a cell "
+                    "of a list holds one line. Remove the column, or give the field the type "
+                    "'text'.",
+                )
+        record_key = next((field.name for field in record.fields if field.key), None)
+        if (
+            record.columns
+            and record.name in subjects
+            and record_key
+            and record_key not in record.columns
+        ):
+            yield (
+                key,
+                f"The columns of '{record.name}' leave out its key '{record_key}'. The key "
+                "links a row of the list to its page. Add the key to 'columns'.",
+            )
+
     def check_events(self, on_event, key):
         """Yield a refusal for each event that does not exist, for each filter on a
         field that its event does not have, and for each filter that asks for a kind of
@@ -520,6 +556,7 @@ class Installation:
                     "remove 'python'.",
                 )
         records = {record.name: record for record in app.records}
+        subjects = {workflow.record for workflow in app.workflows}
         listers = {}
         for number, record in enumerate(app.records):
             if snake_name(record.name) in RESERVED_SEGMENTS:
@@ -575,6 +612,7 @@ class Installation:
                     )
                 elif field.many and field.type in records:
                     listers.setdefault(field.type, []).append(record.name)
+            yield from self.check_columns(record, f"records.{number}.columns", subjects)
         try:
             graphlib.TopologicalSorter(listers).prepare()
         except graphlib.CycleError as error:
