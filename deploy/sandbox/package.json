@@ -3,7 +3,7 @@
   "private": true,
   "dependencies": {
     "@anthropic-ai/claude-code": "2.1.332",
-    "@earendil-works/pi-coding-agent": "1.6.1",
+    "@earendil-works/pi-coding-agent": "1.7.0",
     "@openai/codex": "0.172.0",
     "opencode-ai": "1.19.6",
     "pi-mcp-adapter": "7.0.1"
