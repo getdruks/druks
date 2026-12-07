@@ -18,7 +18,6 @@ async def test_list_supplies_weekly_facts_without_private_conversation_data(
 ):
     owner = await Account.get_or_create(druks_db, "owner@example.com")
     member = await Account.get_or_create(druks_db, "member@example.com")
-    member.timezone = "Pacific/Kiritimati"
     run_owner = await Account.get_or_create(druks_db, "runs@example.com")
     excluded = await Account.get_or_create(druks_db, "excluded@example.com")
     agent = Agent(
@@ -51,8 +50,8 @@ async def test_list_supplies_weekly_facts_without_private_conversation_data(
         return_value={"method": "subscription", "provider_label": "Anthropic", "account": member}
     )
     monkeypatch.setattr(Agent, "get_billing", billing)
-    monday = datetime(2026, 11, 15, 10, tzinfo=UTC)
     now = datetime(2026, 11, 17, 12, tzinfo=UTC)
+    since = now - timedelta(days=7)
     clock = Mock(wraps=datetime)
     clock.now.side_effect = lambda timezone: now.astimezone(timezone)
     monkeypatch.setattr("druks.agents.routes.datetime", clock)
@@ -68,12 +67,12 @@ async def test_list_supplies_weekly_facts_without_private_conversation_data(
     await druks_db.flush()
     conversations[member.id].source = ConversationSource.SLACK
     asks = [
-        (owner, monday, MessageRole.USER, False, 0.1),
-        (owner, monday + timedelta(hours=1), MessageRole.USER, False, 0.3),
-        (member, monday + timedelta(hours=36), MessageRole.USER, False, 0.2),
-        (excluded, monday - timedelta(microseconds=1), MessageRole.USER, False, 8.0),
-        (excluded, monday + timedelta(hours=40), MessageRole.USER, True, 0.4),
-        (excluded, monday + timedelta(hours=41), MessageRole.ASSISTANT, False, 0.0),
+        (owner, since, MessageRole.USER, False, 0.1),
+        (owner, since + timedelta(hours=1), MessageRole.USER, False, 0.3),
+        (member, since + timedelta(hours=36), MessageRole.USER, False, 0.2),
+        (excluded, since - timedelta(microseconds=1), MessageRole.USER, False, 8.0),
+        (excluded, since + timedelta(hours=40), MessageRole.USER, True, 0.4),
+        (excluded, since + timedelta(hours=41), MessageRole.ASSISTANT, False, 0.0),
     ]
     for person, created_at, role, is_internal, cost in asks:
         conversation = conversations[person.id]
@@ -84,16 +83,16 @@ async def test_list_supplies_weekly_facts_without_private_conversation_data(
         message.cost_usd = cost
     run = await seed_note_run(druks_db, account_id=run_owner.id)
     run.conversation_id = conversations[run_owner.id].id
-    run.created_at = monday
+    run.created_at = since
     (await seed_call(druks_db, run, "first")).cost_usd = 1.0
     (await seed_call(druks_db, run, "second")).cost_usd = 2.0
     old_run = await seed_note_run(druks_db, account_id=excluded.id)
     old_run.conversation_id = conversations[excluded.id].id
-    old_run.created_at = monday - timedelta(microseconds=1)
+    old_run.created_at = since - timedelta(microseconds=1)
     (await seed_call(druks_db, old_run, "old")).cost_usd = 16.0
     hidden_run = await seed_run(druks_db, kind="unavailable.workflow", account_id=excluded.id)
     hidden_run.conversation_id = conversations[excluded.id].id
-    hidden_run.created_at = monday + timedelta(hours=42)
+    hidden_run.created_at = since + timedelta(hours=42)
     (await seed_call(druks_db, hidden_run, "hidden")).cost_usd = 32.0
     await druks_db.flush()
 
@@ -107,7 +106,7 @@ async def test_list_supplies_weekly_facts_without_private_conversation_data(
         "runs": 4,
         "costUsd": pytest.approx(4.0),
         "people": 3,
-        "lastAskAt": (monday + timedelta(hours=36)).isoformat().replace("+00:00", "Z"),
+        "lastAskAt": (since + timedelta(hours=36)).isoformat().replace("+00:00", "Z"),
     }
     assert row["owner"]["id"] == owner.id
     assert row["modelLabel"] == "Claude Opus 4.7"
