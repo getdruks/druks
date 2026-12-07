@@ -67,6 +67,7 @@ AUTHOR_SURFACE = {
         "CheckboxField",
         "Columns",
         "ControlsValue",
+        "DateTimeField",
         "Divider",
         "EmptyState",
         "Fact",

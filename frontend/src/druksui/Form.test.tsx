@@ -17,6 +17,11 @@ vi.mock('../api/client', async () => {
     api: { callOperation: vi.fn(), readPage: vi.fn(), upload: vi.fn(), listApps: vi.fn() },
   }
 })
+// A zone with summer time, so that a typed time takes the offset of its own date.
+vi.mock('../lib/preferences', async () => ({
+  ...(await vi.importActual<typeof import('../lib/preferences')>('../lib/preferences')),
+  useTimezone: () => 'America/New_York',
+}))
 
 const callOperation = vi.mocked(api.callOperation)
 const upload = vi.mocked(api.upload)
@@ -711,6 +716,62 @@ describe('submitting a form', () => {
     await waitFor(() => expect(callOperation).toHaveBeenCalled())
     const body = (callOperation.mock.calls[0]?.[2] as { body: string }).body
     expect(body.trim()).toBe('**bold gist**')
+  })
+
+  it('shows a time in the zone of the person and sends a typed time in UTC', async () => {
+    renderBlocks([
+      form(
+        [
+          {
+            field: 'date_time',
+            name: 'due',
+            label: 'Due',
+            value: '2026-12-07T09:30:00Z',
+            helpText: '',
+            isRequired: false,
+          },
+        ],
+        action({ refresh: 'none' }),
+      ),
+    ])
+
+    const input = screen.getByLabelText<HTMLInputElement>('Due')
+    expect(input.value).toBe('2026-12-07T04:30')
+    // New York moves to summer time at 2:00 that night, between the first guess and the time.
+    fireEvent.change(input, { target: { value: '2026-03-08T05:00' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(callOperation).toHaveBeenCalled())
+    expect(callOperation.mock.calls[0]?.[2]).toEqual({ due: '2026-03-08T09:00:00.000Z' })
+  })
+
+  it('sends a list text area as its lines, trimmed, with no blank line', async () => {
+    renderBlocks([
+      form(
+        [
+          {
+            field: 'text_area',
+            name: 'tags',
+            label: 'Tags',
+            value: 'fast',
+            placeholder: '',
+            helpText: '',
+            isRequired: false,
+            rows: 4,
+            isList: true,
+          },
+        ],
+        action({ refresh: 'none' }),
+      ),
+    ])
+
+    const box = screen.getByLabelText<HTMLTextAreaElement>('Tags')
+    expect(box.value).toBe('fast')
+    fireEvent.change(box, { target: { value: ' fast \n\n small \n' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(callOperation).toHaveBeenCalled())
+    expect(callOperation.mock.calls[0]?.[2]).toEqual({ tags: ['fast', 'small'] })
   })
 
   it('fills the path from the payload and sends what is left as the body', async () => {

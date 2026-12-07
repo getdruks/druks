@@ -3623,11 +3623,12 @@ The body of the add holds the `key` field and the inputs of each workflow that
 runs `onRecordAdd` on the record, with the types and the limits of the table
 above. An input that one of these workflows requires is required. An input
 that the call leaves out takes its `default`, or else stays empty. An input
+that is not required and holds an empty text stays empty. An input
 named like a field gives the value of that field. Druks checks each other
 input and gives it to the runs that the add starts, and does not keep it in
 the row. An input that holds rows of a record is not in the
-add. The `help` of an input, or else of the field that gives its type, is the
-description of its argument in the tool.
+add. The `help` of the `key` field, or of an input, or else of the field that
+gives the type of the input, is the description of its argument in the tool.
 
 The value of a field that links to a record is the key of one row of that
 record. When the record lists this record in a `many` field, the new row also
@@ -3862,6 +3863,31 @@ field. With no `label`, Druks makes one from the name: it turns each
 underscore into a space and capitalizes the first letter, so `compared_at` is
 "Compared at". The title of a list is the name of its record. The table of an
 `ask` step titles its columns the same way.
+
+Under the list, a form adds a row: "Add Peer". It sends the add action of
+the record, with one field for each value of the body of the add, in the
+order of the body, as [Install an App file](#install-an-app-file) says. The
+label and the `help` of each field are those of the body. A required value is
+a required field, except a checkbox, which always sends true or false. A
+`default` is the starting value. Each value takes the
+field of its type:
+
+| Value | Field |
+| --- | --- |
+| `text` or `slug` | A text box. |
+| `repository` | A text box that shows `owner/name`. |
+| `markdown` | A text editor that formats markdown. |
+| `number` | A number box with the limits of the value. |
+| `boolean` | A checkbox. |
+| `time` | A date and a time, in the time zone of the person. |
+| `choices` | A select of the choices. |
+| A record | A select of the keys of the rows of that record. |
+| `many` with a plain type or `choices` | A text box with one value on each line. |
+
+When the add holds a value that its form cannot give, the list has no form,
+because a form that leaves out a value would make an add that fails. These
+are a value typed with a service, which names a sign-in, and an input with
+`fields`. A record with `saves` has no add, so its list has no form either.
 
 When the `python` package of the file declares a page at `/`, that page is the
 home page instead.

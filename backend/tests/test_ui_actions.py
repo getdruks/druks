@@ -105,6 +105,7 @@ def test_a_markdown_text_area_stays_source_on_the_wire():
             "isRequired": False,
             "rows": 8,
             "isMarkdown": True,
+            "isList": False,
         }
     ]
 
