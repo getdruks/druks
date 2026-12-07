@@ -727,6 +727,17 @@ workflow the same `secrets`.
 For a credential that depends on the subject, such as one account's connection,
 override [`get_secrets(subject)`](#customize-the-workspace) on the workspace.
 
+A call also takes a `SandboxSecret` from `druks.sandbox`, such as one person's
+sign-in for that call alone:
+`secrets=(SandboxSecret(name="acme", secret_id=connection.id, host=Acme.host),)`.
+The sandbox holds a placeholder in `ACME`, the name in upper case (`GH_TOKEN`
+for the host `github.com`), and the secrets proxy puts in a fresh access token
+only on requests to `host`. Druks
+refuses a `SandboxSecret` with no `host`. Druks checks no owner of a
+`SandboxSecret`: your code decides whose sign-in the sandbox holds, so give
+only the sign-in of the account of the run. An App file does that check for
+you: see [The sign-in in a box](#the-sign-in-in-a-box).
+
 A person's own sign-in needs no list. If a service has OAuth endpoints and a
 `host`, each operator's Chat sandbox holds that operator's sign-in under the
 service slug. It holds the sign-in the way it holds a listed field. An operator
@@ -3170,6 +3181,13 @@ services of the apps that the installation enables and the Service files.
 - No output is typed with a service, and no output of a step has the name of
   a key that is a sign-in. An input typed with a service has no `default` and
   no `many`. Only the person who signed in names a sign-in.
+- A name with no dot in the `secrets` of a step names the key of the record
+  of the workflow, typed with a service that declares a `host`. A Step file
+  names its input typed with such a service, and a workflow uses the Step
+  file only when the key of its record has that name and that type. A
+  workflow with no record, also a Workflow file, gives no sign-in to a box. A
+  workflow that works in a repository gives no sign-in to `github`. See
+  [The sign-in in a box](#the-sign-in-in-a-box).
 - A field, an input or an output that links to one row of a record holds the
   key of that row. The check refuses it when the record has no `key` field.
 - The `default` of an input fits the type, the choices and the limits of the
@@ -3352,9 +3370,9 @@ card as a variable, such as `CLOUDFLARE_ACCOUNT_ID`. A script that needs another
 name copies the variable: `STRIPE_API_KEY=$STRIPE_SECRET_KEY stripe ...`. If
 the card does not hold the secret, the step fails before its box starts, and
 the failure names the service. The check refuses a secret of a service with no
-host, and of a service whose key issues tokens. A name with no dot is a
-sign-in that a field of the record holds. A step that lists one fails the run
-yet.
+host, and of a service whose key issues tokens. A name with no dot, such as
+`account`, gives the box the sign-in that the key of the row holds: see
+[The sign-in in a box](#the-sign-in-in-a-box).
 
 A step with `needs` runs only when each value that it names has a value. Druks
 reads each name as a value of the run, or else as a field of the record, also
@@ -3867,6 +3885,65 @@ gets no run and one feed line `workflow.not_started` with the reason.
 The App file asks for the scopes that the service names for such a field:
 `field_scopes` of its sign-in client. A sign-in that Druks connected before
 the file asks for them does not have them. Connect it again in Settings.
+
+#### The sign-in in a box
+
+A step gives its box the sign-in of the row when its `secrets` name the key:
+
+```yaml
+records:
+  - name: Mailbox
+    fields:
+      - {name: account, type: gmail, key: true}
+workflows:
+  - name: list_labels
+    record: Mailbox
+    runs: {onDemand: true}
+    steps:
+      - name: fetch
+        run: 'curl -s -H "Authorization: Bearer $GMAIL" https://gmail.googleapis.com/gmail/v1/users/me/labels'
+        secrets: [account]
+```
+
+The box holds a placeholder in `GMAIL`, the slug of the service in upper
+case, as a chat sandbox holds a sign-in. The secrets proxy puts in a fresh
+access token of the sign-in only on requests to the `host` of the service.
+The box never holds the refresh token. A `run` step, an `instruction` step
+and a Step file each get the sign-in this way. A Step file names its input,
+such as `secrets: [account]` with the input `{name: account, type: gmail}`,
+and the key of the row gives it.
+
+Only a service that declares a `host` gives a sign-in to a box. Of the
+services that Druks ships, `github` does. Its host is `github.com`, so the box
+holds the sign-in in `GH_TOKEN`, and git and `gh` use it, as for
+[an entry for `github.com`](#customize-the-workspace). Linear, Jira and Slack
+declare no `host` yet, so the check refuses a sign-in to them in `secrets`. A
+service of your app that declares a `host` and a sign-in works the same way.
+
+Before the box of each step starts, Druks reads the sign-in again, and the
+step fails the run in each of these cases, with no box and no other sign-in:
+
+```text
+The step 'fetch' of the workflow 'mail.list_labels' did not run. The sign-in to gmail of this row is revoked. Connect it again in Settings, then start the workflow again.
+The step 'fetch' of the workflow 'mail.list_labels' did not run. The sign-in to gmail of this row belongs to another person. Only the person who signed in runs a workflow with their sign-in.
+The step 'fetch' of the workflow 'mail.list_labels' did not run. The sign-in to gmail of this row does not grant https://www.googleapis.com/auth/gmail.modify. Connect it again in Settings, then start the workflow again.
+```
+
+So a sign-in revoked while a run waits at an `ask` fails the next step. A
+sign-in revoked after its step read it and before the box asks for the token
+gets no token: the box finds no value, and the run's secrets list names the
+reason.
+
+The token reaches the service with the whole grant of the sign-in. That grant
+is every scope that the apps of the installation ask for the service, not only
+the scopes of the field. An agent that reads the mail of a person can read
+text that tells it what to do. The host of the service and the grant of the
+sign-in are the only limits on what it does with the token, so give a sign-in
+only to a step that needs it. The secrets list of a run (`GET
+/api/runs/<run>/secrets`) names the vault row that each box got, never a
+value, and only the owner of the row reads it. Druks does not remove a token
+from the output of a script, so a script must not print the request headers
+that a service sends back.
 
 ### A run in its repository
 

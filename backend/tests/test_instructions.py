@@ -37,7 +37,7 @@ from druks.harnesses.exceptions import (
 from druks.harnesses.providers import AnthropicProvider
 from druks.sandbox import Sandbox
 from druks.sandbox.client import sandbox_client
-from druks.sandbox.datastructures import McpServer
+from druks.sandbox.datastructures import McpServer, SandboxSecret
 from druks.sandbox.exceptions import SandboxDownloadError
 from druks.sandbox.host import Host
 from druks.sandbox.models import SandboxIdentity, SecretRef
@@ -532,6 +532,13 @@ async def test_a_call_refuses_a_field_of_a_card_that_is_not_a_secret(declared_se
 
     with pytest.raises(TypeError, match="Acme.fields.account_id is not a secret field"):
         await agent(secrets=(Acme.fields.account_id,))
+
+
+async def test_a_call_refuses_a_sandbox_secret_with_no_host():
+    agent = declare(prompt="dummy/agent.md", contract=DummyOutput)
+
+    with pytest.raises(TypeError, match="The secret 'mailhost' has no host"):
+        await agent(secrets=(SandboxSecret(name="mailhost", secret_id="vault-1"),))
 
 
 async def test_an_instruction_holds_a_resource_secret_from_its_workspace(
