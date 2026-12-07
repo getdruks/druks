@@ -1,6 +1,6 @@
 import { useId, useRef, useState } from 'react'
 
-import type { Field, Option } from '../api/types'
+import type { Cell, Field, Option, RowsField } from '../api/types'
 import { MarkdownEditor } from './MarkdownEditor'
 import { Select } from '../components/Control'
 import { zonedInput, zonedToUtc } from '../lib/format'
@@ -37,7 +37,7 @@ export function Fields({
         const describedBy = [help, error].filter(Boolean).join(' ') || undefined
         // Radio and multi-select are a group of inputs, not one input. The label then
         // names the group. It does not point at an id that no element has.
-        const isGroup = field.field === 'radio' || field.field === 'multi_select'
+        const isGroup = ['radio', 'multi_select', 'rows'].includes(field.field)
         const name = (
           <>
             {field.label}
@@ -376,6 +376,10 @@ function Input({
         </>
       )
     }
+    case 'rows':
+      return (
+        <Rows field={field} id={id} value={value} onChange={onChange} group={group} resets={resets} />
+      )
     default:
       return (
         <div className="dui-unknown mono" role="alert">
@@ -486,4 +490,104 @@ function ListArea({
       onBlur={onBlur}
     />
   )
+}
+
+/** A table of rows that the operator fills, one column for each field of ``field``.
+ * The form holds the list of rows, or with ``isMany`` false the one row or null, as the
+ * operation takes it. An empty cell is null. */
+function Rows({
+  field,
+  id,
+  value,
+  onChange,
+  group,
+  resets,
+}: {
+  field: RowsField
+  id: string
+  value: unknown
+  onChange: (name: string, value: unknown) => void
+  group: Record<string, string | undefined>
+  resets: number
+}) {
+  const rows = (field.isMany ? value : value ? [value] : []) as Record<string, unknown>[]
+  const send = (next: Record<string, unknown>[]) =>
+    onChange(field.name, field.isMany ? next : (next[0] ?? null))
+  const isFull = field.maxRows !== null && rows.length >= field.maxRows
+  return (
+    <div className="dui-rows" role="group" {...group}>
+      {rows.length > 0 && (
+        <table className="dui-rows-table">
+          <thead>
+            <tr>
+              {field.fields.map((column) => (
+                <th key={column.name} scope="col">
+                  {column.label}
+                  {column.isRequired && <span className="dui-field-required"> *</span>}
+                </th>
+              ))}
+              <th scope="col">
+                <span className="mcp-sr-only">Remove</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row, index) => (
+              <tr key={index}>
+                {field.fields.map((column) => (
+                  <td key={column.name}>
+                    <label className="mcp-sr-only" htmlFor={`${id}-${index}-${column.name}`}>
+                      {`${column.label}, row ${index + 1}`}
+                    </label>
+                    <Input
+                      field={column}
+                      id={`${id}-${index}-${column.name}`}
+                      value={row[column.name]}
+                      onChange={(name, cell) =>
+                        send(
+                          rows.map((one, at) =>
+                            at === index ? { ...one, [name]: cell === '' ? null : cell } : one,
+                          ),
+                        )
+                      }
+                      isInvalid={false}
+                      resets={resets}
+                      isTitle={false}
+                    />
+                  </td>
+                ))}
+                <td>
+                  <button
+                    type="button"
+                    className="druks-button druks-button--compact"
+                    aria-label={`Remove row ${index + 1}`}
+                    onClick={() => send(rows.filter((_, at) => at !== index))}
+                  >
+                    Remove
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {!isFull && (
+        <button
+          type="button"
+          className="druks-button druks-button--compact"
+          onClick={() => send([...rows, Object.fromEntries(field.fields.map((column) => [column.name, emptyCell(column)]))])}
+        >
+          Add row
+        </button>
+      )}
+    </div>
+  )
+}
+
+/** The value of a cell of a new row: no value, or what the field sends for none. */
+function emptyCell(column: Cell): unknown {
+  if (column.field === 'checkbox') return false
+  if (column.field === 'multi_select' || column.field === 'multi_upload') return []
+  if (column.field === 'text_area' && column.isList) return []
+  return null
 }

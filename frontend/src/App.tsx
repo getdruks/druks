@@ -8,7 +8,7 @@ import {
   type RefObject,
 } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Activity, ArrowLeft, Bot, CalendarDays, ChartNoAxesCombined, LayoutGrid, MessageSquare, Monitor, MonitorCheck, MonitorOff, Search, Settings } from 'lucide-react'
+import { Activity, ArrowLeft, Bot, CalendarDays, ChartNoAxesCombined, LayoutGrid, MessageSquare, Monitor, MonitorCheck, MonitorOff, Search, Settings, Workflow } from 'lucide-react'
 import { Link, Redirect, Route, Router, Switch, useLocation, type RouterProps } from 'wouter'
 import { navigate as browserNavigate, useLocationProperty } from 'wouter/use-browser-location'
 
@@ -23,6 +23,7 @@ import { NotificationBell } from './components/NotificationBell'
 import { Button } from './components/Control'
 import { AppGlyph } from './components/AppGlyph'
 import { Page } from './components/Page'
+import { AppPage } from './druksui/AppPage'
 import { SettingsPages } from './components/SettingsPages'
 import { Tooltip } from './components/Tooltip'
 import { Sidebar } from './components/Sidebar'
@@ -366,6 +367,14 @@ function AppShell({
               Schedules
             </Link>
             <Link
+              href="/core/workflows"
+              className="sidebar-link"
+              aria-current={location === '/core/workflows' ? 'page' : undefined}
+            >
+              <Workflow size={17} aria-hidden="true" />
+              Workflows
+            </Link>
+            <Link
               href="/agents"
               className="sidebar-link"
               aria-current={isAgents ? 'page' : undefined}
@@ -558,6 +567,11 @@ function AppShell({
           </Route>
           <Route path="/runs/:id">
             {(params) => <RunPage id={params.id} />}
+          </Route>
+          {/* The SPA lists no builtin app, so the page of core that lists the Workflow
+              files has a route of its own. */}
+          <Route path="/core/workflows">
+            <AppPage app="core" page="workflows" />
           </Route>
           <Route path="/browser-sessions/:name/login">
             {(params) => <LoginWindowPage name={params.name} />}

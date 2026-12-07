@@ -63,7 +63,7 @@ SubjectStatus  TimeValue  ControlsValue
 Option  TextField  TextAreaField           fields
 NumberField  DateTimeField  SelectField  MultiSelectField
 RadioField  CheckboxField  UploadField  MultiUploadField
-SecretField
+SecretField  RowsField
 Block  Value  Field                        the three unions
 ```
 
@@ -837,9 +837,9 @@ Slack shows each field as the input that a [form of a chat agent](chat.md#forms)
 shows. A `TextField`, a `TextAreaField`, and a `NumberField` show as a text input.
 A `SelectField` shows as a select. A `MultiSelectField` shows as a select of
 several options. A `RadioField` shows as radio buttons. A `CheckboxField` shows
-as a checkbox. Slack has no input for a `DateTimeField` or for a `TextAreaField`
-with `is_list`. A page form with one of them goes to Slack as its text, with
-no input.
+as a checkbox. Slack has no input for a `DateTimeField`, a `RowsField`, or a
+`TextAreaField` with `is_list`. A page form with one of them goes to Slack as its
+text, with no input.
 
 An input shows the label of its field, the placeholder, the help text, whether
 the field is optional, and its value at the start. In Slack, a required `SelectField`
@@ -1118,11 +1118,13 @@ Value = Annotated[
     Discriminator("value"),
 ]
 
-Field = Annotated[
+Cell = Annotated[
     TextField | TextAreaField | NumberField | DateTimeField | SelectField
     | MultiSelectField | RadioField | CheckboxField | UploadField | MultiUploadField | SecretField,
     Discriminator("field"),
 ]
+
+Field = Annotated[Cell | RowsField, Discriminator("field")]
 ```
 
 A payload whose discriminator is not in its union fails validation. The shell
@@ -2415,6 +2417,48 @@ A refusal never shows the server's words on a secret field. The shell shows a
 fixed line, because a validation message can quote the submitted value. It
 shows a fixed line on the form too, for a refusal that names no field on screen.
 Every other field keeps the server's own words.
+
+### RowsField
+
+```python
+class RowsField:
+    field: Literal["rows"] = "rows"
+    name: str
+    label: str
+    fields: list[Cell]
+    value: list[dict] = []
+    max_rows: int | None = None
+    is_many: bool = True
+    help_text: str = ""
+    is_required: bool = False
+```
+
+```python
+ui.RowsField(
+    name="crates",
+    label="Crates",
+    fields=[
+        ui.NumberField(name="size", label="Size", is_required=True),
+        ui.TextField(name="note", label="Note"),
+    ],
+    max_rows=3,
+)
+```
+
+```json
+{"field": "rows", "name": "crates", "label": "Crates", "fields": [{"field": "number", "name": "size", "label": "Size", "value": null, "minimum": null, "maximum": null, "step": null, "helpText": "", "isRequired": true}, {"field": "text", "name": "note", "label": "Note", "value": "", "placeholder": "", "helpText": "", "isRequired": false}], "value": [], "maxRows": 3, "isMany": true, "helpText": "", "isRequired": false}
+```
+
+A `RowsField` is a table that the operator fills. Each of `fields` is a column,
+and the shell draws the input of its kind in each cell. "Add row" adds a row
+until the table holds `max_rows`. "Remove" on a row takes it away. `value` gives
+the starting rows. A column is never a `RowsField`, so a row holds no rows.
+
+The shell sends a list of objects, one for each row, with the value of each
+column under its name. An empty cell is null. With `is_many=False`, the table
+holds at most one row, and the shell sends that row as an object, or null when
+there is none. An error of the operation about a value in a row shows under the
+field, with the number of the row and the name of the column.
 
 ## Page and Follows
 

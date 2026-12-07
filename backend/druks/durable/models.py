@@ -424,6 +424,28 @@ class Run(Base):
         return {(found_type, found_id): run for found_type, found_id, run in rows}
 
     @classmethod
+    async def get_latest_for_kinds(
+        cls, session: AsyncSession, kinds: Sequence[str], account_id: str | None
+    ) -> dict[str, "Run"]:
+        """The newest run of each workflow of ``kinds`` that ``account_id`` may see, keyed
+        by its kind, in one statement. A workflow with no record has no subject, so its
+        newest run speaks for it."""
+        latest = (
+            select(
+                cls.id.label("run_id"),
+                func.row_number()
+                .over(partition_by=cls.kind, order_by=(cls.created_at.desc(), cls.id.desc()))
+                .label("rank"),
+            )
+            .where(cls.kind.in_(kinds), cls.is_visible_to(account_id))
+            .subquery()
+        )
+        statement = (
+            select(cls).join_from(cls, latest, latest.c.run_id == cls.id).where(latest.c.rank == 1)
+        )
+        return {run.kind: run for run in await session.scalars(statement)}
+
+    @classmethod
     async def list_waiting_before(cls, session: AsyncSession, run_id: str) -> list["Run"]:
         """The runs that still wait in the line of ``run_id`` and entered it before it,
         except the runs that wait their turn."""
