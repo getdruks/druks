@@ -123,13 +123,16 @@ def declare_app(manifest: schemas.App, step_files: dict[str, schemas.Step]) -> N
             ModuleSpec(package, None, is_package=True)
         )
     described = manifest.model_dump(include={"name", "icon", "description"}, exclude_none=True)
-    # A field typed with a service asks for the scopes that the service names for it.
+    # A field or an input typed with a service asks for the scopes that the service
+    # names for it.
+    typed = [
+        *(field.type for record in manifest.records for field in record.fields),
+        *(entry.type for workflow in manifest.workflows for entry in workflow.inputs),
+    ]
     scoped = {
         service.slug: service.with_scopes(*service.Authentication.get_client().field_scopes)
         for service in registry.service_registry.declared()
-        for record in manifest.records
-        for field in record.fields
-        if field.type == service.slug
+        if service.slug in typed
     }
     app = type(
         manifest.name,
