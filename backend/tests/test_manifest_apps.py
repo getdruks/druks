@@ -16,16 +16,25 @@ from druks.accounts.context import current_account_id
 from druks.accounts.dependencies import current_account
 from druks.accounts.enums import Role
 from druks.accounts.models import Account
+from druks.agents.models import Agent
+from druks.api import artifacts, runs, subjects
 from druks.apps import loader
+from druks.chat.models import Conversation
 from druks.core.apis.exceptions import GitHubAppNotInstalledError
 from druks.core.services import Github
-from druks.durable.models import Artifact
-from druks.exceptions import PermissionDenied
+from druks.durable.models import Artifact, Run
+from druks.events.models import Event
+from druks.exceptions import ObjectNotFound, PermissionDenied
 from druks.manifests import steps
 from druks.manifests.check import check_manifests
 from druks.manifests.exceptions import ManifestError, TableChangeError, TableMismatchError
 from druks.manifests.tables import change_file_tables, check_file_tables, list_table_changes
+from druks.mcp.gateway import routes as gateway
 from druks.models import Base
+from druks.notifications import routes as notification_routes
+from druks.notifications.exceptions import AnswerNotAllowedError
+from druks.notifications.models import Notification
+from druks.notifications.services import validate_in_app_answer
 from druks.registry import (
     app_registry,
     event_fields,
@@ -1938,6 +1947,186 @@ async def test_a_row_with_a_sign_in_goes_when_its_sign_in_goes(
 
     table = sys.modules["druks_manifest_mail_deletes.manifest"].Mailbox.__table__
     assert await druks_db.scalar(select(func.count()).select_from(table)) == 0
+
+
+async def add_mailbox(manifests, session, name):
+    """Load ``MAILBOXES`` as the App file ``name``, add Ana's mailbox, and give Ana, Bo and
+    the row."""
+    ana, bo = await load_mailboxes(manifests, session, name)
+    async with call_as(ana) as client:
+        added = await client.post(
+            f"/api/{name}/actions/records/mailbox/add", json={"account": "ana@example.com"}
+        )
+    model = sys.modules[f"druks_manifest_{name}.manifest"].Mailbox
+    return ana, bo, await session.get(model, added.json()["id"])
+
+
+async def test_only_the_owner_reads_the_page_of_a_row_with_a_sign_in(
+    manifests, declared_services, druks_db
+):
+    ana, bo, row = await add_mailbox(manifests, druks_db, "mail_pages")
+
+    async with call_as(ana) as client:
+        own = await client.get(f"/api/mail_pages/mailbox/{row.id}")
+    async with call_as(bo) as client:
+        page = await client.get(f"/api/mail_pages/mailbox/{row.id}")
+
+    assert own.json()["summary"]["key"] == "Ana@Example.com"
+    assert (page.status_code, page.json()["detail"]) == (
+        404,
+        f"Druks has no mailbox '{row.id}'. Open a mailbox that the board lists.",
+    )
+
+
+async def test_only_the_owner_reads_and_acts_on_a_run_on_a_row_with_a_sign_in(
+    manifests, declared_services, druks_db
+):
+    ana, bo, row = await add_mailbox(manifests, druks_db, "mail_runs")
+    run = await seed_run(druks_db, kind="mail_runs.sort_mail", subject=row, account_id=ana.id)
+    call = await seed_call(druks_db, run, "sort")
+    artifact = Artifact(agent_call_id=call.id, kind="markdown", title="Plan", path="plan.md")
+    druks_db.add(artifact)
+    notification = await Notification.create(
+        druks_db, account_id=bo.id, reason="asked", body="b", run_id=run.id
+    )
+    await druks_db.flush()
+    reads = [
+        ("get", f"/api/runs/{run.id}"),
+        ("post", f"/api/runs/{run.id}/resume"),
+        ("post", f"/api/runs/{run.id}/cancel"),
+        ("post", f"/api/runs/{run.id}/retry"),
+        ("get", f"/api/runs/{run.id}/secrets"),
+        ("get", f"/api/gates/{run.id}"),
+        ("post", f"/api/gates/{run.id}/answer"),
+        ("get", f"/api/agent-calls/{call.id}"),
+        ("get", f"/api/artifacts/{artifact.id}"),
+        ("get", f"/api/notifications/{notification.id}"),
+    ]
+
+    async def read(account, requests):
+        """What ``account`` gets for each request: its status, or "hidden" when Druks
+        answers as for an object that does not exist (the web app gives a 404)."""
+        api = mount_app_files(account)
+        for router in (runs.router, artifacts.router, gateway.router, notification_routes.router):
+            api.include_router(router)
+        answers = []
+        token = current_account_id.set(account.id)
+        try:
+            async with asgi_client(api) as client:
+                for method, path in requests:
+                    try:
+                        answers.append((await client.request(method, path, json={})).status_code)
+                    except ObjectNotFound:
+                        answers.append("hidden")
+        finally:
+            current_account_id.reset(token)
+        return answers
+
+    hidden = await read(bo, reads)
+    own = await read(ana, reads[:1])
+    await druks_db.delete(row)
+    await druks_db.flush()
+    gone = await read(bo, reads[:1])
+
+    assert hidden == ["hidden"] * len(reads)
+    assert (own, gone) == ([200], ["hidden"])
+
+
+async def test_only_the_owner_answers_a_run_on_a_row_with_a_sign_in(
+    manifests, declared_services, druks_db
+):
+    ana, bo, row = await add_mailbox(manifests, druks_db, "mail_answers")
+    run = await seed_run(
+        druks_db,
+        kind="mail_answers.sort_mail",
+        subject=row,
+        state="parked",
+        input_gate="review",
+        input_request={"approver": bo.username},
+        account_id=ana.id,
+    )
+
+    with pytest.raises(AnswerNotAllowedError) as refused:
+        await validate_in_app_answer(
+            druks_db, run, account_id=bo.id, control="approve", answers={}, note=""
+        )
+    with pytest.raises(AnswerNotAllowedError) as nobody:
+        await validate_in_app_answer(
+            druks_db, run, account_id=None, control="approve", answers={}, note=""
+        )
+
+    owner_only = "Only the person who owns Ana@Example.com can answer this run."
+    assert str(refused.value) == str(nobody.value) == owner_only
+
+
+async def test_only_the_owner_finds_the_runs_of_a_row_with_a_sign_in_in_a_list(
+    manifests, declared_services, druks_db
+):
+    ana, bo, row = await add_mailbox(manifests, druks_db, "mail_lists")
+    going = await seed_run(druks_db, kind="mail_lists.sort_mail", subject=row, account_id=ana.id)
+    await seed_run(
+        druks_db,
+        kind="mail_lists.sort_mail",
+        state="parked",
+        input_gate="review",
+        input_request={"approver": bo.username, "presentation": "in_app"},
+        account_id=ana.id,
+    )
+
+    async def list_open(account):
+        api = mount_app_files(account)
+        api.include_router(subjects.router)
+        async with asgi_client(api) as client:
+            answer = await client.get("/api/open-subjects")
+        return [
+            workflow["run"]
+            for subject in answer.json()["subjects"]
+            for workflow in subject["workflows"]
+        ]
+
+    async def list_waiting(account):
+        return list(await druks_db.scalars(select(Run.id).where(Run.needs_answer_from(account))))
+
+    agent = Agent(
+        name="Mail sorter",
+        description="Sorts mail",
+        instructions="Sort.",
+        skills=[],
+        harness="claude",
+        model="anthropic/claude-opus-4-7",
+        owner_id=ana.id,
+        is_private=False,
+    )
+    druks_db.add(agent)
+    await druks_db.flush()
+    chat = await Conversation.create(druks_db, account_id=ana.id, body="Sort", agent_id=agent.id)
+    going.conversation_id = chat.id
+    await druks_db.flush()
+
+    async def list_agent_runs(account):
+        runs = await Run.list_for_agent(
+            druks_db, agent.id, kinds=["mail_lists.sort_mail"], account_id=account.id
+        )
+        return [run.id for run in runs]
+
+    assert (await list_open(ana), await list_open(bo)) == ([going.id], [])
+    assert (await list_agent_runs(ana), await list_agent_runs(bo)) == ([going.id], [])
+    assert await list_waiting(bo) == []
+
+
+async def test_only_the_owner_finds_the_activity_of_a_row_with_a_sign_in(
+    manifests, declared_services, druks_db
+):
+    ana, bo, row = await add_mailbox(manifests, druks_db, "mail_feed")
+    await Event.announce(druks_db, row, "mailbox.sorted", {"summary": "sorted"})
+    app = get_app("mail_feed")
+
+    async def list_topics(account_id):
+        history = Event.get_history(apps=[app], account_id=account_id)
+        return list(await druks_db.scalars(history.with_only_columns(Event.type)))
+
+    assert await list_topics(ana.id) == ["mailbox.sorted"]
+    assert await list_topics(bo.id) == []
 
 
 async def test_a_person_who_cannot_use_the_app_cannot_add_a_row(

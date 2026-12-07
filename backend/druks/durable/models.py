@@ -52,7 +52,7 @@ from druks.events.models import Event
 from druks.harnesses.artifacts import normalize_token_usage
 from druks.models import Base
 from druks.notifications.constants import CLOSE_WORKFLOW, REFRESH_STATUS_WORKFLOW
-from druks.registry import get_workflow
+from druks.registry import get_workflow, iter_workflows
 from druks.secrets.models import VaultSecret
 from druks.settings import get_settings
 from druks.signals import publish
@@ -300,10 +300,12 @@ class Run(Base):
         limit: int | None = None,
         before: tuple[datetime, str] | None = None,
         waiting_for: Account | None = None,
+        account_id: str | None,
     ) -> list["Run"]:
-        """Runs of the given kinds in the agent's conversations, newest first, with calls.
-        ``before`` excludes that row and newer ones. ``waiting_for`` keeps current runs
-        that need that account's answer. Without ``limit``, return every matching run."""
+        """Runs of the given kinds in the agent's conversations that the account
+        ``account_id`` sees, newest first, with calls. ``before`` excludes that row and
+        newer ones. ``waiting_for`` keeps current runs that need that account's answer.
+        Without ``limit``, return every matching run."""
         # The chat models import the durable package. This import cannot be at the top.
         from druks.chat.models import Conversation  # noqa: PLC0415
 
@@ -314,6 +316,7 @@ class Run(Base):
                 Conversation.agent_id == agent_id,
                 Conversation.is_active,
                 cls.kind.in_(kinds),
+                cls.is_visible_to(account_id),
             )
             .order_by(cls.created_at.desc(), cls.id.desc())
             .options(selectinload(cls.agent_calls))
@@ -321,7 +324,9 @@ class Run(Base):
         if before:
             statement = statement.where(tuple_(cls.created_at, cls.id) < tuple_(*before))
         if waiting_for:
-            current = cls.get_open_subjects(kinds=kinds, include_subjectless=True)
+            current = cls.get_open_subjects(
+                kinds=kinds, include_subjectless=True, account_id=account_id
+            )
             current = current.with_only_columns(current.selected_columns.run_id).order_by(None)
             statement = statement.where(cls.id.in_(current), cls.needs_answer_from(waiting_for))
         if limit:
@@ -333,6 +338,7 @@ class Run(Base):
         """The Dashboard's waiting rule, including unattended work of the default account."""
         approver = cls.input_request["approver"].as_string()
         return sqlalchemy.and_(
+            cls.is_visible_to(account.id),
             cls.state == RunState.PARKED,
             cls.input_requested_at.is_not(None),
             cls.input_request["presentation"].as_string() != "",
@@ -475,8 +481,10 @@ class Run(Base):
         kinds: Sequence[str] | None = None,
         states: Sequence[RunState] = OPEN_STATES,
         include_subjectless: bool = False,
+        account_id: str | None,
     ) -> Select:
-        """Current runs per kind and subject. The query ranks them before it filters by state."""
+        """Current runs per kind and subject that the account ``account_id`` sees, as
+        ``is_visible_to`` says. The query ranks them before it filters by state."""
         state = state_expression(cls.id, cls.input_gate).label("state")
         attributes = workflow_status.c.attributes
         subject_type = attributes["subject_type"].as_string().label("subject_type")
@@ -514,7 +522,7 @@ class Run(Base):
             driving = driving.where(cls.kind.in_(kinds))
         if not include_subjectless:
             driving = driving.where(subject_id.is_not(None))
-        driving = driving.subquery()
+        driving = driving.where(cls.is_visible_to(account_id)).subquery()
         latest_call_id = (
             select(AgentCall.id)
             .where(AgentCall.run_id == driving.c.run_id)
@@ -589,6 +597,33 @@ class Run(Base):
             "artifact_id": artifact.id if artifact else None,
             **ask,
         }
+
+    @staticmethod
+    def _list_owned_kinds() -> list[str]:
+        """The workflows whose runs work on a row of a class with an ``owner_id``. Only the
+        owner starts a run on such a row, so the account of the run is the owner, also
+        once the row is gone."""
+        return [
+            workflow.kind
+            for workflow in iter_workflows()
+            # A SQL expression has no truth value.
+            # ast-grep-ignore: rule-2
+            if workflow.subject and workflow.subject.owner_id is not None
+        ]
+
+    def is_hidden_from(self, account_id: str | None) -> bool:
+        """Whether the account ``account_id`` must not see the run, which is None for a
+        person with no account: the run works on a row of another account. A read of a
+        hidden run answers as for a run that does not exist."""
+        return self.kind in self._list_owned_kinds() and self.account_id != account_id
+
+    @classmethod
+    def is_visible_to(cls, account_id: str | None) -> sqlalchemy.ColumnElement:
+        """The runs that ``is_hidden_from`` does not hide from ``account_id``, as SQL, for
+        a read that lists runs."""
+        return sqlalchemy.or_(
+            cls.kind.not_in(cls._list_owned_kinds()), cls.account_id == account_id
+        )
 
     def is_answerable_by(self, account: Account) -> bool:
         """Whether the account can answer the ask that the run waits on. When the ask
