@@ -94,6 +94,8 @@ class Probes(App):
 
 
 CONFIG_PROBE = Probes.config_probe
+# The head commit of each repository that a test reads with no token.
+PINNED = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
 
 
 def settings_client(tmp_path: Path) -> TestClient:
@@ -379,13 +381,18 @@ def _no_druks_namespace_fetches(monkeypatch):
 def _no_github_repository_reads(monkeypatch):
     """Answer each read of a repository with no token as GitHub answers a public
     repository, under the name that the read gives. Tests connect no GitHub App, so each
-    add, edit and start that gives a repository reads it with no token. A test of the
-    read patches ``get_public_repository`` itself."""
+    add, edit and start that gives a repository reads it with no token, and each run of
+    a repository reads its head commit, ``PINNED``, the same way. A test of a read
+    patches the read itself."""
 
     async def _public(repo):
         return {"full_name": repo}
 
+    async def _head(repo):
+        return PINNED
+
     monkeypatch.setattr("druks.core.apis.github.get_public_repository", _public)
+    monkeypatch.setattr("druks.core.apis.github.get_public_head_commit", _head)
 
 
 @pytest.fixture

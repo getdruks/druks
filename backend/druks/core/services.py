@@ -214,6 +214,25 @@ class GithubApp(Service):
             raise exceptions.RepositoryNotFoundError(repo, app=app) from error
 
     @classmethod
+    async def get_head_commit(cls, repo: str) -> tuple[str, bool]:
+        """The sha of the head commit of the default branch of ``repo``, read as
+        ``get_repository`` reads, and whether the GitHub App covers the repository."""
+        try:
+            client = await cls.get_client(repo)
+        except ServiceNotConnectedError:
+            app = ""
+        except exceptions.GitHubAppNotInstalledError as error:
+            app = error.app
+        else:
+            return await client.get_head_commit(repo), True
+        try:
+            return await github.get_public_head_commit(repo), False
+        except RequestFailed as error:
+            if error.response.status_code != 404:
+                raise
+            raise exceptions.RepositoryNotFoundError(repo, app=app) from error
+
+    @classmethod
     async def revoke_tokens(cls, owner_or_repo: str) -> None:
         """Revoke every token the vault keeps for the installation that covers a
         repository or an account, so the next fetch mints a new one. GitHub can refuse
