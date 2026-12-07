@@ -33,6 +33,11 @@ from dbos import (
     StepOptions,
 )
 from dbos import error as dbos_error
+from dbos._context import (
+    _clear_local_dbos_context,
+    _set_local_dbos_context,
+    get_local_dbos_context,
+)
 from dbos._dbos import _get_or_create_dbos_registry
 from drukbox_sdk import Secret
 from opentelemetry import trace
@@ -1019,7 +1024,21 @@ async def _fail_replay(workflow_id: str, subject: dict | None, failure: str) -> 
     async with step_session() as session:
         run = await session.get(Run, workflow_id)
         recorded_failure = run.failure
-    if not recorded_failure:
+    if recorded_failure:
+        return
+    # From 3.7, DBOS refuses a queue write in a workflow body (``refuse_in_workflow_body``),
+    # and the writes below queue the close of the run's question and the send of the
+    # notice. A step cannot hold them: DBOS checks a step by its position, so a step after
+    # the mismatch meets the next recorded step and raises the mismatch again. They
+    # therefore run with the DBOS context of the workflow cleared, as the writes of a
+    # route do. The check above and the fixed ids of the queued work keep a second replay
+    # from repeating them, which is the protection that DBOS no longer gives here.
+    # ``dbos._context`` is private to DBOS, and DBOS has no public way to do this. An
+    # upgrade of DBOS that renames these functions fails this import. The two tests of a
+    # replay mismatch in ``test_manifest_apps_durable.py`` fail when the block stops working.
+    dbos_context = get_local_dbos_context()
+    _clear_local_dbos_context()
+    try:
         facts = {**_GATE_CLEARED, "failure": failure}
         await _emit_run_event(
             workflow_id, RunState.FAILED, subject=subject, facts=facts, is_checkpoint=False
@@ -1031,6 +1050,8 @@ async def _fail_replay(workflow_id: str, subject: dict | None, failure: str) -> 
         # A send that the run starts takes a position of the replay. The outbox takes none.
         async with step_session() as session:
             await queue_send(session, await session.get(Notification, notification_id))
+    finally:
+        _set_local_dbos_context(dbos_context)
 
 
 async def _execute_run(
@@ -1948,14 +1969,21 @@ class Workflow:
                 # child only from a workflow body.
                 run_id = await enqueue_in_transaction(session, options, subject_record, arguments)
             if cls._runs_wait_in_line and not waits_its_turn:
-                # The replace enters the queue with the start, so a rollback replaces
-                # nothing. Its id is that of the run, so a replay queues it once.
-                replace_options: EnqueueOptions = {
-                    "workflow_name": REPLACE_WAITING_WORKFLOW,
-                    "queue_name": TASK_QUEUE,
-                    "workflow_id": f"{REPLACE_WAITING_WORKFLOW}:{run_id}",
-                }
-                await enqueue_in_transaction(session, replace_options, run_id)
+                # The replace enters the queue as the start did. Its id is that of the
+                # run, so a replay queues it once.
+                replace_id = f"{REPLACE_WAITING_WORKFLOW}:{run_id}"
+                if DBOS.workflow_id and not _in_step.get():
+                    # DBOS takes a queue write in a workflow body only as a child.
+                    with SetWorkflowID(replace_id):
+                        await DBOS.enqueue_workflow_async(TASK_QUEUE, replace_waiting, run_id)
+                else:
+                    replace_options: EnqueueOptions = {
+                        "workflow_name": REPLACE_WAITING_WORKFLOW,
+                        "queue_name": TASK_QUEUE,
+                        "workflow_id": replace_id,
+                    }
+                    # In the caller's transaction, so a rollback replaces nothing.
+                    await enqueue_in_transaction(session, replace_options, run_id)
             if run_id != workflow_id:
                 # Another run holds the slot. That run is the live run of the subject.
                 return run_id
@@ -2001,10 +2029,15 @@ class Workflow:
 async def replace_waiting(run_id: str) -> None:
     """Cancel each run that still waits in the line of ``run_id`` and entered it before
     that run. A run that DBOS started before this task read it goes on."""
-    # A rerun finds no run that it cancelled still waiting, so the body needs no step.
-    async with step_session() as session:
-        for run in await Run.list_waiting_before(session, run_id):
-            await run.cancel(failure=REPLACED_FAILURE)
+    # A cancel queues work, which DBOS takes only from a step. A rerun of the step finds
+    # no run that it cancelled still waiting.
+
+    async def _cancel_waiting() -> None:
+        async with step_session() as session:
+            for run in await Run.list_waiting_before(session, run_id):
+                await run.cancel(failure=REPLACED_FAILURE)
+
+    await DBOS.run_step_async(StepOptions(name="cancel_waiting", **_IO_RETRIES), _cancel_waiting)
 
 
 def _bind_dispatch(method: classmethod) -> classmethod:
