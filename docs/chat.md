@@ -360,8 +360,8 @@ Search matches names and descriptions.
 Each row opens the agent page. Its menu offers Duplicate to everyone who can see it.
 It also offers Edit and Delete when you can change it.
 The list shows the model, access or owner, and the Slack channel when it has one.
-**This week** shows runs and the cost of runs plus chat turns since Monday 00:00
-in your timezone. The run count and run cost include only workflows that you can use.
+**Last 7 days** shows runs and the cost of runs plus chat turns in the 7 days
+before now. The run count and run cost include only workflows that you can use.
 Two people can thus see different numbers for the same agent. Chat-turn cost includes
 all of the agent's turns except Try it. **Used** is the last ask in that period: a person's message,
 including a Slack message, or a run of a workflow that you can use.

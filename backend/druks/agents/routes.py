@@ -1,7 +1,6 @@
 import logging
 from collections.abc import Sequence
-from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
+from datetime import UTC, datetime, timedelta
 
 from dbos import DBOS
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response, status
@@ -112,8 +111,7 @@ async def list_agent_details(
     *,
     include_public_billing: bool = False,
 ) -> list[dict]:
-    now = datetime.now(ZoneInfo(account.timezone))
-    since = (now - timedelta(days=now.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
+    since = datetime.now(UTC) - timedelta(days=7)
     kinds = await account.list_usable_kinds()
     activity = await Agent.list_activity(
         session, [agent.id for agent in agents], kinds=kinds, since=since

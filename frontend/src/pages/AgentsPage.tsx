@@ -68,7 +68,7 @@ export function AgentsPage({ account }: { account: Account }) {
             <h2 id={`group-${group.id}`}>{group.name} <span>{group.agents.length}</span></h2>
             <span className="agents-col-label">Runs on</span>
             <span className="agents-col-label">{group.id === 'yours' ? 'Access' : 'Owner'}</span>
-            <span className="agents-col-label">This week</span>
+            <span className="agents-col-label">Last 7 days</span>
           </header>
           <ul className="agents-rows">
             {group.agents.map((agent) => (

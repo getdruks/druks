@@ -136,7 +136,7 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
           <span className="druks-badge druks-badge--tinted">{agent.isPrivate ? <Lock size={16} aria-hidden="true" /> : <Users size={16} aria-hidden="true" />}{agent.isPrivate ? agent.ownerId === account.id ? 'Only you' : `Only ${agent.owner.username}` : 'Everyone'}</span>
           {agent.channelName && <span className="druks-badge druks-badge--tinted"><Hash size={16} aria-hidden="true" />{agent.channelName}</span>}
           {agent.ownerId !== account.id && <span className="agents-person"><span className="druks-avatar druks-avatar--small" aria-hidden="true">{initials(agent.owner.username)}</span><span>Owned by {agent.owner.username}</span></span>}
-          <span className="agents-week">{created && !agent.activity.lastAskAt ? 'New · no runs yet' : <>This week: <strong>{agent.activity.runs}</strong> runs · <strong>{money(agent.activity.costUsd)}</strong> · <strong>{agent.activity.people}</strong> people</>}</span>
+          <span className="agents-week">{created && !agent.activity.lastAskAt ? 'New · no runs yet' : <>Last 7 days: <strong>{agent.activity.runs}</strong> {agent.activity.runs === 1 ? 'run' : 'runs'} · <strong>{money(agent.activity.costUsd)}</strong> · <strong>{agent.activity.people}</strong> {agent.activity.people === 1 ? 'person' : 'people'}</>}</span>
         </div>
       </div>
       <div className="agents-detail-actions">
