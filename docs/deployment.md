@@ -232,8 +232,11 @@ services:
       DRUKS_URL: http://127.0.0.1:${DRUKS_WEB_PORT:-8001}
 ```
 
-It listens on `127.0.0.1:8002`. Its one setting is `DRUKS_URL`, the address
-where it reaches Druks. It keeps no files and no keys: Druks gives it what each
+It listens on `127.0.0.1`, on the port in `PORT`, else `8002`. `DRUKS_URL` is
+the address where it reaches Druks. Without `DRUKS_URL`, it reads the Druks
+address of each call from the `X-Druks-Url` header of the stream, and refuses a
+stream without one. The proxy in front then sets `X-Druks-Url` itself and never
+passes a caller's value. It keeps no files and no keys: Druks gives it what each
 call needs when the call starts. That includes the `/mcp` address that a box
 reaches: `urls.mcp_url`, else `/mcp` on the webhook address. The calls server
 must reach that address too.
