@@ -1242,7 +1242,7 @@ async def test_an_ask_to_an_agent_starts_a_run_as_the_asker_who_can_use_the_app(
 
     async with session_scope(runtime.engine) as session:
         runs = await Run.list_for_agent(
-            session, agent.id, kinds=[runtime.RecordFeedback.kind], limit=20
+            session, agent.id, kinds=[runtime.RecordFeedback.kind], limit=20, account_id=asker_id
         )
     assert [(run.id, run.account_id) for run in runs] == [(workflow_id, asker_id)]
 
@@ -2110,7 +2110,9 @@ async def test_field_notes_activity_through_admission_review_failure_and_replay(
         assert (await Note.get(id=approved_note.id)).gist == "The pump overheated."
         activity = list(
             await db_session().scalars(
-                Event.get_history(apps=iter_apps(), app="field_notes").order_by(Event.id)
+                Event.get_history(apps=iter_apps(), account_id=None, app="field_notes").order_by(
+                    Event.id
+                )
             )
         )
     approved_event_types = [
