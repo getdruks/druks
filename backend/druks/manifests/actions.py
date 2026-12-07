@@ -52,15 +52,8 @@ def get_routes(app: type[App], manifest: schemas.App) -> APIRouter:
     for record in manifest.records:
         if record.name in subjects and not record.saves:
             declare_add(router, app, record, manifest, records)
-        # The rows that a `many` field lists are rows of their own, so the edit of the
-        # row that lists them does not write them.
-        editable = [
-            field
-            for field in record.fields
-            if field.editable and not (field.many and field.type in records)
-        ]
-        if editable:
-            declare_edit(router, app, record, editable, manifest, records)
+        if list_edit_entries(record, records):
+            declare_edit(router, app, record, manifest, records)
         if record.name in subjects:
             declare_remove(router, app, record, manifest, records)
     for workflow in manifest.workflows:
@@ -83,9 +76,10 @@ def get_workflow_routes() -> APIRouter:
 
 
 @dataclass(frozen=True)
-class AddEntry:
-    """One value of the body of the add of a record. ``declaration`` is the part that
-    types it: the field of the record that the value fills, or else the input."""
+class BodyEntry:
+    """One value of the body of an add, an edit or a start. ``declaration`` is the part
+    that types it: the field of the record that the value fills, or else the input. A
+    form of a page shows the same values as the body, with the same names."""
 
     name: str
     declaration: schemas.Entry
@@ -97,7 +91,7 @@ class AddEntry:
 
 def list_add_entries(
     record: schemas.Record, manifest: schemas.App, records: dict[str, schemas.Record]
-) -> list[AddEntry]:
+) -> list[BodyEntry]:
     """The values of the body of the add of ``record``, in the order of the body: its
     key, then the inputs of each workflow that runs ``onRecordAdd`` on it, each name
     once. An input named like a field takes the type of the field. An input is required
@@ -113,7 +107,7 @@ def list_add_entries(
     fields = {field.name: field for field in record.fields}
     entries = []
     if key:
-        entries.append(AddEntry(key.name, key, key.get_label(), key.help, True, None))
+        entries.append(BodyEntry(key.name, key, key.get_label(), key.help, True, None))
     for entry in inputs:
         declaration = fields.get(entry.name, entry)
         seen = any(each.name == entry.name for each in entries)
@@ -124,7 +118,7 @@ def list_add_entries(
             (other.default for other in same_name if "default" in other.model_fields_set), None
         )
         entries.append(
-            AddEntry(
+            BodyEntry(
                 name=entry.name,
                 declaration=declaration,
                 label=entry.label or declaration.get_label(),
@@ -134,6 +128,64 @@ def list_add_entries(
             )
         )
     return entries
+
+
+def list_edit_entries(
+    record: schemas.Record, records: dict[str, schemas.Record]
+) -> list[BodyEntry]:
+    """The values of the body of the edit of ``record``: its ``editable`` fields, in the
+    order of the file. Only a key is required. The rows that a ``many`` field lists are
+    rows of their own, so the edit of the row that lists them does not write them."""
+    return [
+        BodyEntry(field.name, field, field.get_label(), field.help, field.key, None)
+        for field in record.fields
+        if field.editable and not (field.many and field.type in records)
+    ]
+
+
+def list_start_entries(
+    workflow: schemas.AppWorkflow | schemas.Workflow, records: dict[str, schemas.Record]
+) -> list[BodyEntry]:
+    """The values of the body of the start of ``workflow``: its inputs, in the order of
+    the file. An input that the call leaves out takes its ``default``. An input named
+    like a field of the record is never required and takes no default, because the row
+    has that field."""
+    fields = records[workflow.record].fields if workflow.record else []
+    field_names = {field.name for field in fields}
+    entries = []
+    for entry in workflow.inputs:
+        declaration = schemas.find_declaration(entry, fields)
+        optional = entry.optional or entry.name in field_names
+        entries.append(
+            BodyEntry(
+                name=entry.name,
+                declaration=declaration,
+                label=entry.label or declaration.get_label(),
+                help=entry.help or declaration.help,
+                is_required=not optional,
+                default=None if entry.name in field_names else entry.default,
+            )
+        )
+    return entries
+
+
+def take_empty_as_none(python_type):
+    """``python_type`` for a value that a body may leave out, which takes an empty text as
+    no value. A form sends an empty text for a value that the person left empty."""
+    return Annotated[
+        python_type | None, pydantic.BeforeValidator(lambda value: None if value == "" else value)
+    ]
+
+
+def get_record_operation(action: str, record: schemas.Record) -> str:
+    """The id of the operation ``action`` (add, edit or remove) of ``record``."""
+    return f"{action}_{models.snake_name(record.name)}"
+
+
+def get_start_operation(workflow: schemas.AppWorkflow | schemas.Workflow) -> str:
+    """The id of the operation that starts ``workflow``."""
+    # A Workflow file has hyphens in its name, and the name of a tool has none.
+    return f"start_{workflow.name.replace('-', '_')}"
 
 
 def declare_add(
@@ -170,11 +222,7 @@ def declare_add(
         python_type = loader.value_type(entry.declaration, records)
         default = ...
         if not entry.is_required:
-            # A form sends an empty text for a value that the person left out.
-            python_type = Annotated[
-                python_type | None,
-                pydantic.BeforeValidator(lambda value: None if value == "" else value),
-            ]
+            python_type = take_empty_as_none(python_type)
             # Pydantic does not convert a default, and the file gives a time as a text.
             default = pydantic.TypeAdapter(python_type).validate_json(json.dumps(entry.default))
         if entry.help:
@@ -237,7 +285,7 @@ def declare_add(
         add,
         methods=["POST"],
         status_code=status.HTTP_201_CREATED,
-        operation_id=f"add_{models.snake_name(record.name)}",
+        operation_id=get_record_operation("add", record),
         tags=["agent"],
     )
 
@@ -246,13 +294,13 @@ def declare_edit(
     router: APIRouter,
     app: type[App],
     record: schemas.Record,
-    editable: list[schemas.Field],
     manifest: schemas.App,
     records: dict[str, schemas.Record],
 ) -> None:
     """Declare on ``router`` the route that edits the ``editable`` fields of a row of
-    ``record``. Each field of the body is optional. A field that the call leaves out
-    keeps its value, and a field given as null becomes empty. A key cannot be empty.
+    ``record``, as ``list_edit_entries`` lists them. Each field of the body is optional.
+    A field that the call leaves out keeps its value, and a field given as null or as an
+    empty text becomes empty. A key cannot be empty.
 
     The edit writes only the fields whose value differs, and then starts the workflows
     that the change starts, as ``list_listeners`` says. The answer names each run that
@@ -260,12 +308,15 @@ def declare_edit(
     edit and the runs are one transaction."""
     module = sys.modules[f"{app.package}.manifest"]
     model = getattr(module, record.name)
+    entries = list_edit_entries(record, records)
     body = {}
-    for field in editable:
-        python_type = loader.value_type(field, records)
-        body[field.name] = (python_type if field.key else python_type | None, None)
+    for entry in entries:
+        python_type = loader.value_type(entry.declaration, records)
+        if not entry.is_required:
+            python_type = take_empty_as_none(python_type)
+        body[entry.name] = (python_type, None)
     body_model = loader.create_model(f"edit_{models.snake_name(record.name)}", body, Edit)
-    declarations = {field.name: field for field in editable}
+    declarations = {entry.name: entry.declaration for entry in entries}
 
     async def edit(row_id: int, values: body_model, session: SessionDep) -> dict:
         existing = await get_row(session, model, record, records, row_id)
@@ -309,7 +360,7 @@ def declare_edit(
         f"/records/{models.snake_name(record.name)}/{{row_id}}/edit",
         edit,
         methods=["POST"],
-        operation_id=f"edit_{models.snake_name(record.name)}",
+        operation_id=get_record_operation("edit", record),
         tags=["agent"],
     )
 
@@ -372,7 +423,7 @@ def declare_remove(
         f"/records/{models.snake_name(record.name)}/{{row_id}}",
         remove,
         methods=["DELETE"],
-        operation_id=f"remove_{models.snake_name(record.name)}",
+        operation_id=get_record_operation("remove", record),
         tags=["agent"],
     )
 
@@ -386,10 +437,8 @@ def declare_start(
     """Declare on ``router`` the route that starts a run of ``started``, the class of
     ``workflow``, on one row of its record when it has one. The text of the tool is the
     ``description`` of a Workflow file, and a workflow of an App file has none. The body
-    holds the inputs of the workflow. An input that the call leaves out takes its
-    ``default``. An input named like a field of the record is never required and takes
-    no default, because the row has that field. The start does not write an input to the
-    row: the run does, in its first checkpoint.
+    holds the inputs of the workflow, as ``list_start_entries`` lists them. The start
+    does not write an input to the row: the run does, in its first checkpoint.
 
     A ``needs`` of the workflow names an input or a field, also through a link, such as
     ``product.profile``. Before the start, Druks reads each one: the input of the call,
@@ -401,26 +450,18 @@ def declare_start(
     # A Workflow file has no table, so the start reads nothing from its module.
     module = sys.modules[started.__module__]
     record = records[workflow.record] if workflow.record else None
-    fields = record.fields if record else []
-    field_names = {field.name for field in fields}
-    declarations = {
-        entry.name: schemas.find_declaration(entry, fields) for entry in workflow.inputs
-    }
+    entries = list_start_entries(workflow, records)
+    declarations = {entry.name: entry.declaration for entry in entries}
     body = {}
-    for entry in workflow.inputs:
-        declaration = declarations[entry.name]
-        python_type = loader.value_type(declaration, records)
+    for entry in entries:
+        python_type = loader.value_type(entry.declaration, records)
         default = ...
-        if entry.name in field_names:
-            python_type, default = python_type | None, None
-        elif entry.optional:
-            python_type = python_type | None
+        if not entry.is_required:
+            python_type = take_empty_as_none(python_type)
             # Pydantic does not convert a default, and the file gives a time as a text.
             default = pydantic.TypeAdapter(python_type).validate_json(json.dumps(entry.default))
-        if entry.help or declaration.help:
-            python_type = Annotated[
-                python_type, pydantic.Field(description=entry.help or declaration.help)
-            ]
+        if entry.help:
+            python_type = Annotated[python_type, pydantic.Field(description=entry.help)]
         body[entry.name] = (python_type, default)
     body_model = loader.create_model(f"start_{workflow.name}", body, loader.ManifestInput)
     # A tool call with no arguments sends no body, so a start that requires no input
@@ -475,8 +516,7 @@ def declare_start(
         start,
         methods=["POST"],
         status_code=status.HTTP_202_ACCEPTED,
-        # A Workflow file has hyphens in its name, and the name of a tool has none.
-        operation_id=f"start_{workflow.name.replace('-', '_')}",
+        operation_id=get_start_operation(workflow),
         tags=["agent"],
     )
 
