@@ -54,6 +54,10 @@ class GitHubAppNotActiveError(DruksError):
         )
 
 
+class GitHubUnavailableError(DruksError):
+    """GitHub answered a read with an error, or did not answer. A later read can work."""
+
+
 class LinearAPIError(DruksError):
     """Raised when Linear's GraphQL endpoint returns a logical error.
 
