@@ -55,8 +55,8 @@ def refuse_a_name_twice(parts: list) -> list:
 
 def make_label(name: str) -> str:
     """The label that Druks shows for ``name`` when the file gives none: ``compared_at``
-    is "Compared at"."""
-    words = name.replace("_", " ")
+    is "Compared at", and the Workflow file ``osv-scan`` is "Osv scan"."""
+    words = name.replace("_", " ").replace("-", " ")
     return words[:1].upper() + words[1:]
 
 
@@ -549,6 +549,8 @@ class Workflow(Manifest):
     # A Workflow file keeps nothing between two starts. The loader reads it like a
     # workflow of an App file that names no record.
     record: ClassVar[None] = None
+    # Only a workflow of an App file has a label. A form of a page reads both alike.
+    label: ClassVar[None] = None
     description: str | None = None
     runs: Runs = Runs()
     needs: list[str] = []

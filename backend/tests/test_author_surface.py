@@ -95,6 +95,7 @@ AUTHOR_SURFACE = {
         "ProgressStep",
         "Quote",
         "RadioField",
+        "RowsField",
         "SecretField",
         "Section",
         "SelectField",
