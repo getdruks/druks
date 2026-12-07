@@ -2991,6 +2991,10 @@ First the check decides what one file can decide by itself:
   [A run in its repository](#a-run-in-its-repository).
 - A record has at most one field with `key: true`. A `key` field has no
   `many`, because a key holds one value.
+- Each entry of `columns` is a field of the record or `status`, once. No
+  column is a `markdown` field. The `columns` of a record that a workflow works
+  on hold its key. See
+  [The home page of an App file](#the-home-page-of-an-app-file).
 - The `name` of a record is letters, digits and underscores, and it starts
   with a letter, such as `PeerRepo`. A record does not take the name of a
   type, such as `text`.
@@ -3813,6 +3817,52 @@ Druks reads the folder only when it starts. After you change a file, run
 `druks init-db` and restart Druks. When the tables do not match a file, Druks
 does not start. See
 [The tables of an App file do not match the file](troubleshooting.md#the-tables-of-an-app-file-do-not-match-the-file).
+
+### The home page of an App file
+
+The home page of an App file has one list for each record that a workflow of
+the file works on, in the order of the file. Each list shows the rows of its
+record, newest movement first, at most 100. A list of a record whose key is a
+sign-in shows only the rows of the person who reads it. The list updates
+while runs move.
+
+`columns` gives the columns of the list and their order. Each is the name of a
+field, or `status`, which shows where the work on the row stands:
+
+```yaml
+records:
+  - name: Peer
+    columns: [repo, status, compared_at]
+    fields:
+      - {name: repo, type: repository, key: true}
+      - {name: comparison, type: markdown}
+      - {name: compared_at, type: time}
+```
+
+With no `columns`, the list shows the key, then each other field in the order
+of the file, then `status`. A `markdown` field has no column, because a cell
+holds one line. A record with no key gets a first column that shows the record
+name and the id of the row, such as "peer 3". Each cell shows its field:
+
+| Field | Cell |
+| --- | --- |
+| `text`, `slug`, `repository`, `choices` | The text. |
+| `number` | The number. |
+| `boolean` | "Yes" or "No". |
+| `time` | The time. |
+| The key | The key, which opens the page of the row. |
+| A record | The key of the linked row. It opens the page of that row when a workflow works on its record. |
+| `many` with a record | The number of rows that the field lists. |
+| `many` with a plain type | The values, joined by commas. |
+
+An empty value is an empty cell. The title of a column is the `label` of its
+field. With no `label`, Druks makes one from the name: it turns each
+underscore into a space and capitalizes the first letter, so `compared_at` is
+"Compared at". The title of a list is the name of its record. The table of an
+`ask` step titles its columns the same way.
+
+When the `python` package of the file declares a page at `/`, that page is the
+home page instead.
 
 ### A row that holds a sign-in
 

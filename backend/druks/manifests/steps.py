@@ -836,7 +836,7 @@ def get_asked(
             ]
             blocks.append(
                 ui.Table(
-                    columns=[ui.TableColumn(field.label or field.name) for field in fields],
+                    columns=[ui.TableColumn(field.get_label()) for field in fields],
                     rows=[
                         ui.TableRow(
                             [
