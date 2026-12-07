@@ -2802,6 +2802,8 @@ async def test_set_up_druks_runs_the_chat_bot_with_the_onboarding_instruction(dr
     onboarding.title, ordinary.title = "My first steps", "Set up Druks"
     for conversation in (onboarding, ordinary):
         await druks_db.refresh(conversation, ["account"])
+    # A card with no key and no grant: an admin set Linear up, and nobody connected it.
+    await connect_service("linear", identity={}, secrets={"webhook_secret": "secret"})
     instruction = await render_prompt(
         ONBOARDING_PROMPT, account=owner, services=service_registry.all()
     )
@@ -2815,8 +2817,9 @@ async def test_set_up_druks_runs_the_chat_bot_with_the_onboarding_instruction(dr
         prompt.replace(INTERNAL_MESSAGES_PROMPT, f"{instruction}\n\n{INTERNAL_MESSAGES_PROMPT}"),
         tools,
     )
-    # The agent names the services of the tools card by these slugs.
-    assert "\n- linear: Linear\n" in instruction
+    # The agent names the services of the tools card by these slugs, and offers only a
+    # service that is set up.
+    assert "\n- linear: Linear (set up)\n" in instruction
 
 
 async def test_a_teammates_set_up_druks_runs_with_the_two_step_instruction(druks_db):
@@ -2877,14 +2880,14 @@ async def test_the_model_card_offers_only_what_gives_the_chat_bot_a_credential(d
 
 
 @pytest.mark.parametrize(
-    ("provider", "row", "title", "page", "start"),
+    ("provider", "row", "title", "controls", "start"),
     [
-        (AnthropicProvider, 0, "Claude", "Open claude.ai again", "Sign in with Claude"),
-        (OpenAiProvider, 1, "ChatGPT", "Open OpenAI", "Sign in with ChatGPT"),
+        (AnthropicProvider, 0, "Claude", ["Cancel"], "Sign in with Claude"),
+        (OpenAiProvider, 1, "ChatGPT", ["Cancel", "Open OpenAI"], "Sign in with ChatGPT"),
     ],
 )
 async def test_the_card_shows_a_sign_in_while_it_waits_and_why_it_ended(
-    druks_db, tmp_path, monkeypatch, provider, row, title, page, start
+    druks_db, tmp_path, monkeypatch, provider, row, title, controls, start
 ):
     device_code = {"device_auth_id": "device-1", "user_code": "ABCD-EFGH", "interval": "5"}
     monkeypatch.setattr(providers, "post_token", AsyncMock(return_value=device_code))
@@ -2910,7 +2913,7 @@ async def test_the_card_shows_a_sign_in_while_it_waits_and_why_it_ended(
         return shown["title"], callouts, [control["label"] for control in shown["controls"]]
 
     waiting_title, _, waiting_controls = get_state(waiting)
-    assert (waiting_title, waiting_controls) == (f"Sign in with {title}", ["Cancel", page])
+    assert (waiting_title, waiting_controls) == (f"Sign in with {title}", controls)
     ended = {"block": "callout", "controls": []}
     assert [get_state(card) for card in (failed, expired, cancelled)] == [
         (
@@ -3176,11 +3179,14 @@ async def test_the_tools_card_offers_continue_once_each_required_service_is_conn
     assert answered["controls"] == []
 
 
-async def test_an_admin_saves_a_setting_on_the_tools_card(druks_db, tmp_path):
+# linear is the default of the tracker, which no admin saved yet.
+@pytest.mark.parametrize("tracker", ["github", "linear"])
+async def test_an_admin_saves_a_setting_on_the_tools_card(druks_db, tmp_path, tracker):
     owner = await Account.get_or_create(druks_db, "owner@example.com")
     onboarding = await Conversation.create_onboarding(druks_db, account_id=owner.id)
     await connect_github(druks_db)
-    card = await show_tools_card(druks_db, onboarding, [GITHUB_SERVICE], [TRACKER_SETTING])
+    setting = {**TRACKER_SETTING, "value": tracker}
+    card = await show_tools_card(druks_db, onboarding, [GITHUB_SERVICE], [setting])
 
     async with asgi_client(header_app(tmp_path)) as client:
         waiting = await read_tools_card(client, owner.username, card.id)
@@ -3206,7 +3212,7 @@ async def test_an_admin_saves_a_setting_on_the_tools_card(druks_db, tmp_path):
 
     assert (another.status_code, response.status_code) == (404, 204), response.text
     assert (row["cells"][0]["text"], row["cells"][0]["description"]) == (
-        "Tracker: github",
+        f"Tracker: {tracker}",
         "A setting of Software Factory.",
     )
     assert [control["label"] for control in waiting["controls"]] == ["Skip the rest"]
@@ -3215,7 +3221,7 @@ async def test_an_admin_saves_a_setting_on_the_tools_card(druks_db, tmp_path):
     ).model_dump(mode="json", by_alias=True)
     assert [control["label"] for control in saved["controls"]] == ["Skip the rest", "Continue"]
     # The settings page of the app reads the same settings.
-    assert (await SoftwareFactory.settings()).tracker == "github"
+    assert (await SoftwareFactory.settings()).tracker == tracker
 
 
 async def test_only_an_admin_in_their_own_session_saves_a_setting(druks_db, tmp_path):

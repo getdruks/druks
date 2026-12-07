@@ -9,7 +9,7 @@ from druks.exceptions import ObjectNotFound
 from druks.harnesses import providers
 from druks.harnesses.config import get_agent_execution, has_credential
 from druks.registry import app_registry, get_app, service_registry
-from druks.user_settings.models import InstallationSettings
+from druks.user_settings.models import InstallationSettings, SettingsOverride
 
 from .models import Conversation, Message
 
@@ -164,7 +164,13 @@ async def tools_card(message_id: str):
         # The card also shows a call that Druks refused, and druks.toml can switch the
         # app off after a reply showed its card.
         if model and task_setting.field in model.model_fields:
-            is_saved = getattr(await app.settings(), task_setting.field) == task_setting.value
+            # The settings also hold a default, which nobody saved.
+            is_saved = (
+                await SettingsOverride.app_setting(
+                    session, app.name, task_setting.field, None, is_secret=False
+                )
+                == task_setting.value
+            )
             if is_saved:
                 state = ui.StatusValue("Saved", tone="success")
             elif account.is_admin:
@@ -292,7 +298,6 @@ async def _get_claude_card(account_id: str, title: str) -> ui.Card:
                     operation="cancel_sign_in",
                     arguments={"provider_id": providers.AnthropicProvider.id},
                 ),
-                ui.Link("Open claude.ai again", url=sign_in["page"]),
             ],
         )
     return ui.Card(

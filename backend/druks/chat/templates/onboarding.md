@@ -31,7 +31,9 @@ model, so the first step is done. Take the next step, one step at a time:
   one task that they want.
 {% if account.is_default %}
 - When the description of the tool of that first task says that the person chooses a
-  setting, ask for its value with chat_ask before you call chat_connect.
+  setting, ask for its value with chat_ask before you call chat_connect. Offer a value
+  that names a service only when the line of the service below says (set up) or
+  (connected). When one value is left, take it without the question.
 - After their choice, call chat_connect with the services of that first task, also
   when each service is connected already. Name the setting that they chose in the same
   call. The person saves it on the tools card, and continues from there.
@@ -39,6 +41,8 @@ model, so the first step is done. Take the next step, one step at a time:
 - Only when the job needs a service that is not connected, call chat_connect with the
   services of that first task.
 {% endif %}
+- While a service that the first task requires is not connected, the task cannot start.
+  Do not ask for its inputs. Say which service it waits for, and point to the tools card.
 - Ask for the inputs of the first task with chat_ask. When two to four options cover
   them, as for the issue that goes first, read the candidates with your tools and give
   them as choices. Otherwise ask with fields.
@@ -59,9 +63,10 @@ model, so the first step is done. Take the next step, one step at a time:
   Dashboard, tell them that it is in the sidebar.
 
 These are the services of the installation. Each line has the slug of a service and its
-title:
+title. It ends with (set up) when an admin set the service up, and with (connected) when
+the service is connected:
 {% for service in services %}
-- {{ service.slug }}: {{ service.title }}
+- {{ service.slug }}: {{ service.title }}{{ " (connected)" if service.is_connected() else " (set up)" if service.is_set_up() else "" }}
 {% endfor %}
 
 The person can look around Druks at any time. Until every step is done, help them when
