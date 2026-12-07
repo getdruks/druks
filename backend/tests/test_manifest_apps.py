@@ -11,7 +11,7 @@ from typing import Any
 
 import httpx
 import pytest
-from druks import cli, signals
+from druks import cli, signals, ui
 from druks.accounts.context import current_account_id
 from druks.accounts.dependencies import current_account
 from druks.accounts.enums import Role
@@ -3088,3 +3088,311 @@ async def test_a_peer_added_with_its_product_shows_among_the_peers_of_the_produc
         select(table.c["_product_id"]).where(table.c.id == peer.json()["id"])
     )
     assert owner == product.json()["id"]
+
+
+PAGE_RECORDS = """
+records:
+  - name: Peer
+    fields:
+      - {name: repo, type: repository, key: true}
+      - {name: title, type: text, editable: true}
+      - {name: profile, type: markdown}
+      - {name: score, type: number, editable: true}
+      - {name: product, type: Product, editable: true}
+      - {name: tags, type: text, many: true, editable: true}
+      - {name: features, type: Feature, many: true}
+  - name: Product
+    fields:
+      - {name: name, type: slug, key: true}
+  - name: Feature
+    fields:
+      - {name: title, type: text, key: true}
+      - {name: size, type: number}
+workflows:
+  - name: compare_peer
+    record: Peer
+    label: Compare again
+    runs:
+      onDemand: true
+    inputs:
+      - {name: depth, type: number, optional: true, default: 2}
+      - {name: score}
+    steps:
+      - {name: compare, run: "true"}
+  - name: watch_peer
+    record: Peer
+    steps:
+      - {name: watch, run: "true"}
+  - name: watch_product
+    record: Product
+    steps:
+      - {name: watch, run: "true"}
+"""
+
+
+def read_row_page(page):
+    """The parts of the page of a row: its live section by kind of block, and each form
+    by its title."""
+    [section, *rest] = page["blocks"]
+    live = {}
+    for block in section["blocks"]:
+        live.setdefault(block["block"], []).append(block)
+    forms = {block["title"]: block for block in rest if block["block"] == "form"}
+    return section, live, forms
+
+
+def read_cells(table):
+    """Each row of ``table`` as its cells, a cell as its text, number or time, and the
+    link of a cell with its address or its subject."""
+    rows = []
+    for row in table["rows"]:
+        cells = []
+        for cell in row["cells"]:
+            shown = cell.get("text", cell.get("number", cell.get("when", cell["value"])))
+            if cell.get("link"):
+                shown = (shown, cell["link"]["url"] or cell["link"]["subject"]["subjectId"])
+            cells.append(shown)
+        rows.append(cells)
+    return rows
+
+
+async def test_the_page_of_a_row_shows_its_fields_its_lists_and_its_forms(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "row_page", PAGE_RECORDS)
+    product = await add_row(druks_db, records.Product, {"name": "druks"})
+    peer = await add_row(
+        druks_db,
+        records.Peer,
+        {
+            "repo": "getdruks/druks",
+            "title": "Druks",
+            "profile": "# Druks",
+            "score": 12,
+            "product": product,
+            "tags": ["fast", "small"],
+        },
+    )
+    await add_row(druks_db, records.Feature, {"title": "Runs", "size": 3, "_peer_id": peer})
+    await add_row(druks_db, records.Feature, {"title": "Pages", "_peer_id": peer})
+
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get(f"/api/row_page/pages/peer/{peer}")).json()
+
+    section, live, forms = read_row_page(page)
+    assert (page["title"], page["description"]) == ("getdruks/druks", "Peer")
+    [remove] = page["controls"]
+    assert (remove["operation"], remove["arguments"], remove["tone"], remove["link"]["url"]) == (
+        "remove_peer",
+        {"row_id": str(peer)},
+        "danger",
+        "/row_page",
+    )
+    assert remove["confirm"] == "Remove getdruks/druks? Its runs that are still going stop."
+    assert (section["name"], section["follows"]) == (
+        "row",
+        {"subjectType": "peer", "subjectId": str(peer)},
+    )
+    [facts] = live["facts"]
+    assert [
+        (fact["label"], fact["value"].get("text", fact["value"].get("number")))
+        for fact in facts["facts"]
+    ] == [
+        ("Status", None),
+        ("Repo", "getdruks/druks"),
+        ("Title", "Druks"),
+        ("Score", 12),
+        ("Product", "druks"),
+        ("Tags", "fast, small"),
+    ]
+    assert facts["facts"][0]["value"]["value"] == "subject_status"
+    assert facts["facts"][4]["value"]["link"]["subject"]["subjectId"] == str(product)
+    [card] = live["card"]
+    assert (card["title"], card["blocks"][0]["text"]) == ("Profile", "# Druks")
+    assert len(live["gate_controls"]) == 1
+    features, runs = live["table"]
+    # A Feature is no subject, so its key opens no page and it has no status.
+    assert (features["title"], [column["label"] for column in features["columns"]]) == (
+        "Features",
+        ["Title", "Size"],
+    )
+    assert read_cells(features) == [["Runs", 3], ["Pages", ""]]
+    assert (runs["title"], read_cells(runs), runs["empty"]["title"]) == (
+        "Runs",
+        [],
+        "No runs yet.",
+    )
+    edit = forms["Edit Peer"]
+    assert (edit["action"]["operation"], edit["action"]["arguments"]) == (
+        "edit_peer",
+        {"row_id": str(peer)},
+    )
+    assert [(field["name"], field["value"]) for field in edit["fields"]] == [
+        ("title", "Druks"),
+        ("score", 12),
+        ("product", "druks"),
+        ("tags", "fast\nsmall"),
+    ]
+    start = forms["Compare peer"]
+    assert (start["action"]["label"], start["action"]["operation"]) == (
+        "Compare again",
+        "start_compare_peer",
+    )
+    assert [
+        (field["name"], field["value"], field["isRequired"], field["helpText"])
+        for field in start["fields"]
+    ] == [
+        ("depth", 2, False, ""),
+        ("score", None, False, "Leave it empty to keep the value of this row."),
+    ]
+    assert set(forms) == {"Edit Peer", "Compare peer"}
+
+
+async def test_a_form_of_the_page_of_a_row_sends_an_empty_value_as_no_value(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "row_empty", PAGE_RECORDS)
+    peer = await add_row(druks_db, records.Peer, {"repo": "getdruks/druks", "score": 12})
+
+    async with asgi_client(mount_app_files()) as client:
+        edited = await client.post(
+            f"/api/row_empty/actions/records/peer/{peer}/edit", json={"score": ""}
+        )
+        started = await client.post(
+            f"/api/row_empty/actions/records/peer/{peer}/workflows/compare_peer/start",
+            json={"score": "", "depth": ""},
+        )
+        keyless = await client.post(
+            f"/api/row_empty/actions/records/peer/{peer}/edit", json={"repo": ""}
+        )
+
+    assert edited.status_code == 200
+    table = records.Peer.__table__
+    assert await druks_db.scalar(select(table.c.score).where(table.c.id == peer)) is None
+    assert started.status_code == 202
+    assert keyless.status_code == 422
+
+
+async def test_the_page_of_a_row_lists_its_latest_ten_runs_and_its_question(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "row_runs", PAGE_RECORDS)
+    peer_id = await add_row(druks_db, records.Peer, {"repo": "getdruks/druks"})
+    peer = await druks_db.get(records.Peer, peer_id)
+    for _ in range(10):
+        await seed_run(druks_db, kind="row_runs.watch_peer", subject=peer, state="finished")
+    parked = await seed_run(
+        druks_db,
+        kind="row_runs.compare_peer",
+        subject=peer,
+        state="parked",
+        input_gate="ask",
+        input_request={"presentation": "in_app", "controls": ["approve"], "questions": []},
+    )
+
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get(f"/api/row_runs/pages/peer/{peer_id}")).json()
+
+    _, live, _ = read_row_page(page)
+    runs = live["table"][-1]
+    rows = read_cells(runs)
+    assert len(rows) == 10
+    assert rows[0][:2] == [("Compare peer", f"/runs/{parked.id}"), "parked"]
+    assert rows[1][0][0] == "Watch peer"
+    assert live["gate_controls"][0]["status"]["gate"]
+
+
+async def test_the_page_of_a_row_with_the_sign_in_of_another_person_is_empty(
+    manifests, declared_services, druks_db
+):
+    ana, bo, row = await add_mailbox(manifests, druks_db, "mail_row_page")
+
+    async with call_as(ana) as client:
+        own = (await client.get(f"/api/mail_row_page/pages/mailbox/{row.id}")).json()
+    async with call_as(bo) as client:
+        page = (await client.get(f"/api/mail_row_page/pages/mailbox/{row.id}")).json()
+
+    _, _, forms = read_row_page(own)
+    assert own["title"] == "Ana@Example.com"
+    [field] = forms["Edit Mailbox"]["fields"]
+    assert (field["name"], forms["Sort mail"]["action"]["label"]) == ("label", "Start sort mail")
+    assert page["title"] == f"No Mailbox with id {row.id}"
+    assert page["blocks"][0]["block"] == "empty_state"
+
+
+async def test_the_edit_form_of_a_row_starts_on_its_sign_in(manifests, declared_services, druks_db):
+    editable = MAILBOXES.replace("key: true}", "key: true, editable: true}")
+    await load_records(manifests, druks_db, "mail_edit_form", editable)
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    await sign_in_to_gmail(druks_db, ana, "Ana@Example.com")
+
+    async with call_as(ana) as client:
+        added = await client.post(
+            "/api/mail_edit_form/actions/records/mailbox/add", json={"account": "ana@example.com"}
+        )
+        page = (await client.get(f"/api/mail_edit_form/pages/mailbox/{added.json()['id']}")).json()
+
+    _, _, forms = read_row_page(page)
+    account = forms["Edit Mailbox"]["fields"][0]
+    assert (account["name"], account["value"], account["field"]) == (
+        "account",
+        "Ana@Example.com",
+        "select",
+    )
+
+
+async def test_the_key_of_a_row_on_the_home_page_opens_the_page_of_the_row(
+    manifests, declared_services, druks_db
+):
+    await load_records(manifests, druks_db, "row_links", PAGE_RECORDS)
+    app = get_app("row_links")
+
+    pages = {page.name: page for page in app.pages()}
+    link = ui.Link("Druks", subject=ui.Follows(subject_type="peer", subject_id="7"))
+
+    assert {name: page.route for name, page in pages.items()} == {
+        "peer": "/peer/{row_id}",
+        "product": "/product/{row_id}",
+    }
+    assert link.get_address(app.name, app.pages()) == "/row_links/peer/7"
+    assert app.pages() == list(pages.values())
+
+
+async def test_a_page_of_the_python_package_for_a_record_replaces_the_page_of_its_rows(
+    manifests, tmp_path, monkeypatch
+):
+    package = tmp_path / "plan_pages_code"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "pages.py").write_text(
+        textwrap.dedent(
+            """
+            from druks import ui
+
+            from plan_pages_code.manifest import Plan
+
+
+            @ui.page("/plans/{plan_id}", subject=Plan)
+            async def plan_detail(plan_id: int):
+                return ui.Page("Plan")
+            """
+        )
+    )
+    monkeypatch.syspath_prepend(tmp_path)
+    (manifests / "plans.yaml").write_text(
+        PYTHON_APP_FILE.replace("vendor_review", "plan_pages")
+        + "workflows:\n  - {name: check, record: Plan, steps: [{name: check, run: 'true'}]}\n"
+        + "python: plan_pages_code\n"
+    )
+    loader.load_installed_apps()
+
+    try:
+        app = get_app("plan_pages")
+        pages = app.pages()
+        again = app.pages()
+    finally:
+        for name in [name for name in sys.modules if name.startswith("plan_pages_code")]:
+            del sys.modules[name]
+
+    assert [page.name for page in pages] == ["plan_detail"]
+    assert again == pages
