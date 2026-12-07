@@ -290,13 +290,13 @@ async def _get_claude_card(account_id: str, title: str) -> ui.Card:
                     action=ui.Action(
                         label="Connect", operation="finish_claude_sign_in", tone="primary"
                     ),
-                ),
-            ],
-            controls=[
-                ui.Action(
-                    label="Cancel",
-                    operation="cancel_sign_in",
-                    arguments={"provider_id": providers.AnthropicProvider.id},
+                    extra_actions=[
+                        ui.Action(
+                            label="Cancel",
+                            operation="cancel_sign_in",
+                            arguments={"provider_id": providers.AnthropicProvider.id},
+                        )
+                    ],
                 ),
             ],
         )
