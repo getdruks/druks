@@ -1403,6 +1403,17 @@ async def test_a_page_of_the_python_package_reads_a_record_of_the_app_file(pytho
     assert (await page.function()).description == "Each row of vendor_review_plan."
 
 
+async def test_the_page_of_the_python_package_at_its_root_is_the_home_page_of_the_app(
+    python_app,
+):
+    loader.load_installed_apps()
+
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get("/api/vendor_review/pages")).json()
+
+    assert page["description"] == "Each row of vendor_review_plan."
+
+
 def test_a_workflow_of_the_python_package_belongs_to_the_app_of_the_file(python_app):
     loader.load_installed_apps()
 
@@ -1975,6 +1986,173 @@ async def test_only_the_owner_reads_the_page_of_a_row_with_a_sign_in(
     assert (page.status_code, page.json()["detail"]) == (
         404,
         f"Druks has no mailbox '{row.id}'. Open a mailbox that the board lists.",
+    )
+
+
+HOME_RECORDS = (
+    RECORDS.replace("name: due", "name: compared_at")
+    + """
+  - name: watch_product
+    record: Product
+    steps:
+      - {name: watch, run: "true"}
+"""
+)
+
+
+def read_table(page, record):
+    """The headers of the table of ``record`` on ``page``, and each row as its cells. A
+    cell is its text, number or time, and a cell that links a row is that text with the
+    subject type and the id of the row."""
+    [table] = next(section for section in page["blocks"] if section["name"] == record)["blocks"]
+    rows = []
+    for row in table["rows"]:
+        cells = []
+        for cell in row["cells"]:
+            shown = cell.get("text", cell.get("number", cell.get("when", cell["value"])))
+            if cell.get("link"):
+                subject = cell["link"]["subject"]
+                shown = (shown, subject["subjectType"], subject["subjectId"])
+            cells.append(shown)
+        rows.append(cells)
+    return [column["label"] for column in table["columns"]], rows
+
+
+async def test_the_home_page_of_an_app_file_lists_each_field_of_a_row_in_its_cell(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "home_cells", HOME_RECORDS)
+    product = await add_row(druks_db, records.Product, {"name": "druks"})
+    peer = await add_row(
+        druks_db,
+        records.Peer,
+        {
+            "repo": "getdruks/druks",
+            "title": "Druks",
+            "handle": "druks",
+            "stage": "new",
+            "score": 12,
+            "active": False,
+            "compared_at": datetime(2026, 12, 7, tzinfo=UTC),
+            "product": product,
+            "tags": ["fast", "small"],
+        },
+    )
+    await add_row(druks_db, records.Feature, {"title": "Pages", "_peer_id": peer})
+    await add_row(druks_db, records.Feature, {"title": "Runs", "_peer_id": peer})
+    empty = await add_row(druks_db, records.Peer, {"repo": "getdruks/empty"})
+
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get("/api/home_cells/pages")).json()
+
+    headers, rows = read_table(page, "peer")
+    assert headers == [
+        "Repo",
+        "Title",
+        "Handle",
+        "Stage",
+        "Score",
+        "Active",
+        "Compared at",
+        "Product",
+        "Tags",
+        "Features",
+        "Status",
+    ]
+    assert rows == [
+        [("getdruks/empty", "peer", str(empty)), *[""] * 8, 0, "subject_status"],
+        [
+            ("getdruks/druks", "peer", str(peer)),
+            "Druks",
+            "druks",
+            "new",
+            12,
+            "No",
+            "2026-12-07T00:00:00Z",
+            ("druks", "product", str(product)),
+            "fast, small",
+            2,
+            "subject_status",
+        ],
+    ]
+    assert read_table(page, "product") == (
+        ["Name", "Features", "Status"],
+        [[("druks", "product", str(product)), 0, "subject_status"]],
+    )
+
+
+async def test_the_columns_of_a_record_give_the_columns_of_its_list_in_their_order(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(
+        manifests,
+        druks_db,
+        "home_columns",
+        HOME_RECORDS.replace(
+            "  - name: Peer\n", "  - name: Peer\n    columns: [score, status, repo]\n"
+        ),
+    )
+    peer = await add_row(druks_db, records.Peer, {"repo": "getdruks/druks", "score": 1.5})
+
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get("/api/home_columns/pages")).json()
+
+    assert read_table(page, "peer") == (
+        ["Score", "Status", "Repo"],
+        [[1.5, "subject_status", ("getdruks/druks", "peer", str(peer))]],
+    )
+
+
+async def test_a_row_with_no_key_shows_its_record_and_id_and_links_to_its_page(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(
+        manifests,
+        druks_db,
+        "home_memos",
+        """
+records:
+  - name: Memo
+    columns: [body]
+    fields:
+      - {name: body, type: text}
+workflows:
+  - name: tidy
+    record: Memo
+    steps:
+      - {name: tidy, run: "true"}
+""",
+    )
+    memo = await add_row(druks_db, records.Memo, {"body": "Ship it"})
+
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get("/api/home_memos/pages")).json()
+
+    assert read_table(page, "memo") == (
+        ["Memo", "Body"],
+        [[(f"memo {memo}", "memo", str(memo)), "Ship it"]],
+    )
+
+
+async def test_the_home_page_lists_a_row_with_a_sign_in_only_for_its_owner(
+    manifests, declared_services, druks_db
+):
+    ana, bo, row = await add_mailbox(manifests, druks_db, "mail_home")
+
+    async with call_as(ana) as client:
+        own = (await client.get("/api/mail_home/pages")).json()
+    async with call_as(bo) as client:
+        other = (await client.get("/api/mail_home/pages")).json()
+
+    assert read_table(own, "mailbox") == (
+        ["Account", "Label", "Status"],
+        [[("Ana@Example.com", "mailbox", str(row.id)), "", "subject_status"]],
+    )
+    assert read_table(other, "mailbox") == (["Account", "Label", "Status"], [])
+    [section] = other["blocks"]
+    assert (section["title"], section["blocks"][0]["empty"]["title"]) == (
+        "Mailbox",
+        "No Mailbox yet.",
     )
 
 
