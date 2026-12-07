@@ -1755,7 +1755,8 @@ async def test_an_add_refuses_a_link_whose_key_names_no_row(manifests, declared_
     assert refused.json()["detail"] == (
         "'shelf' gives the key 'b2', and it names no row of 'Shelf'. Give the key of one row."
     )
-    assert empty.status_code == 422
+    # The shelf is an input that is not required, so an empty text is no shelf.
+    assert empty.status_code == 201
 
 
 # Pydantic warns when it writes a default that it did not convert.
@@ -2004,7 +2005,7 @@ def read_table(page, record):
     """The headers of the table of ``record`` on ``page``, and each row as its cells. A
     cell is its text, number or time, and a cell that links a row is that text with the
     subject type and the id of the row."""
-    [table] = next(section for section in page["blocks"] if section["name"] == record)["blocks"]
+    table = next(section for section in page["blocks"] if section["name"] == record)["blocks"][0]
     rows = []
     for row in table["rows"]:
         cells = []
@@ -2132,6 +2133,186 @@ workflows:
         ["Memo", "Body"],
         [[(f"memo {memo}", "memo", str(memo)), "Ship it"]],
     )
+
+
+ADD_FORM = RECORDS.replace(
+    "      - name: score\n        type: number\n",
+    "      - name: score\n        type: number\n        minimum: 0\n        maximum: 10\n",
+).replace(
+    """  - name: compare_peer
+    record: Peer
+""",
+    """  - name: compare_peer
+    record: Peer
+    runs:
+      onRecordAdd: true
+    inputs:
+      - {name: title, optional: true, help: The name that people know.}
+      - {name: profile, optional: true}
+      - {name: handle, optional: true}
+      - {name: stage, optional: true, default: known}
+      - {name: score, optional: true}
+      - {name: active, optional: true}
+      - {name: due, optional: true, default: "2026-12-07T09:30:00"}
+      - {name: product, optional: true}
+      - {name: tags, optional: true}
+      - {name: features, optional: true}
+      - {name: sizes, type: number, many: true, optional: true}
+      - {name: note, type: text, label: Note to the agent}
+""",
+)
+
+
+def read_form(page, record):
+    """The form under the list of ``record`` on ``page``, or None."""
+    blocks = next(section for section in page["blocks"] if section["name"] == record)["blocks"]
+    return next((block for block in blocks if block["block"] == "form"), None)
+
+
+async def test_the_add_form_of_a_record_gives_each_value_of_its_add_the_field_of_its_type(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "add_form", ADD_FORM)
+    await add_row(druks_db, records.Product, {"name": "druks"})
+
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get("/api/add_form/pages")).json()
+
+    form = read_form(page, "peer")
+    fields = {field["name"]: field for field in form["fields"]}
+    assert (form["title"], form["action"]["operation"]) == ("Add Peer", "add_peer")
+    # The list of features holds rows, and an add makes one row.
+    assert [(field["field"], field["name"]) for field in form["fields"]] == [
+        ("text", "repo"),
+        ("text", "title"),
+        ("text_area", "profile"),
+        ("text", "handle"),
+        ("select", "stage"),
+        ("number", "score"),
+        ("checkbox", "active"),
+        ("date_time", "due"),
+        ("select", "product"),
+        ("text_area", "tags"),
+        ("text_area", "sizes"),
+        ("text", "note"),
+    ]
+    assert (fields["repo"]["placeholder"], fields["repo"]["isRequired"]) == ("owner/name", True)
+    assert (fields["title"]["label"], fields["title"]["helpText"]) == (
+        "Title",
+        "The name that people know.",
+    )
+    assert (fields["title"]["isRequired"], fields["profile"]["isMarkdown"]) == (False, True)
+    assert (
+        [option["value"] for option in fields["stage"]["options"]],
+        fields["stage"]["value"],
+    ) == (
+        ["new", "known"],
+        "known",
+    )
+    assert (fields["score"]["minimum"], fields["score"]["maximum"]) == (0, 10)
+    assert fields["due"]["value"] == "2026-12-07T09:30:00Z"
+    assert [option["value"] for option in fields["product"]["options"]] == ["druks"]
+    assert (fields["tags"]["isList"], fields["sizes"]["isList"]) == (True, True)
+    assert (fields["note"]["label"], fields["note"]["isRequired"]) == ("Note to the agent", True)
+
+
+async def test_a_row_sent_as_the_add_form_sends_it_shows_in_the_list(
+    manifests, declared_services, druks_db, github
+):
+    records = await load_records(manifests, druks_db, "add_form_post", ADD_FORM)
+    await add_row(druks_db, records.Product, {"name": "druks"})
+    # The shell sends an empty text for each text field left empty, a time in UTC, and a
+    # list field as its lines, numbers too.
+    sent = {
+        "repo": "acme/site",
+        "title": "",
+        "profile": "",
+        "handle": "",
+        "stage": "",
+        "score": None,
+        "active": True,
+        "due": "2026-12-07T04:00:00.000Z",
+        "product": "druks",
+        "tags": ["fast", "small"],
+        "sizes": ["3", "4"],
+        "note": "Look at the docs.",
+    }
+
+    async with asgi_client(mount_app_files()) as client:
+        added = await client.post("/api/add_form_post/actions/records/peer/add", json=sent)
+        page = (await client.get("/api/add_form_post/pages")).json()
+
+    _, [row] = read_table(page, "peer")
+    assert added.status_code == 201
+    assert row[:9] == [
+        ("acme/site", "peer", str(added.json()["id"])),
+        "",
+        "",
+        "",
+        "",
+        "Yes",
+        "2026-12-07T04:00:00Z",
+        "druks",
+        "fast, small",
+    ]
+
+
+NO_FORMS = """
+records:
+  - name: Ping
+    fields:
+      - {name: host, type: slug, key: true}
+    saves:
+      onEvent:
+        pinger.pinged: {}
+  - name: Inbox
+    fields:
+      - {name: account, type: gmail, key: true}
+  - name: Note
+    fields:
+      - {name: title, type: slug, key: true}
+  - name: Brief
+    fields:
+      - {name: topic, type: slug, key: true}
+workflows:
+  - name: answer_ping
+    record: Ping
+    steps:
+      - {name: answer, run: "true"}
+  - name: sort_inbox
+    record: Inbox
+    steps:
+      - {name: sort, run: "true"}
+  - name: file_note
+    record: Note
+    runs:
+      onRecordAdd: true
+    inputs:
+      - {name: mailbox, type: gmail}
+    steps:
+      - {name: file, run: "true"}
+  - name: write_brief
+    record: Brief
+    runs:
+      onRecordAdd: true
+    inputs:
+      - name: sources
+        fields:
+          - {name: url, type: text}
+    steps:
+      - {name: write, run: "true"}
+"""
+
+
+async def test_a_record_whose_add_the_form_cannot_give_whole_has_no_add_form(
+    manifests, declared_services, druks_db, pinger
+):
+    await load_records(manifests, druks_db, "no_forms", NO_FORMS)
+
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get("/api/no_forms/pages")).json()
+
+    assert [read_form(page, record) for record in ["ping", "inbox", "note", "brief"]] == [None] * 4
 
 
 async def test_the_home_page_lists_a_row_with_a_sign_in_only_for_its_owner(

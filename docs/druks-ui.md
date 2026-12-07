@@ -61,7 +61,7 @@ TableColumn  TableRow  List
 TextValue  NumberValue  StatusValue        values
 SubjectStatus  TimeValue  ControlsValue
 Option  TextField  TextAreaField           fields
-NumberField  SelectField  MultiSelectField
+NumberField  DateTimeField  SelectField  MultiSelectField
 RadioField  CheckboxField  UploadField  MultiUploadField
 SecretField
 Block  Value  Field                        the three unions
@@ -837,7 +837,9 @@ Slack shows each field as the input that a [form of a chat agent](chat.md#forms)
 shows. A `TextField`, a `TextAreaField`, and a `NumberField` show as a text input.
 A `SelectField` shows as a select. A `MultiSelectField` shows as a select of
 several options. A `RadioField` shows as radio buttons. A `CheckboxField` shows
-as a checkbox.
+as a checkbox. Slack has no input for a `DateTimeField` or for a `TextAreaField`
+with `is_list`. A page form with one of them goes to Slack as its text, with
+no input.
 
 An input shows the label of its field, the placeholder, the help text, whether
 the field is optional, and its value at the start. In Slack, a required `SelectField`
@@ -1117,8 +1119,8 @@ Value = Annotated[
 ]
 
 Field = Annotated[
-    TextField | TextAreaField | NumberField | SelectField | MultiSelectField
-    | RadioField | CheckboxField | UploadField | MultiUploadField | SecretField,
+    TextField | TextAreaField | NumberField | DateTimeField | SelectField
+    | MultiSelectField | RadioField | CheckboxField | UploadField | MultiUploadField | SecretField,
     Discriminator("field"),
 ]
 ```
@@ -2107,15 +2109,22 @@ class TextAreaField:
     is_required: bool = False
     rows: int = 4
     is_markdown: bool = False
+    is_list: bool = False
 ```
 
 ```json
-{"field": "text_area", "name": "body", "label": "Note", "value": "", "placeholder": "", "helpText": "", "isRequired": false, "rows": 4, "isMarkdown": false}
+{"field": "text_area", "name": "body", "label": "Note", "value": "", "placeholder": "", "helpText": "", "isRequired": false, "rows": 4, "isMarkdown": false, "isList": false}
 ```
 
 `is_markdown=True` keeps the value as markdown source. The shell renders
 formatted text in place. A selection toolbar applies marks, headings, lists, and
 links. Submit sends markdown. Read-only `Markdown` blocks use the GFM renderer.
+
+`is_list=True` takes one value on each line. The shell sends the lines as a list
+of text, each trimmed, with no blank line. A `value` gives the starting lines,
+joined by a newline. An operation that takes a list of numbers receives text,
+such as `["3", "4"]`. A Pydantic model in lax mode, the default, reads them as
+numbers.
 
 ### NumberField
 
@@ -2135,6 +2144,26 @@ class NumberField:
 ```json
 {"field": "number", "name": "budget", "label": "Budget", "value": null, "minimum": 0.0, "maximum": 100.0, "step": 1.0, "helpText": "", "isRequired": false}
 ```
+
+### DateTimeField
+
+```python
+class DateTimeField:
+    field: Literal["date_time"] = "date_time"
+    name: str
+    label: str
+    value: datetime | None = None
+    help_text: str = ""
+    is_required: bool = False
+```
+
+```json
+{"field": "date_time", "name": "due", "label": "Due", "value": "2026-12-07T09:30:00Z", "helpText": "", "isRequired": false}
+```
+
+The operator picks a date and a time in the time zone of their preferences. The
+shell sends that time in UTC, as ISO text such as `"2026-12-07T04:00:00.000Z"`,
+or `null` when the field is empty. A `value` shows in the same time zone.
 
 ### SelectField
 
