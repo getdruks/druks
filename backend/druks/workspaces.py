@@ -276,8 +276,21 @@ class RepoWorkspace(Workspace):
     def repo_path(self) -> str:
         return get_repo_root(self.host.ssh_username)
 
+    @property
+    def repo(self) -> str:
+        return self.subject.repo
+
+    @property
+    def ref(self) -> str | None:
+        return self.subject.ref
+
+    @property
+    def commit(self) -> str | None:
+        # The commit that the clone moves the default branch to. None follows ``ref``.
+        return None
+
     async def clone(self) -> None:
-        repo, ref = self.subject.repo, self.subject.ref
+        repo, ref = self.repo, self.ref
         logger.info("cloning %s at %s into %s", repo, ref or "the default branch", self.repo_path)
         ensure = functools.partial(
             checkout.ensure,
@@ -285,6 +298,7 @@ class RepoWorkspace(Workspace):
             repo_url=f"https://github.com/{repo}",
             ref=ref,
             target_path=self.repo_path,
+            commit=self.commit,
         )
         try:
             await ensure()
