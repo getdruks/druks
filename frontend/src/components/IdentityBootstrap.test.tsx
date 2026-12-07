@@ -33,6 +33,7 @@ function identity(overrides: Partial<Identity> = {}): Identity {
     account: { id: 'a1', username: 'me@example.com', isDefault: true, role: 'admin' },
     onboardingConversationId: null,
     onboardingStepsDone: null,
+    onboardedAt: null,
     ...overrides,
   }
 }

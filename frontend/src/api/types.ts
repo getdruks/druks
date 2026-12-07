@@ -761,9 +761,11 @@ export interface AgentSchedule {
 export interface Identity {
   authMode: 'none' | 'header' | 'jwt'
   account: Account
-  /** Both null for an account that Druks did not enroll at a first visit or sign-in. */
+  /** All null for an account that Druks did not enroll at a first visit or sign-in. */
   onboardingConversationId: string | null
   onboardingStepsDone: number | null
+  /** When the person finished the step that Set up Druks requires: a model for their chats. */
+  onboardedAt: string | null
 }
 
 /** connectionId is the opaque id of this connect attempt. The client sends it back.

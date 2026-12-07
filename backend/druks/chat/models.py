@@ -634,6 +634,15 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
             transcript=transcript,
         )
         session.add(message)
+        # The message box of Set up Druks opens only when a model runs the person's chats,
+        # and Druks writes the model message then. So either message ends the step that
+        # Set up Druks requires.
+        if (
+            self.kind == ConversationKind.ONBOARDING
+            and role == MessageRole.USER
+            and not self.account.onboarded_at
+        ):
+            self.account.onboarded_at = Base.utc_now()
         await session.flush()
         return message
 

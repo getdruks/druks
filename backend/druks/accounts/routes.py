@@ -31,6 +31,7 @@ async def get_identity(
         account=AccountResponse.model_validate(account),
         onboarding_conversation_id=onboarding_conversation_id,
         onboarding_steps_done=onboarding_steps_done,
+        onboarded_at=account.onboarded_at,
     )
 
 

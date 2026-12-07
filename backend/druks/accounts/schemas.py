@@ -20,10 +20,12 @@ class IdentityResponse(Schema):
     # resolved to.
     auth_mode: str
     account: AccountResponse
-    # The account's Set up Druks, and how many of its steps are done. Both are null for
-    # an account that Druks did not enroll at a first visit or sign-in.
+    # The account's Set up Druks, how many of its steps are done, and when the person
+    # finished the step that it requires. All are null for an account that Druks did not
+    # enroll at a first visit or sign-in.
     onboarding_conversation_id: str | None
     onboarding_steps_done: int | None
+    onboarded_at: datetime | None
 
 
 class PatResponse(Schema):
