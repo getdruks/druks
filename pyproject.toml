@@ -1,6 +1,6 @@
 [project]
 name = "druks"
-version = "0.13.0"
+version = "0.14.0"
 description = "Event-driven AI agents on your own server."
 readme = "README.md"
 license = "FSL-1.1-ALv2"
