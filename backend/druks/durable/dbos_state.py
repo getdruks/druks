@@ -110,6 +110,9 @@ def latest_invocations(schedule_names: list[str], limit: int) -> sa.Select:
             sa.func.jsonb_array_length(tick["started"]).label("started"),
             sa.func.jsonb_array_length(tick["not_started"]).label("not_started"),
             sa.case((ranked.c.position == 1, tick["not_started"])).label("not_started_rows"),
+            # A tick from before the commit check has neither list, so both are null.
+            sa.func.jsonb_array_length(tick["unchanged"]).label("unchanged"),
+            sa.case((ranked.c.position == 1, tick["unread"])).label("unread_rows"),
         )
         .where(ranked.c.position <= limit)
         .order_by(ranked.c.schedule_name, ranked.c.position)
