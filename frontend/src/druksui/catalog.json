@@ -461,7 +461,28 @@
           "helpText": "",
           "isRequired": false,
           "rows": 4,
-          "isMarkdown": false
+          "isMarkdown": false,
+          "isList": false
+        },
+        {
+          "field": "text_area",
+          "name": "tags",
+          "label": "Tags",
+          "value": "fast\nsmall",
+          "placeholder": "",
+          "helpText": "One tag on each line.",
+          "isRequired": false,
+          "rows": 4,
+          "isMarkdown": false,
+          "isList": true
+        },
+        {
+          "field": "date_time",
+          "name": "due",
+          "label": "Due",
+          "value": "2026-12-07T09:30:00Z",
+          "helpText": "",
+          "isRequired": false
         },
         {
           "field": "number",

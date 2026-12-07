@@ -468,6 +468,7 @@ export type Field =
       placeholder: string
       rows: number
       isMarkdown?: boolean
+      isList?: boolean
     })
   | (FieldBase & {
       field: 'number'
@@ -476,6 +477,7 @@ export type Field =
       maximum: number | null
       step: number | null
     })
+  | (FieldBase & { field: 'date_time'; value: string | null })
   | (FieldBase & { field: 'select'; options: Option[]; value: string })
   | (FieldBase & {
       field: 'multi_select'

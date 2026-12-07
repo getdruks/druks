@@ -5,6 +5,7 @@ App file are under ``/api/<app>/actions``, and the start of a Workflow file is u
 
 import json
 import sys
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from types import ModuleType
 from typing import Annotated
@@ -81,6 +82,60 @@ def get_workflow_routes() -> APIRouter:
     return router
 
 
+@dataclass(frozen=True)
+class AddEntry:
+    """One value of the body of the add of a record. ``declaration`` is the part that
+    types it: the field of the record that the value fills, or else the input."""
+
+    name: str
+    declaration: schemas.Entry
+    label: str
+    help: str | None
+    is_required: bool
+    default: pydantic.JsonValue
+
+
+def list_add_entries(
+    record: schemas.Record, manifest: schemas.App, records: dict[str, schemas.Record]
+) -> list[AddEntry]:
+    """The values of the body of the add of ``record``, in the order of the body: its
+    key, then the inputs of each workflow that runs ``onRecordAdd`` on it, each name
+    once. An input named like a field takes the type of the field. An input is required
+    when one of these workflows requires it, and its default is the first that the file
+    gives. An add makes one row, so it takes no rows of a record."""
+    key = next((field for field in record.fields if field.key), None)
+    inputs = [
+        entry
+        for workflow in manifest.workflows
+        if workflow.record == record.name and workflow.runs.on_record_add
+        for entry in workflow.inputs
+    ]
+    fields = {field.name: field for field in record.fields}
+    entries = []
+    if key:
+        entries.append(AddEntry(key.name, key, key.get_label(), key.help, True, None))
+    for entry in inputs:
+        declaration = fields.get(entry.name, entry)
+        seen = any(each.name == entry.name for each in entries)
+        if seen or (declaration.many and declaration.type in records):
+            continue
+        same_name = [other for other in inputs if other.name == entry.name]
+        default = next(
+            (other.default for other in same_name if "default" in other.model_fields_set), None
+        )
+        entries.append(
+            AddEntry(
+                name=entry.name,
+                declaration=declaration,
+                label=entry.label or declaration.get_label(),
+                help=entry.help or declaration.help,
+                is_required=not all(other.optional for other in same_name),
+                default=default,
+            )
+        )
+    return entries
+
+
 def declare_add(
     router: APIRouter,
     app: type[App],
@@ -107,34 +162,23 @@ def declare_add(
         for workflow in manifest.workflows
         if workflow.record == record.name and workflow.runs.on_record_add
     ]
-    entries = [entry for workflow in listeners for entry in workflow.inputs]
     fields = {field.name: field for field in record.fields}
-    # The value of an input named like a field goes to that field, so it takes the type
-    # of the field.
-    declarations = {entry.name: fields.get(entry.name, entry) for entry in entries}
-    if key:
-        declarations[key.name] = key
-    body = {key.name: (loader.value_type(key, records), ...)} if key else {}
+    entries = list_add_entries(record, manifest, records)
+    declarations = {entry.name: entry.declaration for entry in entries}
+    body = {}
     for entry in entries:
-        declaration = declarations[entry.name]
-        # An add makes one row, so it takes no rows of a record.
-        if entry.name in body or (declaration.many and declaration.type in records):
-            continue
-        python_type = loader.value_type(declaration, records)
-        same_name = [other for other in entries if other.name == entry.name]
+        python_type = loader.value_type(entry.declaration, records)
         default = ...
-        if all(other.optional for other in same_name):
-            python_type = python_type | None
-            file_default = next(
-                (other.default for other in same_name if "default" in other.model_fields_set),
-                None,
-            )
-            # Pydantic does not convert a default, and the file gives a time as a text.
-            default = pydantic.TypeAdapter(python_type).validate_json(json.dumps(file_default))
-        if entry.help or declaration.help:
+        if not entry.is_required:
+            # A form sends an empty text for a value that the person left out.
             python_type = Annotated[
-                python_type, pydantic.Field(description=entry.help or declaration.help)
+                python_type | None,
+                pydantic.BeforeValidator(lambda value: None if value == "" else value),
             ]
+            # Pydantic does not convert a default, and the file gives a time as a text.
+            default = pydantic.TypeAdapter(python_type).validate_json(json.dumps(entry.default))
+        if entry.help:
+            python_type = Annotated[python_type, pydantic.Field(description=entry.help)]
         body[entry.name] = (python_type, default)
     body_model = loader.create_model(
         f"add_{models.snake_name(record.name)}", body, loader.ManifestInput

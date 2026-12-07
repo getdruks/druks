@@ -141,6 +141,13 @@ def get_input(field: dict) -> dict:
             f"Slack has no input for field {field['name']!r} of kind {field['field']!r}. "
             "Ask for the field on a page of the app."
         )
+    # Slack answers a text input with one text, and a list field sends a list. A form
+    # stored before text areas took ``is_list`` has no such key.
+    if field["field"] == "text_area" and field.get("is_list"):
+        raise FormError(
+            f"Slack has no input for the list field {field['name']!r}. Ask for the field on "
+            "a page of the app."
+        )
     element: dict = {"type": FIELD_ELEMENTS[field["field"]]}
     options = [
         {"text": {"type": "plain_text", "text": option["label"]}, "value": option["value"]}

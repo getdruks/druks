@@ -617,6 +617,10 @@ function startingValue(field: Field): [string, unknown] {
   // into a file input, and the browser would refuse it if it tried.
   if (field.field === 'upload') return [field.name, null]
   if (field.field === 'secret') return [field.name, '']
+  if (field.field === 'text_area' && field.isList) {
+    const lines = field.value.split('\n').map((line) => line.trim())
+    return [field.name, lines.filter(Boolean)]
+  }
   if (field.field === 'select' || field.field === 'radio') {
     if (field.options.some((option) => option.value === field.value)) {
       return [field.name, field.value]

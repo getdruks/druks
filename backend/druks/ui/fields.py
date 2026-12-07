@@ -1,6 +1,6 @@
 from typing import Annotated, Literal
 
-from pydantic import Discriminator
+from pydantic import AwareDatetime, Discriminator
 
 from druks.schemas import Schema
 
@@ -41,6 +41,9 @@ class TextAreaField(PageField):
     rows: int = 4
     # The value is markdown source. The shell renders it as formatted text.
     is_markdown: bool = False
+    # Each line is one value. The shell sends the lines as a list, trimmed, with no
+    # blank line, and shows a ``value`` with one value on each line.
+    is_list: bool = False
 
 
 class NumberField(PageField):
@@ -49,6 +52,15 @@ class NumberField(PageField):
     minimum: float | None = None
     maximum: float | None = None
     step: float | None = None
+
+
+class DateTimeField(PageField):
+    """A date and a time. The operator picks them in their own time zone, and the
+    shell sends the time in UTC as ISO text. A ``value`` holds its offset, because
+    the browser would read a time with none in its own zone."""
+
+    field: Literal["date_time"] = "date_time"
+    value: AwareDatetime | None = None
 
 
 class SelectField(PageField):
@@ -107,6 +119,7 @@ Field = Annotated[
     TextField
     | TextAreaField
     | NumberField
+    | DateTimeField
     | SelectField
     | MultiSelectField
     | RadioField
