@@ -23,7 +23,7 @@ from druks.secrets.models import VaultSecret
 from druks.services import Connection, Service
 from druks.workflows import Instruction, InstructionOutput, Workflow
 
-from . import actions, schemas, steps
+from . import actions, pages, schemas, steps
 from .check import is_cron
 
 # The length of a value of each type that gives no ``maxLength``.
@@ -111,7 +111,8 @@ def declare_app(manifest: schemas.App, step_files: dict[str, schemas.Step]) -> N
     """Make the App class of an App file and register it, with its instructions, its
     tables and its workflows. ``step_files`` holds the Step files of the installation
     by name. The package of the app is the package that ``python`` names, and
-    ``App.discover()`` loads its modules. The class keeps the file as ``manifest``.
+    ``App.discover()`` loads its modules. The class keeps the file as ``manifest``. Its
+    home page is ``pages.get_home_page``, unless the package declares a page at ``/``.
     ``steps.start_on_event`` receives each event that the ``saves`` of a record names."""
     package = manifest.python
     if not package:
@@ -140,6 +141,7 @@ def declare_app(manifest: schemas.App, step_files: dict[str, schemas.Step]) -> N
             "has_app_file": True,
             "manifest": manifest,
             "_get_action_routes": classmethod(lambda app: actions.get_routes(app, manifest)),
+            "_get_home_page": classmethod(lambda app: pages.get_home_page(app, manifest)),
         },
     )
     instructions = declare_instructions(

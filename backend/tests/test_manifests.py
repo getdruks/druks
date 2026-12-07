@@ -1888,6 +1888,29 @@ def rank_two_records_with_one_instruction(manifest):
             "The field 'peers' lists the record 'Peer' that holds it. A row cannot belong "
             "to a row of its own record. List another record.",
         ),
+        (
+            lambda manifest: manifest["records"][0].update(columns=["repo", "owner"]),
+            "records.0.columns",
+            "The column 'owner' of 'Peer' is no field of the record. Name a field of the "
+            "record, or 'status'.",
+        ),
+        (
+            lambda manifest: manifest["records"][0].update(columns=["repo", "notes", "notes"]),
+            "records.0.columns",
+            "The column 'notes' of 'Peer' is here twice. Name it once.",
+        ),
+        (
+            lambda manifest: manifest["records"][0].update(columns=["repo", "profile"]),
+            "records.0.columns",
+            "The column 'profile' of 'Peer' is a markdown field, and a cell of a list holds "
+            "one line. Remove the column, or give the field the type 'text'.",
+        ),
+        (
+            lambda manifest: manifest["records"][0].update(columns=["notes", "status"]),
+            "records.0.columns",
+            "The columns of 'Peer' leave out its key 'repo'. The key links a row of the list "
+            "to its page. Add the key to 'columns'.",
+        ),
     ],
 )
 def test_the_check_refuses_a_name_or_a_list_that_no_table_can_hold(tmp_path, change, key, reason):
