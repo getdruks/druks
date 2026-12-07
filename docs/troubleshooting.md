@@ -334,6 +334,22 @@ each action on it answers "Druks has no … with the id …".
 
 See [A row that holds a sign-in](writing-an-app.md#a-row-that-holds-a-sign-in).
 
+### A step fails at its sign-in
+
+A step that gives its box the sign-in of its row fails the run before the box
+starts:
+
+- "… The sign-in to … of this row is revoked. Connect it again in Settings,
+  then start the workflow again." The owner of the row signs in to the service
+  again in Settings. A new consent of the same sign-in keeps the row.
+- "… belongs to another person. …" The run is not the run of the person who
+  signed in. Start the workflow as that person.
+- "… does not grant …" The sign-in is older than the scopes that the App file
+  asks for. Connect it again in Settings, so that the consent screen asks for
+  them.
+
+See [The sign-in in a box](writing-an-app.md#the-sign-in-in-a-box).
+
 ## A run repeats or does not reflect new settings
 
 Completed durable operations reuse their recorded result. Settings read inside

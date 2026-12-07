@@ -72,6 +72,7 @@ from druks.sandbox.models import SandboxIdentity, SecretRef
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import IdentityStatus
 from druks.secrets.models import VaultSecret
+from druks.services import Service, auth
 from druks.settings import Settings, configure_settings, get_settings
 from druks.skills.datastructures import InstalledSkill
 from druks.skills.models import Skill, SkillCollection
@@ -379,16 +380,49 @@ outputs:
 steps:
   - {name: pick, instruction: suggest}
 """
-SIGN_IN_WORKFLOW_FILE = """
+MAIL_APP_FILE = """
 apiVersion: druks/v1
-kind: Workflow
-name: act-as-me
-runs:
-  onDemand: true
+kind: App
+name: read_mail
+instructions:
+  - name: sum_up
+    prompt: Sum up the mail of {{ record.account }}.
+    outputs:
+      - {name: summary, type: text}
+records:
+  - name: Mailbox
+    fields:
+      - {name: account, type: mailhost, key: true}
+      - {name: summary, type: text}
+workflows:
+  - name: fetch_mail
+    record: Mailbox
+    steps:
+      - {name: fetch, run: "true", secrets: [account]}
+  - name: sum_up_mail
+    record: Mailbox
+    steps:
+      - {name: sum_up, instruction: sum_up, secrets: [account]}
+  - name: label_mail
+    record: Mailbox
+    steps:
+      - {name: label, uses: label-my-mail}
+  - name: confirm_then_fetch
+    record: Mailbox
+    inputs:
+      - {name: questions, type: text, many: true}
+    steps:
+      - {name: confirm, ask: [questions]}
+      - {name: fetch, run: "true", secrets: [account]}
+"""
+MAIL_STEP_FILE = """
+apiVersion: druks/v1
+kind: Step
+name: label-my-mail
 inputs:
-  - {name: me, type: linear, optional: true}
-steps:
-  - {name: act, run: "true", secrets: [me]}
+  - {name: account, type: mailhost}
+secrets: [account]
+run: "true"
 """
 USES_WORKFLOW_FILE = """
 apiVersion: druks/v1
@@ -854,7 +888,8 @@ async def runtime(tmp_path_factory):
     (data_dir / "manifests" / "scan-many-repos.yaml").write_text(REPOS_WORKFLOW_FILE)
     (data_dir / "manifests" / "sum-sites.yaml").write_text(SITE_APP_FILE)
     (data_dir / "manifests" / "review-sites.yaml").write_text(REPO_SCHEDULE_APP_FILE)
-    (data_dir / "manifests" / "act-as-me.yaml").write_text(SIGN_IN_WORKFLOW_FILE)
+    (data_dir / "manifests" / "read-mail.yaml").write_text(MAIL_APP_FILE)
+    (data_dir / "manifests" / "label-my-mail.yaml").write_text(MAIL_STEP_FILE)
     (data_dir / "manifests" / "track-brands.yaml").write_text(CHANGE_APP_FILE)
     (data_dir / "manifests" / "watch-contenders.yaml").write_text(SCHEDULE_APP_FILE)
     (data_dir / "manifests" / "sort-inboxes.yaml").write_text(SIGN_IN_SCHEDULE_APP_FILE)
@@ -928,6 +963,20 @@ async def runtime(tmp_path_factory):
                 "seen",
             ]
         }
+
+    class Mailhost(Service):
+        """A service that people sign in to, and whose host takes their sign-in."""
+
+        host = "api.mailhost.example"
+
+        class Authentication(auth.Authentication):
+            sign_in = auth.SignIn(
+                authorization_endpoint="https://login.mailhost.example/authorize",
+                token_endpoint="https://login.mailhost.example/token",
+                identity_endpoint="https://login.mailhost.example/me",
+                identity_key="email",
+                field_scopes=("mail.read",),
+            )
 
     configure_settings(Settings(database_url=URL, data_dir=data_dir))  # pyright: ignore[reportCallIssue]
     loader.load_installed_apps()
@@ -2181,20 +2230,6 @@ async def test_a_step_of_a_service_that_configuration_turns_off_fails_before_a_b
     assert (run.state, run.failure) == (
         RunState.FAILED,
         "Configuration disables resend. Remove [services.resend].",
-    )
-    assert box.log == []
-
-
-async def test_a_step_that_lists_a_sign_in_fails_before_a_box(runtime, box):
-    act = get_workflow("act-as-me")
-
-    run = await wait_for_the_end(runtime.engine, await act.start({}, subject=None))
-
-    assert (run.state, run.failure) == (
-        RunState.FAILED,
-        "The step 'act' of the workflow 'act-as-me' did not run. Druks cannot give a "
-        "sign-in to a box yet: me. Name a secret field of a service, such as "
-        "cloudflare.api_token.",
     )
     assert box.log == []
 
@@ -3609,16 +3644,16 @@ async def test_a_tick_of_a_workflow_with_no_record_is_one_run_as_the_default_acc
     assert (run.state, run.account_id) == (RunState.FINISHED, default_account_id)
 
 
-async def sign_in_to_linear(runtime, username):
-    """An account signed in to Linear, and the id of its sign-in."""
+async def sign_in_to(runtime, service, username, scopes=()):
+    """An account signed in to ``service`` with ``scopes``, and the id of its sign-in."""
     async with session_scope(runtime.engine) as session:
         account = await Account.get_or_create(session, username)
         sign_in = await VaultSecret.connect(
             session,
-            Audience.service("linear"),
+            Audience.service(service),
             account_id=account.id,
-            refresh_token="token",
-            scopes=[],
+            refresh_token=f"refresh-{username}",
+            scopes=list(scopes),
             identity={"email": username},
         )
     return account, sign_in.id
@@ -3629,8 +3664,8 @@ async def test_a_tick_starts_a_row_with_a_sign_in_as_its_owner_and_a_refused_own
 ):
     box.script = AsyncMock(return_value=printing({}))
     workflow = get_workflow("sort_inboxes.sort_inbox")
-    ana, ana_sign_in = await sign_in_to_linear(runtime, "ana-inbox@example.com")
-    bo, bo_sign_in = await sign_in_to_linear(runtime, "bo-inbox@example.com")
+    ana, ana_sign_in = await sign_in_to(runtime, "linear", "ana-inbox@example.com")
+    bo, bo_sign_in = await sign_in_to(runtime, "linear", "bo-inbox@example.com")
     ana_row = await add_row(runtime.engine, workflow.subject, account=ana_sign_in)
     bo_row = await add_row(runtime.engine, workflow.subject, account=bo_sign_in)
 
@@ -4927,3 +4962,143 @@ async def test_a_tick_starts_no_run_on_a_row_removed_while_it_read_the_heads(
     result = await tick(sites.workflow.kind)
 
     assert (result["started"], result["unread"]) == ([], [])
+
+
+async def read_mail(runtime, box, name, username, scopes=("mail.read",)):
+    """Start the workflow ``name`` of ``read_mail`` on a new Mailbox that holds the sign-in
+    of ``username``, as that account. The workflow, the account, the id of the sign-in and
+    the run."""
+    workflow = get_workflow(f"read_mail.{name}")
+    account, sign_in = await sign_in_to(runtime, "mailhost", username, scopes)
+    mailbox = await add_row(runtime.engine, workflow.subject, account=sign_in)
+    box.script = AsyncMock(return_value=printing({}))
+    run_id = await workflow.start({}, subject=mailbox, account_id=account.id)
+    return account, sign_in, run_id
+
+
+async def get_sign_in_refs(engine, run_id):
+    """The vault row and the host of each sign-in that a box of the run held."""
+    async with get_session(engine) as session:
+        refs = await session.execute(
+            select(SecretRef.secret_id, SecretRef.host)
+            .join(SandboxIdentity)
+            .where(SandboxIdentity.run_id == run_id, SecretRef.name == "mailhost")
+        )
+        return refs.all()
+
+
+async def test_a_run_step_gives_its_box_the_sign_in_of_the_row_under_the_slug(runtime, box):
+    _, sign_in, run_id = await read_mail(runtime, box, "fetch_mail", "ana-mail@example.com")
+
+    run = await wait_for_the_end(runtime.engine, run_id)
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    [secrets] = box.secrets
+    entry = secrets["mailhost"]
+    assert (entry.auth_variable, entry.host) == ("MAILHOST", "api.mailhost.example")
+    assert "refresh-ana-mail@example.com" not in repr(secrets)
+    assert await get_sign_in_refs(runtime.engine, run_id) == [(sign_in, "api.mailhost.example")]
+
+
+async def test_an_instruction_step_gives_the_box_of_its_agent_the_sign_in_of_the_row(runtime, box):
+    box.run_agent = AsyncMock(
+        return_value=make_agent_result({"summary": "quiet"}, agent="read_mail.sum_up")
+    )
+    # The agent runs on the subscription of the account of the run.
+    async with session_scope(runtime.engine):
+        await connect_provider(
+            AnthropicProvider,
+            {"claudeAiOauth": {"accessToken": "token"}},
+            provider_email="bo-mail@example.com",
+        )
+    _, sign_in, run_id = await read_mail(runtime, box, "sum_up_mail", "bo-mail@example.com")
+
+    run = await wait_for_the_end(runtime.engine, run_id)
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    assert await get_sign_in_refs(runtime.engine, run_id) == [(sign_in, "api.mailhost.example")]
+
+
+async def test_a_uses_step_gives_the_box_of_its_step_file_the_sign_in_of_the_row(runtime, box):
+    _, sign_in, run_id = await read_mail(runtime, box, "label_mail", "cy-mail@example.com")
+
+    run = await wait_for_the_end(runtime.engine, run_id)
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    assert await get_sign_in_refs(runtime.engine, run_id) == [(sign_in, "api.mailhost.example")]
+
+
+async def revoke(engine, sign_in):
+    async with session_scope(engine) as session:
+        await (await session.get(VaultSecret, sign_in)).revoke("user")
+
+
+async def test_a_revoked_sign_in_fails_the_step_before_its_box_starts(runtime, box):
+    workflow = get_workflow("read_mail.fetch_mail")
+    account, sign_in = await sign_in_to(runtime, "mailhost", "di-mail@example.com", ["mail.read"])
+    mailbox = await add_row(runtime.engine, workflow.subject, account=sign_in)
+    await revoke(runtime.engine, sign_in)
+
+    run_id = await workflow.start({}, subject=mailbox, account_id=account.id)
+
+    run = await wait_for_the_end(runtime.engine, run_id)
+    assert (run.state, run.failure) == (
+        RunState.FAILED,
+        "The step 'fetch' of the workflow 'read_mail.fetch_mail' did not run. The sign-in to "
+        "mailhost of this row is revoked. Connect it again in Settings, then start the "
+        "workflow again.",
+    )
+    assert box.log == []
+
+
+async def test_the_sign_in_of_another_account_fails_the_step_before_its_box_starts(runtime, box):
+    workflow = get_workflow("read_mail.fetch_mail")
+    _, sign_in = await sign_in_to(runtime, "mailhost", "ed-mail@example.com", ["mail.read"])
+    mailbox = await add_row(runtime.engine, workflow.subject, account=sign_in)
+    async with session_scope(runtime.engine) as session:
+        other = await Account.get_or_create(session, "fay-mail@example.com")
+
+    run_id = await workflow.start({}, subject=mailbox, account_id=other.id)
+
+    run = await wait_for_the_end(runtime.engine, run_id)
+    assert (run.state, run.failure) == (
+        RunState.FAILED,
+        "The step 'fetch' of the workflow 'read_mail.fetch_mail' did not run. The sign-in to "
+        "mailhost of this row belongs to another person. Only the person who signed in runs a "
+        "workflow with their sign-in.",
+    )
+    assert box.log == []
+
+
+async def test_a_sign_in_without_the_scopes_of_the_field_fails_the_step(runtime, box):
+    _, _, run_id = await read_mail(runtime, box, "fetch_mail", "gus-mail@example.com", scopes=())
+
+    run = await wait_for_the_end(runtime.engine, run_id)
+
+    assert (run.state, run.failure) == (
+        RunState.FAILED,
+        "The step 'fetch' of the workflow 'read_mail.fetch_mail' did not run. The sign-in to "
+        "mailhost of this row does not grant mail.read. Connect it again in Settings, then "
+        "start the workflow again.",
+    )
+    assert box.log == []
+
+
+async def test_a_sign_in_revoked_while_the_run_waits_fails_the_next_step(runtime, box):
+    workflow = get_workflow("read_mail.confirm_then_fetch")
+    account, sign_in = await sign_in_to(runtime, "mailhost", "hal-mail@example.com", ["mail.read"])
+    mailbox = await add_row(runtime.engine, workflow.subject, account=sign_in)
+    run_id = await workflow.start({"questions": ["Go?"]}, subject=mailbox, account_id=account.id)
+    await wait_for_the_ask(runtime.engine, run_id)
+
+    await revoke(runtime.engine, sign_in)
+    await answer_the_ask(runtime.engine, run_id, "continue", {"0": "yes"})
+
+    run = await wait_for_the_end(runtime.engine, run_id)
+    assert (run.state, run.failure) == (
+        RunState.FAILED,
+        "The step 'fetch' of the workflow 'read_mail.confirm_then_fetch' did not run. The "
+        "sign-in to mailhost of this row is revoked. Connect it again in Settings, then start "
+        "the workflow again.",
+    )
+    assert box.log == []

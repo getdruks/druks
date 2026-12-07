@@ -139,7 +139,7 @@ from druks.registry import (
 from druks.sandbox import gate as sandbox_gate
 from druks.sandbox.client import provisioning_key, sandbox_client
 from druks.sandbox.constants import RIG_LEASE_MARGIN_SECONDS, WORKFLOW_HOST_LEASE_SECONDS
-from druks.sandbox.datastructures import Sandbox
+from druks.sandbox.datastructures import Sandbox, SandboxSecret
 from druks.sandbox.exceptions import HostGone
 from druks.sandbox.models import SandboxIdentity, SecretRef
 from druks.sandbox.rigs import AgentRig
@@ -1099,9 +1099,16 @@ async def _execute_run(
     return result
 
 
-def _check_secrets(secrets: "tuple[ServiceField, ...]") -> None:
-    """Refuse a field in ``secrets=`` that no sandbox holds."""
+def _check_secrets(secrets: "tuple[ServiceField | SandboxSecret, ...]") -> None:
+    """Refuse a secret in ``secrets=`` that no sandbox holds."""
     for secret in secrets:
+        if type(secret) is SandboxSecret:
+            if not secret.host:
+                raise TypeError(
+                    f"The secret {secret.name!r} has no host, so the sandbox has no host to "
+                    "send it to. Set `host` on the SandboxSecret."
+                )
+            continue
         declared = f"{secret.service.__name__}.fields.{secret.name}"
         if not secret.is_secret:
             raise TypeError(
@@ -1121,16 +1128,27 @@ def _check_secrets(secrets: "tuple[ServiceField, ...]") -> None:
 
 
 async def _get_card_entries(
-    secrets: "tuple[ServiceField, ...]",
+    secrets: "tuple[ServiceField | SandboxSecret, ...]",
 ) -> tuple[list[SecretRef], dict[str, str]]:
-    """What a box gets for the service secrets of one call: the entry of each secret, and
-    each fact of its card as the variable ``<SLUG>_<FIELD>``. A fact is a field of the card
-    that is not a secret. ``ServiceNotConnectedError`` when a card does not hold the
+    """What a box gets for the secrets of one call: the entry of each secret, and each
+    fact of the card of a ``ServiceField`` as the variable ``<SLUG>_<FIELD>``. A fact is a
+    field of the card that is not a secret. A ``SandboxSecret`` is its own entry, as the
+    secrets of a workspace are. ``ServiceNotConnectedError`` when a card does not hold the
     secret."""
     refs = []
     env = {}
     # A box holds one entry under a name, so a secret that is named twice is one entry.
     for secret in dict.fromkeys(secrets):
+        if type(secret) is SandboxSecret:
+            refs.append(
+                SecretRef(
+                    name=secret.name,
+                    secret_id=secret.secret_id,
+                    resources=list(secret.resources),
+                    host=secret.host,
+                )
+            )
+            continue
         service = secret.service
         card = await service.get()
         if secret.name not in card.secrets:
@@ -1531,13 +1549,15 @@ class Workflow:
         *,
         timeout: float = 600.0,
         stdin: str = "",
-        secrets: "tuple[ServiceField, ...]" = (),
+        secrets: "tuple[ServiceField | SandboxSecret, ...]" = (),
     ) -> subprocess.CompletedProcess[str]:
         """Run one command in a VM of this workflow's workspace, then release the VM.
         The VM comes from the workflow's sandbox template and holds the workspace's
-        secrets. It also holds ``secrets``, the service secrets of this call, such as
-        ``(Acme.fields.api_key,)``, and each fact of their cards as a variable. The
-        command reads ``stdin`` to its end. Call it from ``run()`` or inside a ``@step``."""
+        secrets. It also holds ``secrets``, the secrets of this call: a field of a card,
+        such as ``(Acme.fields.api_key,)``, with each fact of its card as a variable, or a
+        ``SandboxSecret``, such as one person's sign-in. Druks checks no owner of a
+        ``SandboxSecret``: the caller decides whose sign-in the VM holds. The command
+        reads ``stdin`` to its end. Call it from ``run()`` or inside a ``@step``."""
         _check_secrets(secrets)
         async with step_session():
             subject = await self.subject
@@ -2285,7 +2305,7 @@ class Instruction:
         contract: type[InstructionOutput] | None = None,
         agent_id: str | None = None,
         step: str | None = None,
-        secrets: "tuple[ServiceField, ...]" = (),
+        secrets: "tuple[ServiceField | SandboxSecret, ...]" = (),
         **context: object,
     ):
         """Run the instruction as a durable step in the current workflow. Return its parsed
@@ -2298,8 +2318,9 @@ class Instruction:
         its instructions, its model, its billing, and only its skills. ``step`` names the
         checkpoint of the call, ``<kind>.step.<step>``, so that two calls of one
         instruction in a run are two checkpoints. With no ``step``, the checkpoint is
-        ``<kind>.agent.<id>``. ``secrets`` names the service secrets of this call. The
-        sandbox holds them beside the secrets that the instruction declares."""
+        ``<kind>.agent.<id>``. ``secrets`` names the secrets of this call, as
+        ``Workflow.exec`` takes them. The sandbox holds them beside the secrets that the
+        instruction declares."""
         _check_secrets(secrets)
         if not self.id:
             # A loose instruction belongs to no App. Its settings, its registry entry and the
@@ -2488,7 +2509,7 @@ class Instruction:
         agent_id: str | None = None,
         last_failure: str = "",
         step: str | None = None,
-        secrets: "tuple[ServiceField, ...]" = (),
+        secrets: "tuple[ServiceField | SandboxSecret, ...]" = (),
         **context,
     ):
         """The raw execution: read what the call needs, provision or attach a host,
