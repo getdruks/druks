@@ -43,23 +43,12 @@ def get_routes(app: type[App], manifest: schemas.App) -> APIRouter:
     """The actions of the App file of ``app``. A record that a workflow of the file works
     on has an add and a remove. A record with ``saves`` has no add, because only its
     events add rows. A record with an ``editable`` field has an edit. A workflow that
-    runs ``onDemand`` has a start. A record with a field typed with a service has no
-    action, and a workflow on it has no start, because its rows hold a sign-in. A record
-    that lists it has no remove, because the remove would delete those rows too."""
+    runs ``onDemand`` has a start. The actions on a row whose key is a sign-in are only
+    for the person who signed in, as ``get_row`` says."""
     router = APIRouter(prefix="/actions")
     records = {record.name: record for record in manifest.records}
     subjects = {workflow.record for workflow in manifest.workflows}
-    signed_in = {
-        record.name
-        for record in manifest.records
-        if any(
-            field.type and field.type not in schemas.TYPES and field.type not in records
-            for field in record.fields
-        )
-    }
     for record in manifest.records:
-        if record.name in signed_in:
-            continue
         if record.name in subjects and not record.saves:
             declare_add(router, app, record, manifest, records)
         # The rows that a `many` field lists are rows of their own, so the edit of the
@@ -71,10 +60,10 @@ def get_routes(app: type[App], manifest: schemas.App) -> APIRouter:
         ]
         if editable:
             declare_edit(router, app, record, editable, manifest, records)
-        if record.name in subjects and not schemas.holds_a_sign_in(record, records):
+        if record.name in subjects:
             declare_remove(router, app, record, manifest, records)
     for workflow in manifest.workflows:
-        if workflow.runs.on_demand and workflow.record not in signed_in:
+        if workflow.runs.on_demand:
             started = app.workflows.get(f"{app.name}.{workflow.name}")
             declare_start(router, started, workflow, records)
     return router
@@ -157,7 +146,8 @@ def declare_add(
     ]
 
     async def add(values: body_model, session: SessionDep) -> dict:
-        given = await check_repositories(values.model_dump(), declarations)
+        checked = await check_repositories(values.model_dump(), declarations)
+        given = await check_sign_ins(checked, declarations)
         # An input that is no field goes to the runs and is not kept.
         row = {name: value for name, value in given.items() if name in fields}
         row |= await get_link_columns(session, module, table, links, records, row)
@@ -167,7 +157,8 @@ def declare_add(
         except IntegrityError as error:
             raise HTTPException(
                 status.HTTP_409_CONFLICT,
-                f"A {record.name} with the key '{given[key.name]}' exists. Give another key.",
+                # A refusal names a sign-in as the person gave it, not by its id.
+                f"A {record.name} with the key '{checked[key.name]}' exists. Give another key.",
             ) from error
         await set_timers(session, module, manifest.workflows, record, row_id=row_id, values=row)
         added = await session.get(getattr(module, record.name), row_id)
@@ -233,8 +224,9 @@ def declare_edit(
     declarations = {field.name: field for field in editable}
 
     async def edit(row_id: int, values: body_model, session: SessionDep) -> dict:
-        existing = await get_row(session, model, record, row_id)
-        given = await check_repositories(values.model_dump(exclude_unset=True), declarations)
+        existing = await get_row(session, model, record, records, row_id)
+        checked = await check_repositories(values.model_dump(exclude_unset=True), declarations)
+        given = await check_sign_ins(checked, declarations)
         old_key = str(existing)
         try:
             async with session.begin_nested():
@@ -250,7 +242,9 @@ def declare_edit(
         except IntegrityError as error:
             key = next(field.name for field in record.fields if field.key)
             if key in given:
-                conflict = f"A {record.name} with the key '{given[key]}' exists. Give another key."
+                conflict = (
+                    f"A {record.name} with the key '{checked[key]}' exists. Give another key."
+                )
             else:
                 # The key of a listed record is unique only among the rows of one owner
                 # row, so a move to the list of another row can find the key there.
@@ -297,7 +291,7 @@ def declare_remove(
     model = getattr(module, record.name)
 
     async def remove(row_id: int, session: SessionDep) -> dict:
-        row = await get_row(session, model, record, row_id)
+        row = await get_row(session, model, record, records, row_id)
         owners = list_owners(records, record, row)
         removed = [(record, [row])]
         # The loop also reads each pair that it adds, so it reaches the rows that a
@@ -405,7 +399,8 @@ def declare_start(
                 f"empty: {names}. Give each a value in the call"
                 f"{' or in the row' if record else ''}, then start the workflow again.",
             )
-        given = await check_repositories(values.model_dump(), declarations)
+        checked = await check_repositories(values.model_dump(), declarations)
+        given = await check_sign_ins(checked, declarations)
         return await started.start(given, subject=row)
 
     if record:
@@ -413,7 +408,7 @@ def declare_start(
         async def start(
             row_id: int, values: Annotated[body_model, body_parameter], session: SessionDep
         ) -> str:
-            row = await get_row(session, started.subject, record, row_id)
+            row = await get_row(session, started.subject, record, records, row_id)
             return await start_run(session, values, row)
 
         path = (
@@ -707,12 +702,51 @@ async def check_repositories(values: dict, declarations: dict[str, schemas.Entry
     return checked
 
 
+async def check_sign_ins(values: dict, declarations: dict[str, schemas.Entry]) -> dict:
+    """``values`` with the id of a sign-in in place of each value typed with a service.
+    ``declarations`` gives the part that types each name. A person gives the login or the
+    email of one of their own sign-ins, so nobody names the sign-in of another person.
+    A value that names none is a 422 that lists the sign-ins of the caller."""
+    services = {service.slug: service for service in registry.service_registry.declared()}
+    checked = dict(values)
+    for name, declaration in declarations.items():
+        service = services.get(declaration.type)
+        # The edit leaves out the fields that it does not change.
+        if not (service and values.get(name)):
+            continue
+        connections = await service.list_for_account(current_account_id.get())
+        given = values[name].casefold()
+        matched = [
+            connection
+            for connection in connections
+            if given in {each.casefold() for each in connection.names}
+        ]
+        if not matched:
+            names = ", ".join(connection.names[0] for connection in connections if connection.names)
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                f"You have no sign-in to {service.slug} as '{values[name]}'. Connect it in "
+                "Settings, or give the login or the email of one of your sign-ins: "
+                f"{names or 'none'}.",
+            )
+        checked[name] = matched[0].id
+    return checked
+
+
 async def get_row(
-    session: AsyncSession, model: type[models.Model], record: schemas.Record, row_id: int
+    session: AsyncSession,
+    model: type[models.Model],
+    record: schemas.Record,
+    records: dict[str, schemas.Record],
+    row_id: int,
 ):
-    """The row of ``model`` with the id ``row_id``. An id that names no row is a 404."""
+    """The row of ``model`` with the id ``row_id``. An id that names no row is a 404. A
+    row whose key is the sign-in of another person is a 404 too, so the answer does not
+    tell that the row exists."""
     row = await session.get(model, row_id)
-    if not row:
+    if not row or (
+        schemas.holds_a_sign_in(record, records) and row.owner_id != current_account_id.get()
+    ):
         raise HTTPException(
             status.HTTP_404_NOT_FOUND,
             f"Druks has no {record.name} with the id {row_id}. Give the id of a row.",

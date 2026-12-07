@@ -1706,8 +1706,15 @@ it. The name then can be the same as the name of another subject.
 Druks supplies the rest: the
 table `night_watch_repository`, an `id`, `created_at` and `updated_at`,
 `create()`, `save()`, and `delete()`. It also supplies a board of the newest
-hundred rows by `updated_at`, or in the class's declared ordering. To scope the
-board by caller, or to select other rows, override `list_summaries()`.
+hundred rows by `updated_at`, or in the class's declared ordering. When each
+row belongs to one account, map that account as `owner_id`, and the board lists
+only the rows of the caller:
+
+```python
+    owner_id: Mapped[str] = mapped_column(ForeignKey("accounts.id"))
+```
+
+To select other rows, override `list_summaries()`.
 
 If you keep no row for a subject, subclass `Subject`. The platform requires only
 an identity. The ID is the full record and its name:
@@ -2527,6 +2534,11 @@ for GitHub. A fresh sign-in that matches a connection for the same
 owner updates that row and does not create a second one. A revoked row that
 matches becomes live again and keeps its id.
 
+`field_scopes` are the scopes that a field of an App file typed with the
+service needs, such as `("https://www.googleapis.com/auth/gmail.modify",)`.
+Druks adds them to the consent request of each App file with such a field. See
+[A row that holds a sign-in](#a-row-that-holds-a-sign-in).
+
 Without `identity_key`, an `oauth`
 app only installs. The card then offers no sign-in. `identity_key` needs
 `identity_endpoint` or a `get_identity` override. `identity_endpoint` needs
@@ -3006,7 +3018,9 @@ services of the apps that the installation enables and the Service files.
   or Watcher. A Service file cannot take the slug of a service of Druks.
 - A type that is a name is a record of the app or a service. A field typed
   with a service holds one sign-in, so only a service that people sign in to
-  can type a field. A Service file cannot.
+  can type a field. A Service file cannot. See
+  [A row that holds a sign-in](#a-row-that-holds-a-sign-in) for the rules of
+  such a field.
 - The `record` of a workflow and each entry of `onRecordChange` are records of
   the app.
 - The `instruction` of a step is an instruction of the file. The `uses` of a
@@ -3082,10 +3096,10 @@ services of the apps that the installation enables and the Service files.
   starts the workflow. The rule holds also when the workflow runs `onDemand`. A
   need on `started_at` or `since` stays.
 - A workflow on a record whose rows hold a sign-in has no cron in
-  `onSchedule`. A row holds a sign-in when a field of its record is typed with
-  a service, or when it lists rows that hold one. A tick starts its runs as the
-  default account, and a run on a sign-in must be the run of the person who
-  signed in.
+  `onSchedule` and no `onEvent`. A row holds a sign-in when the key of its
+  record is typed with a service. A tick starts its runs as the default
+  account, and an event as the person of the delivery or the default account.
+  A run on a sign-in must be the run of the person who signed in.
 - An input with only a name has the name of a field of the record. An input
   or an output does not take the name `started_at`, `since` or `answers`,
   because Druks gives each run a value of that name. No input and output of a
@@ -3145,8 +3159,14 @@ services of the apps that the installation enables and the Service files.
   It also refuses records that list each other in a circle of any length,
   and names them.
 - A `key` field is not typed with a record, because a key is a value of the
-  row itself. A `key` field typed with a service is valid: the key of such a
-  record is a sign-in.
+  row itself. A field typed with a service is the `key` of its record, so a
+  record holds at most one sign-in. No field, input or output is typed with a
+  record whose key is a sign-in, and no `many` field lists it. Such a record
+  lists no record, and a workflow on it names only its own record in
+  `onRecordChange`.
+- No output is typed with a service, and no output of a step has the name of
+  a key that is a sign-in. An input typed with a service has no `default` and
+  no `many`. Only the person who signed in names a sign-in.
 - A field, an input or an output that links to one row of a record holds the
   key of that row. The check refuses it when the record has no `key` field.
 - The `default` of an input fits the type, the choices and the limits of the
@@ -3268,7 +3288,7 @@ answers with one value for each output of the instruction that has no
 | `boolean` | True or false. |
 | `time` | A time. A time with no offset is UTC. |
 | `choices` | One of the choices. |
-| A record, or a service | Text: the key of one row, or the id of one sign-in. |
+| A record | Text: the key of one row. |
 | `many` with a plain type | A list of at most `maxItems` values. |
 | `many` with a record | A list of rows. A row has each field of the record, and each field but its `key` field can be empty. |
 | `fields` | One row with these fields. A field of the row can be empty only when it is `optional`. |
@@ -3553,7 +3573,7 @@ table of the class, such as `insert(Peer.__table__).values(repo=...)`:
 | `boolean` | True or false. |
 | `time` | A time in UTC. |
 | A record | The id of one row of that record. |
-| A service | The id of one sign-in to that service. |
+| A service | The id of one sign-in to that service, which links the sign-in. See [A row that holds a sign-in](#a-row-that-holds-a-sign-in). |
 | `many` with a plain type | One JSON column that holds the list. A list of times holds each time as its text in UTC, and Python reads each one back as a time. |
 | `many` with a record | No column. The listed record has one column `_<record>_id` for each record that lists it, and each row names the row that holds it in one of them. |
 
@@ -3568,11 +3588,9 @@ with the record name in snake case, and the tool `<app>_add_<record>` for
 agents. The text of the tool is "Add a Vendor.", then the `description` of
 the record, and then the workflows that the add starts: "The add starts:
 research_vendor." Each account that can use the app can add a row. A record with
-`saves` has no add action, because only its events add rows. A record with a
-field typed with a service has no action: no add, no edit, no remove, and no
-start of a workflow on it. A
-record that lists such a record, at any level, has no remove, because the
-remove would delete those rows too.
+`saves` has no add action, because only its events add rows. The actions on a
+row whose key is a sign-in are only for the person who signed in: see
+[A row that holds a sign-in](#a-row-that-holds-a-sign-in).
 
 The body of the add holds the `key` field and the inputs of each workflow that
 runs `onRecordAdd` on the record, with the types and the limits of the table
@@ -3774,6 +3792,61 @@ Druks reads the folder only when it starts. After you change a file, run
 `druks init-db` and restart Druks. When the tables do not match a file, Druks
 does not start. See
 [The tables of an App file do not match the file](troubleshooting.md#the-tables-of-an-app-file-do-not-match-the-file).
+
+### A row that holds a sign-in
+
+A field typed with a service holds one person's sign-in to that service, such
+as `gmail`. Only a service that people sign in to can type a field. The field
+is the `key` of its record, so each row holds one sign-in and belongs to the
+person who signed in:
+
+```yaml
+records:
+  - name: Mailbox
+    fields:
+      - {name: account, type: gmail, key: true}
+      - {name: label, type: text, editable: true}
+```
+
+The check refuses each other shape: a field typed with a service that is no
+key, a field, an input or an output typed with such a record, also in a `many`
+field, and a `many` field of such a record that lists another record. A row
+with a sign-in is shared with nobody, so no other row names it, and it lists no
+rows that another person could reach.
+
+A person gives a sign-in by its login or its email at the service, such as
+`ana@example.com`, in the add, in an edit of the key and in an input of a
+start. Druks compares it with the sign-ins of the caller, with no case, and
+keeps the id of the one that matches. The value is never the sign-in of
+another person. When no sign-in matches, the action is a 422 that lists the
+sign-ins of the caller:
+
+```text
+You have no sign-in to gmail as 'bo@example.com'. Connect it in Settings, or give the login or the email of one of your sign-ins: ana@example.com.
+```
+
+The column links the sign-in. The row shows itself by the login of the sign-in,
+or else by its email: in the answer of the add, on the board and in a 409.
+When the sign-in is deleted, Druks deletes the row. A revoked sign-in keeps its
+row, so its owner can remove it. A new consent of the same sign-in keeps its
+id, so the row shows the login that the sign-in has after it.
+
+Only the owner of the row sees it on the board of its record, and only the
+owner can edit it, remove it and start a workflow on it. For each other
+account, the row does not exist: each of these actions is a 404 that names the
+id. An agent acts as the account that it runs for.
+
+Only a person names a sign-in, so no output is typed with a service, and no
+output of a step has the name of the key. An input typed with a service has no
+`default` and no `many`. A workflow on such a record has no cron in
+`onSchedule` and no `onEvent`, its `onRecordChange` names only its own record,
+and the record has no `saves`, because these starts do not run as the owner. A
+change of the row, a time and `onWorkflowFinished` start as the owner, because
+only the owner and the runs of the owner write the row.
+
+The App file asks for the scopes that the service names for such a field:
+`field_scopes` of its sign-in client. A sign-in that Druks connected before
+the file asks for them does not have them. Connect it again in Settings.
 
 ### A run in its repository
 
