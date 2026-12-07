@@ -701,6 +701,23 @@ class Installation:
                             f"'{record.name}' the new run works on. Name a workflow on "
                             f"'{record.name}', or remove the record of '{workflow.name}'.",
                         )
+            for name in workflow.runs.on_workflow_finished:
+                finished = next((each for each in app.workflows if each.name == name), None)
+                if (
+                    not record
+                    and finished
+                    and finished.record
+                    and schemas.holds_a_sign_in(records[finished.record], records)
+                ):
+                    yield (
+                        f"{place}runs.onWorkflowFinished",
+                        f"The workflow '{workflow.name}' has no record and runs after "
+                        f"'{name}', whose rows of '{finished.record}' hold a sign-in. A run "
+                        "with no record shows to each person who can use the app, and it "
+                        "would get the values of the run of the person who signed in. Give "
+                        f"'{workflow.name}' the record '{finished.record}', or remove '{name}' "
+                        "from 'onWorkflowFinished'.",
+                    )
             if workflow.runs.on_event and record and schemas.holds_a_sign_in(record, records):
                 yield (
                     f"{place}runs.onEvent",
@@ -708,14 +725,6 @@ class Installation:
                     f"'{record.name}' hold a sign-in. An event starts its runs as the person of "
                     "the delivery or the default account, and a run on a sign-in must be the "
                     "run of the person who signed in. Remove 'onEvent', or use another record.",
-                )
-            if has_cron and record and schemas.holds_a_sign_in(record, records):
-                yield (
-                    f"{place}runs.onSchedule",
-                    f"The workflow '{workflow.name}' runs 'onSchedule' with a cron, and the "
-                    f"rows of '{record.name}' hold a sign-in. A tick starts its runs as the "
-                    "default account, and a run on a sign-in must be the run of the person "
-                    "who signed in. Remove 'onSchedule', or use another record.",
                 )
             if workflow.runs.on_record_add or bare_start:
                 types = {field.name: field.type for field in record.fields} if record else {}

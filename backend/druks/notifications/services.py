@@ -19,6 +19,7 @@ from druks.notifications.constants import (
     APPROVER_ONLY_MESSAGE,
     NOTE_FIELD,
     NOTE_REQUIRED_MESSAGE,
+    OWNER_ONLY_MESSAGE,
     QUESTION_FIELD_PREFIX,
     TEAM_ONLY_MESSAGE,
 )
@@ -250,16 +251,24 @@ async def validate_in_app_answer(
     has_note_input: bool = False,
 ) -> dict:
     # The in-app answer contract, shared by the runs resume route, the answer_gate
-    # tool, and the respond path of notifications. Only the approver answers an ask
-    # that names one. Otherwise, only the admin of an app's channel answers a question
-    # that a chat on that channel asked. Only the team and the admins answer a run of an
-    # app that a team lists.
+    # tool, and the respond path of notifications. Only the owner answers a run on a row
+    # that belongs to one account. Only the approver answers an ask that names one.
+    # Otherwise, only the admin of an app's channel answers a question that a chat on
+    # that channel asked. Only the team and the admins answer a run of an app that a team
+    # lists.
     #
     # The control must be one that the ask offered. The workflow owns the vocabulary.
     # Druks never reads it from the client. A spoofed control thus cannot change the
     # control flow. The answering account comes from the identity of the caller, never
     # from the client.
     account = await session.get(Account, account_id) if account_id else None
+    # Before the approver: an ask never opens the row of one account to another.
+    if run.is_hidden_from(account_id):
+        reason = OWNER_ONLY_MESSAGE.format(key=run.subject_key)
+        # A link in a message names nobody, so the owner answers in Druks.
+        if run_link := run.get_link():
+            reason += f" Open it in Druks: {run_link}"
+        raise AnswerNotAllowedError(reason)
     if approver := run.input_request.get("approver"):
         if not (account and run.is_answerable_by(account)):
             raise AnswerNotAllowedError(APPROVER_ONLY_MESSAGE.format(approver=approver))

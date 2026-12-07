@@ -926,10 +926,20 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
         ),
         (
             "peer-tracker.yaml",
-            lambda manifest: (add_inboxes(manifest), schedule(manifest, "Inbox")),
-            "workflows.3.runs.onSchedule",
-            "The workflow 'check_daily' runs 'onSchedule' with a cron, and the rows of 'Inbox' "
-            "hold a sign-in.",
+            lambda manifest: (
+                add_inboxes(manifest),
+                schedule(manifest, "Inbox"),
+                manifest["workflows"].append(
+                    {
+                        "name": "digest",
+                        "runs": {"onWorkflowFinished": ["check_daily"]},
+                        "steps": [{"name": "sum", "run": "true"}],
+                    }
+                ),
+            ),
+            "workflows.4.runs.onWorkflowFinished",
+            "The workflow 'digest' has no record and runs after 'check_daily', whose rows of "
+            "'Inbox' hold a sign-in.",
         ),
         (
             "peer-tracker.yaml",
@@ -1618,6 +1628,12 @@ def check_each_product_at_nine(manifest):
     schedule(manifest, "Product", needs=["since", "profile"], inputs=[{"name": "profile"}])
 
 
+def check_each_inbox_at_nine(manifest):
+    """A tick starts a row with a sign-in as its owner."""
+    add_inboxes(manifest)
+    schedule(manifest, "Inbox")
+
+
 @pytest.mark.parametrize(
     "change",
     [
@@ -1635,6 +1651,7 @@ def check_each_product_at_nine(manifest):
         give_an_input_an_empty_default,
         list_features,
         check_each_product_at_nine,
+        check_each_inbox_at_nine,
     ],
 )
 def test_the_check_accepts_each_shape_of_the_format(tmp_path, change):
