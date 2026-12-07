@@ -23,4 +23,4 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 USER nobody
 EXPOSE 8002
-CMD ["uvicorn", "calls.app:app", "--host", "127.0.0.1", "--port", "8002"]
+CMD ["sh", "-c", "exec uvicorn calls.app:app --host 127.0.0.1 --port \"${PORT:-8002}\""]

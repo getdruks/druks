@@ -25,8 +25,11 @@ async def take_call(websocket: WebSocket, token: str) -> None:
     if call_slots.locked():
         await websocket.close(code=1013)
         return
-    # The server's one setting: the address where it reaches Druks.
-    druks_url = os.environ["DRUKS_URL"]
+    # Without DRUKS_URL, only the proxy in front of this loopback server sets the header.
+    druks_url = os.environ.get("DRUKS_URL") or websocket.headers.get("x-druks-url")
+    if not druks_url:
+        await websocket.close(code=1008)
+        return
     async with call_slots, httpx.AsyncClient(base_url=druks_url, timeout=10) as druks:
         call = Call(druks=druks, token=token)
         signature = websocket.headers.get("x-twilio-signature", "")
