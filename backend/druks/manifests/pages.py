@@ -5,7 +5,7 @@ import sys
 import pydantic
 from sqlalchemy import func, inspect, select
 
-from druks import models, ui
+from druks import models, registry, ui
 from druks.accounts.context import current_account_id
 from druks.apps import App
 from druks.db import db_session
@@ -16,7 +16,7 @@ from . import actions, loader, schemas
 async def get_home_page(app: type[App], manifest: schemas.App) -> ui.Page:
     """The home page of the App file of ``app``. It has one live table for each record
     that a workflow of the file works on, in the order of the file, and under it the
-    form that adds a row, as ``get_add_form`` says. The ``columns`` of the record give
+    form that adds a row, as ``get_add_blocks`` says. The ``columns`` of the record give
     the columns, as ``list_columns`` says, and ``get_cells`` gives the cells of a row."""
     module = sys.modules[f"{app.package}.manifest"]
     records = {record.name: record for record in manifest.records}
@@ -47,42 +47,50 @@ async def get_home_page(app: type[App], manifest: schemas.App) -> ui.Page:
                 empty=ui.EmptyState(f"No {label} yet."),
             )
         ]
-        form = await get_add_form(module, record, manifest, records)
-        if form:
-            blocks.append(form)
+        blocks += await get_add_blocks(app, module, record, manifest, records)
         sections.append(
             ui.Section(name=model.subject_type, title=label, follows=model, blocks=blocks)
         )
     return ui.Page(app.name.replace("_", " "), description=app.description, blocks=sections)
 
 
-async def get_add_form(
-    module, record: schemas.Record, manifest: schemas.App, records: dict
-) -> ui.Form | None:
+async def get_add_blocks(
+    app: type[App], module, record: schemas.Record, manifest: schemas.App, records: dict
+) -> list:
     """The form that adds a row of ``record``, with a field for each value of the body
-    of its add, as ``get_add_field`` says. A record with ``saves`` has no add. A form
-    cannot name a sign-in or give an input with ``fields``, so a record whose add takes
-    one has no form: a form that leaves out a value would make an add that fails."""
+    of its add, as ``get_add_field`` says, and under it a link that connects a sign-in
+    for each service that the form asks for. A record with ``saves`` has no add. A form
+    cannot give an input with ``fields``, so a record whose add takes one has no form: a
+    form that leaves out a value would make an add that fails."""
     if record.saves:
-        return None
+        return []
     entries = actions.list_add_entries(record, manifest, records)
-    for entry in entries:
-        declaration = entry.declaration
-        # A type that is no type of the format and no record is a service.
-        signs_in = declaration.type and declaration.type not in [*schemas.TYPES, *records]
-        if signs_in or getattr(declaration, "fields", []):
-            return None
+    if any(getattr(entry.declaration, "fields", []) for entry in entries):
+        return []
+    services = {service.slug: service for service in registry.service_registry.declared()}
+    signs_in = {
+        entry.declaration.type: services[entry.declaration.type]
+        for entry in entries
+        if entry.declaration.type in services
+    }
     label = schemas.make_label(record.name)
-    return ui.Form(
+    form = ui.Form(
         title=f"Add {label}",
-        fields=[await get_add_field(module, entry, records) for entry in entries],
+        fields=[await get_add_field(module, entry, records, services) for entry in entries],
         action=ui.Action(label="Add", operation=f"add_{models.snake_name(record.name)}"),
     )
+    links = [
+        ui.Link(f"Connect a {service.title} sign-in", url=getattr(app, service.slug).connect_url)
+        for service in signs_in.values()
+    ]
+    return [form, *links]
 
 
-async def get_add_field(module, entry: actions.AddEntry, records: dict) -> ui.Field:
+async def get_add_field(module, entry: actions.AddEntry, records: dict, services: dict) -> ui.Field:
     """The field of the add form for ``entry``. A link to a row is a select of the keys
-    of the rows of its record, and a list holds one value on each line."""
+    of the rows of its record, a sign-in is a select of the sign-ins of the caller, as
+    ``get_sign_in_field`` says, and a list holds one value on each line. ``services``
+    gives each declared service by its slug."""
     declaration = entry.declaration
     default = entry.default
     shared = {
@@ -91,6 +99,8 @@ async def get_add_field(module, entry: actions.AddEntry, records: dict) -> ui.Fi
         "help_text": entry.help or "",
         "is_required": entry.is_required,
     }
+    if declaration.type in services:
+        return await get_sign_in_field(services[declaration.type], shared)
     if declaration.many:
         values = "\n".join(str(each) for each in default or [])
         return ui.TextAreaField(**shared, is_list=True, value=values)
@@ -122,6 +132,30 @@ async def get_add_field(module, entry: actions.AddEntry, records: dict) -> ui.Fi
         case "repository":
             return ui.TextField(**shared, placeholder="owner/name", value=default or "")
     return ui.TextField(**shared, value=default or "")
+
+
+async def get_sign_in_field(service, shared: dict) -> ui.SelectField:
+    """A select of the live sign-ins of the caller to ``service``. The add takes the
+    login or the email of a sign-in, so an option sends the first of its names, and a
+    sign-in with no name is no option. ``shared`` holds what each field of the form
+    takes."""
+    connections = await service.list_for_account(current_account_id.get())
+    options = [
+        ui.Option(
+            f"{connection.names[0]} ({connection.names[1]})"
+            if len(connection.names) > 1
+            else connection.names[0],
+            value=connection.names[0],
+        )
+        for connection in connections
+        if connection.names
+    ]
+    if not options:
+        shared = {
+            **shared,
+            "help_text": f"You have no sign-in to {service.title} yet. Connect one below.",
+        }
+    return ui.SelectField(**shared, options=options)
 
 
 def list_columns(record: schemas.Record) -> list[str]:

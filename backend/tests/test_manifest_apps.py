@@ -2312,7 +2312,102 @@ async def test_a_record_whose_add_the_form_cannot_give_whole_has_no_add_form(
     async with asgi_client(mount_app_files()) as client:
         page = (await client.get("/api/no_forms/pages")).json()
 
-    assert [read_form(page, record) for record in ["ping", "inbox", "note", "brief"]] == [None] * 4
+    assert [read_form(page, record) for record in ["ping", "brief"]] == [None] * 2
+
+
+def read_links(page, record):
+    """The words and the address of each link under the list of ``record`` on ``page``."""
+    blocks = next(section for section in page["blocks"] if section["name"] == record)["blocks"]
+    return [(block["label"], block["url"]) for block in blocks if block["block"] == "link"]
+
+
+async def test_the_add_form_of_a_record_whose_key_is_a_sign_in_lists_the_sign_ins_of_the_caller(
+    manifests, declared_services, druks_db
+):
+    ana, bo = await load_mailboxes(manifests, druks_db, "mail_form")
+    second = await VaultSecret.connect(
+        druks_db,
+        Audience.service("gmail"),
+        account_id=ana.id,
+        refresh_token="refresh-token",
+        scopes=[],
+        identity={"sub": "3", "login": "ana-g", "email": "ana.g@example.com"},
+    )
+    # A sign-in with no name is no option: an add cannot name it.
+    await VaultSecret.connect(
+        druks_db,
+        Audience.service("gmail"),
+        account_id=ana.id,
+        refresh_token="refresh-token",
+        scopes=[],
+        identity={"sub": "4"},
+    )
+    cy = await Account.get_or_create(druks_db, "cy@example.com")
+
+    pages = []
+    for account in [ana, bo, cy]:
+        async with call_as(account) as client:
+            pages.append((await client.get("/api/mail_form/pages")).json())
+    async with call_as(ana) as client:
+        added = await client.post(
+            "/api/mail_form/actions/records/mailbox/add", json={"account": "ana-g"}
+        )
+
+    [own, other, none] = [read_form(page, "mailbox")["fields"][0] for page in pages]
+    assert (own["field"], own["isRequired"]) == ("select", True)
+    assert [(option["label"], option["value"]) for option in own["options"]] == [
+        ("Ana@Example.com", "Ana@Example.com"),
+        ("ana-g (ana.g@example.com)", "ana-g"),
+    ]
+    assert [option["value"] for option in other["options"]] == ["bo@example.com"]
+    assert (none["options"], none["helpText"]) == (
+        [],
+        "You have no sign-in to Gmail yet. Connect one below.",
+    )
+    assert read_links(pages[2], "mailbox") == [
+        ("Connect a Gmail sign-in", "/api/oauth/gmail/connect?next=/mail_form")
+    ]
+    table = sys.modules["druks_manifest_mail_form.manifest"].Mailbox.__table__
+    assert added.status_code == 201
+    assert await druks_db.scalar(select(table.c.account)) == second.id
+
+
+INPUT_SIGN_IN = """
+records:
+  - name: Memo
+    fields:
+      - {name: title, type: slug, key: true}
+workflows:
+  - name: file_memo
+    record: Memo
+    runs:
+      onRecordAdd: true
+    inputs:
+      - {name: mailbox, type: gmail, optional: true}
+    steps:
+      - {name: file, run: "true"}
+"""
+
+
+async def test_an_input_typed_with_a_service_asks_its_scopes_and_takes_a_select_of_sign_ins(
+    manifests, declared_services, druks_db
+):
+    await load_records(manifests, druks_db, "input_sign_in", INPUT_SIGN_IN)
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    await sign_in_to_gmail(druks_db, ana, "ana@example.com")
+
+    async with call_as(ana) as client:
+        page = (await client.get("/api/input_sign_in/pages")).json()
+
+    assert get_app("input_sign_in").gmail.scopes == (
+        "https://www.googleapis.com/auth/gmail.modify",
+    )
+    mailbox = read_form(page, "memo")["fields"][1]
+    assert (mailbox["name"], mailbox["isRequired"]) == ("mailbox", False)
+    assert [option["value"] for option in mailbox["options"]] == ["ana@example.com"]
+    assert read_links(page, "memo") == [
+        ("Connect a Gmail sign-in", "/api/oauth/gmail/connect?next=/input_sign_in")
+    ]
 
 
 async def test_the_home_page_lists_a_row_with_a_sign_in_only_for_its_owner(
