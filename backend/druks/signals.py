@@ -86,7 +86,7 @@ def subscribe(name: str, **filters: Any) -> Callable[[Subscriber], Subscriber]:
     return register
 
 
-async def publish(name: str, **kwargs: Any) -> None:
+async def publish(name: str, /, **kwargs: Any) -> None:
     """Fire the named signal — each subscriber gets ``kwargs``, awaited in turn.
 
     A subscriber exception propagates to the publisher: a webhook responds 5xx

@@ -360,6 +360,22 @@ starts:
 
 See [The sign-in in a box](writing-an-app.md#the-sign-in-in-a-box).
 
+### A watcher is not on the Schedules page
+
+Druks runs a Watcher file only when something takes its event: the `saves` of a
+record, the `onEvent` of a workflow, or a Python subscriber. Else the log of
+the start has the line "Nothing takes the event … of the watcher …, so Druks
+does not run it." Name the event in a file or subscribe to it, then restart
+Druks. See [A Watcher file](writing-an-app.md#a-watcher-file).
+
+### A watcher polls nobody
+
+A watcher on a service that people sign in to polls a sign-in only while a row
+holds it as the key of a record whose workflow takes the event. Its ticks show
+on the Schedules page with no run. Add a row with your sign-in to that record;
+the next tick polls it. A revoked sign-in is not polled: connect it again in
+Settings. See [A Watcher file](writing-an-app.md#a-watcher-file).
+
 ## A run repeats or does not reflect new settings
 
 Completed durable operations reuse their recorded result. Settings read inside

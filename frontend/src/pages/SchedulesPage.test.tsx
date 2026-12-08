@@ -320,3 +320,17 @@ it('shows an empty installation without edit controls', async () => {
   expect(screen.getByRole('link', { name: 'Open Chat' }).getAttribute('href')).toBe('/chat')
   expect(screen.queryByRole('switch')).toBeNull()
 })
+
+it('shows the watchers of Watcher files as one group with no app settings', async () => {
+  savedRows = [
+    { ...daily, enabled: true, nextRunAt: '2099-01-01T00:00:00Z' },
+    { ...daily, app: '', kind: 'mail-watch-inbox', enabled: true, nextRunAt: '2098-01-01T00:00:00Z' },
+  ]
+  mount()
+
+  const watchers = await screen.findByRole('region', { name: 'Watchers' })
+  expect(within(watchers).getByRole('form', { name: 'Mail-watch-inbox' })).toBeTruthy()
+  expect(within(watchers).queryByRole('link', { name: 'App settings' })).toBeNull()
+  expect(within(screen.getByRole('region', { name: 'Notes' })).getByRole('link', { name: 'App settings' })).toBeTruthy()
+  expect(screen.getByRole('link', { name: 'Watchers / Mail-watch-inbox' })).toBeTruthy()
+})
