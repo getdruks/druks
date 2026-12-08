@@ -154,6 +154,19 @@ emits:
 run: |
   echo '[]'
 """,
+    "cloudflare-watch-deploys.yaml": """
+apiVersion: druks/v1
+kind: Watcher
+name: cloudflare-watch-deploys
+watches: cloudflare
+runs:
+  onSchedule: "*/5 * * * *"
+emits:
+  name: cloudflare.deployed
+  fields: [sender, subject]
+run: |
+  echo '{"position": null, "events": []}'
+""",
     "osv-scan-dependencies.yaml": """
 apiVersion: druks/v1
 kind: Workflow
@@ -176,6 +189,12 @@ def services(declared_services):
         class Settings(BaseModel):
             api_token: SecretStr
             account_id: str
+
+    class Notary(Service):
+        """A service that people do not sign in to, and that has no host."""
+
+        class Settings(BaseModel):
+            api_key: SecretStr
 
     class Gmail(Service):
         host = "gmail.googleapis.com"
@@ -1000,9 +1019,9 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
         (
             "mailbox.yaml",
             lambda manifest: (
-                manifest["records"][0]["fields"][0].update(name="sender"),
-                manifest["workflows"][0]["steps"][0].update(secrets=["sender"]),
-                manifest["workflows"][0]["runs"].update(onEvent={"gmail.email_received": {}}),
+                manifest["records"][0]["fields"][0].update(name="repo"),
+                manifest["workflows"][0]["steps"][0].update(secrets=["repo"]),
+                manifest["workflows"][0]["runs"].update(onEvent={"repo.pushed": {}}),
             ),
             "workflows.0.runs.onEvent",
             "The workflow 'sort_mail' runs 'onEvent', and the rows of 'Mailbox' hold a sign-in.",
@@ -1120,6 +1139,40 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
             "workflows.0.steps.0.secrets",
             "The workflow 'sort_mail' works in the field 'site', and its step 'sort' gives its "
             "box the sign-in to github.",
+        ),
+        (
+            "gmail-watch-inbox.yaml",
+            lambda manifest: manifest.update(watches="notary"),
+            "watches",
+            "People do not sign in to 'notary', and it has no host with a pasted secret",
+        ),
+        (
+            "gmail-watch-inbox.yaml",
+            lambda manifest: manifest["emits"].update(name="slack.bot_joined"),
+            "emits.name",
+            "A webhook of Druks publishes the event 'slack.bot_joined'.",
+        ),
+        (
+            "cloudflare-watch-deploys.yaml",
+            lambda manifest: manifest["emits"].update(name="gmail.email_received"),
+            "emits.name",
+            "The Watcher file 'gmail-watch-inbox' emits the event 'gmail.email_received' too.",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: listen_to(manifest, {"gmail.email_received": {}}),
+            "workflows.2.runs.onEvent.gmail.email_received",
+            "The workflow 'publish_site' runs 'onEvent' on 'gmail.email_received', the event of "
+            "the watcher 'gmail-watch-inbox' on each sign-in to 'gmail'. A run on a row of "
+            "'Peer' shows to each person who can use the app",
+        ),
+        (
+            "osv-scan-dependencies.yaml",
+            lambda manifest: manifest["runs"].update(onEvent={"gmail.email_received": {}}),
+            "runs.onEvent.gmail.email_received",
+            "The workflow 'osv-scan-dependencies' runs 'onEvent' on 'gmail.email_received', the "
+            "event of the watcher 'gmail-watch-inbox' on each sign-in to 'gmail'. A run with no "
+            "record shows to each person who can use the app",
         ),
     ],
 )
@@ -1540,7 +1593,7 @@ def add_inboxes(manifest):
     )
 
 
-def save_mails(manifest, *, event="gmail.email_received", filters=None, key_name="sender", **key):
+def save_mails(manifest, *, event="cloudflare.deployed", filters=None, key_name="sender", **key):
     """Give the app the record ``Mail``, which the event ``event`` saves by its key
     ``key_name``, with the parts ``key`` of the key field."""
     manifest["records"].append(
@@ -1581,8 +1634,8 @@ def triage_mails(manifest, *, needs=(), **urgency):
         ),
         (
             lambda manifest: save_mails(manifest, key_name="mail_id"),
-            "records.2.saves.onEvent.gmail.email_received",
-            "The event 'gmail.email_received' has no field with the name of the key of the "
+            "records.2.saves.onEvent.cloudflare.deployed",
+            "The event 'cloudflare.deployed' has no field with the name of the key of the "
             "record 'Mail', so it finds no row to save.",
         ),
         (
@@ -1611,16 +1664,23 @@ def triage_mails(manifest, *, needs=(), **urgency):
             "The record 'Mail' has 'saves', and its rows hold a sign-in.",
         ),
         (
+            lambda manifest: save_mails(manifest, event="gmail.email_received"),
+            "records.2.saves.onEvent.gmail.email_received",
+            "The record 'Mail' has 'saves' on 'gmail.email_received', the event of the watcher "
+            "'gmail-watch-inbox' on each sign-in to 'gmail'. A row shows to each person who can "
+            "use the app, and it would hold the items of one person.",
+        ),
+        (
             triage_mails,
             "workflows.3.inputs.0",
             "The workflow 'triage_mail' runs 'onRecordAdd' on 'Mail', which the event "
-            "'gmail.email_received' saves, and requires the input 'urgency'",
+            "'cloudflare.deployed' saves, and requires the input 'urgency'",
         ),
         (
             lambda manifest: triage_mails(manifest, needs=["urgency"], optional=True),
             "workflows.3.needs",
             "The workflow 'triage_mail' runs 'onRecordAdd' on 'Mail', which the event "
-            "'gmail.email_received' saves, and needs 'urgency' from the input 'urgency'",
+            "'cloudflare.deployed' saves, and needs 'urgency' from the input 'urgency'",
         ),
     ],
 )
@@ -1739,6 +1799,39 @@ def check_each_inbox_at_nine(manifest):
 )
 def test_the_check_accepts_each_shape_of_the_format(tmp_path, change):
     check_manifests(write_installation(tmp_path, "peer-tracker.yaml", change))
+
+
+def test_the_check_accepts_a_workflow_on_the_row_of_a_sign_in_that_takes_its_watcher(tmp_path):
+    check_manifests(
+        write_installation(
+            tmp_path,
+            "mailbox.yaml",
+            lambda manifest: manifest["workflows"][0]["runs"].update(
+                onEvent={"gmail.email_received": {}}
+            ),
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    ("fields", "reason"),
+    [
+        (["payload"], "A field of an event cannot take the name 'payload'."),
+        (["sign_in"], "A field of an event cannot take the name 'sign_in'."),
+        (["Sender"], "'Sender' is not a slug."),
+    ],
+)
+def test_the_check_refuses_a_field_of_an_event_that_is_no_slug_or_a_word_of_druks(
+    tmp_path, fields, reason
+):
+    path = write_manifest(
+        tmp_path, "gmail-watch-inbox.yaml", lambda manifest: manifest["emits"].update(fields=fields)
+    )
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests([path])
+
+    assert reason in str(refused.value)
 
 
 def list_features_twice(manifest):

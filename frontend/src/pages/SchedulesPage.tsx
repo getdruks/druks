@@ -99,7 +99,7 @@ export function SchedulesPage({ apps, unsavedFormRef, isAdmin }: {
         <span>{rows.length} declared</span>
         <span>{enabledCount} enabled</span>
         <span>{rows.length - enabledCount} paused</span>
-        {next && <span>Next up <a href={`#schedule-${next.kind}`}>{appLabel(next.app)} / {appLabel(next.kind.split('.').at(-1)!)}</a> {timeAway(next.nextRunAt!)}</span>}
+        {next && <span>Next up <a href={`#schedule-${next.kind}`}>{ownerLabel(next.app)} / {appLabel(next.kind.split('.').at(-1)!)}</a> {timeAway(next.nextRunAt!)}</span>}
         {allRows[0] && <span className="schedules-timezone">{allRows[0].timezone}</span>}
       </div>}
       {schedules.data && !schedules.isError && rows.length === 0 && (
@@ -125,9 +125,9 @@ export function SchedulesPage({ apps, unsavedFormRef, isAdmin }: {
           <section className="schedules-app" key={owner} aria-labelledby={`schedules-${owner}`} hidden={Boolean(app && app !== owner)}>
             <header>
               <Box size={16} aria-hidden="true" />
-              <h2 id={`schedules-${owner}`}>{appLabel(owner)}</h2>
+              <h2 id={`schedules-${owner}`}>{ownerLabel(owner)}</h2>
               <span>{owned.length} {owned.length === 1 ? 'schedule' : 'schedules'}{pausedCount > 0 && ` · ${pausedCount} paused`}</span>
-              {isAdmin && (
+              {isAdmin && owner && (
                 <Link href={`/apps/${encodeURIComponent(owner)}/settings`}>App settings</Link>
               )}
             </header>
@@ -152,6 +152,11 @@ export function SchedulesPage({ apps, unsavedFormRef, isAdmin }: {
       {rows.length > 0 && <p className="schedules-note">Next run is an estimate from the saved cadence. History shows schedule invocations, including dispatch, and excludes downstream work.</p>}
     </Page>
   )
+}
+
+// The watchers of Watcher files belong to no app.
+function ownerLabel(owner: string): string {
+  return owner ? appLabel(owner) : 'Watchers'
 }
 
 function ScheduleRow({ schedule, edits, onEdit, onSaving, isAdmin }: {

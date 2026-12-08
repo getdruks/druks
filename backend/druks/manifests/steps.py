@@ -1007,7 +1007,7 @@ def is_empty(value) -> bool:
     return value is None or value in ("", [])
 
 
-async def start_on_event(name: str, **published) -> None:
+async def start_on_event(name: str, /, **published) -> None:
     """Save the rows of the event ``name``, and then start each workflow of the files
     that names the event in ``onEvent``. A record or a workflow takes the event when its
     filters equal the values of ``published``. ``signals.publish`` sends the name of the
@@ -1021,6 +1021,8 @@ async def start_on_event(name: str, **published) -> None:
     workflow. Each record with ``saves``, in the order of the records of its file, saves
     one row as ``save_row`` says. A workflow with a record starts on each row whose key
     equals the value of the event with the name of the key, in the order of the ids. A
+    key typed with a service takes the value ``sign_in``, which the event of a watcher on
+    a sign-in gives, so such an event starts the workflow on the row of its sign-in. A
     value that does not fit the key names no row. Each run of ``onEvent`` waits its turn
     on its row, as the person of the delivery."""
     if any(read_event_value(published, field) is value for field, value in DROPPED_EVENTS.items()):
@@ -1049,7 +1051,10 @@ async def start_on_event(name: str, **published) -> None:
             if manifest.record:
                 record = listener.records[manifest.record]
                 key = next(field for field in record.fields if field.key)
-                value = read_event_value(published, key.name)
+                # Only the event of a watcher names a sign-in, so only it reaches a row
+                # that holds one.
+                is_sign_in = schemas.holds_a_sign_in(record, listener.records)
+                value = read_event_value(published, "sign_in" if is_sign_in else key.name)
                 if is_empty(value):
                     continue
                 try:

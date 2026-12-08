@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+import textwrap
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -17,6 +18,8 @@ from zoneinfo import ZoneInfo
 import httpx
 import psycopg
 import pytest
+import yaml
+from blinker import signal
 from conftest import (
     PINNED,
     connect_provider,
@@ -31,6 +34,7 @@ from druks.accounts.dependencies import current_account
 from druks.accounts.enums import Role
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.api import runs as runs_api
+from druks.api.dashboard import list_current_schedules
 from druks.apps import loader
 from druks.chat.models import Conversation, Message
 from druks.core.apis.exceptions import RepositoryNotFoundError
@@ -53,7 +57,9 @@ from druks.durable.reads import get_subject_response
 from druks.events.models import Event
 from druks.exceptions import PermissionDenied
 from druks.harnesses.providers import AnthropicProvider
-from druks.manifests import actions, steps
+from druks.manifests import actions, schemas, steps, watchers
+from druks.manifests import loader as manifest_loader
+from druks.manifests.models import WatcherPosition
 from druks.models import Base
 from druks.notifications.constants import SEND_WORKFLOW
 from druks.notifications.models import Notification
@@ -73,6 +79,7 @@ from druks.secrets.datastructures import Audience
 from druks.secrets.enums import IdentityStatus
 from druks.secrets.models import VaultSecret
 from druks.services import Service, auth
+from druks.services.oauth import OauthClient
 from druks.settings import Settings, configure_settings, get_settings
 from druks.skills.datastructures import InstalledSkill
 from druks.skills.models import Skill, SkillCollection
@@ -83,6 +90,7 @@ from druks.webhooks import Webhook
 from druks.webhooks.router import router as webhooks_router
 from druks.workflows import Workflow, _fail_replay, _make_step
 from fastapi import FastAPI
+from fastapi import Response as HTTPResponse
 from fastapi.responses import JSONResponse
 from githubkit.exception import RequestFailed, RequestTimeout
 from githubkit.response import Response
@@ -860,6 +868,87 @@ records:
       onEvent:
         issue.saved: {}
 """
+# A watcher runs the Python file that SCRIPT names, which a test writes.
+MAIL_WATCHER_FILE = """
+apiVersion: druks/v1
+kind: Watcher
+name: mailhost-watch-inbox
+watches: mailhost
+runs:
+  onSchedule: "0 0 1 1 *"
+emits:
+  name: mailhost.mail_received
+  fields: [sender, subject, name]
+shell: python
+run: |
+  exec(open("SCRIPT").read())
+"""
+TRIAGE_APP_FILE = """
+apiVersion: druks/v1
+kind: App
+name: triage_mail
+records:
+  - name: Mailbag
+    fields:
+      - {name: account, type: mailhost, key: true}
+workflows:
+  - name: triage
+    record: Mailbag
+    runs:
+      onEvent:
+        mailhost.mail_received: {}
+    inputs:
+      - {name: sender, type: text, optional: true}
+      - {name: name, type: text, optional: true}
+    steps:
+      - {name: triage, run: triage}
+"""
+BOUNCE_WATCHER_FILE = """
+apiVersion: druks/v1
+kind: Watcher
+name: resend-watch-bounces
+watches: resend
+runs:
+  onSchedule: "0 0 1 1 *"
+emits:
+  name: resend.bounced
+  fields: [address, reason]
+run: |
+  python3 SCRIPT
+"""
+BOUNCE_APP_FILE = """
+apiVersion: druks/v1
+kind: App
+name: keep_bounces
+records:
+  - name: Bounce
+    fields:
+      - {name: address, type: text, key: true}
+      - {name: reason, type: text}
+    saves:
+      onEvent:
+        resend.bounced: {}
+workflows:
+  - name: note_bounce
+    runs:
+      onEvent:
+        resend.bounced: {}
+    inputs:
+      - {name: address, type: text}
+    steps:
+      - {name: note, run: note}
+"""
+IDLE_WATCHER_FILE = """
+apiVersion: druks/v1
+kind: Watcher
+name: resend-watch-idle
+watches: resend
+runs:
+  onSchedule: "0 0 1 1 *"
+emits:
+  name: resend.idled
+run: echo
+"""
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -899,6 +988,16 @@ async def runtime(tmp_path_factory):
     (data_dir / "manifests" / "hear-pushes.yaml").write_text(EVENT_APP_FILE)
     (data_dir / "manifests" / "save-issues.yaml").write_text(SAVE_APP_FILE)
     (data_dir / "manifests" / "log-issues.yaml").write_text(LOG_APP_FILE)
+    scripts = tmp_path_factory.mktemp("scripts")
+    (data_dir / "manifests" / "mailhost-watch-inbox.yaml").write_text(
+        MAIL_WATCHER_FILE.replace("SCRIPT", str(scripts / "mailhost.py"))
+    )
+    (data_dir / "manifests" / "triage-mail.yaml").write_text(TRIAGE_APP_FILE)
+    (data_dir / "manifests" / "resend-watch-bounces.yaml").write_text(
+        BOUNCE_WATCHER_FILE.replace("SCRIPT", str(scripts / "resend.py"))
+    )
+    (data_dir / "manifests" / "keep-bounces.yaml").write_text(BOUNCE_APP_FILE)
+    (data_dir / "manifests" / "resend-watch-idle.yaml").write_text(IDLE_WATCHER_FILE)
     shutil.copy(Path(__file__).parent / "vendor-review.yaml", data_dir / "manifests")
     shutil.copy(Path(__file__).parent / "resend.yaml", data_dir / "manifests")
     webhooks = dict(webhook_registry._items)
@@ -1059,6 +1158,7 @@ async def runtime(tmp_path_factory):
             ask_again=AskAgain,
             relay=Relay,
             peer=peer,
+            scripts=scripts,
         )
     finally:
         shutdown()
@@ -5102,3 +5202,400 @@ async def test_a_sign_in_revoked_while_the_run_waits_fails_the_next_step(runtime
         "the workflow again.",
     )
     assert box.log == []
+
+
+WATCH = "mailhost-watch-inbox"
+TRIAGE_MAIL = "triage_mail.triage"
+BOUNCES = "resend-watch-bounces"
+
+
+def watching(runtime, service, script):
+    """The watcher on ``service`` runs the Python ``script``."""
+    (runtime.scripts / f"{service}.py").write_text(textwrap.dedent(script))
+
+
+def prints(answer) -> str:
+    """A script that prints ``answer`` as JSON."""
+    return f"print({json.dumps(json.dumps(answer))})\n"
+
+
+@pytest.fixture
+async def inboxes(runtime, box, monkeypatch):
+    """No row of ``Mailbag`` and no position of a watcher. A sign-in to mailhost gets the
+    token ``token-<its id>``, and each step of ``triage`` ends well."""
+
+    async def get_oauth_client(cls):
+        return OauthClient(provider=cls.slug)
+
+    async def refresh(self, session, connection, requested):
+        return f"token-{connection.id}", None
+
+    monkeypatch.setattr(
+        service_registry.get("mailhost"), "get_oauth_client", classmethod(get_oauth_client)
+    )
+    monkeypatch.setattr(OauthClient, "_refresh", refresh)
+    triage = get_workflow(TRIAGE_MAIL)
+    async with get_session(runtime.engine) as session:
+        await session.execute(delete(triage.subject.__table__))
+        await session.execute(delete(WatcherPosition.__table__))
+        await session.commit()
+    answering_scripts(box)
+    return triage
+
+
+async def tick_runs(runtime, kind) -> list[Run]:
+    """Fire one tick of the watcher ``kind``, and give each run that it started, once it
+    ended."""
+    result = await tick(kind)
+    return [await wait_for_the_end(runtime.engine, each["run"]) for each in result["started"]]
+
+
+async def get_position(runtime, secret_id, name=WATCH) -> WatcherPosition | None:
+    async with get_session(runtime.engine) as session:
+        return await session.get(WatcherPosition, (name, secret_id))
+
+
+async def add_position(runtime, secret_id, position, run_id="seed"):
+    async with get_session(runtime.engine) as session:
+        session.add(
+            WatcherPosition(name=WATCH, secret_id=secret_id, position=position, run_id=run_id)
+        )
+        await session.commit()
+
+
+async def test_a_tick_polls_each_sign_in_that_a_row_holds_as_its_owner_and_keeps_its_position(
+    runtime, inboxes
+):
+    ana, ana_sign_in = await sign_in_to(runtime, "mailhost", "ana-watch@example.com")
+    ben, ben_sign_in = await sign_in_to(runtime, "mailhost", "ben-watch@example.com")
+    await add_row(runtime.engine, inboxes.subject, account=ana_sign_in)
+    watching(
+        runtime,
+        "mailhost",
+        """
+        import json, os, sys
+        given = json.load(sys.stdin)["position"]
+        seen = {"given": given, "env": sorted(os.environ), "token": os.environ["MAILHOST"]}
+        print(json.dumps({"position": seen, "events": []}))
+        """,
+    )
+
+    [first] = await tick_runs(runtime, WATCH)
+
+    assert (first.state, first.account_id) == (RunState.FINISHED, ana.id)
+    # Only the person who signed in sees a run on the sign-in.
+    assert (first.is_hidden_from(ana.id), first.is_hidden_from(ben.id)) == (False, True)
+    subject = await watchers.WatchedSignIn.get_or_none(ana_sign_in)
+    assert (subject.id, subject.owner_id) == (ana_sign_in, ana.id)
+    saved = await get_position(runtime, ana_sign_in)
+    # Python sets LC_CTYPE itself when it starts in the C locale.
+    assert set(saved.position["env"]) - {"LC_CTYPE"} == {"MAILHOST", "PATH"}
+    assert (saved.position["given"], saved.position["token"], saved.run_id) == (
+        None,
+        f"token-{ana_sign_in}",
+        first.id,
+    )
+
+    await add_row(runtime.engine, inboxes.subject, account=ben_sign_in)
+    runs = await tick_runs(runtime, WATCH)
+
+    assert sorted(run.account_id for run in runs) == sorted([ana.id, ben.id])
+    assert (await get_position(runtime, ana_sign_in)).position["given"] == saved.position
+    assert (await get_position(runtime, ben_sign_in)).position["given"] is None
+
+
+async def test_each_item_starts_the_workflow_on_the_row_of_its_sign_in_in_order(
+    runtime, box, inboxes
+):
+    ana, ana_sign_in = await sign_in_to(runtime, "mailhost", "ana-items@example.com")
+    ben, ben_sign_in = await sign_in_to(runtime, "mailhost", "ben-items@example.com")
+    ana_row = await add_row(runtime.engine, inboxes.subject, account=ana_sign_in)
+    ben_row = await add_row(runtime.engine, inboxes.subject, account=ben_sign_in)
+    items = [
+        {"sender": "a@example.com", "name": "first"},
+        {"sender": "b@example.com", "name": "second"},
+    ]
+    watching(runtime, "mailhost", prints({"position": "42", "events": items}))
+
+    await tick_runs(runtime, WATCH)
+
+    for row, owner in ((ana_row, ana), (ben_row, ben)):
+        runs = await list_team_runs(runtime, TRIAGE_MAIL, row)
+        assert [(run.state, run.account_id) for run in runs] == [(RunState.FINISHED, owner.id)] * 2
+    read = {ana_sign_in: [], ben_sign_in: []}
+    for each in list_stdins(box, "triage"):
+        read[each["record"]["account"]].append(
+            (each["workflow"]["sender"], each["workflow"]["name"])
+        )
+    # Each row takes the items of its own sign-in, in their order.
+    expected = [("a@example.com", "first"), ("b@example.com", "second")]
+    assert read == {ana_sign_in: expected, ben_sign_in: expected}
+
+
+async def test_a_subscriber_gets_the_items_of_each_live_sign_in_with_the_sign_in(runtime, inboxes):
+    _, polled = await sign_in_to(runtime, "mailhost", "cy-subscriber@example.com")
+    _, revoked = await sign_in_to(runtime, "mailhost", "di-subscriber@example.com")
+    async with session_scope(runtime.engine) as session:
+        await (await session.get(VaultSecret, revoked)).revoke()
+    watching(runtime, "mailhost", prints({"position": 1, "events": [{"subject": "Hi"}]}))
+    got = []
+
+    async def take(name, **published):
+        got.append(published)
+
+    signal("mailhost.mail_received").connect(take)
+    try:
+        runs = await tick_runs(runtime, WATCH)
+    finally:
+        signal("mailhost.mail_received").disconnect(take)
+
+    async with get_session(runtime.engine) as session:
+        live = await VaultSecret.list_connections(session, Audience.service("mailhost"))
+    polled_ids = {row.id for row in live if row.account_id}
+    assert len(runs) == len(polled_ids)
+    assert {each["sign_in"] for each in got} == polled_ids
+    assert {"subject": "Hi", "sign_in": polled} in got
+    assert revoked not in polled_ids
+
+
+async def test_a_tick_starts_no_second_run_for_a_sign_in_whose_run_still_goes(runtime, inboxes):
+    _, sign_in = await sign_in_to(runtime, "mailhost", "eve-slow@example.com")
+    await add_row(runtime.engine, inboxes.subject, account=sign_in)
+    gate = runtime.scripts / "gate"
+    gate.touch()
+    watching(
+        runtime,
+        "mailhost",
+        f"""
+        import pathlib, time
+        while pathlib.Path({str(gate)!r}).exists():
+            time.sleep(0.05)
+        """
+        + prints({"position": 1, "events": []}),
+    )
+
+    [first] = (await tick(WATCH))["started"]
+    await wait_for_the_state(runtime.engine, first["run"], RunState.RUNNING)
+    [second] = (await tick(WATCH))["started"]
+    gate.unlink()
+
+    assert second["run"] == first["run"]
+    assert (await wait_for_the_end(runtime.engine, first["run"])).state == RunState.FINISHED
+
+
+async def test_a_script_that_runs_too_long_is_stopped_and_the_run_fails(
+    runtime, inboxes, monkeypatch
+):
+    monkeypatch.setattr(watchers, "TIME_LIMIT", 1)
+    _, sign_in = await sign_in_to(runtime, "mailhost", "fay-hang@example.com")
+    await add_row(runtime.engine, inboxes.subject, account=sign_in)
+    watching(runtime, "mailhost", "import time\ntime.sleep(30)\n")
+
+    [run] = await tick_runs(runtime, WATCH)
+
+    assert (run.state, run.failure) == (
+        RunState.FAILED,
+        f"The watcher '{WATCH}' ran longer than 1 seconds, so Druks stopped it.",
+    )
+    assert not await get_position(runtime, sign_in)
+
+
+@pytest.mark.parametrize(
+    ("script", "failure"),
+    [
+        (
+            "import sys\nsys.stderr.write('down')\nsys.exit(3)\n",
+            f"The watcher '{WATCH}' exited with the code 3. The end of its stderr:\ndown",
+        ),
+        (
+            "print('mail')\n",
+            f"The watcher '{WATCH}' printed an answer that does not fit: Invalid JSON",
+        ),
+        (
+            prints({"position": 2}),
+            f"The watcher '{WATCH}' printed an answer that does not fit: events: Field required",
+        ),
+        (
+            prints({"position": 2, "events": {"sender": "a"}}),
+            f"The watcher '{WATCH}' printed an answer that does not fit: events: Input should "
+            "be a valid array",
+        ),
+        (
+            prints({"position": 2, "events": [{"sender": "a"}, {"from": "b"}]}),
+            f"The watcher '{WATCH}' printed an answer that does not fit: events.1.from: Extra "
+            "inputs are not permitted.",
+        ),
+        ("print('x' * 1048577)\n", f"The watcher '{WATCH}' printed more than 1048576 bytes."),
+    ],
+)
+async def test_a_wrong_answer_fails_the_run_keeps_the_position_and_publishes_nothing(
+    runtime, inboxes, script, failure
+):
+    _, sign_in = await sign_in_to(runtime, "mailhost", f"gil-{uuid4()}@example.com")
+    row = await add_row(runtime.engine, inboxes.subject, account=sign_in)
+    await add_position(runtime, sign_in, "old")
+    watching(runtime, "mailhost", script)
+
+    [run] = await tick_runs(runtime, WATCH)
+
+    assert run.state == RunState.FAILED
+    assert run.failure.startswith(failure)
+    saved = await get_position(runtime, sign_in)
+    assert (saved.position, saved.run_id) == ("old", "seed")
+    assert await list_team_runs(runtime, TRIAGE_MAIL, row) == []
+
+
+async def test_a_revoked_sign_in_fails_its_run_gets_no_tick_and_goes_on_from_its_position(
+    runtime, inboxes
+):
+    ana, sign_in = await sign_in_to(runtime, "mailhost", "hal-revoked@example.com")
+    await add_row(runtime.engine, inboxes.subject, account=sign_in)
+    await add_position(runtime, sign_in, "kept")
+    watching(
+        runtime,
+        "mailhost",
+        """
+        import json, sys
+        print(json.dumps({"position": json.load(sys.stdin)["position"], "events": []}))
+        """,
+    )
+    async with session_scope(runtime.engine) as session:
+        row = await session.get(VaultSecret, sign_in)
+        await row.revoke()
+        subject = watchers.WatchedSignIn.from_row(service_registry.get("mailhost"), row)
+    started = await get_workflow(WATCH).start(subject=subject, account_id=ana.id)
+
+    run = await wait_for_the_end(runtime.engine, started)
+
+    assert (run.state, run.failure) == (
+        RunState.FAILED,
+        f"The watcher '{WATCH}' did not run: OAuth refresh for 'mailhost' failed: the "
+        "connection is revoked; sign in again to restore it. Connect it again.",
+    )
+    assert await tick_runs(runtime, WATCH) == []
+
+    async with session_scope(runtime.engine) as session:
+        row = await session.get(VaultSecret, sign_in)
+        await row.reconnect(refresh_token="again", scopes=[], identity=row.identity)
+    [again] = await tick_runs(runtime, WATCH)
+
+    assert again.state == RunState.FINISHED
+    assert (await get_position(runtime, sign_in)).position == "kept"
+
+
+async def test_a_save_after_another_run_wrote_the_position_writes_and_publishes_nothing(
+    runtime, inboxes
+):
+    _, sign_in = await sign_in_to(runtime, "mailhost", "ivy-race@example.com")
+    got = []
+
+    async def take(name, **published):
+        got.append(published)
+
+    run = get_workflow(WATCH)()
+    run._workflow_id = "run-a"
+    save = vars(get_workflow(WATCH))["watcher.save"].__wrapped__
+    answer = {"position": "new", "events": [{"subject": "Hi"}]}
+    signal("mailhost.mail_received").connect(take)
+    try:
+        await add_position(runtime, sign_in, "theirs", run_id="run-b")
+        read = {"secret_id": sign_in, "position": "old", "run_id": "seed"}
+        assert await save(run, read, answer) == 0
+        assert (await get_position(runtime, sign_in)).position == "theirs"
+
+        async with get_session(runtime.engine) as session:
+            await session.execute(delete(WatcherPosition.__table__))
+            await session.commit()
+        first = {"secret_id": sign_in, "position": None, "run_id": None}
+        # The step runs again after it committed, as a recovery can.
+        assert [await save(run, first, answer), await save(run, first, answer)] == [1, 0]
+    finally:
+        signal("mailhost.mail_received").disconnect(take)
+
+    assert got == [{"subject": "Hi", "sign_in": sign_in}]
+    assert (await get_position(runtime, sign_in)).run_id == "run-a"
+
+
+async def test_a_watcher_that_fails_again_and_again_sends_one_notification_until_a_tick_passes(
+    runtime, inboxes
+):
+    _, sign_in = await sign_in_to(runtime, "mailhost", "jo-down@example.com")
+    await add_row(runtime.engine, inboxes.subject, account=sign_in)
+    failing = "import sys\nsys.exit(1)\n"
+    sent = []
+    for script in (failing, failing, prints({"position": 1, "events": []}), failing):
+        watching(runtime, "mailhost", script)
+        [run] = await tick_runs(runtime, WATCH)
+        sent.append(len(await list_failure_notifications(runtime.engine, run.id)))
+
+    assert sent == [1, 0, 0, 1]
+
+
+async def test_a_watcher_on_a_card_runs_once_as_the_default_account_and_saves_and_starts(
+    runtime, box, resend_card
+):
+    answering_scripts(box)
+    watching(
+        runtime,
+        "resend",
+        """
+        import json, os
+        bounce = {"address": "a@example.com", "reason": "full"}
+        print(json.dumps({"position": os.environ["RESEND_API_KEY"], "events": [bounce]}))
+        """,
+    )
+    bounces = get_workflow("keep_bounces.note_bounce")
+    before = await list_run_ids(runtime, bounces.kind)
+
+    [run] = await tick_runs(runtime, BOUNCES)
+
+    assert (run.state, run.account_id) == (
+        RunState.FINISHED,
+        await get_default_account_id(runtime.engine),
+    )
+    async with session_scope(runtime.engine) as session:
+        card = await service_registry.get("resend").get()
+        model = sys.modules["druks_manifest_keep_bounces.manifest"].Bounce
+        table = model.__table__
+        saved = (await session.execute(select(table.c.address, table.c.reason))).all()
+    assert (await get_position(runtime, card.id, BOUNCES)).position == "re-key"
+    assert saved == [("a@example.com", "full")]
+    [noted] = await list_new_runs(runtime, bounces.kind, before)
+    assert noted.state == RunState.FINISHED
+
+
+async def test_a_watcher_whose_event_nothing_takes_is_not_declared_and_logs_one_line(
+    runtime, caplog
+):
+    manifest = schemas.Watcher.model_validate(yaml.safe_load(IDLE_WATCHER_FILE))
+
+    with caplog.at_level(logging.INFO, logger="druks.manifests.loader"):
+        manifest_loader.declare_watcher(manifest)
+
+    assert not get_workflow("resend-watch-idle")
+    assert caplog.messages == [
+        "Nothing takes the event resend.idled of the watcher resend-watch-idle, so Druks "
+        "does not run it."
+    ]
+
+
+async def test_the_schedules_page_lists_a_watcher_with_no_app_and_an_override_pauses_it(
+    runtime,
+):
+    async with session_scope(runtime.engine) as session:
+        account = await session.scalar(select(Account).where(Account.is_default))
+        answered = await list_current_schedules(session, HTTPResponse(), account)
+
+    [listed] = [row for row in answered.rows if row.kind == WATCH]
+    assert (listed.app, listed.cron) == ("", "0 0 1 1 *")
+    async with session_scope(runtime.engine) as session:
+        await SettingsOverride.set_workflow_setting(
+            session, kind=WATCH, field="schedule_enabled", value=False
+        )
+        await apply_schedules(session)
+    assert (await DBOS.get_schedule_async(WATCH))["status"] == "PAUSED"
+    async with session_scope(runtime.engine) as session:
+        await SettingsOverride.set_workflow_setting(
+            session, kind=WATCH, field="schedule_enabled", value=None
+        )
+        await apply_schedules(session)
