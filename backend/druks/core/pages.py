@@ -10,7 +10,7 @@ async def workflows() -> ui.Page:
     files = actions.list_workflow_files()
     manifests = [manifest for _, manifest in files]
     cards, signs_in = await pages.get_workflow_cards(
-        None, manifests, [started.kind for started, _ in files], {}
+        None, None, manifests, [started.kind for started, _ in files], {}
     )
     # Core declares no service, so no sign-in link of a service names its page.
     links = [

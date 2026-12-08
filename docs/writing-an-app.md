@@ -3009,6 +3009,9 @@ First the check decides what one file can decide by itself:
 - An instruction has a `prompt`, or `skills` and no `prompt`.
 - `label` on a workflow needs `onDemand`. `onRecordAdd` needs a workflow with a
   `record`.
+- A workflow that runs `onDemand` has no input named `repeat` or `report_to`.
+  Its Start form uses those names to
+  [repeat it](#repeat-a-workflow-from-its-form).
 - A Workflow file has no record, so it has no `onRecordAdd` and no `ask`
   step. An `ask` step shows its question on a record, so the check also
   refuses one in a workflow of an App file with no `record`.
@@ -3274,8 +3277,9 @@ of Druks belongs to an app, and a Workflow file belongs to none, so Core, the
 built-in app of Druks, keeps this page. The top bar of the page thus shows
 "Core". Each
 shows its `description`, its latest run that you may see, and a form that
-starts it, as [the home page of an App file](#the-home-page-of-an-app-file)
-shows a workflow with no record. The name of the file is its title, with each
+starts it or [repeats it](#repeat-a-workflow-from-its-form), as
+[the home page of an App file](#the-home-page-of-an-app-file) shows a workflow
+with no record. The name of the file is its title, with each
 hyphen as a space: "Osv scan dependencies".
 
 A Service file belongs to the installation too. Druks makes a service with the
@@ -3737,8 +3741,9 @@ works on, a record with `saves` included. The action is the route
 `description` of the record. The remove first cancels the live runs of the row
 for each workflow of the record, the going run and the waiting run. It also
 cancels the live runs of each row that Postgres deletes with it: the rows that
-the row lists, and the rows that they list. Then it deletes the row, and
-Postgres empties each link to it. DBOS cancels a run at once, outside the
+the row lists, and the rows that they list. It stops the
+[repeats](#repeat-a-workflow-from-its-form) of each of those rows. Then it
+deletes the row, and Postgres empties each link to it. DBOS cancels a run at once, outside the
 transaction of the delete, so a run stays cancelled when the delete fails.
 
 A removed row that a row lists changes that row, and the remove starts the
@@ -3916,7 +3921,9 @@ Under the lists, a part "Workflows" holds each workflow of the file with no
 - a form that starts it, with one field for each input, as the add form has.
   Each field starts with the `default` of its input. Its button is the `label`
   of the workflow, or "Start" and its name. A link connects a sign-in for each
-  service that the form asks for.
+  service that the form asks for. Its second button, Repeat, starts it again
+  and again, as [Repeat a workflow from its form](#repeat-a-workflow-from-its-form)
+  says.
 
 The part does not update while the run moves. A start reads the page again,
 so the new run shows. When the inputs hold rows inside a row, the part says
@@ -3926,6 +3933,43 @@ Dashboard, because the run has no row.
 
 When the `python` package of the file declares a page at `/`, that page is the
 home page instead.
+
+### Repeat a workflow from its form
+
+Each form that starts a workflow also repeats it. The form has two more
+fields and a second button, Repeat:
+
+- Repeat: a cron, such as `0 9 * * 1`, in your time zone.
+- Report to: a Slack channel, such as `#eng`. The field shows only when Slack
+  is connected.
+
+Repeat saves a schedule with the inputs of the form, and starts no run. Start
+ignores the two fields. At each time of the cron, Druks calls the start of the
+workflow as you, with those inputs, as a schedule that you make in Chat does.
+On the page of a row, the repeat works on that row. An optional input that you
+leave empty stays empty, so a run on a row reads the field of the row at that
+time. Each call checks the `needs`, the repositories and the sign-ins, as a
+start does. When Druks skips a call, the reason goes where the runs report.
+
+The runs report in the Slack channel of Report to. The bot and you must both
+be members of the channel. With no Report to, Druks makes a chat of its own,
+with the name of the workflow as its title. It shows in Chat, and you cannot
+write in it. The chat and its reports stay after Stop. Each report is one turn of the Chat Bot, which uses your chat
+subscription. With no Chat credential, the report is the error of that turn.
+
+Under the form, a table "Repeats" lists the repeats of the workflow. On the
+page of a row, it lists the repeats on that row. It shows the cron, the next
+run, where the runs report, and the inputs. You see your own repeats. An admin
+sees every repeat, with a column Owner. Pause stops the calls until Resume.
+Stop asks first and deletes the repeat. Its runs that already started go on.
+To change a repeat, stop it and repeat again. The remove of a row stops the
+repeats of the row and of the rows that Postgres deletes with it.
+
+The route of a repeat is the route of the start with `repeat` in place of
+`start`, such as `POST /api/<app>/actions/workflows/<workflow>/repeat`. Its
+body is the body of the start with `repeat` and `report_to`. It is not a tool:
+an agent makes a schedule with `create_schedule`. So the check refuses an
+input named `repeat` or `report_to` on a workflow that runs `onDemand`.
 
 ### The page of a row
 
@@ -3956,8 +4000,10 @@ runs `onDemand` has a form that starts it on the row. Its button is the
 `label` of the workflow, or "Start" and its name. Each input starts with its
 `default`. An input named like a field starts empty, and a start that leaves
 it empty takes the value of the row. A workflow whose inputs hold rows inside a
-row has no form. Remove asks first, cancels the runs of the row that still
-go, and opens the home page.
+row has no form. Each form also repeats its workflow on the row, as
+[Repeat a workflow from its form](#repeat-a-workflow-from-its-form) says.
+Remove asks first, cancels the runs of the row that still go, and opens the
+home page.
 
 When the `python` package of the file declares a page with `subject=` for a
 record, that page is the page of its rows instead.
@@ -4222,6 +4268,10 @@ sign-in as the owner of the row (see
 [A row that holds a sign-in](#a-row-that-holds-a-sign-in)). A start that Druks
 refuses for the account gets no run: the row gets one feed line
 `workflow.not_started` with the reason, and the tick goes on.
+
+A cron in the file repeats for every row. To repeat a workflow for one row or
+one set of inputs, see
+[Repeat a workflow from its form](#repeat-a-workflow-from-its-form).
 
 A tick gives no inputs. An input named like a field reads the field, and an
 optional input is empty, also when it has a `default`. Druks reads the `needs`

@@ -18,7 +18,9 @@ from sqlalchemy.types import TypeDecorator
 
 from druks import models, registry
 from druks.apps import App
+from druks.apps.schemas import Operation
 from druks.core.utils.time import ensure_utc
+from druks.schedules import routes as schedule_routes
 from druks.secrets.models import VaultSecret
 from druks.services import Connection, Service
 from druks.workflows import Instruction, InstructionOutput, Workflow
@@ -145,6 +147,7 @@ def declare_app(manifest: schemas.App, step_files: dict[str, schemas.Step]) -> N
             "has_app_file": True,
             "manifest": manifest,
             "_get_action_routes": classmethod(lambda app: actions.get_routes(app, manifest)),
+            "operations": classmethod(list_operations),
             "_get_home_page": classmethod(lambda app: pages.get_home_page(app, manifest)),
             "discover": classmethod(lambda app: pages.discover(app, manifest)),
         },
@@ -165,6 +168,12 @@ def declare_app(manifest: schemas.App, step_files: dict[str, schemas.Step]) -> N
         if record.saves:
             for name in record.saves.on_event:
                 signal(name).connect(steps.start_on_event)
+
+
+def list_operations(app: type[App]) -> dict[str, Operation]:
+    """The operations of the App file ``app``, and the pause and the stop of a repeat,
+    which its home page and the pages of its rows name."""
+    return super(app, app).operations() | schedule_routes.list_operations()
 
 
 def declare_workflow_file(manifest: schemas.Workflow, step_files: dict[str, schemas.Step]) -> None:
