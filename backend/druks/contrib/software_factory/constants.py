@@ -21,6 +21,11 @@ CI_TTL_SECONDS = 60 * 60
 # A webhook wakes the CI wait early. The poll catches a check that finished before the
 # wait began, and a delivery that never came.
 CI_POLL_SECONDS = 60
+# The move of a PR onto the default branch wakes the wait for its blocker's merge. The
+# hourly read catches a wake that the build missed.
+BLOCKER_POLL_SECONDS = 60 * 60
+# A blocker that does not merge in two weeks fails the build that waits for it.
+BLOCKER_TTL_SECONDS = 14 * 24 * 60 * 60
 # A suite that passed or did not apply.
 CI_GREEN_CONCLUSIONS = frozenset({"success", "neutral", "skipped"})
 # A Linear issue in a state of these types is finished or dropped, so it blocks nothing.

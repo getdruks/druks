@@ -283,6 +283,10 @@ class WorkItem(StoredSubject):
     pr_number: Mapped[int | None]
     # None until the implement phase creates the PR branch.
     branch: Mapped[str | None]
+    # The blocker's PR that this branch follows, and the commit that this branch sits on.
+    # Both are None for a branch on the default branch.
+    base_pr_number: Mapped[int | None]
+    base_sha: Mapped[str | None]
     # GitHub's verdict on the PR, or "cancelled" after an operator cancel. None while
     # the work is open.
     resolution: Mapped[str | None] = mapped_column(default=None)
@@ -292,6 +296,10 @@ class WorkItem(StoredSubject):
     @property
     def ref(self) -> str | None:
         return self.branch
+
+    @property
+    def has_open_pr(self) -> bool:
+        return bool(self.pr_number and not self.resolution)
 
     def __str__(self) -> str:
         return f"{self.ticket_key} {self.title}".strip()
@@ -328,9 +336,21 @@ class WorkItem(StoredSubject):
         )
         return (await db_session().scalars(statement)).first()
 
-    async def create_branch(self) -> None:
+    @classmethod
+    async def list_built_on(cls, *, repo: str, pr_number: int) -> list["WorkItem"]:
+        """The open work items whose branch follows the PR of a blocker."""
+        statement = select(cls).where(
+            func.lower(cls.repo) == repo.lower(),
+            cls.base_pr_number == pr_number,
+            cls.resolution.is_(None),
+        )
+        return list(await db_session().scalars(statement))
+
+    async def create_branch(self, *, base: dict | None = None) -> None:
         """Create the attempt's branch, so the implementer starts on it and the
-        ``pr.opened`` webhook finds this item. A name GitHub holds gets a number."""
+        ``pr.opened`` webhook finds this item. A name GitHub holds gets a number. ``base``
+        is the open PR of the blocker that the ticket builds on: its ``branch`` and its
+        ``pr_number``."""
         stem = f"agent/{self.ticket_key}"
         if self.source == "github":
             # A GitHub ticket key is ``owner/repo#42``.
@@ -340,11 +360,17 @@ class WorkItem(StoredSubject):
         while await github.has_branch(self.repo, branch):
             number += 1
             branch = f"{stem}-{number}"
-        await github.create_branch(self.repo, branch)
-        await self.update(branch=branch)
+        if base:
+            base_sha = await github.create_branch(self.repo, branch, base=base["branch"])
+            await self.update(branch=branch, base_pr_number=base["pr_number"], base_sha=base_sha)
+        else:
+            await github.create_branch(self.repo, branch)
+            await self.update(branch=branch)
 
     async def start_attempt(self) -> None:
         self.branch = None
+        self.base_pr_number = None
+        self.base_sha = None
         self.pr_number = None
         self.resolution = None
         self.resolved_at = None
@@ -446,6 +472,8 @@ class WorkItem(StoredSubject):
         ticket_url: str | None = _KEEP,
         pr_number: int | None = _KEEP,
         branch: str | None = _KEEP,
+        base_pr_number: int | None = _KEEP,
+        base_sha: str | None = _KEEP,
         project_id: int = _KEEP,
     ) -> None:
         if title is not _KEEP:
@@ -456,6 +484,10 @@ class WorkItem(StoredSubject):
             self.pr_number = pr_number
         if branch is not _KEEP:
             self.branch = branch
+        if base_pr_number is not _KEEP:
+            self.base_pr_number = base_pr_number
+        if base_sha is not _KEEP:
+            self.base_sha = base_sha
         if project_id is not _KEEP:
             self.project_id = project_id
         await db_session().flush()

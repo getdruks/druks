@@ -1,11 +1,10 @@
 name: On Pull Request E2E
 
 # Chat end to end on the stack that scripts/install.sh makes from this pull request. Only the
-# model is fake: scripted Anthropic and OpenAI APIs in the Playwright process. A required check
-# must always report, so the workflow has no path filter.
+# model is fake: scripted Anthropic and OpenAI APIs in the Playwright process. The workflow has
+# no path filter, because a required check must always report.
 on:
   pull_request:
-    branches: [main, "codex/**"]
 
 concurrency:
   group: on-pull-request-e2e-${{ github.event.pull_request.number }}
@@ -41,8 +40,8 @@ jobs:
           DRUKS_SKIP_PULL: "1"
         run: |
           setup=()
-          # The docker provider pulls a sandbox image first, so the image of this pull
-          # request takes a tag that no registry has.
+          # The image of this pull request takes a tag that no registry has, because the
+          # docker provider pulls a sandbox image first.
           if ! git diff --quiet HEAD^ -- deploy/sandbox; then
             docker build --load --target sandbox --tag druks-sandbox:e2e deploy/sandbox
             setup=(--set sandbox.image=druks-sandbox:e2e)

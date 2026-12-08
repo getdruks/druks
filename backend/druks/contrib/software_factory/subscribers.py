@@ -7,6 +7,7 @@ from druks.contrib.software_factory.datastructures import PullRequest
 from druks.contrib.software_factory.enums import Resolution, Status
 from druks.contrib.software_factory.models import ProjectRepo, WorkItem
 from druks.contrib.software_factory.policy import CONFIG_FOLDER
+from druks.contrib.software_factory.tasks import follow_blocker
 from druks.contrib.software_factory.ticketing.enums import TicketStatus
 from druks.contrib.software_factory.workflows import Build, Profile, PullRequestReview
 from druks.db import atomic
@@ -34,12 +35,48 @@ async def cancelled_build_settles_the_item(*, subject: WorkItem, **_: object) ->
 async def pr_open_fills_the_item(*, repo: str, pr_number: int, payload: dict) -> None:
     """GitHub announces the PR that the implementer opened on the build's branch. A fork's
     PR never fills the item, because a fork can use any branch name. A redelivery finds
-    the stored number and stops."""
+    the stored number and stops. A blocker can change or merge while the build has no PR,
+    so a branch that follows a blocker's PR moves when its own PR opens."""
     item = await WorkItem.get_for_branch(repo=repo, branch=payload["branch"])
     if item and not item.pr_number:
         async with atomic():
             await item.update(pr_number=pr_number)
             await item.announce("build.pr_opened", repo=item.repo, pr_number=pr_number)
+        if item.base_pr_number:
+            await follow_blocker.enqueue(work_item_id=item.id)
+
+
+@subscribe("pr.ready_for_review", payload__is_fork=False)
+async def ready_pr_starts_the_tickets_it_blocks(*, repo: str, pr_number: int, **_: object) -> None:
+    """A build takes its PR out of draft when it asks for a review, with green CI and an agent
+    review that asked for no changes. The build of each ticket that the PR blocks then
+    starts on its branch."""
+    if item := await WorkItem.get_for_pr(repo=repo, pr_number=pr_number):
+        await _start_tickets_blocked_by(item.source, item.ticket_key)
+
+
+@subscribe("pr.synchronized")
+@subscribe("pr.closed", payload__merged=True)
+async def changed_blocker_moves_the_branches_built_on_it(
+    *, repo: str, pr_number: int, **_: object
+) -> None:
+    """A push to a blocker's PR, or its merge, moves each branch that follows that PR onto
+    the blocker's change. The move is a task: a failure there must not undo what this
+    delivery settles."""
+    for item in await WorkItem.list_built_on(repo=repo, pr_number=pr_number):
+        await follow_blocker.enqueue(work_item_id=item.id)
+
+
+@subscribe("pr.closed", payload__merged=False)
+async def closed_blocker_stops_the_builds_on_it(
+    *, repo: str, pr_number: int, payload: dict
+) -> None:
+    """A blocker's PR that closes without a merge leaves its change on no branch that a build
+    can take. Each build that follows it stops."""
+    for item in await WorkItem.list_built_on(repo=repo, pr_number=pr_number):
+        await Build.cancel(
+            item, failure=f"{payload['branch']} (#{pr_number}) closed without a merge"
+        )
 
 
 @subscribe(WorkflowEvent.RUNNING, workflow=Build)
@@ -93,7 +130,7 @@ async def policy_push_reprofiles_the_repo(*, repo: str, paths: list, **_: object
 # A review that GitHub recorded on an older commit says nothing about the head that a merge
 # takes.
 @subscribe("pr.review_submitted", payload__author_can_write=True, payload__is_latest_commit=True)
-async def pr_review_answers_the_gate(*, repo: str, pr_number: int, payload: dict) -> None:
+async def pr_review_answers_the_build(*, repo: str, pr_number: int, payload: dict) -> None:
     item = await WorkItem.get_for_pr(repo=repo, pr_number=pr_number)
     if item:
         status = await item.get_status(workflow=Build)
@@ -101,6 +138,15 @@ async def pr_review_answers_the_gate(*, repo: str, pr_number: int, payload: dict
             await ReviewWork.answer(
                 item,
                 workflow=Build,
+                action=payload["action"],
+                reviewer=payload["reviewer"],
+                body=payload["body"],
+            )
+        else:
+            # A build that waits for its blocker's merge reads the review too.
+            await Build.answer(
+                item,
+                "pr.changed",
                 action=payload["action"],
                 reviewer=payload["reviewer"],
                 body=payload["body"],
@@ -185,10 +231,14 @@ async def done_ticket_starts_the_tickets_it_blocks(*, payload: dict) -> None:
     # The board has a fixed done status. The hidden setting can keep a value of another tracker.
     if settings.tracker == "druks":
         done_status = Status.DONE.label
-    if payload["status"] == done_status and (
-        tracker := await SoftwareFactory.get_tracker(payload["source"])
-    ):
+    if payload["status"] == done_status:
+        await _start_tickets_blocked_by(payload["source"], payload["identifier"])
+
+
+async def _start_tickets_blocked_by(source: str, key: str) -> None:
+    """Send each ticket that this one blocks through the funnel again."""
+    if tracker := await SoftwareFactory.get_tracker(source):
         async with tracker:
-            tickets = await tracker.get_blocking(payload["identifier"])
+            tickets = await tracker.get_blocking(key)
         for ticket in tickets:
             await ticket_transition_drives_the_funnel(payload=ticket)

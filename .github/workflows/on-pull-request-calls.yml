@@ -4,7 +4,6 @@ name: On Pull Request Calls
 # checks run only when it changes.
 on:
   pull_request:
-    branches: [main, "codex/**"]
     paths:
       - "druks-calls/**"
       - "deploy/calls/**"
@@ -31,8 +30,8 @@ jobs:
       - run: uv run --locked pytest
         working-directory: druks-calls
 
-  # amd64 only and without pushing, so a broken Dockerfile fails the PR instead of
-  # the deploy. arm64 stays covered by the publish build.
+  # This job builds the image for amd64 only and pushes nothing. A broken Dockerfile fails
+  # the PR instead of the deploy. The publish build covers arm64.
   image:
     runs-on: ubuntu-latest
     steps:

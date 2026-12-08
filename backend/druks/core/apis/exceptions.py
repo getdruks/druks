@@ -15,6 +15,11 @@ class GitHubAppNotInstalledError(DruksError):
         self.repo = repo
 
 
+class GitHubRebaseError(DruksError):
+    """A branch cannot move onto another: its change does not apply there, or the branch
+    does not sit on the commit that the caller named."""
+
+
 class GitHubAppNotActiveError(DruksError):
     """The GitHub App has no installation that is not suspended."""
 
