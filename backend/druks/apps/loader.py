@@ -25,9 +25,10 @@ def load_installed_apps() -> None:
     """Fill the apps registry with every installed app and every App file of
     ``<data_dir>/manifests/`` that druks.toml leaves enabled. Check the manifest files
     of that folder as one installation, file the workflow and the instructions of each
-    Workflow file in the registries of the installation, and register the service of
-    each Service file. Check that each secret file of an app names a Secret setting of
-    it. A process calls this once where it starts."""
+    Workflow file and the workflow of each Watcher file in the registries of the
+    installation, and register the service of each Service file. Check that each secret
+    file of an app names a Secret setting of it. A process calls this once where it
+    starts."""
     # A model can name a model of another package: Account.teams names Team. The
     # name resolves only when that package is loaded, so a process loads it here.
     import druks.teams.models  # noqa: F401
@@ -93,6 +94,13 @@ def load_installed_apps() -> None:
             manifest_loader.declare_service(manifest)
         elif manifest.kind == "Step" and manifest.prompt:
             manifest_loader.declare_step_file(manifest)
+    watchers = [manifest for manifest in manifests.values() if manifest.kind == "Watcher"]
+    if watchers:
+        # A watcher runs only when something takes its event. A Python subscriber, also
+        # one in the package of an App file, connects when Python imports its module.
+        discover_apps()
+    for manifest in watchers:
+        manifest_loader.declare_watcher(manifest)
     for name, table in tables.items():
         app = registry.app_registry.get(name)
         fields = app.settings_model.model_fields if app and app.settings_model else {}

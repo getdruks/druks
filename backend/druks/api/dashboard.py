@@ -25,7 +25,7 @@ from druks.durable.enums import RunState
 from druks.durable.exceptions import ScheduleUnavailable
 from druks.durable.models import Artifact, Run
 from druks.events.models import Event
-from druks.registry import get_workflow
+from druks.registry import get_workflow, workflow_registry
 from druks.settings import get_settings
 from druks.teams.dependencies import require_schedule_access
 
@@ -161,7 +161,8 @@ async def list_current_schedules(
     session: SessionDep, response: Response, account: Account = Depends(current_account)
 ) -> DashboardSchedules:
     """The configured cadence and the recorded invocations of each schedule, not the
-    health of the scheduler."""
+    health of the scheduler. A watcher of a Watcher file has no app, and its app is
+    empty."""
     response.headers["Cache-Control"] = "no-store"
     timezone = get_settings().timezone
     declared = [
@@ -169,7 +170,7 @@ async def list_current_schedules(
         for owner in await account.list_usable_apps()
         for workflow in owner.workflows.all()
         if workflow.every
-    ]
+    ] + [("", workflow) for workflow in workflow_registry.all() if vars(workflow).get("watcher")]
     history = await session.execute(
         latest_invocations([workflow.kind for _, workflow in declared], limit=8)
     )
