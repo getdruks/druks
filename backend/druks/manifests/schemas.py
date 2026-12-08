@@ -681,7 +681,21 @@ class WatcherRuns(Part):
 
 class Emits(Part):
     name: str
-    fields: list[str] = []
+    fields: list[Slug] = []
+
+    @field_validator("fields")
+    @classmethod
+    def refuse_a_word_of_the_event(cls, fields: list[str]) -> list[str]:
+        # A webhook nests its body in ``payload``, and the event of a sign-in names the
+        # sign-in in ``sign_in``, at the top of the event.
+        if taken := [name for name in fields if name in ("payload", "sign_in")]:
+            raise PydanticCustomError(
+                "reserved_name",
+                "A field of an event cannot take the name '{name}'. Druks gives each event "
+                "the names payload and sign_in. Give the field another name.",
+                {"name": taken[0]},
+            )
+        return fields
 
 
 class Watcher(Manifest):

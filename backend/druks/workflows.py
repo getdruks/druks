@@ -668,6 +668,12 @@ async def _create_failure_notification(
             conversation = await session.get(Conversation, run.conversation_id)
             if conversation.is_active:
                 return
+        if subject and run.workflow._tells_a_failure_once:
+            newest = await Run.list_for_subject(
+                session, subject["type"], str(subject["id"]), run.kind, limit=2
+            )
+            if newest[0].id == run.id and newest[1:] and newest[1].state == RunState.FAILED:
+                return
         blocks = [await get_run_card(run), ui.Markdown(RUN_FAILED_MESSAGE.format(failure=failure))]
         notification = await Notification.create(
             session,
@@ -1224,6 +1230,10 @@ class Workflow:
     # behind it and replaces the run that waited, unless one of them waits its turn. The
     # loader sets it for a workflow of a file with a record.
     _runs_wait_in_line: ClassVar[bool] = False
+    # True tells the account of a failed run only when the run before it on the same
+    # subject did not fail too. The loader sets it for a watcher, whose cron would
+    # otherwise tell each failed tick of a service that is down.
+    _tells_a_failure_once: ClassVar[bool] = False
 
     class Settings(BaseModel):
         # The settings that an operator tunes. A workflow overrides this inner class to

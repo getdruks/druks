@@ -3058,7 +3058,15 @@ services of the apps that the installation enables and the Service files.
   of its record, because a finished run can leave any value empty. Make the
   input optional, and name it in `needs` when the workflow cannot run without
   it.
-- The `watches` of a Watcher is a service.
+- The `watches` of a Watcher is a service that people sign in to, or a service
+  with a host and a pasted secret, such as a Service file.
+- The `emits.name` of a Watcher is no event that a webhook of Druks declares,
+  and no event of another Watcher file. Each name in `emits.fields` is a slug,
+  and none is `payload` or `sign_in`.
+- Only a workflow on a record whose key is typed with the watched service takes
+  the event of a Watcher on a service that people sign in to. The check refuses
+  `saves` on that event, and `onEvent` on it in a workflow with another record,
+  with no record, or in a Workflow file.
 - A secret with a dot, such as `cloudflare.api_token`, is a secret field of
   that service. A secret with no dot, such as `account`, is a field of the
   record that is typed with a service. In a Step file, and in a workflow with
@@ -3253,7 +3261,8 @@ Put the App file in `<DRUKS_DATA_DIR>/manifests/`, run `druks init-db`, and
 restart Druks. Druks reads
 every `*.yaml` file of the folder when it starts, and makes one app for each
 App file. The app has the `name`, the `icon` and the `description` of the file.
-Druks makes nothing from a Step or Watcher file yet.
+Druks makes nothing from a Step file yet. A Watcher file runs on its cron; see
+[A Watcher file](#a-watcher-file).
 
 A Workflow file belongs to the installation, not to an app. Druks makes its
 workflow with the kind of the file name, such as `osv-scan-dependencies`, and
@@ -4642,6 +4651,114 @@ Know these things when you write `onEvent`:
   log line.
 - A row that holds a sign-in gets no check of its owner: the run of the person
   behind the event starts on it.
+
+### A Watcher file
+
+A Watcher file polls a service on a cron and publishes one event for each new
+item. Druks runs it only when something takes its event: the `saves` of a
+record, the `onEvent` of a workflow, or a Python subscriber. A watcher whose
+event nothing takes gives one log line when Druks starts, and it is not on the
+Schedules page.
+
+```yaml
+apiVersion: druks/v1
+kind: Watcher
+name: gmail-watch-inbox
+watches: gmail
+runs:
+  onSchedule: "*/5 * * * *"
+emits:
+  name: gmail.email_received
+  fields: [sender, subject, snippet]
+shell: python
+run: |
+  import json, os, sys, urllib.request
+  position = json.load(sys.stdin)["position"]
+  token = os.environ["GMAIL"]
+  ...
+  print(json.dumps({"position": newest_id, "events": [{"sender": ..., "subject": ..., "snippet": ...}]}))
+```
+
+Each tick of the cron starts one run of the watcher for each vault row that it
+polls:
+
+- When people sign in to the service, the tick polls each live sign-in that a
+  row holds as the key of a record whose workflow names the event in `onEvent`.
+  Each run is the run of the person who signed in, and only that person sees
+  it. A sign-in that no row holds is not polled. When a Python subscriber takes
+  the event, the tick polls each live sign-in of the service.
+- When people do not sign in to the service, the tick starts one run on its
+  card, as the default account.
+
+A sign-in has at most one run of the watcher at a time. A tick that comes while
+a run still goes starts no second run for that sign-in.
+
+A run gives the script one JSON object on stdin, `{"position": ...}`, with the
+position that Druks kept for the watcher and that vault row. The first tick
+gives the position null. The script prints one JSON object on stdout, with
+exactly two keys:
+
+- `position`: any JSON value, also null. Druks keeps it and gives it back at the
+  next tick. The script decides what a position is: Druks never reads it, and it
+  keeps no list of the items that it sent.
+- `events`: a list, also an empty one. Each item is an object whose keys are
+  names in `emits.fields`. A name that an item leaves out is not in the event.
+
+At the first tick, answer the position of now and no events, unless the old
+items should arrive. Druks saves the new position and publishes `emits.name`
+once for each item, in the order of the list, in one transaction. A run that
+fails saves no position and publishes nothing, so the next tick gets the old
+position and sends the same items again. When a Python subscriber raises, the
+position and the events of that tick roll back too: an item can arrive more
+than once, as the delivery of a webhook can.
+
+The script runs on the app server as a process of its own, with no box and no
+secrets proxy, as the user that runs Druks. It starts in a new, empty folder.
+Its variables are only `PATH` and the secrets of the polled vault row: a
+sign-in is one variable, the slug of the service in upper case (`GMAIL`), with
+a token that lasts at least the time limit, and a card is each secret field and
+each fact as `<SLUG>_<FIELD>`, such as `RESEND_API_KEY`. The values are the real
+ones. Write the script with bash and the standard library of Python. An operator
+installs a Watcher file and trusts it as a Python app: it can read what the
+user of Druks can read.
+
+The run fails, keeps the old position and publishes nothing when the script
+exits with a code that is not 0 (the failure shows the end of its stderr), runs
+longer than 60 seconds, prints more than 1 MiB, or prints an answer of another
+shape. It also fails when the sign-in is revoked or its refresh fails, when the
+card holds no key, and when druks.toml turns the service off. The person of the
+run gets one notification for the first failure. A run that fails after a
+failed run of the same watcher and vault row sends none, until a run passes. A
+watcher that does not work shows by its runs: the newest one failed.
+
+The event of a watcher on a sign-in carries `sign_in`, the id of the vault row,
+beside the fields of the item. Its items belong to the person who signed in, so
+only a workflow on the row of that sign-in takes it: a workflow whose record
+has a key typed with the service. The event starts it on the one row whose key
+holds that sign-in, as the person who signed in, and the run waits its turn on
+its row as each run of `onEvent` does. A Python subscriber of such an event
+takes the parameter `sign_in`. The event of a watcher on a card has no
+`sign_in`: each record with `saves` and each workflow with `onEvent` takes it as
+the event of a webhook. Druks drops an item that has `author_is_bot: true`,
+`author_can_write: false` or `is_fork: true`, as it drops such an event of a
+webhook.
+
+A watcher belongs to the installation, as a Workflow file does: its kind is
+the name of the file. The Schedules page lists it in the group "Watchers", one
+row for all its sign-ins. Each account can press Run now; an admin pauses it or
+changes its cron there.
+
+Know these things when you write a Watcher file:
+
+- A sign-in is polled while a row holds it. To stop, remove the row or the
+  sign-in. A sign-in that its person disconnected is not polled. A sign-in that
+  the provider revoked fails one tick with one notification, and Druks revokes
+  it at that refresh, so no later tick polls it. When the person connects it
+  again, the watcher goes on from the old position.
+- To start a watcher from the position null again, give its file another name.
+  Druks keeps the position of a removed Watcher file.
+- The time limit is 60 seconds, and no key of the file changes it.
+- Druks has no limit for the number of items of one tick.
 
 ### Python code of an App file
 
