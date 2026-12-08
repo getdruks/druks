@@ -60,7 +60,9 @@ ExpandedPath = Annotated[Path, BeforeValidator(_expand_path)]
 OptionalExpandedPath = Annotated[Path | None, BeforeValidator(_expand_optional_path)]
 
 
-def _config_path() -> Path | None:
+def find_config() -> Path | None:
+    """The druks.toml of the install: the file that DRUKS_CONFIG names, or else
+    ``druks.toml`` in the current folder. None when there is neither."""
     if configured := os.environ.get("DRUKS_CONFIG"):
         path = Path(configured).expanduser()
         if path.is_file():
@@ -433,7 +435,7 @@ class Settings(BaseSettings):
         from the environment, or from its file when DRUKS_SECRETS_DIR names a directory."""
         return (
             init_settings,
-            _TomlSource(settings_cls, toml_file=_config_path()),
+            _TomlSource(settings_cls, toml_file=find_config()),
             _EnvSource(settings_cls),
             _DotEnvSource(settings_cls),
             _SecretsSource(
@@ -489,7 +491,7 @@ def load_settings() -> Settings:
 def list_disabled_apps() -> set[str]:
     """The apps that druks.toml turns off with ``enabled = false``. It reads only
     druks.toml, so it answers where no installation is configured."""
-    tables = _TomlSource(Settings, toml_file=_config_path())().get("apps", {})
+    tables = _TomlSource(Settings, toml_file=find_config())().get("apps", {})
     return {name for name, table in tables.items() if not table.get("enabled", True)}
 
 
