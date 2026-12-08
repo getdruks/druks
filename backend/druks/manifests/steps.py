@@ -13,6 +13,7 @@ import logging
 import sys
 from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
 from types import ModuleType
 from zoneinfo import ZoneInfo
 
@@ -30,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 import druks.workflows
 from druks import models, registry, ui
+from druks.accounts.models import Account
 from druks.apps import App
 from druks.core.apis.exceptions import GitHubUnavailableError, RepositoryNotFoundError
 from druks.core.services import Github
@@ -49,6 +51,7 @@ from druks.workspaces import RepoWorkspace
 
 from . import actions, loader, schemas
 from .check import DROPPED_EVENTS, is_cron
+from .exceptions import StepCheckError
 
 logger = logging.getLogger(__name__)
 
@@ -127,6 +130,20 @@ class PinnedWorkspace(RepoWorkspace):
             await super().prepare()
         else:
             await self.clone()
+
+
+class NoBox:
+    """The ``workspace`` of a prompt that ``try_step`` renders with no box. A read of it
+    gives its own name, such as ``<workspace.repo_path>``, because only a box has it."""
+
+    def __getattr__(self, name: str) -> str:
+        # Jinja and markupsafe ask an object for dunder names such as ``__html__``.
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return f"<workspace.{name}>"
+
+    def __str__(self) -> str:
+        return "<workspace>"
 
 
 def declare_steps(
@@ -210,6 +227,28 @@ def declare_steps(
         if workflow_step.ask
     }
 
+    def read_field_inputs(row: dict, given: dict) -> tuple[dict, dict]:
+        """For each input named like a field of the record, with ``row``, the fields of the
+        row, and ``given``, the inputs that the start gave: the value of each input that
+        ``given`` leaves out, which is the field, or else its ``default`` when the field is
+        empty too, and each input that ``given`` gives with another value than the field.
+        A link gives the key of its row."""
+        taken = {}
+        changed = {}
+        for entry in field_inputs:
+            stored = row.get(entry.name)
+            if entry.name in link_keys:
+                stored = stored[link_keys[entry.name]] if stored else None
+            if entry.name in given:
+                # Two times with other offsets can be one time.
+                if given[entry.name] != stored:
+                    changed[entry.name] = given[entry.name]
+            elif is_empty(stored) and "default" in entry.model_fields_set:
+                taken[entry.name] = entry.default
+            else:
+                taken[entry.name] = to_jsonable_python(stored)
+        return taken, changed
+
     async def read_values(self: Workflow) -> dict:
         values = self.input.model_dump(mode="json")
         given = self.input.model_dump(exclude_none=True)
@@ -244,21 +283,8 @@ def declare_steps(
                 if field_inputs:
                     module = sys.modules[type(self).__module__]
                     stored = await read_record(session, module, record, records, row.id)
-                    for name, key in link_keys.items():
-                        stored[name] = stored[name][key] if stored[name] else None
-                    for entry in field_inputs:
-                        if entry.name in given:
-                            # Two times with other offsets can be one time.
-                            if given[entry.name] != stored[entry.name]:
-                                fields[entry.name] = given[entry.name]
-                        else:
-                            values[entry.name] = to_jsonable_python(stored[entry.name])
-                            # False and 0 are values.
-                            # ast-grep-ignore: rule-2
-                            if (stored[entry.name] is None or stored[entry.name] in ("", [])) and (
-                                "default" in entry.model_fields_set
-                            ):
-                                values[entry.name] = entry.default
+                    taken, fields = read_field_inputs(stored, given)
+                    values |= taken
                     if fields:
                         changed = await write_fields(
                             session,
@@ -286,10 +312,7 @@ def declare_steps(
     )
 
     async def pin_repository(self: Workflow, values: dict) -> dict | None:
-        """The repository of the run and the head commit of its default branch, as GitHub
-        answers them now, and whether the GitHub App covers the repository. None when the
-        run has no repository. A repository that GitHub does not find, or that holds no
-        commit, fails the run at once: a new read would find none either."""
+        """The pin of the run, as ``get_pin`` gives it for the repository of the run."""
         if repository_field:
             # The row, after the first checkpoint wrote to it what the start gave.
             async with step_session() as session:
@@ -300,17 +323,18 @@ def declare_steps(
                 ]
         else:
             repo = values[repository_input.name]
-        if not repo:
-            return None
-        commit, covered = await read_head_commit(repo)
-        return {"repo": repo, "commit": commit, "covered": covered}
+        return await get_pin(repo)
 
     # A step is the attribute ``step.<name>``, so this name is the name of no step.
     attributes = {"run.values": step(read_values)}
+    # What ``try_step`` runs of each step, and the values that a run has before it, by
+    # the name of the step.
+    trials = {}
+    known = schemas.FACTS | {entry.name for entry in workflow.inputs}
     if repository_field or repository_input:
         attributes["run.repository"] = step(pin_repository, retries=4)
     for workflow_step in workflow.steps:
-        methods = declare_step(
+        methods, shape, answer = declare_step(
             workflow_step,
             record=record,
             columns=columns,
@@ -323,6 +347,29 @@ def declare_steps(
         # Workflow makes each @step of the class a checkpoint named after its attribute.
         # A name with a dot is no Python name, so it never hides a method of Workflow.
         attributes |= {name: step(method) for name, method in methods.items()}
+        trials[workflow_step.name] = (shape, answer, set(known))
+        instruction = instructions.get(workflow_step.instruction)
+        step_file = step_files.get(workflow_step.uses)
+        known |= {
+            output.name
+            for output in [
+                *workflow_step.outputs,
+                *(instruction.outputs if instruction else []),
+                *(step_file.outputs if step_file else []),
+            ]
+        }
+        if workflow_step.ask:
+            known.add("answers")
+
+    def get_instruction(
+        self: Workflow, workflow_step: schemas.WorkflowStep
+    ) -> druks.workflows.Instruction:
+        # The instruction of a Step file has the name of the file. A Workflow file has no
+        # app, and its name is its kind.
+        step_file = step_files.get(workflow_step.uses)
+        return registry.get_instruction(
+            step_file.name if step_file else f"{self.app or self.kind}.{workflow_step.instruction}"
+        )
 
     async def run_multistep(self: Workflow, **inputs) -> dict:
         read = await getattr(self, "run.values")()
@@ -395,14 +442,7 @@ def declare_steps(
                 result = None
                 given = await getattr(self, f"{attribute}.read")(values)
                 if given:
-                    # The instruction of a Step file has the name of the file. A Workflow
-                    # file has no app, and its name is its kind.
-                    instruction = registry.get_instruction(
-                        step_file.name
-                        if step_file
-                        else f"{self.app or self.kind}.{workflow_step.instruction}"
-                    )
-                    agent_answer = await instruction(
+                    agent_answer = await get_instruction(self, workflow_step)(
                         step=workflow_step.name,
                         secrets=get_box_secrets(secrets, record, given),
                         **given,
@@ -433,7 +473,87 @@ def declare_steps(
                 await self.announce("workflow.not_started", summary=line)
         return outputs
 
+    async def try_step(self: Workflow, name: str, sample: dict) -> dict:
+        """Run the step ``name`` on ``sample``, ``{"record": ..., "workflow": ...}``, as
+        ``druks check manifest --step`` asks. The step reads the record from the sample,
+        and the values of the run from it as a run reads them from its start and its row.
+        ``started_at`` is now and ``since`` is empty, unless the sample gives them. The step
+        then does what it does in a run, from the same code, and saves nothing.
+
+        Return ``{"skipped": needs}`` when its ``needs`` skip the step, ``{"prompt": ...,
+        "outputs": ...}`` for a step that an agent answers, with the prompt that the agent
+        would get and the JSON schema of its answer, and ``{"answer": ...}`` for each other
+        step. No agent is called. A sample with a name that the step cannot read raises
+        ``StepCheckError``. The step is no ``ask`` step."""
+        workflow_step = next(entry for entry in workflow.steps if entry.name == name)
+        shape, answer, before = trials[name]
+        if type(sample) is not dict or not all(
+            type(sample.get(part, {})) is dict for part in ("record", "workflow")
+        ):
+            raise StepCheckError(
+                'The sample is no {"record": {...}, "workflow": {...}}. Give a JSON object '
+                "with these two objects, or one of them."
+            )
+        row = sample.get("record", {})
+        given_values = sample.get("workflow", {})
+        refusals = []
+        if extra := sorted(set(sample) - {"record", "workflow"}):
+            refusals.append(
+                f"The sample has {', '.join(extra)}. A sample holds only 'record' and 'workflow'."
+            )
+        if "record" in sample and not record:
+            refusals.append(
+                f"The workflow '{self.kind}' has no record, so the sample has no 'record'."
+            )
+        elif record and (extra := sorted(set(row) - {field.name for field in record.fields})):
+            refusals.append(
+                f"The record '{workflow.record}' has no field {', '.join(extra)}. Name only "
+                "fields of the record in the 'record' of the sample."
+            )
+        if extra := sorted(set(given_values) - before):
+            refusals.append(
+                f"The workflow '{self.kind}' has no input and no output before the step "
+                f"'{name}' named {', '.join(extra)}. Name only these in the 'workflow' of the "
+                "sample."
+            )
+        if refusals:
+            raise StepCheckError("\n".join(refusals))
+        values = {entry.name: None for entry in workflow.inputs}
+        values |= {
+            "started_at": datetime.now(ZoneInfo(self.account.local_timezone)).isoformat(),
+            "since": None,
+        }
+        values |= read_field_inputs(row, given_values)[0]
+        values |= given_values
+        step_file = step_files.get(workflow_step.uses)
+        holder = step_file or workflow_step
+        if holder.run and (repository_field or repository_input):
+            pin = await get_pin(
+                row.get(repository_field.name)
+                if repository_field
+                else values[repository_input.name]
+            )
+            if pin:
+                self.pin = pin
+                self.workspace_class = PinnedWorkspace
+        given = await shape(self, {"record": row if record else None, "workflow": values})
+        if not given:
+            return {"skipped": workflow_step.needs}
+        if workflow_step.instruction or (step_file and step_file.prompt):
+            instruction = get_instruction(self, workflow_step)
+            context = await self.get_prompt_context(**given)
+            template = await instruction.get_prompt_template(context)
+            return {
+                "prompt": await template.render_async(**context, workspace=NoBox()),
+                "outputs": instruction.contract.model_json_schema(),
+            }
+        answers = {}
+        for checked in await answer(self, given):
+            answers |= checked.model_dump(mode="json", exclude_unset=True)
+        return {"answer": answers}
+
     attributes["run_multistep"] = run_multistep
+    attributes["try_step"] = try_step
     # The run ends its body with this step, and only a run that finishes gets there.
     # Its own work is done, so a failure that passes gets more attempts.
     attributes["run.listeners"] = step(start_on_finish, retries=4)
@@ -464,7 +584,7 @@ def declare_step(
     instruction: schemas.Instruction | None,
     step_file: schemas.Step | None,
     givers: list[schemas.Entry],
-) -> dict[str, Callable]:
+) -> tuple[dict[str, Callable], Callable, Callable]:
     """The methods that run ``workflow_step``, by the name of their attribute. Each one
     becomes a ``@step``, so it returns plain JSON, because DBOS keeps a step result with
     pickle.
@@ -505,7 +625,13 @@ def declare_step(
     ``many`` field of ``record`` that lists a record saves the rows of that field, as
     ``save_rows`` says. A step that ran answers its outputs as ``answer``, what the feed
     line of the step names as ``written``, and what ``start_on_change`` gives for its
-    change of the row as ``not_started``."""
+    change of the row as ``not_started``.
+
+    Beside the methods, ``declare_step`` returns the two parts of a step that
+    ``try_step`` runs on a sample. ``shape(given)`` is what ``read`` does after it reads
+    the row: it answers None for a step that ``needs`` skip, and what the step reads
+    otherwise. ``answer(given)`` fills the outputs, runs the script of a ``run`` step,
+    and returns the answers that fit the outputs, which ``write`` saves in a run."""
     templates = {}
     filled_types = {}
     printed_types = {}
@@ -571,7 +697,9 @@ def declare_step(
                 given["record"] = await read_record(
                     session, sys.modules[type(self).__module__], record, records, row.id
                 )
+        return await shape(self, given)
 
+    async def shape(self: Workflow, given: dict) -> dict | None:
         for need in workflow_step.needs:
             value = read_value(need, given, link_names)
             # The number 0 is a value, and False is not. Each run has the facts that Druks
@@ -598,7 +726,7 @@ def declare_step(
                     f"{get_reasons(error)}. Give each of these inputs a value that fits, "
                     "in a field of the record or in an earlier step."
                 ) from error
-            facts = {name: values[name] for name in schemas.FACTS}
+            facts = {name: given["workflow"][name] for name in schemas.FACTS}
             given = {"record": None, "workflow": facts | checked.model_dump(mode="json")}
         if sign_ins:
             # A sign-in can change while a run waits, so each step reads it again before
@@ -711,11 +839,8 @@ def declare_step(
                 )
         return {"answer": answer, "written": written, "not_started": not_started}
 
-    async def run_step(self: Workflow, values: dict) -> dict | None:
+    async def answer(self: Workflow, given: dict) -> list[pydantic.BaseModel]:
         failure = f"The step '{workflow_step.name}' of the workflow '{self.kind}'"
-        given = await read(self, values)
-        if not given:
-            return None
         checked_answers = await fill(self, given)
         if holder.run:
             command = [COMMANDS[holder.shell or "bash"], "-c", holder.run]
@@ -739,7 +864,13 @@ def declare_step(
                         f"{get_reasons(error)}. Print one JSON object with the outputs of the "
                         f"step, and write each other line to stderr.{stderr_end}"
                     ) from error
-        return await write(self, checked_answers)
+        return checked_answers
+
+    async def run_step(self: Workflow, values: dict) -> dict | None:
+        given = await read(self, values)
+        if not given:
+            return None
+        return await write(self, await answer(self, given))
 
     async def write_answer(self: Workflow, given: dict, agent_answer: dict) -> dict:
         # The contract of an agent has no default, so the agent answers an optional
@@ -750,13 +881,77 @@ def declare_step(
         return await write(self, [printed_model.model_validate(answered), *await fill(self, given)])
 
     if instruction or (step_file and step_file.prompt):
-        return {
+        methods = {
             f"step.{workflow_step.name}.read": read,
             f"step.{workflow_step.name}.write": write_answer,
         }
-    if workflow_step.ask:
-        return {f"step.{workflow_step.name}.read": read}
-    return {f"step.{workflow_step.name}": run_step}
+    elif workflow_step.ask:
+        methods = {f"step.{workflow_step.name}.read": read}
+    else:
+        methods = {f"step.{workflow_step.name}": run_step}
+    return methods, shape, answer
+
+
+async def get_pin(repo: str | None) -> dict | None:
+    """The repository ``repo`` and the head commit of its default branch, as GitHub
+    answers them now, and whether the GitHub App covers the repository. None when there
+    is no repository. A repository that GitHub does not find, or that holds no commit,
+    fails the run at once: a new read would find none either."""
+    if not repo:
+        return None
+    commit, covered = await read_head_commit(repo)
+    return {"repo": repo, "commit": commit, "covered": covered}
+
+
+async def check_step(
+    manifests: dict[Path, schemas.Manifest], name: str, sample: dict, username: str
+) -> dict:
+    """Run the step ``name``, ``<workflow>.<step>``, of a workflow of ``manifests``, the
+    files that ``druks check manifest --step`` checked, on ``sample`` as the person
+    ``username``, and return what ``try_step`` gives. The process has loaded the
+    installation with these files. ``StepCheckError`` when the files have no such step,
+    when the step is an ``ask`` step, or when the install has no such person."""
+    kinds = {}
+    for manifest in manifests.values():
+        if manifest.kind == "App":
+            kinds |= {
+                workflow.name: (f"{manifest.name}.{workflow.name}", workflow)
+                for workflow in manifest.workflows
+            }
+        elif manifest.kind == "Workflow":
+            kinds[manifest.name] = (manifest.name, manifest)
+    names = [
+        f"{workflow_name}.{workflow_step.name}"
+        for workflow_name, (_, workflow) in kinds.items()
+        for workflow_step in workflow.steps
+    ]
+    if name not in names:
+        raise StepCheckError(
+            f"'{name}' names no step of the files. Name one of these steps: "
+            f"{', '.join(names) or 'none'}."
+        )
+    workflow_name, _, step_name = name.partition(".")
+    kind, workflow = kinds[workflow_name]
+    if next(entry for entry in workflow.steps if entry.name == step_name).ask:
+        raise StepCheckError(
+            f"The step '{name}' asks a person, and nobody answers it at a command line. "
+            "Name a step with 'run', 'instruction' or 'uses'."
+        )
+    async with step_session() as session:
+        account = await Account.get_for_username(session, username)
+    if not account:
+        raise StepCheckError(
+            f"No person of the install has the username '{username}'. Give the username of "
+            "a person who can run the workflow."
+        )
+    instance = registry.get_workflow(kind)()
+    instance.account = account
+    instance.account_id = account.id
+    token = druks.workflows.current_workflow.set(instance)
+    try:
+        return await instance.try_step(step_name, sample)
+    finally:
+        druks.workflows.current_workflow.reset(token)
 
 
 def get_box_secrets(

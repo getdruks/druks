@@ -17,3 +17,8 @@ class TableMismatchError(DruksError):
     """The tables of one or more App files do not match their files, so Druks does not
     start. The message names each app and each difference, and says to run
     ``druks init-db``."""
+
+
+class StepCheckError(DruksError):
+    """``druks check manifest --step`` refused its step, its sample or its person, before
+    the step ran. The message says why."""

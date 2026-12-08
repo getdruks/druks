@@ -193,6 +193,8 @@ __all__ = [
 ]
 
 if TYPE_CHECKING:
+    from jinja2 import Template
+
     from druks.browser.sessions import BrowserSession
     from druks.harnesses.base import Harness
     from druks.sandbox.datastructures import AgentResult
@@ -1518,7 +1520,9 @@ class Workflow:
         # session closes before the boot.
         async with step_session() as session:
             identity = None
-            if refs and not host_id:
+            # A box outside a run, as ``druks check manifest --step`` asks for, follows no
+            # earlier attempt, so it finds no box again and takes a key of its own.
+            if refs and not host_id and self._workflow_id:
                 identity = await SandboxIdentity.lookup(
                     session,
                     account_id=self.account_id,
@@ -1547,14 +1551,16 @@ class Workflow:
                     identity, entries = await SandboxIdentity.create(
                         session,
                         account_id=self.account_id,
-                        run_id=self._workflow_id,
+                        run_id=self._workflow_id or None,
                         scoped_to=step,
                         secret_refs=refs,
                         secrets_hash=secrets_hash,
                     )
                     key = identity.id
                 vm = sandbox_client.ephemeral(
-                    idempotency_key=provisioning_key(self._workflow_id, step, key),
+                    idempotency_key=provisioning_key(self._workflow_id, step, key)
+                    if self._workflow_id
+                    else None,
                     provider=provider,
                     secrets={**secrets, **entries},
                     template=template,
@@ -2345,6 +2351,15 @@ class Instruction:
             )
         return await get_config(db_session(), agent_name=self.id, account_id=workflow.account_id)
 
+    async def get_prompt_template(self, context: dict) -> "Template":
+        """The template of the prompt, for ``context``, what ``get_prompt_context`` of the
+        workflow gives. A repository of the context can override the template of
+        ``prompt``."""
+        if self.prompt_text:
+            return get_text_template(self.prompt_text)
+        # The override lookup reads the repository's credential from a row.
+        return await get_template(self.prompt, repo=context.get("repo"))
+
     async def __call__(
         self,
         *,
@@ -2710,11 +2725,7 @@ class Instruction:
                                     "file that exists."
                                 )
                 prompt_context = await workflow.get_prompt_context(**context)
-                # The override lookup reads the repository's credential from a row.
-                if self.prompt_text:
-                    template = get_text_template(self.prompt_text)
-                else:
-                    template = await get_template(self.prompt, repo=prompt_context.get("repo"))
+                template = await self.get_prompt_template(prompt_context)
                 harness = config.harness_class(
                     model=config.model,
                     fast_mode=config.fast_mode,
