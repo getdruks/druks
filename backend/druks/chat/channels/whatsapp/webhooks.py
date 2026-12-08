@@ -56,7 +56,7 @@ class WahaEvents(Webhook):
                 conversation = await route_message(
                     session,
                     self.connection,
-                    self.get_user(),
+                    await self.get_user(session),
                     body=message["body"] or "",
                     key=key,
                     is_from_phone=message["fromMe"],
@@ -152,24 +152,24 @@ class WahaEvents(Webhook):
             contacts.append(", ".join([card.fn.value, *phones]))
         return contacts
 
-    def get_user(self) -> dict[str, str]:
-        """The person of the message's chat, as WAHA names them. A person known only by
-        a LID has no phone."""
+    async def get_user(self, session: AsyncSession) -> dict[str, str]:
+        """The person of the message's chat, as WAHA names them. A person whose LID WAHA
+        cannot map to a phone number has no phone."""
         message = self.data["payload"]
         chat_id = message["from"]
         name = get_sender_name(message)
-        phone = get_phone(chat_id)
         if self.is_self_chat:
             # The phone's chat with itself stays one conversation, under the number.
             chat_id = self.data["me"]["id"]
         elif message["fromMe"]:
             # A message that the phone sent carries the phone's name, not the person's.
             name = ""
+        client = await Waha.get_client(session, self.connection)
         return {
             "source": ConversationSource.WHATSAPP,
             "user_id": chat_id,
             "user_name": name,
-            "user_phone": phone,
+            "user_phone": get_phone(await client.get_phone_chat_id(chat_id)),
             "thread_id": "",
         }
 

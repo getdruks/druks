@@ -171,7 +171,11 @@ async def route_message(
         return await Conversation.get_or_create_for_user(
             session, connection, admin["account_id"], **user
         )
-    return await get_or_create_bot_conversation(session, connection, user)
+    identity = connection.identity
+    # A number linked before numbers could close holds no is_open, and answers anyone.
+    if identity.get("is_open", True) or user["user_phone"] in identity["test_phones"]:
+        return await get_or_create_bot_conversation(session, connection, user)
+    logger.info("Closed number %s ignores a message from %s.", connection.id, user["user_id"])
 
 
 async def get_or_create_bot_conversation(
@@ -189,7 +193,7 @@ async def get_thread_conversation(
     session: AsyncSession, connection: VaultSecret, user: dict, *, sender_account_id: str | None
 ) -> Conversation | None:
     """The conversation of a thread message for the Bot, or none. A paired phone and the
-    admin write under their own account, which opens their conversation there. On an
+    admin write under their own account, which opens their conversation there. On a
     public number, the admin's conversation turns the thread on, and everyone else in it
     then writes under the bot account."""
     if sender_account_id:
@@ -203,7 +207,10 @@ async def get_thread_conversation(
         account_id=connection.identity["admin"]["account_id"],
         thread_id=user["thread_id"],
     ):
-        return await get_or_create_bot_conversation(session, connection, user)
+        identity = connection.identity
+        if identity.get("is_open", True) or user["user_phone"] in identity["test_phones"]:
+            return await get_or_create_bot_conversation(session, connection, user)
+        logger.info("Closed number %s ignores a tag from %s.", connection.id, user["user_id"])
     return
 
 

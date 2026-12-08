@@ -68,6 +68,7 @@ from sqlalchemy import func, select
 
 ANA = "41700000001@c.us"
 BEN = "41700000002@c.us"
+CARL = "41700000003@c.us"
 NUMBER = "41000000000@c.us"
 GROUP = "120363000000000001@g.us"
 
@@ -258,6 +259,8 @@ async def test_adding_a_number_creates_its_accounts_and_session(
     assert connection.identity == {
         "app": "helpdesk",
         "admin": {"account_id": admin.id},
+        "is_open": False,
+        "test_phones": [],
         "session": "session_two",
     }
     assert [(method, path) for method, path, _ in waha.calls] == [
@@ -419,6 +422,21 @@ async def test_a_group_reaches_the_bot_after_its_admin_tags_it_there(
     assert [message.body for message in admin_chat.messages] == ["hello"]
     assert [message.body for message in member_chat.messages] == ["is it stock day?", "Done"]
     enqueue.assert_not_awaited()
+
+
+async def test_a_closed_number_answers_only_its_admin_and_test_phones_in_a_group(
+    druks_db, helpdesk, waha
+):
+    connection = await link(druks_db, await bot_account(druks_db))
+    make_admin(connection, ANA)
+    connection.identity = {**connection.identity, "is_open": False, "test_phones": ["+41700000002"]}
+
+    await receive(connection, group_event(ANA, "@41000000000 hello", key="G1"))
+    await receive(connection, group_event(BEN, "@41000000000 is it stock day?", key="G2"))
+    await receive(connection, group_event(CARL, "@41000000000 me too?", key="G3"))
+
+    conversations = await Conversation.list_for_connection(druks_db, connection.id)
+    assert {conversation.user_id for conversation in conversations} == {ANA, BEN}
 
 
 async def test_a_group_knows_its_admin_by_a_lid(druks_db, helpdesk, waha):
@@ -590,6 +608,42 @@ async def test_a_message_reaches_the_bot_of_its_numbers_app(druks_db, helpdesk, 
         f"Be kind.\n\n{INTERNAL_MESSAGES_PROMPT}",
         ("helpdesk_get_ticket",),
     )
+
+
+async def test_a_closed_number_answers_only_its_admin_and_test_phones_until_opened(
+    druks_db, druks_client, helpdesk, waha, monkeypatch
+):
+    # The first account is the admin, and the client signs in as this one.
+    await Account.get_or_create(druks_db, "op@example.com")
+    connection = await link(druks_db, await bot_account(druks_db))
+    make_admin(connection, ANA)
+    await druks_db.commit()
+    path = f"/api/chat/services/waha/sessions/{connection.id}"
+    phones = ["+41700000002"]
+    await druks_client.patch(path, json={"isOpen": False, "testPhones": phones})
+    await druks_db.refresh(connection)
+    waha.answers[("GET", "/api/session_one/lids/900222@lid")] = {"lid": "900222@lid", "pn": BEN}
+    enqueue = AsyncMock()
+    monkeypatch.setattr(bot_service.DBOS, "enqueue_workflow_async", enqueue)
+
+    await receive(connection, message_event(ANA, "Requests today?", key="M1"))
+    await receive(connection, message_event("900222@lid", "Is my ticket open?", key="M2"))
+    await receive(connection, message_event(CARL, "Hello?", key="M3"))
+    await druks_client.patch(path, json={"isOpen": True, "testPhones": phones})
+    await druks_db.refresh(connection)
+    await receive(connection, message_event(CARL, "Anyone there?", key="M5"))
+    await druks_client.patch(path, json={"isOpen": False, "testPhones": phones})
+    await druks_db.refresh(connection)
+    await receive(connection, message_event(CARL, "Hello again?", key="M6"))
+
+    conversations = {
+        conversation.user_id: conversation
+        for conversation in await Conversation.list_for_connection(druks_db, connection.id)
+    }
+    assert conversations.keys() == {ANA, "900222@lid", CARL}
+    await druks_db.refresh(conversations[CARL], ["messages"])
+    assert [message.body for message in conversations[CARL].messages] == ["Anyone there?"]
+    enqueue.assert_not_awaited()
 
 
 async def test_shared_contacts_reach_the_agent_as_names_and_numbers(druks_db, helpdesk):

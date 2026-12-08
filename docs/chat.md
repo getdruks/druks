@@ -999,8 +999,8 @@ an open source WhatsApp HTTP API. Connect WAHA first: see
 
 A number is public or private:
 
-- **A public number**, such as an app's, answers anyone who writes. One person
-  is the number's [admin](#admins).
+- **A public number**, such as an app's, answers anyone who writes after it
+  [opens](#open-a-number). One person is the number's [admin](#admins).
 - **A private number**, such as Chat's, answers only operators who paired their phone
   with it. Each operator talks to the Bot in a conversation of their own. It has no
   admin.
@@ -1014,6 +1014,7 @@ session's key, and the webhook secret.
   **Add number**. The tab shows only when the app declares a
   [Bot](writing-an-app.md#answer-whatsapp-with-a-bot). Druks creates a bot
   account and a bot admin account for the number. These accounts never sign in.
+  The number starts [closed](#open-a-number).
 - **A private number.** An admin opens **Chat → Channels**, selects **Add
   number** and scans the QR code. To pair your phone, open **Settings → Phones**
   and select **Pair my phone** beside the number. The page lists the private
@@ -1039,6 +1040,16 @@ session and its key, and ends the pauses of the number's chats.
 The connection and its chats stay as history. Each new link is a new
 connection.
 
+### Open a number
+
+A new public number is closed: it answers only its admin and its test phones.
+Add a test phone beside **Add admin**, with its country code, such as
+`+41791234567`. Druks ignores a message from any other phone. It saves nothing,
+starts no turn, and logs that it ignored the message. When the Bot is ready,
+select **Open number**, and the number answers anyone. **Close number** closes
+it again. Only a Druks admin can make these changes. A number that Druks linked
+before numbers could close stays open.
+
 ### Who writes
 
 Each person who writes to a number has one conversation. Druks sends each
@@ -1048,7 +1059,7 @@ message to a conversation by its sender:
 | --- | --- | --- | --- |
 | An operator's paired phone, on a private number | The operator's account | The Bot's `prompt` | The whole Druks toolkit |
 | The number's admin, on a public number | The number's bot admin account | Druks's admin prompt | The Bot's `admin_tools`, `get_gate`, `answer_gate`, `chat_resume_conversation`, the [reminder](#reminders) tools |
-| Anyone else, on a public number | The number's bot account | The Bot's `prompt` | The Bot's `user_tools` |
+| A test phone, or anyone else after the number opens, on a public number | The number's bot account | The Bot's `prompt` | The Bot's `user_tools` |
 
 The agents of a public number have no shell, file, or web tools. Their harness,
 model, billing, effort, and timeout come from the Bot's row in the app's
@@ -1058,7 +1069,7 @@ agents and runs bill the default account.
 
 An admin can give a public number one agent for Everyone, under **WhatsApp
 number** when they create or edit the agent. A number that another agent has
-shows as taken. Then each person who writes to the number, except its admin,
+shows as taken. Then each person that the number answers, except its admin,
 talks to that agent. The chat reads the Bot's `prompt`, then the agent's name,
 description, and instructions. It keeps the Bot's `user_tools`. The agent's
 skills, harness, and model take the place of the Bot's. A change to the agent
@@ -1106,8 +1117,10 @@ not paired included.
 On a public number, the group reaches no agent until the number's admin
 tags the number there. That tag turns the group on and opens the admin's
 conversation for it. After that, a message reaches the Bot when it tags the
-number or replies to one of the number's messages. Druks drops every other
-group message, saves nothing of it, and starts no turn. As in a
+number or replies to one of the number's messages. A [closed](#open-a-number)
+number also drops the tags of everyone except its admin and its test phones.
+Druks drops every other group message, saves nothing of it, and starts no turn.
+As in a
 [Slack room](#rooms), each person who writes to the Bot gets their own
 conversation, with the group as its thread. The admin writes
 under the bot admin account. Everyone else writes under the bot account. The reply

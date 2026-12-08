@@ -78,7 +78,7 @@ export function WhatsAppNumbersPane({ app }: { app: Pick<AppSettings, 'name' | '
               without a sound.
             </>
           ) : (
-            `Anyone can chat with ${appLabel(app.name)} at these numbers.`
+            `A new number answers only its admin and its test phones. Open it to let anyone chat with ${appLabel(app.name)}.`
           )}
         </p>
       </header>
@@ -143,6 +143,9 @@ export function WhatsAppNumbersPane({ app }: { app: Pick<AppSettings, 'name' | '
                   </span>
                 </div>
                 {isWaiting(number) && !number.number && <NumberQr number={number} />}
+                {isLinked && !isPrivate && (
+                  <TestPhones number={number} isBusy={isBusy} change={changeNumbers} />
+                )}
                 {oneTimeCode && (
                   <p className="channel-one-time-code" role="status">
                     Send <code>{oneTimeCode.code}</code> to {number.number} within{' '}
@@ -162,13 +165,29 @@ export function WhatsAppNumbersPane({ app }: { app: Pick<AppSettings, 'name' | '
                       </button>
                     )}
                     {isLinked && !isPrivate && (
-                      <button
-                        className="druks-button"
-                        onClick={() => openOneTimeCode(number)}
-                        disabled={isBusy}
-                      >
-                        Add admin
-                      </button>
+                      <>
+                        <button
+                          className="druks-button"
+                          onClick={() => openOneTimeCode(number)}
+                          disabled={isBusy}
+                        >
+                          Add admin
+                        </button>
+                        <button
+                          className="druks-button"
+                          onClick={() =>
+                            void changeNumbers(() =>
+                              api.updateWahaSession(number.id, {
+                                isOpen: !number.isOpen,
+                                testPhones: number.testPhones,
+                              }),
+                            )
+                          }
+                          disabled={isBusy}
+                        >
+                          {number.isOpen ? 'Close number' : 'Open number'}
+                        </button>
+                      </>
                     )}
                     <button
                       className="druks-button druks-button--danger"
@@ -185,6 +204,61 @@ export function WhatsAppNumbersPane({ app }: { app: Pick<AppSettings, 'name' | '
         </div>
       )}
     </div>
+  )
+}
+
+/** The phones that a closed public number answers, beside its admin. */
+function TestPhones({
+  number,
+  isBusy,
+  change,
+}: {
+  number: WahaSession
+  isBusy: boolean
+  change: (action: () => Promise<unknown>) => Promise<void>
+}) {
+  const [phone, setPhone] = useState('')
+
+  function save(testPhones: string[]) {
+    void change(() => api.updateWahaSession(number.id, { isOpen: number.isOpen, testPhones }))
+  }
+
+  return (
+    <form
+      className="svc-actions"
+      onSubmit={(event) => {
+        event.preventDefault()
+        save([...new Set([...number.testPhones, phone])])
+        setPhone('')
+      }}
+    >
+      {number.testPhones.map((testPhone) => (
+        <button
+          key={testPhone}
+          type="button"
+          className="druks-button"
+          aria-label={`Remove test phone ${testPhone}`}
+          onClick={() => save(number.testPhones.filter((entry) => entry !== testPhone))}
+          disabled={isBusy}
+        >
+          {testPhone} ×
+        </button>
+      ))}
+      <input
+        className="druks-field druks-field--compact"
+        type="tel"
+        aria-label="Test phone"
+        placeholder="+41791234567"
+        pattern="\+[0-9]{7,15}"
+        title="The phone number with its country code and no spaces, such as +41791234567."
+        required
+        value={phone}
+        onChange={(event) => setPhone(event.target.value)}
+      />
+      <button type="submit" className="druks-button" disabled={isBusy}>
+        Add test phone
+      </button>
+    </form>
   )
 }
 

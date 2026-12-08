@@ -30,6 +30,8 @@ const linked: WahaSession = {
   number: '+41000000000',
   name: null,
   admin: null,
+  isOpen: true,
+  testPhones: [],
   isPhonePaired: false,
   identityStatus: 'resolved',
   revokedAt: null,

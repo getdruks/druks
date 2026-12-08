@@ -387,7 +387,7 @@ it('lets an admin give an agent a public number that no other agent answers', as
     allowedEfforts: [], channels: ['whatsapp'],
     apps: [{ name: 'helpdesk', description: '', icon: '', builtin: false, bot: 'helpdesk', botAccess: 'public', instructions: [], workflows: [], settings: [] }],
   })
-  const number = { admin: null, isPhonePaired: false, identityStatus: 'resolved' as const, revokedAt: null, revokedReason: '' }
+  const number = { admin: null, isOpen: true, testPhones: [], isPhonePaired: false, identityStatus: 'resolved' as const, revokedAt: null, revokedReason: '' }
   vi.spyOn(api, 'wahaSessions').mockResolvedValue([
     { ...number, id: 'N1', number: '+41000000001', name: 'Support' },
     { ...number, id: 'N2', number: '+41000000002', name: null },
