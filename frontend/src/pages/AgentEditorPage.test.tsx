@@ -15,7 +15,7 @@ import { AgentEditorPage } from './AgentEditorPage'
 const admin: Account = { id: 'admin', username: 'admin@example.com', isDefault: true, role: 'admin' }
 const member: Account = { id: 'member', username: 'member@example.com', isDefault: false, role: 'member' }
 const other: Account = { id: 'other', username: 'ana@example.com', isDefault: false, role: 'member' }
-const agent: AgentListEntry = { id: 'agent-1', name: 'Reviewer', description: 'Reviews code', instructions: 'Be brief.', skills: ['review'], services: [], harness: 'claude', model: 'anthropic/opus', isPrivate: false, ownerId: member.id, channelId: 'C1', picture: null, owner: member, modelLabel: 'Claude Opus', activity: { runs: 0, costUsd: 0, people: 0, lastAskAt: null }, billing: null, channelName: 'security' }
+const agent: AgentListEntry = { id: 'agent-1', name: 'Reviewer', description: 'Reviews code', instructions: 'Be brief.', skills: ['review'], services: [], harness: 'claude', model: 'anthropic/opus', isPrivate: false, ownerId: member.id, channelId: 'C1', numberId: null, picture: null, owner: member, modelLabel: 'Claude Opus', activity: { runs: 0, costUsd: 0, people: 0, lastAskAt: null }, billing: null, channelName: 'security', number: null }
 const picture = { id: 'picture', name: 'face.png', contentType: 'image/png', size: 3, url: '/api/files/picture' }
 const settings = { updatedAt: '', defaultHarness: 'claude', defaultModel: 'anthropic/opus', defaultBilling: 'subscription' as const, defaultEffort: 'high', fastMode: false, includeApps: false, defaultTimeout: 3600 }
 
@@ -67,6 +67,8 @@ beforeEach(() => {
     { id: 'C2', name: 'releases', agentId: 'agent-2', agentName: 'Writer' },
     { id: 'C3', name: 'sales', agentId: null, agentName: null },
   ])
+  vi.spyOn(api, 'getAppSettings').mockResolvedValue({ allowedEfforts: [], channels: [], apps: [] })
+  vi.spyOn(api, 'agents').mockResolvedValue([])
   vi.spyOn(api, 'agentUsage').mockResolvedValue({
     runs: { running: 0, waiting: 0, waitingForYou: 0 },
     conversations: [{ account: member }, { account: other }],
@@ -108,7 +110,7 @@ it('fills the form from a description, keeps a browser draft, and saves only on 
   await waitFor(() => expect(create).toHaveBeenCalledWith({
     name: proposal.name, description: proposal.description, instructions: proposal.instructions,
     skills: proposal.skills, services: proposal.services, harness: proposal.harness, model: proposal.model, isPrivate: false,
-    picture: null, channelId: null,
+    picture: null, channelId: null, numberId: null,
   }))
   expect(localStorage.length).toBe(0)
   expect(chatApi.deletePreview).toHaveBeenCalledWith('draft-1')
@@ -378,6 +380,25 @@ it('marks taken channels and warns the member before a private save clears the c
   expect(screen.getByText(/In #security, @Druks answers as plain Druks again/)).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
   await waitFor(() => expect(update).toHaveBeenCalledWith(agent.id, expect.objectContaining({ isPrivate: true, channelId: null })))
+})
+
+it('lets an admin give an agent a public number that no other agent answers', async () => {
+  vi.spyOn(api, 'getAppSettings').mockResolvedValue({
+    allowedEfforts: [], channels: ['whatsapp'],
+    apps: [{ name: 'helpdesk', description: '', icon: '', builtin: false, bot: 'helpdesk', botAccess: 'public', instructions: [], workflows: [], settings: [] }],
+  })
+  const number = { admin: null, isPhonePaired: false, identityStatus: 'resolved' as const, revokedAt: null, revokedReason: '' }
+  vi.spyOn(api, 'wahaSessions').mockResolvedValue([
+    { ...number, id: 'N1', number: '+41000000001', name: 'Support' },
+    { ...number, id: 'N2', number: '+41000000002', name: null },
+  ])
+  vi.spyOn(api, 'agents').mockResolvedValue([{ ...agent, id: 'agent-2', name: 'Writer', numberId: 'N1' }])
+  const update = vi.spyOn(api, 'updateAgent').mockResolvedValue({ ...agent, numberId: 'N2' })
+  renderEditor(admin, agent.id)
+  expect((await screen.findByRole('option', { name: '+41000000001 · Support · Writer answers there' }) as HTMLOptionElement).disabled).toBe(true)
+  fireEvent.change(screen.getByLabelText(/WhatsApp number/), { target: { value: 'N2' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() => expect(update).toHaveBeenCalledWith(agent.id, expect.objectContaining({ numberId: 'N2' })))
 })
 
 it('keeps unsaved fields through a remount and clears the draft on discard', async () => {

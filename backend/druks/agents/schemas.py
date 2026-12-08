@@ -38,12 +38,14 @@ class AgentRequest(BaseModel):
     model: str
     is_private: bool = Field(alias="isPrivate")
     channel_id: NonBlank | None = Field(default=None, alias="channelId")
+    number_id: NonBlank | None = Field(default=None, alias="numberId")
     picture: NonBlank | None = None
 
 
 class AgentUpdateRequest(AgentRequest):
     owner_id: str = Field(alias="ownerId")
     channel_id: NonBlank | None = Field(alias="channelId")
+    number_id: NonBlank | None = Field(alias="numberId")
     picture: NonBlank | None
 
 
@@ -66,6 +68,7 @@ class AgentResponse(Schema):
     owner_id: str
     is_private: bool
     channel_id: str | None
+    number_id: str | None
     picture: FileSummary | None
 
 
@@ -92,6 +95,7 @@ class AgentListResponse(AgentResponse):
     activity: AgentActivityResponse
     billing: AgentBillingResponse | None
     channel_name: str | None
+    number: str | None
 
 
 class AgentConversationResponse(Schema):

@@ -16,6 +16,8 @@ from druks.api.dependencies import SessionDep
 from druks.chat import service as chat_service
 from druks.chat.channels.base import Channel
 from druks.chat.channels.slack.channel import SlackChannel
+from druks.chat.channels.whatsapp.services import Waha
+from druks.chat.enums import BotAccess
 from druks.chat.models import Conversation, Message
 from druks.chat.schemas import ConversationDetailResponse
 from druks.chat.workflows import DraftAgent, ImproveInstructions, RunTask
@@ -26,8 +28,10 @@ from druks.files import File
 from druks.files.routes import get_file
 from druks.harnesses.exceptions import HarnessError
 from druks.harnesses.models import ProviderCatalog
+from druks.registry import get_app
 from druks.schedules.models import Schedule
 from druks.schedules.schemas import AgentScheduleListResponse, AgentScheduleResponse
+from druks.secrets.models import VaultSecret
 from druks.services.exceptions import ServiceNotConnectedError
 from druks.services.sign_ins import list_sign_ins
 
@@ -134,6 +138,15 @@ async def list_agent_details(
             pass
         except Exception:
             logger.warning("Could not read the agents' Slack channel names", exc_info=True)
+    numbers = {
+        # A number that is relinking has none until its phone scans again.
+        connection.id: connection.identity.get("number")
+        for connection in await session.scalars(
+            select(VaultSecret).where(
+                VaultSecret.id.in_([agent.number_id for agent in agents if agent.number_id])
+            )
+        )
+    }
     rows = []
     for agent in agents:
         billing = None
@@ -150,6 +163,7 @@ async def list_agent_details(
                 "activity": activity[agent.id],
                 "billing": billing,
                 "channel_name": channels.get(agent.channel_id),
+                "number": numbers.get(agent.number_id),
             }
         )
     return rows
@@ -167,6 +181,10 @@ async def create_agent(
         if not account.is_admin:
             raise PermissionDenied("Only an admin can set an agent's channel.")
         await check_channel(body.channel_id)
+    if body.number_id:
+        if not account.is_admin:
+            raise PermissionDenied("Only an admin can set an agent's number.")
+        await check_number(session, body.number_id)
     return await Agent.create(session, owner=account, **body.model_dump())
 
 
@@ -212,6 +230,18 @@ async def improve_agent_instructions(
 async def check_channel(channel_id: str) -> None:
     if channel_id not in [channel["id"] for channel in await SlackChannel.list_rooms()]:
         raise ValidationError(f"The bot is not in {channel_id}. Invite it to the channel first.")
+
+
+async def check_number(session: AsyncSession, number_id: str) -> None:
+    connection = await Waha.get_session(session, number_id)
+    if (
+        not connection
+        or not connection.is_live
+        or get_app(connection.identity["app"]).bot.access != BotAccess.PUBLIC
+    ):
+        raise ValidationError(
+            f"{number_id} is not the number of a public Bot. Choose a public Bot's number."
+        )
 
 
 @router.get("/billing", response_model=schemas.AgentBillingResponse, response_model_by_alias=True)
@@ -460,6 +490,9 @@ async def update_agent(
     channel_id = body.channel_id
     if account.is_admin and not body.is_private and channel_id and channel_id != agent.channel_id:
         await check_channel(channel_id)
+    number_id = body.number_id
+    if account.is_admin and not body.is_private and number_id and number_id != agent.number_id:
+        await check_number(session, number_id)
     await agent.replace(session, editor=account, **body.model_dump())
     return agent
 

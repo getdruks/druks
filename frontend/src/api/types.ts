@@ -709,6 +709,7 @@ export interface AgentInput {
   isPrivate: boolean
   ownerId: string
   channelId: string | null
+  numberId: string | null
   // The id of an uploaded png, jpg or gif.
   picture: string | null
 }
@@ -754,6 +755,7 @@ export interface AgentListEntry extends Agent {
   activity: { runs: number; costUsd: number; people: number; lastAskAt: string | null }
   billing: AgentBilling | null
   channelName: string | null
+  number: string | null
 }
 
 export interface AgentSchedule {

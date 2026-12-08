@@ -345,7 +345,8 @@ The agent, its conversations, and its schedules keep their rows and links with a
 into a deleted conversation. Runs stay in Activity. Their reports start no chat turn.
 Druks refuses new messages and run retries for a deleted conversation. An open Chat
 page shows that the agent was deleted. Its messages and files are no longer available.
-The Slack channel and agent name become free. There is no restore or hard delete.
+The Slack channel, the WhatsApp number, and the agent name become free. There is
+no restore or hard delete.
 
 **Duplicate**, on the list and the agent page, opens New agent with `Copy of` before
 the name. It copies the description, instructions, skills, services, harness, and model.
@@ -1054,6 +1055,17 @@ model, billing, effort, and timeout come from the Bot's row in the app's
 **Settings → Bots**. A turn that runs past the timeout stops. Druks marks
 it `interrupted`. A bot or bot admin account holds no credential of its own. Its
 agents and runs bill the default account.
+
+An admin can give a public number one agent for Everyone, under **WhatsApp
+number** when they create or edit the agent. A number that another agent has
+shows as taken. Then each person who writes to the number, except its admin,
+talks to that agent. The chat reads the Bot's `prompt`, then the agent's name,
+description, and instructions. It keeps the Bot's `user_tools`. The agent's
+skills, harness, and model take the place of the Bot's. A change to the agent
+shows in its next reply. A person's chat with the agent is not their chat with
+the Bot, so the agent does not read their earlier messages. A number has one
+agent at most. Choose **No number** to return the number to the Bot. A private
+or deleted agent also returns it.
 
 All pending messages of a WhatsApp conversation go into one turn. Druks saves
 media as a Druks file on its message. An image reaches the agent with its
