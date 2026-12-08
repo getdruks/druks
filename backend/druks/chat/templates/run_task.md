@@ -6,4 +6,7 @@ The task:
 {{ task }}
 
 Return what the person asked for as the `answer` field of your structured output.
-Write it for the person.
+Write it for the person. Set `is_done` to true when you did the task.
+
+When you could not do the task, set `is_done` to false and give the reason as the
+`answer`. The run then fails with that reason, and Druks tells the person.

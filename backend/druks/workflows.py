@@ -634,8 +634,9 @@ async def _create_failure_notification(
     async with step_session() as session:
         run = await session.get(Run, workflow_id)
         # The step reads the conversation when it runs. A run whose chat is still active
-        # reported the failure there.
-        if run.conversation_id:
+        # reported the failure there. Nobody reads the chat when a schedule starts the run,
+        # so its failure also goes where the account's notifications go.
+        if run.conversation_id and not run.schedule_id:
             conversation = await session.get(Conversation, run.conversation_id)
             if conversation.is_active:
                 return

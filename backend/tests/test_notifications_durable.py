@@ -7,7 +7,7 @@ import pytest
 from conftest import FORM_TEXT, install_service, set_endpoint
 from dbos import DBOS
 from druks import registry, ui
-from druks.accounts.context import current_conversation_id
+from druks.accounts.context import current_conversation_id, current_schedule_id
 from druks.accounts.models import Account
 from druks.apps import App
 from druks.chat.channels.slack import channel as slack_channel
@@ -908,6 +908,32 @@ async def test_a_failed_run_a_chat_started_sends_no_notification(runtime, delive
     await _wait_run(runtime, workflow_id, lambda run: run.state == RunState.FAILED)
 
     assert not await _notifications_for_run(runtime, workflow_id)
+
+
+async def test_a_failed_run_a_schedule_started_in_a_chat_tells_its_owner(runtime, deliver_spy):
+    async def create():
+        account = await Account.get_default(db_session())
+        conversation = Conversation(
+            account_id=account.id,
+            source=ConversationSource.SLACK,
+            user_id="U1",
+            thread_id="C9:1700000000.000250",
+        )
+        db_session().add(conversation)
+        await db_session().flush()
+        return conversation.id
+
+    conversation_reset = current_conversation_id.set(await _seed(runtime, create))
+    schedule_reset = current_schedule_id.set("schedule-1")
+    try:
+        workflow_id = await runtime.FailingFlow.start(subject=NotificationProbe(id=9025))
+    finally:
+        current_schedule_id.reset(schedule_reset)
+        current_conversation_id.reset(conversation_reset)
+    run = await _wait_run(runtime, workflow_id, lambda run: run.state == RunState.FAILED)
+
+    (notification,) = await _notifications_for_run(runtime, workflow_id)
+    assert (notification.account_id, notification.reason) == (run.account_id, "run.failed")
 
 
 async def test_a_failed_run_whose_chat_was_deleted_tells_its_owner(runtime, deliver_spy):

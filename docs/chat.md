@@ -916,7 +916,9 @@ call through its own MCP server. It calls as the owner, from the
 conversation, with the tools of the conversation's agent. The call goes
 through the same checks as in the chat: the owner's app check, the tool's input
 check, and the route's own checks. A run that the call starts reports to the
-conversation, the same as a run that the chat started. When the tool refuses the
+conversation, the same as a run that the chat started. When that run fails, Druks
+also sends the owner a notification, because nobody reads the chat at a due
+time. When the tool refuses the
 call, or Druks cannot reach its own MCP server, Druks skips the call. The agent
 tells the person why in the conversation. When the agent no longer answers the
 schedule's owner, Druks skips the call and tells the person itself. No agent
@@ -965,7 +967,8 @@ task with its instructions and its model, on its billing, and with only its
 picked skills. In a chat without an agent, the call uses the model that Settings gives the
 `chat.run_task` instruction, and every enabled skill. The run
 belongs to the person in the chat and reports the task with its answer, or its
-failure, to the conversation.
+failure, to the conversation. When the agent could not do the task, it gives the
+reason, and the run fails with that reason.
 
 To repeat a task, the agent schedules the tool:
 
