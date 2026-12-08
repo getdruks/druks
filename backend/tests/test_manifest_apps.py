@@ -8,17 +8,20 @@ from importlib.metadata import EntryPoint, entry_points
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
+from unittest.mock import ANY, AsyncMock
 
 import httpx
 import pytest
-from druks import cli, signals, ui
+from druks import cli, exceptions, signals, ui
 from druks.accounts.context import current_account_id
 from druks.accounts.dependencies import current_account
 from druks.accounts.enums import Role
 from druks.accounts.models import Account
 from druks.agents.models import Agent
 from druks.api import artifacts, runs, subjects
+from druks.api.dependencies import SessionDep
 from druks.apps import loader
+from druks.chat.enums import ConversationKind, ConversationSource
 from druks.chat.models import Conversation
 from druks.core.apis.exceptions import GitHubAppNotInstalledError
 from druks.core.services import Github
@@ -30,6 +33,7 @@ from druks.manifests.check import check_manifests
 from druks.manifests.exceptions import ManifestError, TableChangeError, TableMismatchError
 from druks.manifests.tables import change_file_tables, check_file_tables, list_table_changes
 from druks.mcp.gateway import routes as gateway
+from druks.mcp.server import create_mcp_app
 from druks.models import Base
 from druks.notifications import routes as notification_routes
 from druks.notifications.exceptions import AnswerNotAllowedError
@@ -46,6 +50,7 @@ from druks.registry import (
     service_registry,
     webhook_registry,
 )
+from druks.schedules.models import Schedule
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.services import Service, auth
@@ -1834,7 +1839,10 @@ async def test_a_record_whose_key_is_a_sign_in_has_each_action_and_asks_for_its_
         "add_mailbox",
         "edit_mailbox",
         "remove_mailbox",
+        "repeat_sort_mail",
         "start_sort_mail",
+        "stop_schedule",
+        "pause_schedule",
     ]
     assert "https://www.googleapis.com/auth/gmail.modify" in service_registry.get("gmail").scopes()
 
@@ -3077,7 +3085,13 @@ def test_a_record_that_events_save_has_no_add_and_one_that_no_workflow_works_on_
 
     loader.load_installed_apps()
 
-    assert list(get_app("add_routes").operations()) == ["add_host", "remove_host", "remove_ping"]
+    assert list(get_app("add_routes").operations()) == [
+        "add_host",
+        "remove_host",
+        "remove_ping",
+        "stop_schedule",
+        "pause_schedule",
+    ]
 
 
 @pytest.mark.skipif(
@@ -3209,7 +3223,7 @@ async def test_the_page_of_a_row_shows_its_fields_its_lists_and_its_forms(
     await add_row(druks_db, records.Feature, {"title": "Runs", "size": 3, "_peer_id": peer})
     await add_row(druks_db, records.Feature, {"title": "Pages", "_peer_id": peer})
 
-    async with asgi_client(mount_app_files()) as client:
+    async with call_as(await Account.get_or_create(druks_db, "ana@example.com")) as client:
         page = (await client.get(f"/api/row_page/pages/peer/{peer}")).json()
 
     section, live, forms = read_row_page(page)
@@ -3277,7 +3291,13 @@ async def test_the_page_of_a_row_shows_its_fields_its_lists_and_its_forms(
     ] == [
         ("depth", 2, False, ""),
         ("score", None, False, "Leave it empty to keep the value of this row."),
+        ("repeat", "", False, "A cron in your time zone. Fill it, then press Repeat."),
     ]
+    [repeat] = start["extraActions"]
+    assert (repeat["operation"], repeat["arguments"]) == (
+        "repeat_compare_peer",
+        {"row_id": str(peer)},
+    )
     assert set(forms) == {"Edit Peer", "Compare peer"}
 
 
@@ -3323,7 +3343,7 @@ async def test_the_page_of_a_row_lists_its_latest_ten_runs_and_its_question(
         input_request={"presentation": "in_app", "controls": ["approve"], "questions": []},
     )
 
-    async with asgi_client(mount_app_files()) as client:
+    async with call_as(await Account.get_or_create(druks_db, "ana@example.com")) as client:
         page = (await client.get(f"/api/row_runs/pages/peer/{peer_id}")).json()
 
     _, live, _ = read_row_page(page)
@@ -3492,7 +3512,7 @@ async def test_the_home_page_lists_each_workflow_with_no_record_that_runs_on_dem
 ):
     await load_records(manifests, druks_db, "home_starts", SHELVES + WORKFLOW_CARDS)
 
-    async with asgi_client(mount_app_files()) as client:
+    async with call_as(await Account.get_or_create(druks_db, "ana@example.com")) as client:
         empty = (await client.get("/api/home_starts/pages")).json()
         await seed_run(druks_db, kind="home_starts.count_shelves", state="finished")
         newest = await seed_run(druks_db, kind="home_starts.count_shelves")
@@ -3512,7 +3532,13 @@ async def test_the_home_page_lists_each_workflow_with_no_record_that_runs_on_dem
         "label": "Stock now",
         "operation": "start_stock_shelves",
     }
-    floor, crates, brief = form["fields"]
+    floor, crates, brief, repeat = form["fields"]
+    assert (repeat["name"], repeat["placeholder"]) == ("repeat", "0 9 * * 1")
+    [repeat_button] = form["extraActions"]
+    assert (repeat_button["label"], repeat_button["operation"]) == (
+        "Repeat",
+        "repeat_stock_shelves",
+    )
     assert (floor["field"], floor["value"], floor["isRequired"]) == ("text", "ground", True)
     assert (crates["field"], crates["isMany"], crates["maxRows"], crates["value"]) == (
         "rows",
@@ -3624,7 +3650,7 @@ async def test_the_workflows_page_lists_each_workflow_file_that_runs_on_demand(
 
     monkeypatch.setattr(get_workflow("osv-scan-deps"), "start", start)
 
-    async with asgi_client(mount_app_files()) as client:
+    async with call_as(await Account.get_or_create(druks_db, "ana@example.com")) as client:
         page = (await client.get("/api/core/pages/workflows")).json()
         posted = await client.post("/api/workflows/osv-scan-deps/start")
 
@@ -3664,3 +3690,202 @@ async def test_the_newest_run_of_a_workflow_is_the_newest_that_the_caller_may_se
 
     assert for_ana["mail_latest.sort_mail"].id == owned.id
     assert for_bo["mail_latest.sort_mail"].id == shared.id
+
+
+def mount_with_tools(account) -> FastAPI:
+    """``mount_app_files`` called by ``account``, with the names of its agent tools, as
+    the MCP surface gives them. A repeat saves only the name of one of those tools. The
+    request reads the account in its own session, as it does in Druks."""
+
+    async def caller(session: SessionDep) -> Account:
+        return await session.get(Account, account.id)
+
+    api = mount_app_files(account)
+    api.dependency_overrides[current_account] = caller
+    create_mcp_app(api)
+    return api
+
+
+@pytest.fixture
+def dbos_schedules(monkeypatch):
+    """Keep DBOS out of the schedules that a repeat makes: an apply does nothing, and each
+    schedule is active. Gives the delete of a DBOS schedule, which does nothing."""
+    monkeypatch.setattr("druks.manifests.actions.apply_schedule", AsyncMock())
+    monkeypatch.setattr(
+        "dbos.DBOS.list_schedules_async",
+        AsyncMock(
+            side_effect=lambda **query: [
+                {"schedule_name": name, "status": "ACTIVE"}
+                for name in query["schedule_name_prefix"]
+            ]
+        ),
+    )
+    deleted = AsyncMock()
+    monkeypatch.setattr("dbos.DBOS.delete_schedule_async", deleted)
+    return deleted
+
+
+async def test_a_repeat_saves_a_schedule_of_the_start_that_reports_in_a_chat_of_its_own(
+    manifests, declared_services, druks_db, dbos_schedules, monkeypatch
+):
+    records = await load_records(manifests, druks_db, "row_repeat", PAGE_RECORDS)
+    peer = await add_row(druks_db, records.Peer, {"repo": "getdruks/druks"})
+    other = await add_row(druks_db, records.Peer, {"repo": "getdruks/other"})
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    started = []
+
+    async def start(inputs, subject=None):
+        started.append(inputs)
+        return "run-1"
+
+    monkeypatch.setattr(get_workflow("row_repeat.compare_peer"), "start", start)
+    api = mount_with_tools(ana)
+    path = f"/api/row_repeat/actions/records/peer/{peer}/workflows/compare_peer"
+    weekly = {"repeat": "0 9 * * 1"}
+
+    async with asgi_client(api) as client:
+        repeated = await client.post(f"{path}/repeat", json={"depth": 3, "score": "", **weekly})
+        await client.post(
+            f"/api/row_repeat/actions/records/peer/{other}/workflows/compare_peer/repeat",
+            json=weekly,
+        )
+        once = await client.post(f"{path}/start", json=weekly)
+    async with call_as(ana) as client:
+        page = (await client.get(f"/api/row_repeat/pages/peer/{peer}")).json()
+
+    schedule = await druks_db.get(Schedule, repeated.json())
+    assert (schedule.tool, schedule.arguments, schedule.cron) == (
+        "row_repeat_start_compare_peer",
+        {"depth": 3, "row_id": peer},
+        "0 9 * * 1",
+    )
+    assert schedule.tool in api.state.agent_tools.values()
+    chat = schedule.conversation
+    assert (chat.kind, chat.source, chat.agent_id, chat.title, chat.account_id) == (
+        ConversationKind.SCHEDULE,
+        ConversationSource.WEB,
+        None,
+        "Compare peer",
+        ana.id,
+    )
+    assert (once.status_code, len(started)) == (202, 1)
+    assert await druks_db.scalar(select(func.count()).select_from(Schedule)) == 2
+    [repeats] = [block for block in page["blocks"] if block.get("title") == "Repeats"]
+    assert [row[:4] for row in read_cells(repeats)] == [
+        ["0 9 * * 1", ANY, ("A chat", f"/chat/{chat.id}"), "depth: 3"]
+    ]
+
+
+async def test_a_repeat_with_no_cron_is_refused_and_saves_nothing(
+    manifests, declared_services, druks_db, dbos_schedules
+):
+    await load_records(manifests, druks_db, "empty_repeat", SHELVES)
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+
+    async with asgi_client(mount_with_tools(ana)) as client:
+        with pytest.raises(exceptions.ValidationError, match="'' is not a cron"):
+            await client.post(
+                "/api/empty_repeat/actions/workflows/count_shelves/repeat",
+                json={"floor": "one", "repeat": ""},
+            )
+
+    assert not (await druks_db.scalars(select(Schedule))).all()
+
+
+async def test_a_remove_stops_the_repeats_of_the_row_and_of_the_rows_it_lists(
+    manifests, declared_services, druks_db, dbos_schedules
+):
+    await load_records(manifests, druks_db, "remove_repeats", SHELVES)
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    actions = "/api/remove_repeats/actions/records"
+
+    async with asgi_client(mount_with_tools(ana)) as client:
+        shelf = (await client.post(f"{actions}/shelf/add", json={"code": "a1"})).json()["id"]
+        kept = (await client.post(f"{actions}/shelf/add", json={"code": "b2"})).json()["id"]
+        book = await client.post(f"{actions}/book/add", json={"title": "Dune", "shelf": "a1"})
+        for workflow in [
+            f"shelf/{shelf}/workflows/sort_shelf",
+            f"book/{book.json()['id']}/workflows/read_book",
+            f"shelf/{kept}/workflows/sort_shelf",
+        ]:
+            await client.post(f"{actions}/{workflow}/repeat", json={"repeat": "0 9 * * 1"})
+        await client.delete(f"{actions}/shelf/{shelf}")
+
+    active = await druks_db.scalars(select(Schedule.arguments).where(Schedule.is_active))
+    assert active.all() == [{"row_id": kept}]
+    assert dbos_schedules.await_count == 2
+
+
+async def test_a_start_form_lists_the_own_repeats_to_a_member_and_every_repeat_to_an_admin(
+    manifests, declared_services, druks_db, dbos_schedules
+):
+    await load_records(manifests, druks_db, "home_repeats", SHELVES)
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    bo = await Account.get_or_create(druks_db, "bo@example.com")
+    for account, floor in [(ana, "one"), (bo, "two")]:
+        async with asgi_client(mount_with_tools(account)) as client:
+            await client.post(
+                "/api/home_repeats/actions/workflows/count_shelves/repeat",
+                json={"floor": floor, "repeat": "0 9 * * 1"},
+            )
+    cards = {}
+    for account in (ana, admin):
+        async with call_as(account) as client:
+            page = (await client.get("/api/home_repeats/pages")).json()
+        cards[account.id] = read_workflow_cards(page)["Count shelves"]
+
+    _, form, own = cards[ana.id]["blocks"]
+    assert [field["name"] for field in form["fields"]] == ["floor", "repeat"]
+    assert [column["label"] for column in own["columns"]] == [
+        "Repeat",
+        "Next run",
+        "Reports to",
+        "Inputs",
+        "",
+    ]
+    assert [row[3] for row in read_cells(own)] == ["floor: one"]
+    controls = own["rows"][0]["cells"][-1]["controls"]
+    [schedule_id] = {control["arguments"]["schedule_id"] for control in controls}
+    assert [
+        (control["label"], control["operation"], control["confirm"]) for control in controls
+    ] == [
+        ("Pause", "pause_schedule", ""),
+        ("Stop", "stop_schedule", "Stop this repeat? Its runs that already started go on."),
+    ]
+    assert controls[0]["arguments"] == {"schedule_id": schedule_id, "isEnabled": False}
+    assert {"pause_schedule", "stop_schedule"} <= set(get_app("home_repeats").operations())
+    every = cards[admin.id]["blocks"][2]
+    assert [column["label"] for column in every["columns"]][4] == "Owner"
+    assert sorted((row[2], row[3], row[4]) for row in read_cells(every)) == [
+        ("A chat", "floor: one", ana.username),
+        ("A chat", "floor: two", bo.username),
+    ]
+
+
+async def test_a_repeat_of_a_workflow_file_calls_its_start_tool_and_shows_on_the_workflows_page(
+    manifests, declared_services, druks_db, dbos_schedules
+):
+    for name, file in WORKFLOW_FILES.items():
+        (manifests / name).write_text(file)
+    loader.load_installed_apps()
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    api = mount_with_tools(ana)
+
+    async with asgi_client(api) as client:
+        repeated = await client.post(
+            "/api/workflows/osv-scan-deps/repeat", json={"repeat": "0 9 * * 1"}
+        )
+    async with call_as(ana) as client:
+        page = (await client.get("/api/core/pages/workflows")).json()
+
+    schedule = await druks_db.get(Schedule, repeated.json())
+    assert (schedule.tool, schedule.arguments) == ("start_osv_scan_deps", {"depth": 2})
+    assert schedule.tool in api.state.agent_tools.values()
+    [card] = page["blocks"]
+    assert [row[3] for row in read_cells(card["blocks"][2])] == ["depth: 2"]
+    operations = get_app("core").operations()
+    assert (operations["repeat_osv_scan_deps"].path, operations["stop_schedule"].path) == (
+        "/api/workflows/osv-scan-deps/repeat",
+        "/api/schedules/{schedule_id}",
+    )

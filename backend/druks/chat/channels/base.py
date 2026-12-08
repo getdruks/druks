@@ -173,9 +173,8 @@ class Channel:
 
     @classmethod
     async def create_room_conversation(
-        cls, session: AsyncSession, conversation: Conversation, *, room: str
+        cls, session: AsyncSession, account_id: str, *, room: str, agent_id: str | None
     ) -> Conversation:
-        """The internal conversation at the top of a room on the channel, under the
-        conversation's account and with its agent. Each reply there is a new message in
-        the room."""
+        """The internal conversation at the top of a room on the channel, under the account
+        and with the agent. Each reply there is a new message in the room."""
         raise NotImplementedError
