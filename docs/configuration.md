@@ -1526,8 +1526,27 @@ Jira assignee. See
 
 ## Skills
 
-The dashboard installs skill collections from GitHub repositories. A private
-repository needs the GitHub App installed on it.
+An admin adds skill collections in **Settings → Skills**, in a signed-in
+session. A token cannot add them. A collection comes from one of two places:
+
+- **A GitHub repository.** A private repository needs the GitHub App installed
+  on it. **Sync now** reads the repository again.
+- **A folder on the admin's computer.** **Upload a folder** opens the folder
+  picker of the browser. The browser sends only each folder that holds a
+  `SKILL.md`, with everything under it, so a `.git` or `node_modules` folder
+  at the top stays on the computer. One upload is at most 25 MB and 1000 files.
+  The collection takes the name of the picked folder, and a second folder with
+  that name is refused. **Upload again** on its card replaces its skills with
+  the folder that the admin picks then.
+
+Each skill is a folder with a `SKILL.md`. The `name` in its frontmatter names
+the skill, or else the name of its folder. Skill names are unique across all
+collections. A new read of a collection updates the skills that keep their
+names, adds the new ones, and removes the files of the ones that are gone. A
+skill that changes its name is removed and added again, so it is enabled again.
+Druks checks every path and every name before it writes a file. If a write
+fails on the disk, the skills already written stay.
+
 `DRUKS_SKILLS_DIR` selects the shared writable directory. Its default is
 `<DRUKS_DATA_DIR>/skills`.
 
