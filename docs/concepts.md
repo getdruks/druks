@@ -201,6 +201,10 @@ invisible wait.
 
 Cancellation clears the outstanding ask and asks DBOS to cancel the workflow.
 A parked subject then releases its deduplication slot so another run can start.
+A cancel also stops the workflow step or the agent call that is running,
+within a few seconds. Druks stops the process of a running agent in its
+sandbox. The agent call ends as failed, with the cost that its harness can read
+at the stop.
 
 ## Instructions, harnesses, workspaces, and sandboxes
 

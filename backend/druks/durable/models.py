@@ -1020,7 +1020,15 @@ class AgentCall(Base, Uuid7Pk):
             await session.commit()
 
     @classmethod
-    async def fail(cls, engine, *, call_id: str, error: BaseException) -> None:
+    async def fail(
+        cls,
+        engine,
+        *,
+        call_id: str,
+        error: BaseException,
+        cost_usd: float | None,
+        cost_metadata: dict | None,
+    ) -> None:
         # The run raised after the call started (a cancel, or a crash past the
         # agent body). Close the row so it does not linger as a phantom step.
         async with get_session(engine) as session:
@@ -1028,6 +1036,8 @@ class AgentCall(Base, Uuid7Pk):
             call.status = AgentCallStatus.FAILED.value
             call.finished_at = Base.utc_now()
             call.last_error = str(error)
+            call.cost_usd = cost_usd
+            call.cost_metadata = cost_metadata
             await session.commit()
 
     @classmethod

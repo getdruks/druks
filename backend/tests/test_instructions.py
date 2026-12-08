@@ -1,3 +1,4 @@
+import asyncio
 import json
 from collections.abc import Sequence
 from contextlib import asynccontextmanager
@@ -21,6 +22,7 @@ from druks.durable import AgentCall, WorkflowError
 from druks.durable.engine import _step_engine
 from druks.exceptions import ObjectNotFound
 from druks.files import File
+from druks.harnesses.artifacts import write_cost
 from druks.harnesses.claude import ClaudeHarness
 from druks.harnesses.config import get_config
 from druks.harnesses.exceptions import (
@@ -903,6 +905,27 @@ async def test_crash_after_start_fails_the_call(druks_db, tmp_path, monkeypatch,
     [call] = await AgentCall.list_for_run(db_session(), "wf-9")
     assert call.status == "failed"
     assert "kaboom" in call.last_error
+
+
+async def test_a_cancelled_call_fails_with_its_cost(druks_db, tmp_path, monkeypatch, current_run):
+    """The host stops the agent of a cancelled step and writes what the agent cost. The
+    call's row ends as failed, with that cost."""
+    sandbox = _patch_runtime(monkeypatch, tmp_path, {"ok": True})
+
+    async def _stopped(_harness, _manifest, **kwargs):
+        write_cost(kwargs["artifact_dir"] / kwargs["call_id"], cost_usd=0.42)
+        raise asyncio.CancelledError("Druks stopped claude: its step was cancelled.")
+
+    sandbox.run_agent = _stopped
+    _patch_ephemeral(monkeypatch, sandbox)
+
+    with pytest.raises(asyncio.CancelledError):
+        await DUMMY_INSTRUCTION._run(workflow_id="wf-9")
+
+    [call] = await AgentCall.list_for_run(db_session(), "wf-9")
+    assert call.status == "failed"
+    assert call.cost_usd == 0.42
+    assert call.last_error == "Druks stopped claude: its step was cancelled."
 
 
 @pytest.mark.usefixtures("tmp_data_dir")
