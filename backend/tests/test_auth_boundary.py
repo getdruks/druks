@@ -104,6 +104,7 @@ ADMIN_API_ROUTES = {
     ("DELETE", "/api/chat/services/waha/sessions/{session_id}"),
     ("GET", "/api/chat/services/waha/sessions/{session_id}/qr"),
     ("POST", "/api/chat/services/waha/sessions/{session_id}/relink"),
+    ("PATCH", "/api/chat/services/waha/sessions/{session_id}"),
     ("POST", "/api/chat/connections/{connection_id}/one-time-code"),
     ("POST", "/api/chat/onboarding/model/keys"),
     ("PUT", "/api/chat/onboarding/tools/{message_id}/settings"),

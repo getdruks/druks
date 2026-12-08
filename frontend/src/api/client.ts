@@ -435,6 +435,8 @@ export const api = {
     postJSON<WahaSession>(`/api/chat/services/waha/sessions/${encodeURIComponent(id)}/relink`, {}),
   removeWahaSession: (id: string) =>
     deleteRequest(`/api/chat/services/waha/sessions/${encodeURIComponent(id)}`),
+  updateWahaSession: (id: string, update: Pick<WahaSession, 'isOpen' | 'testPhones'>) =>
+    patchJSON<WahaSession>(`/api/chat/services/waha/sessions/${encodeURIComponent(id)}`, update),
   openOneTimeCode: (connectionId: string) =>
     postJSON<{ code: string; expiresIn: number }>(
       `/api/chat/connections/${encodeURIComponent(connectionId)}/one-time-code`,

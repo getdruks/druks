@@ -10,6 +10,8 @@ const waiting: WahaSession = {
   number: null,
   name: null,
   admin: null,
+  isOpen: true,
+  testPhones: [],
   isPhonePaired: false,
   identityStatus: null,
   revokedAt: null,
@@ -81,6 +83,49 @@ describe('WhatsAppNumbersPane', () => {
     await waitFor(() => expect(screen.queryByText('12345678')).toBeNull())
     expect(screen.getByText('Admin: Ana')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Add admin' })).toBeTruthy()
+  })
+
+  it('adds a test phone to a closed number and opens it', async () => {
+    const number = {
+      ...waiting,
+      number: '+41000000000',
+      identityStatus: 'resolved' as const,
+      isOpen: false,
+      testPhones: ['+41700000001'],
+    }
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method) Object.assign(number, JSON.parse(String(init.body)))
+      return new Response(JSON.stringify(init?.method ? number : [number]))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    renderPane('helpdesk')
+
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Test phone' }), {
+      target: { value: '+41700000002' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Add test phone' }))
+    const open = screen.getByRole('button', { name: 'Open number' })
+    await waitFor(() => expect(open).toHaveProperty('disabled', false))
+    fireEvent.click(open)
+
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls
+          .filter(([, init]) => init?.method)
+          .map(([url, init]) => [url, init?.method, JSON.parse(String(init?.body))]),
+      ).toEqual([
+        [
+          '/api/chat/services/waha/sessions/number-1',
+          'PATCH',
+          { isOpen: false, testPhones: ['+41700000001', '+41700000002'] },
+        ],
+        [
+          '/api/chat/services/waha/sessions/number-1',
+          'PATCH',
+          { isOpen: true, testPhones: ['+41700000001', '+41700000002'] },
+        ],
+      ]),
+    )
   })
 
   it('leaves pairing a phone with a private number to Settings', async () => {

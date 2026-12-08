@@ -835,6 +835,9 @@ export interface WahaSession {
   number: string | null
   name: string | null
   admin: string | null
+  /** Whether a public number answers anyone, or only its admin and its test phones. */
+  isOpen: boolean
+  testPhones: string[]
   isPhonePaired: boolean
   identityStatus: 'resolved' | 'unavailable' | 'failed' | null
   revokedAt: string | null

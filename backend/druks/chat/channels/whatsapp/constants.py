@@ -6,3 +6,5 @@ WAHA_AUDIENCE = Audience.service("waha")
 SUPPORTED_ENGINES = ("NOWEB", "GOWS")
 # How much of a group the agent reads.
 THREAD_MESSAGES = 200
+# A test phone with its country code, as get_phone writes a phone number.
+TEST_PHONE_PATTERN = r"^\+\d{7,15}$"
