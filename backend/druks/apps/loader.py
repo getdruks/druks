@@ -1,6 +1,7 @@
 import importlib
 import importlib.util
 from importlib.metadata import entry_points
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from druks import models, registry
@@ -21,10 +22,11 @@ if TYPE_CHECKING:
 _GROUP = "druks.apps"
 
 
-def load_installed_apps() -> None:
+def load_installed_apps(given: list[Path] | None = None) -> None:
     """Fill the apps registry with every installed app and every App file of
     ``<data_dir>/manifests/`` that druks.toml leaves enabled. Check the manifest files
-    of that folder as one installation, file the workflow and the instructions of each
+    of that folder as one installation, with the ``given`` files in place of the
+    installed files with their file names, file the workflow and the instructions of each
     Workflow file and the workflow of each Watcher file in the registries of the
     installation, and register the service of each Service file. Check that each secret
     file of an app names a Secret setting of it. A process calls this once where it
@@ -45,9 +47,10 @@ def load_installed_apps() -> None:
     registry.instruction_registry.clear()
     register_enabled_apps(disabled)
     manifests = {}
-    if any(settings.manifests_dir.glob("*.yaml")):
+    if given or any(settings.manifests_dir.glob("*.yaml")):
         discover_apps()
-        manifests = check_manifests([], installation=settings.manifests_dir)
+        installation = settings.manifests_dir if settings.manifests_dir.is_dir() else None
+        manifests = check_manifests(given or [], installation=installation)
     installed = {entry.name for entry in entries}
     files = {manifest.name: path for path, manifest in manifests.items() if manifest.kind == "App"}
     for name, path in files.items():
