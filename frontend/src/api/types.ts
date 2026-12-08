@@ -200,6 +200,9 @@ export interface AgentAsk {
   type: 'ask'
   id: string
   body: string
+  // What the person said in the ask's voice note.
+  transcript: string
+  file: FileSummary | null
   state: MessageState
   createdAt: string
   accountUsername: string

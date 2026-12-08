@@ -115,7 +115,7 @@ describe('AgentPage', () => {
 
   it('shows what a person asked in Slack as a run with the cost of the answer', async () => {
     const ask: AgentAsk = {
-      type: 'ask', id: 'ask', body: 'Which topic should we cover?', state: 'replied', createdAt: new Date().toISOString(),
+      type: 'ask', id: 'ask', body: 'Which topic should we cover?', transcript: '', file: null, state: 'replied', createdAt: new Date().toISOString(),
       accountUsername: member.username, source: 'slack', room: null, costUsd: 1.65,
     }
     vi.mocked(api.agentRuns).mockResolvedValue({ runs: [ask, run('0')], nextCursor: null })
@@ -125,6 +125,18 @@ describe('AgentPage', () => {
     expect(screen.getByText(/^Finished · asked by you in Slack/)).toBeTruthy()
     expect(screen.getByText('$1.65')).toBeTruthy()
     expect(screen.getByRole('link', { name: 'Review 0' })).toBeTruthy()
+  })
+
+  it('titles an ask that has no text with its voice note, or else with the name of its file', async () => {
+    const file = { id: 'file-1', name: 'audio_message.m4a', contentType: 'audio/mp4', size: 1, url: '/api/files/file-1' }
+    const spoken: AgentAsk = {
+      type: 'ask', id: 'spoken', body: '', transcript: 'What is the weather like?', file, state: 'replied', createdAt: new Date().toISOString(),
+      accountUsername: member.username, source: 'slack', room: null, costUsd: 0.35,
+    }
+    vi.mocked(api.agentRuns).mockResolvedValue({ runs: [spoken, { ...spoken, id: 'shared', transcript: '', file: { ...file, name: 'plan.pdf' } }], nextCursor: null })
+    mount(member)
+    expect(await screen.findByText('What is the weather like?')).toBeTruthy()
+    expect(screen.getByText('plan.pdf')).toBeTruthy()
   })
 
   it('shows a coworker the owner and controls only on their own schedules', async () => {

@@ -11,12 +11,13 @@ from druks.agents.models import Agent
 from druks.chat.channels.slack.channel import SlackChannel
 from druks.chat.constants import CONVERSATION_HEADER
 from druks.chat.enums import ConversationKind, ConversationSource, MessageRole
-from druks.chat.models import Conversation
+from druks.chat.models import Conversation, Message
 from druks.schedules.constants import SCHEDULE_HEADER
 from druks.schedules.models import Schedule
 from druks.services.exceptions import ServiceNotConnectedError
 from druks.teams.models import Team
 from druks.testing import seed_run
+from sqlalchemy import select
 
 
 @pytest.fixture
@@ -95,6 +96,10 @@ async def test_runs_page_by_start_and_id_and_read_tasks_and_rooms_in_groups(
     )
     conversation.source = ConversationSource.SLACK
     conversation.thread_id = "C1:123"
+    message = await druks_db.scalar(
+        select(Message).where(Message.conversation_id == conversation.id)
+    )
+    message.transcript = "Spoken title"
     rooms = AsyncMock(return_value={"C1": "security"})
     monkeypatch.setattr(SlackChannel, "list_channel_names", rooms)
     runs = []
@@ -124,9 +129,19 @@ async def test_runs_page_by_start_and_id_and_read_tasks_and_rooms_in_groups(
         oldest = client.get(url, params={"before": older.json()["nextCursor"]}, headers=headers)
         full_page = client.get(url, params={"limit": 4}, headers=headers)
     ask, *rows = first.json()["runs"] + older.json()["runs"] + oldest.json()["runs"]
-    assert (ask["type"], ask["body"], ask["state"], ask["source"], ask["room"]) == (
+    assert (
+        ask["type"],
+        ask["body"],
+        ask["transcript"],
+        ask["file"],
+        ask["state"],
+        ask["source"],
+        ask["room"],
+    ) == (
         "ask",
         "Private title",
+        "Spoken title",
+        None,
         "pending",
         "slack",
         "#security",
