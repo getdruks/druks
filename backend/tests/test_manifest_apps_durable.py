@@ -3855,7 +3855,7 @@ def soon(seconds=6):
 
 
 def get_timer_id(kind, row_id, time):
-    return f"{actions.TIMER_WORKFLOW}:{kind}:{row_id}:{time.astimezone(UTC).isoformat()}"
+    return f"{steps.TIMER_WORKFLOW}:{kind}:{row_id}:{time.astimezone(UTC).isoformat()}"
 
 
 async def wait_for_the_timer(kind, row_id, time):

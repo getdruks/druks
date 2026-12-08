@@ -35,9 +35,7 @@ from druks.schedules.models import Schedule
 from druks.schedules.service import apply_schedule
 from druks.workflows import Workflow
 
-from . import loader, schemas
-
-TIMER_WORKFLOW = "druks.manifest_timer"
+from . import loader, schemas, steps
 
 
 class Edit(pydantic.BaseModel):
@@ -766,9 +764,9 @@ async def set_timers(
                 instant = time.astimezone(UTC)
                 kind = f"{app}.{workflow.name}"
                 options: EnqueueOptions = {
-                    "workflow_name": TIMER_WORKFLOW,
+                    "workflow_name": steps.TIMER_WORKFLOW,
                     "queue_name": TASK_QUEUE,
-                    "workflow_id": f"{TIMER_WORKFLOW}:{kind}:{row_id}:{instant.isoformat()}",
+                    "workflow_id": f"{steps.TIMER_WORKFLOW}:{kind}:{row_id}:{instant.isoformat()}",
                     "delay_seconds": (instant - now).total_seconds(),
                 }
                 await enqueue_in_transaction(
