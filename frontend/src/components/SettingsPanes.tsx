@@ -2,6 +2,7 @@ import {
   Fragment,
   useEffect,
   useId,
+  useRef,
   useState,
   type CSSProperties,
   type FormEvent,
@@ -2160,6 +2161,26 @@ export function SkillsPane() {
     }
   }
 
+  async function upload(files: File[], collectionId?: string) {
+    const sent = getSkillFolderFiles(files)
+    if (!sent.length) {
+      setError('This folder has no SKILL.md.')
+      return
+    }
+    setBusy(true)
+    setError(null)
+    try {
+      await (collectionId
+        ? api.uploadSkillFolderAgain(collectionId, sent)
+        : api.uploadSkillFolder(sent))
+      await refresh()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   async function sync(id: string) {
     setBusy(true)
     setError(null)
@@ -2201,8 +2222,8 @@ export function SkillsPane() {
       )}
       <header className="mcp-pane-head">
         <p className="mcp-pane-sub">
-          Import skill collections from GitHub. Enabled skills are available to agents in every
-          sandbox.
+          Import skill collections from GitHub, or upload a folder. Enabled skills are available
+          to agents in every sandbox.
         </p>
       </header>
 
@@ -2227,6 +2248,7 @@ export function SkillsPane() {
                 collection={collection}
                 busy={busy}
                 onSync={sync}
+                onUploadAgain={(id, files) => upload(files, id)}
                 onRemove={remove}
                 onToggle={toggle}
               />
@@ -2238,7 +2260,8 @@ export function SkillsPane() {
       <section className="mcp-section">
         <h3 className="mcp-h">Add a collection</h3>
         <p className="mcp-help">
-          A GitHub repository druks scans for skills. Removing a collection removes its skills.
+          A GitHub repository or a folder that druks scans for skills. Removing a collection
+          removes its skills.
         </p>
         <div className="mcp-field">
           <label className="mcp-label" htmlFor={`${fieldId}-repo`}>
@@ -2269,8 +2292,60 @@ export function SkillsPane() {
             </button>
           </div>
         </div>
+        <div className="mcp-field">
+          <p className="mcp-help">
+            Or upload a folder from your computer. Druks sends only the folders that hold a
+            SKILL.md, up to 25 MB.
+          </p>
+          <div>
+            <FolderButton label="Upload a folder" busy={busy} onPick={(files) => upload(files)} />
+          </div>
+        </div>
       </section>
     </div>
+  )
+}
+
+// The files of each folder that holds a SKILL.md, with everything under it. The rest
+// of the picked folder, such as its .git, stays on the computer.
+function getSkillFolderFiles(files: readonly File[]): File[] {
+  const roots = files
+    .map((file) => file.webkitRelativePath)
+    .filter((path) => path.endsWith('/SKILL.md'))
+    .map((path) => path.slice(0, -'SKILL.md'.length))
+  return files.filter((file) => roots.some((root) => file.webkitRelativePath.startsWith(root)))
+}
+
+function FolderButton({
+  label,
+  busy,
+  onPick,
+}: {
+  label: string
+  busy: boolean
+  onPick: (files: File[]) => Promise<void>
+}) {
+  const picker = useRef<HTMLInputElement>(null)
+  return (
+    <>
+      <input
+        ref={picker}
+        hidden
+        type="file"
+        aria-label={label}
+        // React has no prop for the folder picker, so it goes as a plain attribute.
+        {...{ webkitdirectory: '' }}
+        onChange={(event) => {
+          const files = Array.from(event.target.files ?? [])
+          // Picking the same folder again must fire a change too.
+          event.target.value = ''
+          if (files.length) void onPick(files)
+        }}
+      />
+      <button className="druks-button" disabled={busy} onClick={() => picker.current?.click()}>
+        {label}
+      </button>
+    </>
   )
 }
 
@@ -2278,12 +2353,14 @@ function CollectionCard({
   collection,
   busy,
   onSync,
+  onUploadAgain,
   onRemove,
   onToggle,
 }: {
   collection: SkillCollection
   busy: boolean
   onSync: (id: string) => Promise<void>
+  onUploadAgain: (id: string, files: File[]) => Promise<void>
   onRemove: (id: string) => Promise<void>
   onToggle: (collectionId: string, name: string, enabled: boolean) => Promise<void>
 }) {
@@ -2310,20 +2387,30 @@ function CollectionCard({
           <span className="sc-id">
             <span className="sc-repo">{collection.name}</span>
             <span className="sc-meta">
-              {count} skill{count === 1 ? '' : 's'} · {collection.source} · synced{' '}
+              {count} skill{count === 1 ? '' : 's'} ·{' '}
+              {collection.isUpload ? 'Uploaded folder' : collection.source} ·{' '}
+              {collection.isUpload ? 'uploaded' : 'synced'}{' '}
               {relTimeFromIso(collection.updatedAt)}
             </span>
           </span>
         </button>
         <span className="sc-actions">
-          <button
-            className="druks-button"
-            onClick={() => void onSync(collection.id)}
-            disabled={busy}
-            title="Sync the collection from its repository"
-          >
-            Sync now
-          </button>
+          {collection.isUpload ? (
+            <FolderButton
+              label="Upload again"
+              busy={busy}
+              onPick={(files) => onUploadAgain(collection.id, files)}
+            />
+          ) : (
+            <button
+              className="druks-button"
+              onClick={() => void onSync(collection.id)}
+              disabled={busy}
+              title="Sync the collection from its repository"
+            >
+              Sync now
+            </button>
+          )}
           <button
             className="druks-button druks-button--danger"
             onClick={remove}
