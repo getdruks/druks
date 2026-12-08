@@ -4,11 +4,10 @@ from druks.workflows import InstructionOutput
 
 
 class AnswerOutput(InstructionOutput):
-    # What an agent returns for a task that a person gave in a chat.
+    # What an agent returns for a task that a person gave in a chat. When the agent could
+    # not do the task, ``is_done`` is false and ``answer`` gives the reason.
     answer: str
-
-    def to_result(self) -> str:
-        return self.answer
+    is_done: bool
 
 
 class AgentDraftOutput(InstructionOutput):

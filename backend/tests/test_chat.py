@@ -49,6 +49,7 @@ from druks.chat.constants import (
     USAGE_LIMIT_INTERRUPTED_MESSAGE,
     WELCOME_MESSAGE,
 )
+from druks.chat.contracts import AnswerOutput
 from druks.chat.enums import ConversationKind, ConversationSource, MessageRole, MessageState
 from druks.chat.exceptions import (
     ChatBridgeError,
@@ -4348,7 +4349,9 @@ async def test_a_task_run_does_the_task_as_the_chats_agent(druks_db, monkeypatch
         druks_db, account_id=owner.id, body="Get the price", agent_id=agent.id
     )
     await druks_db.commit()
-    run_task = AsyncMock(return_value="The blue kettle costs 40 euros.")
+    run_task = AsyncMock(
+        return_value=AnswerOutput(answer="The blue kettle costs 40 euros.", is_done=True)
+    )
     monkeypatch.setattr(Chat, "run_task", run_task)
 
     answer = await run_workflow(
@@ -4367,3 +4370,21 @@ async def test_a_task_run_does_the_task_as_the_chats_agent(druks_db, monkeypatch
         agent.id,
         "Get the price of the blue kettle.",
     )
+
+
+async def test_a_task_run_fails_with_the_agents_reason_when_it_could_not_do_the_task(
+    druks_db, conversation, monkeypatch
+):
+    await druks_db.commit()
+    run_task = AsyncMock(
+        return_value=AnswerOutput(answer="The box has no GitHub sign-in.", is_done=False)
+    )
+    monkeypatch.setattr(Chat, "run_task", run_task)
+
+    with pytest.raises(FatalError, match="The box has no GitHub sign-in"):
+        await run_workflow(
+            RunTask,
+            account_id=conversation.account_id,
+            task="Merge the green pull requests.",
+            **{_CONVERSATION_INPUT_KEY: conversation.id},
+        )

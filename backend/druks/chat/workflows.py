@@ -23,7 +23,8 @@ from .service import deliver, publish, write_model_message
 
 class RunTask(Workflow):
     """Does a task that a person gave in a chat, in a fresh box, as the chat's agent. The
-    run reports the task and its answer to the chat."""
+    run reports the task and its answer to the chat. A task that the agent could not do
+    fails the run with the agent's reason."""
 
     async def run(self, task: str) -> dict[str, str]:
         conversation = await db_session().get(Conversation, self.conversation_id)
@@ -32,10 +33,13 @@ class RunTask(Workflow):
         # The agent can change owner or turn private after the conversation began.
         if conversation.agent and not conversation.account.can_talk_to(conversation.agent):
             raise PermissionDenied(PRIVATE_AGENT_MESSAGE)
-        answer = await Chat.run_task(agent_id=conversation.agent_id, task=task)
-        # A schedule starts the run outside any turn, so the chat holds no call that names
-        # this run. The task in the result tells the agent which ask the answer is for.
-        return {"task": task, "answer": answer}
+        output = await Chat.run_task(agent_id=conversation.agent_id, task=task)
+        if output.is_done:
+            # A schedule starts the run outside any turn, so the chat holds no call that
+            # names this run. The task in the result tells the agent which ask the answer
+            # is for.
+            return {"task": task, "answer": output.answer}
+        raise FatalError(output.answer)
 
 
 class DraftAgent(Workflow):

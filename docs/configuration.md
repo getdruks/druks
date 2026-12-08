@@ -1326,7 +1326,8 @@ Druks sends these notifications:
   notification gives the time in your timezone.
 - **Run failed.** A run with no active chat failed. Either no chat started it,
   or someone deleted its chat. Druks notifies the run's owner and links to the
-  run's page. A run with an active chat reports its failure in that chat.
+  run's page. A run with an active chat reports its failure in that chat. A run
+  that a schedule started in a chat does both.
 - **Run waits for an answer.** A run with a subject, which no chat started, parked
   on a gate. For a gate that you answer in Druks, the notification has buttons
   and a link to the run. A run that a chat started asks in that chat. A question
