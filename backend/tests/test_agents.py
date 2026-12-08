@@ -60,6 +60,7 @@ async def test_agent_names_are_unique_in_any_case(tmp_path: Path, druks_db):
                 "name": "SECURITY ENGINEER",
                 "ownerId": admin.id,
                 "channelId": None,
+                "numberId": None,
                 "picture": None,
             },
             headers=headers,
@@ -87,7 +88,13 @@ async def test_another_member_cannot_see_or_change_a_private_agent(tmp_path: Pat
         ).json()
         listed_by_other = client.get("/api/agents", headers=other_headers)
         listed_by_admin = client.get("/api/agents", headers={IDENTITY_HEADER: admin.username})
-        update = {**AGENT, "ownerId": owner.id, "channelId": None, "picture": None}
+        update = {
+            **AGENT,
+            "ownerId": owner.id,
+            "channelId": None,
+            "numberId": None,
+            "picture": None,
+        }
         private_url = f"/api/agents/{private['id']}"
         public_url = f"/api/agents/{public['id']}"
         opened_by_admin = client.get(private_url, headers={IDENTITY_HEADER: admin.username})
@@ -125,18 +132,36 @@ async def test_only_an_admin_changes_the_owner(tmp_path: Path, druks_db):
         url = f"/api/agents/{agent['id']}"
         by_owner = client.put(
             url,
-            json={**AGENT, "ownerId": other.id, "channelId": None, "picture": None},
+            json={
+                **AGENT,
+                "ownerId": other.id,
+                "channelId": None,
+                "numberId": None,
+                "picture": None,
+            },
             headers={IDENTITY_HEADER: owner.username},
         )
         by_admin = client.put(
             url,
-            json={**AGENT, "ownerId": other.id, "channelId": None, "picture": None},
+            json={
+                **AGENT,
+                "ownerId": other.id,
+                "channelId": None,
+                "numberId": None,
+                "picture": None,
+            },
             headers={IDENTITY_HEADER: admin.username},
         )
         not_operators = [
             client.put(
                 url,
-                json={**AGENT, "ownerId": owner_id, "channelId": None, "picture": None},
+                json={
+                    **AGENT,
+                    "ownerId": owner_id,
+                    "channelId": None,
+                    "numberId": None,
+                    "picture": None,
+                },
                 headers={IDENTITY_HEADER: admin.username},
             )
             for owner_id in (bot.id, "no-such-id")
@@ -161,10 +186,18 @@ async def test_only_an_admin_gives_an_agent_a_channel_the_bot_is_in(
             "/api/agents", json=AGENT, headers={IDENTITY_HEADER: owner.username}
         ).json()
         url = f"/api/agents/{agent['id']}"
-        update = {**AGENT, "ownerId": owner.id, "channelId": "C1", "picture": None}
+        update = {
+            **AGENT,
+            "ownerId": owner.id,
+            "channelId": "C1",
+            "numberId": None,
+            "picture": None,
+        }
         by_owner = client.put(url, json=update, headers={IDENTITY_HEADER: owner.username})
         outside = client.put(
-            url, json={**update, "channelId": "C2"}, headers={IDENTITY_HEADER: admin.username}
+            url,
+            json={**update, "channelId": "C2", "numberId": None},
+            headers={IDENTITY_HEADER: admin.username},
         )
         by_admin = client.put(url, json=update, headers={IDENTITY_HEADER: admin.username})
         # The bot has left the channel since: an edit that keeps the channel still saves.
@@ -194,7 +227,13 @@ async def test_a_channel_has_one_agent_and_only_a_public_one(tmp_path: Path, dru
         second = client.post(
             "/api/agents", json={**AGENT, "name": "Writer"}, headers=headers
         ).json()
-        bound = {**AGENT, "ownerId": admin.id, "channelId": "C1", "picture": None}
+        bound = {
+            **AGENT,
+            "ownerId": admin.id,
+            "channelId": "C1",
+            "numberId": None,
+            "picture": None,
+        }
         client.put(f"/api/agents/{first['id']}", json=bound, headers=headers)
         taken = client.put(
             f"/api/agents/{second['id']}",
@@ -203,7 +242,13 @@ async def test_a_channel_has_one_agent_and_only_a_public_one(tmp_path: Path, dru
         )
         private = client.post(
             "/api/agents",
-            json={**AGENT, "name": "Private reviewer", "channelId": "C2", "isPrivate": True},
+            json={
+                **AGENT,
+                "name": "Private reviewer",
+                "channelId": "C2",
+                "numberId": None,
+                "isPrivate": True,
+            },
             headers=headers,
         )
 
@@ -367,7 +412,7 @@ async def test_a_file_answers_publicly_only_while_it_is_an_agents_picture(tmp_pa
     await Account.get_or_create(druks_db, "admin@example.com")
     member = await Account.get_or_create(druks_db, "member@example.com")
     headers = {IDENTITY_HEADER: member.username}
-    update = {**AGENT, "ownerId": member.id, "channelId": None}
+    update = {**AGENT, "ownerId": member.id, "channelId": None, "numberId": None}
 
     with header_client(tmp_path) as client:
         agent = client.post("/api/agents", json=AGENT, headers=headers).json()
@@ -401,7 +446,13 @@ async def test_a_picture_must_be_a_png_jpg_or_gif(tmp_path: Path, druks_db):
         ).json()
         refused = client.put(
             f"/api/agents/{agent['id']}",
-            json={**AGENT, "ownerId": member.id, "channelId": None, "picture": uploaded["id"]},
+            json={
+                **AGENT,
+                "ownerId": member.id,
+                "channelId": None,
+                "numberId": None,
+                "picture": uploaded["id"],
+            },
             headers=headers,
         )
 
@@ -422,7 +473,13 @@ async def test_a_picture_must_be_a_file_the_editor_uploaded(tmp_path: Path, druk
         ).json()
         refused = client.put(
             f"/api/agents/{agent['id']}",
-            json={**AGENT, "ownerId": member.id, "channelId": None, "picture": uploaded["id"]},
+            json={
+                **AGENT,
+                "ownerId": member.id,
+                "channelId": None,
+                "numberId": None,
+                "picture": uploaded["id"],
+            },
             headers=headers,
         )
 
@@ -439,7 +496,13 @@ async def test_an_admin_saves_a_members_agent_and_keeps_its_picture(tmp_path: Pa
         uploaded = client.post(
             "/api/core/uploads", files={"file": ("face.png", b"png bytes")}, headers=headers
         ).json()
-        update = {**AGENT, "ownerId": member.id, "channelId": None, "picture": uploaded["id"]}
+        update = {
+            **AGENT,
+            "ownerId": member.id,
+            "channelId": None,
+            "numberId": None,
+            "picture": uploaded["id"],
+        }
         client.put(f"/api/agents/{agent['id']}", json=update, headers=headers)
         saved = client.put(
             f"/api/agents/{agent['id']}",

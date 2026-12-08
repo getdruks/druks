@@ -26,7 +26,7 @@ const SKILL_NOT_ENABLED = 'Not enabled in Settings → Skills. Remove it to save
 const FIELD_LABELS: Record<keyof AgentDraft, string> = {
   name: 'name', description: 'description', picture: 'picture', instructions: 'instructions',
   skills: 'skills', services: 'services', harness: 'harness', model: 'model', isPrivate: 'who can use it',
-  ownerId: 'owner', channelId: 'Slack channel',
+  ownerId: 'owner', channelId: 'Slack channel', numberId: 'WhatsApp number',
 }
 const DRAFT_FIELDS = Object.keys(FIELD_LABELS) as (keyof AgentDraft)[]
 
@@ -110,12 +110,12 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
   const [original] = useState<AgentDraft>(() => agent ? {
     name: agent.name, description: agent.description, instructions: agent.instructions,
     skills: agent.skills, services: agent.services, harness: agent.harness, model: agent.model, isPrivate: agent.isPrivate,
-    ownerId: agent.ownerId, channelId: agent.channelId, picture: agent.picture,
+    ownerId: agent.ownerId, channelId: agent.channelId, numberId: agent.numberId, picture: agent.picture,
   } : duplicate ? {
     ...copyAgent(duplicate), ownerId: account.id, picture: null,
   } : {
     name: '', description: '', instructions: '', skills: [], services: [], harness: initialModel?.harness ?? '', model: initialModel?.model ?? '',
-    isPrivate: true, ownerId: account.id, channelId: null, picture: null,
+    isPrivate: true, ownerId: account.id, channelId: null, numberId: null, picture: null,
   })
   const [savedDraft] = useState<{ draft: AgentDraft; savedAt: string; job?: string; isDrafted?: boolean; lastFilled?: AgentDraft } | null>(() => {
     try {
@@ -162,6 +162,17 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
   const channelsQuery = useQuery({
     queryKey: ['agentChannels'], queryFn: api.agentChannels, enabled: isAdmin && !draft.isPrivate, retry: false,
   })
+  const appsQuery = useQuery({ queryKey: ['appSettings'], queryFn: api.getAppSettings, enabled: isAdmin && !draft.isPrivate })
+  const agentsQuery = useQuery({ queryKey: ['agents'], queryFn: api.agents, enabled: isAdmin && !draft.isPrivate })
+  const sessionsQueries = useQueries({
+    queries: (appsQuery.data?.apps ?? []).filter((app) => app.botAccess === 'public').map((app) => ({
+      queryKey: ['wahaSessions', app.name], queryFn: () => api.wahaSessions(app.name),
+    })),
+  })
+  const numbersQueries = [appsQuery, agentsQuery, ...sessionsQueries]
+  const numbers = sessionsQueries.flatMap((query) => query.data ?? []).filter((number) => number.number && !number.revokedAt)
+  // Only an admin reads the numbers, so a member sees the field only when the agent has one.
+  const hasNumberField = Boolean(draft.numberId || numbers.length || numbersQueries.some((query) => query.isError))
   const billingQuery = useQuery({
     queryKey: ['agentBilling', draft.harness, draft.model, draft.isPrivate, draft.ownerId],
     queryFn: () => api.agentBilling({ harness: draft.harness, model: draft.model, isPrivate: draft.isPrivate, ownerId: draft.ownerId }), enabled: Boolean(draft.harness && draft.model), retry: false,
@@ -304,7 +315,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
     setSaving(true)
     setError(null)
     try {
-      const { ownerId, ...input } = { ...draft, picture: draft.picture?.id ?? null, channelId: draft.isPrivate ? null : draft.channelId }
+      const { ownerId, ...input } = { ...draft, picture: draft.picture?.id ?? null, channelId: draft.isPrivate ? null : draft.channelId, numberId: draft.isPrivate ? null : draft.numberId }
       const saved = agent ? await api.updateAgent(agent.id, { ...input, ownerId }) : await api.createAgent(input)
       if (!agent && preview.agentId) void chatApi.deletePreview(preview.agentId).catch(() => {})
       storeDraft(original, '', false)
@@ -468,7 +479,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
               <span className="druks-choice-card__text">Everyone can find it and chat with it, in Druks and in Slack. It runs on the shared API key.</span>
             </label>
           </fieldset>
-          {!draft.isPrivate && (
+          {!draft.isPrivate && (<>
             <div className="druks-field-group agents-field">
               <label htmlFor="agent-channel">Slack channel <span className="agents-optional">· optional, set by an admin</span></label>
               {isAdmin ? (
@@ -485,7 +496,28 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
               <span className="druks-field-help">In this channel, a message to @Druks that names no other agent goes to this agent.</span>
               {channelsQuery.isError && <span role="alert">Could not load Slack channels. <Button size="compact" onClick={() => void channelsQuery.refetch()}>Try again</Button></span>}
             </div>
-          )}
+            {hasNumberField && (
+              <div className="druks-field-group agents-field">
+                <label htmlFor="agent-number">WhatsApp number <span className="agents-optional">· optional, set by an admin</span></label>
+                {isAdmin ? (
+                  <Select id="agent-number" value={draft.numberId ?? ''} disabled={busy || numbersQueries.some((query) => query.isPending || query.isError)} onChange={(event) => change({ numberId: event.target.value || null })}>
+                    <option value="">No number</option>
+                    {draft.numberId && !numbers.some((number) => number.id === draft.numberId) && <option value={draft.numberId}>{agent?.number ?? draft.numberId}</option>}
+                    {numbers.map((number) => {
+                      const holder = agentsQuery.data?.find((other) => other.numberId === number.id && other.id !== agent?.id)
+                      return (
+                        <option key={number.id} value={number.id} disabled={Boolean(holder)}>
+                          {number.number}{number.name ? ` · ${number.name}` : ''}{holder ? ` · ${holder.name} answers there` : ''}
+                        </option>
+                      )
+                    })}
+                  </Select>
+                ) : <output id="agent-number">{agent?.number ?? draft.numberId}</output>}
+                <span className="druks-field-help">Each person who writes to this public Bot's number talks to this agent.</span>
+                {numbersQueries.some((query) => query.isError) && <span role="alert">Could not load numbers. <Button size="compact" onClick={() => numbersQueries.forEach((query) => void query.refetch())}>Try again</Button></span>}
+              </div>
+            )}
+          </>)}
           {becomesPrivate && <AccessWarning usage={usageQuery} billing={billingQuery} ownerId={draft.ownerId} account={account} />}
           {agent && (
             <div className="druks-field-group agents-field">

@@ -15,6 +15,7 @@ from druks import registry
 from druks.accounts.dependencies import current_account, resolve_single_operator
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account, PersonalAccessToken
+from druks.agents.models import Agent
 from druks.api.dependencies import request_session
 from druks.apps import App
 from druks.apps.exceptions import AppBotError
@@ -1306,6 +1307,84 @@ async def test_the_phones_chat_with_itself_is_an_admin_chat(druks_db, helpdesk):
     await druks_db.refresh(chat, ["messages"])
     assert (chat.account_id, chat.user_id) == (connection.identity["admin"]["account_id"], NUMBER)
     assert [message.body for message in chat.messages] == ["Requests today?", "And tomorrow?"]
+
+
+async def test_the_numbers_agent_answers_each_person_until_it_is_unbound(
+    druks_db, helpdesk, monkeypatch
+):
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    connection = await link(druks_db, await bot_account(druks_db))
+    monkeypatch.setattr(bot_service.DBOS, "enqueue_workflow_async", AsyncMock())
+    agent = Agent(
+        name="Support",
+        description="",
+        instructions="Answer in Spanish.",
+        skills=[],
+        services=[],
+        harness="claude",
+        model="anthropic/claude-opus-4-7",
+        owner_id=admin.id,
+        is_private=False,
+    )
+    druks_db.add(agent)
+
+    await receive(connection, message_event(ANA, "Hello", key="M1"))
+    await agent.set_number(druks_db, editor=admin, number_id=connection.id)
+    await receive(connection, message_event(ANA, "Is my ticket open?", key="M2"))
+    await receive(connection, message_event(ANA, "I'll call you.", key="P1", from_me=True))
+    await agent.set_number(druks_db, editor=admin, number_id=None)
+    await receive(connection, message_event(ANA, "Thanks", key="M3"))
+
+    conversations = await Conversation.list_for_connection(druks_db, connection.id)
+    chats = {chat.agent_id: chat for chat in conversations}
+    assert set(chats) == {agent.id, None}
+    for chat in chats.values():
+        await druks_db.refresh(chat, ["messages"])
+    assert chats[agent.id].messages[0].body == "Is my ticket open?"
+    assert "I'll call you." in chats[agent.id].messages[1].body
+    assert [message.body for message in chats[None].messages] == ["Hello", "Thanks"]
+
+
+async def test_only_an_admin_gives_a_public_number_its_one_agent(druks_db, tmp_path, helpdesk):
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    member = await Account.get_or_create(druks_db, "member@example.com")
+    connection = await link(druks_db, await bot_account(druks_db))
+    private = await link(
+        druks_db,
+        await bot_account(druks_db),
+        app="chat",
+        access=BotAccess.PRIVATE,
+        session_name="session_two",
+    )
+    settings = make_settings(tmp_path, identity={"mode": "header", "header": IDENTITY_HEADER})
+    api = configure_app_for_test(settings=settings, authenticated=False)
+    agent = {
+        "name": "Support",
+        "description": "",
+        "instructions": "Answer in Spanish.",
+        "skills": [],
+        "services": [],
+        "harness": "claude",
+        "model": "anthropic/claude-opus-4-7",
+        "isPrivate": False,
+        "numberId": connection.id,
+    }
+    headers = {IDENTITY_HEADER: admin.username}
+
+    async with asgi_client(api) as client:
+        by_member = await client.post(
+            "/api/agents", json=agent, headers={IDENTITY_HEADER: member.username}
+        )
+        on_private = await client.post(
+            "/api/agents", json={**agent, "numberId": private.id}, headers=headers
+        )
+        created = await client.post("/api/agents", json=agent, headers=headers)
+        taken = await client.post("/api/agents", json={**agent, "name": "Billing"}, headers=headers)
+
+    assert by_member.status_code == 403
+    assert on_private.status_code == 422
+    assert created.json()["numberId"] == connection.id
+    assert taken.json()["detail"] == "The number already belongs to 'Support'."
 
 
 async def test_removing_a_number_holds_its_chats_and_relinking_keeps_its_history(

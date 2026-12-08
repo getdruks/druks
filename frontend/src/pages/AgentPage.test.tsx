@@ -13,8 +13,8 @@ const member: Account = { id: 'member', username: 'Mei Chen', role: 'member', is
 const agent: AgentListEntry = {
   id: 'agent-1', name: 'Security engineer', description: 'Reviews pull requests and dependencies for vulnerabilities',
   instructions: 'Read the diff.\nName each risk.', skills: ['code-quality'], services: ['github', 'linear'], harness: 'claude', model: 'anthropic/opus',
-  isPrivate: false, ownerId: admin.id, channelId: 'C1', picture: null, owner: admin, modelLabel: 'Claude Opus 4.5',
-  activity: { runs: 14, costUsd: 6.1, people: 5, lastAskAt: '2026-11-20T10:00:00Z' }, channelName: 'security',
+  isPrivate: false, ownerId: admin.id, channelId: 'C1', numberId: null, picture: null, owner: admin, modelLabel: 'Claude Opus 4.5',
+  activity: { runs: 14, costUsd: 6.1, people: 5, lastAskAt: '2026-11-20T10:00:00Z' }, channelName: 'security', number: null,
   billing: { method: 'api_key', providerLabel: 'Anthropic', account: null },
 }
 const schedule: AgentSchedule = {

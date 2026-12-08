@@ -7,6 +7,7 @@ from pydantic_core import to_json
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.accounts.enums import AccountKind
+from druks.agents.models import Agent
 from druks.chat.constants import (
     PARKED_BUTTONS_MESSAGE,
     PARKED_FOR_APPROVER_MESSAGE,
@@ -166,10 +167,22 @@ async def route_message(
         return
     # The person who sent the one-time code talks under the admin account, and everyone
     # else under the bot account.
-    account_id = connection.account_id
     if user["user_id"] == admin.get("user_id"):
-        account_id = admin["account_id"]
-    return await Conversation.get_or_create_for_user(session, connection, account_id, **user)
+        return await Conversation.get_or_create_for_user(
+            session, connection, admin["account_id"], **user
+        )
+    return await get_or_create_bot_conversation(session, connection, user)
+
+
+async def get_or_create_bot_conversation(
+    session: AsyncSession, connection: VaultSecret, user: dict
+) -> Conversation:
+    """The chat of a person who writes to a public number, under the bot account. The
+    number's agent answers it, or else the Bot alone."""
+    agent = await Agent.get_or_none(session, number_id=connection.id)
+    return await Conversation.get_or_create_for_user(
+        session, connection, connection.account_id, **user, agent_id=agent.id if agent else None
+    )
 
 
 async def get_thread_conversation(
@@ -190,9 +203,7 @@ async def get_thread_conversation(
         account_id=connection.identity["admin"]["account_id"],
         thread_id=user["thread_id"],
     ):
-        return await Conversation.get_or_create_for_user(
-            session, connection, connection.account_id, **user
-        )
+        return await get_or_create_bot_conversation(session, connection, user)
     return
 
 
@@ -201,9 +212,7 @@ async def take_over(
 ) -> None:
     """Keep what the number's phone sent for the agent, and pause the chat. Each
     message from the phone restarts the pause's clock."""
-    conversation = await Conversation.get_or_create_for_user(
-        session, connection, connection.account_id, **user
-    )
+    conversation = await get_or_create_bot_conversation(session, connection, user)
     body = TAKEN_OVER_MESSAGE.format(body=body)
     await conversation.create_message(session, body, is_internal=True, source_id=key)
     await session.commit()

@@ -62,6 +62,10 @@ class Agent(Model, Uuid7Pk, SoftDelete):
     is_private: Mapped[bool]
     # A tag that names no agent in this channel reaches this agent.
     channel_id: Mapped[str | None] = mapped_column(default=None, unique=True)
+    # Each person who writes to this public Bot's number talks to this agent.
+    number_id: Mapped[str | None] = mapped_column(
+        ForeignKey("vault.id", ondelete="RESTRICT"), default=None, unique=True
+    )
     # A channel shows the picture on the agent's replies.
     picture: Mapped[File | None] = FileField()
 
@@ -162,6 +166,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         model: str,
         is_private: bool,
         channel_id: str | None = None,
+        number_id: str | None = None,
         picture: str | None = None,
     ) -> "Agent":
         if await cls.get_for_name(session, name):
@@ -179,6 +184,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             is_private=is_private,
         )
         await agent.set_channel(session, editor=owner, channel_id=channel_id)
+        await agent.set_number(session, editor=owner, number_id=number_id)
         await agent.set_picture(session, editor=owner, picture=picture)
         session.add(agent)
         await session.flush()
@@ -199,10 +205,12 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         model: str,
         is_private: bool,
         channel_id: str | None,
+        number_id: str | None,
         picture: str | None,
     ) -> None:
-        """Set every field. Making an agent private removes its channel and stops other
-        accounts' schedules. Only an admin assigns an owner or a channel."""
+        """Set every field. Making an agent private removes its channel and its number, and
+        stops other accounts' schedules. Only an admin assigns an owner, a channel or a
+        number."""
         if not await session.scalar(
             select(Agent.id).where(Agent.id == self.id, Agent.is_active).with_for_update()
         ):
@@ -213,9 +221,11 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         becomes_private = not self.is_private and is_private
         if becomes_private:
             channel_id = None
+            number_id = None
         else:
             self.is_private = is_private
             await self.set_channel(session, editor=editor, channel_id=channel_id)
+            await self.set_number(session, editor=editor, number_id=number_id)
         other = await Agent.get_for_name(session, name)
         if other and other.id != self.id:
             raise ValidationError(f"An agent named {name!r} already exists.")
@@ -231,6 +241,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         self.model = model
         self.is_private = is_private
         self.channel_id = channel_id
+        self.number_id = number_id
         if becomes_private:
             for schedule in await Schedule.list_for_agent(session, self.id):
                 if schedule.account_id != owner_id:
@@ -377,6 +388,19 @@ class Agent(Model, Uuid7Pk, SoftDelete):
                 raise ValidationError(f"The channel already belongs to {other.name!r}.")
         self.channel_id = channel_id
 
+    async def set_number(
+        self, session: AsyncSession, *, editor: Account, number_id: str | None
+    ) -> None:
+        if number_id != self.number_id and not editor.is_admin:
+            raise PermissionDenied("Only an admin can change an agent's number.")
+        if number_id:
+            if self.is_private:
+                raise ValidationError("Only an agent for Everyone can answer a number.")
+            other = await Agent.get_or_none(session, number_id=number_id)
+            if other and other.id != self.id:
+                raise ValidationError(f"The number already belongs to {other.name!r}.")
+        self.number_id = number_id
+
     async def set_picture(
         self, session: AsyncSession, *, editor: Account, picture: str | None
     ) -> None:
@@ -413,6 +437,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         )
         self.deleted_at = self.utc_now()
         self.channel_id = None
+        self.number_id = None
         for conversation in conversations:
             await conversation.delete()
         for schedule in await session.scalars(

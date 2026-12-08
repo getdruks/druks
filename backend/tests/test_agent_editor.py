@@ -36,13 +36,13 @@ async def test_create_accepts_a_picture_and_an_admin_channel(tmp_path: Path, dru
         ).json()
         created = client.post(
             "/api/agents",
-            json={**AGENT, "picture": picture["id"], "channelId": "C1"},
+            json={**AGENT, "picture": picture["id"], "channelId": "C1", "numberId": None},
             headers=headers,
         )
         channels = client.get("/api/agents/channels", headers=headers)
         forbidden = client.post(
             "/api/agents",
-            json={**AGENT, "name": "Other", "channelId": "C1"},
+            json={**AGENT, "name": "Other", "channelId": "C1", "numberId": None},
             headers={IDENTITY_HEADER: member.username},
         )
 
@@ -73,7 +73,13 @@ async def test_private_save_stops_other_accounts_schedules_and_clears_the_channe
             "/api/agents", json=AGENT, headers={IDENTITY_HEADER: owner.username}
         ).json()
         url = f"/api/agents/{saved['id']}"
-        update = {**AGENT, "ownerId": owner.id, "channelId": "C1", "picture": None}
+        update = {
+            **AGENT,
+            "ownerId": owner.id,
+            "channelId": "C1",
+            "numberId": None,
+            "picture": None,
+        }
         assert (
             client.put(url, json=update, headers={IDENTITY_HEADER: admin.username}).status_code
             == 200

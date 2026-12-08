@@ -3699,6 +3699,7 @@ async def test_a_run_tells_the_person_itself_once_the_agent_no_longer_answers_th
         editor=owner,
         owner_id=owner.id,
         channel_id=None,
+        number_id=None,
         picture=None,
         **{**AGENT, "is_private": True},
     )
@@ -3914,6 +3915,7 @@ async def test_each_agent_turn_answers_by_the_agents_instructions_at_that_turn(
                 druks_db,
                 editor=owner,
                 channel_id=None,
+                number_id=None,
                 picture=None,
                 **{**AGENT, "owner_id": owner.id, "instructions": "Answer as a release manager."},
             )
@@ -4323,6 +4325,7 @@ async def test_a_task_run_refuses_once_a_public_agent_turns_private(druks_db, mo
         editor=owner,
         owner_id=owner.id,
         channel_id=None,
+        number_id=None,
         picture=None,
         **{**AGENT, "is_private": True},
     )

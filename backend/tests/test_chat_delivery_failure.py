@@ -217,6 +217,7 @@ async def test_a_turn_fails_without_a_retry_once_a_public_agent_turns_private(
         editor=owner,
         owner_id=owner.id,
         channel_id=None,
+        number_id=None,
         picture=None,
         **{**AGENT, "is_private": True},
     )

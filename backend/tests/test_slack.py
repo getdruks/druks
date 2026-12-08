@@ -326,6 +326,7 @@ async def test_an_agents_message_shows_its_name_and_picture_and_the_bots_shows_n
         model=agent.model,
         is_private=agent.is_private,
         channel_id=None,
+        number_id=None,
         picture=picture.id,
     )
 
@@ -645,6 +646,7 @@ async def bind_channel(session, agent, channel_id):
         model=agent.model,
         is_private=agent.is_private,
         channel_id=channel_id,
+        number_id=None,
         picture=None,
     )
     await session.commit()
