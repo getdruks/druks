@@ -19,6 +19,7 @@ class CollectionResponse(Schema):
 
     id: str
     source: str
+    is_upload: bool
     name: str
     updated_at: datetime
     skills: list[SkillResponse]

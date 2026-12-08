@@ -34,7 +34,7 @@ beforeEach(() => {
   vi.spyOn(api, 'agent').mockResolvedValue(agent)
   vi.spyOn(api, 'accounts').mockResolvedValue([admin, member, other])
   vi.spyOn(api, 'getSettings').mockResolvedValue(settings)
-  vi.spyOn(api, 'skillCollections').mockResolvedValue([{ id: 'skills', name: 'Team skills', source: 'https://example.com/skills', updatedAt: '', skills: [
+  vi.spyOn(api, 'skillCollections').mockResolvedValue([{ id: 'skills', name: 'Team skills', source: 'https://example.com/skills', isUpload: false, updatedAt: '', skills: [
     { name: 'review', description: 'Review code', enabled: true, updatedAt: '' },
     { name: 'testing', description: 'Test code', enabled: true, updatedAt: '' },
     { name: 'deploy', description: 'Deploy code', enabled: false, updatedAt: '' },

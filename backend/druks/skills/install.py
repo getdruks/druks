@@ -37,27 +37,57 @@ async def fetch_collection(
                 "Repository not found. A private repository needs the GitHub App installed on it."
             ) from error
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
-        members = tar.getmembers()
-        if not members:
-            raise ValueError("Empty repository archive")
-        root = members[0].name.split("/", 1)[0]
-        discovered = _discover_skills(tar, root)
-        if not discovered:
-            raise ValueError("Repository has no SKILL.md")
-        _reject_name_clashes(discovered, reserved_names)
-        installed: list[InstalledSkill] = []
-        for name, description, member_root in discovered:
-            target = skills_dir / name
-            _extract_under_root(tar, member_root, target)
-            installed.append(
-                InstalledSkill(
-                    name=name,
-                    description=description,
-                    path=str(target),
-                    content_hash=_hash_tree(target),
-                )
+        members = [member for member in tar.getmembers() if member.isfile()]
+        # Read only the skill folders: the rest of a repository can be large.
+        roots = tuple(
+            member.name.removesuffix("SKILL.md")
+            for member in members
+            if member.name.endswith("/SKILL.md")
+        )
+        files = {
+            member.name: extracted.read()
+            for member in members
+            if member.name.startswith(roots) and (extracted := tar.extractfile(member))
+        }
+    return CollectionContents(name=repo, skills=install_files(files, skills_dir, reserved_names))
+
+
+def install_files(
+    files: dict[str, bytes], skills_dir: Path, reserved_names: set[str]
+) -> list[InstalledSkill]:
+    """Place every ``SKILL.md`` folder of ``files`` under ``skills_dir/<name>/``. The keys
+    are paths under one top folder: the root of a GitHub tarball, or the folder that an
+    admin uploaded. Every path and name is checked before the first file is written."""
+    discovered = _discover_skills(files)
+    if not discovered:
+        raise ValueError("No SKILL.md found. Each skill is a folder with a SKILL.md.")
+    get_top_folder(files)
+    _reject_name_clashes(discovered, reserved_names)
+    installed: list[InstalledSkill] = []
+    for name, description, skill_root in discovered:
+        target = skills_dir / name
+        _write_skill(files, skill_root, target)
+        installed.append(
+            InstalledSkill(
+                name=name,
+                description=description,
+                path=str(target),
+                content_hash=_hash_tree(target),
             )
-    return CollectionContents(name=repo, skills=installed)
+        )
+    return installed
+
+
+def get_top_folder(files: dict[str, bytes]) -> str:
+    """The one folder that holds every path. A path that could leave it is refused."""
+    for path in files:
+        segments = path.split("/")
+        if "\\" in path or any(segment in ("", ".", "..") for segment in segments):
+            raise ValueError(f"Unsafe path: {path}")
+    folders = {path.split("/", 1)[0] for path in files}
+    if len(folders) != 1:
+        raise ValueError("Upload one folder.")
+    return folders.pop()
 
 
 def remove_files(path: str) -> None:
@@ -76,21 +106,16 @@ def _parse_github_repo(url: str) -> str:
     return f"{parts[0]}/{parts[1].removesuffix('.git')}"
 
 
-def _discover_skills(tar: tarfile.TarFile, root: str) -> list[tuple[str, str, str]]:
-    prefix = f"{root}/"
+def _discover_skills(files: dict[str, bytes]) -> list[tuple[str, str, str]]:
     skills: list[tuple[str, str, str]] = []
-    for member in tar.getmembers():
-        if not member.isfile() or not member.name.startswith(prefix):
+    for path, content in files.items():
+        if not path.endswith("/SKILL.md"):
             continue
-        if not member.name.endswith("/SKILL.md"):
-            continue
-        member_root = member.name[: -len("/SKILL.md")]
-        extracted = tar.extractfile(member)
-        content = extracted.read() if extracted else b""
+        skill_root = path.removesuffix("/SKILL.md")
         frontmatter = _parse_frontmatter(content.decode("utf-8", "replace"))
-        name = frontmatter.get("name") or member_root.rsplit("/", 1)[-1]
+        name = frontmatter.get("name") or skill_root.rsplit("/", 1)[-1]
         _validate_name(name)
-        skills.append((name, frontmatter.get("description", ""), member_root))
+        skills.append((name, frontmatter.get("description", ""), skill_root))
     return skills
 
 
@@ -98,7 +123,7 @@ def _reject_name_clashes(discovered: list[tuple[str, str, str]], reserved_names:
     names = [name for name, _description, _root in discovered]
     duplicates = sorted({name for name in names if names.count(name) > 1})
     if duplicates:
-        raise ValueError(f"Repository declares the same skill name twice: {', '.join(duplicates)}")
+        raise ValueError(f"The same skill name is used twice: {', '.join(duplicates)}")
     clashes = sorted(set(names) & reserved_names)
     if clashes:
         raise ValueError(f"Skill names already installed: {', '.join(clashes)}")
@@ -122,24 +147,20 @@ def _validate_name(name: str) -> None:
         raise ValueError(f"Unsafe skill name: {name!r}")
 
 
-def _extract_under_root(tar: tarfile.TarFile, member_root: str, target: Path) -> None:
+def _write_skill(files: dict[str, bytes], skill_root: str, target: Path) -> None:
     if target.exists():
         shutil.rmtree(target)
-    prefix = f"{member_root}/"
+    prefix = f"{skill_root}/"
     safe_root = target.resolve()
-    for member in tar.getmembers():
-        if not member.isfile() or not member.name.startswith(prefix):
+    for path, content in files.items():
+        if not path.startswith(prefix):
             continue
-        relative = member.name[len(prefix) :]
-        if not relative:
-            continue
-        destination = (target / relative).resolve()
-        if safe_root not in destination.parents and destination != safe_root:
-            raise ValueError(f"Unsafe path in archive: {member.name}")
+        destination = (target / path.removeprefix(prefix)).resolve()
+        # A second guard: get_top_folder already refused each path that could leave.
+        if safe_root not in destination.parents:
+            raise ValueError(f"Unsafe path: {path}")
         destination.parent.mkdir(parents=True, exist_ok=True)
-        extracted = tar.extractfile(member)
-        if extracted:
-            destination.write_bytes(extracted.read())
+        destination.write_bytes(content)
 
 
 def _hash_tree(target: Path) -> str:

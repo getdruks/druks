@@ -209,7 +209,7 @@ def test_collection_routes_install_list_remove(tmp_path, monkeypatch):
             ],
         )
 
-    monkeypatch.setattr(routes_mod, "fetch_collection", fake_fetch)
+    monkeypatch.setattr(install_mod, "fetch_collection", fake_fetch)
     with TestClient(configure_app_for_test(settings=make_settings(tmp_path))) as client:
         created = client.post("/api/skills", json={"url": "https://github.com/o/r"})
         assert created.status_code == 200
@@ -395,3 +395,180 @@ def test_sync_allows_collection_own_existing_skill_name(tmp_path, monkeypatch):
 
     assert response.status_code == 200
     assert [skill["name"] for skill in response.json()["skills"]] == ["alpha"]
+
+
+def _upload(client: TestClient, files: dict[str, bytes], path: str = "/api/skills/upload"):
+    return client.post(path, files=[("files", (name, content)) for name, content in files.items()])
+
+
+async def test_upload_saves_each_skill_folder(tmp_path, druks_db):
+    settings = make_settings(tmp_path)
+    with TestClient(configure_app_for_test(settings=settings)) as client:
+        response = _upload(
+            client,
+            {
+                "my-skills/pdf/SKILL.md": _skill_md("pdf"),
+                "my-skills/pdf/scripts/run.sh": b"echo pdf",
+                "my-skills/notes/SKILL.md": _skill_md("notes"),
+            },
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert (body["name"], body["source"], body["isUpload"]) == (
+        "my-skills",
+        "upload:my-skills",
+        True,
+    )
+    assert sorted(skill["name"] for skill in body["skills"]) == ["notes", "pdf"]
+    assert (settings.skills_dir / "pdf" / "scripts" / "run.sh").read_bytes() == b"echo pdf"
+    assert await Skill.installed_names(db_session()) == {"notes", "pdf"}
+
+
+def test_upload_of_a_folder_that_is_one_skill(tmp_path):
+    with TestClient(configure_app_for_test(settings=make_settings(tmp_path))) as client:
+        response = _upload(client, {"pdf/SKILL.md": b"# no frontmatter"})
+
+    assert response.status_code == 200
+    assert [skill["name"] for skill in response.json()["skills"]] == ["pdf"]
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["my-skills/../escape.txt", "/my-skills/escape.txt", "my-skills\\escape.txt", "my-skills/./x"],
+)
+def test_upload_refuses_an_unsafe_path_before_any_write(tmp_path, path):
+    settings = make_settings(tmp_path)
+    with TestClient(configure_app_for_test(settings=settings)) as client:
+        response = _upload(client, {"my-skills/alpha/SKILL.md": _skill_md("alpha"), path: b"x"})
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == f"Unsafe path: {path}"
+    assert not (settings.skills_dir / "alpha").exists()
+
+
+async def test_github_import_refuses_an_unsafe_path_before_any_write(tmp_path, monkeypatch):
+    _patch_download(
+        monkeypatch,
+        _tarball(
+            "root",
+            {
+                "alpha/SKILL.md": _skill_md("alpha"),
+                "beta/SKILL.md": _skill_md("beta"),
+                "beta/../escape.txt": b"x",
+            },
+        ),
+    )
+    with pytest.raises(ValueError, match="Unsafe path"):
+        await _fetch("https://github.com/owner/repo", tmp_path)
+    assert not (tmp_path / "alpha").exists()
+
+
+def test_upload_refuses_two_top_folders(tmp_path):
+    with TestClient(configure_app_for_test(settings=make_settings(tmp_path))) as client:
+        response = _upload(
+            client, {"one/alpha/SKILL.md": _skill_md("alpha"), "two/beta/SKILL.md": _skill_md("b")}
+        )
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "Upload one folder."
+
+
+def test_upload_refuses_a_folder_larger_than_the_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr(routes_mod, "MAX_UPLOAD_BYTES", 10)
+    with TestClient(configure_app_for_test(settings=make_settings(tmp_path))) as client:
+        response = _upload(client, {"my-skills/alpha/SKILL.md": _skill_md("alpha")})
+
+    assert response.status_code == 413
+    assert response.json()["detail"].startswith("That folder is larger than")
+
+
+def test_upload_refuses_a_used_folder_and_a_used_skill_name(tmp_path, monkeypatch):
+    with TestClient(configure_app_for_test(settings=make_settings(tmp_path))) as client:
+        _install_collection(client, monkeypatch, {"alpha/SKILL.md": _skill_md("alpha")})
+        assert _upload(client, {"my-skills/beta/SKILL.md": _skill_md("beta")}).status_code == 200
+
+        again = _upload(client, {"my-skills/gamma/SKILL.md": _skill_md("gamma")})
+        clash = _upload(client, {"other/alpha/SKILL.md": _skill_md("alpha")})
+
+    assert again.status_code == 409
+    assert again.json()["detail"] == (
+        "A folder named my-skills is already uploaded. Remove it first, "
+        "or press Upload again on its card."
+    )
+    assert clash.status_code == 422
+    assert clash.json()["detail"] == "Skill names already installed: alpha"
+
+
+def test_upload_of_a_folder_with_no_skill(tmp_path):
+    with TestClient(configure_app_for_test(settings=make_settings(tmp_path))) as client:
+        response = _upload(client, {"my-skills/README.md": b"no skill"})
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "No SKILL.md found. Each skill is a folder with a SKILL.md."
+
+
+async def test_upload_again_replaces_the_skills(tmp_path, druks_db):
+    settings = make_settings(tmp_path)
+    with TestClient(configure_app_for_test(settings=settings)) as client:
+        created = _upload(
+            client,
+            {
+                "my-skills/alpha/SKILL.md": _skill_md("alpha"),
+                "my-skills/beta/SKILL.md": _skill_md("beta"),
+            },
+        ).json()
+        response = _upload(
+            client,
+            {
+                "renamed/alpha/SKILL.md": _skill_md("alpha", "changed"),
+                "renamed/gamma/SKILL.md": _skill_md("gamma"),
+            },
+            path=f"/api/skills/{created['id']}/upload",
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert (body["name"], body["source"]) == ("my-skills", "upload:my-skills")
+    assert [(skill["name"], skill["description"]) for skill in body["skills"]] == [
+        ("alpha", "changed"),
+        ("gamma", "the gamma skill"),
+    ]
+    assert not (settings.skills_dir / "beta").exists()
+    assert b"changed" in (settings.skills_dir / "alpha" / "SKILL.md").read_bytes()
+    druks_db.expunge_all()
+    assert await Skill.installed_names(db_session()) == {"alpha", "gamma"}
+
+
+def test_sync_and_upload_again_name_the_other_button(tmp_path, monkeypatch):
+    with TestClient(configure_app_for_test(settings=make_settings(tmp_path))) as client:
+        github_id = _install_collection(client, monkeypatch, {"alpha/SKILL.md": _skill_md("alpha")})
+        upload_id = _upload(client, {"my-skills/beta/SKILL.md": _skill_md("beta")}).json()["id"]
+
+        sync = client.post(f"/api/skills/{upload_id}/sync")
+        upload = _upload(
+            client, {"x/alpha/SKILL.md": _skill_md("alpha")}, path=f"/api/skills/{github_id}/upload"
+        )
+        listed = {
+            collection["id"]: collection["isUpload"]
+            for collection in client.get("/api/skills").json()
+        }
+
+    assert (sync.status_code, sync.json()["detail"]) == (
+        422,
+        "This collection comes from a folder. Press Upload again.",
+    )
+    assert (upload.status_code, upload.json()["detail"]) == (
+        422,
+        "This collection comes from GitHub. Press Sync now.",
+    )
+    assert listed == {github_id: False, upload_id: True}
+
+
+async def test_github_import_reads_only_the_skill_folders(tmp_path, monkeypatch):
+    _patch_download(
+        monkeypatch,
+        _tarball("root", {"alpha/SKILL.md": _skill_md("alpha"), "docs/a\\b.txt": b"x"}),
+    )
+    contents = await _fetch("https://github.com/owner/repo", tmp_path)
+    assert [skill.name for skill in contents.skills] == ["alpha"]
