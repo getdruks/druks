@@ -2,7 +2,6 @@ name: On Pull Request Backend
 
 on:
   pull_request:
-    branches: [main, "codex/**"]
 
 concurrency:
   group: on-pull-request-backend-${{ github.event.pull_request.number }}
@@ -13,7 +12,7 @@ permissions:
 
 jobs:
   backend:
-    # Branch protection requires the "backend" check, so the 3.11 job keeps that name.
+    # The 3.11 job keeps the name "backend", because branch protection requires that check.
     name: ${{ matrix.name }}
     runs-on: ubuntu-latest
     # A stalled await must terminate before the runner limit.
@@ -28,7 +27,7 @@ jobs:
             python-version: "3.14"
           - name: backend (3.15)
             python-version: "3.15"
-          # Druks supports Postgres 16 and newer; the other jobs run 16.
+          # Druks supports Postgres 16 and newer. The other jobs run 16.
           - name: backend (postgres 18)
             python-version: "3.11"
             postgres-image: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
@@ -66,11 +65,11 @@ jobs:
       - run: uv sync --locked --dev
       - run: uv run ruff check backend druks-calls
       - run: uv run ruff format --check backend druks-calls
-      # The proof app is a standalone distribution that depends on druks;
-      # it installs the way an author's would, so druks never depends on it.
+      # The proof app is a standalone distribution that depends on druks. Druks never
+      # depends on it, because it installs the way an author's app does.
       - run: uv pip install -e backend/tests/druks-field_notes
-      # The suite builds its schema with create_all, so only an upgrade of a
-      # database that has never seen the chain proves every migration executes.
+      # The suite builds its schema with create_all. Only an upgrade of a database that
+      # has never seen the chain proves that every migration executes.
       - run: |
           PGPASSWORD=druks psql -h localhost -U druks -d postgres -c 'CREATE DATABASE druks_migrate'
           uv run druks init-db

@@ -872,12 +872,49 @@ the ticket.
 
 On Jira, a blocker is an issue link of the Blocks type. It is open until its
 status category is Done. On the **druks** board, a blocker is a ticket in the
-**Blocked by** field. It is open until it is Done. When a blocker moves to the
-done status, Druks reads
-each ticket that it blocks. A ticket at the trigger status with no other open
-blocker starts its build. On the board, a ticket at the trigger status also
-starts its build when an edit of **Blocked by** leaves it no open blocker. No
-person starts that build. It uses the account of the ticket assignee.
+**Blocked by** field. It is open until it is Done.
+
+An open blocker whose pull request is out of draft does not hold the ticket
+when two things are true. It is the only open blocker of the ticket. It is the
+only blocker of the ticket that has work in the ticket's repository, because a
+branch holds the change of one blocker. A blocker in another repository holds
+the ticket until it is done.
+
+When a blocker's pull request comes out of draft, or when the blocker moves to
+the done status, Druks reads each ticket that it blocks. A ticket at the trigger
+status with no other open blocker starts its build. On the board, a ticket at
+the trigger status also starts its build when an edit of **Blocked by** leaves
+it no open blocker. No person starts that build. It uses the account of the
+ticket assignee.
+
+A build that starts on a blocker's open pull request works on the branch of
+that pull request and opens its pull request against that branch. If the
+blocker has merged by the time the build creates its branch, the build starts
+on the default branch.
+
+When the blocker's branch changes, Druks force-pushes the branch of each pull
+request that is built on it. That folds the commits of the branch into one and
+keeps the last message. When the blocker merges, Druks makes the default branch
+the base of each such pull request and moves its branch there in the same way.
+If a change cannot apply, that ticket's build stops, and its branch stays as it
+is. When a blocker's pull request closes without a merge, the builds on its
+branch stop. A change below a pull request starts no second agent review of it:
+GitHub runs its checks again.
+
+With `on_approval: merge`, Druks merges an approved pull request only after the
+one below it. It waits for the blocker to merge, then for the checks to finish
+on the new head, and then asks GitHub to merge. If GitHub refuses and the
+checks are red, the work goes back to the implementer. A review that asks for
+changes in the meantime goes to triage, as it does at the review gate.
+
+A chain builds each ticket on code that no person has approved yet. Keep
+`gates.implementation_approval` at its default, `human`, for a repository that
+builds chains, so that a person approves each pull request.
+
+A GitHub workflow that runs only for pull requests on the default branch does
+not run for a pull request on a blocker's branch. To get its checks before the
+blocker merges, remove the branch filter from the workflow. To keep the filter,
+add `agent/**` to it. Druks names each branch `agent/<ticket>`.
 
 On Linear, the planner can split a ticket whose work needs more than one pull
 request. It proposes one ticket for each repository, with the "blocked by" links

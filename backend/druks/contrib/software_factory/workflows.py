@@ -25,11 +25,13 @@ from druks.sandbox.layout import get_related_root, get_work_root
 from druks.services.exceptions import ServiceNotConnectedError
 from druks.settings import get_settings
 from druks.skills.models import Skill
-from druks.workflows import FatalError, Workflow, step
+from druks.workflows import FatalError, WaitTimeout, Workflow, step
 from druks.workspaces import RepoWorkspace
 
 from .app import SoftwareFactory
 from .constants import (
+    BLOCKER_POLL_SECONDS,
+    BLOCKER_TTL_SECONDS,
     BUILD_STEPS,
     CI_POLL_SECONDS,
     CI_TTL_SECONDS,
@@ -192,12 +194,15 @@ class Build(Workflow):
             raise
         account_id = None
         blockers = {}
+        base_blocker = None
         if tracker := await SoftwareFactory.get_tracker():
             async with tracker:
                 blockers = await tracker.get_blocked_by(ticket["identifier"])
                 if open_blockers := [key for key, is_open in blockers.items() if is_open]:
-                    await item.announce("build.waiting", blockers=open_blockers)
-                    raise TicketBlocked(ticket["identifier"], open_blockers)
+                    base_blocker = await cls._get_blocker_to_build_on(item, blockers)
+                    if not base_blocker:
+                        await item.announce("build.waiting", blockers=open_blockers)
+                        raise TicketBlocked(ticket["identifier"], open_blockers)
                 account_id = await tracker.get_account_id(ticket["assignee_id"])
         return await cls.start(
             subject=item,
@@ -205,13 +210,36 @@ class Build(Workflow):
             assignee_email=ticket["assignee_email"],
             assignee_name=ticket["assignee_name"],
             blockers=list(blockers),
+            base_ticket=base_blocker.ticket_key if base_blocker else None,
         )
+
+    @classmethod
+    async def _get_blocker_to_build_on(
+        cls, item: WorkItem, blockers: dict[str, bool]
+    ) -> WorkItem | None:
+        """The blocker whose branch the ticket starts on, or None. That blocker is the only
+        open one, and its PR is out of draft. No other blocker has work in this repo: a
+        branch holds the change of one blocker, and a blocker that merged is not on
+        another's branch."""
+        in_repo = []
+        for key in blockers:
+            blocker = await WorkItem.get_for_ticket_key(source=item.source, ticket_key=key)
+            if blocker and blocker.repo.lower() == item.repo.lower():
+                in_repo.append(blocker)
+        open_keys = [key for key, is_open in blockers.items() if is_open]
+        blocker = in_repo[0] if len(in_repo) == 1 else None
+        if blocker and blocker.has_open_pr and open_keys == [blocker.ticket_key]:
+            github = await Github.get_client(item.repo)
+            pull_request = await github.get_pull_request(item.repo, blocker.pr_number)
+            if pull_request["state"] == "open" and not pull_request["draft"]:
+                return blocker
 
     async def run_multistep(
         self,
         assignee_email: str | None = None,
         assignee_name: str | None = None,
         blockers: tuple[str, ...] = (),
+        base_ticket: str | None = None,
     ) -> dict[str, str | int] | None:
         """Return the pull request that the build delivered. A build that delivers none
         returns nothing."""
@@ -222,6 +250,7 @@ class Build(Workflow):
         self._profile = resolved["profile"]
         self._settings = await self._load_settings()
         self._blockers = await self._load_blockers()
+        self._base = next((blocker for blocker in self._blockers if "branch" in blocker), None)
 
         if await self._plan_phase():
             if self.journal.plan.tickets:
@@ -297,6 +326,9 @@ class Build(Workflow):
                 db_session(), self._profile.get("recommended_skills", [])
             ),
             blockers=self._blockers,
+            # The branch follows its blocker's PR from its creation until Druks moves it onto
+            # the default branch.
+            base_branch=self._base["branch"] if work_item.base_pr_number else None,
             journal=self.journal,
         )
         return {
@@ -324,15 +356,17 @@ class Build(Workflow):
 
     @step
     async def _load_blockers(self) -> list[dict]:
-        """Each blocker's ticket key, or its merged PR when Druks built it."""
+        """Each blocker's ticket key, or its PR when Druks built it. The blocker that the
+        build starts on carries its branch."""
         source = (await self.subject).source
         blockers = []
         for key in self.input.blockers:
             item = await WorkItem.get_for_ticket_key(source=source, ticket_key=key)
-            if item and item.resolution == Resolution.MERGED:
-                blockers.append(
-                    {"repo": item.repo, "pr_number": item.pr_number, "title": item.title}
-                )
+            if item and (item.resolution == Resolution.MERGED or item.has_open_pr):
+                blocker = {"repo": item.repo, "pr_number": item.pr_number, "title": item.title}
+                if key == self.input.base_ticket and item.has_open_pr:
+                    blocker["branch"] = item.branch
+                blockers.append(blocker)
             else:
                 blockers.append({"ticket_key": key, "pr_number": None})
         return blockers
@@ -443,7 +477,7 @@ class Build(Workflow):
             await self._report_step(
                 "Draft pull request", message="Druks waits for CI on the pull request."
             )
-            ci_report = await self._wait_for_ci(delivery.head_sha)
+            ci_report = await self._wait_for_ci()
             # The implementer pushes nothing when no red check comes from its diff, and it
             # can rerun such a check. Druks thus reads CI on that head again. Red CI there
             # goes on to the review, because the implementer has already seen it.
@@ -459,13 +493,24 @@ class Build(Workflow):
             if await self._work_gate():
                 return
 
-    async def _wait_for_ci(self, head_sha: str) -> CiReport:
-        """Wait until CI finishes on ``head_sha``. Return its verdict."""
+    async def _wait_for_ci(self) -> CiReport:
+        """Wait until CI finishes on the PR's head. Return its verdict. Druks moves the
+        branch of a build on a blocker when the blocker changes. The wait starts again on a
+        head that moved."""
+        head_sha = await self._read_head_sha()
         started_at = await self._now()
         while not (ci_report := await self._read_ci(head_sha, started_at)):
             await self.sleep(CI_POLL_SECONDS, label="Waiting for CI", until="check.completed")
-        self.journal.add(ci_report)
-        return ci_report
+        if head_sha == await self._read_head_sha():
+            self.journal.add(ci_report)
+            return ci_report
+        return await self._wait_for_ci()
+
+    @step(retries=3)
+    async def _read_head_sha(self) -> str:
+        repo = (await self.subject).repo
+        github = await Github.get_client(repo)
+        return (await github.get_pull_request(repo, self.pr_number))["head"]["sha"]
 
     @step
     async def _now(self) -> float:
@@ -533,8 +578,18 @@ class Build(Workflow):
     async def _approved_work(self) -> bool:
         # GitHub announces the merge. The pr.closed reaction stores the result.
         if self._policy.on_approval == "merge":
+            if await self._wait_for_blocker_merge():
+                return await self._triage()
+            # The move onto the default branch gives the PR a new head. CI starts again on
+            # it. Druks waits for that CI and then asks GitHub to merge. GitHub decides. Red
+            # CI that GitHub refuses goes to the implementer, as in the implement loop.
+            ci_report = None
+            if self.input.base_ticket:
+                ci_report = await self._wait_for_ci()
             if await self.declare_merge_intent():
                 return True
+            if ci_report and ci_report.conclusion == "red":
+                return False
             logger.warning(
                 "GitHub did not accept the merge of %s#%s. The work parks for review again.",
                 (await self.subject).repo,
@@ -543,6 +598,39 @@ class Build(Workflow):
             return await self._work_gate()
         await self._clear_draft()
         return True
+
+    async def _wait_for_blocker_merge(self) -> bool:
+        """Wait until the branch sits on the default branch. Druks moves it there when the
+        blocker merges. A merge before that puts the ticket's change on the blocker's branch.
+        Return True when a person asked for changes meanwhile: that review goes to triage,
+        as at the gate."""
+        if self.input.base_ticket:
+            started_at = await self._now()
+            while await self._sits_on_a_blocker():
+                if await self._now() - started_at > BLOCKER_TTL_SECONDS:
+                    raise FatalError(f"{self.input.base_ticket} did not merge in time")
+                try:
+                    answer = await self.wait(
+                        "pr.changed",
+                        label="Waiting for its blocker to merge",
+                        ttl_seconds=BLOCKER_POLL_SECONDS,
+                    )
+                except WaitTimeout:
+                    continue
+                if answer["action"] == "request_changes":
+                    self.journal.add(
+                        ReviewWork(
+                            action="request_changes",
+                            reviewer=answer["reviewer"],
+                            body=answer["body"],
+                        )
+                    )
+                    return True
+        return False
+
+    @step
+    async def _sits_on_a_blocker(self) -> bool:
+        return bool((await self.subject).base_sha)
 
     async def _triage(self) -> bool:
         feedback = await SoftwareFactory.triage_human_feedback()
@@ -568,9 +656,22 @@ class Build(Workflow):
 
     @step
     async def _create_branch(self) -> None:
+        """Create the branch on the branch of the blocker that the build starts on, while
+        that blocker's PR is open. After its merge the default branch holds its change. A
+        PR that closed without a merge leaves the change on no branch that a build can
+        take."""
         # GitHub holds the branch. A second create on replay makes a branch with the next
         # number.
-        await (await self.subject).create_branch()
+        subject = await self.subject
+        base = self._base
+        if base:
+            github = await Github.get_client(subject.repo)
+            pull_request = await github.get_pull_request(subject.repo, base["pr_number"])
+            if pull_request["merged"]:
+                base = None
+            elif pull_request["state"] != "open":
+                raise FatalError(f"{base['branch']} (#{base['pr_number']}) closed without a merge")
+        await subject.create_branch(base=base)
 
     @step
     async def declare_merge_intent(self) -> bool:

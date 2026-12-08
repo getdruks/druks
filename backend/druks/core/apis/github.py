@@ -1,6 +1,7 @@
 import base64
 import logging
 import time
+import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -13,7 +14,11 @@ from githubkit.exception import GraphQLFailed, RequestFailed
 from githubkit.retry import RETRY_SERVER_ERROR
 from githubkit.utils import UNSET
 
-from druks.core.apis.exceptions import GitHubAppNotActiveError, GitHubAppNotInstalledError
+from druks.core.apis.exceptions import (
+    GitHubAppNotActiveError,
+    GitHubAppNotInstalledError,
+    GitHubRebaseError,
+)
 from druks.core.utils.time import ensure_utc
 
 logger = logging.getLogger(__name__)
@@ -379,6 +384,64 @@ class GitHubClient:
                 return
             raise
 
+    async def rebase_branch(self, repo: str, branch: str, onto: str, *, since: str) -> str:
+        """Move the commits of ``branch`` from ``since``, the commit they sit on, onto the tip
+        of ``onto``, as one commit, and return that tip. A plain merge of ``onto`` starts from
+        the branch's old copy of the commits below it, and conflicts when one of them was
+        amended or squashed. Instead, a scratch branch starts at ``since`` with the tree of
+        ``onto``. The branch merges into it. GitHub answers a real conflict with 409."""
+        owner, name = repo.split("/", 1)
+        git = self._github.rest.git
+        compare = self._github.rest.repos.async_compare_commits
+        onto_tip = (await git.async_get_ref(owner, name, f"heads/{onto}")).parsed_data.object_.sha
+        comparison = await compare(owner, name, basehead=f"{onto_tip}...{branch}")
+        # Behind by nothing: the branch holds the tip already.
+        if not comparison.parsed_data.behind_by:
+            return onto_tip
+        # A merge from a commit that the branch does not hold takes the changes of others as
+        # the branch's own.
+        if (await compare(owner, name, basehead=f"{since}...{branch}")).parsed_data.behind_by:
+            raise GitHubRebaseError(f"{branch} does not sit on {since[:7]}")
+        tip = (await git.async_get_ref(owner, name, f"heads/{branch}")).parsed_data.object_.sha
+        onto_tree = (await git.async_get_commit(owner, name, onto_tip)).parsed_data.tree.sha
+        original = (await git.async_get_commit(owner, name, tip)).parsed_data
+        anchor = await git.async_create_commit(
+            owner, name, message=f"Base of {branch}", tree=onto_tree, parents=[since]
+        )
+        # A new name each time: a scratch branch that a crash left behind refuses the next one.
+        scratch = f"{branch}-rebase-{uuid.uuid4().hex[:8]}"
+        await git.async_create_ref(
+            owner, name, ref=f"refs/heads/{scratch}", sha=anchor.parsed_data.sha
+        )
+        try:
+            try:
+                merge = await self._github.rest.repos.async_merge(
+                    owner, name, base=scratch, head=tip
+                )
+            except RequestFailed as error:
+                if error.response.status_code == 409:
+                    raise GitHubRebaseError(f"{branch} conflicts with {onto}") from error
+                raise
+            # The commit keeps its message and its author. Its committer is whoever rebased it.
+            commit = await git.async_create_commit(
+                owner,
+                name,
+                message=original.message,
+                tree=merge.parsed_data.commit.tree.sha,
+                parents=[onto_tip],
+                author={
+                    "name": original.author.name,
+                    "email": original.author.email,
+                    "date": original.author.date,
+                },
+            )
+            await git.async_update_ref(
+                owner, name, f"heads/{branch}", sha=commit.parsed_data.sha, force=True
+            )
+        finally:
+            await git.async_delete_ref(owner, name, f"heads/{scratch}")
+        return onto_tip
+
     async def merge_when_ready(self, repo: str, pr_number: int) -> bool:
         """Whether GitHub accepted ownership of the merge."""
         pull_request = await self.get_pull_request(repo, pr_number)
@@ -452,16 +515,23 @@ class GitHubClient:
 
         return True
 
-    async def create_branch(self, repo: str, branch: str) -> None:
-        """Create ``branch`` at the head of the default branch."""
+    async def update_pull_request_base(self, repo: str, pr_number: int, *, base: str) -> None:
         owner, name = repo.split("/", 1)
-        repository = await self._github.rest.repos.async_get(owner, name)
-        head = await self._github.rest.git.async_get_ref(
-            owner, name, f"heads/{repository.parsed_data.default_branch}"
-        )
+        await self._github.rest.pulls.async_update(owner, name, pr_number, base=base)
+
+    async def create_branch(self, repo: str, branch: str, *, base: str | None = None) -> str:
+        """Create ``branch`` at the head of ``base``, or of the default branch, and return
+        that head."""
+        owner, name = repo.split("/", 1)
+        if not base:
+            repository = await self._github.rest.repos.async_get(owner, name)
+            base = repository.parsed_data.default_branch
+        head = await self._github.rest.git.async_get_ref(owner, name, f"heads/{base}")
+        sha = head.parsed_data.object_.sha
         await self._github.rest.git.async_create_ref(
-            owner, name, ref=f"refs/heads/{branch}", sha=head.parsed_data.object_.sha
+            owner, name, ref=f"refs/heads/{branch}", sha=sha
         )
+        return sha
 
     async def delete_branch(self, repo: str, branch: str) -> bool:
         owner, name = repo.split("/", 1)

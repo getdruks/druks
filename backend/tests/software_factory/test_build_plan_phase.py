@@ -1,8 +1,10 @@
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, call
 
 import pytest
 from druks import ui
 from druks.contrib.software_factory.app import SoftwareFactory
+from druks.contrib.software_factory.constants import BLOCKER_POLL_SECONDS, BLOCKER_TTL_SECONDS
 from druks.contrib.software_factory.contracts import (
     AcceptanceCriterionOutput,
     CiReport,
@@ -21,7 +23,7 @@ from druks.contrib.software_factory.policy import PlanGate, RepoPolicy
 from druks.contrib.software_factory.ticketing.base import Tracker
 from druks.contrib.software_factory.workflows import Build, PullRequestReview
 from druks.notifications.services import get_rendered_ask
-from druks.workflows import FatalError, OperatorReply, Run
+from druks.workflows import FatalError, OperatorReply, Run, WaitTimeout
 
 from software_factory.factories import make_test_work_item
 
@@ -882,6 +884,7 @@ async def test_a_round_without_green_ci_parks_saying_so(monkeypatch, conclusion,
 async def test_only_a_person_s_approval_clears_the_draft_before_a_merge(monkeypatch, gate, calls):
     flow = Build()
     flow._policy = RepoPolicy(on_approval="merge", gates={"implementation_approval": gate})
+    flow.input = Build._run_input_model()
     flow.subject = SimpleNamespace(repo="org/repo")
     flow.journal = BuildJournal()
     flow.journal.add(CiReport(head_sha="0f3a2c1d", conclusion="red"))
@@ -947,6 +950,7 @@ async def test_a_rejected_merge_intent_reparks_the_work_gate(monkeypatch):
     rather than finishing a run whose PR never merged."""
     flow = Build()
     flow._policy = RepoPolicy(on_approval="merge")
+    flow.input = Build._run_input_model()
     flow.subject = SimpleNamespace(repo="clawhaven/example")
     flow.journal = SimpleNamespace(implementations=[])
     reparked = []
@@ -963,6 +967,169 @@ async def test_a_rejected_merge_intent_reparks_the_work_gate(monkeypatch):
 
     assert await flow._approved_work() is True
     assert reparked == [True]
+
+
+def _approved_build_on_a_blocker(
+    monkeypatch,
+    *,
+    sits_on_blocker=(False,),
+    answers=(),
+    conclusion="green",
+    merged=True,
+) -> Build:
+    """An approved build that started on a blocker's branch. Each read of where its branch
+    sits gives the next of ``sits_on_blocker``. Each wait for the blocker gives the next of
+    ``answers``: facts, or a timeout. CI on the PR's head concludes ``conclusion``. GitHub
+    accepts the merge when ``merged`` is true."""
+    flow = Build()
+    flow._policy = RepoPolicy(on_approval="merge")
+    flow.input = Build._run_input_model(base_ticket="ACME-1")
+    flow.subject = SimpleNamespace(repo="org/repo")
+    flow.journal = BuildJournal()
+    monkeypatch.setattr(Build, "pr_number", property(lambda self: 42))
+    monkeypatch.setattr(flow, "_now", AsyncMock(return_value=0.0))
+    monkeypatch.setattr(flow, "_sits_on_a_blocker", AsyncMock(side_effect=list(sits_on_blocker)))
+    monkeypatch.setattr(flow, "wait", AsyncMock(side_effect=list(answers)))
+    monkeypatch.setattr(
+        flow,
+        "_wait_for_ci",
+        AsyncMock(return_value=CiReport(head_sha="9c1d", conclusion=conclusion)),
+    )
+    monkeypatch.setattr(flow, "declare_merge_intent", AsyncMock(return_value=merged))
+    monkeypatch.setattr(flow, "_triage", AsyncMock(return_value=False))
+    monkeypatch.setattr(flow, "_work_gate", AsyncMock(return_value=True))
+    return flow
+
+
+_WAIT = call(
+    "pr.changed", label="Waiting for its blocker to merge", ttl_seconds=BLOCKER_POLL_SECONDS
+)
+
+
+async def test_approval_waits_to_merge_while_the_branch_sits_on_its_blocker(monkeypatch):
+    """A merge before the blocker's puts the ticket's change on the blocker's branch. Druks
+    moves the branch onto the default branch when the blocker merges. A wake and a poll both
+    read where the branch sits again."""
+    flow = _approved_build_on_a_blocker(
+        monkeypatch,
+        sits_on_blocker=[True, True, False],
+        answers=[{"action": "moved"}, WaitTimeout("pr.changed")],
+    )
+
+    assert await flow._approved_work() is True
+
+    assert flow.wait.await_args_list == [_WAIT, _WAIT]
+    flow.declare_merge_intent.assert_awaited_once_with()
+
+
+async def test_a_build_that_waits_too_long_for_its_blocker_fails(monkeypatch):
+    flow = _approved_build_on_a_blocker(monkeypatch, sits_on_blocker=[True])
+    flow._now.side_effect = [0.0, BLOCKER_TTL_SECONDS + 1.0]
+
+    with pytest.raises(FatalError, match="ACME-1 did not merge in time"):
+        await flow._approved_work()
+
+    flow.declare_merge_intent.assert_not_awaited()
+
+
+async def test_a_change_request_while_the_build_waits_goes_to_triage(monkeypatch):
+    """The wait is not the review gate. A review that asks for changes reaches the build
+    through the wait, and the PR does not merge."""
+    review = {"action": "request_changes", "reviewer": "paulo", "body": "Rename it."}
+    flow = _approved_build_on_a_blocker(monkeypatch, sits_on_blocker=[True], answers=[review])
+
+    assert await flow._approved_work() is False
+
+    flow._triage.assert_awaited_once_with()
+    flow.declare_merge_intent.assert_not_awaited()
+    assert [(entry["reviewer"], entry["body"]) for entry in flow.journal.human_feedback] == [
+        ("paulo", "Rename it.")
+    ]
+
+
+async def test_the_ci_wait_starts_again_on_a_head_that_moved(monkeypatch):
+    """Druks moves the branch of a build on a blocker when the blocker changes. The verdict
+    is the one on the head that the PR has after the wait."""
+    flow = Build()
+    heads = iter(["old"])
+    monkeypatch.setattr(flow, "_now", AsyncMock(return_value=0.0))
+    monkeypatch.setattr(flow, "_read_head_sha", AsyncMock(side_effect=lambda: next(heads, "new")))
+    monkeypatch.setattr(
+        flow,
+        "_read_ci",
+        AsyncMock(side_effect=lambda head_sha, _: CiReport(head_sha=head_sha, conclusion="green")),
+    )
+
+    await flow._wait_for_ci()
+
+    assert [ci_report.head_sha for ci_report in flow.journal.filter(CiReport)] == ["new"]
+
+
+@pytest.mark.parametrize(
+    ("conclusion", "merged", "is_done", "review_asks"),
+    [
+        # Red checks that GitHub refuses go back to the implementer.
+        ("red", False, False, 0),
+        # The base requires only some checks. GitHub decides.
+        ("red", True, True, 0),
+        ("green", False, True, 1),
+    ],
+)
+async def test_github_decides_the_merge_of_a_moved_pr(
+    monkeypatch, conclusion, merged, is_done, review_asks
+):
+    flow = _approved_build_on_a_blocker(monkeypatch, conclusion=conclusion, merged=merged)
+
+    assert await flow._approved_work() is is_done
+
+    assert flow._work_gate.await_count == review_asks
+
+
+def _branching_build(monkeypatch, *, pull_request: dict) -> tuple[Build, list[dict | None]]:
+    """A build that starts on its blocker's PR 7, which GitHub gives as ``pull_request``.
+    It returns the bases that its branch was created on."""
+    flow = Build()
+    flow._base = {"repo": "org/repo", "pr_number": 7, "title": "t", "branch": "agent/ACME-1"}
+    bases: list[dict | None] = []
+
+    async def create_branch(*, base=None):
+        bases.append(base)
+
+    flow.subject = SimpleNamespace(repo="org/repo", create_branch=create_branch)
+    github = SimpleNamespace(get_pull_request=AsyncMock(return_value=pull_request))
+    monkeypatch.setattr(
+        "druks.contrib.software_factory.workflows.Github.get_client",
+        AsyncMock(return_value=github),
+    )
+    return flow, bases
+
+
+@pytest.mark.parametrize(
+    ("pull_request", "starts_on_blocker"),
+    [
+        ({"state": "open", "merged": False}, True),
+        # The default branch holds the blocker's change after its merge.
+        ({"state": "closed", "merged": True}, False),
+    ],
+)
+async def test_a_branch_starts_on_its_blockers_branch_while_the_blockers_pr_is_open(
+    monkeypatch, pull_request, starts_on_blocker
+):
+    flow, bases = _branching_build(monkeypatch, pull_request=pull_request)
+
+    await Build._create_branch.__wrapped__(flow)
+
+    assert bases == [flow._base if starts_on_blocker else None]
+
+
+async def test_a_blockers_pr_that_closed_without_a_merge_fails_the_build(monkeypatch):
+    """The blocker's change is on no branch then, and the default branch does not hold it."""
+    flow, bases = _branching_build(monkeypatch, pull_request={"state": "closed", "merged": False})
+
+    with pytest.raises(FatalError, match=r"agent/ACME-1 \(#7\) closed without a merge"):
+        await Build._create_branch.__wrapped__(flow)
+
+    assert bases == []
 
 
 def _reviewing_flow(monkeypatch, facts: dict) -> tuple[Build, list[dict]]:
@@ -1029,10 +1196,10 @@ def _implementing_build(
         calls.append("implement")
         return delivery
 
-    async def wait_for_ci(head_sha):
+    async def wait_for_ci():
         conclusion = next(conclusions)
         calls.append(f"ci:{conclusion}")
-        return CiReport(head_sha=head_sha, conclusion=conclusion)
+        return CiReport(head_sha=flow.journal.last_implementation.head_sha, conclusion=conclusion)
 
     async def review_work():
         calls.append("review")

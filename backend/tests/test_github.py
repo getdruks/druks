@@ -8,7 +8,11 @@ from unittest.mock import AsyncMock, Mock, call
 import druks.core.apis.github as github_api
 import pytest
 from conftest import connect_service
-from druks.core.apis.exceptions import GitHubAppNotActiveError, GitHubAppNotInstalledError
+from druks.core.apis.exceptions import (
+    GitHubAppNotActiveError,
+    GitHubAppNotInstalledError,
+    GitHubRebaseError,
+)
 from druks.core.apis.github import GitHubAppClient, GitHubClient
 from druks.core.services import Github
 from druks.services import Connection, ServiceNotConnectedError
@@ -176,6 +180,174 @@ async def test_create_branch_starts_at_the_head_of_the_default_branch() -> None:
     git.async_create_ref.assert_awaited_once_with(
         "ClawHaven", "example", ref="refs/heads/agent/ACME-5", sha="abc123"
     )
+
+
+async def test_create_branch_starts_at_the_head_of_a_given_base_and_returns_it() -> None:
+    head = SimpleNamespace(parsed_data=SimpleNamespace(object_=SimpleNamespace(sha="def456")))
+    git = SimpleNamespace(async_get_ref=AsyncMock(return_value=head), async_create_ref=AsyncMock())
+    repos = SimpleNamespace(async_get=AsyncMock())
+    client = _TestGitHubClient(SimpleNamespace(rest=SimpleNamespace(repos=repos, git=git)))
+
+    tip = await client.create_branch("ClawHaven/example", "agent/ACME-6", base="agent/ACME-5")
+
+    assert tip == "def456"
+    repos.async_get.assert_not_awaited()
+    git.async_get_ref.assert_awaited_once_with("ClawHaven", "example", "heads/agent/ACME-5")
+    git.async_create_ref.assert_awaited_once_with(
+        "ClawHaven", "example", ref="refs/heads/agent/ACME-6", sha="def456"
+    )
+
+
+async def test_a_pull_request_takes_another_base() -> None:
+    pulls = SimpleNamespace(async_update=AsyncMock())
+    client = _TestGitHubClient(SimpleNamespace(rest=SimpleNamespace(pulls=pulls)))
+
+    await client.update_pull_request_base("ClawHaven/example", 9, base="trunk")
+
+    pulls.async_update.assert_awaited_once_with("ClawHaven", "example", 9, base="trunk")
+
+
+def _rebasing_client(
+    *, behind_onto: int = 2, behind_since: int = 0, merge_error: Exception | None = None
+):
+    """A client whose branch is ``behind_onto`` commits behind the tip that it moves onto,
+    and ``behind_since`` commits behind ``old-base``, the commit that the caller names."""
+
+    def ref(sha: str):
+        return SimpleNamespace(parsed_data=SimpleNamespace(object_=SimpleNamespace(sha=sha)))
+
+    author = SimpleNamespace(
+        name="Druks Agent", email="agent@druks.ai", date="2026-11-24T10:00:00Z"
+    )
+
+    def commit(message: str = "", tree: str = "", sha: str = ""):
+        return SimpleNamespace(
+            parsed_data=SimpleNamespace(
+                message=message, tree=SimpleNamespace(sha=tree), sha=sha, author=author
+            )
+        )
+
+    def compare(owner, name, *, basehead):
+        behind_by = behind_since if basehead.startswith("old-base...") else behind_onto
+        return SimpleNamespace(parsed_data=SimpleNamespace(behind_by=behind_by))
+
+    git = SimpleNamespace(
+        async_get_ref=AsyncMock(side_effect=lambda owner, name, path: ref(path + "-sha")),
+        async_get_commit=AsyncMock(
+            side_effect=lambda owner, name, sha: commit(message="Build it", tree=f"tree-of-{sha}")
+        ),
+        async_create_ref=AsyncMock(),
+        async_create_commit=AsyncMock(
+            side_effect=lambda owner, name, **kwargs: commit(
+                sha=f"commit-{len(kwargs['parents'])}-{kwargs['parents'][0]}"
+            )
+        ),
+        async_update_ref=AsyncMock(),
+        async_delete_ref=AsyncMock(),
+    )
+    merge = SimpleNamespace(
+        parsed_data=SimpleNamespace(commit=SimpleNamespace(tree=SimpleNamespace(sha="merged-tree")))
+    )
+    repos = SimpleNamespace(
+        async_merge=AsyncMock(return_value=merge, side_effect=merge_error),
+        async_compare_commits=AsyncMock(side_effect=compare),
+    )
+    client = _TestGitHubClient(SimpleNamespace(rest=SimpleNamespace(git=git, repos=repos)))
+    return client, git, repos
+
+
+async def test_a_branch_moves_onto_the_new_tip_with_the_merge_starting_from_its_old_base() -> None:
+    """A plain merge of the new tip starts from the branch's own copy of the commits below it,
+    and conflicts when one of them was amended or squashed. The merge starts from the old
+    base instead: a commit there with the new tip's tree, and the branch merged into it."""
+    client, git, repos = _rebasing_client()
+
+    tip = await client.rebase_branch(
+        "ClawHaven/example", "agent/ACME-2", onto="agent/ACME-1", since="old-base"
+    )
+
+    assert tip == "heads/agent/ACME-1-sha"
+    git.async_create_commit.assert_any_await(
+        "ClawHaven",
+        "example",
+        message="Base of agent/ACME-2",
+        tree="tree-of-heads/agent/ACME-1-sha",
+        parents=["old-base"],
+    )
+    [scratch_call] = git.async_create_ref.await_args_list
+    scratch = scratch_call.kwargs["ref"].removeprefix("refs/heads/")
+    assert scratch.startswith("agent/ACME-2-rebase-")
+    assert scratch_call.kwargs["sha"] == "commit-1-old-base"
+    repos.async_merge.assert_awaited_once_with(
+        "ClawHaven", "example", base=scratch, head="heads/agent/ACME-2-sha"
+    )
+    git.async_create_commit.assert_any_await(
+        "ClawHaven",
+        "example",
+        message="Build it",
+        tree="merged-tree",
+        parents=["heads/agent/ACME-1-sha"],
+        author={"name": "Druks Agent", "email": "agent@druks.ai", "date": "2026-11-24T10:00:00Z"},
+    )
+    git.async_update_ref.assert_awaited_once_with(
+        "ClawHaven",
+        "example",
+        "heads/agent/ACME-2",
+        sha="commit-1-heads/agent/ACME-1-sha",
+        force=True,
+    )
+    git.async_delete_ref.assert_awaited_once_with("ClawHaven", "example", f"heads/{scratch}")
+
+
+async def test_a_branch_that_holds_the_new_tip_already_is_left_alone() -> None:
+    client, git, repos = _rebasing_client(behind_onto=0)
+
+    tip = await client.rebase_branch(
+        "ClawHaven/example", "agent/ACME-2", onto="agent/ACME-1", since="old-base"
+    )
+
+    assert tip == "heads/agent/ACME-1-sha"
+    repos.async_merge.assert_not_awaited()
+    git.async_create_ref.assert_not_awaited()
+    git.async_update_ref.assert_not_awaited()
+
+
+async def test_a_branch_that_does_not_sit_on_the_named_commit_is_refused_and_not_moved() -> None:
+    """A merge from a commit that the branch does not hold takes the changes of others as the
+    branch's own."""
+    client, git, repos = _rebasing_client(behind_since=1)
+
+    with pytest.raises(GitHubRebaseError, match="agent/ACME-2 does not sit on old-bas"):
+        await client.rebase_branch(
+            "ClawHaven/example", "agent/ACME-2", onto="agent/ACME-1", since="old-base"
+        )
+
+    git.async_create_ref.assert_not_awaited()
+    git.async_update_ref.assert_not_awaited()
+
+
+async def test_a_real_conflict_raises_moves_nothing_and_removes_the_scratch_branch() -> None:
+    client, git, _ = _rebasing_client(merge_error=_make_request_failed(409))
+
+    with pytest.raises(GitHubRebaseError, match="agent/ACME-2 conflicts with agent/ACME-1"):
+        await client.rebase_branch(
+            "ClawHaven/example", "agent/ACME-2", onto="agent/ACME-1", since="old-base"
+        )
+
+    git.async_update_ref.assert_not_awaited()
+    git.async_delete_ref.assert_awaited_once()
+
+
+async def test_a_rebase_raises_other_failures() -> None:
+    error = _make_request_failed(404)
+    client, _, _ = _rebasing_client(merge_error=error)
+
+    with pytest.raises(RequestFailed) as raised:
+        await client.rebase_branch(
+            "ClawHaven/example", "agent/ACME-2", onto="agent/ACME-1", since="old-base"
+        )
+
+    assert raised.value is error
 
 
 def _merge_when_ready_client(

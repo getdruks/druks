@@ -18,7 +18,7 @@ npm --prefix frontend run build
 
 `build` runs TypeScript project compilation before Vite. `lint` also fails on a
 `var()` that names a custom property nothing defines. CI uses Node 22 and runs
-lint, tests, and build for PRs into `main` and `codex/` stack branches.
+lint, tests, and build for every pull request.
 
 ## Design Foundation
 

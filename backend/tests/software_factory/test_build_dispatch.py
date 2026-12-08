@@ -1,5 +1,6 @@
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from conftest import connect_service
@@ -13,8 +14,10 @@ from druks.contrib.software_factory.exceptions import (
     TicketRepoMismatch,
 )
 from druks.contrib.software_factory.models import Project, ProjectRepo, Ticket
+from druks.contrib.software_factory.tasks import follow_blocker
 from druks.contrib.software_factory.ticketing.base import Tracker
 from druks.contrib.software_factory.workflows import Build
+from druks.core.apis.exceptions import GitHubRebaseError
 from druks.events.models import Event
 from druks.services.exceptions import ServiceNotConnectedError
 from druks.signals import publish
@@ -411,3 +414,348 @@ async def test_each_blocker_gives_its_merged_pr_or_its_key(druks_db) -> None:
         {"repo": "o/api", "pr_number": 12, "title": "Add the endpoint"},
         {"ticket_key": "ACME-34", "pr_number": None},
     ]
+
+
+def _use_blockers_pull_request(monkeypatch, *, draft: bool = False) -> None:
+    """GitHub's answer about the pull request of a blocker."""
+    github = SimpleNamespace(
+        get_pull_request=AsyncMock(return_value={"state": "open", "draft": draft})
+    )
+    monkeypatch.setattr(
+        "druks.contrib.software_factory.workflows.Github.get_client",
+        AsyncMock(return_value=github),
+    )
+
+
+async def test_dispatch_starts_a_ticket_on_its_one_open_blocker_whose_pr_is_out_of_draft(
+    druks_db, monkeypatch
+) -> None:
+    await _connect_github()
+    blocker = await make_test_work_item(repo="o/r", title="t", ticket_key="ACME-40")
+    await blocker.update(pr_number=41)
+    item = await make_test_work_item(repo="o/r", title="t", ticket_key="ACME-42")
+    _use_tracker(monkeypatch, _FakeTracker(blocked_by={"ACME-40": True}))
+    _use_blockers_pull_request(monkeypatch)
+    started = []
+
+    async def fake_start(cls, **kwargs):
+        started.append(kwargs)
+        return "run-x"
+
+    monkeypatch.setattr(Build, "start", classmethod(fake_start))
+
+    await _dispatch(item)
+
+    assert started[0]["base_ticket"] == "ACME-40"
+
+
+async def test_dispatch_waits_on_a_blocker_whose_pr_is_still_a_draft(
+    druks_db, monkeypatch, started
+) -> None:
+    await _connect_github()
+    blocker = await make_test_work_item(repo="o/r", title="t", ticket_key="ACME-36")
+    await blocker.update(pr_number=37)
+    item = await make_test_work_item(repo="o/r", title="t", ticket_key="ACME-38")
+    _use_tracker(monkeypatch, _FakeTracker(blocked_by={"ACME-36": True}))
+    _use_blockers_pull_request(monkeypatch, draft=True)
+
+    with pytest.raises(TicketBlocked):
+        await _dispatch(item)
+
+    assert started == []
+
+
+async def test_dispatch_waits_on_an_open_pr_in_another_repo(druks_db, monkeypatch, started) -> None:
+    await _connect_github()
+    other_repo_blocker = await make_test_work_item(repo="o/api", title="t", ticket_key="ACME-73")
+    await other_repo_blocker.update(pr_number=74)
+    item = await make_test_work_item(repo="o/r", title="t", ticket_key="ACME-75")
+    _use_tracker(monkeypatch, _FakeTracker(blocked_by={"ACME-73": True}))
+
+    with pytest.raises(TicketBlocked, match="ACME-73"):
+        await _dispatch(item)
+
+    assert started == []
+
+
+async def test_dispatch_waits_for_the_merges_when_two_blockers_have_work_in_its_repo(
+    druks_db, monkeypatch, started
+) -> None:
+    """A branch holds the change of one blocker, and a blocker that merged is not on
+    another's branch."""
+    await _connect_github()
+    merged_blocker = await make_test_work_item(repo="o/r", title="t", ticket_key="ACME-76")
+    await merged_blocker.update(pr_number=77)
+    await merged_blocker.resolve(Resolution.MERGED, at=datetime.now(UTC))
+    open_blocker = await make_test_work_item(repo="o/r", title="t", ticket_key="ACME-78")
+    await open_blocker.update(pr_number=79)
+    item = await make_test_work_item(repo="o/r", title="t", ticket_key="ACME-84")
+    _use_tracker(monkeypatch, _FakeTracker(blocked_by={"ACME-78": True, "ACME-76": False}))
+    _use_blockers_pull_request(monkeypatch)
+
+    with pytest.raises(TicketBlocked, match="ACME-78"):
+        await _dispatch(item)
+
+    assert started == []
+
+
+async def test_a_blockers_pr_starts_the_tickets_it_blocks_when_it_leaves_draft_not_when_it_opens(
+    druks_db, monkeypatch, started
+) -> None:
+    await _connect_github()
+    settings = await SoftwareFactory.settings()
+    blocker = await make_test_work_item(
+        repo="o/r", title="t", ticket_key="ACME-51", source=settings.tracker
+    )
+    await blocker.update(branch="agent/ACME-51")
+    dependent = await make_test_work_item(
+        repo="o/r", title="t", ticket_key="ACME-52", source=settings.tracker
+    )
+    _use_tracker(
+        monkeypatch,
+        _FakeTracker(
+            blocked_by={"ACME-51": True},
+            blocking={"ACME-52": _ticket(dependent, status=settings.trigger_status)},
+        ),
+    )
+    _use_blockers_pull_request(monkeypatch)
+
+    await publish(
+        "pr.opened",
+        repo="o/r",
+        pr_number=53,
+        payload={"branch": "agent/ACME-51", "base_branch": "main", "is_fork": False},
+    )
+
+    assert started == []
+
+    await publish("pr.ready_for_review", repo="o/r", pr_number=53, payload={"is_fork": False})
+
+    assert started == ["ACME-52"]
+
+
+async def test_the_blocker_that_the_build_starts_on_carries_its_branch(druks_db) -> None:
+    same_repo = await make_test_work_item(repo="o/r", title="Same", ticket_key="ACME-60")
+    await same_repo.update(branch="agent/ACME-60", pr_number=61)
+    other_repo = await make_test_work_item(repo="o/api", title="Other", ticket_key="ACME-62")
+    await other_repo.update(branch="agent/ACME-62", pr_number=63)
+    build = Build()
+    build.input = Build._run_input_model(blockers=("ACME-60", "ACME-62"), base_ticket="ACME-60")
+    build.subject = await make_test_work_item(repo="o/r", title="t", ticket_key="ACME-64")
+
+    blockers = await Build._load_blockers.__wrapped__(build)
+
+    assert blockers == [
+        {"repo": "o/r", "pr_number": 61, "title": "Same", "branch": "agent/ACME-60"},
+        {"repo": "o/api", "pr_number": 63, "title": "Other"},
+    ]
+
+
+async def test_a_branch_on_a_blockers_pr_keeps_that_pr_and_the_commit_it_starts_on(
+    druks_db, monkeypatch
+) -> None:
+    item = await make_test_work_item(repo="o/r", title="t", source="linear", ticket_key="ACME-65")
+    github = SimpleNamespace(
+        has_branch=AsyncMock(return_value=False), create_branch=AsyncMock(return_value="a1b2c3")
+    )
+    monkeypatch.setattr(
+        "druks.contrib.software_factory.models.Github.get_client", AsyncMock(return_value=github)
+    )
+
+    await item.create_branch(base={"branch": "agent/ACME-60", "pr_number": 61})
+
+    github.create_branch.assert_awaited_once_with("o/r", "agent/ACME-65", base="agent/ACME-60")
+    assert (item.base_pr_number, item.base_sha) == (61, "a1b2c3")
+
+
+async def _a_branch_that_follows_a_blockers_pr(monkeypatch, *, blocker: dict, pr_base: str):
+    """A work item whose branch follows PR 81 and sits on ``old-tip``. GitHub gives PR 81 as
+    ``blocker``. The item's own PR 83 targets ``pr_base``. A move puts its branch on
+    ``new-tip``."""
+    item = await make_test_work_item(repo="o/r", title="t", ticket_key="ACME-82")
+    await item.update(branch="agent/ACME-82", pr_number=83, base_pr_number=81, base_sha="old-tip")
+    pull_requests = {81: blocker, 83: {"base": {"ref": pr_base}}}
+    github = SimpleNamespace(
+        get_pull_request=AsyncMock(side_effect=lambda repo, number: pull_requests[number]),
+        get_repository=AsyncMock(return_value={"default_branch": "main"}),
+        update_pull_request_base=AsyncMock(),
+        rebase_branch=AsyncMock(return_value="new-tip"),
+    )
+    monkeypatch.setattr(
+        "druks.contrib.software_factory.tasks.Github.get_client", AsyncMock(return_value=github)
+    )
+    monkeypatch.setattr(Build, "answer", AsyncMock())
+    monkeypatch.setattr(follow_blocker, "enqueue", AsyncMock())
+    return item, github
+
+
+_OPEN_BLOCKER = {"state": "open", "merged": False, "head": {"ref": "agent/ACME-80"}}
+_MERGED_BLOCKER = {"state": "closed", "merged": True, "head": {"ref": "agent/ACME-80"}}
+
+
+async def test_a_branch_moves_onto_the_new_tip_of_its_open_blocker_from_the_commit_it_sits_on(
+    druks_db, monkeypatch
+) -> None:
+    item, github = await _a_branch_that_follows_a_blockers_pr(
+        monkeypatch, blocker=_OPEN_BLOCKER, pr_base="agent/ACME-80"
+    )
+
+    await follow_blocker._function(work_item_id=item.id)
+
+    github.rebase_branch.assert_awaited_once_with(
+        "o/r", "agent/ACME-82", onto="agent/ACME-80", since="old-tip"
+    )
+    assert (item.base_pr_number, item.base_sha) == (81, "new-tip")
+    [event] = await druks_db.scalars(select(Event).where(Event.type == "build.base_updated"))
+    assert event.payload == {"branch": "agent/ACME-80"}
+    # A build that waits for its blocker's merge reads where its branch sits again.
+    Build.answer.assert_awaited_once_with(item, "pr.changed", action="moved")
+
+
+@pytest.mark.parametrize(
+    ("pr_base", "new_bases"),
+    [
+        ("agent/ACME-80", ["main"]),
+        # GitHub moves the PR itself when the merge deletes the blocker's branch.
+        ("main", []),
+    ],
+)
+async def test_a_branch_moves_onto_the_default_branch_after_its_blocker_merged(
+    druks_db, monkeypatch, pr_base, new_bases
+) -> None:
+    item, github = await _a_branch_that_follows_a_blockers_pr(
+        monkeypatch, blocker=_MERGED_BLOCKER, pr_base=pr_base
+    )
+
+    await follow_blocker._function(work_item_id=item.id)
+
+    assert [call.kwargs["base"] for call in github.update_pull_request_base.await_args_list] == (
+        new_bases
+    )
+    github.rebase_branch.assert_awaited_once_with(
+        "o/r", "agent/ACME-82", onto="main", since="old-tip"
+    )
+    assert (item.base_pr_number, item.base_sha) == (None, None)
+
+
+async def test_a_change_that_cannot_apply_stops_the_build_with_the_reason(
+    druks_db, monkeypatch
+) -> None:
+    item, github = await _a_branch_that_follows_a_blockers_pr(
+        monkeypatch, blocker=_OPEN_BLOCKER, pr_base="agent/ACME-80"
+    )
+    github.rebase_branch.side_effect = GitHubRebaseError(
+        "agent/ACME-82 conflicts with agent/ACME-80"
+    )
+    run = await seed_build_run(druks_db, work_item_id=item.id, state="running")
+
+    await follow_blocker._function(work_item_id=item.id)
+
+    await druks_db.refresh(run)
+    assert run.failure == "agent/ACME-82 conflicts with agent/ACME-80"
+    assert item.base_sha == "old-tip"
+
+
+async def test_a_branch_with_no_pr_yet_stays_where_it_is(druks_db, monkeypatch) -> None:
+    """Its implementer still works on it. It moves when its PR opens."""
+    item, github = await _a_branch_that_follows_a_blockers_pr(
+        monkeypatch, blocker=_OPEN_BLOCKER, pr_base="agent/ACME-80"
+    )
+    await item.update(pr_number=None)
+
+    await follow_blocker._function(work_item_id=item.id)
+
+    github.rebase_branch.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("topic", "payload"),
+    [
+        ("pr.synchronized", {"branch": "agent/ACME-80"}),
+        (
+            "pr.closed",
+            {"branch": "agent/ACME-80", "merged": True, "resolved_at": datetime.now(UTC)},
+        ),
+    ],
+)
+async def test_a_push_to_a_blocker_or_its_merge_moves_each_branch_that_follows_its_pr(
+    druks_db, monkeypatch, topic, payload
+) -> None:
+    item, _ = await _a_branch_that_follows_a_blockers_pr(
+        monkeypatch, blocker=_OPEN_BLOCKER, pr_base="agent/ACME-80"
+    )
+
+    await publish(topic, repo="o/r", pr_number=81, payload=payload)
+
+    follow_blocker.enqueue.assert_awaited_once_with(work_item_id=item.id)
+
+
+@pytest.mark.parametrize(
+    ("pr_number", "failure"),
+    [
+        (81, "agent/ACME-80 (#81) closed without a merge"),
+        # A fork can give its branch the name of the blocker's branch.
+        (90, None),
+    ],
+)
+async def test_only_the_blockers_pr_that_closes_without_a_merge_stops_the_builds_that_follow_it(
+    druks_db, monkeypatch, pr_number, failure
+) -> None:
+    item, _ = await _a_branch_that_follows_a_blockers_pr(
+        monkeypatch, blocker=_OPEN_BLOCKER, pr_base="agent/ACME-80"
+    )
+    run = await seed_build_run(druks_db, work_item_id=item.id, state="running")
+
+    await publish(
+        "pr.closed",
+        repo="o/r",
+        pr_number=pr_number,
+        payload={"branch": "agent/ACME-80", "merged": False, "resolved_at": datetime.now(UTC)},
+    )
+
+    await druks_db.refresh(run)
+    assert run.failure == failure
+
+
+async def test_a_branch_that_follows_a_blockers_pr_moves_when_its_own_pr_opens(
+    druks_db, monkeypatch
+) -> None:
+    """The blocker can change or merge while the build has no PR."""
+    item, _ = await _a_branch_that_follows_a_blockers_pr(
+        monkeypatch, blocker=_OPEN_BLOCKER, pr_base="agent/ACME-80"
+    )
+    await item.update(pr_number=None)
+
+    await publish(
+        "pr.opened",
+        repo="o/r",
+        pr_number=83,
+        payload={"branch": "agent/ACME-82", "base_branch": "agent/ACME-80", "is_fork": False},
+    )
+
+    assert item.pr_number == 83
+    follow_blocker.enqueue.assert_awaited_once_with(work_item_id=item.id)
+
+
+async def test_a_review_wakes_the_build_that_waits_for_its_blocker(druks_db, monkeypatch) -> None:
+    item, _ = await _a_branch_that_follows_a_blockers_pr(
+        monkeypatch, blocker=_OPEN_BLOCKER, pr_base="agent/ACME-80"
+    )
+
+    await publish(
+        "pr.review_submitted",
+        repo="o/r",
+        pr_number=83,
+        payload={
+            "branch": "agent/ACME-82",
+            "action": "request_changes",
+            "reviewer": "paulo",
+            "author_can_write": True,
+            "body": "Rename it.",
+            "is_latest_commit": True,
+        },
+    )
+
+    Build.answer.assert_awaited_once_with(
+        item, "pr.changed", action="request_changes", reviewer="paulo", body="Rename it."
+    )
