@@ -155,12 +155,13 @@ export async function postJSON<T>(path: string, body: unknown, method = 'POST'):
   return response.json() as Promise<T>
 }
 
-// A file the operator picked. FormData carries its own multipart boundary, so
-// this sends no content type: setting one would replace the boundary and the
-// server would read nothing.
-export async function postFile<T>(path: string, file: File): Promise<T> {
+// Files the operator picked, each under the form field `field`. A file picked inside
+// a folder goes with its path in that folder as its name. FormData carries its own
+// multipart boundary, so this sends no content type: setting one would replace the
+// boundary and the server would read nothing.
+export async function postFiles<T>(path: string, field: string, files: readonly File[]): Promise<T> {
   const body = new FormData()
-  body.append('file', file)
+  for (const file of files) body.append(field, file, file.webkitRelativePath || file.name)
   const response = await fetch(path, {
     method: 'POST',
     headers: { Accept: 'application/json' },
@@ -307,7 +308,7 @@ export const api = {
     sendOperation(method, path, body),
   // An UploadField's file, stored under the app whose page holds the form. The
   // form then submits the id it answers with.
-  upload: (app: string, file: File) => postFile<FileSummary>(`/api/${app}/uploads`, file),
+  upload: (app: string, file: File) => postFiles<FileSummary>(`/api/${app}/uploads`, 'file', [file]),
   answerGate: (run: string, answer: GateAnswer) =>
     postJSON<{ run: string; parkedAt: string; result: string }>(
       `/api/gates/${run}/answer`,
@@ -490,10 +491,14 @@ export const api = {
   usageHistory: () => getJSON<UsageHistoryResponse>('/api/usage/history'),
   usageToday: () => getJSON<UsageTodayResponse>('/api/usage/today'),
 
-  // Skills — a collection is a GitHub repo of one-or-more skills, projected
-  // onto the sandbox VMs.
+  // Skills — a collection is a GitHub repo or an uploaded folder of one-or-more
+  // skills, projected onto the sandbox VMs.
   skillCollections: () => getJSON<SkillCollection[]>('/api/skills'),
   installSkillCollection: (url: string) => postJSON<SkillCollection>('/api/skills', { url }),
+  uploadSkillFolder: (files: readonly File[]) =>
+    postFiles<SkillCollection>('/api/skills/upload', 'files', files),
+  uploadSkillFolderAgain: (id: string, files: readonly File[]) =>
+    postFiles<SkillCollection>(`/api/skills/${encodeURIComponent(id)}/upload`, 'files', files),
   syncSkillCollection: (id: string) =>
     postJSON<SkillCollection>(`/api/skills/${encodeURIComponent(id)}/sync`, undefined),
   removeSkillCollection: (id: string) =>

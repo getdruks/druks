@@ -390,6 +390,25 @@ Run `druks doctor` and inspect the boot error. Typical causes:
 The loader fails loudly because the app name owns API, settings, and
 migration namespaces. See [writing an app](writing-an-app.md).
 
+## Druks refused a skill collection
+
+The Skills page shows the reason under its title. See
+[Skills](configuration.md#skills) for how a collection is read.
+
+| Message | What to do |
+| --- | --- |
+| This folder has no SKILL.md. | Pick the folder that holds the skill folders, or a skill folder itself. |
+| No SKILL.md found. Each skill is a folder with a SKILL.md. | Give each skill a folder with a `SKILL.md` in it. |
+| That folder is larger than 25 MB. Upload only the skill folders. | Pick a smaller folder, or move large files out of the skill folders. |
+| Too many files. Maximum number of files is 1000. | Pick a folder with fewer files under its skill folders. |
+| Upload one folder. | Pick one folder; the upload refuses files from two top folders. |
+| Unsafe path: … | Rename the file or folder named in the message. A path cannot hold `..`, `.`, an empty part, or a backslash. |
+| The same skill name is used twice: … | Give each skill its own `name` in its `SKILL.md`. |
+| Skill names already installed: … | Another collection has a skill with that name. Rename the skill, or remove that collection. |
+| A folder named … is already uploaded. | Press **Upload again** on its card, or remove it first. |
+| This collection comes from a folder. Press Upload again. | An uploaded collection has no repository to sync. |
+| This collection comes from GitHub. Press Sync now. | A GitHub collection reads its repository, not a folder. |
+
 ## Create a useful incident report
 
 Record:

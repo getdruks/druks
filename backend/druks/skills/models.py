@@ -8,6 +8,10 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from druks.core.models import Uuid7Pk
 from druks.models import Base
 from druks.skills.datastructures import InstalledSkill
+from druks.skills.install import remove_files
+
+# The source of a collection that an admin uploaded, before the name of its folder.
+UPLOAD_SOURCE_PREFIX = "upload:"
 
 
 class SkillCollection(Base, Uuid7Pk):
@@ -51,6 +55,36 @@ class SkillCollection(Base, Uuid7Pk):
         session.add(collection)
         await session.flush()
         return collection
+
+    @property
+    def is_upload(self) -> bool:
+        return self.source.startswith(UPLOAD_SOURCE_PREFIX)
+
+    async def replace_skills(self, installed: list[InstalledSkill]) -> None:
+        """Take the skills of a new read of the source. A kept skill keeps its Enabled
+        switch, and a skill that is gone loses its files."""
+        installed_skills = {skill.name: skill for skill in installed}
+        for skill in list(self.skills):
+            installed_skill = installed_skills.pop(skill.name, None)
+            if installed_skill:
+                if skill.description != installed_skill.description:
+                    skill.description = installed_skill.description
+                if skill.content_hash != installed_skill.content_hash:
+                    skill.content_hash = installed_skill.content_hash
+            else:
+                remove_files(skill.path)
+                self.skills.remove(skill)
+        for installed_skill in installed_skills.values():
+            self.skills.append(
+                Skill(
+                    name=installed_skill.name,
+                    description=installed_skill.description,
+                    path=installed_skill.path,
+                    content_hash=installed_skill.content_hash,
+                )
+            )
+        self.updated_at = self.utc_now()
+        await self.session.flush()
 
     async def delete(self) -> None:
         await self.session.delete(self)

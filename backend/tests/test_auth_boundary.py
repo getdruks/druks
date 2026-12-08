@@ -126,7 +126,9 @@ ADMIN_API_ROUTES = {
     ("DELETE", "/api/skills/{collection_id}"),
     ("PATCH", "/api/skills/{collection_id}/skills/{name}"),
     ("POST", "/api/skills/{collection_id}/sync"),
+    ("POST", "/api/skills/{collection_id}/upload"),
     ("POST", "/api/skills"),
+    ("POST", "/api/skills/upload"),
     ("PATCH", "/api/settings"),
     ("PATCH", "/api/settings/apps"),
 }
