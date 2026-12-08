@@ -4358,8 +4358,11 @@ workflows:
   the reason. A start that Druks refuses for the account gets the same line.
 - A start at the time gives no inputs, as a tick.
 - When Druks is down at the time, the run starts when Druks is back.
-- Only a write sets the start. A row that held its time before the file named
-  the field in `onSchedule` gets no run until the field is written again.
+- At each start, Druks sets the start of each row that holds a time ahead and
+  has no start yet, such as a row that held its time before the file named the
+  field in `onSchedule`. The row does not record who wrote the time, so such a
+  run starts as the owner of a row that holds a sign-in, else as the default
+  account. A row whose time has passed gets no start then.
 - A time field starts one run and never repeats. No page lists the starts that
   wait for their time, and an operator cannot pause them. To stop one start,
   empty the field.

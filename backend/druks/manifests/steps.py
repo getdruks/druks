@@ -12,7 +12,7 @@ the one checkpoint ``<kind>.step.<name>.read``, and then the run waits on the ga
 import logging
 import sys
 from collections.abc import Callable
-from datetime import datetime
+from datetime import UTC, datetime
 from types import ModuleType
 from zoneinfo import ZoneInfo
 
@@ -1371,7 +1371,7 @@ async def start_at_time(
     *,
     row_id: int,
     time: datetime,
-    account_id: str,
+    account_id: str | None,
 ) -> None:
     """Start a run of the workflow of ``self`` on the row with the id ``row_id``, with no
     input, as the account ``account_id``, when the ``time`` field that ``onSchedule``
@@ -1382,6 +1382,8 @@ async def start_at_time(
     records the step, the step runs again, and the row gets one more run, which waits,
     or one more feed line.
 
+    A timer with no account, which ``set_held_timers`` sets, starts as the owner of the
+    row when the row belongs to one account, else as the default account, as a tick does.
     A row with an empty need, and a start that Druks refuses for the account, get no
     run. The row then gets one feed line ``workflow.not_started`` with the reason."""
     cls = type(self)
@@ -1402,7 +1404,7 @@ async def start_at_time(
                 reason = f"empty needs {', '.join(needs)}"
             else:
                 try:
-                    await cls.start(subject=row, account_id=account_id)
+                    await cls.start(subject=row, account_id=account_id or row.owner_id)
                 except PermissionDenied as error:
                     reason = str(error)
             if reason:
@@ -1415,7 +1417,7 @@ async def start_at_time(
 
 
 @DBOS.workflow(name=actions.TIMER_WORKFLOW)
-async def run_timer(kind: str, row_id: int, time: str, account_id: str) -> None:
+async def run_timer(kind: str, row_id: int, time: str, account_id: str | None) -> None:
     """The timer that ``actions.set_timers`` sets. Run the step ``schedule.time`` of the
     workflow ``kind``. A workflow that the files no longer hold, or that no longer runs
     on a ``time`` field, starts nothing, and the timer finishes."""
@@ -1423,6 +1425,48 @@ async def run_timer(kind: str, row_id: int, time: str, account_id: str) -> None:
     if workflow and hasattr(workflow, "schedule.time"):
         # A timer has no run, so the step runs on a bare instance, which holds nothing.
         await getattr(workflow(), "schedule.time")(row_id, datetime.fromisoformat(time), account_id)
+
+
+async def set_held_timers(app: type[App]) -> None:
+    """The ``on_startup`` of an App file. Set the timer of each row that holds a time
+    ahead in the ``time`` field that the ``onSchedule`` of a workflow names, as
+    ``actions.set_timers`` does for a write. A row that has its timer keeps it, with the
+    account of its write. A timer set here has no account, as the row does not record who
+    wrote the time, so ``start_at_time`` starts its run as the owner of the row, else as
+    the default account. So a row that held its time before the file named the field
+    gets its run, and so does each row after DBOS lost its timers."""
+    manifest = app.manifest
+    module = sys.modules[f"{app.package}.manifest"]
+    records = {record.name: record for record in manifest.records}
+    now = datetime.now(UTC)
+    async with step_session() as session:
+        for workflow in manifest.workflows:
+            schedule = workflow.runs.on_schedule
+            if workflow.record and schedule and not is_cron(schedule):
+                table = getattr(module, workflow.record).__table__
+                held = (
+                    await session.execute(
+                        select(table.c.id, table.c[schedule]).where(table.c[schedule] > now)
+                    )
+                ).all()
+                for row_id, time in held:
+                    await actions.set_timers(
+                        session,
+                        module,
+                        [workflow],
+                        records[workflow.record],
+                        row_id=row_id,
+                        values={schedule: time},
+                    )
+                logger.info(
+                    "%s.%s: %d rows hold a time ahead in %s, and each has its timer. A timer "
+                    "that Druks set at its start runs as the owner of the row, else as the "
+                    "default account.",
+                    app.name,
+                    workflow.name,
+                    len(held),
+                    schedule,
+                )
 
 
 async def write_fields(

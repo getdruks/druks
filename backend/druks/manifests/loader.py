@@ -116,7 +116,8 @@ def declare_app(manifest: schemas.App, step_files: dict[str, schemas.Step]) -> N
     ``App.discover()`` loads its modules. The class keeps the file as ``manifest``. Its
     home page is ``pages.get_home_page``, unless the package declares a page at ``/``, and
     ``pages.discover`` declares the page of a row of each record that a workflow works on.
-    ``steps.start_on_event`` receives each event that the ``saves`` of a record names."""
+    ``steps.start_on_event`` receives each event that the ``saves`` of a record names.
+    At each start of Druks, ``steps.set_held_timers`` sets the timers of its time fields."""
     package = manifest.python
     if not package:
         # The app has no Python code. Its package is only in memory, so Druks finds no
@@ -150,6 +151,7 @@ def declare_app(manifest: schemas.App, step_files: dict[str, schemas.Step]) -> N
             "operations": classmethod(list_operations),
             "_get_home_page": classmethod(lambda app: pages.get_home_page(app, manifest)),
             "discover": classmethod(lambda app: pages.discover(app, manifest)),
+            "on_startup": classmethod(steps.set_held_timers),
         },
     )
     instructions = declare_instructions(

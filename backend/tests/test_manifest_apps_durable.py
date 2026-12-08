@@ -663,6 +663,10 @@ records:
   - name: Inbox
     fields:
       - {name: account, type: linear, key: true}
+  - name: Outbox
+    fields:
+      - {name: account, type: linear, key: true}
+      - {name: due, type: time}
 workflows:
   - name: sort_inbox
     record: Inbox
@@ -670,6 +674,12 @@ workflows:
       onSchedule: "0 0 1 1 *"
     steps:
       - {name: sort, run: "true"}
+  - name: send_outbox
+    record: Outbox
+    runs:
+      onSchedule: due
+    steps:
+      - {name: send, run: "true"}
 """
 SCHEDULE_APP_FILE = """
 apiVersion: druks/v1
@@ -3979,6 +3989,48 @@ async def test_a_row_with_an_empty_need_at_the_time_gets_no_run_and_one_feed_lin
         assert lines.all() == [
             f"remind_contender on row {contender.id}: empty needs market.profile"
         ]
+
+
+async def test_a_start_of_druks_sets_one_timer_for_a_row_that_holds_a_time_ahead(
+    runtime, box, caplog
+):
+    box.script = AsyncMock(return_value=printing({}))
+    caplog.set_level(logging.INFO, logger=steps.__name__)
+    contender_model = get_workflow(REMIND).subject
+    market_model = sys.modules[contender_model.__module__].Market
+    market = await add_row(runtime.engine, market_model, name="timed-start", profile="Tools")
+    due = soon()
+    held = await add_row(
+        runtime.engine, contender_model, repo="getdruks/timed-start", market=market.id, due=due
+    )
+    app = app_registry.get("watch_contenders")
+
+    await app.on_startup()
+    await app.on_startup()
+
+    await wait_for_the_timer(REMIND, held.id, due)
+    [run] = await list_ended_runs(runtime, REMIND, held.id)
+    async with get_session(runtime.engine) as session:
+        default = await Account.get_default(session)
+    assert (run.state, run.account_id) == (RunState.FINISHED, default.id)
+    logged = [record.getMessage() for record in caplog.records if record.name == steps.__name__]
+    assert any(line.startswith(f"{REMIND}: ") for line in logged)
+
+
+async def test_a_start_of_druks_sets_a_timer_that_runs_a_row_with_a_sign_in_as_its_owner(
+    runtime, box
+):
+    box.script = AsyncMock(return_value=printing({}))
+    workflow = get_workflow("sort_inboxes.send_outbox")
+    ana, ana_sign_in = await sign_in_to(runtime, "linear", "ana-outbox@example.com")
+    due = soon()
+    row = await add_row(runtime.engine, workflow.subject, account=ana_sign_in, due=due)
+
+    await app_registry.get("sort_inboxes").on_startup()
+
+    await wait_for_the_timer(workflow.kind, row.id, due)
+    [run] = await list_ended_runs(runtime, workflow.kind, row.id)
+    assert (run.state, run.account_id) == (RunState.FINISHED, ana.id)
 
 
 async def test_a_write_that_rolls_back_sets_no_timer(runtime, box, writer):
