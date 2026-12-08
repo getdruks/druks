@@ -2950,7 +2950,8 @@ write through `druks_db`. `druks_redis` runs `FLUSHDB` on the test index.
 A manifest is one YAML file that declares an App, a Workflow, a Step, a Service
 or a Watcher. `druks check manifest` checks the shape of each file that it
 gets, then the names in the files, and then the scripts. It needs no database
-and no configured install.
+and no configured install. Only `--step`, which runs one step, needs one. See
+[Try one step](#try-one-step).
 
 ```bash
 druks check manifest site-builder.yaml wrangler-deploy-repo.yaml
@@ -3256,6 +3257,65 @@ druks check manifest:
 wrangler-deploy-repo.yaml: run: Line 3 is not bash: syntax error: unexpected end of file. Correct it.
 peer-tracker.yaml: workflows.0.steps.1.run: Line 1: ruff F401: `os` imported but unused
 ```
+
+### Try one step
+
+`--step <workflow>.<step>` runs one step of a workflow of the files on a
+sample, and prints what the step answers. It saves no row of a record, makes
+no run, and writes no feed line.
+
+```bash
+druks check manifest peer-tracker.yaml --step compare_peer.tabulate --input sample.json --account ana
+```
+
+The files are checked first, as without `--step`, together with the manifest
+files of the install. A file that the check refuses runs no step.
+`--installation` does not go with `--step`.
+
+`--step` needs a configured install, because a step runs in a box of the
+install: run the command where `druks.toml` is, or set `DRUKS_CONFIG`.
+`--account` names a person of the install by username, and it is required with
+`--step`. The step runs as that person, as in a run that the person starts. A
+sign-in that the step uses must be theirs, and the box is theirs. Card secrets
+are those of the install, as in a run.
+
+`--input` is a JSON file with what the step reads:
+
+```json
+{"record": {"repo": "getdruks/druks", "stars": 12}, "workflow": {"title": "Q3"}}
+```
+
+The step reads `record` from the sample, not from a table, and `workflow` as
+the values of a run: the inputs of the workflow and the outputs of the steps
+above it. With no `--input`, both are empty. `started_at` is the time of the
+command, in the time zone of the person, and `since` is empty, unless
+`workflow` gives them. An input named like a field takes the field of `record`
+that the sample gives, as a run takes it from its row. Druks refuses a name in
+`record` that is no field of the record, a name in `workflow` that is no input
+and no output above the step, and a `record` for a workflow with no record.
+
+The step does what it does in a run, from the same code. Its `needs` can skip
+it, a `uses` step checks the inputs of its Step file, and `value` outputs are
+filled. A skipped step prints the needs that skipped it.
+
+- A step with `run`, a `uses` step on a Step file with `run`, and a step with
+  only `value` outputs, print the answer as JSON. A script runs in a box of
+  its own and reads the sample on stdin, as in a run. A workflow with a
+  repository takes the repository from the sample, at the head commit of its
+  default branch. An output named like a field is printed, not saved.
+- A step with `instruction`, and a `uses` step on a Step file with a `prompt`,
+  print the prompt that the agent would get, and the JSON schema of the answer
+  that the step expects. The command calls no agent. A read of `workspace`,
+  such as `{{ workspace.repo_path }}`, prints as `<workspace.repo_path>`,
+  because only a box has it.
+- An answer that fits no output, a `value` that does not fit, a script that
+  fails, a missing required input of a Step file, or a sign-in of another
+  person, prints the reason of a run, and the command exits non-zero.
+
+Druks refuses an `ask` step, because nobody answers it at a command line, and
+a name that is no step of the files, with the steps that are there. A Step
+file runs only through the `uses` step of a workflow: give both files and name
+the workflow step, such as `--step deploy_site.deploy`.
 
 ## Install an App file
 

@@ -4,13 +4,19 @@ import subprocess
 import sys
 from itertools import pairwise
 from pathlib import Path
+from types import SimpleNamespace
 
+import druks.settings
 import pytest
 import yaml
 from druks import cli
+from druks.durable import FatalError
 from druks.manifests.check import check_manifests
 from druks.manifests.exceptions import ManifestError
+from druks.manifests.steps import NoBox
+from druks.prompts.resolver import get_text_template
 from druks.services import Service, auth
+from druks.services.exceptions import ServiceNotConnectedError
 from pydantic import BaseModel, SecretStr
 
 EXAMPLES = {
@@ -2508,3 +2514,134 @@ def test_the_command_checks_a_file_in_a_new_process(tmp_path):
 
     assert checked.returncode == 0, checked.stderr
     assert checked.stdout == f"{path}: ok\n"
+
+
+@pytest.fixture
+def install(tmp_path, monkeypatch):
+    """A folder with a druks.toml, where ``druks check manifest --step`` runs. The command
+    loads no app here: ``tried`` holds the arguments of each step that it runs, and the
+    step gives ``tried.answer``, or raises it."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("DRUKS_CONFIG", raising=False)
+    monkeypatch.setenv("DRUKS_DATA_DIR", str(tmp_path / "data"))
+    (tmp_path / "druks.toml").write_text("")
+    # The command configures the settings of the process.
+    monkeypatch.setattr("druks.settings._settings", druks.settings._settings)
+    monkeypatch.setattr("druks.apps.loader.load_installed_apps", lambda given: None)
+    tried = SimpleNamespace(calls=[], answer={"answer": {}})
+
+    async def check_step(manifests, name, sample, username):
+        tried.calls.append((list(manifests), name, sample, username))
+        if isinstance(tried.answer, BaseException):
+            raise tried.answer
+        return tried.answer
+
+    monkeypatch.setattr("druks.manifests.steps.check_step", check_step)
+    return tried
+
+
+def run_step(monkeypatch, *arguments):
+    monkeypatch.setattr(sys, "argv", ["druks", "check", "manifest", *map(str, arguments)])
+    cli.main()
+
+
+def test_the_command_runs_a_step_on_the_sample_as_the_person_and_prints_the_answer(
+    tmp_path, monkeypatch, capsys, install
+):
+    path = write_manifest(tmp_path, "resend.yaml")
+    sample = tmp_path / "sample.json"
+    sample.write_text('{"workflow": {"repo": "getdruks/druks"}}')
+    install.answer = {"answer": {"stars": 3}}
+
+    run_step(monkeypatch, path, "--step", "send.mail", "--input", sample, "--account", "ana")
+
+    assert install.calls == [([path], "send.mail", {"workflow": {"repo": "getdruks/druks"}}, "ana")]
+    assert capsys.readouterr().out == f'{path}: ok\n{{\n  "stars": 3\n}}\n'
+
+
+def test_the_command_prints_a_prompt_and_a_skipped_step(tmp_path, monkeypatch, capsys, install):
+    path = write_manifest(tmp_path, "resend.yaml")
+    install.answer = {"prompt": "Sum up <workspace.repo_path>.", "outputs": {"type": "object"}}
+
+    run_step(monkeypatch, path, "--step", "sum.up", "--account", "ana")
+
+    out = capsys.readouterr().out
+    assert "Sum up <workspace.repo_path>.\n" in out
+    assert out.endswith('The answer that the step expects:\n{\n  "type": "object"\n}\n')
+    install.answer = {"skipped": ["stars", "repo"]}
+    run_step(monkeypatch, path, "--step", "sum.up", "--account", "ana")
+    assert capsys.readouterr().out.endswith(
+        "sum.up: skipped, because one of its needs is empty: stars, repo\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        FatalError("The step 'look' printed an answer that does not fit."),
+        ServiceNotConnectedError("leakcheck"),
+    ],
+)
+def test_a_step_that_fails_exits_non_zero_with_the_reason_of_a_run(
+    tmp_path, monkeypatch, install, error
+):
+    path = write_manifest(tmp_path, "resend.yaml")
+    install.answer = error
+
+    with pytest.raises(SystemExit) as exited:
+        run_step(monkeypatch, path, "--step", "look.at", "--account", "ana")
+
+    assert exited.value.code == f"druks check manifest --step: {error}"
+
+
+def test_a_file_that_the_check_refuses_runs_no_step(tmp_path, monkeypatch, install):
+    bad = write_manifest(tmp_path, "gmail-watch-inbox.yaml", lambda manifest: manifest.pop("run"))
+
+    with pytest.raises(SystemExit) as exited:
+        run_step(monkeypatch, bad, "--step", "look.at", "--account", "ana")
+
+    assert f"{bad}: run: Field required" in str(exited.value.code)
+    assert install.calls == []
+
+
+@pytest.mark.parametrize(
+    ("arguments", "reason"),
+    [
+        (["--account", "ana"], "--input and --account go with --step."),
+        (["--input", "sample.json"], "--input and --account go with --step."),
+        (["--step", "a.b"], "--step needs --account, the username of the person"),
+        (
+            ["--step", "a.b", "--account", "ana", "--installation", "."],
+            "--step reads the manifest files of the configured install",
+        ),
+    ],
+)
+def test_the_command_refuses_flags_that_do_not_go_together(
+    tmp_path, monkeypatch, install, arguments, reason
+):
+    path = write_manifest(tmp_path, "resend.yaml")
+
+    with pytest.raises(SystemExit) as exited:
+        run_step(monkeypatch, path, *arguments)
+
+    assert reason in str(exited.value.code)
+    assert install.calls == []
+
+
+def test_the_step_needs_a_configured_install(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("DRUKS_CONFIG", raising=False)
+    path = write_manifest(tmp_path, "resend.yaml")
+
+    with pytest.raises(SystemExit) as exited:
+        run_step(monkeypatch, path, "--step", "a.b", "--account", "ana")
+
+    assert str(exited.value.code).startswith(
+        "druks check manifest: --step needs a configured install"
+    )
+
+
+def test_a_prompt_with_no_box_prints_each_read_of_the_workspace():
+    template = get_text_template("Open {{ workspace.repo_path }} in {{ workspace }}.")
+
+    assert template.render(workspace=NoBox()) == "Open <workspace.repo_path> in <workspace>."

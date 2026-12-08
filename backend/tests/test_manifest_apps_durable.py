@@ -40,7 +40,7 @@ from druks.chat.models import Conversation, Message
 from druks.core.apis.exceptions import RepositoryNotFoundError
 from druks.core.apis.github import GitHubAppClient, GitHubClient
 from druks.database import configure_session, get_session, session_scope
-from druks.durable import AgentCall, Run, RunState, WorkflowError
+from druks.durable import AgentCall, FatalError, Run, RunState, WorkflowError
 from druks.durable.constants import REPLACE_WAITING_WORKFLOW, REPLACED_FAILURE
 from druks.durable.engine import (
     apply_schedules,
@@ -59,6 +59,8 @@ from druks.exceptions import PermissionDenied
 from druks.harnesses.providers import AnthropicProvider
 from druks.manifests import actions, schemas, steps, watchers
 from druks.manifests import loader as manifest_loader
+from druks.manifests.check import check_manifests
+from druks.manifests.exceptions import StepCheckError
 from druks.manifests.models import WatcherPosition
 from druks.models import Base
 from druks.notifications.constants import SEND_WORKFLOW
@@ -95,7 +97,7 @@ from fastapi.responses import JSONResponse
 from githubkit.exception import RequestFailed, RequestTimeout
 from githubkit.response import Response
 from pydantic import ValidationError, create_model
-from sqlalchemy import NullPool, create_engine, delete, insert, select, update
+from sqlalchemy import NullPool, create_engine, delete, func, insert, select, update
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.orm import Session
 
@@ -5651,3 +5653,161 @@ async def test_the_schedules_page_lists_a_watcher_with_no_app_and_an_override_pa
             session, kind=WATCH, field="schedule_enabled", value=None
         )
         await apply_schedules(session)
+
+
+async def check_step(name, sample=None, username="op@example.com", file="run-peers.yaml"):
+    """What ``druks check manifest --step name`` gives for the installed file ``file``, as
+    the command runs it after its check of the file."""
+    path = get_settings().manifests_dir / file
+    checked = check_manifests([path], installation=path.parent)
+    return await steps.check_step({path: checked[path]}, name, sample or {}, username)
+
+
+async def count_saved(engine, *models) -> list[int]:
+    async with get_session(engine) as session:
+        return [await session.scalar(select(func.count()).select_from(model)) for model in models]
+
+
+async def test_check_step_runs_a_step_on_the_sample_and_saves_nothing(runtime, box):
+    peers = runtime.workflow.subject
+    box.script = AsyncMock(return_value=printing({"note": "fine"}))
+    saved = await count_saved(runtime.engine, peers, Run, AgentCall, Event)
+
+    tried = await check_step(
+        "score_peer.look", {"record": {"repo": "getdruks/sample"}, "workflow": {"title": "Hi"}}
+    )
+
+    assert tried == {"answer": {"note": "fine"}}
+    given = json.loads(box.script.await_args.kwargs["stdin"])
+    assert given["record"] == {"repo": "getdruks/sample"}
+    assert given["workflow"] | {"started_at": None} == {
+        "title": "Hi",
+        "stars": None,
+        "depth": None,
+        "subject": None,
+        "started_at": None,
+        "since": None,
+    }
+    # The time of the command, in the time zone of the person.
+    assert given["workflow"]["started_at"].endswith("+05:30")
+    assert await count_saved(runtime.engine, peers, Run, AgentCall, Event) == saved
+
+
+async def test_check_step_fails_on_an_answer_that_fits_no_output_with_the_reason_of_a_run(
+    runtime, box
+):
+    box.script = AsyncMock(return_value=printing({}))
+
+    with pytest.raises(FatalError) as failed:
+        await check_step("score_peer.look", {"workflow": {"title": "Hi"}})
+
+    assert str(failed.value).startswith(
+        "The step 'look' of the workflow 'run_peers.score_peer' printed an answer that does "
+        "not fit its outputs: note: Field required."
+    )
+
+
+async def test_check_step_prints_the_prompt_of_an_instruction_step_and_calls_no_agent(runtime, box):
+    box.run_agent = AsyncMock()
+    saved = await count_saved(runtime.engine, Run, AgentCall)
+
+    tried = await check_step(
+        "review_peer.first",
+        {"record": {"repo": "getdruks/prompt"}, "workflow": {"title": "speed"}},
+    )
+
+    assert tried["prompt"] == "Review getdruks/prompt for speed."
+    assert set(tried["outputs"]["properties"]) == {"questions", "stars", "report"}
+    assert box.log == []
+    assert await count_saved(runtime.engine, Run, AgentCall) == saved
+
+
+async def test_check_step_says_that_needs_skipped_the_step(runtime, box):
+    assert await check_step("rate_peer.rate") == {"skipped": ["stars"]}
+    assert box.log == []
+
+
+async def test_check_step_refuses_a_name_that_is_no_step_and_lists_the_steps(runtime):
+    with pytest.raises(StepCheckError) as refused:
+        await check_step("count-open-peers.tally", file="count-open-peers.yaml")
+
+    assert str(refused.value) == (
+        "'count-open-peers.tally' names no step of the files. Name one of these steps: "
+        "count-open-peers.count."
+    )
+
+
+async def test_check_step_refuses_an_ask_step_and_an_unknown_person(runtime):
+    with pytest.raises(StepCheckError, match="nobody answers it at a command line"):
+        await check_step("ask_peer.clarify")
+    with pytest.raises(StepCheckError, match="No person of the install has the username 'nobody'"):
+        await check_step("rate_peer.rate", username="nobody")
+
+
+async def test_check_step_refuses_a_sample_with_names_that_the_step_cannot_read(runtime, box):
+    with pytest.raises(StepCheckError) as refused:
+        await check_step(
+            "score_peer.score",
+            {"record": {"repo": "x", "colour": "red"}, "workflow": {"note": "", "later": 1}},
+        )
+
+    assert str(refused.value).splitlines() == [
+        "The record 'Peer' has no field colour. Name only fields of the record in the "
+        "'record' of the sample.",
+        "The workflow 'run_peers.score_peer' has no input and no output before the step "
+        "'score' named later. Name only these in the 'workflow' of the sample.",
+    ]
+    with pytest.raises(StepCheckError, match="has no record, so the sample has no 'record'"):
+        await check_step("check-any-peer.look", {"record": {}}, file="check-any-peer.yaml")
+    assert box.log == []
+
+
+async def test_check_step_fills_value_outputs_and_fails_on_a_value_that_does_not_fit(runtime, box):
+    tried = await check_step("price_peer.total", {"workflow": {"amount": 3, "currency": "usd"}})
+
+    assert tried["answer"]["price"] == "3 USD"
+    assert tried["answer"]["stars"] == 3
+    assert box.log == []
+    with pytest.raises(FatalError, match="filled a value that does not fit its output"):
+        await check_step("price_peer.total", {"workflow": {"amount": "lots", "currency": "usd"}})
+
+
+async def test_check_step_fails_a_uses_step_that_misses_a_required_input(runtime, box):
+    with pytest.raises(FatalError) as failed:
+        await check_step("check-any-peer.look", file="check-any-peer.yaml")
+
+    assert "did not get the inputs of the Step file 'check-a-peer': repo: Field required" in str(
+        failed.value
+    )
+    assert box.log == []
+
+
+async def test_check_step_refuses_the_sign_in_of_another_person_as_a_run_does(runtime, box):
+    _, sign_in = await sign_in_to(runtime, "mailhost", "hal-mail@example.com", ["mail.read"])
+    async with session_scope(runtime.engine) as session:
+        await Account.get_or_create(session, "ida-mail@example.com")
+
+    with pytest.raises(FatalError, match="belongs to another person"):
+        await check_step(
+            "fetch_mail.fetch",
+            {"record": {"account": sign_in}},
+            username="ida-mail@example.com",
+            file="read-mail.yaml",
+        )
+    assert box.log == []
+
+
+async def test_check_step_gives_a_box_the_card_secret_and_saves_no_run(runtime, box, resend_card):
+    box.script = AsyncMock(return_value=printing({"stars": 3}))
+    saved = await count_saved(runtime.engine, Run)
+
+    tried = await check_step("check_peer.check", {"record": {"repo": "getdruks/card"}})
+
+    assert tried == {"answer": {"stars": 3}}
+    assert box.secrets[0]["resend_api_key"].auth_variable == "RESEND_API_KEY"
+    assert await count_saved(runtime.engine, Run) == saved
+    async with get_session(runtime.engine) as session:
+        identity = await session.scalar(
+            select(SandboxIdentity).order_by(SandboxIdentity.id.desc()).limit(1)
+        )
+    assert (identity.scoped_to, identity.run_id) == ("exec", None)

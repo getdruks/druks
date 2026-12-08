@@ -391,6 +391,15 @@ operates correctly. Druks permits one active run for each workflow kind and
 subject. Cancel
 or finish the active run before expecting a new id.
 
+## `druks check manifest --step` needs a configured install
+
+`--step` runs a step in a box of the install, as the person that `--account`
+names, so it reads the configuration of the install. The command finds
+`druks.toml` in the current folder, or the file that `DRUKS_CONFIG` names. Run
+it on the host of the install, in the folder of `druks.toml`, or set
+`DRUKS_CONFIG` to its path. A check without `--step` needs no install. See
+[Try one step](writing-an-app.md#try-one-step).
+
 ## An app does not load
 
 Run `druks doctor` and inspect the boot error. Typical causes:

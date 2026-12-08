@@ -97,7 +97,7 @@ def main() -> None:
         "manifest",
         help=(
             "Check the shape, the names and the scripts of each manifest file: an App, "
-            "a Workflow, a Step, a Service or a Watcher. Needs no database."
+            "a Workflow, a Step, a Service or a Watcher. Needs no database, except --step."
         ),
     )
     manifest_parser.add_argument("files", nargs="+", metavar="file", help="A manifest file.")
@@ -113,6 +113,22 @@ def main() -> None:
         "--no-lint",
         action="store_true",
         help="Do not lint the scripts with ruff and shellcheck. The check still parses them.",
+    )
+    manifest_parser.add_argument(
+        "--step",
+        metavar="workflow.step",
+        help=(
+            "After the check, run this step of a workflow of the files on a sample, and print "
+            "what it answers. Saves nothing. Needs a configured install and --account."
+        ),
+    )
+    manifest_parser.add_argument(
+        "--input",
+        metavar="file",
+        help='The sample of --step: a JSON file with {"record": {...}, "workflow": {...}}.',
+    )
+    manifest_parser.add_argument(
+        "--account", metavar="username", help="The person of the install who runs --step."
     )
     app_parser = check_subparsers.add_parser(
         "app",
@@ -173,28 +189,76 @@ def main() -> None:
         print(f"{args.app}: ok")
         return
 
-    # An author checks a manifest file with no configured install.
+    # An author checks a manifest file with no configured install. Only --step needs one.
     if args.command == "check" and args.artifact == "manifest":
+        import asyncio
+        import json
         from pathlib import Path
 
-        from .apps.loader import discover_apps, register_enabled_apps
+        from .apps.loader import discover_apps, load_installed_apps, register_enabled_apps
         from .manifests.check import check_manifests
         from .manifests.exceptions import ManifestError
 
+        if not args.step and (args.input or args.account):
+            raise SystemExit("druks check manifest: --input and --account go with --step.")
+        installation = Path(args.installation) if args.installation else None
+        if args.step:
+            if args.installation:
+                raise SystemExit(
+                    "druks check manifest: --step reads the manifest files of the configured "
+                    "install. Leave out --installation."
+                )
+            if not args.account:
+                raise SystemExit(
+                    "druks check manifest: --step needs --account, the username of the "
+                    "person who runs the step."
+                )
+            if not druks.settings.find_config():
+                raise SystemExit(
+                    "druks check manifest: --step needs a configured install, because the step "
+                    "runs in a box of the install. Run the command where druks.toml is, or "
+                    "set DRUKS_CONFIG to its path."
+                )
+            settings = druks.settings.load_settings()
+            druks.settings.configure_settings(settings)
+            if settings.manifests_dir.is_dir():
+                installation = settings.manifests_dir
+        paths = [Path(file) for file in args.files]
         # A file names the services and the events of the apps that the installation
         # enables, as the start reads them.
         register_enabled_apps(druks.settings.list_disabled_apps())
         discover_apps()
         try:
-            check_manifests(
-                [Path(file) for file in args.files],
-                installation=Path(args.installation) if args.installation else None,
-                lint=not args.no_lint,
-            )
+            manifests = check_manifests(paths, installation=installation, lint=not args.no_lint)
         except ManifestError as error:
             raise SystemExit(f"druks check manifest:\n{error}") from error
         for file in args.files:
             print(f"{file}: ok")
+        if not args.step:
+            return
+        from .manifests.steps import check_step
+
+        try:
+            sample = json.loads(Path(args.input).read_text()) if args.input else {}
+            load_installed_apps(given=paths)
+            tried = asyncio.run(
+                check_step(
+                    {path: manifests[path] for path in paths}, args.step, sample, args.account
+                )
+            )
+        except (OSError, json.JSONDecodeError, DruksError) as error:
+            raise SystemExit(f"druks check manifest --step: {error}") from error
+        if "skipped" in tried:
+            print(
+                f"{args.step}: skipped, because one of its needs is empty: "
+                f"{', '.join(tried['skipped'])}"
+            )
+        elif "prompt" in tried:
+            print(f"{args.step}: the prompt that the agent would get, with no call:\n")
+            print(tried["prompt"])
+            print(f"\nThe answer that the step expects:\n{json.dumps(tried['outputs'], indent=2)}")
+        else:
+            print(json.dumps(tried["answer"], indent=2))
         return
 
     settings = druks.settings.load_settings()
