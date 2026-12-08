@@ -62,6 +62,7 @@ STDERR_END = 2_000
 TYPED = {"number", "boolean", "time"}
 # How many runs can be above a run of a file on its chain of causes.
 MAX_HOPS = 10
+TIMER_WORKFLOW = "druks.manifest_timer"
 
 
 class PinnedWorkspace(RepoWorkspace):
@@ -1421,7 +1422,7 @@ async def start_at_time(
                 )
 
 
-@DBOS.workflow(name=actions.TIMER_WORKFLOW)
+@DBOS.workflow(name=TIMER_WORKFLOW)
 async def run_timer(kind: str, row_id: int, time: str, account_id: str | None) -> None:
     """The timer that ``actions.set_timers`` sets. Run the step ``schedule.time`` of the
     workflow ``kind``. A workflow that the files no longer hold, or that no longer runs

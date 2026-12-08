@@ -149,8 +149,9 @@ async def get_add_blocks(
     return [form, *links]
 
 
+# Quoted: actions imports this module through loader, so actions is half loaded here.
 async def get_form_field(
-    module, entry: actions.BodyEntry, records: dict, services: dict
+    module, entry: "actions.BodyEntry", records: dict, services: dict
 ) -> ui.Field:
     """The field of a form for ``entry``, a value of the body of an add, an edit or a
     start, which starts with the ``default`` of the entry. A link to a row is a select of
@@ -204,7 +205,7 @@ async def get_form_field(
 
 
 async def get_rows_field(
-    module, entry: actions.BodyEntry, records: dict, services: dict, shared: dict
+    module, entry: "actions.BodyEntry", records: dict, services: dict, shared: dict
 ) -> ui.RowsField:
     """A table of rows for ``entry``, a value with ``fields``, with a column for each of
     its fields, made as ``get_form_field`` makes a field, which starts empty. A value
@@ -232,7 +233,7 @@ async def get_rows_field(
     )
 
 
-def holds_rows_in_a_row(entries: list[actions.BodyEntry]) -> bool:
+def holds_rows_in_a_row(entries: list["actions.BodyEntry"]) -> bool:
     """Whether a value of ``entries`` holds a field with ``fields`` of its own. A form
     cannot give rows inside a row."""
     return any(

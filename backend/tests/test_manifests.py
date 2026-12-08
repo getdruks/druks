@@ -1,5 +1,6 @@
 import os
 import shutil
+import subprocess
 import sys
 from itertools import pairwise
 from pathlib import Path
@@ -2491,3 +2492,19 @@ def test_the_command_names_the_linter_that_is_not_installed(tmp_path, monkeypatc
         "druks check manifest:\nshellcheck is not installed, and 'druks check manifest' "
         "lints each bash script with it. Install shellcheck, or pass --no-lint."
     )
+
+
+def test_the_command_checks_a_file_in_a_new_process(tmp_path):
+    path = write_manifest(tmp_path, "osv-scan-dependencies.yaml")
+
+    # In this process an earlier import has loaded each module, so only a new process
+    # imports them in the order of the command.
+    checked = subprocess.run(
+        [sys.executable, "-c", "from druks.cli import main; main()"]
+        + ["check", "manifest", str(path), "--no-lint"],
+        capture_output=True,
+        text=True,
+    )
+
+    assert checked.returncode == 0, checked.stderr
+    assert checked.stdout == f"{path}: ok\n"
