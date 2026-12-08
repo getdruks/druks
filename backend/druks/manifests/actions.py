@@ -748,7 +748,8 @@ async def set_timers(
 
     The timer enters the queue in the transaction of ``session``, so a write that rolls
     back sets no timer. At the time, it runs the step ``schedule.time`` of its workflow,
-    as the account that wrote the time. Its id is the workflow, the row and the instant,
+    as the account that wrote the time, or with no account at the start of Druks, as
+    ``steps.set_held_timers`` says. Its id is the workflow, the row and the instant,
     so the same time written twice sets one timer, which keeps the account that first
     wrote it. A time in the past sets no timer."""
     app = registry.get_app_name(module.__name__)
