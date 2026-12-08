@@ -7,6 +7,7 @@ from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Literal
+from unittest.mock import AsyncMock
 
 import httpx
 import httpx2
@@ -18,7 +19,7 @@ from conftest import (
     seed_note_agent_run,
     seed_note_run,
 )
-from druks.accounts.context import current_conversation_id
+from druks.accounts.context import current_conversation_id, current_schedule_id
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
@@ -28,7 +29,7 @@ from druks.apps import loader
 from druks.browser.constants import BROWSER_TOOLS
 from druks.chat.channels.whatsapp.constants import WAHA_AUDIENCE
 from druks.chat.constants import CONVERSATION_HEADER, REFUSED_MESSAGE
-from druks.chat.enums import ConversationSource, MessageRole
+from druks.chat.enums import ConversationKind, ConversationSource, MessageRole
 from druks.chat.models import Conversation, Message
 from druks.contrib.software_factory.app import SoftwareFactory
 from druks.contrib.software_factory.models import Project, ProjectRepo, Ticket
@@ -38,6 +39,7 @@ from druks.core.apis.exceptions import UnknownTicketError
 from druks.durable.models import Artifact, Run
 from druks.mcp.exceptions import InvalidAgentToolError
 from druks.mcp.server import create_mcp_app
+from druks.registry import get_workflow
 from druks.schedules.exceptions import ScheduleSkipped
 from druks.schedules.models import Schedule
 from druks.schedules.service import call_tool, report_skip
@@ -1148,5 +1150,56 @@ async def test_each_account_sees_the_start_tool_of_an_on_demand_workflow_file(ma
         "The registry of the packages."
     )
     assert [path for path in api.openapi()["paths"] if path.startswith("/api/workflows/")] == [
-        "/api/workflows/osv-scan-dependencies/start"
+        "/api/workflows/osv-scan-dependencies/start",
+        "/api/workflows/osv-scan-dependencies/repeat",
     ]
+    assert "repeat_osv_scan_dependencies" not in tools
+
+
+async def test_a_repeat_starts_a_run_of_its_workflow_file_from_a_chat_of_its_own(
+    manifests, druks_db, monkeypatch
+):
+    (manifests / "osv-repeat-scan.yaml").write_text(
+        WORKFLOW_FILE.format(name="osv-repeat-scan", on_demand="true")
+    )
+    loader.load_installed_apps()
+    member = await Account.get_or_create(druks_db, "member@example.com")
+    _, token = await PersonalAccessToken.create(druks_db, account_id=member.id, name="m")
+    monkeypatch.setattr("druks.manifests.actions.apply_schedule", AsyncMock())
+    started = []
+
+    async def start(inputs, subject=None):
+        started.append((inputs, current_conversation_id.get(), current_schedule_id.get()))
+        return "run-1"
+
+    monkeypatch.setattr(get_workflow("osv-repeat-scan"), "start", start)
+    held: dict[str, object] = {}
+
+    @asynccontextmanager
+    async def lifespan(scope_app):
+        async with held["mcp"].lifespan(scope_app):
+            yield
+
+    api = FastAPI(lifespan=lifespan)
+    loader.load(api)
+    held["mcp"] = create_mcp_app(api)
+    api.router.routes.append(
+        Route("/mcp", held["mcp"], methods=["POST", "DELETE"], include_in_schema=False)
+    )
+    _call_schedules_in_process(api, monkeypatch)
+
+    async with asgi_client(api) as client:
+        repeated = await client.post(
+            "/api/workflows/osv-repeat-scan/repeat",
+            json={"ecosystem": "npm", "repeat": "0 9 * * 1"},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+    async with live(api):
+        await call_tool(repeated.json())
+
+    schedule = await druks_db.get(Schedule, repeated.json())
+    assert started == [({"ecosystem": "npm"}, schedule.conversation_id, schedule.id)]
+    assert (schedule.conversation.kind, schedule.conversation.agent_id) == (
+        ConversationKind.SCHEDULE,
+        None,
+    )
