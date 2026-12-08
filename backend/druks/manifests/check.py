@@ -18,7 +18,7 @@ from jinja2 import meta, nodes
 from druks.apps.base import RESERVED_NAMES, RESERVED_SEGMENTS
 from druks.core.services import Github
 from druks.models import snake_name
-from druks.registry import event_fields, service_registry
+from druks.registry import event_fields, service_registry, webhook_registry
 from druks.secrets.enums import SecretKind
 
 from . import schemas
@@ -186,6 +186,20 @@ class Installation:
             manifest.emits.name: set(manifest.emits.fields)
             for manifest in manifests.values()
             if manifest.kind == "Watcher"
+        }
+        # The events that a webhook publishes. A watcher declares its own event in
+        # event_fields too, so a check after a load must not read the event there.
+        self.webhook_events = {name for hook in webhook_registry.all() for name in hook.events}
+        # The first Watcher file of each event.
+        self.watchers = {}
+        for manifest in manifests.values():
+            if manifest.kind == "Watcher":
+                self.watchers.setdefault(manifest.emits.name, manifest)
+        # The event of each watcher on a sign-in: an event of the person who signed in.
+        self.sign_in_events = {
+            name: watcher
+            for name, watcher in self.watchers.items()
+            if watcher.watches in self.sign_in_services
         }
 
     def list_refusals(self) -> list[str]:
@@ -646,8 +660,18 @@ class Installation:
                         f"row. Remove 'editable' from '{key.name}'.",
                     )
                 for name in record.saves.on_event:
+                    if watcher := self.sign_in_events.get(name):
+                        yield (
+                            f"{place}.onEvent.{name}",
+                            f"The record '{record.name}' has 'saves' on '{name}', the event "
+                            f"of the watcher '{watcher.name}' on each sign-in to "
+                            f"'{watcher.watches}'. A row shows to each person who can use the "
+                            "app, and it would hold the items of one person. Remove the event "
+                            "from 'saves', and take it with 'onEvent' in a workflow on a record "
+                            f"whose key is typed with '{watcher.watches}'.",
+                        )
                     # An unknown event takes its own refusal.
-                    if name in self.events and key.name not in self.events[name]:
+                    elif name in self.events and key.name not in self.events[name]:
                         yield (
                             f"{place}.onEvent.{name}",
                             f"The event '{name}' has no field with the name of the key of "
@@ -769,7 +793,10 @@ class Installation:
                         f"'{workflow.name}' the record '{finished.record}', or remove '{name}' "
                         "from 'onWorkflowFinished'.",
                     )
-            if workflow.runs.on_event and record and schemas.holds_a_sign_in(record, records):
+            # The event of a watcher on a sign-in names the sign-in, and check_workflow
+            # checks it.
+            others = [name for name in workflow.runs.on_event if name not in self.sign_in_events]
+            if others and record and schemas.holds_a_sign_in(record, records):
                 yield (
                     f"{place}runs.onEvent",
                     f"The workflow '{workflow.name}' runs 'onEvent', and the rows of "
@@ -1193,10 +1220,27 @@ class Installation:
                             f"'{event}' starts the workflow. Need a field of the record or "
                             "of the event, or remove the need.",
                         )
+        for name in workflow.runs.on_event:
+            watcher = self.sign_in_events.get(name)
+            if watcher and sign_ins.get(sign_in_key) != watcher.watches:
+                taker = f"A run on a row of '{record.name}'" if record else "A run with no record"
+                yield (
+                    f"{place}runs.onEvent.{name}",
+                    f"The workflow '{workflow.name}' runs 'onEvent' on '{name}', the event of "
+                    f"the watcher '{watcher.name}' on each sign-in to '{watcher.watches}'. "
+                    f"{taker} shows to each person who can use the app, and it would get the "
+                    f"items of one person. Give '{workflow.name}' a record whose key is typed "
+                    f"with '{watcher.watches}'.",
+                )
         if record:
             keys = {field.name for field in record.fields if field.key}
             for name in workflow.runs.on_event:
-                if name in self.events and not keys & self.events[name]:
+                # The event of a watcher on a sign-in finds the row by its sign-in.
+                if (
+                    name in self.events
+                    and name not in self.sign_in_events
+                    and not keys & self.events[name]
+                ):
                     yield (
                         f"{place}runs.onEvent.{name}",
                         f"The event '{name}' has no field with the name of the key of "
@@ -1420,6 +1464,29 @@ class Installation:
             yield (
                 "watches",
                 f"'{watcher.watches}' names no service. Name a service of Druks or a Service file.",
+            )
+        elif (
+            watcher.watches not in self.sign_in_services
+            and watcher.watches in self.services_no_box_holds
+        ):
+            yield (
+                "watches",
+                f"People do not sign in to '{watcher.watches}', and it has no host with a "
+                "pasted secret, so a script cannot reach it. Watch a service that people sign "
+                "in to, or a service with a host and a pasted secret, such as a Service file.",
+            )
+        name = watcher.emits.name
+        if name in self.webhook_events:
+            yield (
+                "emits.name",
+                f"A webhook of Druks publishes the event '{name}'. Give the event of the "
+                "watcher another name.",
+            )
+        elif self.watchers[name] is not watcher:
+            yield (
+                "emits.name",
+                f"The Watcher file '{self.watchers[name].name}' emits the event '{name}' too. "
+                "Give the event of this watcher another name.",
             )
         if not is_cron(watcher.runs.on_schedule):
             yield (
