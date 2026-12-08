@@ -8,6 +8,7 @@ from druks.accounts.context import current_conversation_id
 from druks.accounts.dependencies import current_account, current_session_account
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
+from druks.apps.schemas import Operation
 from druks.chat.dependencies import require_regular_conversation
 from druks.chat.models import Conversation
 from druks.exceptions import PermissionDenied
@@ -88,7 +89,9 @@ async def create_schedule(
         raise HTTPException(404, "Conversation not found.")
     if room:
         (channel,) = [channel for channel in channel_registry.all() if channel.has_room_messaging]
-        conversation = await channel.create_room_conversation(session, conversation, room=room)
+        conversation = await channel.create_room_conversation(
+            session, conversation.account_id, room=room, agent_id=conversation.agent_id
+        )
         conversation_id = conversation.id
     schedule = await Schedule.create(
         session,
@@ -181,6 +184,7 @@ async def stop_schedule(
 
 @router.patch(
     "/{schedule_id}",
+    operation_id="pause_schedule",
     dependencies=[Depends(current_session_account), Depends(require_schedule_stopper)],
 )
 async def set_schedule_enabled(
@@ -190,7 +194,7 @@ async def set_schedule_enabled(
 ) -> dict[str, bool]:
     schedule = await Schedule.get_or_none(session, schedule_id)
     if not schedule:
-        raise HTTPException(404, "Schedule not found. Reload the agent page.")
+        raise HTTPException(404, "Schedule not found. Reload the page.")
     if not await DBOS.get_schedule_async(schedule.schedule_name):
         raise HTTPException(
             409, "The schedule is missing from DBOS. Delete it and create it again in Chat."
@@ -198,3 +202,15 @@ async def set_schedule_enabled(
     action = DBOS.resume_schedule if is_enabled else DBOS.pause_schedule
     await asyncio.to_thread(action, schedule.schedule_name)
     return {"isEnabled": is_enabled}
+
+
+def list_operations() -> dict[str, Operation]:
+    """The routes that pause and stop a schedule, for the pages that list schedules. An
+    ``Action`` names an operation of its page's app, so such an app adds these."""
+    return {
+        route.operation_id: Operation(
+            id=route.operation_id, method=next(iter(route.methods)), path=route.path
+        )
+        for route in router.routes
+        if route.operation_id in ("pause_schedule", "stop_schedule")
+    }
