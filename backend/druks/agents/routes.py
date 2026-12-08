@@ -338,6 +338,8 @@ async def _agent_runs(
             "type": "ask",
             "id": ask.id,
             "body": ask.body,
+            "transcript": ask.transcript,
+            "file": ask.file,
             "state": ask.state,
             "created_at": ask.created_at,
             "account_username": conversations[ask.conversation_id].account.username,

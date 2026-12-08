@@ -131,6 +131,8 @@ class AgentAskResponse(Schema):
     type: Literal["ask"]
     id: str
     body: str
+    transcript: str
+    file: FileSummary | None
     state: MessageState
     created_at: datetime
     account_username: str
