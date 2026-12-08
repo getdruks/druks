@@ -1225,6 +1225,7 @@ export interface Skill {
 export interface SkillCollection {
   id: string
   source: string
+  isUpload: boolean
   name: string
   updatedAt: string
   skills: Skill[]
