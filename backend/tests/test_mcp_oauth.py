@@ -743,6 +743,8 @@ async def test_delivery_fails_loudly_for_an_unconnected_enabled_oauth_server(
 
     with pytest.raises(MissingGrantError, match=_NAME):
         await Workspace.get_all_mcp_servers(db_session(), None, None)
+    # A saved agent that does not list the server gets a box without it.
+    assert await Workspace.get_all_mcp_servers(db_session(), None, None, services=[]) == ((), [])
 
 
 async def test_delivery_leaves_a_per_user_server_out_for_an_account_without_a_grant(

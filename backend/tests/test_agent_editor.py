@@ -15,6 +15,7 @@ AGENT = {
     "description": "Reviews changes",
     "instructions": "Read the diff.",
     "skills": [],
+    "services": [],
     "harness": "claude",
     "model": "anthropic/claude-opus-4-7",
     "isPrivate": False,

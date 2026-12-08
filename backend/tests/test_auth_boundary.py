@@ -52,6 +52,7 @@ SESSION_ONLY_API_ROUTES = {
     ("PATCH", "/api/schedules/{schedule_id}"),
     ("GET", "/api/agents/{agent_id}/schedules"),
     ("GET", "/api/agents/billing"),
+    ("GET", "/api/agents/services"),
     ("GET", "/api/agents/{agent_id}/usage"),
     ("GET", "/api/chat/services/waha/sessions"),
     ("GET", "/api/chat/services/twilio/numbers"),

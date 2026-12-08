@@ -983,6 +983,7 @@ async def test_a_schedule_whose_agent_no_longer_answers_its_owner_says_why(accou
         description="Reviews pull requests.",
         instructions="Review the pull request.",
         skills=[],
+        services=[],
         harness="claude",
         model="anthropic/claude-opus-4-7",
         is_private=True,

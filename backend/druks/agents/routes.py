@@ -29,6 +29,7 @@ from druks.harnesses.models import ProviderCatalog
 from druks.schedules.models import Schedule
 from druks.schedules.schemas import AgentScheduleListResponse, AgentScheduleResponse
 from druks.services.exceptions import ServiceNotConnectedError
+from druks.services.sign_ins import list_sign_ins
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/agents", tags=["agents"])
@@ -232,6 +233,18 @@ async def get_agent_billing(
         return await agent.get_billing(session)
     except HarnessError as error:
         raise ValidationError(str(error)) from error
+
+
+@router.get(
+    "/services",
+    response_model=list[schemas.AgentServiceResponse],
+    response_model_by_alias=True,
+)
+async def list_agent_services(
+    session: SessionDep, account: Account = Depends(current_session_account)
+) -> list[dict]:
+    """Each service and MCP server that an agent can list, with the caller's sign-in."""
+    return await list_sign_ins(session, account.id)
 
 
 @router.get(

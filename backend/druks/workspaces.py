@@ -1,6 +1,7 @@
 import functools
 import logging
 import subprocess
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, ClassVar
 from urllib.parse import urlsplit
 
@@ -146,6 +147,7 @@ class Workspace:
         account_id: str | None,
         *,
         skip_unauthenticated: bool = False,
+        services: Sequence[str] | None = None,
     ) -> tuple[tuple[McpServer, ...], list[SecretRef]]:
         """Return the MCP servers that a box of this workspace reaches, as the harness names
         them. Also return the secret refs of the box's entries, one for each bearer and
@@ -153,7 +155,9 @@ class Workspace:
         neither resolves nor delivers a registry entry of the same name. A registry server
         that cannot authenticate fails here, before the box exists. It does not fail when
         each account keys or connects it for itself, or when ``skip_unauthenticated`` leaves
-        it out."""
+        it out. ``services`` keeps only the registry servers that a saved agent lists, each
+        by the slug of the service that owns its host, or else by its own name. The
+        workspace's servers always stay."""
         workspace_servers = await cls.get_mcp_servers(subject)
         workspace_names = {server.name for server in workspace_servers}
         if len(workspace_names) != len(workspace_servers):
@@ -189,6 +193,11 @@ class Workspace:
         accesses = [access for access in accesses if access.is_enabled]
         if skip_unauthenticated:
             accesses = [access for access in accesses if access.has_token]
+        # ast-grep-ignore: rule-2 -- An empty list keeps no registry server; None keeps all.
+        if services is not None:
+            accesses = [
+                access for access in accesses if (access.service or access.name) in services
+            ]
         for access in accesses:
             name = access.name
             if name in workspace_names:

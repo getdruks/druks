@@ -55,7 +55,8 @@
 .agents-skill + .agents-skill { border-top: 1px solid var(--druks-color-border-default); }
 .agents-skill > svg { color: var(--druks-color-text-tertiary); }
 .agents-skill-text { display: grid; gap: 2px; min-width: 0; }
-.agents-skill-text code { font-size: 13px; overflow-wrap: anywhere; }
+.agents-skill-text code, .agents-skill-text strong, .agents-pick strong { font-size: 13px; overflow-wrap: anywhere; }
+.agents-skill-text strong, .agents-pick strong { font-weight: 500; }
 .agents-skill-text > span { overflow: hidden; color: var(--druks-color-text-tertiary); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
 .agents-skill-empty { margin: 0; padding: 14px 16px; border: 1px dashed var(--druks-color-border-default); border-radius: var(--druks-radius-control); color: var(--druks-color-text-tertiary); font-size: 13px; }
 /* The hidden legend is absolute. This keeps it inside the page's scroll. Outside it, the window scrolls and the shell slides up. */
@@ -186,6 +187,7 @@
 .agents-about .druks-description-list { grid-template-columns: minmax(0, 1fr); gap: 14px; }
 .agents-about dd { font-size: 14px; }
 .agents-about dd small { display: block; margin-top: 2px; color: var(--druks-color-text-tertiary); font-size: 12.5px; }
+.agents-services { display: grid; gap: 8px; margin: 0 0 8px; padding: 0; list-style: none; }
 .agents-about-note { margin: 0; color: var(--druks-color-text-secondary); font-size: 13px; line-height: 1.5; }
 .agents-handle { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 4px 4px 12px; border-radius: var(--druks-radius-control); background: var(--druks-color-surface-subtle); }
 .agents-handle code { overflow: hidden; color: var(--druks-color-text-primary); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }

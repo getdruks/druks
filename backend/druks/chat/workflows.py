@@ -13,12 +13,13 @@ from druks.harnesses.exceptions import ConnectError, HarnessError
 from druks.harnesses.models import ProviderCatalog
 from druks.harnesses.providers import OpenAiProvider
 from druks.harnesses.registry import get_harnesses
+from druks.services.sign_ins import list_sign_ins
 from druks.skills.models import Skill
 from druks.workflows import FatalError, Workflow
 
+from . import service
 from .app import Chat
 from .models import Conversation
-from .service import deliver, publish, write_model_message
 
 
 class RunTask(Workflow):
@@ -44,9 +45,10 @@ class RunTask(Workflow):
 
 class DraftAgent(Workflow):
     """Drafts an agent from the job that a person describes. Druks does not save the
-    draft. The draft names only enabled skills, and a harness, model and access that can
-    run. It keeps the given harness and model when they can run with the drafted access. A
-    choice that cannot run becomes the given one, or else the first that can."""
+    draft. The draft names only enabled skills, only services that an agent can list, and
+    a harness, model and access that can run. It keeps the given harness and model when
+    they can run with the drafted access. A choice that cannot run becomes the given one,
+    or else the first that can."""
 
     async def run(self, prompt: str, harness: str, model: str, is_private: bool) -> dict:
         session = db_session()
@@ -83,10 +85,15 @@ class DraftAgent(Workflow):
                 "in Settings → Providers."
             )
         skills = await Skill.list_enabled(session)
+        services = {
+            sign_in["name"]: sign_in["title"]
+            for sign_in in await list_sign_ins(session, self.account_id)
+        }
         draft = await Chat.draft_agent(
             prompt=prompt,
             choices=choices,
             skills=[{"name": skill.name, "description": skill.description} for skill in skills],
+            services=[{"name": name, "title": title} for name, title in services.items()],
         )
         preferences = [
             {"harness": harness, "model": model, "is_private": draft.is_private},
@@ -105,6 +112,7 @@ class DraftAgent(Workflow):
             "skills": await Agent.get_skills(
                 session, [name for name in draft.skills if name in enabled_names]
             ),
+            "services": [name for name in dict.fromkeys(draft.services) if name in services],
             **choice,
         }
 
@@ -128,9 +136,9 @@ async def wait_for_sign_in(
     while poll["is_waiting"]:
         await DBOS.sleep_async(interval)
         poll = await DBOS.run_step_async(options, poll_sign_in, account_id, flow_id)
-    await publish(onboarding_id, {"type": "messages"})
+    await service.publish(onboarding_id, {"type": "messages"})
     if poll["conversation_id"]:
-        await DBOS.start_workflow_async(deliver, poll["conversation_id"])
+        await DBOS.start_workflow_async(service.deliver, poll["conversation_id"])
 
 
 async def poll_sign_in(account_id: str, flow_id: str) -> dict:
@@ -156,6 +164,6 @@ async def poll_sign_in(account_id: str, flow_id: str) -> dict:
         if not account.is_default:
             await account.update_preferences(chat_subscription=OpenAiProvider.id)
         await connect_subscription(session, OpenAiProvider(), account, completed)
-        conversation_id = await write_model_message(session, account_id)
+        conversation_id = await service.write_model_message(session, account_id)
     await OpenAiProvider.end_sign_in(account_id)
     return {"is_waiting": False, "conversation_id": conversation_id}

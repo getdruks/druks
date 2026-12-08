@@ -1051,8 +1051,10 @@ the token.
 A workspace server owns its name. Druks does not deliver a registry
 server with the same name. `Workspace.get_all_mcp_servers(subject, account_id)`
 returns the harness shapes and the secret refs for every MCP server of a
-sandbox: the workspace's servers and the enabled registry servers. An instruction
-that declares `include_mcp=False` gets none of them.
+sandbox: the workspace's servers and the enabled registry servers. With
+`services=`, it returns only the registry servers that the list names. Druks
+passes the list of a saved agent. An instruction that declares
+`include_mcp=False` gets none of them.
 
 A workflow runs one command in a VM of its workspace with `exec`. The VM comes
 from the workflow's sandbox template and holds the workspace's secrets. The

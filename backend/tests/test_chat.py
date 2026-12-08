@@ -116,6 +116,7 @@ AGENT = {
     "description": "Reviews changes for security problems.",
     "instructions": "Answer as a security engineer.",
     "skills": [],
+    "services": [],
     "harness": "claude",
     "model": "anthropic/claude-opus-4-7",
     "is_private": True,
@@ -2007,10 +2008,17 @@ LINEAR = {
 
 
 @pytest.mark.parametrize(
-    "kind, expected", [(AccountKind.OPERATOR, [LINEAR]), (AccountKind.BOT, [])]
+    "kind, services, expected, ref_names",
+    [
+        (AccountKind.OPERATOR, None, [LINEAR], ["mcp_linear_header_0", "github"]),
+        (AccountKind.BOT, None, [], []),
+        # A saved agent reaches only the services that it lists.
+        (AccountKind.OPERATOR, ["github"], [], ["github"]),
+        (AccountKind.OPERATOR, ["linear"], [LINEAR], ["mcp_linear_header_0"]),
+    ],
 )
 async def test_only_the_operator_reaches_the_connected_mcp_servers_and_holds_their_sign_in(
-    druks_db, conversation, sandbox, monkeypatch, kind, expected
+    druks_db, conversation, sandbox, monkeypatch, kind, services, expected, ref_names
 ):
     await McpServer.create(
         druks_db,
@@ -2027,6 +2035,11 @@ async def test_only_the_operator_reaches_the_connected_mcp_servers_and_holds_the
         scopes=[],
         identity={"authority": "https://github.com", "subject": "1", "login": "octocat"},
     )
+    if services is not None:
+        conversation.agent = await Agent.create(
+            druks_db, owner=conversation.account, **{**AGENT, "services": services}
+        )
+        monkeypatch.setattr(Agent, "get_config", service.get_config)
     conversation.account.kind = kind
     starts = []
 
@@ -2045,13 +2058,14 @@ async def test_only_the_operator_reaches_the_connected_mcp_servers_and_holds_the
     await service.deliver_pending(druks_db, conversation)
 
     [refs] = [call.kwargs["secret_refs"] for call in service.get_sandbox.await_args_list]
-    assert [ref.name for ref in refs] == ["mcp_linear_header_0", "github"] * len(expected)
+    assert [ref.name for ref in refs] == ref_names
     assert [ref.key for ref in refs if ref.name == "github"] == [
         ("github", sign_in.id, (), "github.com")
-    ] * len(expected)
+    ] * ref_names.count("github")
     assert starts[0]["mcpServers"] == expected
     sign_ins = [
         {
+            "name": "linear",
             "title": "Linear",
             "host": "",
             "credential": Credential.HEADERS,
@@ -2059,6 +2073,7 @@ async def test_only_the_operator_reaches_the_connected_mcp_servers_and_holds_the
             "profile": {},
         },
         {
+            "name": "sentry",
             "title": "sentry",
             "host": "",
             "credential": Credential.GRANT,
@@ -2066,6 +2081,7 @@ async def test_only_the_operator_reaches_the_connected_mcp_servers_and_holds_the
             "profile": {},
         },
         {
+            "name": "github",
             "title": "Github",
             "host": "github.com",
             "credential": Credential.SERVICE_CONNECTION,
@@ -2073,9 +2089,11 @@ async def test_only_the_operator_reaches_the_connected_mcp_servers_and_holds_the
             "profile": {"login": "octocat"},
         },
     ]
-    assert [call.kwargs["sign_ins"] for call in service.get_agent.await_args_list] == [
-        sign_ins * len(expected)
-    ]
+    if kind == AccountKind.BOT:
+        sign_ins = []
+    elif services is not None:
+        sign_ins = [sign_in for sign_in in sign_ins if sign_in["name"] in services]
+    assert [call.kwargs["sign_ins"] for call in service.get_agent.await_args_list] == [sign_ins]
 
 
 @pytest.mark.parametrize(

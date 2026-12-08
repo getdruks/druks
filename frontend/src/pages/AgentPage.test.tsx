@@ -12,7 +12,7 @@ const admin: Account = { id: 'admin', username: 'Sam Lee', role: 'admin', isDefa
 const member: Account = { id: 'member', username: 'Mei Chen', role: 'member', isDefault: false }
 const agent: AgentListEntry = {
   id: 'agent-1', name: 'Security engineer', description: 'Reviews pull requests and dependencies for vulnerabilities',
-  instructions: 'Read the diff.\nName each risk.', skills: ['code-quality'], harness: 'claude', model: 'anthropic/opus',
+  instructions: 'Read the diff.\nName each risk.', skills: ['code-quality'], services: ['github', 'linear'], harness: 'claude', model: 'anthropic/opus',
   isPrivate: false, ownerId: admin.id, channelId: 'C1', picture: null, owner: admin, modelLabel: 'Claude Opus 4.5',
   activity: { runs: 14, costUsd: 6.1, people: 5, lastAskAt: '2026-11-20T10:00:00Z' }, channelName: 'security',
   billing: { method: 'api_key', providerLabel: 'Anthropic', account: null },
@@ -43,6 +43,10 @@ beforeEach(() => {
   vi.spyOn(api, 'agentSchedules').mockResolvedValue([schedule])
   vi.spyOn(api, 'agentRuns').mockResolvedValue({ runs: [], nextCursor: null })
   vi.spyOn(api, 'agentWaiting').mockResolvedValue([])
+  vi.spyOn(api, 'agentServices').mockResolvedValue([
+    { name: 'github', title: 'GitHub', credential: 'service_connection', connected: true, profile: { login: 'samlee' } },
+    { name: 'linear', title: 'Linear', credential: 'grant', connected: false, profile: {} },
+  ])
   vi.spyOn(api, 'agentUsage').mockResolvedValue({ runs: { running: 0, waiting: 0, waitingForYou: 0 }, conversations: [], schedules: [], channelId: null, channelName: null })
 })
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
@@ -76,6 +80,8 @@ describe('AgentPage', () => {
     expect(await screen.findByText('Claude Opus 4.5')).toBeTruthy()
     expect(screen.getByText('in Claude Code · paid with the shared Anthropic API key')).toBeTruthy()
     expect(screen.getByText('code-quality')).toBeTruthy()
+    expect((await screen.findByText('Your sign-in: samlee')).closest('li')).toHaveProperty('textContent', 'GitHubYour sign-in: samlee')
+    expect(screen.getByText('Connect yours in Settings → MCP servers').closest('li')).toHaveProperty('textContent', 'LinearConnect yours in Settings → MCP servers')
     expect(screen.getByText('Sam Lee (you)')).toBeTruthy()
     expect(screen.getByText('$6.10')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'More' }))

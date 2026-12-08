@@ -269,8 +269,11 @@ The new conversation page also lists the installed apps.
 
 An agent can answer a conversation instead of the Bot. Select **New agent** on
 the **Agents** page. New agent and Edit use the same editor. Give it a name,
-a picture, a description, markdown instructions, and skills. The agent reads its
+a picture, a description, markdown instructions, skills, and services. The agent reads its
 name and its description before its instructions, in every chat and every task.
+**Services** lists the services and MCP servers that the agent reaches. The agent
+reaches no other. A new agent lists none. Each row shows your own sign-in at that
+service.
 The model picker groups models by the harness that runs them and shows why a model
 cannot run.
 Choose **Only you** for a private agent or **Everyone** for a public agent.
@@ -280,7 +283,7 @@ and **Discard** on Edit clear it. A change to the saved agent also clears an old
 
 **Describe the job** fills the form from a description. The example buttons fill
 that box on New agent and from the empty Agents list. **Fill in the form** proposes
-a name, description, instructions, enabled skills, model, and access. It changes no
+a name, description, instructions, enabled skills, services, model, and access. It changes no
 owner, picture, or Slack channel. The badge marks the drafted form.
 The draft says who the agent is and how it works. It does not include a task or a
 time for a task. Give the agent a task in a chat, or ask it there for a
@@ -305,7 +308,7 @@ Only **Create agent** or **Save changes** saves the form, with the usual validat
 ### Try the draft
 
 **Try it** beside New agent and Edit runs a real chat with the form's current
-instructions, skills, model, and access. It saves no change to the agent.
+instructions, skills, services, model, and access. It saves no change to the agent.
 Druks keeps the form as a draft agent. No list of agents shows a draft.
 It runs as you, in a sandbox for you and this draft, apart from your other chats.
 The panel says who pays and shows the cost of its chat turns as they run.
@@ -345,7 +348,7 @@ page shows that the agent was deleted. Its messages and files are no longer avai
 The Slack channel and agent name become free. There is no restore or hard delete.
 
 **Duplicate**, on the list and the agent page, opens New agent with `Copy of` before
-the name. It copies the description, instructions, skills, harness, and model.
+the name. It copies the description, instructions, skills, services, harness, and model.
 The copy belongs to you, uses **Only you**, and has no picture or Slack channel.
 The model picker explains when that model cannot run for Only you.
 **Copy an existing agent** on New agent uses the same fields as Duplicate.
@@ -382,7 +385,8 @@ Slack channel that Save removes, and who pays after the change. Save removes tha
 channel and stops the schedules of accounts other than the owner. The owner or an
 admin can make this change. The conversations stay.
 Each turn adds the agent's instructions to the Chat prompt. The turn runs on
-the agent's harness and model, with the tool sign-ins of the person who asks.
+the agent's harness and model. Its sandbox holds the sign-ins of the person who
+asks, and only at the services that the agent lists.
 Druks saves an agent only on a harness that Chat runs on: Claude, Codex, or
 OpenCode. A turn reads the agent when it starts. An edit to the agent
 reaches the next turn.
@@ -415,7 +419,8 @@ A scheduled run keeps the schedule's id after the schedule stops. **Show more**
 loads older runs on this page.
 
 The page also shows [schedules](#schedules), folded agent instructions, a Slack
-handle to copy, and Setup with the model, who pays, the skills, and the owner. **Show all**
+handle to copy, and Setup with the model, who pays, the skills, the services, and the
+owner. Each service shows your own sign-in there, or where you connect it. **Show all**
 opens the full instructions. A failed run or schedule read leaves the rest
 of the page available and offers a retry. A failed refresh of the agent keeps
 the page and offers a retry. The page closes when the agent no longer exists.
@@ -707,6 +712,9 @@ its own hooks directory, as husky sets, gets no such line. Without a sign-in the
 sandbox has no access to that service: see
 [GitHub](#github). The agent's prompt names each MCP server and sign-in it holds,
 and tells it where you connect a missing one. A Bot's sandbox never holds a sign-in.
+The Bot of an operator reaches all of these. A saved agent reaches only the MCP
+servers and the sign-ins at the services that it lists. A server that it does not
+list never stops its turn or its task.
 A build still acts as the App: see [GitHub](configuration.md#github).
 
 The agent can change Druks through those tools. Chat has no permission dialog
@@ -964,7 +972,10 @@ on the run page with its cost.
 
 In the sandbox, the conversation's agent does the
 task with its instructions and its model, on its billing, and with only its
-picked skills. In a chat without an agent, the call uses the model that Settings gives the
+picked skills and its listed services. The sandbox holds the sign-ins of the person
+that the run belongs to: the person in the chat, or the person who made the schedule.
+The task's prompt names each listed service and says whether that person connected it.
+In a chat without an agent, the call uses the model that Settings gives the
 `chat.run_task` instruction, and every enabled skill. The run
 belongs to the person in the chat and reports the task with its answer, or its
 failure, to the conversation. When the agent could not do the task, it gives the

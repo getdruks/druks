@@ -15,7 +15,7 @@ import { AgentEditorPage } from './AgentEditorPage'
 const admin: Account = { id: 'admin', username: 'admin@example.com', isDefault: true, role: 'admin' }
 const member: Account = { id: 'member', username: 'member@example.com', isDefault: false, role: 'member' }
 const other: Account = { id: 'other', username: 'ana@example.com', isDefault: false, role: 'member' }
-const agent: AgentListEntry = { id: 'agent-1', name: 'Reviewer', description: 'Reviews code', instructions: 'Be brief.', skills: ['review'], harness: 'claude', model: 'anthropic/opus', isPrivate: false, ownerId: member.id, channelId: 'C1', picture: null, owner: member, modelLabel: 'Claude Opus', activity: { runs: 0, costUsd: 0, people: 0, lastAskAt: null }, billing: null, channelName: 'security' }
+const agent: AgentListEntry = { id: 'agent-1', name: 'Reviewer', description: 'Reviews code', instructions: 'Be brief.', skills: ['review'], services: [], harness: 'claude', model: 'anthropic/opus', isPrivate: false, ownerId: member.id, channelId: 'C1', picture: null, owner: member, modelLabel: 'Claude Opus', activity: { runs: 0, costUsd: 0, people: 0, lastAskAt: null }, billing: null, channelName: 'security' }
 const picture = { id: 'picture', name: 'face.png', contentType: 'image/png', size: 3, url: '/api/files/picture' }
 const settings = { updatedAt: '', defaultHarness: 'claude', defaultModel: 'anthropic/opus', defaultBilling: 'subscription' as const, defaultEffort: 'high', fastMode: false, includeApps: false, defaultTimeout: 3600 }
 
@@ -39,6 +39,10 @@ beforeEach(() => {
     { name: 'testing', description: 'Test code', enabled: true, updatedAt: '' },
     { name: 'deploy', description: 'Deploy code', enabled: false, updatedAt: '' },
   ] }])
+  vi.spyOn(api, 'agentServices').mockResolvedValue([
+    { name: 'github', title: 'GitHub', credential: 'service_connection', connected: true, profile: { login: 'samlee' } },
+    { name: 'linear', title: 'Linear', credential: 'grant', connected: false, profile: {} },
+  ])
   vi.spyOn(api, 'harnesses').mockResolvedValue([
     { name: 'claude', provider: 'anthropic', billingOptions: ['api_key', 'subscription'], hasChat: true },
     { name: 'codex', provider: 'openai', billingOptions: ['api_key', 'subscription'], hasChat: true },
@@ -75,7 +79,7 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 it('fills the form from a description, keeps a browser draft, and saves only on Create', async () => {
   const proposal = {
     name: 'Researcher', description: '<img src=x onerror=alert(1)>', instructions: '<script>alert(1)</script>',
-    skills: ['testing'], harness: 'claude', model: 'anthropic/opus', isPrivate: false,
+    skills: ['testing'], services: ['github'], harness: 'claude', model: 'anthropic/opus', isPrivate: false,
     ownerId: other.id, channelId: 'C2', picture,
   }
   const draft = vi.spyOn(api, 'agentFromPrompt').mockResolvedValue(proposal)
@@ -90,6 +94,7 @@ it('fills the form from a description, keeps a browser draft, and saves only on 
   expect(screen.getByLabelText('Description')).toHaveProperty('value', proposal.description)
   expect(screen.getByRole('radio', { name: /^Everyone/ })).toHaveProperty('checked', true)
   expect(screen.getByText('testing', { selector: 'code' })).toBeTruthy()
+  expect(screen.getByText('GitHub', { selector: 'strong' }).closest('li')).toHaveProperty('textContent', 'GitHubYour sign-in: samlee')
   expect(document.querySelector('script, img')).toBeNull()
   expect(create).not.toHaveBeenCalled()
   first.unmount()
@@ -102,7 +107,7 @@ it('fills the form from a description, keeps a browser draft, and saves only on 
   fireEvent.click(screen.getByRole('button', { name: 'Create agent' }))
   await waitFor(() => expect(create).toHaveBeenCalledWith({
     name: proposal.name, description: proposal.description, instructions: proposal.instructions,
-    skills: proposal.skills, harness: proposal.harness, model: proposal.model, isPrivate: false,
+    skills: proposal.skills, services: proposal.services, harness: proposal.harness, model: proposal.model, isPrivate: false,
     picture: null, channelId: null,
   }))
   expect(localStorage.length).toBe(0)

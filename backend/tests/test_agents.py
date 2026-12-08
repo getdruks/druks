@@ -17,6 +17,7 @@ AGENT = {
     "description": "Reviews changes for security problems.",
     "instructions": "Read the diff. Name each risk.",
     "skills": [],
+    "services": [],
     "harness": "claude",
     "model": "anthropic/claude-opus-4-7",
     "isPrivate": False,

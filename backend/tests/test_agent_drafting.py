@@ -18,6 +18,7 @@ DRAFT = {
     "description": "Reviews pull requests.",
     "instructions": "Read the changes. Name each risk.",
     "skills": ["review"],
+    "services": [],
     "harness": "claude",
     "model": "anthropic/claude-opus-4-7",
 }
@@ -68,9 +69,19 @@ async def draft_run(druks_db, monkeypatch, tmp_path):
     "proposed,form,expected",
     [
         (
-            {**DRAFT, "skills": ["review", "invented", "disabled"], "model": "anthropic/made-up"},
+            {
+                **DRAFT,
+                "skills": ["review", "invented", "disabled"],
+                "services": ["github", "invented"],
+                "model": "anthropic/made-up",
+            },
             {"harness": "claude", "model": "anthropic/claude-sonnet-4-6", "is_private": True},
-            {**DRAFT, "model": "anthropic/claude-sonnet-4-6", "is_private": False},
+            {
+                **DRAFT,
+                "services": ["github"],
+                "model": "anthropic/claude-sonnet-4-6",
+                "is_private": False,
+            },
         ),
         (
             DRAFT,
@@ -85,7 +96,9 @@ async def draft_run(druks_db, monkeypatch, tmp_path):
     ],
     ids=["form-choice", "form-model-over-draft-model", "first-choice"],
 )
-async def test_draft_keeps_enabled_skills_and_runnable_choices(draft_run, proposed, form, expected):
+async def test_draft_keeps_enabled_skills_known_services_and_runnable_choices(
+    draft_run, proposed, form, expected
+):
     workflow, model = draft_run
     model.return_value = AgentDraftOutput(**proposed, is_private=False)
 

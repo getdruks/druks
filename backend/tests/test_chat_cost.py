@@ -46,6 +46,7 @@ async def test_turns_keep_their_cost_and_increase_the_agents_weekly_cost(druks_d
         description="Finds facts.",
         instructions="Find the facts.",
         skills=[],
+        services=[],
         harness="codex",
         model="openai/gpt-5-mini",
         owner_id=person.id,

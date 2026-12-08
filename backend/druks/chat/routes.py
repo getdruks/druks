@@ -575,9 +575,9 @@ async def run_task(
     ],
 ) -> str:
     """Start a run that does a task in a fresh box, and return its run id. As a saved
-    agent, you do the task there with your instructions, your model, and your skills. The
-    run reports the task and its answer to this chat. Use it to schedule a task that none
-    of your other tools does. Use it also when the person asks for a task to run on its
+    agent, you do the task there with your instructions, your model, your skills, and your
+    services. The run reports the task and its answer to this chat. Use it to schedule a task
+    that none of your other tools does. Use it also when the person asks for a task to run on its
     own. Do other work yourself."""
     if not current_conversation_id.get():
         raise HTTPException(422, "This call comes from no chat. Start a task from a chat.")
