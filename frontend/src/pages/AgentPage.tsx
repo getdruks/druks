@@ -11,7 +11,7 @@ import { Menu } from '../components/Menu'
 import { Markdown } from '../components/Markdown'
 import { Page } from '../components/Page'
 import { RelTime } from '../components/RelTime'
-import { canEditAgent, canTalkToAgent } from '../lib/agents'
+import { canEditAgent, canTalkToAgent, serviceSignIn } from '../lib/agents'
 import { scheduleCadence } from '../lib/cron'
 import { absTimeCompact, calendarDaysSince, clockTime, initials, money, timeAway } from '../lib/format'
 import { harnessLabel, payerLabel } from '../lib/harnessDisplay'
@@ -43,6 +43,7 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
   const agentQuery = useQuery({ queryKey: ['agents', id], queryFn: () => api.agent(id), refetchInterval: 30_000 })
   const enabled = agentQuery.isSuccess
   const schedulesQuery = useQuery({ queryKey: ['agentSchedules', id], queryFn: () => api.agentSchedules(id), enabled, refetchInterval: 30_000 })
+  const servicesQuery = useQuery({ queryKey: ['agentServices'], queryFn: api.agentServices, enabled })
   const waitingQuery = useQuery({ queryKey: ['agentWaiting', id], queryFn: () => api.agentWaiting(id), enabled, refetchInterval: 30_000 })
   const runsQuery = useInfiniteQuery({
     queryKey: ['agentRuns', id],
@@ -225,6 +226,13 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
         <dl className="druks-description-list">
           <div className="druks-description-list__item"><dt>Runs on</dt><dd>{agent.modelLabel}<small>in {harnessLabel(agent.harness)}{agent.billing && ` · paid with ${payerLabel(agent.billing, account.id)}`}</small>{!agent.billing && <small>Could not read who pays.</small>}</dd></div>
           <div className="druks-description-list__item"><dt>Skills</dt><dd><span className="agents-chips">{agent.skills.map((skill) => <span className="druks-badge druks-badge--tinted" key={skill}><code>{skill}</code></span>)}</span>{agent.skills.length === 0 && 'No skills'}</dd></div>
+          <div className="druks-description-list__item"><dt>Services</dt><dd>{agent.services.length === 0 ? 'No services' : <>
+            <ul className="agents-services">{agent.services.map((name) => {
+              const service = servicesQuery.data?.find((entry) => entry.name === name)
+              return <li key={name}>{service?.title ?? name}{servicesQuery.isSuccess && <small>{serviceSignIn(service)}</small>}</li>
+            })}</ul>
+            <small>When you ask it, it acts with your sign-in at these services, and at no other.</small>
+          </>}</dd></div>
           <div className="druks-description-list__item"><dt>Owner</dt><dd><span className="agents-person"><span className="druks-avatar druks-avatar--small" aria-hidden="true">{initials(agent.owner.username)}</span><span>{agent.owner.username}{agent.ownerId === account.id && ' (you)'}</span></span></dd></div>
         </dl>
         {!canEdit && <p className="agents-about-note">Only {agent.owner.username} and the admins can change it. Duplicate it to make your own version.</p>}

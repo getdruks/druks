@@ -414,7 +414,7 @@ async def test_the_workflow_that_waits_stores_only_an_approved_plan(
     sleep, publish, start = AsyncMock(), AsyncMock(), AsyncMock()
     monkeypatch.setattr(workflows, "poll_sign_in", record_poll)
     monkeypatch.setattr(DBOS, "sleep_async", sleep)
-    monkeypatch.setattr(workflows, "publish", publish)
+    monkeypatch.setattr(workflows.service, "publish", publish)
     monkeypatch.setattr(DBOS, "start_workflow_async", start)
     with monkeypatch.context() as clock:
         if ending == "deadline":

@@ -39,7 +39,7 @@ export function AgentPreview({ agent, draft, account, previewAgentId, previewSto
           : conversation.error?.message || (!draft.model ? 'Choose a model to try it.' : billingError || (!billing ? 'Checking who pays…' : ''))
   const values = {
     name: draft.name, description: draft.description, instructions: draft.instructions,
-    skills: draft.skills, harness: draft.harness, model: draft.model,
+    skills: draft.skills, services: draft.services, harness: draft.harness, model: draft.model,
     isPrivate: draft.isPrivate, ownerId: draft.ownerId,
   }
   const paidWith = billing && canTalk && !conversation.isLoading && !conversation.isError && !disabled ? payerLabel(billing, account.id) : ''

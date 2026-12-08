@@ -22,6 +22,7 @@ class AgentDraft(BaseModel):
     description: str
     instructions: str
     skills: list[str]
+    services: list[str]
     harness: str
     model: str
     is_private: bool = Field(alias="isPrivate")
@@ -32,6 +33,7 @@ class AgentRequest(BaseModel):
     description: str
     instructions: str
     skills: list[str]
+    services: list[str]
     harness: str
     model: str
     is_private: bool = Field(alias="isPrivate")
@@ -58,6 +60,7 @@ class AgentResponse(Schema):
     description: str
     instructions: str
     skills: list[str]
+    services: list[str]
     harness: str
     model: str
     owner_id: str
@@ -144,6 +147,15 @@ class AgentAskResponse(Schema):
 class RunPageResponse(Schema):
     runs: list[Annotated[AgentRunResponse | AgentAskResponse, Field(discriminator="type")]]
     next_cursor: str | None
+
+
+class AgentServiceResponse(Schema):
+    # A service or MCP server that an agent can list, with the reader's own sign-in.
+    name: str
+    title: str
+    credential: str
+    connected: bool
+    profile: dict[str, object]
 
 
 class AgentChannelResponse(Schema):

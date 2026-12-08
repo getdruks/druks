@@ -28,6 +28,7 @@ async def page_agent(druks_db):
         description="Reviews code",
         instructions="Read the diff.",
         skills=[],
+        services=[],
         harness="claude",
         model="anthropic/claude-opus-4-7",
         owner_id=owner.id,

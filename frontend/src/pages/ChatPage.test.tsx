@@ -37,7 +37,7 @@ const teammate: Account = { id: 'teammate', username: 'teammate@example.com', is
 const identity: Identity = { authMode: 'none', account: admin, onboardingConversationId: null, onboardingStepsDone: null, onboardedAt: null }
 const reviewer: AgentListEntry = {
   id: 'agent-1', name: 'Reviewer', description: 'Reviews pull requests', instructions: 'Be brief.',
-  skills: [], harness: 'claude', model: 'claude-opus', isPrivate: true, ownerId: 'admin', channelId: null, picture: null,
+  skills: [], services: [], harness: 'claude', model: 'claude-opus', isPrivate: true, ownerId: 'admin', channelId: null, picture: null,
   owner: admin, modelLabel: 'Claude Opus', activity: { runs: 0, costUsd: 0, people: 0, lastAskAt: null }, billing: null, channelName: null,
 }
 

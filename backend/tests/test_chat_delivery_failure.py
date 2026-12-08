@@ -79,6 +79,7 @@ AGENT = {
     "description": "Reviews changes for security problems.",
     "instructions": "Answer as a security engineer.",
     "skills": [],
+    "services": [],
     "harness": "claude",
     "model": "anthropic/claude-opus-4-7",
 }

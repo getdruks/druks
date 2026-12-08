@@ -48,6 +48,7 @@ from druks.accounts.context import (
     current_conversation_id,
     current_schedule_id,
 )
+from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.agents.models import Agent
 from druks.apps.loader import resolve_app
@@ -123,7 +124,7 @@ from druks.notifications.constants import RUN_FAILED_MESSAGE, STATUS_REASON
 from druks.notifications.models import Notification
 from druks.notifications.outbox import queue_status_send, send_notification
 from druks.notifications.services import create_park_notification, get_run_card
-from druks.prompts.resolver import get_template
+from druks.prompts.resolver import get_template, render_prompt
 from druks.registry import get_app, get_app_by_module, get_app_name, get_instruction
 from druks.sandbox import gate as sandbox_gate
 from druks.sandbox.client import provisioning_key, sandbox_client
@@ -135,6 +136,7 @@ from druks.sandbox.rigs import AgentRig
 from druks.sandbox.templates import get_template_id
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
+from druks.services.sign_ins import list_connections, list_sign_ins
 from druks.settings import get_settings
 from druks.signals import publish
 from druks.skills.models import Skill
@@ -2094,7 +2096,7 @@ class Instruction:
 
         ``contract`` overrides the output contract for this call, including schema
         generation and validation. ``agent_id`` runs the call as that saved agent: with
-        its prompt, its model, its billing, and only its skills."""
+        its prompt, its model, its billing, and only its skills and its services."""
         if not self.id:
             # A loose instruction belongs to no App. Its settings, its registry entry and the
             # record of its call then all key on nothing.
@@ -2351,12 +2353,29 @@ class Instruction:
                 subject = await workflow.subject
                 workspace_class = workflow.workspace_class
                 workspace = workspace_class(subject)
+                agent = await Agent.get(session, id=agent_id) if agent_id else None
                 mcp_servers = ()
                 mcp_secret_refs = []
                 if self.include_mcp:
                     mcp_servers, mcp_secret_refs = await workspace_class.get_all_mcp_servers(
-                        session, subject=subject, account_id=workflow.account_id
+                        session,
+                        subject=subject,
+                        account_id=workflow.account_id,
+                        # A saved agent reaches only the services that it lists.
+                        services=agent.services if agent else None,
                     )
+                agent_prompt = ""
+                connections = []
+                if agent:
+                    agent_prompt = agent.prompt
+                    account = await session.get(Account, workflow.account_id)
+                    # Only an operator holds sign-ins of their own.
+                    if account.kind == AccountKind.OPERATOR:
+                        connections = await list_connections(session, account.id, agent.services)
+                        sign_ins = await list_sign_ins(session, account.id, agent.services)
+                        if sign_ins:
+                            facts = await render_prompt("chat/_sign_ins.md", sign_ins=sign_ins)
+                            agent_prompt = f"{agent_prompt}\n\n{facts.rstrip()}"
                 if lent_browser:
                     server, secret = lent_browser
                     mcp_servers = (*mcp_servers, server)
@@ -2383,6 +2402,14 @@ class Instruction:
                 refs = [
                     *config.secret_refs,
                     *service_refs,
+                    *(
+                        SecretRef(
+                            name=connection.service.slug,
+                            secret_id=connection.id,
+                            host=connection.service.host,
+                        )
+                        for connection in connections
+                    ),
                     *(await workspace_class.get_secret_refs(subject)),
                     *mcp_secret_refs,
                 ]
@@ -2407,10 +2434,7 @@ class Instruction:
                     effort=config.effort,
                     continued_session=continued_session,
                 )
-                agent_prompt = ""
-                if agent_id:
-                    agent = await Agent.get(session, id=agent_id)
-                    agent_prompt = agent.prompt
+                if agent:
                     # An agent with no skills gets none, not the whole catalog.
                     skills = await agent.list_enabled_skills(session)
                 else:
@@ -2490,6 +2514,8 @@ class Instruction:
                     )
                 else:
                     await runner.prepare()
+                    for connection in connections:
+                        await connection.service.prepare_sandbox(runner.host, connection)
                     await set_run_phase("agent_running")
                     await AgentCall.start(
                         engine,

@@ -102,6 +102,7 @@ AGENT = {
     "description": "Does the work it is given.",
     "instructions": "Do the work you are given.",
     "skills": [],
+    "services": [],
     "harness": "claude",
     "model": "anthropic/claude-opus-4-7",
     "is_private": False,

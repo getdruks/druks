@@ -26,13 +26,14 @@ from druks.harnesses.providers import provider_label
 from druks.harnesses.registry import get_harnesses
 from druks.models import Model
 from druks.schedules.models import Schedule
+from druks.services.sign_ins import list_sign_ins
 from druks.settings import get_settings
 from druks.skills.models import Skill
 from druks.user_settings.models import InstallationSettings
 
 
 class Agent(Model, Uuid7Pk, SoftDelete):
-    """An agent a person saves with its own instructions, skills, harness and model.
+    """An agent a person saves with its own instructions, skills, services, harness and model.
     Its owner can use it. Everyone can use it when it is public. A draft is the form of
     the agent editor, kept so that Try it can run it before a save."""
 
@@ -49,6 +50,12 @@ class Agent(Model, Uuid7Pk, SoftDelete):
     description: Mapped[str]
     instructions: Mapped[str]
     skills: Mapped[list[str]] = mapped_column(JSONB)
+    # The services and MCP servers that a box of the agent reaches, by the name that
+    # ``list_sign_ins`` gives each one. The box holds the sign-ins of the person that
+    # the agent works for.
+    services: Mapped[list[str]] = mapped_column(
+        JSONB, default=list, server_default=text("'[]'::jsonb")
+    )
     harness: Mapped[str]
     model: Mapped[str]
     owner_id: Mapped[str] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"))
@@ -150,6 +157,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         description: str,
         instructions: str,
         skills: list[str],
+        services: list[str],
         harness: str,
         model: str,
         is_private: bool,
@@ -164,6 +172,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             description=description,
             instructions=instructions,
             skills=await cls.get_skills(session, skills),
+            services=await cls.get_services(session, owner.id, services),
             harness=harness,
             model=model,
             owner_id=owner.id,
@@ -185,6 +194,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         description: str,
         instructions: str,
         skills: list[str],
+        services: list[str],
         harness: str,
         model: str,
         is_private: bool,
@@ -216,6 +226,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         self.description = description
         self.instructions = instructions
         self.skills = await self.get_skills(session, skills)
+        self.services = await self.get_services(session, editor.id, services)
         self.harness = harness
         self.model = model
         self.is_private = is_private
@@ -268,6 +279,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         description: str,
         instructions: str,
         skills: list[str],
+        services: list[str],
         harness: str,
         model: str,
         is_private: bool,
@@ -276,7 +288,8 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         conversation that runs it. ``agent_id`` names the published agent that the form
         edits, or the draft of a new agent after its first save. ``start_over`` puts an
         empty conversation in the preview's place. The draft must be able to run before
-        it answers a message. Only a start over takes a harness or a skill that cannot run."""
+        it answers a message. Only a start over takes a harness or a skill that cannot run,
+        or a service that no agent can use."""
         published = None
         conversation = None
         if agent_id:
@@ -318,6 +331,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         draft.description = description
         draft.instructions = instructions
         draft.skills = skills
+        draft.services = services
         draft.harness = harness
         draft.model = model
         draft.is_private = is_private
@@ -326,6 +340,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         if not start_over:
             await cls.check_harness(session, harness, model, is_private)
             draft.skills = await cls.get_skills(session, skills)
+            draft.services = await cls.get_services(session, editor.id, services)
         session.add(draft)
         await session.flush()
         if start_over and conversation:
@@ -636,6 +651,19 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             if name not in enabled:
                 raise ValidationError(
                     f"Skill {name!r} is not enabled. Enable it in Settings → Skills."
+                )
+        return list(dict.fromkeys(names))
+
+    @staticmethod
+    async def get_services(session: AsyncSession, account_id: str, names: list[str]) -> list[str]:
+        """The names, each one time. An agent lists only what ``list_sign_ins`` names: a
+        service with a sign-in, or an enabled MCP server."""
+        known = {sign_in["name"] for sign_in in await list_sign_ins(session, account_id)}
+        for name in names:
+            if name not in known:
+                raise ValidationError(
+                    f"An agent cannot list {name!r}. It is not a service with a sign-in or "
+                    "an enabled MCP server. Remove it from the agent's services."
                 )
         return list(dict.fromkeys(names))
 

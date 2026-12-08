@@ -30,8 +30,7 @@ from druks.harnesses.config import AgentConfig, get_agent_execution, get_config,
 from druks.harnesses.exceptions import AgentConfigError, HarnessNotConnectedError, Retry
 from druks.harnesses.registry import get_harness, get_harnesses
 from druks.locks import lock
-from druks.mcp import models as mcp_models
-from druks.mcp.enums import AllowedTools, Credential, Toolkit
+from druks.mcp.enums import AllowedTools, Toolkit
 from druks.mcp.helpers import get_bearer_token_env_var
 from druks.mcp.inbound import get_druks_account_token, get_druks_mcp_server
 from druks.mcp.server import get_tool_name
@@ -49,10 +48,8 @@ from druks.sandbox.host import Host
 from druks.sandbox.layout import get_remote_home, get_work_root
 from druks.sandbox.models import SandboxIdentity, SecretRef
 from druks.sandbox.templates import get_template_id
-from druks.secrets.datastructures import Audience
-from druks.secrets.models import VaultSecret
-from druks.services import Connection
 from druks.services.exceptions import ServiceNotConnectedError
+from druks.services.sign_ins import list_connections, list_sign_ins
 from druks.settings import get_settings
 from druks.user_settings.models import InstallationSettings
 from druks.workspaces import Workspace
@@ -207,38 +204,6 @@ def _get_bot(conversation: Conversation) -> Bot:
     if conversation.connection:
         app = conversation.connection.identity.get("app", app)
     return get_app(app).bot
-
-
-async def list_sign_ins(session: AsyncSession, account_id: str) -> list[dict]:
-    """What an operator's agent reaches, as prompt facts: each enabled MCP server and
-    each service whose sign-in rides into the sandbox."""
-    sign_ins = {}
-    for access in await mcp_models.McpServer.list_access(session, account_id):
-        if access.is_enabled:
-            if access.service:
-                title = service_registry.get(access.service).title
-            else:
-                title = access.name
-            sign_ins[access.service or access.name] = {
-                "title": title,
-                "host": "",
-                "credential": access.credential,
-                "connected": access.has_token,
-                "profile": {},
-            }
-    for service in service_registry.all():
-        if service.host and service.Authentication.has_sign_in():
-            rows = await VaultSecret.list_account_connections(
-                session, Audience.service(service.slug), account_id
-            )
-            sign_ins[service.slug] = {
-                "title": service.title,
-                "host": service.host,
-                "credential": Credential.SERVICE_CONNECTION,
-                "connected": bool(rows),
-                "profile": service.get_profile(rows[0].identity) if rows else {},
-            }
-    return list(sign_ins.values())
 
 
 async def release_sandbox(session: AsyncSession, account_id: str, *, scoped_to: str) -> None:
@@ -468,26 +433,31 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
             # A bot serves outside people, so only the operator reaches the enabled MCP
             # servers and holds their own sign-ins.
             mcp_servers, secret_refs, connections, sign_ins = (), [], [], []
-            if conversation.account.kind == AccountKind.OPERATOR:
-                # A server the operator has not connected must not stop the chat.
-                mcp_servers, secret_refs = await Workspace.get_all_mcp_servers(
-                    session, None, conversation.account_id, skip_unauthenticated=True
-                )
-                for service in service_registry.all():
-                    if service.host and service.Authentication.has_sign_in():
-                        sign_in_rows = await VaultSecret.list_account_connections(
-                            session, Audience.service(service.slug), conversation.account_id
-                        )
-                        # A sandbox has one variable per service, so it holds one sign-in.
-                        for row in sign_in_rows[:1]:
-                            secret_refs.append(
-                                SecretRef(name=service.slug, secret_id=row.id, host=service.host)
-                            )
-                            connections.append(Connection(service, row))
-                sign_ins = await list_sign_ins(session, conversation.account_id)
+            # A saved agent reaches only the services that it lists. The Bot reaches all.
+            services = None
             if conversation.agent:
                 # One delivery sends several turns, and each turn reads the agent again.
                 await session.refresh(conversation.agent)
+                services = conversation.agent.services
+            if conversation.account.kind == AccountKind.OPERATOR:
+                # A server the operator has not connected must not stop the chat.
+                mcp_servers, secret_refs = await Workspace.get_all_mcp_servers(
+                    session,
+                    None,
+                    conversation.account_id,
+                    skip_unauthenticated=True,
+                    services=services,
+                )
+                connections = await list_connections(session, conversation.account_id, services)
+                secret_refs.extend(
+                    SecretRef(
+                        name=connection.service.slug,
+                        secret_id=connection.id,
+                        host=connection.service.host,
+                    )
+                    for connection in connections
+                )
+                sign_ins = await list_sign_ins(session, conversation.account_id, services)
             bot_id, prompt, tools = await get_agent(session, conversation, sign_ins=sign_ins)
             # The agent can change owner or turn private after the conversation began.
             if conversation.agent and not conversation.account.can_talk_to(conversation.agent):

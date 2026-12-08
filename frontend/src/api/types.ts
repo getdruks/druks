@@ -702,6 +702,8 @@ export interface AgentInput {
   description: string
   instructions: string
   skills: string[]
+  // The services and MCP servers that the agent reaches, each by its name.
+  services: string[]
   harness: string
   model: string
   isPrivate: boolean
@@ -715,6 +717,15 @@ export interface AgentBilling {
   method: Billing
   providerLabel: string
   account: Account | null
+}
+
+// A service or MCP server that an agent can list, with the reader's own sign-in.
+export interface AgentService {
+  name: string
+  title: string
+  credential: string
+  connected: boolean
+  profile: Record<string, unknown>
 }
 
 export interface AgentChannel {

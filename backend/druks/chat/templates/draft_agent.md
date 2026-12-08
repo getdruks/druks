@@ -11,6 +11,9 @@ editor with your draft. The person checks it before they save it. Do not do the 
 - When an item of a numbered list has items of its own, write them as a numbered list
   that is indented under it, not with letters.
 - Choose its skills only from these enabled skills: {{ skills | tojson }}
+- Choose its services only from these: {{ services | tojson }}
+  List each service that the job needs, and no other. The agent reaches a service
+  only when the list names it.
 - Choose one harness, model and is_private combination from these choices:
   {{ choices | tojson }}
 - Set is_private to true when only the person can use the agent, and to false when

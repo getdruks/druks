@@ -1,4 +1,4 @@
-import type { Account, Agent, AgentInput } from '../api/types'
+import type { Account, Agent, AgentInput, AgentService } from '../api/types'
 
 export const agentExamples = [
   { label: 'Review pull requests for security', description: 'Review our pull requests and new dependencies for security problems. Post what you find in #security, with the file, the line and a fix.' },
@@ -21,7 +21,17 @@ export function canTalkToAgent(account: Account, agent: Pick<Agent, 'isPrivate' 
 export function copyAgent(agent: Agent): Omit<AgentInput, 'ownerId'> {
   return {
     name: `Copy of ${agent.name}`, description: agent.description, instructions: agent.instructions,
-    skills: agent.skills, harness: agent.harness, model: agent.model,
+    skills: agent.skills, services: agent.services, harness: agent.harness, model: agent.model,
     isPrivate: true, picture: null, channelId: null,
   }
+}
+
+// What the reader's own sign-in at a listed service is. An agent can list a service that
+// is gone from the installation.
+export function serviceSignIn(service: AgentService | undefined): string {
+  if (!service) return 'Not available now'
+  if (service.credential === 'service_login') return "Druks's own account"
+  if (!service.connected) return `Connect yours in ${service.credential === 'service_connection' ? 'Chat → Channels' : 'Settings → MCP servers'}`
+  const name = [service.profile.login, service.profile.email, service.profile.name].find((value) => typeof value === 'string')
+  return name ? `Your sign-in: ${name}` : 'Your sign-in'
 }

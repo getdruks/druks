@@ -1,11 +1,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react'
 import { useQueries, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
-import { ArrowLeft, BookOpen, Image, Info, Lock, Plus, Search, Sparkles, TriangleAlert, Upload, Users, X } from 'lucide-react'
+import { ArrowLeft, BookOpen, Image, Info, Lock, Plug, Plus, Search, Sparkles, TriangleAlert, Upload, Users, X } from 'lucide-react'
 import { Link, useLocation, useSearch } from 'wouter'
 
 import { api } from '../api/client'
 import { chatApi } from '../chat/api'
-import type { Account, Agent, AgentBilling, AgentListEntry, AgentUsage, SkillCollection } from '../api/types'
+import type { Account, Agent, AgentBilling, AgentListEntry, AgentService, AgentUsage, SkillCollection } from '../api/types'
 import { AgentDeleteDialog } from '../components/AgentDeleteDialog'
 import { AgentPreview } from '../components/AgentPreview'
 import { Button, Select } from '../components/Control'
@@ -13,7 +13,7 @@ import { Page } from '../components/Page'
 import { ModelChooser } from '../components/SettingsPanes'
 import { buildCatalog, knownProviders, type Catalog } from '../components/settings'
 import { MarkdownEditor } from '../druksui/MarkdownEditor'
-import { agentDraftKey, agentExamples, canEditAgent, copyAgent } from '../lib/agents'
+import { agentDraftKey, agentExamples, canEditAgent, copyAgent, serviceSignIn } from '../lib/agents'
 import { scheduleCadence } from '../lib/cron'
 import { initials } from '../lib/format'
 import { harnessLabel, payerLabel, subscriptionPlan } from '../lib/harnessDisplay'
@@ -25,7 +25,7 @@ const PICTURE_TYPES = ['image/png', 'image/jpeg', 'image/gif']
 const SKILL_NOT_ENABLED = 'Not enabled in Settings → Skills. Remove it to save.'
 const FIELD_LABELS: Record<keyof AgentDraft, string> = {
   name: 'name', description: 'description', picture: 'picture', instructions: 'instructions',
-  skills: 'skills', harness: 'harness', model: 'model', isPrivate: 'who can use it',
+  skills: 'skills', services: 'services', harness: 'harness', model: 'model', isPrivate: 'who can use it',
   ownerId: 'owner', channelId: 'Slack channel',
 }
 const DRAFT_FIELDS = Object.keys(FIELD_LABELS) as (keyof AgentDraft)[]
@@ -47,11 +47,12 @@ export function AgentEditorPage({ id, account }: { id?: string; account: Account
   const agentQuery = useQuery({ queryKey: ['agents', sourceId], queryFn: () => api.agent(sourceId!), enabled: Boolean(sourceId) })
   const accountsQuery = useQuery({ queryKey: ['accounts'], queryFn: api.accounts })
   const skillsQuery = useQuery({ queryKey: ['skills'], queryFn: api.skillCollections })
+  const servicesQuery = useQuery({ queryKey: ['agentServices'], queryFn: api.agentServices })
   const harnessesQuery = useQuery({ queryKey: ['harnesses'], queryFn: api.harnesses })
   const providersQuery = useQuery({ queryKey: ['providers'], queryFn: api.providers })
   const catalogsQuery = useQuery({ queryKey: ['providerCatalogs'], queryFn: api.providerCatalogs })
   const settingsQuery = useQuery({ queryKey: ['settings'], queryFn: api.getSettings })
-  const queries = [accountsQuery, skillsQuery, harnessesQuery, providersQuery, catalogsQuery, settingsQuery, ...(sourceId ? [agentQuery] : [])]
+  const queries = [accountsQuery, skillsQuery, servicesQuery, harnessesQuery, providersQuery, catalogsQuery, settingsQuery, ...(sourceId ? [agentQuery] : [])]
   if (queries.some((query) => query.isError && !query.data)) return <Page inset><p role="alert">Could not load the agent editor. <Button onClick={() => queries.forEach((query) => void query.refetch())}>Try again</Button></p></Page>
   if (queries.some((query) => query.isPending)) return <Page inset><p role="status">Loading the agent editor…</p></Page>
   if (id && agentQuery.data && !canEditAgent(account, agentQuery.data)) return <Page inset><p role="alert">Only the owner or an admin can edit this agent.</p></Page>
@@ -73,6 +74,7 @@ export function AgentEditorPage({ id, account }: { id?: string; account: Account
       account={account}
       accounts={accountsQuery.data!}
       collections={skillsQuery.data!}
+      services={servicesQuery.data!}
       harnesses={harnesses.filter((harness) => harness.hasChat).map((harness) => harness.name)}
       catalog={catalog}
       initialModel={isDefaultRunnable ? { harness: defaultHarness, model: defaultModel } : undefined}
@@ -81,12 +83,13 @@ export function AgentEditorPage({ id, account }: { id?: string; account: Account
   )
 }
 
-function AgentEditor({ agent, duplicate, account, accounts, collections, harnesses, catalog, initialModel, jobFromLink }: {
+function AgentEditor({ agent, duplicate, account, accounts, collections, services, harnesses, catalog, initialModel, jobFromLink }: {
   agent?: AgentListEntry
   duplicate?: Agent
   account: Account
   accounts: Account[]
   collections: SkillCollection[]
+  services: AgentService[]
   harnesses: string[]
   catalog: Catalog
   initialModel?: { harness: string; model: string }
@@ -106,12 +109,12 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
   const [previewPending, setPreviewPending] = useState(false)
   const [original] = useState<AgentDraft>(() => agent ? {
     name: agent.name, description: agent.description, instructions: agent.instructions,
-    skills: agent.skills, harness: agent.harness, model: agent.model, isPrivate: agent.isPrivate,
+    skills: agent.skills, services: agent.services, harness: agent.harness, model: agent.model, isPrivate: agent.isPrivate,
     ownerId: agent.ownerId, channelId: agent.channelId, picture: agent.picture,
   } : duplicate ? {
     ...copyAgent(duplicate), ownerId: account.id, picture: null,
   } : {
-    name: '', description: '', instructions: '', skills: [], harness: initialModel?.harness ?? '', model: initialModel?.model ?? '',
+    name: '', description: '', instructions: '', skills: [], services: [], harness: initialModel?.harness ?? '', model: initialModel?.model ?? '',
     isPrivate: true, ownerId: account.id, channelId: null, picture: null,
   })
   const [savedDraft] = useState<{ draft: AgentDraft; savedAt: string; job?: string; isDrafted?: boolean; lastFilled?: AgentDraft } | null>(() => {
@@ -127,7 +130,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
     }
     return null
   })
-  const [draft, setDraft] = useState<AgentDraft>(savedDraft?.draft ?? original)
+  const [draft, setDraft] = useState<AgentDraft>({ ...original, ...savedDraft?.draft })
   const [lastFilled, setLastFilled] = useState(savedDraft?.lastFilled ?? original)
   const [savedAt, setSavedAt] = useState<string | null>(savedDraft?.savedAt ?? null)
   const [saving, setSaving] = useState(false)
@@ -141,6 +144,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
   const [storageError, setStorageError] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [skillsOpen, setSkillsOpen] = useState(false)
+  const [servicesOpen, setServicesOpen] = useState(false)
   const [modelsOpen, setModelsOpen] = useState(false)
   const pictureInput = useRef<HTMLInputElement>(null)
   const jobInput = useRef<HTMLTextAreaElement>(null)
@@ -250,9 +254,9 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
     setAssistance('draft')
     setError(null)
     try {
-      const { name, description, instructions, skills, harness, model, isPrivate } = await api.agentFromPrompt(job, { harness: draft.harness, model: draft.model, isPrivate: draft.isPrivate })
+      const { name, description, instructions, skills, services, harness, model, isPrivate } = await api.agentFromPrompt(job, { harness: draft.harness, model: draft.model, isPrivate: draft.isPrivate })
       if (!active.current) return
-      const next = { ...draft, name, description, instructions, skills, harness, model, isPrivate }
+      const next = { ...draft, name, description, instructions, skills, services, harness, model, isPrivate }
       setDraft(next)
       setLastFilled(next)
       setIsDrafted(true)
@@ -334,7 +338,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
       <div className="agents-editor">
       <form className="agents-form" id="agent-editor" aria-label={agent ? 'Edit agent' : 'New agent'} onSubmit={(event) => void save(event)}>
         {!agent && describeOpen && <DescribeJob job={job} inputRef={jobInput} disabled={busy} isFilling={assistance === 'draft'} onDescribe={describe} onFill={() => {
-          const fields = ['name', 'description', 'instructions', 'skills', 'harness', 'model', 'isPrivate'] as const
+          const fields = ['name', 'description', 'instructions', 'skills', 'services', 'harness', 'model', 'isPrivate'] as const
           if (fields.some((field) => JSON.stringify(draft[field]) !== JSON.stringify(lastFilled[field]))) replaceDialog.current!.showModal()
           else void fillForm()
         }} />}
@@ -424,6 +428,29 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
           ) : <p className="agents-skill-empty">{agent ? 'No skills yet. Add some.' : 'No skills yet. Add some, or let Druks pick them from your description.'}</p>}
           <span className="druks-field-help">An admin adds more skills in Settings → Skills.</span>
         </section>
+        <section className="druks-panel agents-section" aria-labelledby="s-services">
+          <div className="druks-section-header agents-section-head"><div><h2 id="s-services">Services <span className="agents-count">· {draft.services.length} of {services.length}</span></h2><p>The agent reaches these services, and no other, with the sign-in of the person it works for.</p></div><Button size="compact" onClick={() => setServicesOpen(true)} disabled={busy}><Plus size={16} aria-hidden="true" />Add services</Button></div>
+          {draft.services.length ? (
+            <ul className="agents-skill-list">
+              {draft.services.map((name) => {
+                const service = services.find((entry) => entry.name === name)
+                return (
+                  <li className="agents-skill" key={name}>
+                    <Plug size={16} aria-hidden="true" />
+                    <span className="agents-skill-text">
+                      <strong>{service?.title ?? name}</strong>
+                      <span>{service ? serviceSignIn(service) : 'Not available now. Remove it to save.'}</span>
+                    </span>
+                    <Button variant="quiet" size="compact" iconOnly aria-label={`Remove ${service?.title ?? name}`} title="Remove" disabled={busy} onClick={() => change({ services: draft.services.filter((entry) => entry !== name) })}>
+                      <X size={16} aria-hidden="true" />
+                    </Button>
+                  </li>
+                )
+              })}
+            </ul>
+          ) : <p className="agents-skill-empty">{agent ? 'No services yet. The agent reaches none.' : 'No services yet. Add some, or let Druks pick them from your description.'}</p>}
+          <span className="druks-field-help">Each person connects a service of their own in Chat → Channels, or in Settings → MCP servers.</span>
+        </section>
         <section className="druks-panel agents-section" aria-labelledby="s-access">
           <div className="druks-section-header agents-section-head"><div><h2 id="s-access">Who can use it</h2><p>This also decides who pays for its runs.</p></div></div>
           <fieldset className="agents-choices" disabled={busy}>
@@ -481,6 +508,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, harness
         <footer className="agents-dialog-foot"><Button autoFocus onClick={() => replaceDialog.current!.close()}>Keep my changes</Button><Button variant="primary" onClick={() => { replaceDialog.current!.close(); void fillForm() }}>Replace</Button></footer>
       </dialog>
       {deleting && agent && <AgentDeleteDialog agent={agent} account={account} onClose={() => setDeleting(false)} onDeleted={() => navigate('/agents')} />}
+      {servicesOpen && <ServicesDialog services={services} chosen={draft.services} name={draft.name || 'The agent'} onChange={(chosen) => change({ services: chosen })} onClose={() => setServicesOpen(false)} />}
       {skillsOpen && <SkillsDialog collections={collections} chosen={draft.skills} name={draft.name || 'The agent'} onChange={(skills) => change({ skills })} onClose={() => setSkillsOpen(false)} />}
     </Page>
     {/* Outside the page's scroll, so that the bar never covers the form. */}
@@ -603,6 +631,49 @@ function AccessWarning({ usage, billing, ownerId, account }: {
         )}
       </div>
     </div>
+  )
+}
+
+function ServicesDialog({ services, chosen, name, onChange, onClose }: {
+  services: AgentService[]; chosen: string[]; name: string
+  onChange: (services: string[]) => void; onClose: () => void
+}) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const [original] = useState(chosen)
+  useEffect(() => { dialog.current!.showModal() }, [])
+  function finish() {
+    dialog.current!.close()
+    onClose()
+  }
+  function cancel() {
+    onChange(original)
+    finish()
+  }
+  return (
+    <dialog ref={dialog} className="druks-dialog agents-dialog" aria-labelledby="services-title" onCancel={(event) => { event.preventDefault(); cancel() }}>
+      <header className="agents-dialog-head">
+        <div><h2 id="services-title">Add services</h2><p>{name} reaches only the services that you choose.</p></div>
+        <Button variant="quiet" size="compact" iconOnly aria-label="Close" title="Close" onClick={cancel}><X size={16} aria-hidden="true" /></Button>
+      </header>
+      <div className="agents-dialog-body">
+        {services.map((service) => (
+          <label className="agents-pick" key={service.name}>
+            <input
+              className="druks-checkbox"
+              type="checkbox"
+              checked={chosen.includes(service.name)}
+              onChange={(event) => onChange(event.target.checked ? [...chosen, service.name] : chosen.filter((entry) => entry !== service.name))}
+            />
+            <strong>{service.title}</strong><span>{serviceSignIn(service)}</span>
+          </label>
+        ))}
+        {services.length === 0 && <p role="status">No service has a sign-in, and no MCP server is enabled.</p>}
+      </div>
+      <footer className="agents-dialog-foot">
+        <span>{chosen.length} chosen</span>
+        <div><Button onClick={cancel}>Cancel</Button><Button variant="primary" onClick={finish}>Done</Button></div>
+      </footer>
+    </dialog>
   )
 }
 

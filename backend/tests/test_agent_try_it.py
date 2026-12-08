@@ -80,6 +80,7 @@ async def test_a_real_turn_uses_the_draft_and_keeps_the_saved_agent_unchanged(
         **AGENT,
         "instructions": "Answer with the word marmalade.",
         "skills": ["review"],
+        "services": [],
         "ownerId": editor.id,
         "model": "anthropic/claude-sonnet-4-6",
         "isPrivate": private,

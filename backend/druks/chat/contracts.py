@@ -16,6 +16,7 @@ class AgentDraftOutput(InstructionOutput):
     description: str
     instructions: str
     skills: list[str]
+    services: list[str]
     harness: str
     model: str
     is_private: bool

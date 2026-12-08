@@ -15,6 +15,7 @@ import type {
   AgentInput,
   AgentBilling,
   AgentChannel,
+  AgentService,
   AgentUsage,
   AgentAsk,
   AgentRun,
@@ -348,12 +349,13 @@ export const api = {
   deleteTeam: (teamId: string) => deleteRequest(`/api/teams/${encodeURIComponent(teamId)}`),
   agents: () => getJSON<AgentListEntry[]>('/api/agents'),
   agentFromPrompt: (prompt: string, defaults: Pick<AgentInput, 'harness' | 'model' | 'isPrivate'>) =>
-    postJSON<Pick<AgentInput, 'name' | 'description' | 'instructions' | 'skills' | 'harness' | 'model' | 'isPrivate'>>('/api/agents/draft', { prompt, ...defaults }),
+    postJSON<Pick<AgentInput, 'name' | 'description' | 'instructions' | 'skills' | 'services' | 'harness' | 'model' | 'isPrivate'>>('/api/agents/draft', { prompt, ...defaults }),
   improveAgentInstructions: (instructions: string) =>
     postJSON<{ instructions: string }>('/api/agents/improve-instructions', { instructions }),
   agentBilling: (input: Pick<AgentInput, 'harness' | 'model' | 'isPrivate' | 'ownerId'>) =>
     getJSON<AgentBilling>(`/api/agents/billing?${new URLSearchParams({ harness: input.harness, model: input.model, isPrivate: String(input.isPrivate), ownerId: input.ownerId })}`),
   agentChannels: () => getJSON<AgentChannel[]>('/api/agents/channels'),
+  agentServices: () => getJSON<AgentService[]>('/api/agents/services'),
   agentUsage: (agentId: string) =>
     getJSON<AgentUsage>(`/api/agents/${encodeURIComponent(agentId)}/usage`),
   createAgent: (body: Omit<AgentInput, 'ownerId'>) =>

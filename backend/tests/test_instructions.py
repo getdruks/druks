@@ -1,4 +1,5 @@
 import json
+from collections.abc import Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -35,6 +36,7 @@ from druks.harnesses.exceptions import (
     Retry,
 )
 from druks.harnesses.providers import AnthropicProvider
+from druks.registry import service_registry
 from druks.sandbox import Sandbox
 from druks.sandbox.client import sandbox_client
 from druks.sandbox.datastructures import McpServer
@@ -364,7 +366,7 @@ async def _install_skills() -> None:
     )
 
 
-async def _create_agent(skills: list[str]) -> Agent:
+async def _create_agent(skills: list[str], services: Sequence[str] = ()) -> Agent:
     await _install_skills()
     return await Agent.create(
         db_session(),
@@ -373,6 +375,7 @@ async def _create_agent(skills: list[str]) -> Agent:
         description="Watches prices.",
         instructions="Report prices in euros.",
         skills=skills,
+        services=list(services),
         harness="claude",
         model="anthropic/claude-sonnet-4-6",
         is_private=True,
@@ -393,6 +396,62 @@ async def test_a_call_as_an_agent_runs_its_prompt_model_and_skills(
     assert manifest.skills == ("alpha",)
     prompt = sandbox.run_agent.await_args.kwargs["prompt"]
     assert prompt.startswith("You are Price watcher.\n\nWatches prices.\n\nReport prices in euros.")
+
+
+async def test_a_call_as_an_agent_holds_the_sign_in_at_the_services_that_it_lists(
+    druks_db, tmp_path, monkeypatch, current_run
+):
+    sandbox = _patch_runtime(monkeypatch, tmp_path, {"ok": True})
+    _patch_ephemeral(monkeypatch, sandbox)
+    prepare_sandbox = AsyncMock()
+    monkeypatch.setattr(service_registry.get("github"), "prepare_sandbox", prepare_sandbox)
+    sign_in = await VaultSecret.connect(
+        druks_db,
+        Audience.service("github"),
+        account_id=current_run.account_id,
+        refresh_token="ghr_one",
+        scopes=[],
+        identity={"authority": "https://github.com", "subject": "1", "login": "octocat"},
+    )
+    listed = await _create_agent(skills=[], services=["github"])
+
+    await DUMMY_INSTRUCTION._run(workflow_id="wf-9", agent_id=listed.id)
+
+    [identity] = await _identities("wf-9")
+    [ref] = await db_session().scalars(
+        select(SecretRef).where(SecretRef.identity_id == identity.id, SecretRef.name == "github")
+    )
+    assert (ref.secret_id, ref.host) == (sign_in.id, "github.com")
+    [(host, connection)] = [args for args, _ in prepare_sandbox.await_args_list]
+    assert (host, connection.id) == (sandbox, sign_in.id)
+    assert (
+        "Github is connected as the person's own account (login: octocat)."
+        in (sandbox.run_agent.await_args.kwargs["prompt"])
+    )
+
+
+async def test_a_call_as_an_agent_that_lists_no_service_holds_no_sign_in(
+    druks_db, tmp_path, monkeypatch, current_run
+):
+    sandbox = _patch_runtime(monkeypatch, tmp_path, {"ok": True})
+    _patch_ephemeral(monkeypatch, sandbox)
+    await VaultSecret.connect(
+        druks_db,
+        Audience.service("github"),
+        account_id=current_run.account_id,
+        refresh_token="ghr_one",
+        scopes=[],
+        identity={"authority": "https://github.com", "subject": "1", "login": "octocat"},
+    )
+    agent = await _create_agent(skills=[])
+
+    await DUMMY_INSTRUCTION._run(workflow_id="wf-9", agent_id=agent.id)
+
+    [identity] = await _identities("wf-9")
+    refs = await db_session().scalars(
+        select(SecretRef).where(SecretRef.identity_id == identity.id, SecretRef.name == "github")
+    )
+    assert list(refs) == []
 
 
 async def test_a_call_as_an_agent_with_no_skills_gets_none(
