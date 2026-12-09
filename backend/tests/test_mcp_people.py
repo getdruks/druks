@@ -1,13 +1,15 @@
+import json
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from typing import Annotated
+from unittest.mock import AsyncMock
 from urllib.parse import parse_qs
 
 import httpx2
 import pytest
 from conftest import ConfigOutput, connect_anthropic_subscription
 from druks import registry
-from druks.accounts.models import Account
+from druks.accounts.models import Account, PersonalAccessToken
 from druks.agents.models import Agent
 from druks.api.dependencies import commit_before_response
 from druks.apps import App
@@ -15,15 +17,19 @@ from druks.chat import Bot, BotUser, service
 from druks.chat.channels.mcp.services import Mcp
 from druks.chat.constants import CONVERSATION_HEADER
 from druks.chat.dependencies import current_conversation
+from druks.chat.enums import ConversationSource
 from druks.chat.models import Conversation
+from druks.durable.dbos_state import workflow_status
+from druks.durable.enums import TERMINAL_STATES
 from druks.durable.models import Run
 from druks.harnesses.exceptions import AgentConfigError
 from druks.mcp import server
+from druks.mcp.constants import RUN_FAILED_MESSAGE
 from druks.schedules.constants import SCHEDULE_HEADER
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
-from druks.testing import configure_app_for_test, make_settings
+from druks.testing import configure_app_for_test, make_settings, seed_call
 from druks.user_settings.models import InstallationSettings, SettingsOverride
 from druks.workflows import Instruction, Workflow
 from druks_field_notes.app import FieldNotes
@@ -32,7 +38,7 @@ from fastapi import APIRouter, Body, Depends, FastAPI, Request
 from fastmcp.client import Client
 from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp.server.auth import AccessToken
-from sqlalchemy import select
+from sqlalchemy import select, update
 from starlette.routing import Route
 
 BASE_URL = "https://druks.example.com"
@@ -188,17 +194,36 @@ async def test_people_list_only_live_links_without_an_identity_request(
     app, druks_db, sign_in_service
 ):
     connection = await Mcp.link(druks_db, People)
-    await Mcp.link(druks_db, FieldNotes)
+    notes_connection = await Mcp.link(druks_db, FieldNotes)
     sign_in_service["is_down"] = True
 
     async with app.router.lifespan_context(app), agent_client(app) as client:
-        tools = {tool.name for tool in await client.list_tools()}
-        assert tools == {"mcp_people_start_work", "field_notes_jot_note"}
+        tools = {tool.name: tool for tool in await client.list_tools()}
+        assert set(tools) == {"mcp_people_start_work", "field_notes_jot_note", "get_run"}
+        terminal_states = ", ".join(terminal.value for terminal in TERMINAL_STATES[:-1])
+        assert (
+            f"Stop at {terminal_states}, or {TERMINAL_STATES[-1].value}."
+            in tools["get_run"].description
+        )
+        operator = await Account.get_or_create(druks_db, "operator@example.com")
+
+        for allowed_tools in (None, ["get_run"]):
+            _, token = await PersonalAccessToken.create(
+                druks_db, account_id=operator.id, name="operator", allowed_tools=allowed_tools
+            )
+            async with agent_client(app, token) as operator_client:
+                assert "get_run" not in {tool.name for tool in await operator_client.list_tools()}
+
         await connection.revoke("user")
-        assert {tool.name for tool in await client.list_tools()} == {"field_notes_jot_note"}
+        assert {tool.name for tool in await client.list_tools()} == {
+            "field_notes_jot_note",
+            "get_run",
+        }
         refused = await client.call_tool(
             "mcp_people_start_work", {"body": "work"}, raise_on_error=False
         )
+        await notes_connection.revoke("user")
+        assert not await client.list_tools()
 
     assert refused.is_error
     assert sign_in_service["requests"] == []
@@ -330,7 +355,10 @@ async def test_identity_refusal_starts_no_run_and_leaves_the_tool_list(
         refused = await client.call_tool(
             "mcp_people_start_work", {"body": "work"}, raise_on_error=False
         )
-        assert {tool.name for tool in await client.list_tools()} == {"mcp_people_start_work"}
+        assert {tool.name for tool in await client.list_tools()} == {
+            "mcp_people_start_work",
+            "get_run",
+        }
 
     assert refused.is_error
     assert "The sign-in service refused the call." in refused.content[0].text
@@ -338,3 +366,116 @@ async def test_identity_refusal_starts_no_run_and_leaves_the_tool_list(
     assert len(sign_in_service["requests"]) == 1
     assert not list(await druks_db.scalars(select(Run)))
     assert not list(await druks_db.scalars(select(Conversation)))
+
+
+async def test_person_reads_run_state_and_result_after_identity_refusal(
+    app, druks_db, sign_in_service, monkeypatch
+):
+    await Mcp.link(druks_db, People)
+    result = {"url": "https://result.example.com"}
+    get_result = AsyncMock(return_value=result)
+    monkeypatch.setattr(server.DBOS, "get_result_async", get_result)
+
+    async with app.router.lifespan_context(app), agent_client(app) as client:
+        started = await client.call_tool("mcp_people_start_work", {"body": "work"})
+        run = await druks_db.get(Run, started.structured_content["run"])
+        sign_in_service["status"] = 403
+        sign_in_service["requests"].clear()
+        pending = await client.call_tool("get_run", {"run_id": run.id})
+        assert pending.structured_content == {
+            "state": "scheduled",
+            "result": None,
+            "failure": None,
+        }
+        get_result.assert_not_awaited()
+
+        await service.report_result(druks_db, run, result=result)
+        conversation = await druks_db.get(Conversation, run.conversation_id)
+        [report] = await conversation.list_pending_messages(druks_db)
+        await druks_db.execute(
+            update(workflow_status)
+            .where(workflow_status.c.workflow_uuid == run.id)
+            .values(status="SUCCESS")
+        )
+        finished = await client.call_tool("get_run", {"run_id": run.id})
+
+    assert finished.structured_content == {
+        "state": "finished",
+        "result": report.body,
+        "failure": None,
+    }
+    get_result.assert_awaited_once_with(run.id)
+    assert sign_in_service["requests"] == []
+
+
+@pytest.mark.parametrize(
+    ("status", "state", "reason", "failure"),
+    [
+        ("ERROR", "failed", None, RUN_FAILED_MESSAGE),
+        ("CANCELLED", "cancelled", "The operator stopped work.", "The operator stopped work."),
+    ],
+)
+async def test_get_run_gives_the_cancel_reason_and_no_error_details(
+    app, druks_db, status, state, reason, failure
+):
+    await Mcp.link(druks_db, People)
+
+    async with app.router.lifespan_context(app), agent_client(app) as client:
+        started = await client.call_tool("mcp_people_start_work", {"body": "work"})
+        run = await druks_db.get(Run, started.structured_content["run"])
+        await seed_call(
+            druks_db,
+            run,
+            People.review.id,
+            status="failed",
+            last_error=f"{People.review.id}: HarnessInvalidOutputError: See /data/stdout.jsonl",
+        )
+        run.failure = reason
+        await druks_db.flush()
+        await druks_db.execute(
+            update(workflow_status)
+            .where(workflow_status.c.workflow_uuid == run.id)
+            .values(status=status)
+        )
+        result = await client.call_tool("get_run", {"run_id": run.id})
+
+    assert result.structured_content == {"state": state, "result": None, "failure": failure}
+
+
+async def test_get_run_hides_runs_outside_the_persons_conversations(app, druks_db):
+    await Mcp.link(druks_db, People)
+    operator = await Account.get_or_create(druks_db, "operator@example.com")
+    _, operator_token = await PersonalAccessToken.create(
+        druks_db, account_id=operator.id, name="operator"
+    )
+
+    async with app.router.lifespan_context(app):
+        async with agent_client(app, "person-b-token") as client:
+            other = await client.call_tool("mcp_people_start_work", {"body": "work"})
+        async with agent_client(app, operator_token) as client:
+            operator_run = await client.call_tool("mcp_people_operator_tool", {"body": "work"})
+        conversation = Conversation(
+            account_id=operator.id,
+            source=ConversationSource.WEB,
+            user_id=PEOPLE["person-a-token"]["id"],
+        )
+        druks_db.add(conversation)
+        await druks_db.flush()
+        run = await druks_db.get(Run, operator_run.structured_content["run"])
+        run.conversation_id = conversation.id
+        await druks_db.flush()
+        async with agent_client(app) as client:
+            for run_id in (
+                other.structured_content["run"],
+                operator_run.structured_content["run"],
+                "missing-run",
+            ):
+                refused = await client.call_tool(
+                    "get_run", {"run_id": run_id}, raise_on_error=False
+                )
+                assert refused.is_error
+                assert json.loads(refused.content[0].text) == {
+                    "code": "RUN_NOT_FOUND",
+                    "message": f"No run {run_id}.",
+                    "retryable": False,
+                }

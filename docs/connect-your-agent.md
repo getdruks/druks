@@ -33,12 +33,30 @@ the token that Druks gives it. A person sees and calls the `user_tools` of each
 app with a live [MCP link](chat.md#mcp-links). This sign-in gives no operator
 tools, admin tools, or dashboard access.
 
+With one or more live MCP links, a person also sees `get_run` beside the
+`user_tools`. A Bot tool that starts a run gives its id. The assistant passes
+that id as `run_id` to `get_run`. The answer gives the run's `state`.
+At `finished`, `result` gives the same text that Druks reports to the
+person's conversation. At `failed`, `failure` says that the run failed, with
+no error details. Only the app's operator sees the error. At `cancelled`,
+`failure` gives the reason for the cancel.
+
+While the state is `scheduled`, `running`, or `parked`, the assistant waits
+about 30 seconds before it calls again. It stops at `finished`, `failed`,
+`cancelled`, or `orphaned`. A person can read only runs that their own MCP
+conversations started. Other run ids give the same error as missing runs.
+An operator's personal access token does not get `get_run`.
+
 Druks asks the sign-in service's identity endpoint at sign-in and before each
-call of a Bot's tool. It does not ask for the tool list. The request sends the
-person's token and authenticates with the installation's token. The call goes
-on only when the endpoint answers `200` and names the person who signed in.
+call of a Bot's tool. It does not ask for the tool list or `get_run`.
+The identity request sends the person's token and authenticates with the
+installation's token. The call continues only when the endpoint answers `200`
+and names the person who signed in.
 Otherwise the tool fails and no work starts. The error gives the sign-in
 service's address as the place to see why. Druks does not know the reason.
+
+With a valid Druks token, a person can still read their runs after the
+sign-in service refuses new work.
 
 ## Which URL
 
