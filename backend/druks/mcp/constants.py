@@ -29,6 +29,10 @@ BROWSER_SERVER_NAME = "browser"
 # with a key that allows only the rig tool. No registry row can take this name either.
 RIG_SERVER_NAME = "rig"
 
+# What get_run gives a person for a failed run. The error can hold paths on the host and
+# the provider's words. The other channels tell the person with no error details too.
+RUN_FAILED_MESSAGE = "The run failed. Only the app's operator can see why."
+
 # The header that a server's bearer fills, with its prefix. A secret header keeps its
 # own name and no prefix.
 BEARER_HEADER = "Authorization"
