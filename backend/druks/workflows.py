@@ -113,7 +113,7 @@ from druks.files.datastructures import File
 from druks.files.exceptions import FileUnavailableError
 from druks.files.models import FileRecord
 from druks.harnesses.artifacts import normalize_token_usage
-from druks.harnesses.config import AgentConfig, get_config
+from druks.harnesses.config import AgentConfig, check_billing, get_config
 from druks.harnesses.constants import RETRY_PROMPT
 from druks.harnesses.exceptions import (
     HarnessError,
@@ -2490,7 +2490,10 @@ class Instruction:
         """How one call runs: as its saved agent, or by this instruction's settings for the
         account when it has no saved agent."""
         if agent_id:
-            return await (await Agent.get(session, id=agent_id)).get_config(session)
+            config = await (await Agent.get(session, id=agent_id)).get_config(session)
+            # A saved agent reads its credential without the run's account.
+            await check_billing(session, account_id, config.model, config.billing)
+            return config
         return await get_config(session, agent_name=self.id, account_id=account_id)
 
     @classmethod
