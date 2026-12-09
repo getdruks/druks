@@ -392,6 +392,11 @@ App file. The app has the `name`, the `icon` and the `description` of the file.
 A Step file runs only through a `uses` step. A Watcher file runs on its cron; see
 [A Watcher file](#a-watcher-file).
 
+Each run keeps a fingerprint of its workflow, as the file declared it when the
+run started. When Druks starts, it cancels each live run whose workflow changed
+or went away, before the run can go on. The failure of the run says that the file
+changed. A change to a Step file alone changes no fingerprint.
+
 A Workflow file belongs to the installation, not to an app. Druks makes its
 workflow with the kind of the file name, such as `osv-scan-dependencies`, and
 each of its instructions with the id `<file name>.<name>`. Every account can

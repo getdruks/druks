@@ -39,8 +39,10 @@ from druks.database import (
     create_async_engine_from_url,
     session_scope,
 )
-from druks.durable.engine import configure_engine, init_dbos, launch, shutdown
+from druks.durable.constants import FILE_CHANGED_FAILURE
+from druks.durable.engine import configure_engine, get_dbos_client, init_dbos, launch, shutdown
 from druks.durable.exceptions import AgentCallNotFound
+from druks.durable.models import Run
 from druks.events.routes import router as events_router
 from druks.exceptions import ObjectNotFound, PermissionDenied, ValidationError
 from druks.files.routes import router as files_router
@@ -119,8 +121,19 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # DBOS runs embedded here. This process serves HTTP and also executes
         # durable workflows. Tests pre-populate app.state.engine and never reach
         # here. They drive DBOS through their own fixtures.
-        init_dbos()
-        await launch()
+        async with session_scope(app.state.engine) as session:
+            # DBOS.launch() recovers each live run at once, so a run of a file that changed
+            # is cancelled before it. The client cancels with no launch, and DBOS recovers
+            # and dequeues no cancelled run.
+            changed = await Run.list_changed(session)
+            for run in changed:
+                await get_dbos_client().cancel_workflow_async(run.id)
+            init_dbos()
+            await launch()
+            # Run.cancel() needs the launched DBOS. Its DBOS cancel finds the run cancelled
+            # already, and the rest records the failure and tells the person.
+            for run in changed:
+                await run.cancel(failure=FILE_CHANGED_FAILURE)
         # Each app converges its own runtime state (e.g. schedules) here, after
         # DBOS is live. Druks logs a failing hook and goes on. One app cannot stop the
         # boot.

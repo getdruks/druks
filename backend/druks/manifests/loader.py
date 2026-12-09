@@ -1,6 +1,7 @@
 """Make the Python classes of a manifest file: its tables, the contracts of its
 instructions, its workflows and its service."""
 
+import hashlib
 import importlib.util
 import logging
 import sys
@@ -196,6 +197,7 @@ def declare_watcher(manifest: schemas.Watcher) -> None:
             "watcher": manifest,
             "every": manifest.runs.on_schedule,
             "_tells_a_failure_once": True,
+            "_fingerprint": hashlib.sha256(manifest.model_dump_json().encode()).hexdigest(),
         },
     )
     # A script prints the values of the fields, so they have no type.
@@ -475,6 +477,7 @@ def declare_workflow(
                 f"{workflow.name}_input", inputs, python_types.ManifestInput
             ),
             "_runs_wait_in_line": bool(workflow.record),
+            "_fingerprint": hashlib.sha256(workflow.model_dump_json().encode()).hexdigest(),
             "every": every,
         },
     )

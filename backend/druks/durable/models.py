@@ -487,6 +487,26 @@ class Run(Base):
         )
 
     @classmethod
+    async def list_changed(cls, session: AsyncSession) -> list["Run"]:
+        """The live runs of a workflow of a file whose file changed or went away since the
+        run started: the fingerprint that ``Workflow.start`` stamped on the run is not that
+        of the loaded file. A run with no fingerprint is left out."""
+        fingerprint = workflow_status.c.attributes["fingerprint"].as_string()
+        rows = await session.execute(
+            select(cls, fingerprint)
+            .join(workflow_status, workflow_status.c.workflow_uuid == cls.id)
+            .where(
+                workflow_status.c.status.in_(["ENQUEUED", "PENDING", "DELAYED", "SUSPENDED"]),
+                fingerprint.is_not(None),
+            )
+        )
+        return [
+            run
+            for run, started_on in rows
+            if not run.workflow or run.workflow._fingerprint != started_on
+        ]
+
+    @classmethod
     def open_subject_ids(cls, subject_type: str, *, kinds: Sequence[str]) -> Select:
         """The subjects of ``subject_type`` whose run that speaks among ``kinds`` has not
         handed off, that run's most recent first — a subquery their own read composes."""
