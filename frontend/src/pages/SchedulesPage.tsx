@@ -4,7 +4,7 @@ import { CalendarDays, Box, Play, RotateCcw } from 'lucide-react'
 import { Link, useLocation, useSearch } from 'wouter'
 
 import { api } from '../api/client'
-import type { DashboardSchedule, ScheduledRun, Tick } from '../api/types'
+import type { DashboardSchedule, ScheduledRows, ScheduledRun } from '../api/types'
 import { appLabel } from '../apps/registry'
 import { Button, Select } from '../components/Control'
 import { CronField } from '../components/CronField'
@@ -289,7 +289,7 @@ function ScheduleRow({ schedule, edits, onEdit, onSaving, isAdmin }: {
           <span> · {lastRun.finishedAt && lastRun.startedAt
             ? dur((Date.parse(lastRun.finishedAt) - Date.parse(lastRun.startedAt)) / 1000)
             : (RUN_LABELS[lastRun.status] ?? lastRun.status)}</span>
-          {lastRun.tick && <span className="schedule-rows">{rowCounts(lastRun.tick)}</span>}
+          {lastRun.rows && <span className="schedule-rows">{rowCounts(lastRun.rows)}</span>}
         </span> : <span>Never run</span>}
       </div>
       <div className="schedule-history">
@@ -315,16 +315,16 @@ function ScheduleRow({ schedule, edits, onEdit, onSaving, isAdmin }: {
         )}
         <Button disabled={Boolean(pending) || hasEdits} onClick={() => void runNow()}><Play size={12} aria-hidden="true" />{pending === 'run' ? 'Queuing…' : 'Run now'}</Button>
       </div>
-      {lastRun?.tick?.notStarted.length ? <details className="schedule-not-started">
+      {lastRun?.rows?.emptyNeeds.length ? <details className="schedule-not-started">
         <summary>Rows not started at the last run</summary>
         <ul>
-          {lastRun.tick.notStarted.map((row) => <li key={row.id}><code>{row.key}</code> · empty: {row.needs.join(', ')}</li>)}
+          {lastRun.rows.emptyNeeds.map((row) => <li key={row.id}><code>{row.key}</code> · empty: {row.needs.join(', ')}</li>)}
         </ul>
       </details> : null}
-      {lastRun?.tick?.unread.length ? <details className="schedule-not-started">
+      {lastRun?.rows?.notChecked.length ? <details className="schedule-not-started">
         <summary>Rows whose repository was not read at the last run</summary>
         <ul>
-          {lastRun.tick.unread.map((row) => <li key={row.id}><code>{row.key}</code> · {row.reason}</li>)}
+          {lastRun.rows.notChecked.map((row) => <li key={row.id}><code>{row.key}</code> · {row.reason}</li>)}
         </ul>
       </details> : null}
       {(pending || error || notice || hasEdits) && <div className="schedule-feedback">
@@ -340,12 +340,12 @@ function ScheduleRow({ schedule, edits, onEdit, onSaving, isAdmin }: {
 
 function runDescription(run: ScheduledRun, timezone: string): string {
   const duration = run.finishedAt && run.startedAt ? ` · ${dur((Date.parse(run.finishedAt) - Date.parse(run.startedAt)) / 1000)}` : ''
-  const rows = run.tick ? ` · ${rowCounts(run.tick)}` : ''
+  const rows = run.rows ? ` · ${rowCounts(run.rows)}` : ''
   return `${RUN_LABELS[run.status] ?? run.status} · ${absTime(run.createdAt, timezone)} ${timezone}${duration}${rows}`
 }
 
-function rowCounts(tick: Tick): string {
+function rowCounts(rows: ScheduledRows): string {
   // Only a record with a repository has unchanged rows, so a count of none says nothing.
-  const unchanged = tick.unchanged.length ? `, ${tick.unchanged.length} unchanged` : ''
-  return `${tick.started.length} started, ${tick.notStarted.length} not started${unchanged}`
+  const unchanged = rows.upToDate.length ? `, ${rows.upToDate.length} unchanged` : ''
+  return `${rows.started.length} started, ${rows.emptyNeeds.length} not started${unchanged}`
 }

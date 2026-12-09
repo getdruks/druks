@@ -14,8 +14,8 @@ const daily: DashboardSchedule = {
   app: 'notes', kind: 'notes.daily_digest', cron: '0 * * * *', defaultCron: '*/15 * * * *',
   enabled: false, timezone: 'Europe/Madrid', nextRunAt: null, runs: [],
 }
-const NO_TICK = { tick: null }
-const tickRows = (count: number) => Array.from({ length: count }, (_, id) => ({ id, key: `getdruks/${id}` }))
+const NO_ROWS = { rows: null }
+const scheduledRows = (count: number) => Array.from({ length: count }, (_, id) => ({ id, key: `getdruks/${id}` }))
 const schedules = vi.mocked(api.dashboardSchedules)
 const save = vi.mocked(api.updateAppSettings)
 const trigger = vi.mocked(api.runSchedule)
@@ -252,8 +252,8 @@ it('filters by URL and restores the previous filter with browser Back', async ()
 
 it('shows counts, the next invocation, and accessible recorded history', async () => {
   savedRows = [{ ...daily, enabled: true, nextRunAt: new Date(Date.now() + 600_000).toISOString(), runs: [
-    { run: 'new', status: 'ERROR', createdAt: '2026-09-19T10:00:00Z', startedAt: '2026-09-19T10:00:00Z', finishedAt: '2026-09-19T10:00:38Z', ...NO_TICK },
-    { run: 'old', status: 'SUCCESS', createdAt: '2026-09-19T09:00:00Z', startedAt: '2026-09-19T09:00:00Z', finishedAt: '2026-09-19T09:00:20Z', ...NO_TICK },
+    { run: 'new', status: 'ERROR', createdAt: '2026-09-19T10:00:00Z', startedAt: '2026-09-19T10:00:00Z', finishedAt: '2026-09-19T10:00:38Z', ...NO_ROWS },
+    { run: 'old', status: 'SUCCESS', createdAt: '2026-09-19T09:00:00Z', startedAt: '2026-09-19T09:00:00Z', finishedAt: '2026-09-19T09:00:20Z', ...NO_ROWS },
   ] }]
   mount()
   await screen.findByText('1 enabled')
@@ -269,10 +269,10 @@ it('shows counts, the next invocation, and accessible recorded history', async (
 it('shows the rows that each tick started, and the rows that the newest tick did not start or did not read', async () => {
   savedRows = [{ ...daily, enabled: true, runs: [
     { run: 'new', status: 'SUCCESS', createdAt: '2026-09-19T10:00:00Z', startedAt: '2026-09-19T10:00:00Z', finishedAt: '2026-09-19T10:00:02Z',
-      tick: { started: tickRows(12), notStarted: [{ id: 7, key: 'getdruks/druks', needs: ['product.profile'] }],
-        unchanged: tickRows(4), unread: [{ id: 9, key: 'acme/gone', reason: 'Druks cannot read the repository.' }] } },
+      rows: { started: scheduledRows(12), emptyNeeds: [{ id: 7, key: 'getdruks/druks', needs: ['product.profile'] }],
+        upToDate: scheduledRows(4), notChecked: [{ id: 9, key: 'acme/gone', reason: 'Druks cannot read the repository.' }] } },
     { run: 'old', status: 'SUCCESS', createdAt: '2026-09-19T09:00:00Z', startedAt: '2026-09-19T09:00:00Z', finishedAt: '2026-09-19T09:00:02Z',
-      tick: { started: tickRows(10), notStarted: tickRows(3).map((row) => ({ ...row, needs: ['product.profile'] })), unchanged: [], unread: [] } },
+      rows: { started: scheduledRows(10), emptyNeeds: scheduledRows(3).map((row) => ({ ...row, needs: ['product.profile'] })), upToDate: [], notChecked: [] } },
   ] }]
   mount()
   const form = await screen.findByRole('form', { name: 'Daily Digest' })

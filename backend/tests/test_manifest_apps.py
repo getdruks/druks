@@ -3847,9 +3847,10 @@ async def test_the_workflows_page_lists_each_workflow_file_that_runs_on_demand(
     monkeypatch.setattr(get_workflow("osv-scan-deps"), "start", start)
 
     async with call_as(await Account.get_or_create(druks_db, "ana@example.com")) as client:
-        page = (await client.get("/api/core/pages/workflows")).json()
+        files = (await client.get("/api/workflows")).json()
         posted = await client.post("/api/workflows/osv-scan-deps/start")
 
+    page = files["page"]
     [card] = page["blocks"]
     assert (page["title"], card["title"], card["description"]) == (
         "Workflows",
@@ -3858,9 +3859,12 @@ async def test_the_workflows_page_lists_each_workflow_file_that_runs_on_demand(
     )
     _, form = read_card(card)
     assert (form["action"]["label"], form["fields"][0]["value"]) == ("Start osv scan deps", 2)
-    operation = get_app("core").operations()["start_osv_scan_deps"]
-    assert (operation.method, operation.path) == ("POST", "/api/workflows/osv-scan-deps/start")
-    assert "start_nightly_sweep_repos" not in get_app("core").operations()
+    [operation] = files["operations"]
+    assert operation == {
+        "id": "start_osv_scan_deps",
+        "method": "POST",
+        "path": "/api/workflows/osv-scan-deps/start",
+    }
     assert posted.status_code == 202
     assert started == [{"depth": 2}]
 
@@ -3869,7 +3873,7 @@ async def test_the_workflows_page_with_no_workflow_file_says_so(manifests, druks
     loader.load_installed_apps()
 
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get("/api/core/pages/workflows")).json()
+        page = (await client.get("/api/workflows")).json()["page"]
 
     assert page["blocks"][0]["block"] == "empty_state"
 

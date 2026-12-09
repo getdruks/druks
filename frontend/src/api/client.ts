@@ -20,6 +20,7 @@ import type {
   AgentAsk,
   AgentRun,
   App,
+  WorkflowFiles,
   FeedResponse,
   FeedDestinations,
   EventFilters,
@@ -293,6 +294,7 @@ export const api = {
   dashboardSchedules: () => getJSON<DashboardSchedules>('/api/dashboard/schedules'),
   runSchedule: (kind: string) => postJSON<{ run: string }>(`/api/dashboard/schedules/${encodeURIComponent(kind)}/run`, undefined),
   listApps: () => getJSON<App[]>('/api/apps'),
+  readWorkflowFiles: () => getJSON<WorkflowFiles>('/api/workflows'),
   // ``path`` is the location under the app's own root: "" for the landing
   // page, "/notes/7" for a detail page.
   readPage: (app: string, path: string, search?: string) =>

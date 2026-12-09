@@ -3689,7 +3689,7 @@ async def tick(kind):
     ended."""
     tick_id = await trigger_schedule(kind)
     await (await DBOS.retrieve_workflow_async(tick_id)).get_result()
-    return await DBOS.get_event_async(tick_id, "tick", timeout_seconds=0)
+    return await DBOS.get_event_async(tick_id, "rows", timeout_seconds=0)
 
 
 async def get_default_account_id(engine):
@@ -3712,7 +3712,7 @@ async def test_a_tick_starts_a_run_on_each_row_whose_needs_are_full_as_the_defau
         (first.id, "getdruks/first"),
         (last.id, "getdruks/last"),
     ]
-    assert result["not_started"] == [
+    assert result["empty_needs"] == [
         {"id": empty.id, "key": "getdruks/empty", "needs": ["market.profile"]}
     ]
     default_account_id = await get_default_account_id(runtime.engine)
@@ -3789,9 +3789,9 @@ async def test_a_replay_of_a_tick_starts_no_run_again_also_after_a_row_was_remov
 async def test_a_tick_of_a_record_with_no_row_starts_nothing(runtime, contenders):
     assert await tick(contenders.kind) == {
         "started": [],
-        "not_started": [],
-        "unchanged": [],
-        "unread": [],
+        "empty_needs": [],
+        "up_to_date": [],
+        "not_checked": [],
     }
 
 
@@ -5091,11 +5091,11 @@ async def test_a_tick_starts_a_row_only_when_its_repository_has_a_new_commit(run
     third = await tick_and_finish(runtime, sites)
 
     assert [entry["id"] for entry in first["started"]] == [site.id]
-    assert (second["started"], second["unchanged"]) == (
+    assert (second["started"], second["up_to_date"]) == (
         [],
         [{"id": site.id, "key": "acme/site", "commit": "a1b2c3"}],
     )
-    assert ([entry["id"] for entry in third["started"]], third["unchanged"]) == ([site.id], [])
+    assert ([entry["id"] for entry in third["started"]], third["up_to_date"]) == ([site.id], [])
     # The first tick finds no run, so it reads no head: the pins of two runs, two ticks.
     assert sites.reads == ["acme/site"] * 4
 
@@ -5123,7 +5123,7 @@ async def test_a_tick_passes_over_a_failed_run_and_counts_a_stopped_one(runtime,
     async with get_session(runtime.engine) as session:
         assert (await session.get(Run, failed["run"])).state == RunState.FAILED
     assert stopped.state == RunState.CANCELLED
-    assert (after_stop["started"], after_stop["unchanged"]) == (
+    assert (after_stop["started"], after_stop["up_to_date"]) == (
         [],
         [{"id": site.id, "key": "acme/site", "commit": "d4e5f6"}],
     )
@@ -5148,9 +5148,9 @@ async def test_a_tick_starts_no_second_run_behind_a_run_that_covers_the_head(run
     await wait_for_the_end(runtime.engine, going_id)
     moved = await tick_and_finish(runtime, sites)
 
-    assert pinned["unchanged"] == [{"id": site.id, "key": "acme/site", "commit": "a1b2c3"}]
+    assert pinned["up_to_date"] == [{"id": site.id, "key": "acme/site", "commit": "a1b2c3"}]
     # The waiting run pins the newest commit when it runs, so the tick reads no head.
-    assert behind_waiting["unchanged"] == [{"id": site.id, "key": "acme/site", "commit": None}]
+    assert behind_waiting["up_to_date"] == [{"id": site.id, "key": "acme/site", "commit": None}]
     assert reads_behind_waiting == 0
     assert [entry["id"] for entry in moved["started"]] == [site.id]
 
@@ -5181,7 +5181,7 @@ async def test_a_tick_names_a_row_whose_head_it_cannot_read_and_goes_on(runtime,
     result = await tick_and_finish(runtime, sites)
 
     assert [entry["id"] for entry in result["started"]] == [moved.id]
-    assert result["unread"] == [
+    assert result["not_checked"] == [
         {
             "id": gone.id,
             "key": "acme/gone",
@@ -5215,7 +5215,7 @@ async def test_a_tick_starts_no_run_on_a_row_removed_while_it_read_the_heads(
 
     result = await tick(sites.workflow.kind)
 
-    assert (result["started"], result["unread"]) == ([], [])
+    assert (result["started"], result["not_checked"]) == ([], [])
 
 
 async def read_mail(runtime, box, name, username, scopes=("mail.read",)):

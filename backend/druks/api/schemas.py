@@ -3,9 +3,11 @@ from typing import Literal
 
 from pydantic import AliasPath, BaseModel, ConfigDict, Field
 
+from druks.apps.schemas import Operation
 from druks.durable.enums import RunState
 from druks.durable.schemas import RunResponse, StartedRun
 from druks.schemas import Schema
+from druks.ui import Page
 
 
 class ResumeRequest(BaseModel):
@@ -125,26 +127,27 @@ class DashboardOverview(Schema):
     last_failed_at: datetime | None
 
 
-class TickRow(Schema):
+class ScheduledRow(Schema):
     id: int
     key: str
 
 
-class RowNotStarted(TickRow):
+class RowWithEmptyNeeds(ScheduledRow):
     needs: list[str]
 
 
-class RowNotRead(TickRow):
+class RowNotChecked(ScheduledRow):
     reason: str
 
 
-class Tick(Schema):
-    """What a tick of a workflow on a record did with each row: its event ``tick``."""
+class ScheduledRows(Schema):
+    """What a tick of a workflow on a record did with each row: its event ``rows``. A
+    row is not checked when Druks could not read the head of its repository."""
 
-    started: list[TickRow]
-    not_started: list[RowNotStarted]
-    unchanged: list[TickRow]
-    unread: list[RowNotRead]
+    started: list[ScheduledRow]
+    empty_needs: list[RowWithEmptyNeeds]
+    up_to_date: list[ScheduledRow]
+    not_checked: list[RowNotChecked]
 
 
 class ScheduledRun(Schema):
@@ -156,7 +159,7 @@ class ScheduledRun(Schema):
     started_at: datetime | None
     finished_at: datetime | None
     # Only a finished tick of a workflow on a record has one.
-    tick: Tick | None
+    rows: ScheduledRows | None
 
 
 class DashboardSchedule(Schema):
@@ -180,3 +183,11 @@ class ArtifactContent(Schema):
     kind: str
     title: str
     content: str
+
+
+class WorkflowFiles(Schema):
+    """The Workflows page, and the operations that its forms call: a Workflow file belongs
+    to no app, so no app lists them."""
+
+    page: Page
+    operations: list[Operation]

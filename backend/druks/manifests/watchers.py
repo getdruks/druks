@@ -16,7 +16,6 @@ from dataclasses import asdict, dataclass
 from typing import Any, Self
 
 from blinker import signal as event_signal
-from dbos import DBOS, WorkflowSerializationFormat
 from pydantic import ConfigDict, ValidationError, create_model
 from pydantic_core import to_json
 from sqlalchemy import select, update
@@ -112,18 +111,12 @@ def declare_body(manifest: schemas.Watcher, service: type[Service]) -> dict[str,
             # A tick has no run, so the step runs on a bare instance, which holds nothing.
             polled = await getattr(cls(), "watcher.tick")()
             subjects = [WatchedSignIn(**sign_in) for sign_in in polled]
-        started = []
         for subject in subjects:
             # One refused account does not stop the other starts.
             try:
-                run_id = await cls.start(subject=subject, account_id=subject.owner_id)
+                await cls.start(subject=subject, account_id=subject.owner_id)
             except PermissionDenied as error:
                 logger.info("The tick of %s did not start a run: %s", cls.kind, error)
-                continue
-            started.append({"run": run_id})
-        await DBOS.set_event_async(
-            "tick", {"started": started}, serialization_type=WorkflowSerializationFormat.PORTABLE
-        )
 
     async def read(self: Workflow) -> dict:
         """The vault row of the run, its position, and the run that wrote it. No row of

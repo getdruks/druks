@@ -1686,9 +1686,9 @@ async def list_tick_starts(
     unchanged.sort(key=lambda entry: entry["id"])
     return {
         "starts": listed,
-        "not_started": not_started,
-        "unchanged": unchanged,
-        "unread": unread,
+        "empty_needs": not_started,
+        "up_to_date": unchanged,
+        "not_checked": unread,
     }
 
 
@@ -1738,7 +1738,7 @@ async def run_tick(cls: type[Workflow]) -> None:
     """The ``dispatch`` of a workflow of a file with a record and a cron. Run its step
     ``schedule.tick``, and start each run that the step lists, as ``start_from_trigger``
     says. DBOS records each start as a child of the tick, so a replay starts no run
-    again. Set the result as the event ``tick`` of the tick in portable JSON, which the
+    again. Set the result as the event ``rows`` of the tick in portable JSON, which the
     Schedules page reads: the rows started, each with its run, and what the step gives
     for the other rows."""
     # A tick has no run, so the step runs on a bare instance, which holds nothing.
@@ -1748,12 +1748,12 @@ async def run_tick(cls: type[Workflow]) -> None:
         "started": [
             {"id": entry["row"], "key": entry["name"], "run": entry["run"]} for entry in started
         ],
-        "not_started": listed["not_started"],
-        "unchanged": listed["unchanged"],
-        "unread": listed["unread"],
+        "empty_needs": listed["empty_needs"],
+        "up_to_date": listed["up_to_date"],
+        "not_checked": listed["not_checked"],
     }
     await DBOS.set_event_async(
-        "tick", result, serialization_type=WorkflowSerializationFormat.PORTABLE
+        "rows", result, serialization_type=WorkflowSerializationFormat.PORTABLE
     )
 
 
