@@ -46,11 +46,10 @@ http://:8000 {
 		reverse_proxy 127.0.0.1:8002
 	}
 
-	# Agents reach /mcp with personal access tokens checked by the app, so it
-	# rides in front of the identity gate like webhooks do. flush_interval -1
-	# streams the endpoint's SSE frames unbuffered.
+	# MCP authenticates its own tokens and sign-in outside the dashboard gate.
+	# flush_interval -1 streams the endpoint's SSE frames without a buffer.
 	@mcp {
-		path /mcp /mcp/*
+		path /mcp /mcp/* /.well-known/oauth-protected-resource/mcp /.well-known/oauth-authorization-server/mcp
 	}
 	handle @mcp {
 		request_body {
@@ -99,7 +98,7 @@ http://:8000 {
 # Public integrations ingress — set DRUKS_WEBHOOK_HOST to a hostname with an
 # A-record at this box and Caddy auto-provisions TLS for it. Serves the
 # HMAC-verified /_external/* paths, agents' pictures at GET /media/*, the
-# PAT-authenticated /mcp endpoint (this host is the canonical MCP address), and
+# token-authenticated /mcp endpoint and its sign-in routes and documents, and
 # the token-authenticated call streams at /_calls/*. Nothing else: no dashboard
 # routes, and nothing served here resolves the DRUKS_AUTH_HEADER assertion,
 # so edge identity stays unforgeable from the public side. Unset → an inert
@@ -137,7 +136,7 @@ http://:8000 {
 		reverse_proxy {$DRUKS_UPSTREAM}
 	}
 	@mcp {
-		path /mcp /mcp/*
+		path /mcp /mcp/* /.well-known/oauth-protected-resource/mcp /.well-known/oauth-authorization-server/mcp
 	}
 	handle @mcp {
 		request_body {

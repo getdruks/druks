@@ -1,10 +1,10 @@
 ---
 title: "Connect your agent"
-description: "Connect Claude Code or Codex to the Druks MCP endpoint with a personal access token."
+description: "Connect an assistant to Druks with a personal access token or through the sign-in service."
 icon: "plug"
 ---
 
-Druks serves a stateless, streamable HTTP endpoint at `/mcp`. Its tools come
+Druks serves a stateless, streamable HTTP endpoint at `/mcp`. An operator's tools come
 from the agent-tagged API routes. The platform contributes these tools:
 
 - `list_open_subjects`
@@ -19,12 +19,18 @@ from the agent-tagged API routes. The platform contributes these tools:
   See [schedules](chat.md#schedules).
 
 Each installed app can add its own tools. `tools/list` is the live catalog.
-Each request uses a personal access token in
+An operator sends a personal access token in
 `Authorization: Bearer <token>`. Mint and revoke tokens in
 **Settings → API tokens**. See
 [personal access tokens](configuration.md#personal-access-tokens) for token
 lifecycle and incident steps. A tool about a run or an agent call answers only
 when the token's account can use the run's app.
+
+If the installation configures the [sign-in endpoints](configuration.md#managed-services),
+a person can connect without a personal access token. The assistant opens the
+sign-in service in the browser. After sign-in and consent, the assistant keeps
+the token that Druks gives it. A person sees no tools and can call no tools.
+This sign-in does not give operator access or dashboard access.
 
 ## Which URL
 
@@ -32,6 +38,9 @@ Use the public integrations host as the canonical address:
 `https://druks.example.com/mcp`. The `DRUKS_WEBHOOK_HOST` listener also serves
 webhooks. See
 [expose the public surfaces](deployment.md#4-expose-the-public-surfaces).
+The sign-in callback is `https://druks.example.com/mcp/auth/callback`.
+Discovery uses `/.well-known/oauth-protected-resource/mcp` and
+`/.well-known/oauth-authorization-server/mcp` on that host.
 The dashboard host also serves `/mcp` in front of its identity gate. A
 [local install](full-local.md) answers at `http://127.0.0.1:8001/mcp`.
 
@@ -40,6 +49,15 @@ The dashboard host also serves `/mcp` in front of its identity gate. A
 ```bash
 claude mcp add --transport http druks https://druks.example.com/mcp --header "Authorization: Bearer <token>"
 ```
+
+For a person's sign-in, omit the header:
+
+```bash
+claude mcp add --transport http druks https://druks.example.com/mcp
+```
+
+Open `/mcp` in Claude Code and select the sign-in action for Druks.
+Complete the browser steps at the sign-in service and the consent page.
 
 ## Codex
 
@@ -53,9 +71,13 @@ url = "https://druks.example.com/mcp"
 bearer_token_env_var = "DRUKS_PAT"
 ```
 
+For a person's sign-in, omit `bearer_token_env_var`. Then use the assistant's
+MCP sign-in action and complete the browser steps. Redis keeps the sign-in
+state across a Druks restart. When the token expires, sign in again.
+
 ## What to expect
 
-Three details matter when an agent uses the MCP endpoint:
+These details apply to an operator's tools:
 
 - **Discovery first.** There is no push channel. The agent calls `list_open_subjects`
   first. It polls approximately every 30 seconds during a wait. Each workflow

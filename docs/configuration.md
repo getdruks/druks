@@ -39,6 +39,7 @@ host-run development template for that environment plane.
 | Table | Purpose |
 | --- | --- |
 | `[identity]` | Browser identity mode and header or JWT verification inputs |
+| `[manager]` | Manager credentials and optional sign-in endpoints for `/mcp` |
 | `[urls]` | Dashboard callback base URL, public webhook hostname, and the URL of `/mcp` that a box dials |
 | `[apps.<name>]` | An app switched off in this installation |
 | `[services.<slug>]` | Service credentials managed by deployment configuration, or a service switched off |
@@ -69,7 +70,7 @@ scripted writes.
 ## Secrets
 
 `druks.toml` holds no secret. The secrets of Druks are `secrets_key`,
-`database_url`, `redis_url`, `sandbox.service_token`, `browser.proxy`, and
+`database_url`, `redis_url`, `manager.token`, `sandbox.service_token`, `browser.proxy`, and
 `traces.headers`. Druks takes each one from an environment variable. The name is
 `DRUKS_` and the key path, with `_` for each dot: `DRUKS_SECRETS_KEY`,
 `DRUKS_SANDBOX_SERVICE_TOKEN`. Druks does not start when `druks.toml` holds a
@@ -157,6 +158,44 @@ holds an invalid field. Each managed card shows **Managed by configuration**.
 Druks reads the tables at startup. Restart Druks after a change. When you remove
 a table, the card keeps its credentials. You can then change it on the Services
 page again.
+
+An installation with a configured `[manager]` can let a person sign in at
+`/mcp` through the manager's sign-in service:
+
+| Key | Purpose |
+| --- | --- |
+| `manager.authorization_endpoint` | The URL where the person signs in |
+| `manager.token_endpoint` | The URL where Druks exchanges the sign-in code for tokens |
+| `manager.identity_endpoint` | The URL where Druks asks for the person's id and name |
+
+Set all three keys or leave all three unset. A partial set stops startup and
+names the missing keys. With none, `/mcp` accepts only personal access tokens.
+The sign-in client uses `manager.audience` as its client id and the secret
+`manager.token` as its client secret. The token exchange sends the secret in
+the form body and uses PKCE.
+
+Druks uses `https://<urls.webhook_host>` as the public address. Without a webhook
+host, it uses `urls.endpoint`. Register
+`https://<installation>/mcp/auth/callback` at the sign-in service.
+The two discovery documents are
+`/.well-known/oauth-protected-resource/mcp` and
+`/.well-known/oauth-authorization-server/mcp`.
+
+The token answer of the sign-in service must include `expires_in`. Druks
+refuses a sign-in without it. The person's access to `/mcp` ends when that
+token expires. Then the person signs in again.
+
+Druks asks the identity endpoint once per sign-in. It sends a POST with
+`Authorization: Bearer <manager token>` and the form field `token=<person's token>`.
+Only `200 {"id": "...", "name": "..."}` permits the sign-in.
+Druks keeps these facts and the OAuth state in the installation's Redis.
+Requests use that state without a call to the sign-in service.
+
+The shipped Compose file gives Redis append-only persistence.
+Keep its data and the same `secrets_key` across restarts. Druks derives the
+token signing key and the encryption key of the sign-in state from that secret.
+A change to this secret requires a new MCP sign-in. See
+[Connect your agent](connect-your-agent.md).
 
 ## Disabled apps and services
 
@@ -294,7 +333,7 @@ rejects execution settings. The installation API rejects timezone changes.
 | `DRUKS_DBOS_POOL_SIZE` | `20` | Connections each process keeps for DBOS |
 | `DRUKS_TEST_DATABASE_URL` | local `druks_test` Postgres | What the shipped pytest fixtures use, never the runtime's |
 | `DRUKS_TEST_REDIS_URL` | `redis://127.0.0.1:6379/15` | What the shipped pytest fixtures flush |
-| `DRUKS_REDIS_URL` | `redis://127.0.0.1:6379/0` | Short-lived coordination and caches. A [secret](#secrets) |
+| `DRUKS_REDIS_URL` | `redis://127.0.0.1:6379/0` | Coordination, caches, and MCP sign-in state. A [secret](#secrets) |
 | `DRUKS_DATA_DIR` | `/var/lib/druks` | Logs, artifacts, Druks files, installed skills |
 | `DRUKS_HARNESS_CONFIG_ROOT` | `~/.config/druks/harnesses` | Optional harness configuration copied into sandboxes |
 | `DRUKS_LOG_LEVEL` | `INFO` | Python and DBOS log level |
@@ -448,8 +487,8 @@ The listener at this address must serve only `/mcp`, like the webhook listener.
 It must not be the `:8000` dashboard listener or the web port. A box that reaches
 either one can send the identity header and act as an operator.
 
-Druks does not authenticate browsers. Identity resolves per request, in this
-order:
+Druks does not authenticate browsers. The dashboard and internal API resolve
+operator identity per request, in this order:
 
 1. **Personal access token.** If an `Authorization` header is present, it must
    authenticate. A malformed or inactive bearer returns a 401. Druks does not
@@ -477,7 +516,7 @@ order:
    More than one account is configuration drift. Druks refuses requests and
    startup in this state.
 
-When Druks resolves a person for the first time, it creates their account and
+When Druks resolves an operator for the first time, it creates their account and
 starts its [Set up Druks](chat.md#set-up-druks) conversation in one transaction.
 An account that already exists and a bot's account get none.
 
@@ -530,7 +569,8 @@ authentication. Keep the listener on loopback. Never publish it.
 A public listener that bypasses the identity edge must not forward the
 configured identity header. The shipped webhook listener serves only
 provider-authenticated `/_external/*`, agents' pictures at `GET /media/*`, and
-PAT-authenticated `/mcp` routes. The
+token-authenticated `/mcp` routes and their
+[sign-in documents](#managed-services). The
 issuer listener serves only the `/api/secrets/*` route, which authenticates the
 sandbox's identity bearer. These routes do not resolve the header. A future
 public listener must keep the same isolation.
