@@ -38,7 +38,7 @@ class ExecFailed(SandboxError):
         self.exit_code = exit_code
 
 
-class CommitNotFound(ExecFailed):
+class CommitNotFoundError(ExecFailed):
     """The clone of a repository holds no commit with the sha that the checkout names."""
 
 

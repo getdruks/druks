@@ -50,7 +50,7 @@ from druks.exceptions import PermissionDenied
 from druks.prompts.resolver import get_text_template
 from druks.sandbox import repo as checkout
 from druks.sandbox.datastructures import SandboxSecret
-from druks.sandbox.exceptions import CommitNotFound
+from druks.sandbox.exceptions import CommitNotFoundError
 from druks.services.base import ServiceField
 from druks.services.exceptions import ServiceDisabledError
 from druks.workflows import AskReply, Workflow, step
@@ -125,7 +125,7 @@ class PinnedWorkspace(RepoWorkspace):
                     target_path=self.repo_path,
                     commit=self.commit,
                 )
-        except CommitNotFound as error:
+        except CommitNotFoundError as error:
             raise FatalError(
                 f"The commit {self.commit} that the run pinned is no longer in the "
                 f"repository '{self.repo}', for example after a force push. Start the "
