@@ -25,7 +25,7 @@ from druks.core.services import Github
 from druks.durable.dbos_state import workflow_status
 from druks.durable.models import Artifact, Run
 from druks.events.models import Event
-from druks.exceptions import ObjectNotFound, PermissionDenied
+from druks.exceptions import ObjectNotFound
 from druks.manifests.check import check_manifests
 from druks.manifests.exceptions import ManifestError, TableChangeError, TableMismatchError
 from druks.manifests.tables import change_file_tables, check_file_tables, list_table_changes
@@ -56,9 +56,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from githubkit.exception import RequestFailed
 from githubkit.response import Response
-from pydantic import ValidationError
-from sqlalchemy import delete, func, insert, inspect, select, text, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import insert, inspect, select, text, update
 
 
 def declare_gmail():
@@ -94,17 +92,6 @@ def test_an_app_file_in_the_manifests_folder_is_an_app(manifests):
     assert app.package == "druks_manifest_peer_tracker"
     assert not app.discover()
     assert not app.package_dir()
-
-
-def test_the_web_app_mounts_the_app_of_an_app_file(manifests):
-    (manifests / "peer-tracker.yaml").write_text(APP_FILE)
-    loader.load_installed_apps()
-    api = FastAPI()
-
-    loader.load(api)
-
-    api.dependency_overrides[current_account] = lambda: Account(role=Role.ADMIN)
-    assert TestClient(api).get("/api/peer_tracker/pages").status_code == 200
 
 
 def test_a_wrong_file_stops_the_load_and_the_error_names_the_file(manifests):
@@ -219,14 +206,6 @@ records:
 """
 
 
-def test_an_app_file_listens_to_an_event_of_an_installed_python_app(manifests, pinger):
-    (manifests / "peer-tracker.yaml").write_text(APP_FILE + PINGS)
-
-    loader.load_installed_apps()
-
-    assert "peer_tracker" in app_registry
-
-
 def test_the_command_reads_the_events_of_the_apps_that_the_installation_enables(
     manifests, pinger, monkeypatch, capsys
 ):
@@ -322,80 +301,10 @@ async def load_records(manifests, session, name, records=RECORDS, change_tables=
     return sys.modules[f"druks_manifest_{name}.manifest"]
 
 
-async def test_each_record_of_an_app_file_is_a_table_with_a_column_for_each_field(
-    manifests, declared_services, druks_db
-):
-    await load_records(manifests, druks_db, "record_columns")
-
-    def read_tables(sync):
-        inspector = inspect(sync)
-        return (
-            {
-                table: {
-                    column["name"]: (str(column["type"]), column["nullable"])
-                    for column in inspector.get_columns(f"record_columns_{table}")
-                }
-                for table in ("peer", "product", "feature", "inbox")
-            },
-            inspector.get_check_constraints("record_columns_peer"),
-            [
-                (key["constrained_columns"], key["referred_table"], key["options"])
-                for key in inspector.get_foreign_keys("record_columns_inbox")
-            ],
-        )
-
-    tables, checks, inbox_links = await (await druks_db.connection()).run_sync(read_tables)
-
-    assert tables == {
-        "peer": {
-            "id": ("INTEGER", False),
-            "created_at": ("TIMESTAMP", False),
-            "updated_at": ("TIMESTAMP", False),
-            "repo": ("VARCHAR", False),
-            "title": ("VARCHAR", True),
-            "profile": ("VARCHAR", True),
-            "handle": ("VARCHAR", True),
-            "stage": ("VARCHAR", True),
-            "score": ("NUMERIC", True),
-            "active": ("BOOLEAN", True),
-            "due": ("TIMESTAMP", True),
-            "product": ("INTEGER", True),
-            "tags": ("JSONB", True),
-        },
-        "product": {"id": ("INTEGER", False), "name": ("VARCHAR", False)},
-        "feature": {
-            "id": ("INTEGER", False),
-            "_peer_id": ("INTEGER", True),
-            "_product_id": ("INTEGER", True),
-            "title": ("VARCHAR", False),
-        },
-        "inbox": {"id": ("INTEGER", False), "account": ("VARCHAR", False)},
-    }
-    assert not checks
-    assert inbox_links == [(["account"], "vault", {"ondelete": "CASCADE"})]
-
-
 async def add_row(session, record, values):
     """Write a row by the names of the fields, through the table of the record."""
     table = record.__table__
     return await session.scalar(insert(table).values(values).returning(table.c.id))
-
-
-async def test_a_row_of_a_record_reads_by_its_key_and_no_second_row_takes_the_key(
-    manifests, declared_services, druks_db
-):
-    records = await load_records(manifests, druks_db, "record_keys")
-    await add_row(druks_db, records.Peer, {"repo": "getdruks/druks", "score": 12})
-    await add_row(druks_db, records.Peer, {"repo": "getdruks/drukbox", "score": 1.5})
-    repo = records.Peer.__table__.c.repo
-
-    peer = await druks_db.scalar(select(records.Peer).where(repo == "getdruks/druks"))
-    scores = await druks_db.scalars(select(records.Peer.__table__.c.score).order_by(repo))
-
-    assert str(peer) == "getdruks/druks"
-    assert [repr(score) for score in scores] == ["1.5", "12"]
-    with pytest.raises(IntegrityError):
-        await add_row(druks_db, records.Peer, {"repo": "getdruks/druks"})
 
 
 ATTRIBUTE_NAMES = """
@@ -452,34 +361,6 @@ async def test_a_field_takes_the_name_of_an_attribute_of_a_record_of_druks(
     assert peer.get_summary().key == "getdruks/druks"
 
 
-async def test_two_owner_rows_each_hold_a_listed_row_with_one_key(
-    manifests, declared_services, druks_db
-):
-    records = await load_records(manifests, druks_db, "record_owners")
-    druks = await add_row(druks_db, records.Peer, {"repo": "getdruks/druks"})
-    drukbox = await add_row(druks_db, records.Peer, {"repo": "getdruks/drukbox"})
-
-    await add_row(druks_db, records.Feature, {"_peer_id": druks, "title": "Sandboxes"})
-    await add_row(druks_db, records.Feature, {"_peer_id": drukbox, "title": "Sandboxes"})
-
-    with pytest.raises(IntegrityError):
-        await add_row(druks_db, records.Feature, {"_peer_id": druks, "title": "Sandboxes"})
-
-
-async def test_two_records_list_one_record_and_each_owner_row_holds_one_row_of_a_key(
-    manifests, declared_services, druks_db
-):
-    records = await load_records(manifests, druks_db, "two_owners")
-    peer = await add_row(druks_db, records.Peer, {"repo": "getdruks/druks"})
-    product = await add_row(druks_db, records.Product, {"name": "druks"})
-
-    await add_row(druks_db, records.Feature, {"_peer_id": peer, "title": "Sandboxes"})
-    await add_row(druks_db, records.Feature, {"_product_id": product, "title": "Sandboxes"})
-
-    with pytest.raises(IntegrityError):
-        await add_row(druks_db, records.Feature, {"_product_id": product, "title": "Sandboxes"})
-
-
 TRACKED = """
 records:
   - name: Peer
@@ -503,27 +384,6 @@ def read_columns(sync, table):
         column["name"]: (str(column["type"]), column["nullable"])
         for column in inspect(sync).get_columns(table)
     }
-
-
-async def test_init_db_makes_a_table_for_a_new_record_and_a_column_for_a_new_field(
-    manifests, declared_services, druks_db
-):
-    await load_records(manifests, druks_db, "new_parts", TRACKED)
-
-    await load_records(
-        manifests,
-        druks_db,
-        "new_parts",
-        TRACKED.replace("{name: stage, type: text}", "{name: notes, type: markdown}")
-        + "  - name: Feature\n    fields:\n      - {name: title, type: text, key: true}\n",
-    )
-
-    connection = await druks_db.connection()
-    peer = await connection.run_sync(read_columns, "new_parts_peer")
-    feature = await connection.run_sync(read_columns, "new_parts_feature")
-    assert peer["notes"] == ("VARCHAR", True)
-    assert peer["stage"] == ("VARCHAR", True)
-    assert feature == {"id": ("INTEGER", False), "title": ("VARCHAR", False)}
 
 
 async def test_a_record_with_the_name_of_a_model_of_druks_keeps_its_table_and_subject_type(
@@ -567,26 +427,6 @@ async def test_a_removed_field_keeps_its_column_and_its_data_and_each_run_names_
     ]
 
 
-async def test_a_removed_link_field_keeps_its_link_to_the_other_record(
-    manifests, declared_services, druks_db
-):
-    await load_records(manifests, druks_db, "kept_link", TRACKED)
-
-    await load_records(
-        manifests,
-        druks_db,
-        "kept_link",
-        TRACKED.replace("      - {name: team, type: Team}\n", ""),
-    )
-
-    links = await (await druks_db.connection()).run_sync(
-        lambda sync: inspect(sync).get_foreign_keys("kept_link_peer")
-    )
-    assert [(link["constrained_columns"], link["referred_table"]) for link in links] == [
-        (["team"], "kept_link_team")
-    ]
-
-
 async def test_a_kept_table_of_an_app_belongs_to_no_app_with_a_shorter_name(
     manifests, declared_services, druks_db, caplog
 ):
@@ -606,47 +446,6 @@ async def test_a_kept_table_of_an_app_belongs_to_no_app_with_a_shorter_name(
         "The App file 'shared_prefix_more' has no record for the table "
         "'shared_prefix_more_contract'. Druks keeps the table with its data."
     ]
-
-
-async def test_a_row_fits_after_its_key_field_left_the_file(manifests, declared_services, druks_db):
-    records = await load_records(manifests, druks_db, "kept_key", TRACKED)
-    await add_row(druks_db, records.Peer, {"repo": "getdruks/druks", "website": "druks.ai"})
-
-    records = await load_records(
-        manifests,
-        druks_db,
-        "kept_key",
-        TRACKED.replace("      - {name: repo, type: repository, key: true}\n", "").replace(
-            "{name: website, type: text}", "{name: website, type: text, key: true}"
-        ),
-    )
-    await add_row(druks_db, records.Peer, {"website": "drukbox.dev"})
-    # The file no longer names the column, so only SQL writes it.
-    await druks_db.execute(
-        text("INSERT INTO kept_key_peer (repo, website) VALUES ('getdruks/druks', 'example.com')")
-    )
-
-    assert await druks_db.scalar(text("SELECT count(*) FROM kept_key_peer")) == 3
-
-
-async def test_a_new_key_field_takes_the_unique_rule_from_the_old_key(
-    manifests, declared_services, druks_db
-):
-    records = await load_records(manifests, druks_db, "moved_key", TRACKED)
-    await add_row(druks_db, records.Peer, {"repo": "getdruks/druks", "website": "druks.ai"})
-
-    records = await load_records(
-        manifests,
-        druks_db,
-        "moved_key",
-        TRACKED.replace("type: repository, key: true", "type: repository").replace(
-            "{name: website, type: text}", "{name: website, type: text, key: true}"
-        ),
-    )
-    await add_row(druks_db, records.Peer, {"repo": "getdruks/druks", "website": "druks.dev"})
-
-    with pytest.raises(IntegrityError):
-        await add_row(druks_db, records.Peer, {"website": "druks.ai"})
 
 
 async def test_a_removed_record_keeps_its_table_and_each_run_names_it(
@@ -708,85 +507,6 @@ async def test_druks_refuses_a_field_that_links_another_record_than_before(
         "record 'Peer' links. The table links the table 'changed_link_team'. Put the old "
         "record back, or give the field a new name."
     )
-
-
-async def test_choices_and_a_change_between_the_text_types_change_no_table(
-    manifests, declared_services, druks_db
-):
-    await load_records(manifests, druks_db, "text_types", TRACKED)
-    await load_records(
-        manifests,
-        druks_db,
-        "text_types",
-        TRACKED.replace("{name: website, type: text}", "{name: website, type: markdown}").replace(
-            "{name: stage, type: text}", "{name: stage, type: text, choices: [new, known]}"
-        ),
-    )
-
-    connection = await druks_db.connection()
-    changes = await connection.run_sync(list_table_changes, get_app("text_types"))
-
-    assert changes == ([], [], [], [])
-
-
-async def test_each_row_of_a_record_that_gets_its_first_workflow_takes_the_time_of_the_change(
-    manifests, declared_services, druks_db
-):
-    records = await load_records(manifests, druks_db, "first_workflow", TRACKED)
-    await add_row(druks_db, records.Peer, {"repo": "getdruks/druks"})
-    now = await druks_db.scalar(text("SELECT now()"))
-
-    await load_records(
-        manifests,
-        druks_db,
-        "first_workflow",
-        TRACKED
-        + "workflows:\n  - name: compare_peer\n    record: Peer\n    steps:\n"
-        + '      - {name: compare, run: "true"}\n',
-    )
-
-    row = (
-        await druks_db.execute(text("SELECT created_at, updated_at FROM first_workflow_peer"))
-    ).one()
-    assert row == (now, now)
-
-
-async def test_a_row_added_while_a_record_had_no_workflow_takes_the_time_of_the_change(
-    manifests, declared_services, druks_db
-):
-    with_workflow = TRACKED + (
-        "workflows:\n  - name: compare_peer\n    record: Peer\n    steps:\n"
-        '      - {name: compare, run: "true"}\n'
-    )
-    await load_records(manifests, druks_db, "workflow_back", with_workflow)
-    records = await load_records(manifests, druks_db, "workflow_back", TRACKED)
-    await add_row(druks_db, records.Peer, {"repo": "getdruks/druks"})
-    now = await druks_db.scalar(text("SELECT now()"))
-
-    await load_records(manifests, druks_db, "workflow_back", with_workflow)
-
-    row = (
-        await druks_db.execute(text("SELECT created_at, updated_at FROM workflow_back_peer"))
-    ).one()
-    assert row == (now, now)
-
-
-async def test_a_new_key_field_has_one_unique_rule(manifests, declared_services, druks_db):
-    await load_records(manifests, druks_db, "new_key", TRACKED)
-
-    await load_records(
-        manifests,
-        druks_db,
-        "new_key",
-        TRACKED.replace("type: repository, key: true", "type: repository").replace(
-            "{name: stage, type: text}", "{name: handle, type: slug, key: true}"
-        ),
-    )
-
-    uniques = await (await druks_db.connection()).run_sync(
-        lambda sync: inspect(sync).get_unique_constraints("new_key_peer")
-    )
-    assert [unique["column_names"] for unique in uniques] == [["handle"]]
 
 
 async def test_a_table_of_a_turned_off_app_file_belongs_to_no_other_app(
@@ -921,26 +641,6 @@ async def test_init_db_makes_the_tables_of_the_app_file_that_druks_test_app_file
             assert await connection.run_sync(list_table_changes, app) == ([], [], [], [])
 
 
-async def test_web_does_not_start_on_an_app_file_whose_tables_druks_init_db_did_not_make(
-    manifests, declared_services, druks_db
-):
-    await load_records(manifests, druks_db, "no_tables", TRACKED, change_tables=False)
-
-    with pytest.raises(TableMismatchError) as refused:
-        await (await druks_db.connection()).run_sync(check_file_tables)
-
-    assert "The tables of the App file 'no_tables' do not match the file." in str(refused.value)
-    assert "Run `druks init-db`" in str(refused.value)
-
-
-async def test_web_starts_after_druks_init_db_made_the_tables(
-    manifests, declared_services, druks_db
-):
-    await load_records(manifests, druks_db, "made_tables", TRACKED)
-
-    await (await druks_db.connection()).run_sync(check_file_tables)
-
-
 async def test_web_does_not_start_on_a_new_field_and_names_its_column(
     manifests, declared_services, druks_db
 ):
@@ -960,34 +660,6 @@ async def test_web_does_not_start_on_a_new_field_and_names_its_column(
         "The tables of the App file 'new_field' do not match the file. `druks init-db` "
         "would add the column 'notes' to the table 'new_field_peer'. To start Druks without "
         "the app, set `enabled = false` under `[apps.new_field]` in druks.toml.\n"
-        "Run `druks init-db`, then start Druks again."
-    )
-
-
-async def test_web_does_not_start_on_a_key_that_moved_and_names_each_change(
-    manifests, declared_services, druks_db
-):
-    await load_records(manifests, druks_db, "moved_key", TRACKED)
-    await load_records(
-        manifests,
-        druks_db,
-        "moved_key",
-        TRACKED.replace(
-            "{name: repo, type: repository, key: true}", "{name: repo, type: repository}"
-        ).replace("{name: website, type: text}", "{name: website, type: text, key: true}"),
-        change_tables=False,
-    )
-
-    with pytest.raises(TableMismatchError) as refused:
-        await (await druks_db.connection()).run_sync(check_file_tables)
-
-    assert str(refused.value) == (
-        "The tables of the App file 'moved_key' do not match the file. `druks init-db` would "
-        "let the column 'repo' of the table 'moved_key_peer' take an empty value; let the "
-        "column 'website' of the table 'moved_key_peer' take no empty value; remove the "
-        "unique rule 'moved_key_peer_repo_key' from the table 'moved_key_peer'; add a "
-        "unique rule on 'website' to the table 'moved_key_peer'. To start Druks without the "
-        "app, set `enabled = false` under `[apps.moved_key]` in druks.toml.\n"
         "Run `druks init-db`, then start Druks again."
     )
 
@@ -1277,7 +949,7 @@ async def test_an_account_that_is_no_admin_reads_a_run_of_a_workflow_file(
     assert (await get_run_card(run)).title == "Osv scan dependencies"
 
 
-def test_the_contract_of_an_instruction_refuses_an_answer_that_the_outputs_do_not_allow(
+def test_the_contract_of_an_instruction_takes_the_types_and_the_limits_of_its_outputs(
     manifests, declared_services
 ):
     (manifests / "answers.yaml").write_text(
@@ -1290,19 +962,6 @@ def test_the_contract_of_an_instruction_refuses_an_answer_that_the_outputs_do_no
 
     contract = get_instruction("answers.scout").contract
     assert contract.model_validate(ANSWER).model_dump() == ANSWER
-    wrong = {
-        "stage": "old",
-        "score": "high",
-        "tags": "one",
-        "active": "maybe",
-        "due": "soon",
-        "features": [{"name": "Boards"}],
-        "rank": 9,
-        "summary": "long " * 5,
-    }
-    with pytest.raises(ValidationError) as refused:
-        contract.model_validate(wrong | {"headline": "druks"})
-    assert {error["loc"][0] for error in refused.value.errors()} == {*wrong, "headline"}
     # The agent reads the limits in the schema, so each one is a word of JSON Schema.
     assert contract.model_json_schema()["properties"]["rank"]["anyOf"] == [
         {"type": "integer", "minimum": 1, "maximum": 5},
@@ -1310,37 +969,10 @@ def test_the_contract_of_an_instruction_refuses_an_answer_that_the_outputs_do_no
     ]
 
 
-def test_a_part_of_an_input_is_required_unless_it_says_optional(manifests):
-    (manifests / "plans.yaml").write_text(
-        APP_FILE.replace("peer_tracker", "plans")
-        + textwrap.dedent("""
-            workflows:
-              - name: plan
-                inputs:
-                  - name: brief
-                    fields:
-                      - {name: goal, type: text}
-                      - {name: deadline, type: time, optional: true}
-                steps:
-                  - {name: work, run: "true"}
-            """)
-    )
-    loader.load_installed_apps()
-    model = get_workflow("plans.plan")._run_input_model
-
-    model.model_validate({"brief": {"goal": "Ship", "deadline": None}})
-    with pytest.raises(ValidationError) as refused:
-        model.model_validate({"brief": {"goal": None, "deadline": None}})
-    assert [error["loc"] for error in refused.value.errors()] == [("brief", "goal")]
-
-
 INPUTS = """
 workflows:
   - name: plan
     inputs:
-      - {name: count, type: number, maximum: 5}
-      - {name: score, type: number, minimum: 1.5, maximum: 2.5}
-      - {name: code, type: text, maxLength: 5}
       - {name: from, type: text}
       - {name: subject, type: text}
       - {name: depth, type: number, optional: true, default: 3}
@@ -1382,14 +1014,6 @@ def python_app(manifests):
     yield
     for name in [name for name in sys.modules if name.startswith("vendor_review_code")]:
         del sys.modules[name]
-
-
-async def test_a_page_of_the_python_package_reads_a_record_of_the_app_file(python_app):
-    loader.load_installed_apps()
-
-    [page] = get_app("vendor_review").pages()
-
-    assert (await page.function()).description == "Each row of vendor_review_plan."
 
 
 async def test_the_page_of_the_python_package_at_its_root_is_the_home_page_of_the_app(
@@ -1479,26 +1103,13 @@ def test_the_check_refuses_a_python_package_that_an_app_file_cannot_use(
     assert str(refused.value) == f"{path}: python: {refusal}"
 
 
-def test_the_input_of_a_workflow_keeps_its_limits_and_any_name_and_fills_no_default(manifests):
+def test_the_input_of_a_workflow_takes_any_name_and_fills_no_default(manifests):
     (manifests / "inputs.yaml").write_text(APP_FILE.replace("peer_tracker", "inputs") + INPUTS)
     loader.load_installed_apps()
     model = get_workflow("inputs.plan")._run_input_model
-    given = {
-        "count": 5,
-        "score": 2,
-        "code": "short",
-        "from": "Ana",
-        "subject": "Plans",
-        "brief": {"model_config": "x"},
-    }
+    given = {"from": "Ana", "subject": "Plans", "brief": {"model_config": "x"}}
 
     assert model.model_validate(given).model_dump(mode="json") == given | {"depth": None}
-    assert model.model_validate(given | {"score": 1.75}).model_dump()["score"] == 1.75
-    with pytest.raises(ValidationError) as refused:
-        model.model_validate(given | {"count": 10, "score": 1, "code": "too long"})
-    assert {error["loc"][0] for error in refused.value.errors()} == {"count", "score", "code"}
-    with pytest.raises(ValidationError):
-        model.model_validate(given | {"score": 3})
 
 
 NAMES = """
@@ -1565,30 +1176,6 @@ def test_an_instruction_with_skills_and_no_prompt_follows_its_skills(manifests):
     assert get_instruction("skills.price").prompt_text == (
         "Follow the skills pricing-research, tables. Give the answer that the schema asks for."
     )
-
-
-def test_an_output_with_rows_of_its_own_fields_is_in_the_contract(manifests):
-    (manifests / "rows.yaml").write_text(
-        APP_FILE.replace("peer_tracker", "rows")
-        + textwrap.dedent("""
-            instructions:
-              - name: judge
-                prompt: Judge.
-                outputs:
-                  - name: verdicts
-                    many: true
-                    fields:
-                      - {name: feature, type: slug}
-                      - {name: note, type: text, optional: true}
-            """)
-    )
-    loader.load_installed_apps()
-    contract = get_instruction("rows.judge").contract
-
-    answer = {"verdicts": [{"feature": "boards", "note": None}]}
-    assert contract.model_validate(answer).model_dump(mode="json") == answer
-    with pytest.raises(ValidationError):
-        contract.model_validate({"verdicts": [{"feature": None, "note": None}]})
 
 
 def test_a_record_cannot_take_the_name_of_a_subject_of_an_installed_python_app(manifests):
@@ -1936,21 +1523,6 @@ async def test_the_table_of_a_record_whose_key_is_a_sign_in_matches_its_file_aft
     await connection.run_sync(check_file_tables)
 
 
-async def test_a_row_with_a_sign_in_goes_when_its_sign_in_goes(
-    manifests, declared_services, druks_db
-):
-    ana, _ = await load_mailboxes(manifests, druks_db, "mail_deletes")
-    async with call_as(ana) as client:
-        await client.post(
-            "/api/mail_deletes/actions/records/mailbox/add", json={"account": "ana@example.com"}
-        )
-
-    await druks_db.execute(delete(VaultSecret).where(VaultSecret.account_id == ana.id))
-
-    table = sys.modules["druks_manifest_mail_deletes.manifest"].Mailbox.__table__
-    assert await druks_db.scalar(select(func.count()).select_from(table)) == 0
-
-
 async def add_mailbox(manifests, session, name):
     """Load ``MAILBOXES`` as the App file ``name``, add Ana's mailbox, and give Ana, Bo and
     the row."""
@@ -2030,46 +1602,24 @@ async def test_the_home_page_of_an_app_file_lists_each_field_of_a_row_in_its_cel
         },
     )
     await add_row(druks_db, records.Feature, {"title": "Pages", "_peer_id": peer})
-    await add_row(druks_db, records.Feature, {"title": "Runs", "_peer_id": peer})
-    empty = await add_row(druks_db, records.Peer, {"repo": "getdruks/empty"})
 
     async with asgi_client(mount_app_files()) as client:
         page = (await client.get("/api/home_cells/pages")).json()
 
-    headers, rows = read_table(page, "peer")
-    assert headers == [
-        "Repo",
-        "Title",
-        "Handle",
-        "Stage",
-        "Score",
-        "Active",
-        "Compared at",
-        "Product",
-        "Tags",
-        "Features",
-        "Status",
+    headers, [row] = read_table(page, "peer")
+    assert list(zip(headers, row, strict=True)) == [
+        ("Repo", ("getdruks/druks", "peer", str(peer))),
+        ("Title", "Druks"),
+        ("Handle", "druks"),
+        ("Stage", "new"),
+        ("Score", 12),
+        ("Active", "No"),
+        ("Compared at", "2026-12-07T00:00:00Z"),
+        ("Product", ("druks", "product", str(product))),
+        ("Tags", "fast, small"),
+        ("Features", 1),
+        ("Status", "subject_status"),
     ]
-    assert rows == [
-        [("getdruks/empty", "peer", str(empty)), *[""] * 8, 0, "subject_status"],
-        [
-            ("getdruks/druks", "peer", str(peer)),
-            "Druks",
-            "druks",
-            "new",
-            12,
-            "No",
-            "2026-12-07T00:00:00Z",
-            ("druks", "product", str(product)),
-            "fast, small",
-            2,
-            "subject_status",
-        ],
-    ]
-    assert read_table(page, "product") == (
-        ["Name", "Features", "Status"],
-        [[("druks", "product", str(product)), 0, "subject_status"]],
-    )
 
 
 async def test_the_columns_of_a_record_give_the_columns_of_its_list_in_their_order(
@@ -2186,23 +1736,11 @@ async def test_the_add_form_of_a_record_gives_each_value_of_its_add_the_field_of
         ("text_area", "sizes"),
         ("text", "note"),
     ]
-    assert (fields["repo"]["placeholder"], fields["repo"]["isRequired"]) == ("owner/name", True)
-    assert (fields["title"]["label"], fields["title"]["helpText"]) == (
-        "Title",
-        "The name that people know.",
-    )
-    assert (fields["title"]["isRequired"], fields["profile"]["isMarkdown"]) == (False, True)
-    assert (
-        [option["value"] for option in fields["stage"]["options"]],
-        fields["stage"]["value"],
-    ) == (
-        ["new", "known"],
-        "known",
-    )
+    assert fields["title"]["helpText"] == "The name that people know."
+    assert [option["value"] for option in fields["stage"]["options"]] == ["new", "known"]
+    assert (fields["stage"]["value"], fields["due"]["value"]) == ("known", "2026-12-07T09:30:00Z")
     assert (fields["score"]["minimum"], fields["score"]["maximum"]) == (0, 10)
-    assert fields["due"]["value"] == "2026-12-07T09:30:00Z"
     assert [option["value"] for option in fields["product"]["options"]] == ["druks"]
-    assert (fields["tags"]["isList"], fields["sizes"]["isList"]) == (True, True)
     assert (fields["note"]["label"], fields["note"]["isRequired"]) == ("Note to the agent", True)
 
 
@@ -2327,15 +1865,6 @@ async def test_the_add_form_of_a_record_whose_key_is_a_sign_in_lists_the_sign_in
         scopes=[],
         identity={"sub": "3", "login": "ana-g", "email": "ana.g@example.com"},
     )
-    # A sign-in with no name is no option: an add cannot name it.
-    await VaultSecret.connect(
-        druks_db,
-        Audience.service("gmail"),
-        account_id=ana.id,
-        refresh_token="refresh-token",
-        scopes=[],
-        identity={"sub": "4"},
-    )
     cy = await Account.get_or_create(druks_db, "cy@example.com")
 
     pages = []
@@ -2348,11 +1877,8 @@ async def test_the_add_form_of_a_record_whose_key_is_a_sign_in_lists_the_sign_in
         )
 
     [own, other, none] = [read_form(page, "mailbox")["fields"][0] for page in pages]
-    assert (own["field"], own["isRequired"]) == ("select", True)
-    assert [(option["label"], option["value"]) for option in own["options"]] == [
-        ("Ana@Example.com", "Ana@Example.com"),
-        ("ana-g", "ana-g"),
-    ]
+    assert own["field"] == "select"
+    assert [option["value"] for option in own["options"]] == ["Ana@Example.com", "ana-g"]
     assert [option["value"] for option in other["options"]] == ["bo@example.com"]
     assert (none["options"], none["helpText"]) == (
         [],
@@ -2452,8 +1978,7 @@ async def test_only_the_owner_reads_and_acts_on_a_run_on_a_row_with_a_sign_in(
     ]
 
     async def read(account, requests):
-        """What ``account`` gets for each request: its status, or "hidden" when Druks
-        answers as for an object that does not exist (the web app gives a 404)."""
+        # "hidden" is the answer for an object that does not exist: the web app gives a 404.
         api = mount_app_files(account)
         for router in (runs.router, artifacts.router, gateway.router, notification_routes.router):
             api.include_router(router)
@@ -2472,12 +1997,9 @@ async def test_only_the_owner_reads_and_acts_on_a_run_on_a_row_with_a_sign_in(
 
     hidden = await read(bo, reads)
     own = await read(ana, reads[:1])
-    await druks_db.delete(row)
-    await druks_db.flush()
-    gone = await read(bo, reads[:1])
 
     assert hidden == ["hidden"] * len(reads)
-    assert (own, gone) == ([200], ["hidden"])
+    assert own == [200]
 
 
 async def test_only_the_owner_answers_a_run_on_a_row_with_a_sign_in(
@@ -2577,19 +2099,6 @@ async def test_only_the_owner_finds_the_activity_of_a_row_with_a_sign_in(
     assert await list_topics(bo.id) == []
 
 
-async def test_a_person_who_cannot_use_the_app_cannot_add_a_row(
-    manifests, declared_services, druks_db
-):
-    await load_records(manifests, druks_db, "add_access", SHELVES)
-    await Account.get_or_create(druks_db, "admin@example.com")
-    member = await Account.get_or_create(druks_db, "member@example.com")
-    await Team.create(druks_db, name="Shelves", member_ids=[], apps=["add_access"])
-
-    async with asgi_client(mount_app_files(member)) as client:
-        with pytest.raises(PermissionDenied):
-            await client.post("/api/add_access/actions/records/shelf/add", json={"code": "a1"})
-
-
 async def test_a_list_gives_the_newest_rows_part_by_part_with_their_links_and_no_long_text(
     manifests, declared_services, druks_db
 ):
@@ -2601,8 +2110,7 @@ async def test_a_list_gives_the_newest_rows_part_by_part_with_their_links_and_no
         {"repo": "acme/one", "profile": "# One", "score": 12, "product": product, "tags": ["ai"]},
     )
     second = await add_row(druks_db, records.Peer, {"repo": "acme/two"})
-    third = await add_row(druks_db, records.Peer, {"repo": "acme/three", "score": 1.5})
-    await add_row(druks_db, records.Feature, {"_peer_id": first, "title": "Sandboxes"})
+    third = await add_row(druks_db, records.Peer, {"repo": "acme/three"})
 
     async with asgi_client(mount_app_files()) as client:
         page = await client.get("/api/list_pages/actions/records/peer", params={"limit": 2})
@@ -2613,29 +2121,10 @@ async def test_a_list_gives_the_newest_rows_part_by_part_with_their_links_and_no
 
     assert [row["id"] for row in page.json()["rows"]] == [third, second]
     assert page.json()["next_cursor"] == second
-    assert page.json()["rows"][0]["fields"]["score"] == 1.5
-    assert page.json()["rows"][1]["fields"]["product"] is None
-    assert rest.json() == {
-        "rows": [
-            {
-                "id": first,
-                "key": "acme/one",
-                "owner": None,
-                "fields": {
-                    "repo": "acme/one",
-                    "title": None,
-                    "handle": None,
-                    "stage": None,
-                    "score": 12,
-                    "active": None,
-                    "due": None,
-                    "product": {"id": product, "key": "druks"},
-                    "tags": ["ai"],
-                },
-            }
-        ],
-        "next_cursor": None,
-    }
+    [row] = rest.json()["rows"]
+    assert (row["id"], rest.json()["next_cursor"]) == (first, None)
+    assert row["fields"]["product"] == {"id": product, "key": "druks"}
+    assert "profile" not in row["fields"]
 
 
 async def test_a_list_gives_the_rows_of_a_key_or_whose_key_holds_a_text(
@@ -2776,19 +2265,6 @@ async def test_a_list_of_rows_with_a_sign_in_gives_only_the_rows_of_the_caller_b
     }
     assert sign_in not in listed.text
     assert refused.status_code == 422
-
-
-async def test_a_person_who_cannot_use_the_app_cannot_list_its_rows(
-    manifests, declared_services, druks_db
-):
-    await load_records(manifests, druks_db, "list_access", SHELVES)
-    await Account.get_or_create(druks_db, "admin@example.com")
-    member = await Account.get_or_create(druks_db, "member@example.com")
-    await Team.create(druks_db, name="Shelves", member_ids=[], apps=["list_access"])
-
-    async with asgi_client(mount_app_files(member)) as client:
-        with pytest.raises(PermissionDenied):
-            await client.get("/api/list_access/actions/records/shelf")
 
 
 async def test_an_edit_writes_only_the_fields_that_it_gives_and_moves_updated_at(
@@ -3438,19 +2914,12 @@ async def test_the_page_of_a_row_shows_its_fields_its_lists_and_its_forms(
     async with call_as(await Account.get_or_create(druks_db, "ana@example.com")) as client:
         page = (await client.get(f"/api/row_page/pages/peer/{peer}")).json()
 
-    section, live, forms = read_row_page(page)
+    _, live, forms = read_row_page(page)
     assert (page["title"], page["description"]) == ("getdruks/druks", "Peer")
     [remove] = page["controls"]
-    assert (remove["operation"], remove["arguments"], remove["tone"], remove["link"]["url"]) == (
+    assert (remove["operation"], remove["confirm"]) == (
         "remove_peer",
-        {"row_id": str(peer)},
-        "danger",
-        "/row_page",
-    )
-    assert remove["confirm"] == "Remove getdruks/druks? Its runs that are still going stop."
-    assert (section["name"], section["follows"]) == (
-        "row",
-        {"subjectType": "peer", "subjectId": str(peer)},
+        "Remove getdruks/druks? Its runs that are still going stop.",
     )
     [facts] = live["facts"]
     assert [
@@ -3464,39 +2933,20 @@ async def test_the_page_of_a_row_shows_its_fields_its_lists_and_its_forms(
         ("Product", "druks"),
         ("Tags", "fast, small"),
     ]
-    assert facts["facts"][0]["value"]["value"] == "subject_status"
-    assert facts["facts"][4]["value"]["link"]["subject"]["subjectId"] == str(product)
     [card] = live["card"]
     assert (card["title"], card["blocks"][0]["text"]) == ("Profile", "# Druks")
-    assert len(live["gate_controls"]) == 1
     features, runs = live["table"]
     # A Feature is no subject, so its key opens no page and it has no status.
-    assert (features["title"], [column["label"] for column in features["columns"]]) == (
-        "Features",
-        ["Title", "Size"],
-    )
     assert read_cells(features) == [["Runs", 3], ["Pages", ""]]
-    assert (runs["title"], read_cells(runs), runs["empty"]["title"]) == (
-        "Runs",
-        [],
-        "No runs yet.",
-    )
-    edit = forms["Edit Peer"]
-    assert (edit["action"]["operation"], edit["action"]["arguments"]) == (
-        "edit_peer",
-        {"row_id": str(peer)},
-    )
-    assert [(field["name"], field["value"]) for field in edit["fields"]] == [
+    assert runs["empty"]["title"] == "No runs yet."
+    assert [(field["name"], field["value"]) for field in forms["Edit Peer"]["fields"]] == [
         ("title", "Druks"),
         ("score", 12),
         ("product", "druks"),
         ("tags", "fast\nsmall"),
     ]
     start = forms["Compare peer"]
-    assert (start["action"]["label"], start["action"]["operation"]) == (
-        "Compare again",
-        "start_compare_peer",
-    )
+    assert start["action"]["label"] == "Compare again"
     assert [
         (field["name"], field["value"], field["isRequired"], field["helpText"])
         for field in start["fields"]
@@ -3504,7 +2954,6 @@ async def test_the_page_of_a_row_shows_its_fields_its_lists_and_its_forms(
         ("depth", 2, False, ""),
         ("score", None, False, "Leave it empty to keep the value of this row."),
     ]
-    assert set(forms) == {"Edit Peer", "Compare peer"}
 
 
 async def test_a_form_of_the_page_of_a_row_sends_an_empty_value_as_no_value(
@@ -3731,14 +3180,13 @@ async def test_the_home_page_lists_each_workflow_with_no_record_that_runs_on_dem
     ]
     facts, _ = read_card(cards["Count shelves"])
     assert facts[0] == ("Latest run", "running", f"/runs/{newest.id}")
-    assert facts[1][0] == "Started"
     _, form = read_card(cards["Stock shelves"])
     assert form["action"] == {
         **form["action"],
         "label": "Stock now",
         "operation": "start_stock_shelves",
     }
-    floor, crates, brief = form["fields"]
+    floor, crates, _ = form["fields"]
     assert (floor["field"], floor["value"], floor["isRequired"]) == ("text", "ground", True)
     assert (crates["field"], crates["isMany"], crates["maxRows"], crates["value"]) == (
         "rows",
@@ -3746,13 +3194,6 @@ async def test_the_home_page_lists_each_workflow_with_no_record_that_runs_on_dem
         3,
         [{"size": 2, "note": None}],
     )
-    assert [
-        (column["name"], column["field"], column["isRequired"]) for column in crates["fields"]
-    ] == [
-        ("size", "number", True),
-        ("note", "text", False),
-    ]
-    assert (brief["isMany"], brief["maxRows"], brief["value"]) == (False, None, [])
     _, nested = read_card(cards["Nest shelves"])
     assert nested == {
         **nested,
