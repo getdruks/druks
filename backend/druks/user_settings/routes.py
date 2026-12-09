@@ -143,7 +143,10 @@ async def get_app_settings(
         channels=[
             channel.name
             for channel in channel_registry.all()
-            if await channel.service.is_connected()
+            # A service with no card field has nothing to connect, so its channel is
+            # always available.
+            if not channel.service.settings_model.model_fields
+            or await channel.service.is_connected()
         ],
     )
 
