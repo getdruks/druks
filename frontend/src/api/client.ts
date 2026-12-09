@@ -48,6 +48,7 @@ import type {
   GateAnswer,
   PageSnapshot,
   McpServer,
+  McpLink,
   McpServerConnection,
   McpServerDirectoryEntry,
   McpServerScopes,
@@ -453,6 +454,12 @@ export const api = {
     deleteRequest(`/api/chat/connections/${encodeURIComponent(connectionId)}/pairing`),
   linkedNumbers: (app: string) =>
     getJSON<LinkedNumber[]>(`/api/chat/services/twilio/numbers?app=${encodeURIComponent(app)}`),
+  mcpLinks: (app: string) =>
+    getJSON<McpLink[]>(`/api/chat/services/mcp/links?app=${encodeURIComponent(app)}`),
+  linkMcp: (app: string) =>
+    postJSON<McpLink>('/api/chat/services/mcp/links', { app }),
+  removeMcpLink: (id: string) =>
+    deleteRequest(`/api/chat/services/mcp/links/${encodeURIComponent(id)}`),
   unlinkedNumbers: () =>
     getJSON<UnlinkedNumber[]>('/api/chat/services/twilio/numbers/unlinked'),
   linkNumber: (app: string, sid: string) =>
