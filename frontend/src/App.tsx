@@ -23,7 +23,6 @@ import { NotificationBell } from './components/NotificationBell'
 import { Button } from './components/Control'
 import { AppGlyph } from './components/AppGlyph'
 import { Page } from './components/Page'
-import { AppPage } from './druksui/AppPage'
 import { SettingsPages } from './components/SettingsPages'
 import { Tooltip } from './components/Tooltip'
 import { Sidebar } from './components/Sidebar'
@@ -34,6 +33,7 @@ import { ChatPage } from './pages/ChatPage'
 import { LoginWindowPage } from './pages/LoginWindowPage'
 import { UsagePage } from './pages/UsagePage'
 import { SchedulesPage } from './pages/SchedulesPage'
+import { WorkflowsPage } from './pages/WorkflowsPage'
 import { AgentPage } from './pages/AgentPage'
 import { AgentEditorPage } from './pages/AgentEditorPage'
 import { AgentsPage } from './pages/AgentsPage'
@@ -569,10 +569,8 @@ function AppShell({
           <Route path="/runs/:id">
             {(params) => <RunPage id={params.id} />}
           </Route>
-          {/* The Workflow files belong to no app. Their page is a page of core, which the
-              SPA does not list, so it has a route of its own. */}
           <Route path="/workflows">
-            <AppPage app="core" page="workflows" />
+            <WorkflowsPage />
           </Route>
           <Route path="/browser-sessions/:name/login">
             {(params) => <LoginWindowPage name={params.name} />}

@@ -46,25 +46,25 @@ export interface DashboardOverview {
   lastFailedAt: string | null
 }
 
-export interface TickRow {
+export interface ScheduledRow {
   id: number
   key: string
 }
 
-export interface RowNotStarted extends TickRow {
+export interface RowWithEmptyNeeds extends ScheduledRow {
   needs: string[]
 }
 
-export interface RowNotRead extends TickRow {
+export interface RowNotChecked extends ScheduledRow {
   reason: string
 }
 
 // What a tick of a workflow on a record did with each row.
-export interface Tick {
-  started: TickRow[]
-  notStarted: RowNotStarted[]
-  unchanged: TickRow[]
-  unread: RowNotRead[]
+export interface ScheduledRows {
+  started: ScheduledRow[]
+  emptyNeeds: RowWithEmptyNeeds[]
+  upToDate: ScheduledRow[]
+  notChecked: RowNotChecked[]
 }
 
 export interface ScheduledRun {
@@ -74,7 +74,7 @@ export interface ScheduledRun {
   startedAt: string | null
   finishedAt: string | null
   // Only a finished tick of a workflow on a record has one.
-  tick: Tick | null
+  rows: ScheduledRows | null
 }
 
 export interface DashboardSchedule {
@@ -628,6 +628,13 @@ export interface PageSnapshot {
   filters?: Field[]
   blocks: Block[]
   follows: Follows | null
+}
+
+// The Workflows page, and the operations that its forms call. A Workflow file belongs to
+// no app, so no app lists them.
+export interface WorkflowFiles {
+  page: PageSnapshot
+  operations: Operation[]
 }
 
 // The open gate of a parked run. ``parkedAt`` names the exact question. The answer

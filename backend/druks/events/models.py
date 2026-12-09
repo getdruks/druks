@@ -2,19 +2,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import (
-    ColumnElement,
-    Index,
-    Select,
-    Text,
-    and_,
-    cast,
-    func,
-    not_,
-    or_,
-    select,
-    text,
-)
+import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
@@ -50,12 +38,14 @@ class Event(Base):
     # Newest-per-subject is the history/dashboard rollup; the feed orders on the
     # monotonic pk.
     __table_args__ = (
-        Index("events_subject_idx", "subject_type", "subject_id", "created_at"),
-        Index("events_xid_idx", "xid"),
+        sa.Index("events_subject_idx", "subject_type", "subject_id", "created_at"),
+        sa.Index("events_xid_idx", "xid"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    xid: Mapped[int] = mapped_column(TransactionId(), server_default=text("pg_current_xact_id()"))
+    xid: Mapped[int] = mapped_column(
+        TransactionId(), server_default=sa.text("pg_current_xact_id()")
+    )
     type: Mapped[str]
     subject_id: Mapped[str | None] = mapped_column(default=None)
     # What the event is about (a work item, a signal), supplied by the caller.
@@ -80,22 +70,24 @@ class Event(Base):
         topic: str | None = None,
         from_at: datetime | None = None,
         until: datetime | None = None,
-    ) -> Select[tuple["Event"]]:
+    ) -> sa.Select[tuple["Event"]]:
         """The recorded Activity that matches these filters, as a query. Search reads the
         recorded key literally; from is inclusive and until is exclusive. Only the
         Activity of ``apps`` matches. The Activity of a row of a class with an
         ``owner_id`` matches only for its owner ``account_id``; once the row is gone it
         matches for nobody."""
         owners = [owner for owner in apps if not owner.builtin]
-        statement = select(cls).where(cls.app.in_([owner.name for owner in owners]))
+        statement = sa.select(cls).where(cls.app.in_([owner.name for owner in owners]))
         for owner in owners:
             for subject in owner.subjects():
                 # A SQL expression has no truth value.
                 # ast-grep-ignore: rule-2
                 if subject.owner_id is not None:
-                    own = select(cast(subject.id, Text)).where(subject.owner_id == account_id)
+                    own = sa.select(sa.cast(subject.id, sa.Text)).where(
+                        subject.owner_id == account_id
+                    )
                     statement = statement.where(
-                        or_(
+                        sa.or_(
                             cls.app != owner.name,
                             cls.subject_type.is_distinct_from(subject.subject_type),
                             cls.subject_id.in_(own),
@@ -117,19 +109,18 @@ class Event(Base):
     async def get_cursor(cls, session: AsyncSession, cursor: str | None = None) -> str:
         """The snapshot a live stream continues from: ``cursor`` once Postgres accepts
         it, or the current snapshot."""
-        return await session.scalar(
-            select(func.coalesce(cast(cursor, Snapshot()), func.pg_current_snapshot()).cast(Text))
-        )
+        snapshot = sa.func.coalesce(sa.cast(cursor, Snapshot()), sa.func.pg_current_snapshot())
+        return await session.scalar(sa.select(snapshot.cast(sa.Text)))
 
     @classmethod
-    def committed_after(cls, cursor: str) -> ColumnElement[bool]:
+    def committed_after(cls, cursor: str) -> sa.ColumnElement[bool]:
         """The rows the snapshot ``cursor`` did not see, including the ones whose
         transaction was still running when it was taken."""
-        snapshot = cast(cursor, Snapshot())
+        snapshot = sa.cast(cursor, Snapshot())
         # Everything below xmin is visible, so the index range starts there.
-        return and_(
-            cls.xid >= func.pg_snapshot_xmin(snapshot),
-            not_(func.pg_visible_in_snapshot(cls.xid, snapshot)),
+        return sa.and_(
+            cls.xid >= sa.func.pg_snapshot_xmin(snapshot),
+            sa.not_(sa.func.pg_visible_in_snapshot(cls.xid, snapshot)),
         )
 
     @classmethod

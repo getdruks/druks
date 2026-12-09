@@ -77,7 +77,7 @@ def is_dequeued(run_id: sa.ColumnElement) -> sa.ColumnElement:
 
 def latest_invocations(schedule_names: list[str], limit: int) -> sa.Select:
     """The newest invocations of each schedule, newest first. It includes manual triggers.
-    The tick of a workflow on a record also gives its event ``tick``: what it did with
+    The tick of a workflow on a record also gives its event ``rows``: what it did with
     each row."""
     # DBOS indexes schedule_name. It does not index the workflow name.
     ranked = (
@@ -104,7 +104,7 @@ def latest_invocations(schedule_names: list[str], limit: int) -> sa.Select:
         .subquery()
     )
     return (
-        sa.select(ranked, sa.cast(event_expression(ranked.c.run, "tick"), JSONB).label("tick"))
+        sa.select(ranked, sa.cast(event_expression(ranked.c.run, "rows"), JSONB).label("rows"))
         .where(ranked.c.position <= limit)
         .order_by(ranked.c.schedule_name, ranked.c.position)
     )

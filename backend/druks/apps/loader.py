@@ -213,13 +213,14 @@ def mount(api: "FastAPI", app: type[App], modules: list["ModuleType"]) -> None:
 
 def load(api: "FastAPI") -> None:
     """API boot: for each app — discover, validate subjects and pages, mount. Then mount
-    the start of each Workflow file, for each account that is signed in."""
+    the Workflows page and the start of each Workflow file, for each account that is
+    signed in."""
     # Local, as in mount: the loader stays importable headlessly.
     from fastapi import Depends
 
     from druks.accounts.dependencies import current_account
     from druks.chat.dependencies import current_conversation
-    from druks.manifests.actions import get_workflow_routes
+    from druks.manifests.pages import get_workflow_routes
 
     # The table-prefix check runs here, not just in makemigrations — an author
     # who hand-writes migrations still can't boot with an unprefixed table.

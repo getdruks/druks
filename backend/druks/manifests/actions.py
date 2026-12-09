@@ -79,18 +79,9 @@ def get_routes(app: type[App], manifest: schemas.App) -> APIRouter:
     return router
 
 
-def get_workflow_routes() -> APIRouter:
-    """The start of each Workflow file that runs ``onDemand``. A Workflow file belongs to
-    no app, so each account that is signed in can start it."""
-    router = APIRouter(prefix="/api")
-    for started, manifest in list_workflow_files():
-        declare_start(router, started, manifest, {})
-    return router
-
-
 def list_workflow_files() -> list[tuple[type[Workflow], schemas.Workflow]]:
-    """Each Workflow file that runs ``onDemand``, with its class, by name. Its start, the
-    Workflows page and the operations of ``core`` list the same files."""
+    """Each Workflow file that runs ``onDemand``, with its class, by name. Its start and
+    the Workflows page list the same files."""
     files = []
     for started in registry.workflow_registry.all():
         # A class of Python that names no app is in the registry too, and it has no file.

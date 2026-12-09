@@ -6,11 +6,14 @@ from types import ModuleType
 
 import pydantic
 import pydantic_core
+from fastapi import APIRouter
 from sqlalchemy import func, inspect, select
 
 from druks import models, registry, ui
 from druks.accounts.context import current_account_id
+from druks.api.schemas import WorkflowFiles
 from druks.apps import App
+from druks.apps.schemas import Operation
 from druks.db import db_session
 from druks.durable import Run
 from druks.exceptions import ObjectNotFound
@@ -56,6 +59,46 @@ async def get_home_page(app: type[App], manifest: schemas.App) -> ui.Page:
         ]
         sections.append(ui.Section(name="workflows", title="Workflows", blocks=[*cards, *links]))
     return ui.Page(app.name.replace("_", " "), description=app.description, blocks=sections)
+
+
+def get_workflow_routes() -> APIRouter:
+    """The Workflows page, and the start of each Workflow file that runs ``onDemand``. A
+    Workflow file belongs to no app, so each account that is signed in reads the page and
+    starts it."""
+    router = APIRouter(prefix="/api")
+    files = actions.list_workflow_files()
+    for started, manifest in files:
+        actions.declare_start(router, started, manifest, {})
+    operations = [
+        Operation(id=route.operation_id, method="POST", path=route.path) for route in router.routes
+    ]
+
+    @router.get("/workflows", response_model=WorkflowFiles, response_model_by_alias=True)
+    async def read_workflow_files() -> WorkflowFiles:
+        """Each Workflow file that runs ``onDemand``, with its newest run and a form that
+        starts it, as ``get_workflow_cards`` says."""
+        cards, signs_in = await get_workflow_cards(
+            None, [manifest for _, manifest in files], [started.kind for started, _ in files], {}
+        )
+        # No app holds this page, so each sign-in link names its way back here.
+        links = [
+            ui.Link(
+                f"Connect a {service.title} sign-in",
+                url=f"/api/oauth/{service.slug}/connect?next=/workflows",
+            )
+            for service in signs_in
+        ]
+        page = ui.Page(
+            "Workflows",
+            description=(
+                "Each Workflow file that runs on demand, with its latest run and a form that "
+                "starts it."
+            ),
+            blocks=[*cards, *links] or [ui.EmptyState("No Workflow file runs on demand.")],
+        )
+        return WorkflowFiles(page=page, operations=operations)
+
+    return router
 
 
 async def get_workflow_cards(
