@@ -1,7 +1,7 @@
 """Keep where the script of a Watcher file stopped, for each vault row that it polls.
 
 Revision ID: b7c3e9d2a614
-Revises: b4e8c1d7a392
+Revises: 2ea19a205700
 """
 
 from collections.abc import Sequence
@@ -11,7 +11,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "b7c3e9d2a614"
-down_revision: str | Sequence[str] | None = "b4e8c1d7a392"
+down_revision: str | Sequence[str] | None = "2ea19a205700"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
