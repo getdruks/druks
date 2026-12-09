@@ -26,7 +26,13 @@ from druks.durable.models import Run
 from druks.files.constants import MAX_UPLOAD_BYTES
 from druks.files.datastructures import File
 from druks.files.storage import get_file_storage
-from druks.harnesses.config import AgentConfig, get_agent_execution, get_config, has_credential
+from druks.harnesses.config import (
+    AgentConfig,
+    check_billing,
+    get_agent_execution,
+    get_config,
+    has_credential,
+)
 from druks.harnesses.exceptions import AgentConfigError, HarnessNotConnectedError, Retry
 from druks.harnesses.registry import get_harness, get_harnesses
 from druks.locks import lock
@@ -465,6 +471,10 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
             try:
                 if conversation.agent:
                     config = await conversation.agent.get_config(session)
+                    # A saved agent reads its credential without the conversation's account.
+                    await check_billing(
+                        session, conversation.account_id, config.model, config.billing
+                    )
                 else:
                     subscription_provider = None
                     if bot_id == get_app("chat").bot.id:

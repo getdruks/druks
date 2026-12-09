@@ -20,32 +20,35 @@ from druks.mcp.schemas import Person
 from druks.settings import get_settings
 
 
+async def get_identity(token: str) -> Person:
+    manager = get_settings().manager
+    try:
+        async with httpx2.AsyncClient(timeout=HTTP_TIMEOUT_SECONDS) as client:
+            response = await client.post(
+                manager.identity_endpoint,
+                headers={"Authorization": f"Bearer {manager.token.get_secret_value()}"},
+                data={"token": token},
+            )
+    except httpx2.HTTPError as error:
+        raise IdentityLookupError("The identity endpoint did not answer.") from error
+    if response.status_code != 200:
+        raise IdentityLookupError(f"The identity endpoint answered {response.status_code}.")
+    try:
+        return Person.model_validate_json(response.content)
+    except ValidationError as error:
+        raise IdentityLookupError("The identity endpoint gave no id and name.") from error
+
+
 class PersonSignIn(AsyncOAuth2Client):
     async def fetch_token(self, url: str, **params) -> dict:
         tokens = await super().fetch_token(url, **params)
         # FastMCP gives a token with no expires_in a lifetime of one year.
         if not tokens.get("expires_in"):
             raise OAuthError("access_denied", "The sign-in service gave a token with no expiry.")
-        manager = get_settings().manager
         try:
-            async with httpx2.AsyncClient(timeout=HTTP_TIMEOUT_SECONDS) as client:
-                response = await client.post(
-                    manager.identity_endpoint,
-                    headers={"Authorization": f"Bearer {manager.token.get_secret_value()}"},
-                    data={"token": tokens["access_token"]},
-                )
-        except httpx2.HTTPError as error:
-            raise OAuthError("access_denied", "The identity endpoint did not answer.") from error
-        if response.status_code != 200:
-            raise OAuthError(
-                "access_denied", f"The identity endpoint answered {response.status_code}."
-            )
-        try:
-            person = Person.model_validate_json(response.content)
-        except ValidationError as error:
-            raise OAuthError(
-                "access_denied", "The identity endpoint gave no id and name."
-            ) from error
+            person = await get_identity(tokens["access_token"])
+        except IdentityLookupError as error:
+            raise OAuthError("access_denied", str(error)) from error
         tokens["druks_person"] = person.model_dump()
         return tokens
 
