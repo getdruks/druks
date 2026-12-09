@@ -59,7 +59,7 @@ class _FakeSandboxClient:
         env: dict[str, str] | None = None,
     ) -> _FakeSandbox:
         assert lease_seconds == WORKFLOW_HOST_LEASE_SECONDS
-        assert not template
+        assert template == "template"
         assert not identity
         self.provisions.append(idempotency_key)
         self.secrets.append(secrets)

@@ -221,12 +221,27 @@ Place the file at `site_builder/sandboxes/build.sh`, beside
 that declares the workflow.
 
 Druks reads the raw bytes. It does not render the file or run it during
-import. Drukbox builds a reusable template from the platform base and the
-script. A run waits in a visible phase while Drukbox builds that
-template. A workflow with no declaration uses the platform base unchanged.
+import. Drukbox builds a reusable template from the platform base, the agent
+toolchain, and the script. A run waits in a visible phase while Drukbox builds
+that template. A workflow with no declaration gets a template of the toolchain
+alone.
 
-The content hash of the base and the script identifies the template. App authors do
-not name provider images.
+The agent toolchain is `deploy/sandbox/toolchain.sh`, which the sandbox image
+runs too. It installs git, gh, Node, Claude Code, Codex, opencode, pi, and pi's
+MCP adapter. Each step checks for its tools first and runs only when one is
+missing, so a base that carries a tool keeps its own version. The CLIs and the
+adapter install at the versions in `deploy/sandbox/package-lock.json`. When
+only the adapter is missing, the toolchain installs the adapter alone. Node 22
+and gh come from their apt repositories.
+
+`toolchain` on `Sandbox` says whether the toolchain runs before the script. The
+default, `None`, lets Druks decide. A workflow's sandbox gets the toolchain, and
+Druks refuses a workflow whose sandbox sets `toolchain=False`. A
+[rig](#give-an-instruction-a-rig) runs only its own script unless it sets
+`toolchain=True`.
+
+The content hash of the base, the toolchain, and the script identifies the
+template. App authors do not name provider images.
 
 A script that is not a file beside a module, such as one that a repository
 holds, goes in `script`: `Sandbox(setup=".druks/night_watch/setup.sh",

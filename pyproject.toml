@@ -100,6 +100,10 @@ packages = ["backend/druks"]
 [tool.hatch.build.targets.sdist]
 include = [
     "/backend/druks",
+    # The targets of the toolchain links in backend/druks/sandbox/toolchain.
+    "/deploy/sandbox/toolchain.sh",
+    "/deploy/sandbox/package.json",
+    "/deploy/sandbox/package-lock.json",
     "/LICENSE",
     "/pyproject.toml",
     "/README.md",

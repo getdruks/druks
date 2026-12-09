@@ -347,8 +347,10 @@ docker compose exec web druks sandboxes build
 ```
 
 The command asks Drukbox to prepare each declared sandbox. It always includes
-Chat. It includes the browser only when an installed app declares a browser
-session. It prints a label for each template. To build only some templates,
+Chat, and the template of the agent toolchain alone,
+`druks.workflows:toolchain`, which every workflow without a sandbox shares. It
+includes the browser only when an installed app declares a browser session. It
+prints a label for each template. To build only some templates,
 give their labels: `druks sandboxes build druks.chat.bridge:sandboxes/chat.sh`.
 Drukbox pulls the base image and reuses a template only when its digest and
 setup script match. A changed digest starts a new template build. Docker

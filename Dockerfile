@@ -34,6 +34,8 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-install-project --no-dev
 
 COPY README.md LICENSE ./
+# The targets of the toolchain links in backend/druks/sandbox/toolchain.
+COPY deploy/sandbox/toolchain.sh deploy/sandbox/package.json deploy/sandbox/package-lock.json ./deploy/sandbox/
 COPY backend/ ./backend/
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev

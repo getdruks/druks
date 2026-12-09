@@ -103,6 +103,22 @@ def test_a_workflow_sandbox_with_a_size_fails_at_class_definition():
         _workflow("Big", "sized_pkg.workflows", sandbox=Sandbox(setup="setup.sh", cpu=8))
 
 
+def test_a_workflow_sandbox_runs_the_toolchain_before_its_setup():
+    _app("built", "built_pkg")
+
+    built = _workflow("Built", "built_pkg.workflows", sandbox=Sandbox(setup="setup.sh"))
+
+    assert built.sandbox == Sandbox(setup="setup.sh", toolchain=True)
+    assert built.sandbox.module == "built_pkg.workflows"
+
+
+def test_a_workflow_sandbox_without_the_toolchain_fails_at_class_definition():
+    _app("bare", "bare_pkg")
+
+    with pytest.raises(WorkflowError, match="sets toolchain=False"):
+        _workflow("Bare", "bare_pkg.workflows", sandbox=Sandbox(setup="setup.sh", toolchain=False))
+
+
 def test_declaring_app_namespaces_the_kind():
     _app("alpha", "alpha_pkg")
     _app("beta", "beta_pkg")

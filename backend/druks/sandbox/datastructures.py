@@ -48,6 +48,9 @@ class Sandbox:
     # agent has the same size for every workflow.
     cpu: int | None = None
     memory_gb: int | None = None
+    # Whether the agent toolchain runs before the setup. None lets Druks decide: a
+    # workflow's box and chat's box get it, and a rig runs only its own setup.
+    toolchain: bool | None = None
     # Set when the box boots. The values are not secrets.
     env: dict[str, str] = field(default_factory=dict, compare=False)
     module: str = field(init=False, compare=False, default="")
@@ -57,20 +60,37 @@ class Sandbox:
 
     def read_setup_script(self) -> bytes:
         if self.script:
-            return self.script.encode()
-        if not self.module:
+            script = self.script.encode()
+        elif not self.module:
             raise SetupScriptError(f"sandbox setup {self.setup!r} is not declared on a class")
-        path = Path(inspect.getfile(sys.modules[self.module])).parent / self.setup
-        try:
-            return path.read_bytes()
-        except OSError as error:
-            raise SetupScriptError(
-                f"sandbox setup {self.setup!r} cannot be read: {error}"
-            ) from error
+        else:
+            path = Path(inspect.getfile(sys.modules[self.module])).parent / self.setup
+            try:
+                script = path.read_bytes()
+            except OSError as error:
+                raise SetupScriptError(
+                    f"sandbox setup {self.setup!r} cannot be read: {error}"
+                ) from error
+        if self.toolchain:
+            # The toolchain runs in a shell of its own, so its ``set -eu`` stays out of the
+            # setup that follows. Its files link to deploy/sandbox, which the sandbox image
+            # builds from.
+            lines = [b"druks_toolchain=$(mktemp -d)\n"]
+            for name in ("toolchain.sh", "package.json", "package-lock.json"):
+                content = (Path(__file__).with_name("toolchain") / name).read_bytes().rstrip(b"\n")
+                lines.append(
+                    b"cat > \"$druks_toolchain/%s\" <<'DRUKS_TOOLCHAIN'\n%s\nDRUKS_TOOLCHAIN\n"
+                    % (name.encode(), content)
+                )
+            lines.append(b'sh "$druks_toolchain/toolchain.sh" || exit 1\n')
+            lines.append(b'rm -rf "$druks_toolchain"\n')
+            script = b"".join(lines) + script
+        return script
 
     @property
     def setup_script_hash(self) -> str:
-        # Drukbox keys a template by this hash, the provider, and the base image.
+        # Drukbox keys a template by this hash, the provider, and the base image. The
+        # script holds the toolchain, so a change to the toolchain builds a new template.
         return hashlib.sha256(self.read_setup_script()).hexdigest()
 
     def get_base_image(self) -> str:

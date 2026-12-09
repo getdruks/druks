@@ -2,8 +2,9 @@ import hashlib
 import importlib
 from contextlib import asynccontextmanager, nullcontext
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import ANY, AsyncMock
 
 import druks.workflows as workflow_module
 import pytest
@@ -37,6 +38,19 @@ def test_sandbox_reads_the_script_beside_its_class_module(monkeypatch, tmp_path)
 
     assert script.startswith(b"#!/bin/sh\n")
     assert sandbox.setup_script_hash == hashlib.sha256(script).hexdigest()
+
+
+def test_a_toolchain_sandbox_runs_the_toolchain_before_its_setup():
+    toolchain = Path(datastructures.__file__).with_name("toolchain")
+
+    script = Sandbox(setup="setup.sh", script="install-tool\n", toolchain=True).read_setup_script()
+
+    # The script holds the toolchain and its lock, so the hash changes when either does.
+    for name in ("toolchain.sh", "package-lock.json"):
+        assert (toolchain / name).read_bytes().rstrip(b"\n") in script
+    assert script.endswith(
+        b'sh "$druks_toolchain/toolchain.sh" || exit 1\nrm -rf "$druks_toolchain"\ninstall-tool\n'
+    )
 
 
 def test_get_declared_sandboxes_deduplicates_by_content(monkeypatch):
@@ -409,6 +423,36 @@ async def test_ephemeral_lease_uses_workflow_template_and_env(monkeypatch):
             "env": {"DATABASE_URL": "postgres://localhost"},
         }
     ]
+
+
+async def test_a_workflow_without_a_sandbox_boots_the_toolchain_template(monkeypatch):
+    calls = []
+    box = SimpleNamespace(id="host-1")
+
+    @asynccontextmanager
+    async def ephemeral(**kwargs):
+        calls.append(kwargs)
+        yield box
+
+    workflow = Workflow.__new__(Workflow)
+    workflow._workflow_id = "run-1"
+    workflow.account_id = None
+    resolve = AsyncMock(return_value="toolchain-template")
+    monkeypatch.setattr(
+        workflow_module,
+        "sandbox_client",
+        SimpleNamespace(ephemeral=ephemeral, lease=lambda **kwargs: nullcontext()),
+    )
+    monkeypatch.setattr(workflow_module, "get_template_id", resolve)
+    monkeypatch.setattr(workflow_module, "set_run_phase", AsyncMock())
+
+    async with workflow._workspace(
+        None, "summarize", [], workspace=Workspace(None), secrets={}, secrets_hash=""
+    ):
+        pass
+
+    resolve.assert_awaited_once_with(Sandbox(setup="toolchain", script=ANY, toolchain=True))
+    assert calls[0]["template"] == "toolchain-template"
 
 
 async def test_client_template_primitives_use_sdk_contract(monkeypatch):
