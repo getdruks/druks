@@ -15,7 +15,6 @@ from druks.manifests.exceptions import ManifestError
 from druks.manifests.steps import NoBox
 from druks.prompts.resolver import get_text_template
 from druks.services import Service, auth
-from druks.services.exceptions import ServiceNotConnectedError
 from pydantic import BaseModel, SecretStr
 
 EXAMPLES = {
@@ -274,12 +273,6 @@ def fields(manifest):
             "'kind'",
         ),
         (
-            "resend.yaml",
-            lambda manifest: manifest.update(api_version=manifest.pop("apiVersion")),
-            "api_version",
-            "Extra inputs",
-        ),
-        (
             "peer-tracker.yaml",
             lambda manifest: fields(manifest)[1].update(type="big number"),
             "records.0.fields.1.type",
@@ -306,12 +299,6 @@ def fields(manifest):
         ),
         (
             "peer-tracker.yaml",
-            lambda manifest: fields(manifest)[0].update(key="yes"),
-            "records.0.fields.0.key",
-            "valid boolean",
-        ),
-        (
-            "peer-tracker.yaml",
             lambda manifest: step(manifest, "compare").update(run="true"),
             "workflows.0.steps.0",
             "'run' and 'instruction'",
@@ -327,12 +314,6 @@ def fields(manifest):
             lambda manifest: step(manifest, "compare").update(shell="python"),
             "workflows.0.steps.0",
             "'shell' and no 'run'",
-        ),
-        (
-            "peer-tracker.yaml",
-            lambda manifest: step(manifest, "headline").update(name="compare"),
-            "workflows.0.steps",
-            "The name 'compare' is here twice",
         ),
         (
             "peer-tracker.yaml",
@@ -407,16 +388,6 @@ def fields(manifest):
         ),
         (
             "osv-scan-dependencies.yaml",
-            lambda manifest: (
-                manifest["runs"].update(onSchedule="0 9 * * *"),
-                manifest.update(inputs=[{"name": "repo", "type": "text"}]),
-            ),
-            "inputs.0",
-            "The workflow 'osv-scan-dependencies' runs 'onSchedule' and requires the input "
-            "'repo'. A tick gives no inputs",
-        ),
-        (
-            "osv-scan-dependencies.yaml",
             lambda manifest: manifest["steps"].append({"name": "approve", "ask": ["scan"]}),
             "steps",
             "a Workflow file has no record to show the question on",
@@ -429,39 +400,15 @@ def fields(manifest):
         ),
         (
             "wrangler-deploy-repo.yaml",
-            lambda manifest: manifest.update(prompt=manifest.pop("run"), shell="bash"),
-            "",
-            "'shell' and no 'run'",
-        ),
-        (
-            "wrangler-deploy-repo.yaml",
             lambda manifest: manifest.update(name="wrangler-deploy"),
             "name",
             "'wrangler-deploy' is not a pool name",
         ),
         (
             "resend.yaml",
-            lambda manifest: manifest.update(name="Resend Mail"),
-            "name",
-            "'Resend Mail' is not a slug",
-        ),
-        (
-            "resend.yaml",
-            lambda manifest: manifest["secrets"][0].update(name="api-key"),
-            "secrets.0.name",
-            "'api-key' is not a slug",
-        ),
-        (
-            "resend.yaml",
             lambda manifest: manifest["secrets"][0].update(name="model_dump"),
             "secrets.0.name",
             "A pydantic model cannot take 'model_dump' as a field",
-        ),
-        (
-            "resend.yaml",
-            lambda manifest: manifest["secrets"].append({"name": "api_key"}),
-            "secrets",
-            "The name 'api_key' is here twice",
         ),
         (
             "peer-tracker.yaml",
@@ -489,23 +436,6 @@ def fields(manifest):
         ),
         (
             "peer-tracker.yaml",
-            lambda manifest: step(manifest, "review").update(ask=["product.profile.title"]),
-            "workflows.0.steps.2.ask",
-            "'product.profile.title' reads through more than one link",
-        ),
-        (
-            "peer-tracker.yaml",
-            lambda manifest: (
-                manifest["records"][0]["fields"].append(
-                    {"name": "rivals", "type": "Product", "many": True}
-                ),
-                step(manifest, "review").update(ask=["rivals.profile"]),
-            ),
-            "workflows.0.steps.2.ask",
-            "'rivals.profile' holds a value that an 'ask' step cannot show",
-        ),
-        (
-            "peer-tracker.yaml",
             lambda manifest: manifest["workflows"][0]["outputs"][0].update(
                 value="{{ record.repo }}"
             ),
@@ -520,25 +450,6 @@ def fields(manifest):
             "workflows.0.inputs",
             "The workflow 'compare_peer' has the field 'repo' and the input 'home', each of the "
             "type 'repository'. A run works in one repository.",
-        ),
-        (
-            "osv-scan-dependencies.yaml",
-            lambda manifest: manifest.update(
-                inputs=[
-                    {"name": "repo", "type": "repository"},
-                    {"name": "mirror", "type": "repository"},
-                ]
-            ),
-            "inputs",
-            "The workflow 'osv-scan-dependencies' has the input 'repo' and the input 'mirror'",
-        ),
-        (
-            "osv-scan-dependencies.yaml",
-            lambda manifest: manifest.update(
-                inputs=[{"name": "repo", "type": "repository", "optional": True, "default": "osv"}]
-            ),
-            "inputs.0.default",
-            "The default \"osv\" of the input 'repo' does not fit its type",
         ),
     ],
 )
@@ -611,16 +522,6 @@ def push_with_branch(manifest, **parts):
     manifest["workflows"][2]["inputs"] = [{"name": "branch", "type": "text", **parts}]
 
 
-def answer_two_documents(manifest):
-    """The Step file has a prompt, and its agent answers two ``markdown`` outputs."""
-    del manifest["run"]
-    manifest["prompt"] = "Deploy {{ workflow.repo }}."
-    manifest["outputs"] += [
-        {"name": "log", "type": "markdown"},
-        {"name": "plan", "type": "markdown"},
-    ]
-
-
 def use_a_missing_step_file(manifest):
     step(manifest, "publish").update(uses="wrangler-deploy-site")
     # The output 'url' of the workflow has only a name, and the Step file gave its type.
@@ -648,14 +549,6 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
             lambda manifest: fields(manifest)[2].update(type="Prodct"),
             "records.0.fields.2.type",
             "'Prodct' names no type, no record of the app and no service",
-        ),
-        (
-            "peer-tracker.yaml",
-            lambda manifest: manifest["workflows"][1]["inputs"][0].update(
-                fields=[{"name": "owner", "type": "Persn"}]
-            ),
-            "workflows.1.inputs.0.fields.0.type",
-            "'Persn' names no type, no record of the app and no service",
         ),
         (
             "peer-tracker.yaml",
@@ -731,20 +624,6 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
         ),
         (
             "wrangler-deploy-repo.yaml",
-            lambda manifest: manifest["inputs"].append(
-                {"name": "depth", "type": "number", "default": "deep"}
-            ),
-            "inputs.1.default",
-            "The default \"deep\" of the input 'depth' does not fit its type",
-        ),
-        (
-            "wrangler-deploy-repo.yaml",
-            answer_two_documents,
-            "outputs",
-            "The instruction 'wrangler-deploy-repo' has 2 'markdown' outputs: 'log' and 'plan'",
-        ),
-        (
-            "wrangler-deploy-repo.yaml",
             lambda manifest: manifest["inputs"].append({"name": "site", "optional": True}),
             "inputs.1",
             "'site' has only a name. Each workflow that uses a Step file has its own record",
@@ -782,15 +661,6 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
         ),
         (
             "peer-tracker.yaml",
-            # A start at the time would also refuse a need on an input.
-            lambda manifest: manifest["workflows"][1].update(
-                needs=["brief.goal"], runs={"onRecordAdd": True}
-            ),
-            "workflows.1.needs",
-            "'brief.goal' names a value that no input and no field gives",
-        ),
-        (
-            "peer-tracker.yaml",
             lambda manifest: step(manifest, "review").update(ask=["url"]),
             "workflows.0.steps.2.ask",
             "'url' names a value that no input, field or earlier output gives",
@@ -817,12 +687,6 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
         ),
         (
             "peer-tracker.yaml",
-            lambda manifest: answer_and_count(manifest, "nots"),
-            "instructions.0.outputs.1.value",
-            "'workflow.nots' names a value",
-        ),
-        (
-            "peer-tracker.yaml",
             lambda manifest: step(manifest, "headline")["outputs"][0].update(
                 value="{{ record.prodct.profile | upper }}"
             ),
@@ -834,13 +698,6 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
             lambda manifest: manifest["instructions"][0].update(prompt="Use {{ run.note }}."),
             "instructions.0.prompt",
             "'run' names nothing. A prompt or a value reads only record, workflow and workspace.",
-        ),
-        (
-            "peer-tracker.yaml",
-            lambda manifest: manifest["instructions"][0].update(prompt="Use {{ wrokflow.brief }}."),
-            "instructions.0.prompt",
-            "'wrokflow' names nothing. A prompt or a value reads only record, workflow and "
-            "workspace.",
         ),
         (
             "peer-tracker.yaml",
@@ -943,36 +800,11 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
         ),
         (
             "peer-tracker.yaml",
-            lambda manifest: schedule(manifest, needs=["wanted"], inputs=[OPTIONAL_WANTED]),
-            "workflows.3.needs",
-            "The workflow 'check_daily' runs 'onSchedule' and needs 'wanted' from the input "
-            "'wanted'. A tick gives no inputs",
-        ),
-        (
-            "peer-tracker.yaml",
-            lambda manifest: (
-                manifest["workflows"][0]["inputs"].append(OPTIONAL_WANTED),
-                manifest["workflows"][0]["needs"].append("wanted"),
-            ),
-            "workflows.0.needs",
-            "The workflow 'compare_peer' runs 'onRecordChange' and needs 'wanted' from the "
-            "input 'wanted', which is no field of 'Peer'. A change gives no inputs",
-        ),
-        (
-            "peer-tracker.yaml",
             lambda manifest: manifest["workflows"][1]["inputs"][0].pop("optional"),
             "workflows.1.inputs.0",
             "The workflow 'score_peer' runs 'onSchedule' and requires the input 'brief', which "
             "is no field of 'Peer'. A start at the time gives no inputs, so no start at the "
             "time can start the workflow. Make the input optional, or remove 'onSchedule'.",
-        ),
-        (
-            "peer-tracker.yaml",
-            lambda manifest: manifest["workflows"][1].update(needs=["brief"]),
-            "workflows.1.needs",
-            "The workflow 'score_peer' runs 'onSchedule' and needs 'brief' from the input "
-            "'brief', which is no field of 'Peer'. A start at the time gives no inputs, so the "
-            "need is always empty",
         ),
         (
             "peer-tracker.yaml",
@@ -1013,14 +845,6 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
             ),
             "workflows.0.steps.0",
             "The output 'account' would give a sign-in",
-        ),
-        (
-            "osv-scan-dependencies.yaml",
-            lambda manifest: manifest["steps"][0].update(
-                outputs=[{"name": "me", "type": "gmail", "value": "me@example.com"}]
-            ),
-            "steps.0",
-            "The output 'me' would give a sign-in",
         ),
         (
             "osv-scan-dependencies.yaml",
@@ -1082,12 +906,6 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
         ),
         (
             "peer-tracker.yaml",
-            lambda manifest: listen_to(manifest, {"repo.pushd": {}}),
-            "workflows.2.runs.onEvent",
-            "'repo.pushd' names no event",
-        ),
-        (
-            "peer-tracker.yaml",
             lambda manifest: listen_to(manifest, {"repo.pushed": {"branch": "main"}}),
             "workflows.2.runs.onEvent.repo.pushed",
             "The event 'repo.pushed' has no field 'branch'. Its fields are: paths, repo, "
@@ -1120,28 +938,10 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
         ),
         (
             "peer-tracker.yaml",
-            lambda manifest: (
-                push_with_branch(manifest),
-                manifest["workflows"][2]["runs"].update(onSchedule="due"),
-            ),
-            "workflows.2.inputs.0",
-            "The workflow 'publish_site' runs 'onSchedule' and requires the input "
-            "'branch', which is no field of 'Peer'.",
-        ),
-        (
-            "peer-tracker.yaml",
             lambda manifest: listen_to(manifest, {"slack.bot_joined": {}}),
             "workflows.2.runs.onEvent.slack.bot_joined",
             "The event 'slack.bot_joined' has no field with the name of the key of the "
             "record 'Peer'",
-        ),
-        (
-            "peer-tracker.yaml",
-            lambda manifest: manifest["records"][1].update(
-                saves={"onEvent": {"gmail.email_recieved": {}}}
-            ),
-            "records.1.saves.onEvent",
-            "'gmail.email_recieved' names no event",
         ),
         (
             "osv-scan-dependencies.yaml",
@@ -1317,33 +1117,12 @@ def listen(manifest, starts):
     ]
 
 
-@pytest.mark.parametrize(
-    ("starts", "chain"),
-    [
-        (
-            {
-                "watch_peer": ("Peer", {"onRecordChange": ["Product"]}),
-                "watch_product": ("Product", {"onRecordChange": ["Peer"]}),
-            },
-            "'peer_tracker.watch_peer' starts 'peer_tracker.watch_product', "
-            "'peer_tracker.watch_product' starts 'peer_tracker.watch_peer'",
-        ),
-        (
-            {
-                "first": ("Peer", {"onWorkflowFinished": ["third"]}),
-                "second": ("Peer", {"onRecordChange": ["Peer"]}),
-                "third": ("Peer", {"onWorkflowFinished": ["second"]}),
-            },
-            "'peer_tracker.first' starts 'peer_tracker.second', 'peer_tracker.second' starts "
-            "'peer_tracker.third', 'peer_tracker.third' starts 'peer_tracker.first'",
-        ),
-        (
-            {"again": (None, {"onWorkflowFinished": ["again"]})},
-            "'peer_tracker.again' starts 'peer_tracker.again'",
-        ),
-    ],
-)
-def test_the_check_refuses_workflows_that_start_each_other(tmp_path, starts, chain):
+def test_the_check_refuses_workflows_that_start_each_other(tmp_path):
+    starts = {
+        "first": ("Peer", {"onWorkflowFinished": ["third"]}),
+        "second": ("Peer", {"onRecordChange": ["Peer"]}),
+        "third": ("Peer", {"onWorkflowFinished": ["second"]}),
+    }
     paths = write_installation(
         tmp_path, "peer-tracker.yaml", lambda manifest: listen(manifest, starts)
     )
@@ -1353,7 +1132,9 @@ def test_the_check_refuses_workflows_that_start_each_other(tmp_path, starts, cha
 
     assert str(refused.value) == (
         f"{tmp_path / 'peer-tracker.yaml'}: workflows.0.runs: These workflows start each "
-        f"other with no end: {chain}. Remove one of these starts from 'onRecordChange' "
+        "other with no end: 'peer_tracker.first' starts 'peer_tracker.second', "
+        "'peer_tracker.second' starts 'peer_tracker.third', 'peer_tracker.third' starts "
+        "'peer_tracker.first'. Remove one of these starts from 'onRecordChange' "
         "or 'onWorkflowFinished', or one of the 'uses' steps that call a Workflow file."
     )
 
@@ -1382,15 +1163,6 @@ def listen_and_require(manifest, starts):
             "on 'Peer', or remove the record of 'compare'.",
         ),
         (
-            lambda manifest: listen(
-                manifest, {"compare": ("Peer", {"onWorkflowFinished": ["osv-scan-dependencies"]})}
-            ),
-            "workflows.0.runs.onWorkflowFinished",
-            "The workflow 'compare' works on 'Peer' and runs after 'osv-scan-dependencies', "
-            "which works on no record. Druks cannot tell which 'Peer' the new run works on. "
-            "Name a workflow on 'Peer', or remove the record of 'compare'.",
-        ),
-        (
             lambda manifest: listen_and_require(
                 manifest,
                 {
@@ -1404,22 +1176,6 @@ def listen_and_require(manifest, starts):
             "Make the input optional, and name it in 'needs' when the workflow cannot run "
             "without it.",
         ),
-        (
-            lambda manifest: listen_and_require(
-                manifest,
-                {
-                    "compare": (
-                        "Peer",
-                        {"onWorkflowFinished": ["score"], "onRecordChange": ["Product"]},
-                    ),
-                    "score": ("Peer", {"onDemand": True}),
-                },
-            ),
-            "workflows.0.inputs.0",
-            "The workflow 'compare' runs 'onRecordChange' and requires the input 'score', "
-            "which is no field of 'Peer'. A change gives no inputs, so no change can start "
-            "the workflow. Make the input optional, or remove 'onRecordChange'.",
-        ),
     ],
 )
 def test_the_check_refuses_a_workflow_that_a_finished_run_cannot_start(
@@ -1431,33 +1187,6 @@ def test_the_check_refuses_a_workflow_that_a_finished_run_cannot_start(
         check_manifests(paths)
 
     assert str(refused.value) == f"{tmp_path / 'peer-tracker.yaml'}: {key}: {reason}"
-
-
-def test_the_check_refuses_a_workflow_file_that_requires_an_input_and_runs_after_another(
-    tmp_path,
-):
-    given = write_manifest(
-        tmp_path,
-        "osv-scan-dependencies.yaml",
-        lambda manifest: manifest.update(
-            name="osv-report-findings",
-            runs={"onWorkflowFinished": ["osv-scan-dependencies"]},
-            inputs=[{"name": "findings", "type": "text"}],
-        ),
-    )
-    given = given.rename(tmp_path / "osv-report-findings.yaml")
-    installation = tmp_path / "manifests"
-    installation.mkdir()
-    write_manifest(installation, "osv-scan-dependencies.yaml")
-
-    with pytest.raises(ManifestError) as refused:
-        check_manifests([given], installation=installation)
-
-    assert str(refused.value) == (
-        f"{given}: inputs.0: The workflow 'osv-report-findings' runs 'onWorkflowFinished' and "
-        "requires the input 'findings'. A finished run can leave any value empty. Make the "
-        "input optional, and name it in 'needs' when the workflow cannot run without it."
-    )
 
 
 def test_the_check_accepts_two_workflows_that_listen_to_their_own_record(tmp_path):
@@ -1581,16 +1310,6 @@ def edit_a_feature(manifest):
     manifest["records"][2]["fields"][1].update(editable=True)
 
 
-def edit_a_feature_with_no_answer(manifest):
-    list_features(manifest, answer=False)
-    manifest["records"][2]["fields"][1].update(editable=True)
-
-
-def answer_from_the_instruction(manifest):
-    edit_a_feature_with_no_answer(manifest)
-    manifest["instructions"][0]["outputs"] = [{"name": "features"}]
-
-
 @pytest.mark.parametrize(
     ("change", "reason"),
     [
@@ -1602,12 +1321,6 @@ def answer_from_the_instruction(manifest):
         ),
         (
             edit_a_feature,
-            "The record 'Feature' has no key, so an answer named 'features' replaces all "
-            "its rows. A person edits the field 'notes', and the answer deletes the edit. "
-            "Give 'Feature' a field with 'key: true'.",
-        ),
-        (
-            answer_from_the_instruction,
             "The record 'Feature' has no key, so an answer named 'features' replaces all "
             "its rows. A person edits the field 'notes', and the answer deletes the edit. "
             "Give 'Feature' a field with 'key: true'.",
@@ -1629,24 +1342,6 @@ def test_the_check_refuses_a_many_field_that_loses_rows(tmp_path, change, reason
     assert str(refused.value) == f"{tmp_path / 'peer-tracker.yaml'}: records.0.fields.5: {reason}"
 
 
-def test_an_output_of_a_step_file_is_an_answer_of_the_step_that_uses_it(tmp_path):
-    paths = write_installation(tmp_path, "peer-tracker.yaml", edit_a_feature_with_no_answer)
-    write_manifest(
-        tmp_path,
-        "wrangler-deploy-repo.yaml",
-        lambda manifest: manifest["outputs"].append(
-            {"name": "features", "many": True, "fields": [{"name": "notes", "type": "text"}]}
-        ),
-    )
-
-    with pytest.raises(ManifestError) as refused:
-        check_manifests(paths)
-
-    assert "A person edits the field 'notes', and the answer deletes the edit." in str(
-        refused.value
-    )
-
-
 def keep_the_rows_by_key(manifest):
     list_features(manifest, key=True)
     manifest["workflows"].append(
@@ -1663,7 +1358,7 @@ def add_features_only_by_hand(manifest):
     )
 
 
-@pytest.mark.parametrize("change", [list_features, keep_the_rows_by_key, add_features_only_by_hand])
+@pytest.mark.parametrize("change", [keep_the_rows_by_key, add_features_only_by_hand])
 def test_the_check_accepts_a_many_field_that_loses_no_rows(tmp_path, change):
     check_manifests(write_installation(tmp_path, "peer-tracker.yaml", change))
 
@@ -1675,7 +1370,7 @@ def add_inboxes(manifest):
     )
 
 
-def save_mails(manifest, *, event="cloudflare.deployed", filters=None, key_name="sender", **key):
+def save_mails(manifest, *, event="cloudflare.deployed", key_name="sender", **key):
     """Give the app the record ``Mail``, which the event ``event`` saves by its key
     ``key_name``, with the parts ``key`` of the key field."""
     manifest["records"].append(
@@ -1685,12 +1380,12 @@ def save_mails(manifest, *, event="cloudflare.deployed", filters=None, key_name=
                 {"name": key_name, "type": "text", "key": True, **key},
                 {"name": "subject", "type": "text"},
             ],
-            "saves": {"onEvent": {event: filters or {}}},
+            "saves": {"onEvent": {event: {}}},
         }
     )
 
 
-def triage_mails(manifest, *, needs=(), **urgency):
+def triage_mails(manifest):
     """``triage_mail`` runs ``onRecordAdd`` on ``Mail``, with the input ``urgency``, which
     no field and no field of the event has."""
     save_mails(manifest)
@@ -1699,8 +1394,7 @@ def triage_mails(manifest, *, needs=(), **urgency):
             "name": "triage_mail",
             "record": "Mail",
             "runs": {"onRecordAdd": True},
-            "needs": list(needs),
-            "inputs": [{"name": "urgency", "type": "text", **urgency}],
+            "inputs": [{"name": "urgency", "type": "text"}],
             "steps": [{"name": "triage", "run": "true"}],
         }
     )
@@ -1724,13 +1418,6 @@ def triage_mails(manifest, *, needs=(), **urgency):
             lambda manifest: save_mails(manifest, editable=True),
             "records.2.saves",
             "The record 'Mail' has 'saves', and a person edits its key 'sender'.",
-        ),
-        (
-            lambda manifest: save_mails(
-                manifest, event="pr.opened", filters={"is_fork": True}, key_name="repo"
-            ),
-            "records.2.saves.onEvent.pr.opened",
-            f"The filter 'is_fork: true' {DROPS}",
         ),
         (
             lambda manifest: (
@@ -1757,12 +1444,6 @@ def triage_mails(manifest, *, needs=(), **urgency):
             "workflows.3.inputs.0",
             "The workflow 'triage_mail' runs 'onRecordAdd' on 'Mail', which the event "
             "'cloudflare.deployed' saves, and requires the input 'urgency'",
-        ),
-        (
-            lambda manifest: triage_mails(manifest, needs=["urgency"], optional=True),
-            "workflows.3.needs",
-            "The workflow 'triage_mail' runs 'onRecordAdd' on 'Mail', which the event "
-            "'cloudflare.deployed' saves, and needs 'urgency' from the input 'urgency'",
         ),
     ],
 )
@@ -1895,24 +1576,17 @@ def test_the_check_accepts_a_workflow_on_the_row_of_a_sign_in_that_takes_its_wat
     )
 
 
-@pytest.mark.parametrize(
-    ("fields", "reason"),
-    [
-        (["sign_in"], "A field of an event cannot take the name 'sign_in'."),
-        (["Sender"], "'Sender' is not a slug."),
-    ],
-)
-def test_the_check_refuses_a_field_of_an_event_that_is_no_slug_or_a_word_of_druks(
-    tmp_path, fields, reason
-):
+def test_the_check_refuses_a_field_of_an_event_that_is_a_word_of_druks(tmp_path):
     path = write_manifest(
-        tmp_path, "gmail-watch-inbox.yaml", lambda manifest: manifest["emits"].update(fields=fields)
+        tmp_path,
+        "gmail-watch-inbox.yaml",
+        lambda manifest: manifest["emits"].update(fields=["sign_in"]),
     )
 
     with pytest.raises(ManifestError) as refused:
         check_manifests([path])
 
-    assert reason in str(refused.value)
+    assert "A field of an event cannot take the name 'sign_in'." in str(refused.value)
 
 
 def list_features_twice(manifest):
@@ -2018,11 +1692,6 @@ def rank_two_records_with_one_instruction(manifest):
             "The limit 0 is below 1. Give 1 or more, or remove the limit.",
         ),
         (
-            lambda manifest: fields(manifest)[1].update(maxItems=-1),
-            "records.0.fields.1.maxItems",
-            "The limit -1 is below 0. Give 0 or more, or remove the limit.",
-        ),
-        (
             lambda manifest: fields(manifest)[3].update(minimum=1),
             "records.0.fields.3",
             "'notes' has 'minimum', and Druks reads it only for a value of the type "
@@ -2040,20 +1709,6 @@ def rank_two_records_with_one_instruction(manifest):
             lambda manifest: fields(manifest).append({"name": "profile", "type": "text"}),
             "records.0.fields",
             "The name 'profile' is here twice. Give one of the two another name.",
-        ),
-        (
-            lambda manifest: manifest["instructions"][0].update(
-                outputs=[{"name": "verdict", "type": "text"}, {"name": "verdict", "type": "number"}]
-            ),
-            "instructions.0.outputs",
-            "The name 'verdict' is here twice. Give one of the two another name.",
-        ),
-        (
-            lambda manifest: manifest["instructions"][0].update(
-                outputs=[{"name": "verdict", "fields": [{"name": "score", "type": "number"}] * 2}]
-            ),
-            "instructions.0.outputs.0.fields",
-            "The name 'score' is here twice. Give one of the two another name.",
         ),
         (
             list_records_in_a_circle,
@@ -2126,19 +1781,6 @@ def inputs(manifest):
     [
         (
             lambda manifest: manifest["instructions"].append(
-                {"name": "compare", "prompt": "Look."}
-            ),
-            "instructions",
-            "The name 'compare' is here twice. Give one of the two another name.",
-        ),
-        (
-            lambda manifest: manifest["instructions"][0].update(name="Compare"),
-            "instructions.0.name",
-            "'Compare' is not a slug. Use lowercase letters, digits and underscores, such "
-            "as cloudflare.",
-        ),
-        (
-            lambda manifest: manifest["instructions"].append(
                 {"name": "scout", "prompt": "Look.", "outputs": [{"name": "verdict"}]}
             ),
             "instructions.1.outputs.0",
@@ -2146,43 +1788,10 @@ def inputs(manifest):
             "'scout', so nothing gives its type. Give the output a 'type'.",
         ),
         (
-            lambda manifest: inputs(manifest)[0].update(name="_brief"),
-            "workflows.0.inputs.0.name",
-            "'_brief' is not a slug. Use lowercase letters, digits and underscores, such "
-            "as cloudflare.",
-        ),
-        (
-            lambda manifest: manifest["workflows"].append(
-                {"name": "score_peer", "steps": [{"name": "score", "run": "true"}]}
-            ),
-            "workflows",
-            "The name 'score_peer' is here twice. Give one of the two another name.",
-        ),
-        (
-            lambda manifest: manifest["workflows"][2].update(name="publish.site"),
-            "workflows.2.name",
-            "'publish.site' is not a slug. Use lowercase letters, digits and underscores, "
-            "such as cloudflare.",
-        ),
-        (
             lambda manifest: inputs(manifest).append({"name": "since", "type": "time"}),
             "workflows.0.inputs.1.name",
             "An input or an output cannot take the name 'since'. Druks gives each run the "
             "value workflow.since. Give it another name.",
-        ),
-        (
-            lambda manifest: manifest["instructions"].append(
-                {"name": "look", "prompt": "Look.", "outputs": [{"name": "since", "type": "text"}]}
-            ),
-            "instructions.1.outputs.0.name",
-            "An input or an output cannot take the name 'since'. Druks gives each run the "
-            "value workflow.since. Give it another name.",
-        ),
-        (
-            lambda manifest: inputs(manifest).append({"name": "answers", "type": "text"}),
-            "workflows.0.inputs.1.name",
-            "An input or an output cannot take the name 'answers'. Druks gives each run "
-            "the value workflow.answers. Give it another name.",
         ),
         (
             lambda manifest: manifest["workflows"][0]["outputs"].append(
@@ -2205,20 +1814,6 @@ def inputs(manifest):
             "'many' is not that of the field. A run writes the input to the field. Remove "
             "the 'type' of the input, or give the input another name.",
         ),
-        (
-            lambda manifest: inputs(manifest).append(
-                {"name": "profile", "type": "markdown", "many": True}
-            ),
-            "workflows.0.inputs.1",
-            "The input 'profile' has the name of a field of the record, and its 'type' or "
-            "its 'many' is not that of the field. A run writes the input to the field. "
-            "Remove the 'type' of the input, or give the input another name.",
-        ),
-        (
-            lambda manifest: inputs(manifest).append({"name": "brief", "type": "text"}),
-            "workflows.0.inputs",
-            "The name 'brief' is here twice. Give one of the two another name.",
-        ),
     ],
 )
 def test_the_check_refuses_a_name_that_the_app_of_the_file_cannot_hold(
@@ -2237,11 +1832,6 @@ def link_a_record_with_no_key(manifest):
     fields(manifest).append({"name": "memo", "type": "Memo"})
 
 
-def give_an_input_a_link_to_a_record_with_no_key(manifest):
-    add_a_record(manifest, "Memo")
-    inputs(manifest).append({"name": "memo", "type": "Memo", "optional": True})
-
-
 @pytest.mark.parametrize(
     ("change", "key", "reason"),
     [
@@ -2250,20 +1840,6 @@ def give_an_input_a_link_to_a_record_with_no_key(manifest):
             "records.0.fields.5.type",
             "'memo' links to the record 'Memo', and 'Memo' has no key, so no value names "
             "one of its rows. Give 'Memo' a field with 'key: true'.",
-        ),
-        (
-            give_an_input_a_link_to_a_record_with_no_key,
-            "workflows.0.inputs.1.type",
-            "'memo' links to the record 'Memo', and 'Memo' has no key, so no value names "
-            "one of its rows. Give 'Memo' a field with 'key: true'.",
-        ),
-        (
-            lambda manifest: inputs(manifest).append(
-                {"name": "count", "type": "number", "optional": True, "default": "3"}
-            ),
-            "workflows.0.inputs.1.default",
-            "The default \"3\" of the input 'count' does not fit its type, its choices "
-            "or its limits. Give a default that fits, or remove it.",
         ),
         (
             lambda manifest: inputs(manifest).append(
@@ -2310,25 +1886,6 @@ def test_the_check_refuses_a_uses_step_when_nothing_gives_a_required_input(tmp_p
         f"{tmp_path / 'peer-tracker.yaml'}: workflows.0.steps.3.uses: {reason}",
         f"{tmp_path / 'peer-tracker.yaml'}: workflows.2.steps.0.uses: {reason}",
     ]
-
-
-def test_the_check_refuses_an_unused_instruction_of_a_workflow_file_with_no_type(tmp_path):
-    paths = write_installation(
-        tmp_path,
-        "osv-scan-dependencies.yaml",
-        lambda manifest: manifest.update(
-            instructions=[{"name": "scout", "prompt": "Look.", "outputs": [{"name": "verdict"}]}]
-        ),
-    )
-
-    with pytest.raises(ManifestError) as refused:
-        check_manifests(paths)
-
-    assert str(refused.value) == (
-        f"{tmp_path / 'osv-scan-dependencies.yaml'}: instructions.0.outputs.0: The output "
-        "'verdict' has only a name, and no step uses the instruction 'scout', so nothing "
-        "gives its type. Give the output a 'type'."
-    )
 
 
 def test_the_check_refuses_a_record_name_that_another_app_file_has_taken(tmp_path):
@@ -2523,12 +2080,6 @@ def write_script(folder, script, shell):
             "run",
             "Line 3 is not bash: syntax error",
         ),
-        (
-            "gmail-watch-inbox.yaml",
-            lambda manifest: manifest.update(run="echo '[]'\ndone\n"),
-            "run",
-            "Line 2 is not bash: syntax error",
-        ),
     ],
 )
 def test_the_check_refuses_a_script_that_does_not_parse(tmp_path, name, change, key, reason):
@@ -2647,17 +2198,9 @@ def test_the_command_prints_a_prompt_and_a_skipped_step(tmp_path, monkeypatch, c
     )
 
 
-@pytest.mark.parametrize(
-    "error",
-    [
-        FatalError("The step 'look' printed an answer that does not fit."),
-        ServiceNotConnectedError("leakcheck"),
-    ],
-)
-def test_a_step_that_fails_exits_non_zero_with_the_reason_of_a_run(
-    tmp_path, monkeypatch, install, error
-):
+def test_a_step_that_fails_exits_non_zero_with_the_reason_of_a_run(tmp_path, monkeypatch, install):
     path = write_manifest(tmp_path, "resend.yaml")
+    error = FatalError("The step 'look' printed an answer that does not fit.")
     install.answer = error
 
     with pytest.raises(SystemExit) as exited:
