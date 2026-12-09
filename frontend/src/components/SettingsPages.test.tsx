@@ -43,6 +43,14 @@ const userSettings = {
   fastMode: false,
   includeApps: false,
   defaultTimeout: 1800,
+  agentMachine: '',
+  chatMachine: '',
+  agentMachineManaged: false,
+  chatMachineManaged: false,
+  machines: [
+    { value: 'standard', label: 'standard (exe, no size)' },
+    { value: 'big', label: 'big (exe, 8 cpu, 16 GB)' },
+  ],
   updatedAt: '2026-08-01T00:00:00Z',
 }
 
@@ -1733,6 +1741,42 @@ it.each(Object.values(SETTINGS_FIELDS))('opens the shared $label field from sear
   const owner = field.section === 'personal' ? 'Preferences' : 'Instructions'
   fireEvent.click(await screen.findByRole('link', { name: `${field.label} ${owner} · Field` }))
   await waitFor(() => expect(document.activeElement?.closest('[data-setting]')?.getAttribute('data-setting')).toBe(field.field))
+})
+
+describe.each([
+  { label: 'Agent box machine', name: 'agentMachine', other: 'Chat box machine' },
+  { label: 'Chat box machine', name: 'chatMachine', other: 'Agent box machine' },
+])('$label', ({ label, name, other }) => {
+  it('saves the machine that the operator picks', async () => {
+    stubFetch(false)
+    const update = vi.spyOn(api, 'updateSettings')
+    renderSettings('/settings/instructions')
+    fireEvent.change(await screen.findByLabelText(label), { target: { value: 'big' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+    await waitFor(() => expect(update.mock.calls.map(([body]) => body)).toEqual([{ [name]: 'big' }]))
+  })
+
+  it('locks the machine that configuration pins', async () => {
+    stubFetch(false)
+    vi.spyOn(api, 'getSettings').mockResolvedValue({
+      ...userSettings, defaultBilling: 'subscription', [name]: 'standard', [`${name}Managed`]: true,
+    })
+    renderSettings('/settings/instructions')
+    const machine = (await screen.findByLabelText(label)) as HTMLSelectElement
+    expect([machine.value, machine.disabled]).toEqual(['standard', true])
+    expect((screen.getByLabelText(other) as HTMLSelectElement).disabled).toBe(false)
+    expect(screen.getAllByText('Managed by configuration')).toHaveLength(1)
+  })
+})
+
+it('shows no box machine without machines', async () => {
+  stubFetch(false)
+  vi.spyOn(api, 'getSettings').mockResolvedValue({ ...userSettings, defaultBilling: 'subscription', machines: [] })
+  renderSettings('/settings/instructions')
+  await screen.findByLabelText('Effort')
+  expect(screen.queryByLabelText(/box machine/)).toBeNull()
+  fireEvent.change(screen.getByLabelText('Search settings'), { target: { value: 'machine' } })
+  expect(screen.queryByRole('link', { name: /box machine/ })).toBeNull()
 })
 
 it('keeps focus on another field after saving defaults reached through search', async () => {

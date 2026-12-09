@@ -18,8 +18,10 @@ from druks.core.utils.time import validate_timezone
 from druks.harnesses.datastructures import Billing
 from druks.harnesses.schemas import SortedNames
 from druks.schemas import Schema
+from druks.settings import Sandbox
 
 from .datastructures import Effort
+from .models import InstallationSettings
 
 
 class HarnessResponse(Schema):
@@ -52,6 +54,26 @@ class SettingsResponse(Schema):
     fast_mode: bool
     include_apps: bool
     default_timeout: int
+    agent_machine: str
+    chat_machine: str
+    # druks.toml pins the box, so the settings form cannot change its machine.
+    agent_machine_managed: bool = False
+    chat_machine_managed: bool = False
+    # The choices of both fields. Without machines, the settings form hides the fields.
+    machines: list[dict[str, str]] = []
+
+    @classmethod
+    def from_settings(cls, settings: InstallationSettings, sandbox: Sandbox) -> "SettingsResponse":
+        pins = sandbox.pins
+        return cls.model_validate(settings).model_copy(
+            update={
+                "agent_machine": pins.get("agent", settings.agent_machine),
+                "chat_machine": pins.get("chat", settings.chat_machine),
+                "agent_machine_managed": "agent" in pins,
+                "chat_machine_managed": "chat" in pins,
+                "machines": sandbox.list_machine_choices(),
+            }
+        )
 
 
 class UpdatePersonalSettingsRequest(BaseModel):
@@ -79,6 +101,9 @@ class UpdateSettingsRequest(BaseModel):
     fast_mode: bool | None = Field(default=None, validation_alias="fastMode")
     include_apps: bool | None = Field(default=None, validation_alias="includeApps")
     default_timeout: PositiveInt | None = Field(default=None, validation_alias="defaultTimeout")
+    # An empty machine follows the default machine again.
+    agent_machine: str | None = Field(default=None, validation_alias="agentMachine")
+    chat_machine: str | None = Field(default=None, validation_alias="chatMachine")
 
 
 Source = Literal["override", "default"]

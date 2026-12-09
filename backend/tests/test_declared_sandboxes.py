@@ -23,6 +23,7 @@ from druks.sandbox.exceptions import TemplateNotFound, TemplateUnavailable
 from druks.sandbox.models import SecretRef
 from druks.settings import Machine
 from druks.testing import make_settings
+from druks.user_settings.models import InstallationSettings
 from druks.workflows import Workflow
 from druks.workspaces import Workspace
 
@@ -415,17 +416,24 @@ MACHINES = {
 
 
 @pytest.mark.parametrize(
-    ("provider", "pins", "machine"),
+    ("provider", "choice", "pins", "machine"),
     [
-        (None, {}, Machine(provider="exe")),
-        (None, {"agent": "hetzner"}, Machine(provider="hetzner")),
-        ("docker", {"agent": "hetzner"}, Machine(provider="docker")),
+        (None, "", {}, Machine(provider="exe")),
+        (None, "hetzner", {}, Machine(provider="hetzner")),
+        (None, "removed", {}, Machine(provider="exe")),
+        (None, "big", {"agent": "hetzner"}, Machine(provider="hetzner")),
+        ("docker", "big", {"agent": "hetzner"}, Machine(provider="docker")),
     ],
-    ids=["default_machine", "pinned", "sandbox_provider_wins"],
+    ids=["default_machine", "choice", "removed_choice", "pin_wins", "sandbox_provider_wins"],
 )
-async def test_warm_lease_uses_workflow_template(monkeypatch, tmp_path, provider, pins, machine):
+async def test_warm_lease_uses_workflow_template(
+    druks_db, monkeypatch, tmp_path, provider, choice, pins, machine
+):
+    installation = await InstallationSettings.get_or_create(druks_db)
+    await installation.update(agent_machine=choice)
+    await druks_db.commit()
     sandbox = Sandbox(setup="sandboxes/setup.sh", provider=provider)
-    settings = make_settings(tmp_path, sandbox=MACHINES | {"pins": pins})
+    settings = make_settings(tmp_path, sandbox={**MACHINES, "pins": pins})
     host = SimpleNamespace(
         id="host-1",
         expires_at=datetime.now(UTC) + timedelta(hours=1),
@@ -465,7 +473,10 @@ async def test_warm_lease_uses_workflow_template(monkeypatch, tmp_path, provider
     )
 
 
-async def test_ephemeral_lease_uses_workflow_template_and_env(monkeypatch, tmp_path):
+async def test_ephemeral_lease_uses_workflow_template_and_env(druks_db, monkeypatch, tmp_path):
+    installation = await InstallationSettings.get_or_create(druks_db)
+    await installation.update(agent_machine="hetzner")
+    await druks_db.commit()
     sandbox = Sandbox(setup="sandboxes/setup.sh", env={"DATABASE_URL": "postgres://localhost"})
     settings = make_settings(tmp_path, sandbox=MACHINES)
     calls = []
@@ -495,10 +506,10 @@ async def test_ephemeral_lease_uses_workflow_template_and_env(monkeypatch, tmp_p
     ) as workspace:
         assert workspace.host is box
 
-    resolve.assert_awaited_once_with(sandbox, provider="exe")
+    resolve.assert_awaited_once_with(sandbox, provider="hetzner")
     assert calls == [
         {
-            "machine": Machine(provider="exe"),
+            "machine": Machine(provider="hetzner"),
             "idempotency_key": "run-1:summarize",
             "secrets": {},
             "template": "template-1",

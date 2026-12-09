@@ -8,6 +8,7 @@ from druks.accounts.models import Account
 from druks.contrib.software_factory.app import SoftwareFactory
 from druks.db import db_session
 from druks.teams.models import Team
+from druks.testing import configure_app_for_test, make_settings
 from druks.user_settings.models import SettingsOverride
 from druks.workflows import Instruction
 from druks_field_notes.app import FieldNotes
@@ -61,6 +62,57 @@ def test_get_settings_carries_the_execution_defaults(tmp_path: Path):
     )
     assert body["includeApps"] is False
     assert "accountId" not in body
+
+
+MACHINES = {
+    "machines": {
+        "standard": {"provider": "exe"},
+        "big": {"provider": "exe", "cpu": 8, "memory_gb": 16},
+    },
+    "machine": "standard",
+}
+
+
+@pytest.mark.parametrize(
+    ("field", "other"), [("agentMachine", "chatMachine"), ("chatMachine", "agentMachine")]
+)
+def test_the_operator_picks_the_machine_of_a_box(tmp_path: Path, field, other):
+    settings = make_settings(tmp_path, sandbox=MACHINES)
+    with TestClient(configure_app_for_test(settings=settings)) as client:
+        client.patch("/api/settings", json={field: "big"})
+        unknown = client.patch("/api/settings", json={field: "huge"})
+        picked = client.get("/api/settings").json()
+        cleared = client.patch("/api/settings", json={field: ""}).json()
+
+    assert unknown.status_code == 422
+    assert "no machine 'huge'" in unknown.json()["detail"]
+    assert (picked[field], picked[f"{field}Managed"], picked[other]) == ("big", False, "")
+    assert picked["machines"] == [
+        {"value": "standard", "label": "standard (exe, no size)"},
+        {"value": "big", "label": "big (exe, 8 cpu, 16 GB)"},
+    ]
+    assert cleared[field] == ""
+
+
+@pytest.mark.parametrize(
+    ("box", "field", "other"),
+    [("agent", "agentMachine", "chatMachine"), ("chat", "chatMachine", "agentMachine")],
+)
+def test_a_pinned_box_shows_its_machine_as_managed(tmp_path: Path, box, field, other):
+    settings = make_settings(tmp_path, sandbox={**MACHINES, "pins": {box: "standard"}})
+    with TestClient(configure_app_for_test(settings=settings)) as client:
+        refused = client.patch("/api/settings", json={field: "big"})
+        body = client.get("/api/settings").json()
+
+    assert refused.status_code == 422
+    assert f"sets the {box} box machine to 'standard'" in refused.json()["detail"]
+    assert (body[field], body[f"{field}Managed"]) == ("standard", True)
+    assert (body[other], body[f"{other}Managed"]) == ("", False)
+
+
+def test_settings_list_no_machines_when_none_are_declared(tmp_path: Path):
+    with settings_client(tmp_path) as client:
+        assert client.get("/api/settings").json()["machines"] == []
 
 
 def test_patch_settings_judges_the_default_triple_together(tmp_path: Path):

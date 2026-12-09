@@ -19,6 +19,7 @@ import { ConnectSteps, useProviderConnect } from './ProviderConnectFlow'
 import {
   type Harness,
   type Account,
+  type InstallationSettings,
   type InstructionSetting,
   type AppSettingChoices,
   type AppSettings,
@@ -461,6 +462,9 @@ export function PreferencesPane({
 export function InstructionsPane({
   defaults,
   onDefaults,
+  machines,
+  agentMachineManaged,
+  chatMachineManaged,
   accounts,
   apps,
   harnessByName,
@@ -473,6 +477,9 @@ export function InstructionsPane({
 }: {
   defaults: Defaults
   onDefaults: (next: Defaults) => void
+  machines: InstallationSettings['machines']
+  agentMachineManaged: boolean
+  chatMachineManaged: boolean
   accounts: Account[]
   apps: AppSettings[]
   harnessByName: Record<string, Harness>
@@ -492,6 +499,10 @@ export function InstructionsPane({
     ? TIMEOUTS
     : [...TIMEOUTS, defaults.defaultTimeout].sort((a, b) => a - b)
   const set = (patch: Partial<Defaults>) => onDefaults({ ...defaults, ...patch })
+  const boxes = [
+    { name: 'agentMachine', managed: agentMachineManaged, help: "The machine of every workflow's agent box." },
+    { name: 'chatMachine', managed: chatMachineManaged, help: "The machine of Chat's box. A live box keeps its machine until Druks replaces it." },
+  ] as const
   const setTriple = (harness: string, billing: Billing) => {
     const choices = catalog.modelsOf(harness, billing)
     const currentIsRunnable = choices.some(
@@ -606,6 +617,34 @@ export function InstructionsPane({
               ))}
             </Select>
           </div>
+          {machines.length > 0 && boxes.map(({ name, managed, help }) => {
+            const { label, field } = SETTINGS_FIELDS[name]
+            const value = defaults[name]
+            return (
+              <div key={name} className="mcp-field" data-setting={field}>
+                <label className="mcp-label" htmlFor={id(field)}>
+                  {label}
+                </label>
+                <Select
+                  id={id(field)}
+                  value={value}
+                  onChange={(e) => set({ [name]: e.target.value })}
+                  disabled={busy || managed}
+                >
+                  <option value="">Default machine</option>
+                  {value && !machines.some((machine) => machine.value === value) && (
+                    <option value={value}>{value} (not available)</option>
+                  )}
+                  {machines.map((machine) => (
+                    <option key={machine.value} value={machine.value}>
+                      {machine.label}
+                    </option>
+                  ))}
+                </Select>
+                <span className="set-field-help">{managed ? 'Managed by configuration' : help}</span>
+              </div>
+            )
+          })}
           <div className="mcp-field" data-setting={SETTINGS_FIELDS.unattendedAccount.field}>
             <label className="mcp-label" htmlFor={id('unattended-account')}>Unattended runs use</label>
             <TextInput

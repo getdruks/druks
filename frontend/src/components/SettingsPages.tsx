@@ -500,7 +500,8 @@ export function SettingsPages({
     terms: 'browser sessions sign-ins saved logins',
     path: '/settings/connections?tab=browser',
   }] : [], Object.values(SETTINGS_FIELDS).filter((field) =>
-    sections.some((entry) => entry.id === field.section),
+    sections.some((entry) => entry.id === field.section) &&
+    (settingsQuery.data?.machines.length || (field !== SETTINGS_FIELDS.agentMachine && field !== SETTINGS_FIELDS.chatMachine)),
   ).map((field) => ({
     label: field.label, owner: sections.find((entry) => entry.id === field.section)!.label,
     kind: 'Field', terms: field.terms,
@@ -811,6 +812,9 @@ export function SettingsPages({
                 <InstructionsPane
                   defaults={effectiveDefaults}
                   onDefaults={setDefaults}
+                  machines={settingsQuery.data?.machines ?? []}
+                  agentMachineManaged={Boolean(settingsQuery.data?.agentMachineManaged)}
+                  chatMachineManaged={Boolean(settingsQuery.data?.chatMachineManaged)}
                   accounts={accountsQuery.data ?? []}
                   apps={apps}
                   harnessByName={harnessByName}
