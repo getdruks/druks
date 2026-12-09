@@ -178,6 +178,7 @@ async def sandbox(druks_db, conversation, monkeypatch):
         harness_class=ClaudeHarness,
         model="anthropic/claude-opus-4-7",
         identity={},
+        billing="api_key",
         effort="",
         fast_mode=False,
         include_apps=False,

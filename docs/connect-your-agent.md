@@ -29,8 +29,16 @@ when the token's account can use the run's app.
 If the installation configures the [sign-in endpoints](configuration.md#managed-services),
 a person can connect without a personal access token. The assistant opens the
 sign-in service in the browser. After sign-in and consent, the assistant keeps
-the token that Druks gives it. A person sees no tools and can call no tools.
-This sign-in does not give operator access or dashboard access.
+the token that Druks gives it. A person sees and calls the `user_tools` of each
+app with a live [MCP link](chat.md#mcp-links). This sign-in gives no operator
+tools, admin tools, or dashboard access.
+
+Druks asks the sign-in service's identity endpoint at sign-in and before each
+call of a Bot's tool. It does not ask for the tool list. The request sends the
+person's token and authenticates with the installation's token. The call goes
+on only when the endpoint answers `200` and names the person who signed in.
+Otherwise the tool fails and no work starts. The error gives the sign-in
+service's address as the place to see why. Druks does not know the reason.
 
 ## Which URL
 
