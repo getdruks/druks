@@ -619,8 +619,9 @@ def declare_start(
     ``product.profile``. Before the start, Druks reads each one: the input of the call,
     or else the field of the row. When one is empty, the start is a 422 and no run
     starts. Druks gives ``started_at`` and ``since`` to the run, so a start does not
-    read them. On a row with a going run of the workflow, the start answers a new run that
-    waits behind it, and the new run replaces the run that waited before."""
+    read them. On a row with a going run of the workflow, the start answers a run that
+    waits behind it: the run that waits already when the start gives no input, else a
+    new run."""
     record = records[workflow.record] if workflow.record else None
     entries = list_start_entries(workflow, records)
     declarations = {entry.name: entry.declaration for entry in entries}

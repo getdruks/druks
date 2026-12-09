@@ -1195,14 +1195,12 @@ def get_listed_start(
     *,
     inputs: dict,
     account_id: str | None,
-    waits_its_turn: bool = False,
 ) -> dict:
     """One start of ``listener``, the workflow of a file, on ``row``, or on no row, as
     plain JSON: a step returns it, and ``start_listed`` starts it. It holds the id and
     the key of the row, so the start reads no row. ``account_id`` is the account of the
-    run, or None for the account of the caller. With ``waits_its_turn``, the run replaces
-    no run that waits on the row, and no later start replaces it. ``label`` is how a feed
-    line names the start."""
+    run, or None for the account of the caller. ``label`` is how a feed line names the
+    start."""
     name = listener.manifest.name
     return {
         "workflow": listener.kind,
@@ -1210,7 +1208,6 @@ def get_listed_start(
         "key": row.key if row else None,
         "inputs": inputs,
         "account": account_id,
-        "waits_its_turn": waits_its_turn,
         "label": f"{name} on row {row.id}" if row else name,
     }
 
@@ -1254,7 +1251,6 @@ async def start_listed(listed: list[dict]) -> list[dict]:
                 subject=subject,
                 subject_key=entry["key"],
                 account_id=entry["account"],
-                waits_its_turn=entry["waits_its_turn"],
             )
         except PermissionDenied as error:
             entries.append(entry | {"reason": str(error)})
@@ -1443,8 +1439,8 @@ async def take_event(session: AsyncSession, name: str, published: dict) -> list[
     workflow finds the row that the same event saved. A key typed with a service takes
     the value ``sign_in``, which the event of a watcher on a sign-in gives, so such an
     event starts the workflow on the row of its sign-in. A value that does not fit the
-    key names no row. Each run of ``onEvent`` waits its turn on its row, as the person
-    of the delivery."""
+    key names no row. Each run of ``onEvent`` waits on its row, as the person of the
+    delivery."""
     listed = []
     for app in registry.app_registry.all():
         if app.has_app_file:
@@ -1485,9 +1481,7 @@ async def take_event(session: AsyncSession, name: str, published: dict) -> list[
                 )
             ).all()
         for row in rows:
-            listed.append(
-                await get_event_start(session, listener, published, row, waits_its_turn=True)
-            )
+            listed.append(await get_event_start(session, listener, published, row))
     return listed
 
 
@@ -1496,8 +1490,6 @@ async def get_event_start(
     listener: type[Workflow],
     published: dict,
     row: models.StoredSubject | None,
-    *,
-    waits_its_turn: bool,
 ) -> dict:
     """The start of ``listener``, the workflow of a file, on ``row`` for an event with the
     values ``published``, as ``check_listed`` gives it. Each input that is no field of
@@ -1512,9 +1504,7 @@ async def get_event_start(
         for entry in manifest.inputs
         if entry.name not in fields and not is_empty(found := published.get(entry.name))
     }
-    start = get_listed_start(
-        listener, row, inputs=given, account_id=None, waits_its_turn=waits_its_turn
-    )
+    start = get_listed_start(listener, row, inputs=given, account_id=None)
     return await check_listed(session, start, row)
 
 
@@ -1583,7 +1573,6 @@ async def save_row(
                 app.workflows.get(f"{app.name}.{workflow.name}"),
                 published,
                 added,
-                waits_its_turn=False,
             )
             for workflow in manifest.workflows
             if workflow.record == record.name and workflow.runs.on_record_add

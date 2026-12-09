@@ -31,6 +31,7 @@ from druks.durable.constants import NOTIFICATIONS_QUEUE, RUN_QUEUE, SUBJECT_RUN_
 from druks.durable.dbos_state import (
     event_expression,
     is_dequeued,
+    operation_outputs,
     retry_chain,
     retry_from_expression,
     state_expression,
@@ -467,22 +468,23 @@ class Run(Base):
         return {run.kind: run for run in await session.scalars(statement)}
 
     @classmethod
-    async def list_waiting_before(cls, session: AsyncSession, run_id: str) -> list["Run"]:
-        """The runs that still wait in the line of ``run_id`` and entered it before it,
-        except the runs that wait their turn."""
-        later = workflow_status.alias()
-        statement = (
-            select(cls)
-            .join_from(cls, workflow_status, workflow_status.c.workflow_uuid == cls.id)
-            .join(later, later.c.queue_partition_key == workflow_status.c.queue_partition_key)
+    async def get_waiting_id(cls, session: AsyncSession, queue_partition_key: str) -> str | None:
+        """The newest run that waits in the line ``queue_partition_key`` and has recorded no
+        step, so it has not read its record yet. A run that recovery or a retry put back
+        in the line has recorded steps."""
+        return await session.scalar(
+            select(workflow_status.c.workflow_uuid)
             .where(
-                later.c.workflow_uuid == run_id,
+                workflow_status.c.queue_partition_key == queue_partition_key,
                 workflow_status.c.status == "ENQUEUED",
-                workflow_status.c.created_at < later.c.created_at,
-                ~workflow_status.c.attributes.has_key("waits_its_turn"),
+                ~select(operation_outputs.c.workflow_uuid)
+                .where(operation_outputs.c.workflow_uuid == workflow_status.c.workflow_uuid)
+                .exists(),
             )
+            # created_at holds milliseconds. The uuid7 id settles two starts in one.
+            .order_by(workflow_status.c.created_at.desc(), workflow_status.c.workflow_uuid.desc())
+            .limit(1)
         )
-        return list(await session.scalars(statement))
 
     @classmethod
     def open_subject_ids(cls, subject_type: str, *, kinds: Sequence[str]) -> Select:

@@ -28,6 +28,13 @@ workflow_status = sa.Table(
     sa.Column("forked_from", sa.String),
 )
 
+# Read-only handle on the steps that a run recorded. DBOS owns and migrates the real table.
+operation_outputs = sa.Table(
+    "operation_outputs",
+    sa.MetaData(schema=DBOS_SYSTEM_SCHEMA),
+    sa.Column("workflow_uuid", sa.String),
+)
+
 # Read-only handle on the events a run sets, such as its live phase. DBOS owns and
 # migrates the real table.
 workflow_events = sa.Table(

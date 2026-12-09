@@ -75,7 +75,6 @@ from druks.durable.activity import set_run_phase
 from druks.durable.constants import (
     INPUT_MISMATCH_FAILURE,
     NOTIFICATIONS_QUEUE,
-    REPLACE_WAITING_WORKFLOW,
     REPLACED_FAILURE,
     RUN_QUEUE,
     STEP_MISMATCH_FAILURE,
@@ -1232,9 +1231,9 @@ class Workflow:
     # The declared input model of the resolved body, or None for a run with no input. Each
     # instance validates it again from the wire.
     _run_input_model: ClassVar[type[BaseModel] | None] = None
-    # True puts the runs of each subject in a line: one run goes, and a newer start waits
-    # behind it and replaces the run that waited, unless one of them waits its turn. The
-    # loader sets it for a workflow of a file with a record.
+    # True puts the runs of each subject in a line: one run goes, and the others wait
+    # behind it. A start with no input joins a run that waits and has not begun. The loader
+    # sets it for a workflow of a file with a record.
     _runs_wait_in_line: ClassVar[bool] = False
     # True tells the account of a failed run only when the run before it on the same
     # subject did not fail too. The loader sets it for a watcher, whose cron would
@@ -1870,7 +1869,8 @@ class Workflow:
         """Start a run of the workflow and return the id of the run to follow. A subject
         has at most one active run of a workflow, and a start on a subject with a live run
         returns that run. A workflow whose runs wait in line returns a new run instead: it
-        waits behind the going run of the subject and replaces the run that waited. A start
+        waits behind the going run of the subject. There, a start with no input returns the
+        run that waits and has not begun, because that run reads its record when it begins. A start
         inside a run records that run as the cause of the new run, ``Run.caused_by``.
 
         The input must match the body's signature. A bad shape fails here. ``subject`` has
@@ -1887,7 +1887,6 @@ class Workflow:
             subject=subject.identity if subject else None,
             subject_key=subject.key if subject else None,
             account_id=account_id,
-            waits_its_turn=False,
         )
 
     @classmethod
@@ -1898,12 +1897,9 @@ class Workflow:
         subject: dict | None,
         subject_key: str | None,
         account_id: str | None,
-        waits_its_turn: bool,
     ) -> str:
         """What ``start`` does, from the identity and the key of the subject. It reads no
-        row of the subject, so a replay takes the same path when the row is gone. With
-        ``waits_its_turn``, the run of a workflow whose runs wait in line replaces no run,
-        and no later start replaces it."""
+        row of the subject, so a replay takes the same path when the row is gone."""
         if _in_step.get():
             raise WorkflowError(
                 "start() cannot run inside a @step, because DBOS starts a run only from a "
@@ -1929,6 +1925,25 @@ class Workflow:
                         "This agent was deleted. Start a new chat with another agent."
                     )
                 arguments[_CONVERSATION_INPUT_KEY] = conversation_id
+            key = f"{cls.kind}:{subject['type']}:{subject['id']}" if subject else None
+            if cls._runs_wait_in_line and key and not input_:
+                # A run that waits has not read its record yet. It reads it when it begins,
+                # so it takes this start too.
+                if DBOS.workflow_id:
+
+                    async def read_waiting_id() -> str | None:
+                        async with step_session() as read_session:
+                            return await Run.get_waiting_id(read_session, key)
+
+                    # A replay joins the run that the first execution joined.
+                    waiting_id = await DBOS.run_step_async(
+                        StepOptions(name=f"{cls.kind}.join_waiting", **_IO_RETRIES),
+                        read_waiting_id,
+                    )
+                else:
+                    waiting_id = await Run.get_waiting_id(session, key)
+                if waiting_id:
+                    return waiting_id
             workflow_id = str(uuid7())
             options: EnqueueOptions = {
                 "workflow_name": cls.kind,
@@ -1936,7 +1951,6 @@ class Workflow:
                 "workflow_id": workflow_id,
             }
             if subject:
-                key = f"{cls.kind}:{subject['type']}:{subject['id']}"
                 if cls._runs_wait_in_line:
                     # The queue runs one run of each key at a time, and a parked run holds
                     # its key. DBOS refuses a deduplication id beside a partition key.
@@ -1963,10 +1977,6 @@ class Workflow:
                 # A retry is a DBOS fork. It copies the attributes, so the run keeps its
                 # cause here.
                 options.setdefault("attributes", {})["caused_by"] = cause.workflow_id
-            if waits_its_turn and cls._runs_wait_in_line:
-                # Run.list_waiting_before leaves this run out. A retry is a DBOS fork, which
-                # copies the attributes, so a retry keeps its turn too.
-                options.setdefault("attributes", {})["waits_its_turn"] = True
             if DBOS.workflow_id:
                 # In a workflow body, DBOS records the start as a child of the workflow. A
                 # replay then finds the run. It does not start the run again.
@@ -1993,22 +2003,6 @@ class Workflow:
                 # Outside a workflow the run enters the queue in the caller's transaction.
                 # A rollback then starts nothing.
                 run_id = await enqueue_in_transaction(session, options, subject, arguments)
-            if cls._runs_wait_in_line and not waits_its_turn:
-                # The replace enters the queue as the start did. Its id is that of the
-                # run, so a replay queues it once.
-                replace_id = f"{REPLACE_WAITING_WORKFLOW}:{run_id}"
-                if DBOS.workflow_id:
-                    # DBOS takes a queue write in a workflow body only as a child.
-                    with SetWorkflowID(replace_id):
-                        await DBOS.enqueue_workflow_async(TASK_QUEUE, replace_waiting, run_id)
-                else:
-                    replace_options: EnqueueOptions = {
-                        "workflow_name": REPLACE_WAITING_WORKFLOW,
-                        "queue_name": TASK_QUEUE,
-                        "workflow_id": replace_id,
-                    }
-                    # In the caller's transaction, so a rollback replaces nothing.
-                    await enqueue_in_transaction(session, replace_options, run_id)
             if run_id != workflow_id:
                 # Another run holds the slot. That run is the live run of the subject.
                 return run_id
@@ -2048,21 +2042,6 @@ class Workflow:
             partial(cls.cancel, subject, failure=REPLACED_FAILURE),
         )
         return await cls.start(subject=subject, **input_)
-
-
-@DBOS.workflow(name=REPLACE_WAITING_WORKFLOW)
-async def replace_waiting(run_id: str) -> None:
-    """Cancel each run that still waits in the line of ``run_id`` and entered it before
-    that run. A run that DBOS started before this task read it goes on."""
-    # A cancel queues work, which DBOS takes only from a step. A rerun of the step finds
-    # no run that it cancelled still waiting.
-
-    async def _cancel_waiting() -> None:
-        async with step_session() as session:
-            for run in await Run.list_waiting_before(session, run_id):
-                await run.cancel(failure=REPLACED_FAILURE)
-
-    await DBOS.run_step_async(StepOptions(name="cancel_waiting", **_IO_RETRIES), _cancel_waiting)
 
 
 def _bind_dispatch(method: classmethod) -> classmethod:

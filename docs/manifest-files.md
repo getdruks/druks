@@ -933,7 +933,7 @@ works on, a record with `saves` included. The action is the route
 `DELETE /api/<app>/actions/records/<record>/<row_id>` and the tool
 `<app>_remove_<record>`, with the text "Remove a Vendor." and then the
 `description` of the record. The remove first cancels the live runs of the row
-for each workflow of the record, the going run and the waiting run. It also
+for each workflow of the record, the going run and the runs that wait. It also
 cancels the live runs of each row that Postgres deletes with it: the rows that
 the row lists, and the rows that they list. Then it deletes the row, and
 Postgres empties each link to it. DBOS cancels a run at once, outside the
@@ -1020,12 +1020,13 @@ starts. Druks gives `started_at` and `since` to the workflow, so the start does 
 read them. An `id` that names no row is a 404.
 
 A row has one going run of a workflow at a time. A start on a row with a going
-run makes a new run that waits, and the feed shows it as scheduled. The new run
-takes the place of the workflow that waited before: right after the start, Druks
-cancels that run with the reason "A newer run replaced this run." A run that an
-event starts is never replaced, and it replaces no run
-([A start by an event](#a-start-by-an-event)). When the going
-run ends, the waiting run goes. While a run goes, it is the status of the row,
+run makes a run that waits, and the feed shows it as scheduled. A run that waits
+has not read its row yet: it reads the row when it begins. So a start with no
+inputs, such as a change, a tick or a time, gives the run that already waits on
+the row and starts no new run. A start with inputs makes a run of its own, and the
+runs wait in the order of their starts
+([A start by an event](#a-start-by-an-event)). A retry has read its row, so no
+start joins it. When the going run ends, the next waiting run goes. While a run goes, it is the status of the row,
 and an answer to its question goes to it. A start on another row, or of another
 workflow on this row, does not wait. The start answers 202 with the id of the
 new run, also when it waits:
@@ -1439,9 +1440,8 @@ Know three things when you write `onRecordChange`:
   200 Peers starts 200 runs, and Druks has no limit for it. An agent that
   writes a text again rarely writes the same text, so each such write is a
   change.
-- A start by a change takes the place of the workflow that waits on the row, also a
-  run that a person started with inputs, but not a run that an event started.
-  Druks cancels that run with the reason "A newer run replaced this run."
+- A start by a change on a row where a run waits gives that run, which reads the
+  row when it begins. Druks starts no second run.
 - The rows that a step saves in a `many` field change the row that holds the
   field, not themselves. A workflow on the listed record starts for them when
   it names the record of the owner in `onRecordChange`.
@@ -1510,9 +1510,8 @@ Know three things when you write a cron in `onSchedule`:
   tick, or, with `skipUnchanged`, one run for each Peer with a new commit.
   Druks has no limit for it. Run now does the same, and each person
   who can use the app can press it.
-- A start by a tick takes the place of the workflow that waits on the row, also a
-  run that a person started with inputs, but not a run that an event started.
-  Druks cancels that run with the reason "A newer run replaced this run."
+- A start by a tick on a row where a run waits gives that run, which reads the
+  row when it begins. Druks starts no second run.
 - A row whose `needs` are empty gets no run at the tick. Only the Schedules page
   names it.
 
@@ -1691,7 +1690,7 @@ because a value does not fit an input, because a need is empty, or because
 Druks refused the account, is skipped. The row that the workflow does not
 start on then gets one feed line `workflow.not_started` with the reason. These
 runs are runs of an add and of a change, so
-a run by a change replaces the workflow that waits on its row. A time that an event
+a run by a change joins the run that waits on its row. A time that an event
 writes to a `time` field sets the timer of each workflow that runs `onSchedule`
 on that field. That timer starts its run as the default account.
 
@@ -1793,12 +1792,12 @@ workflows and the Python subscribers still get the event, and the sender gets a
 200. A filter that does not match, a dropped event and a key that names no row
 leave no line.
 
-A run that an event starts waits its turn on its row: its start replaces no
-waiting run, and no later start replaces it, neither a change, a tick, a start at
-a time nor the Start action. A retry of such a run keeps its turn. So a row can
-have more than one waiting run of a workflow, one for each event, in the order
-of the events. In the short time between two of them, the newest waiting run is
-the status of the row. A workflow with no record has no line: each event starts
+An event that gives inputs, values for inputs that are no field of the record,
+starts a run of its own, which waits its turn on its row. An event that gives no
+such input joins the run that waits on the row, as a change does. So a row can
+have more than one waiting run of a workflow, one for each event with inputs, in
+the order of the events. In the short time between two of them, the newest
+waiting run is the status of the row. A workflow with no record has no line: each event starts
 a run that goes at once.
 
 The starts happen in the delivery of the webhook, in its transaction, and the
@@ -1917,8 +1916,8 @@ The event of a watcher on a sign-in carries `sign_in`, the id of the vault row,
 beside the fields of the item. Its items belong to the person who signed in, so
 only a workflow on the row of that sign-in takes it: a workflow whose record
 has a key typed with the service. The event starts it on the one row whose key
-holds that sign-in, as the person who signed in, and the workflow waits its turn on
-its row as each run of `onEvent` does. A Python subscriber of such an event
+holds that sign-in, as the person who signed in, and the run waits on its row as
+a run of `onEvent` does. A Python subscriber of such an event
 takes the parameter `sign_in`. The event of a watcher on a card has no
 `sign_in`: each record with `saves` and each workflow with `onEvent` takes it as
 the event of a webhook. Druks drops an item that has `author_is_bot: true`,
