@@ -397,8 +397,9 @@ load(app)
 from druks.mcp.server import create_mcp_app  # noqa: E402
 
 # A bare Route at exactly /mcp, because a Mount answers 307 to the no-slash path.
-# PATs authenticate it. It sits outside the identity gate.
+# It authenticates its own tokens outside the identity gate.
 mcp_app = create_mcp_app(app)
+app.router.routes.extend(route for route in mcp_app.routes if route.path != "/mcp")
 app.router.routes.append(
     Route("/mcp", mcp_app, methods=["POST", "DELETE"], include_in_schema=False)
 )
@@ -414,8 +415,7 @@ async def api_not_found(path: str) -> None:
     raise HTTPException(status_code=404, detail=f"Unknown API path: /api/{path}")
 
 
-# The edge forwards /mcp/*. The endpoint owns only the exact path. A subpath that no
-# route owns must not fall through to the SPA's index.html.
+# An unknown MCP path must not reach the SPA's index.html.
 @app.api_route(
     "/mcp/{path:path}",
     methods=["GET", "POST", "PATCH", "PUT", "DELETE"],
