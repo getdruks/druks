@@ -1460,6 +1460,27 @@ assistant. It is for the tools in the Bot's `user_tools`, at the installation's
 conversation on its connection, not an account. Druks runs no agent turn on
 these conversations.
 
+An admin can read what each person's runs cost at `GET /api/usage/people`.
+The route returns one row per person and app:
+
+```json
+[{"app": "field_notes", "userId": "0193...", "costUsd": "1.2400"}]
+```
+
+`userId` is the conversation's user ID from the sign-in service. `costUsd` is
+the total cost in USD of agent calls in runs that this person's MCP
+conversations started on that app's links. The decimal string has four decimal
+places. The total covers all time, including revoked links. Calls without a
+cost add nothing. A person who started no run has no row.
+
+The sign-in service can read these totals again to track use. Each read returns
+the full totals, not changes since the last read. A new agent call with a cost
+increases the next total. Conversations on phone numbers do not count.
+
+The route accepts only the signed-in identity of an admin. It refuses a member.
+It also refuses every request with an `Authorization` header, such as a
+person's token from sign-in. Druks keeps no credit and makes no credit check.
+
 ### Turn on a link
 
 1. As an admin, open the app's settings and select **Channels**. Only an app
