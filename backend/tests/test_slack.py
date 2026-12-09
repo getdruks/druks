@@ -13,13 +13,10 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 from conftest import Answer, bind_ambient_session, install_service
 from druks import ui
-from druks.accounts.context import current_account_id
-from druks.accounts.dependencies import current_account
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.agents.models import Agent
-from druks.api.dependencies import SessionDep, request_session
-from druks.apps import loader
+from druks.api.dependencies import request_session
 from druks.chat import service
 from druks.chat.bridge import Bridge
 from druks.chat.channels.slack.channel import SlackChannel
@@ -35,14 +32,12 @@ from druks.core.services import Slack
 from druks.core.webhooks.slack import SlackEvents, SlackInteractivity
 from druks.files import File
 from druks.mcp.inbound import get_druks_mcp_server
-from druks.mcp.server import create_mcp_app
 from druks.models import Base
 from druks.notifications.models import Notification
 from druks.notifications.services import respond_to_notification
 from druks.redis import close_client, get_client
 from druks.sandbox.exceptions import SandboxUploadError
 from druks.sandbox.layout import get_work_root
-from druks.schedules.models import Schedule
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.settings import configure_settings, get_settings
@@ -52,7 +47,6 @@ from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 from slack_sdk.errors import SlackApiError
 from slack_sdk.http_retry import BackoffRetryIntervalCalculator
-from sqlalchemy import select
 
 SLACK_AUDIENCE = Audience.service("slack")
 AUTHORITY = "https://slack.com/T1"
@@ -1593,60 +1587,6 @@ async def test_a_schedule_with_a_room_reports_in_the_rooms_internal_conversation
     assert written.status_code == 409
     posts = [(sent["channel"], sent.get("thread_ts"), sent.get("username")) for _, sent in slack]
     assert posts == [("C1", None, "Scout")]
-
-
-ROOM_SCAN = """
-apiVersion: druks/v1
-kind: Workflow
-name: room-scan-repos
-runs:
-  onDemand: true
-steps:
-  - {name: scan, run: "true"}
-"""
-
-
-async def test_a_repeat_with_report_to_reports_in_the_rooms_conversation(
-    manifests, druks_db, slack, monkeypatch
-):
-    monkeypatch.setattr("druks.manifests.actions.apply_schedule", AsyncMock())
-    member_rooms(monkeypatch, {"": [ENG], ANA: [ENG]})
-    (manifests / "room-scan-repos.yaml").write_text(ROOM_SCAN)
-    loader.load_installed_apps()
-    await install_slack(druks_db, scopes=("chat:write",))
-    ana = await Account.get_or_create(druks_db, "ana@example.com")
-    await link_person(druks_db, ana)
-
-    async def caller(session: SessionDep) -> Account:
-        return await session.get(Account, ana.id)
-
-    api = FastAPI()
-    loader.load(api)
-    api.dependency_overrides[current_account] = caller
-    create_mcp_app(api)
-    token = current_account_id.set(ana.id)
-    try:
-        async with asgi_client(api) as client:
-            page = (await client.get("/api/core/pages/workflows")).json()
-            repeated = await client.post(
-                "/api/workflows/room-scan-repos/repeat",
-                json={"repeat": "0 9 * * 1", "report_to": "#eng"},
-            )
-    finally:
-        current_account_id.reset(token)
-
-    schedule = await druks_db.get(Schedule, repeated.json())
-    room = schedule.conversation
-    assert (room.title, room.thread_id, room.agent_id, room.kind) == (
-        "#eng",
-        "C1",
-        None,
-        ConversationKind.SCHEDULE,
-    )
-    web = select(Conversation.id).where(Conversation.source == ConversationSource.WEB)
-    assert not (await druks_db.scalars(web)).all()
-    fields = page["blocks"][0]["blocks"][1]["fields"]
-    assert [field["name"] for field in fields][-2:] == ["repeat", "report_to"]
 
 
 async def test_a_schedule_takes_only_a_room_that_the_bot_and_its_owner_are_in(

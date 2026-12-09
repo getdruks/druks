@@ -1164,13 +1164,6 @@ class Installation:
         for index, entry in enumerate(workflow.inputs):
             yield from self.check_value(entry, f"{place}inputs.{index}", records)
             yield from self.check_sign_in_input(entry, f"{place}inputs.{index}")
-            if workflow.runs.on_demand and entry.name in ("repeat", "report_to"):
-                yield (
-                    f"{place}inputs.{index}",
-                    f"The workflow '{workflow.name}' runs 'onDemand' and has the input "
-                    f"'{entry.name}'. Its Start form uses the names repeat and report_to "
-                    "for a repeat. Give the input another name.",
-                )
             if not schemas.find_declaration(entry, list(fields.values())):
                 yield (
                     f"{place}inputs.{index}",

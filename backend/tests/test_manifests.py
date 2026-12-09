@@ -911,13 +911,6 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
         ),
         (
             "peer-tracker.yaml",
-            lambda manifest: manifest["workflows"][0]["inputs"][0].update(name="report_to"),
-            "workflows.0.inputs.0",
-            "The workflow 'compare_peer' runs 'onDemand' and has the input 'report_to'. Its "
-            "Start form uses the names repeat and report_to for a repeat.",
-        ),
-        (
-            "peer-tracker.yaml",
             lambda manifest: schedule(manifest, inputs=[{"name": "wanted", "type": "text"}]),
             "workflows.3.inputs.0",
             "The workflow 'check_daily' runs 'onSchedule' and requires the input 'wanted'. A "

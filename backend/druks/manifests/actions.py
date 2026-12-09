@@ -1,7 +1,7 @@
 """The actions that Druks makes for the records and the workflows of an App file, and
-for each Workflow file. Each action is a route and a tool for agents, except a
-repeat. The actions of an App file are under ``/api/<app>/actions``, and the start
-and the repeat of a Workflow file are under ``/api/workflows``."""
+for each Workflow file. Each action is a route and a tool for agents. The actions of an
+App file are under ``/api/<app>/actions``, and the start of a Workflow file is under
+``/api/workflows``."""
 
 import json
 import sys
@@ -12,7 +12,7 @@ from typing import Annotated
 
 import pydantic
 from dbos import EnqueueOptions
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Body, HTTPException, Query, status
 from githubkit.exception import RequestError, RequestFailed
 from sqlalchemy import String, Table, cast, delete, insert, select, update
 from sqlalchemy.exc import IntegrityError
@@ -20,19 +20,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks import models, registry
 from druks.accounts.context import current_account_id
-from druks.accounts.dependencies import current_account
-from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
 from druks.apps import App
-from druks.chat.enums import ConversationKind
-from druks.chat.models import Conversation
 from druks.core.apis.exceptions import RepositoryNotFoundError
 from druks.core.services import Github
 from druks.durable.constants import TASK_QUEUE
 from druks.durable.engine import enqueue_in_transaction
-from druks.mcp.server import get_tool_name
-from druks.schedules.models import Schedule
-from druks.schedules.service import apply_schedule
 from druks.workflows import Workflow
 
 from . import python_types, schemas, steps
@@ -82,7 +75,7 @@ def get_routes(app: type[App], manifest: schemas.App) -> APIRouter:
     for workflow in manifest.workflows:
         if workflow.runs.on_demand:
             started = app.workflows.get(f"{app.name}.{workflow.name}")
-            declare_start(router, app, started, workflow, records)
+            declare_start(router, started, workflow, records)
     return router
 
 
@@ -91,7 +84,7 @@ def get_workflow_routes() -> APIRouter:
     no app, so each account that is signed in can start it."""
     router = APIRouter(prefix="/api")
     for started, manifest in list_workflow_files():
-        declare_start(router, None, started, manifest, {})
+        declare_start(router, started, manifest, {})
     return router
 
 
@@ -236,18 +229,6 @@ def get_start_operation(workflow: schemas.AppWorkflow | schemas.Workflow) -> str
     """The id of the operation that starts ``workflow``."""
     # A Workflow file has hyphens in its name, and the name of a tool has none.
     return f"start_{workflow.name.replace('-', '_')}"
-
-
-def get_repeat_operation(workflow: schemas.AppWorkflow | schemas.Workflow) -> str:
-    """The id of the operation that repeats ``workflow`` on a cron."""
-    return f"repeat_{workflow.name.replace('-', '_')}"
-
-
-def get_start_tool(app: type[App] | None, workflow: schemas.AppWorkflow | schemas.Workflow) -> str:
-    """The name of the agent tool that starts ``workflow``. A schedule calls it by this
-    name. A Workflow file belongs to no app."""
-    tags = [app.name] if app else []
-    return get_tool_name(get_start_operation(workflow), tags, set(tags))
 
 
 def declare_add(
@@ -432,9 +413,8 @@ def declare_remove(
     """Declare on ``router`` the route that removes a row of ``record``. Postgres also
     deletes the rows that the row lists, and empties each link to the row. The remove
     first cancels the live runs of the row and of each row that Postgres deletes with
-    it, and stops their repeats, which would fail at each call. DBOS cancels a run and
-    deletes a schedule at once, outside the transaction of the delete, so a run stays
-    cancelled and a repeat stopped when the delete fails.
+    it. DBOS cancels a run at once, outside the transaction of the delete, so a run
+    stays cancelled when the delete fails.
 
     A removed row that a row lists changes that row, and the remove then starts the
     workflows that the change starts, as ``list_listeners`` says. A row that Postgres
@@ -469,16 +449,6 @@ def declare_remove(
                         await workflow.cancel(
                             removed_row, failure=f"The {record.name} was removed."
                         )
-            tools = [
-                get_start_tool(app, workflow)
-                for workflow in manifest.workflows
-                if workflow.record == each.name and workflow.runs.on_demand
-            ]
-            row_ids = {removed_row.id for removed_row in rows}
-            for tool in tools:
-                for schedule in await Schedule.list_calling(session, tool):
-                    if schedule.arguments.get("row_id") in row_ids:
-                        await schedule.delete()
         await session.execute(delete(model.__table__).where(model.__table__.c.id == row_id))
         starts, not_started = await list_listeners(
             session, module, manifest.workflows, records, owners
@@ -644,7 +614,6 @@ async def read_keys(
 
 def declare_start(
     router: APIRouter,
-    app: type[App] | None,
     started: type[Workflow],
     workflow: schemas.AppWorkflow | schemas.Workflow,
     records: dict[str, schemas.Record],
@@ -660,14 +629,7 @@ def declare_start(
     or else the field of the row. When one is empty, the start is a 422 and no run
     starts. Druks gives ``started_at`` and ``since`` to the run, so a start does not
     read them. On a row with a going run of the workflow, the start answers a new run that
-    waits behind it, and the new run replaces the run that waited before.
-
-    Next to the start, Druks declares the repeat. It takes the same body with ``repeat``,
-    a cron, and ``report_to``, a room, and saves a schedule that calls the start's tool
-    with those inputs, and ``row_id`` on a row. It starts no run. Each call of the
-    schedule goes through the start, which checks the ``needs``, the repositories and
-    the sign-ins then. The runs report in ``report_to``, or else in a chat of their own.
-    ``app`` is None for a Workflow file."""
+    waits behind it, and the new run replaces the run that waited before."""
     record = records[workflow.record] if workflow.record else None
     entries = list_start_entries(workflow, records)
     declarations = {entry.name: entry.declaration for entry in entries}
@@ -681,12 +643,6 @@ def declare_start(
         Body()
         if any(default is ... for _, default in body.values())
         else Body(default_factory=body_model)
-    )
-    tool = get_start_tool(app, workflow)
-    repeat_model = python_types.create_model(
-        f"repeat_{workflow.name}",
-        {**body, "repeat": (str, ...), "report_to": (str, "")},
-        python_types.ManifestInput,
     )
 
     async def start_run(
@@ -708,45 +664,6 @@ def declare_start(
         given = await check_sign_ins(checked, declarations)
         return await started.start(given, subject=row)
 
-    async def save_repeat(
-        request: Request,
-        session: AsyncSession,
-        account: Account,
-        values: pydantic.BaseModel,
-        row: models.StoredSubject | None,
-    ) -> str:
-        arguments = values.model_dump(mode="json", exclude_none=True)
-        cron = arguments.pop("repeat")
-        room = arguments.pop("report_to")
-        if row:
-            arguments["row_id"] = row.id
-        if room:
-            (channel,) = [
-                channel for channel in registry.channel_registry.all() if channel.has_room_messaging
-            ]
-            conversation = await channel.create_room_conversation(
-                session, account.id, room=room, agent_id=None
-            )
-        else:
-            conversation = Conversation(
-                account_id=account.id,
-                kind=ConversationKind.SCHEDULE,
-                title=schemas.make_label(workflow.name),
-            )
-            session.add(conversation)
-            await session.flush()
-        schedule = await Schedule.create(
-            session,
-            account=account,
-            conversation_id=conversation.id,
-            tool=tool,
-            arguments=arguments,
-            cron=cron,
-            tool_names=request.app.state.agent_tools.values(),
-        )
-        await apply_schedule(schedule)
-        return schedule.id
-
     if record:
 
         async def start(
@@ -755,31 +672,15 @@ def declare_start(
             row = await get_row(session, started.subject, record, records, row_id)
             return await start_run(session, values, row)
 
-        async def repeat(
-            row_id: int,
-            values: repeat_model,
-            request: Request,
-            session: SessionDep,
-            account: Account = Depends(current_account),
-        ) -> str:
-            row = await get_row(session, started.subject, record, records, row_id)
-            return await save_repeat(request, session, account, values, row)
-
-        path = f"/records/{models.snake_name(record.name)}/{{row_id}}/workflows/{workflow.name}"
+        path = (
+            f"/records/{models.snake_name(record.name)}/{{row_id}}/workflows/{workflow.name}/start"
+        )
     else:
 
         async def start(values: Annotated[body_model, body_parameter], session: SessionDep) -> str:
             return await start_run(session, values, None)
 
-        async def repeat(
-            values: repeat_model,
-            request: Request,
-            session: SessionDep,
-            account: Account = Depends(current_account),
-        ) -> str:
-            return await save_repeat(request, session, account, values, None)
-
-        path = f"/workflows/{workflow.name}"
+        path = f"/workflows/{workflow.name}/start"
 
     start.__doc__ = workflow.description or (
         f"Start {workflow.name} on a {record.name}." if record else f"Start {workflow.name}."
@@ -787,20 +688,12 @@ def declare_start(
     if workflow.inputs:
         start.__doc__ += f" Inputs: {', '.join(entry.name for entry in workflow.inputs)}."
     router.add_api_route(
-        f"{path}/start",
+        path,
         start,
         methods=["POST"],
         status_code=status.HTTP_202_ACCEPTED,
         operation_id=get_start_operation(workflow),
         tags=["agent"],
-    )
-    repeat.__doc__ = f"Repeat {workflow.name} on a cron, with the inputs of the call."
-    router.add_api_route(
-        f"{path}/repeat",
-        repeat,
-        methods=["POST"],
-        status_code=status.HTTP_201_CREATED,
-        operation_id=get_repeat_operation(workflow),
     )
 
 

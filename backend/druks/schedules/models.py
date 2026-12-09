@@ -128,19 +128,6 @@ class Schedule(Base, Uuid7Pk, SoftDelete):
         return list(await session.scalars(statement))
 
     @classmethod
-    async def list_calling(cls, session: AsyncSession, tool: str) -> list["Schedule"]:
-        """The schedules of every account that call ``tool``, newest first."""
-        return list(
-            await session.scalars(
-                select(cls)
-                .where(
-                    cls.tool == tool, cls.is_active, cls.conversation.has(Conversation.is_active)
-                )
-                .order_by(cls.created_at.desc(), cls.id.desc())
-            )
-        )
-
-    @classmethod
     async def get_for_account(
         cls, session: AsyncSession, schedule_id: str, account_id: str, *, for_update: bool = False
     ) -> "Schedule | None":
