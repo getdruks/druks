@@ -30,9 +30,18 @@ _ERROR_TYPES = {
 }
 
 
+def _get_provider_config(provider: str, identity: dict) -> dict:
+    """OpenCode takes a key from the environment only for a provider with one variable.
+    The key of a directory provider names its variable in ``identity``."""
+    if key_variable := identity.get("key_variable"):
+        return {"provider": {provider: {"options": {"apiKey": f"{{env:{key_variable}}}"}}}}
+    return {}
+
+
 class OpenCodeHarness(Harness):
     name = "opencode"
     billing_options = frozenset({"api_key"})
+    has_directory_providers = True
     default_model = "anthropic/claude-sonnet-4-6"
     command = "opencode"
     # The server writes nothing until the message POST completes; the wrapper
@@ -64,15 +73,17 @@ class OpenCodeHarness(Harness):
     ) -> dict:
         """The adapter reads no _meta: the config rides OPENCODE_CONFIG_CONTENT, and a mode
         is an agent. A database under the conversation root keeps its session apart. The model
-        rides the global config file, which the naming call reads too."""
+        and the key's variable ride the global config file, which the naming call reads too."""
         config_schema = "https://opencode.ai/config.json"
         # OpenCode replaces a model that its model list lacks with a model of its own hosted
         # provider, which needs no key. With one provider enabled, every call stays on the
         # configured key. OpenCode rewrites a global config file that has no $schema.
+        provider = model.partition("/")[0]
         global_config = {
             "$schema": config_schema,
-            "enabled_providers": [model.partition("/")[0]],
+            "enabled_providers": [provider],
             "model": model,
+            **_get_provider_config(provider, identity),
         }
         files = {f"{sandbox_home}/.config/opencode/opencode.json": json.dumps(global_config)}
         config: dict[str, object] = {"$schema": config_schema}
@@ -151,6 +162,7 @@ class OpenCodeHarness(Harness):
                     "$schema": "https://opencode.ai/config.json",
                     "enabled_providers": [provider],
                     "mcp": mcp,
+                    **_get_provider_config(provider, identity or {}),
                 },
                 sort_keys=True,
             ),

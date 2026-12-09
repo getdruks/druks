@@ -11,9 +11,6 @@ SIGN_IN_TTL = timedelta(days=1)
 # /api/providers publishes this once a connect stores its credential and sets the shared
 # defaults.
 CONNECTED_SIGNAL = "provider.connected"
-# Provider search and details share the Models.dev cache.
-DIRECTORY_CACHE_KEY = "druks:harness:directory"
-DIRECTORY_CACHE_TTL_SECONDS = 24 * 3600
 # How long before a subscription's login expires its account is warned.
 LOGIN_WARNING_MARGIN = timedelta(days=3)
 # The reason of the notification that warns an account before its login expires.

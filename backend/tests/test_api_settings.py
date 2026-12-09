@@ -37,6 +37,7 @@ def test_get_harnesses_lists_the_registry(tmp_path: Path):
         "name": "claude",
         "provider": "anthropic",
         "billingOptions": ["api_key", "subscription"],
+        "hasDirectoryProviders": False,
         "hasChat": True,
     }
     assert harnesses["codex"]["provider"] == "openai"
@@ -44,6 +45,7 @@ def test_get_harnesses_lists_the_registry(tmp_path: Path):
         "name": "pi",
         "provider": None,
         "billingOptions": ["api_key"],
+        "hasDirectoryProviders": False,
         "hasChat": False,
     }
 

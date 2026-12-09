@@ -1227,6 +1227,7 @@ on each request to the entry's host.
 | `claude`, `pi`, `opencode` | Anthropic API key | `ANTHROPIC_API_KEY` | `api.anthropic.com` | `x-api-key` |
 | `pi`, `opencode` | OpenAI API key | `OPENAI_API_KEY` | `api.openai.com` | `Authorization: Bearer` |
 | `codex` | OpenAI API key | `CODEX_API_KEY` | `api.openai.com` | `Authorization: Bearer` |
+| `opencode` | Key of an added provider | The provider's key variable, for example `INFOMANIAK_API_KEY` | The host of the provider's API URL | By the provider: `Authorization: Bearer`, `x-api-key`, `api-key`, or `x-goog-api-key` |
 
 The `ANTHROPIC_AUTH_TOKEN` and `OPENAI_API_KEY` entries come from the Drukbox
 catalog. Druks declares the other entries with their host and header.
@@ -1235,23 +1236,37 @@ The Compose stack runs the secrets proxy on every provider but docker-sbx. See
 [the secrets exchange and the secrets proxy](deployment.md#the-secrets-exchange-and-the-secrets-proxy).
 Without it, Drukbox refuses the sandbox. The call then fails.
 
-**Add provider** searches Models.dev for providers that use one API key.
-Druks caches the directory in Redis for one day for search and provider details.
-**Save** stores the key and adds the provider and its model list.
-When you remove the key, Druks removes the provider.
+**Add provider** lists the providers that OpenCode runs on one API key, by their
+Models.dev ID: `amazon-bedrock`, `azure`, `cloudflare-workers-ai`, `deepseek`,
+`fireworks-ai`, `google`, `groq`, `hetzner`, `huggingface`, `infomaniak`, `minimax`,
+`mistral`, `moonshotai`, `nebius`, `openrouter`, `ovhcloud`, `scaleway`, `stackit`,
+`togetherai`, `vercel`, `xai`, and `zai`. Druks keeps the name, the documentation
+URL, the API URL, the key variable, and the key header of each one. The model names
+come from Models.dev. Druks reads them when you save the key, and again once a day.
 
-Provider details show documentation and API URLs from Models.dev.
-Druks does not verify provider identity or restrict requests to the listed endpoint.
-When an agent runs, OpenCode selects the endpoint.
+Druks lists a model only when the model calls tools and uses the SDK and the host of
+its provider. Azure thus lists no Claude model, and Amazon Bedrock lists no model of
+its `bedrock-mantle` host. Amazon Bedrock takes a Bedrock API key, not AWS access keys.
 
-Before you save a key, check the provider documentation and domain.
+The key form has a field for the key and a field for each setting of the provider.
+A setting is a variable that the API URL names, for example `INFOMANIAK_PRODUCT_ID`
+or `AZURE_RESOURCE_NAME`. A setting is not a secret. A setting value is a name,
+not a URL: letters, digits, `.`, `-`, and `_` only. **Save** stores the key and the
+settings, and adds the provider and its model list. When you remove the key, Druks
+removes the provider.
+
+Provider details show the documentation URL and the API URL that Druks keeps. When
+an agent runs, OpenCode selects the endpoint. The secrets proxy writes the key only
+on the host of the API URL. The key works on every path of that host. For Cloudflare
+Workers AI and Infomaniak, the host is the general API of the vendor, so make a token
+that permits only AI.
 
 Provider rows show the access state, and the weekly quota when Druks has it. Open
 **Manage** for the credential controls and the last refresh of the subscription token.
 **Manage** also shows the 5-hour quota when Druks has it, and the timestamp of the
 model catalog. The weekly quota stays in the provider row.
 Anthropic and OpenAI fetch separate model lists.
-Added providers use the cached Models.dev directory.
+Added providers read their model list from Models.dev.
 
 Druks polls subscription usage every five minutes, with intervals up to one hour
 while values stay unchanged. An exhausted window waits for its reset unless an
@@ -1267,14 +1282,17 @@ model or billing during the wait does the same. If the new account is also
 limited, the call waits once more, for that account's reset.
 
 The `claude` and `codex` CLIs run on their own vendor's subscription or key.
-`opencode` and `pi` run on an API key only, for Anthropic or OpenAI. OpenCode
-uses only the provider of the agent's model.
+`pi` runs on an Anthropic or OpenAI key only. `opencode` runs on an API key only,
+for Anthropic, OpenAI, or an added provider. OpenCode uses only the
+provider of the agent's model.
 
-Druks stores a key for a Models.dev provider. An agent on that provider still
-refuses to run. No proven transport carries its placeholder through the secrets
-proxy. A model ID is `provider/model` for each harness, for example
+The sandbox of an agent on an added provider holds the placeholder of the key
+in the provider's key variable. OpenCode reads the key from that variable. Each
+setting is a plain variable of the sandbox. Azure runs a deployment by its name.
+OpenCode sends the Models.dev model ID, for example `gpt-5.1`, so give the
+deployment that name. A model ID is `provider/model` for each harness, for example
 `openai/gpt-5.5`. The harness menus disable `opencode` and `pi` until an admin
-saves a provider API key.
+saves an API key for a provider that the harness runs.
 
 `paths.harness_config_root` points at optional CLI configuration that Druks
 carries into sandboxes. The installer creates the root. Compose mounts it

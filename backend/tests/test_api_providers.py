@@ -61,6 +61,7 @@ async def test_keys_list_the_installations_keys_for_every_account(tmp_path: Path
             "role": "admin",
         },
         "updatedAt": stored.updated_at.isoformat().replace("+00:00", "Z"),
+        "settings": {},
     }
 
 
@@ -171,24 +172,15 @@ async def test_removing_the_key_leaves_every_subscription(tmp_path: Path, druks_
     assert await VaultSecret.reload(druks_db, mine_id)
 
 
-_GROQ = {
-    "provider": "groq",
-    "label": "Groq",
-    "documentation_url": "https://console.groq.com/docs",
-    "api_url": "https://api.groq.com/openai/v1",
-    "models": [{"id": "groq/llama-4", "label": "Llama 4"}],
-}
+def _stub_catalogs(monkeypatch, catalogs: dict[str, list[dict]]) -> None:
+    async def fetch_catalogs():
+        return catalogs
 
-
-def _stub_directory(monkeypatch, providers: list[dict]) -> None:
-    async def list_providers():
-        return providers
-
-    monkeypatch.setattr(directory, "list_providers", list_providers)
+    monkeypatch.setattr(directory, "fetch_catalogs", fetch_catalogs)
 
 
 async def test_a_key_for_a_directory_provider_adds_it(tmp_path: Path, druks_db, monkeypatch):
-    _stub_directory(monkeypatch, [_GROQ])
+    _stub_catalogs(monkeypatch, {"groq": [{"id": "groq/llama-4", "label": "Llama 4"}]})
     with _build_client(tmp_path) as client:
         response = client.post("/api/providers/groq/key", json={"key": "gsk-secret"})
         assert response.status_code == 200
@@ -202,18 +194,40 @@ async def test_a_key_for_a_directory_provider_adds_it(tmp_path: Path, druks_db, 
     assert await VaultSecret.list_keys(druks_db) == []
 
 
-def test_directory_lists_only_providers_one_can_add(tmp_path: Path, monkeypatch):
-    _stub_directory(monkeypatch, [_GROQ, {"provider": "openai", "label": "OpenAI", "models": []}])
+async def test_a_directory_key_holds_a_value_for_each_setting(
+    tmp_path: Path, druks_db, monkeypatch
+):
+    _stub_catalogs(monkeypatch, {"infomaniak": [{"id": "infomaniak/qwen3", "label": "Qwen3"}]})
+    url = "/api/providers/infomaniak/key"
     with _build_client(tmp_path) as client:
-        assert client.get("/api/providers/directory").json() == [
-            {
-                "provider": "groq",
-                "label": "Groq",
-                "models": _GROQ["models"],
-                "documentationUrl": "https://console.groq.com/docs",
-                "apiUrl": "https://api.groq.com/openai/v1",
-            }
-        ]
+        assert client.post(url, json={"key": "sk"}).status_code == 422
+        for value in ("https://evil.example", "105/x?", "evil.example@105"):
+            settings = {"INFOMANIAK_PRODUCT_ID": value}
+            assert client.post(url, json={"key": "sk", "settings": settings}).status_code == 422
+        response = client.post(
+            url, json={"key": "sk", "settings": {"INFOMANIAK_PRODUCT_ID": " 105 ", "OTHER": "1"}}
+        )
+        assert response.status_code == 200
+        assert response.json()["settings"] == {"INFOMANIAK_PRODUCT_ID": "105"}
+    [key] = await VaultSecret.list_keys(druks_db)
+    assert key.identity["settings"] == {"INFOMANIAK_PRODUCT_ID": "105"}
+
+
+def test_directory_lists_the_providers_one_can_add(tmp_path: Path):
+    with _build_client(tmp_path) as client:
+        providers = {
+            provider["provider"]: provider
+            for provider in client.get("/api/providers/directory").json()
+        }
+    assert providers["groq"] == {
+        "provider": "groq",
+        "label": "Groq",
+        "documentationUrl": "https://console.groq.com/docs/models",
+        "apiUrl": "https://api.groq.com/openai/v1",
+        "keyVariable": "GROQ_API_KEY",
+        "settings": [],
+    }
+    assert not {"anthropic", "openai"} & set(providers)
 
 
 def test_disconnect_without_a_login_is_a_no_op(tmp_path: Path):

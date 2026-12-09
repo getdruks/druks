@@ -315,6 +315,7 @@ def test_a_key_box_serves_another_harness_only_when_it_reads_the_same_variable(
             secrets=harness.get_secrets(provider, "sk-key"),
             secret_refs=[],
             identity={},
+            env={},
             billing="api_key",
             effort="high",
             timeout=60,
@@ -334,28 +335,38 @@ async def test_a_key_agent_refuses_without_the_key(druks_db):
         await get_config(druks_db, CONFIG_PROBE.id, actor.account_id)
 
 
-async def test_an_added_provider_refuses_until_its_transport_is_proven(druks_db):
-    # A Models.dev provider has no proven transport, so no raw key enters a box.
+async def test_an_added_provider_puts_its_key_on_the_host_that_its_settings_make(druks_db):
+    # The box gets the settings and reads the key from the provider's own variable. The
+    # proxy writes the key only on the host of the API URL, in the header of its SDK.
     await ProviderCatalog.create(
-        druks_db,
-        "openrouter",
-        [{"id": "openrouter/anthropic/claude-sonnet-4", "label": "Claude Sonnet 4"}],
-        label="OpenRouter",
+        druks_db, "infomaniak", [{"id": "infomaniak/qwen3", "label": "Qwen3"}], label="Infomaniak"
     )
     await VaultSecret.paste(
         druks_db,
-        Audience.provider("openrouter"),
-        "sk-openrouter",
+        Audience.provider("infomaniak"),
+        "sk-infomaniak",
         pasted_by=await Account.get_or_create(druks_db, "ops@example.com"),
+        identity={"settings": {"INFOMANIAK_PRODUCT_ID": "105"}},
     )
     await SettingsOverride.set_agent_harness(druks_db, CONFIG_PROBE.id, "opencode")
-    await SettingsOverride.set_agent_model(
-        druks_db, CONFIG_PROBE.id, "openrouter/anthropic/claude-sonnet-4"
-    )
+    await SettingsOverride.set_agent_model(druks_db, CONFIG_PROBE.id, "infomaniak/qwen3")
     await SettingsOverride.set_agent_billing(druks_db, CONFIG_PROBE.id, "api_key")
 
-    with pytest.raises(AgentConfigError, match="'openrouter'"):
-        await get_config(druks_db, CONFIG_PROBE.id, None)
+    config = await get_config(druks_db, CONFIG_PROBE.id, None)
+
+    assert config.secrets == {
+        "infomaniak": Secret(
+            "sk-infomaniak",
+            host="api.infomaniak.com",
+            auth_variable="INFOMANIAK_API_KEY",
+            auth_header="Authorization",
+            auth_prefix="Bearer ",
+        )
+    }
+    assert (config.env, config.identity) == (
+        {"INFOMANIAK_PRODUCT_ID": "105"},
+        {"key_variable": "INFOMANIAK_API_KEY"},
+    )
 
 
 async def test_an_added_provider_without_a_key_names_it(druks_db):
@@ -371,7 +382,7 @@ async def test_an_added_provider_without_a_key_names_it(druks_db):
         await get_config(druks_db, CONFIG_PROBE.id, None)
 
 
-async def test_an_added_provider_runs_only_on_an_unbound_cli_and_its_own_models(druks_db):
+async def test_an_added_provider_runs_only_on_opencode_and_its_own_models(druks_db):
     await Account.get_or_create(druks_db, "ops@example.com")
     await ProviderCatalog.create(
         druks_db, "groq", [{"id": "groq/llama-4", "label": "Llama 4"}], label="Groq"
@@ -379,6 +390,8 @@ async def test_an_added_provider_runs_only_on_an_unbound_cli_and_its_own_models(
 
     with pytest.raises(AgentConfigError, match="claude does not run Groq models"):
         await check_config(druks_db, "claude", "groq/llama-4", "api_key")
+    with pytest.raises(AgentConfigError, match="pi does not run Groq models"):
+        await check_config(druks_db, "pi", "groq/llama-4", "api_key")
     with pytest.raises(AgentConfigError, match="Groq lists no model 'groq/llama-9'"):
         await check_config(druks_db, "opencode", "groq/llama-9", "api_key")
     with pytest.raises(AgentConfigError, match="names no provider; add one"):

@@ -83,8 +83,9 @@ These are the ways to connect a model:
   models of the provider with the key before it stores it. When the provider refuses
   the key, Druks stores nothing. The card says why.
 
-The card takes no key of another provider, because an agent on such a provider
-refuses to run: see [Harnesses](configuration.md#harnesses).
+The card takes only an Anthropic or OpenAI key. To use another provider, add its key
+in **Settings → Providers → Add provider**. An agent on that provider runs only on
+`opencode`: see [Harnesses](configuration.md#harnesses).
 
 **Cancel** ends a sign-in. When a sign-in expires or fails, the card says so and offers
 a new one.

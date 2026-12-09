@@ -6,22 +6,25 @@ import pytest
 from conftest import connect_provider
 from druks.accounts.models import Account
 from druks.harnesses import providers as pbase
-from druks.harnesses.constants import DIRECTORY_CACHE_KEY
 from druks.harnesses.directory import (
     add_provider,
     list_providers,
-    parse_providers,
+    parse_catalogs,
     refresh_added_catalogs,
 )
 from druks.harnesses.exceptions import CatalogError
 from druks.harnesses.models import ProviderCatalog
 from druks.harnesses.providers import AnthropicProvider, OpenAiProvider
-from druks.redis import get_client
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 
 _LLAMA = {"id": "groq/llama-4", "label": "Llama 4"}
-_GROQ = {"name": "Groq", "env": ["GROQ_API_KEY"], "models": {"llama-4": {"name": "Llama 4"}}}
+_GROQ = {
+    "name": "Groq",
+    "npm": "@ai-sdk/groq",
+    "env": ["GROQ_API_KEY"],
+    "models": {"llama-4": {"name": "Llama 4", "tool_call": True}},
+}
 
 
 def _resp(status: int, body: object) -> httpx.Response:
@@ -141,45 +144,62 @@ def test_openai_parse_keeps_the_chat_models_of_its_own_list() -> None:
         )
 
 
-def test_directory_keeps_one_key_providers_with_exact_ids() -> None:
-    providers = parse_providers(
+def test_directory_reads_the_models_that_get_the_key_for_the_chosen_providers() -> None:
+    catalogs = parse_catalogs(
         json.dumps(
             {
-                "openrouter": {
-                    "id": "different-nested-id",
-                    "name": "OpenRouter",
-                    "doc": "https://openrouter.ai/docs",
-                    "api": "https://openrouter.ai/api/v1",
-                    "env": ["OPENROUTER_API_KEY"],
+                "infomaniak": {
+                    "npm": "@ai-sdk/openai-compatible",
                     "models": {
-                        "anthropic/claude-sonnet-4": {
-                            "id": "different-model-id",
-                            "name": "Claude Sonnet 4",
-                        }
+                        "qwen3": {"id": "different-model-id", "name": "Qwen3", "tool_call": True},
+                        # A model that calls no tools.
+                        "bge": {"name": "BGE", "tool_call": False},
                     },
                 },
-                "amazon-bedrock": {
-                    "name": "Amazon Bedrock",
-                    "env": ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"],
-                    "models": {"nova": {"name": "Nova"}},
+                "azure": {
+                    "npm": "@ai-sdk/azure",
+                    "models": {
+                        "gpt-5.1": {"name": "GPT-5.1", "tool_call": True},
+                        # A model with an SDK and a host of its own.
+                        "claude-haiku-4-5": {
+                            "tool_call": True,
+                            "provider": {
+                                "npm": "@ai-sdk/anthropic",
+                                "api": "https://${AZURE_RESOURCE_NAME}.services.ai.azure.com/v1",
+                            },
+                        },
+                    },
                 },
+                "fireworks-ai": {
+                    "npm": "@ai-sdk/openai-compatible",
+                    "models": {
+                        "glm-5": {
+                            "tool_call": True,
+                            "provider": {"api": "https://api.fireworks.ai/inference/v1/"},
+                        },
+                        # A model on another host.
+                        "glm-5-us": {
+                            "tool_call": True,
+                            "provider": {"api": "https://us.api.fireworks.ai/inference/v1/"},
+                        },
+                    },
+                },
+                # A provider that an admin cannot add, and one that has no model.
+                "zenifra": {"models": {"m": {"tool_call": True}}},
+                "groq": {"npm": "@ai-sdk/groq", "models": {}},
             }
         )
     )
 
-    assert providers == [
-        {
-            "provider": "openrouter",
-            "label": "OpenRouter",
-            "documentation_url": "https://openrouter.ai/docs",
-            "api_url": "https://openrouter.ai/api/v1",
-            "models": [{"id": "openrouter/anthropic/claude-sonnet-4", "label": "Claude Sonnet 4"}],
-        }
-    ]
+    assert catalogs == {
+        "azure": [{"id": "azure/gpt-5.1", "label": "GPT-5.1"}],
+        "fireworks-ai": [{"id": "fireworks-ai/glm-5", "label": "glm-5"}],
+        "infomaniak": [{"id": "infomaniak/qwen3", "label": "Qwen3"}],
+    }
     with pytest.raises(CatalogError, match="unparseable"):
-        parse_providers("<!doctype html>")
+        parse_catalogs("<!doctype html>")
     with pytest.raises(CatalogError, match="empty_list"):
-        parse_providers(json.dumps({"amazon-bedrock": {"env": ["A", "B"], "models": {}}}))
+        parse_catalogs(json.dumps({"zenifra": {"models": {"m": {"tool_call": True}}}}))
 
 
 async def test_anthropic_fetch_uses_the_oauth_token(monkeypatch, druks_db):
@@ -270,44 +290,41 @@ async def test_openai_refresh_reads_its_own_list_over_the_key(monkeypatch, druks
     assert [model["id"] for model in stored.models] == ["openai/gpt-5.6"]
 
 
-async def test_directory_is_fetched_once_and_read_from_redis(monkeypatch, druks_redis):
+def test_directory_lists_each_provider_with_the_settings_that_its_url_names():
+    providers = {provider["provider"]: provider for provider in list_providers()}
+
+    assert len(providers) == 22
+    assert providers["azure"] == {
+        "provider": "azure",
+        "label": "Azure OpenAI",
+        "documentation_url": (
+            "https://learn.microsoft.com/en-us/azure/ai-services/openai/concepts/models"
+        ),
+        "api_url": "https://${AZURE_RESOURCE_NAME}.openai.azure.com/openai/v1",
+        "key_variable": "AZURE_API_KEY",
+        "settings": ["AZURE_RESOURCE_NAME"],
+    }
+    assert providers["groq"]["settings"] == []
+
+
+async def test_adding_a_directory_provider_creates_its_catalog(monkeypatch, druks_db):
     calls = _mock_get(monkeypatch, _resp(200, {"groq": _GROQ}))
 
-    first = await list_providers()
-    second = await list_providers()
-
-    assert (
-        first
-        == second
-        == [
-            {
-                "provider": "groq",
-                "label": "Groq",
-                "models": [_LLAMA],
-                "documentation_url": None,
-                "api_url": None,
-            }
-        ]
-    )
+    assert (await add_provider(druks_db, "groq"))["key_variable"] == "GROQ_API_KEY"
     assert [call["url"] for call in calls] == ["https://models.dev/api.json"]
-
-    _mock_get(monkeypatch, _resp(503, "down"))
-    await get_client().delete(DIRECTORY_CACHE_KEY)
-    with pytest.raises(CatalogError, match="http_503"):
-        await list_providers()
-
-
-async def test_adding_a_directory_provider_creates_its_catalog(monkeypatch, druks_db, druks_redis):
-    _mock_get(monkeypatch, _resp(200, {"groq": _GROQ}))
-
-    added = await add_provider(druks_db, "groq")
-
-    assert (added.provider, added.label, added.models) == ("groq", "Groq", [_LLAMA])
+    [stored] = await ProviderCatalog.list_all(druks_db)
+    assert (stored.provider, stored.label, stored.models) == ("groq", "Groq", [_LLAMA])
     with pytest.raises(KeyError):
         await add_provider(druks_db, "nobody")
+    # Models.dev gives this provider no model.
+    with pytest.raises(CatalogError, match="empty_list"):
+        await add_provider(druks_db, "mistral")
+    _mock_get(monkeypatch, _resp(503, "down"))
+    with pytest.raises(CatalogError, match="http_503"):
+        await add_provider(druks_db, "groq")
 
 
-async def test_added_catalogs_refresh_from_the_directory(monkeypatch, druks_db, druks_redis):
+async def test_added_catalogs_refresh_from_the_directory(monkeypatch, druks_db):
     account = await Account.get_or_create(druks_db, "op@example.com")
     await VaultSecret.paste(druks_db, Audience.provider("groq"), "gsk", pasted_by=account)
     await VaultSecret.paste(druks_db, Audience.provider("anthropic"), "sk-ant", pasted_by=account)

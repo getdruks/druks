@@ -28,6 +28,7 @@ class HarnessResponse(Schema):
     name: str
     provider: str | None
     billing_options: SortedNames
+    has_directory_providers: bool
     # Chat runs on a harness that has an ACP adapter.
     has_chat: Annotated[bool, BeforeValidator(bool)] = Field(validation_alias="adapter_command")
 

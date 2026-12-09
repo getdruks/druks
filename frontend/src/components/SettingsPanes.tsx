@@ -1433,13 +1433,13 @@ export function ProvidersPane({
       label: provider.label,
       documentationUrl: null,
       apiUrl: null,
-      models: catalogs.find((catalog) => catalog.provider === provider.id)?.models ?? [],
     })),
     ...(directoryQuery.data ?? []),
   ]
     .filter((entry) => !configuredIds.has(entry.provider))
     .map((entry) => ({
       ...entry,
+      models: catalogs.find((catalog) => catalog.provider === entry.provider)?.models ?? [],
       nameMatches: [entry.label, entry.provider].some((text) =>
         text.toLocaleLowerCase().includes(query),
       ),
@@ -1485,12 +1485,11 @@ export function ProvidersPane({
             />
           </div>
           <p className="provider-directory-note">
-            Listings from{' '}
+            Druks keeps this list of providers. Model names come from{' '}
             <a href="https://models.dev" target="_blank" rel="noopener noreferrer">
               Models.dev
             </a>
-            . Druks does not verify these providers. Check the endpoint and documentation before
-            adding a key.
+            .
           </p>
           <div className="provider-results" role="list" aria-label="Provider search results">
             {candidates.map((entry) => {
@@ -1517,7 +1516,7 @@ export function ProvidersPane({
                     }}
                   >
                     <strong>{provider.label}</strong>
-                    <code>{endpoint?.host ?? provider.id}</code>
+                    <code>{endpoint ? entry.apiUrl!.split('/')[2] : provider.id}</code>
                   </button>
                   {documentation && (
                     <a
@@ -1534,7 +1533,7 @@ export function ProvidersPane({
             })}
             {directoryQuery.isLoading && (
               <p className="provider-state" role="status">
-                Reading the Models.dev directory…
+                Reading the list of providers…
               </p>
             )}
             {directoryQuery.error instanceof Error && (
@@ -1664,13 +1663,14 @@ export function ProvidersPane({
                       <p className="provider-state" role="status">
                         {directoryQuery.isLoading
                           ? 'Loading provider details…'
-                          : 'Provider details are unavailable from Models.dev.'}
+                          : 'Provider details are unavailable.'}
                       </p>
                     )}
                   </div>
                 )}
                 <ProviderConnect
                   provider={provider}
+                  directoryEntry={directoryEntry}
                   subscription={subscription}
                   apiKey={apiKey}
                   usage={usage ?? null}
@@ -1727,6 +1727,7 @@ export function ProvidersPane({
 
 export function ProviderConnect({
   provider,
+  directoryEntry,
   subscription,
   apiKey,
   usage = null,
@@ -1734,6 +1735,7 @@ export function ProviderConnect({
   isAdmin,
 }: {
   provider: Provider
+  directoryEntry?: ProviderDirectoryEntry
   subscription: ProviderSubscription | null
   apiKey: ProviderKey | null
   usage?: UsageProviderSummary | null
@@ -1745,6 +1747,7 @@ export function ProviderConnect({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [key, setKey] = useState('')
+  const [settings, setSettings] = useState<Record<string, string>>({})
   const [replacing, setReplacing] = useState(false)
   const [keyFormOpen, setKeyFormOpen] = useState(false)
   const [token, setToken] = useState('')
@@ -1801,8 +1804,9 @@ export function ProviderConnect({
   const createKey = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     run(async () => {
-      await api.createProviderKey(provider.id, key)
+      await api.createProviderKey(provider.id, key, settings)
       setKey('')
+      setSettings({})
       setReplacing(false)
       setKeyFormOpen(false)
     }, refreshKeys, 'API key saved.')
@@ -1827,6 +1831,7 @@ export function ProviderConnect({
   // A pasted token names no email.
   const pasted = subscription?.providerEmail === null
   const showKeyForm = isAdmin && acceptsApiKey && (keyFormOpen || replacing)
+  const settingNames = directoryEntry?.settings ?? []
   return (
     <div className="hr-connect">
       {acceptsSubscription && (
@@ -1958,7 +1963,10 @@ export function ProviderConnect({
                 <>
                   <button
                     className="druks-button"
-                    onClick={() => setReplacing((value) => !value)}
+                    onClick={() => {
+                      setSettings(apiKey.settings)
+                      setReplacing((value) => !value)
+                    }}
                     disabled={busy}
                   >
                     {replacing ? 'Keep' : 'Replace'}
@@ -1989,6 +1997,11 @@ export function ProviderConnect({
           {apiKey ? (
             <div className="provider-key-details">
               <code>…{apiKey.keyTail}</code>
+              {Object.entries(apiKey.settings).map(([name, value]) => (
+                <code key={name}>
+                  {name}={value}
+                </code>
+              ))}
               <span>
                 set by {apiKey.updatedBy.username} · {relTimeFromIso(apiKey.updatedAt)}
                 {keySpendToday !== null && ` · ${money(keySpendToday)} today`}
@@ -2014,9 +2027,29 @@ export function ProviderConnect({
                 type="password"
                 value={key}
               />
+              {settingNames.map((name) => (
+                <input
+                  key={name}
+                  aria-label={name}
+                  autoComplete="off"
+                  className="hr-conn-input"
+                  disabled={busy || flow.busy}
+                  onChange={(event) =>
+                    setSettings((current) => ({ ...current, [name]: event.target.value }))
+                  }
+                  placeholder={name}
+                  spellCheck={false}
+                  value={settings[name] ?? ''}
+                />
+              ))}
               <button
                 className="hr-conn-btn druks-button"
-                disabled={busy || flow.busy || !key.trim()}
+                disabled={
+                  busy ||
+                  flow.busy ||
+                  !key.trim() ||
+                  settingNames.some((name) => !settings[name]?.trim())
+                }
                 type="submit"
               >
                 {busy ? 'Saving…' : 'Save'}
@@ -2027,6 +2060,7 @@ export function ProviderConnect({
                   type="button"
                   onClick={() => {
                     setKey('')
+                    setSettings({})
                     setKeyFormOpen(false)
                   }}
                 >
@@ -2100,7 +2134,7 @@ function ProviderSource({ entry }: { entry: ProviderDirectoryEntry }) {
   return (
     <>
       <div>
-        Listed by{' '}
+        Models from{' '}
         <a href="https://models.dev" target="_blank" rel="noopener noreferrer">
           Models.dev
         </a>
@@ -2113,8 +2147,7 @@ function ProviderSource({ entry }: { entry: ProviderDirectoryEntry }) {
           'Documentation unavailable'
         )}
       </div>
-      <div>Listed API endpoint: {endpoint ? <code>{endpoint.href}</code> : 'Unavailable'}</div>
-      <p>Druks does not verify this provider.</p>
+      <div>Listed API endpoint: {endpoint ? <code>{entry.apiUrl}</code> : 'Unavailable'}</div>
     </>
   )
 }

@@ -2656,6 +2656,7 @@ class Instruction:
                     if secret.service.required or await secret.service.is_connected()
                 ]
                 service_refs, env = await _get_secret_refs((*declared, *secrets))
+                env = {**env, **config.env}
                 refs = [
                     *config.secret_refs,
                     *service_refs,

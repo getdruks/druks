@@ -659,6 +659,8 @@ export interface Harness {
   /** Null for a key-only CLI. */
   provider: string | null
   billingOptions: string[]
+  /** Whether this harness runs the providers that an admin adds from Models.dev. */
+  hasDirectoryProviders: boolean
   /** Whether Chat runs on this harness. */
   hasChat: boolean
 }
@@ -682,13 +684,14 @@ export interface ProviderCatalog {
   fetchedAt: string
 }
 
-/** One Models.dev provider that runs on a single API key. */
+/** One provider that an admin can add by key. `keyVariable` holds the key. Each of `settings` names a value that `apiUrl` takes. */
 export interface ProviderDirectoryEntry {
   provider: string
   label: string
   documentationUrl: string | null
-  apiUrl: string | null
-  models: CatalogModel[]
+  apiUrl: string
+  keyVariable: string
+  settings: string[]
 }
 
 /** The requester's subscription at a provider. */
@@ -713,6 +716,8 @@ export interface ProviderKey {
   keyTail: string
   updatedBy: Account
   updatedAt: string
+  /** The values of a directory provider's settings, by name. Empty for any other provider. */
+  settings: Record<string, string>
 }
 
 export interface Account {

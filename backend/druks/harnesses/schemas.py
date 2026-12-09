@@ -49,6 +49,10 @@ class ProviderKeyResponse(Schema):
     key_tail: str
     updated_by: AccountResponse | None = Field(validation_alias="pasted_by")
     updated_at: datetime
+    # The values of a directory provider's settings. A registered provider has none.
+    settings: dict[str, str] = Field(
+        default_factory=dict, validation_alias=AliasPath("identity", "settings")
+    )
 
 
 class CatalogModel(Schema):
@@ -69,5 +73,6 @@ class ProviderDirectoryResponse(Schema):
     provider: str
     label: str
     documentation_url: str | None
-    api_url: str | None
-    models: list[CatalogModel]
+    api_url: str
+    key_variable: str
+    settings: list[str]
