@@ -64,7 +64,7 @@ def main() -> None:
     setup_parser.add_argument(
         "--provider",
         default="docker",
-        help="Fresh-install sandbox provider; ignored when druks.toml exists.",
+        help="Sandbox provider of an installation whose .env names none yet.",
     )
     setup_parser.add_argument(
         "--home",

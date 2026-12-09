@@ -38,14 +38,16 @@ class Sandbox:
     # Path of the setup script beside the module of the class that declares the
     # sandbox, by convention under ``sandboxes/``.
     setup: str
-    # None runs the sandbox on the installation's provider.
+    # A provider that the box always runs on, such as the browser's docker. None runs the
+    # box on its machine.
     provider: str | None = None
     # The setup script itself, for a script that is not a file beside a module, such as one
     # that a repository holds. ``setup`` then names where the script came from.
     script: str = ""
-    # The size of a rig, the second box that a workspace's ``get_rig`` returns. None gives
-    # the provider's default. A workflow's own sandbox takes no size, because the box of an
-    # agent has the same size for every workflow.
+    # The size of a rig, the second box that a workspace's ``get_rig`` returns. The rig runs
+    # on the first machine that fits it, or at this size when the installation declares no
+    # machines. None runs it on the default machine. A workflow's own sandbox takes no size,
+    # because the box of an agent has the same size for every workflow.
     cpu: int | None = None
     memory_gb: int | None = None
     # Whether the agent toolchain runs before the setup. None lets Druks decide: a
@@ -94,7 +96,7 @@ class Sandbox:
         return hashlib.sha256(self.read_setup_script()).hexdigest()
 
     def get_base_image(self) -> str:
-        # The installation image belongs to the installation's provider. A sandbox
+        # The installation image belongs to the default machine's provider. A sandbox
         # that names its provider builds on that provider's default image.
         if self.provider:
             return ""

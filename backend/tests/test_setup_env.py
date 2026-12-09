@@ -3,7 +3,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
-from druks.settings import Settings
+from druks.settings import Machine, Settings
 from druks.setup_env import GAPS_EXIT_CODE, read_env, run_setup
 
 DROPPED_RENDER_KEYS = {
@@ -265,7 +265,9 @@ def test_set_updates_toml_and_rerender_preserves_the_values(tmp_path):
     config = _read_toml(tmp_path / "druks.toml")
     values = read_env(env_path)
     assert config["urls"]["endpoint"] == "https://second.example"
-    assert config["sandbox"]["provider"] == "docker"
+    # A later run keeps the provider of the first one.
+    assert "provider" not in config["sandbox"]
+    assert values["DEFAULT_HOST_PROVIDER"] == "docker"
     assert "DRUKS_ENDPOINT" not in values
     assert values["DRUKS_WEBHOOK_HOST"] == "hooks.example.com"
     assert "docker compose up -d" in "\n".join(printed)
@@ -472,7 +474,7 @@ def test_missing_known_tables_gap_without_rewriting_the_operators_file(tmp_path)
     _run(env_path, provider="docker")
     toml_path = tmp_path / "druks.toml"
     body = toml_path.read_text()
-    body = body.replace('provider = "docker"\n', "")
+    body = body.replace('service_url = "http://127.0.0.1:8780"\n', "")
     toml_path.write_text(body)
     printed = []
 
@@ -484,9 +486,41 @@ def test_missing_known_tables_gap_without_rewriting_the_operators_file(tmp_path)
 
     config = _read_toml(toml_path)
     assert rc == GAPS_EXIT_CODE
-    assert "sandbox.provider is empty" in "\n".join(printed)
+    assert "sandbox.service_url is empty" in "\n".join(printed)
     assert config["urls"]["endpoint"] == "https://druks.example"
     assert "DRUKS_ENDPOINT" not in read_env(env_path)
+
+
+def test_the_provider_of_an_older_druks_toml_moves_to_env(tmp_path, monkeypatch):
+    env_path = tmp_path / ".env"
+    _run(env_path, provider="docker")
+    toml_path = tmp_path / "druks.toml"
+    toml_path.write_text(
+        toml_path.read_text().replace("[sandbox]\n", '[sandbox]\nprovider = "exe"\n')
+    )
+
+    _run(env_path, provider="docker")
+
+    assert "provider" not in _read_toml(toml_path)["sandbox"]
+    values = read_env(env_path)
+    assert values["DEFAULT_HOST_PROVIDER"] == "exe"
+    monkeypatch.setenv("DRUKS_CONFIG", str(toml_path))
+    monkeypatch.setenv("DRUKS_SECRETS_KEY", values["DRUKS_SECRETS_KEY"])
+    # A self-hosted install declares no machines: a rig gets its own size.
+    assert Settings().sandbox.get_machine("software_factory.rig", cpu=4, memory_gb=8) == Machine(
+        provider="", cpu=4, memory_gb=8
+    )
+
+
+def test_a_written_druks_toml_takes_the_provider_until_env_names_one(tmp_path):
+    env_path = tmp_path / ".env"
+    _run(env_path, provider="docker")
+    env_path.unlink()
+
+    _run(env_path, provider="exe")
+    _run(env_path, provider="docker")
+
+    assert read_env(env_path)["DEFAULT_HOST_PROVIDER"] == "exe"
 
 
 def test_nested_operator_content_is_refused(tmp_path):
@@ -579,6 +613,7 @@ def test_setup_toml_and_env_are_the_settings_source(tmp_path, monkeypatch):
     assert settings.sandbox.image == config["sandbox"]["image"]
     assert settings.sandbox.issuer_url == config["sandbox"]["issuer_url"]
     assert settings.sandbox.timeout == float(config["sandbox"]["timeout"])
+    assert settings.sandbox.machines == {}
 
 
 def test_a_hosted_install_keeps_the_internal_issuer_url(tmp_path, monkeypatch):

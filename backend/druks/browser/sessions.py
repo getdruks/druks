@@ -30,7 +30,7 @@ from druks.locks import lock
 from druks.sandbox.client import sandbox_client
 from druks.sandbox.datastructures import Sandbox
 from druks.sandbox.templates import get_template_id
-from druks.settings import get_settings
+from druks.settings import Machine, get_settings
 
 SESSION_ROOT = "/work/session"
 CDP_PORT = 9222
@@ -205,7 +205,7 @@ class BrowserSession:
                 env["DRUKS_BROWSER_PROXY"] = settings.browser.proxy.get_secret_value()
             template = await get_template_id(self.sandbox)
             async with sandbox_client.ephemeral(
-                provider=self.sandbox.provider, template=template
+                machine=Machine(provider=self.sandbox.provider), template=template
             ) as browser:
                 await seed_state(browser, row)
                 await launch(browser, self.name, headless=self.headless, env=env)

@@ -17,6 +17,8 @@ from druks.sandbox.client import Client
 from druks.sandbox.constants import WORKFLOW_HOST_LEASE_SECONDS
 from druks.sandbox.datastructures import Sandbox
 from druks.sandbox.exceptions import TemplateNotFound, TemplateUnavailable
+from druks.settings import Machine
+from druks.testing import make_settings
 from druks.workflows import Workflow
 from druks.workspaces import Workspace
 
@@ -344,8 +346,23 @@ async def test_get_template_id_rejects_failed_template(monkeypatch):
         await templates.get_template_id(sandbox)
 
 
-async def test_warm_lease_uses_workflow_template(monkeypatch):
-    sandbox = Sandbox(setup="sandboxes/setup.sh", provider="docker")
+MACHINES = {
+    "machines": {
+        "standard": {"provider": "exe"},
+        "big": {"provider": "exe", "cpu": 8, "memory_gb": 16},
+    },
+    "machine": "standard",
+}
+
+
+@pytest.mark.parametrize(
+    ("provider", "machine"),
+    [(None, Machine(provider="exe")), ("docker", Machine(provider="docker"))],
+    ids=["default_machine", "sandbox_provider_wins"],
+)
+async def test_warm_lease_uses_workflow_template(monkeypatch, tmp_path, provider, machine):
+    sandbox = Sandbox(setup="sandboxes/setup.sh", provider=provider)
+    settings = make_settings(tmp_path, sandbox=MACHINES)
     host = SimpleNamespace(
         id="host-1",
         expires_at=datetime.now(UTC) + timedelta(hours=1),
@@ -366,15 +383,18 @@ async def test_warm_lease_uses_workflow_template(monkeypatch):
     )
     monkeypatch.setattr(workflow_module, "get_template_id", resolve)
     monkeypatch.setattr(workflow_module, "set_run_phase", AsyncMock())
+    monkeypatch.setattr(workflow_module, "get_settings", lambda: settings)
 
     assert (
         await workflow._lease_host(SimpleNamespace(secrets={}, secret_refs=[], secrets_hash=""), [])
         == "host-1"
     )
     resolve.assert_awaited_once_with(sandbox)
+    # An agent's box takes no size. It runs on the default machine, or on the provider of
+    # its template.
     provision.assert_awaited_once_with(
+        machine=machine,
         idempotency_key="run-1:workflow",
-        provider="docker",
         secrets={},
         template="template-1",
         identity=None,
@@ -383,8 +403,9 @@ async def test_warm_lease_uses_workflow_template(monkeypatch):
     )
 
 
-async def test_ephemeral_lease_uses_workflow_template_and_env(monkeypatch):
+async def test_ephemeral_lease_uses_workflow_template_and_env(monkeypatch, tmp_path):
     sandbox = Sandbox(setup="sandboxes/setup.sh", env={"DATABASE_URL": "postgres://localhost"})
+    settings = make_settings(tmp_path, sandbox=MACHINES)
     calls = []
     box = SimpleNamespace(id="host-1")
 
@@ -405,6 +426,7 @@ async def test_ephemeral_lease_uses_workflow_template_and_env(monkeypatch):
     )
     monkeypatch.setattr(workflow_module, "get_template_id", resolve)
     monkeypatch.setattr(workflow_module, "set_run_phase", AsyncMock())
+    monkeypatch.setattr(workflow_module, "get_settings", lambda: settings)
 
     async with workflow._workspace(
         None, "summarize", [], workspace=Workspace(None), secrets={}, secrets_hash=""
@@ -414,8 +436,8 @@ async def test_ephemeral_lease_uses_workflow_template_and_env(monkeypatch):
     resolve.assert_awaited_once_with(sandbox)
     assert calls == [
         {
+            "machine": Machine(provider="exe"),
             "idempotency_key": "run-1:summarize",
-            "provider": None,
             "secrets": {},
             "template": "template-1",
             "identity": None,
@@ -496,7 +518,7 @@ async def test_client_template_primitives_use_sdk_contract(monkeypatch):
     assert api.aclose.await_count == 4
 
 
-async def test_client_templates_run_on_the_installation_provider(monkeypatch):
+async def test_client_templates_run_on_the_default_machine_s_provider(monkeypatch):
     on_docker = SimpleNamespace(
         id="template-docker", provider="docker", setup_script_hash="hash-1", base_image="base"
     )
@@ -512,7 +534,7 @@ async def test_client_templates_run_on_the_installation_provider(monkeypatch):
     monkeypatch.setattr(
         client_module,
         "get_settings",
-        lambda: SimpleNamespace(sandbox=SimpleNamespace(provider="exe")),
+        lambda: SimpleNamespace(sandbox=SimpleNamespace(default_machine=Machine(provider="exe"))),
     )
     client = Client()
 

@@ -23,7 +23,7 @@ from uuid_utils import uuid7
 from druks.durable.activity import set_run_phase
 from druks.durable.engine import _step_engine, step_session
 from druks.harnesses.exceptions import HarnessSandboxProvisioningError
-from druks.settings import get_settings
+from druks.settings import Machine, get_settings
 
 from .constants import (
     REFRESH_SANDBOX_SECRETS_WORKFLOW,
@@ -58,8 +58,8 @@ class Client:
     async def ephemeral(
         self,
         *,
+        machine: Machine,
         idempotency_key: str | None = None,
-        provider: str | None = None,
         secrets: dict[str, Secret | Issuer] | None = None,
         template: str | None = None,
         identity: SandboxIdentity | None = None,
@@ -70,8 +70,8 @@ class Client:
         host_id = ""
         try:
             async with self.acquire(
+                machine=machine,
                 idempotency_key=idempotency_key,
-                provider=provider,
                 secrets=secrets,
                 template=template,
                 identity=identity,
@@ -88,19 +88,17 @@ class Client:
     async def acquire(
         self,
         *,
+        machine: Machine,
         idempotency_key: str | None = None,
-        provider: str | None = None,
         secrets: dict[str, Secret | Issuer] | None = None,
         template: str | None = None,
         identity: SandboxIdentity | None = None,
         lease_seconds: int = SANDBOX_HOST_LEASE_SECONDS,
-        cpu: int | None = None,
-        memory_gb: int | None = None,
         env: dict[str, str] | None = None,
         wait_seconds: int = SANDBOX_HOST_LEASE_SECONDS,
     ) -> AsyncIterator[Host]:
-        """Create a host and yield it with SSH connected. Exit closes SSH, not
-        the VM. ``identity`` binds to the box, or dies when no box comes.
+        """Create a host on the machine and yield it with SSH connected. Exit closes SSH,
+        not the VM. ``identity`` binds to the box, or dies when no box comes.
         ``wait_seconds`` bounds the wait for a free slot."""
         key = idempotency_key or str(uuid7())
         api = self._api()
@@ -119,14 +117,16 @@ class Client:
             try:
                 while True:
                     try:
+                        # A provider that sizes by type, such as Hetzner, refuses a cpu.
                         record = await api.create_host(
-                            cpu=cpu,
+                            cpu=None if machine.instance_type else machine.cpu,
                             env=env,
                             expires_at=datetime.now(UTC) + lease,
                             idempotency_key=key,
                             image=image or None,
-                            memory_gb=memory_gb,
-                            provider=provider or settings.sandbox.provider or None,
+                            instance_type=machine.instance_type or None,
+                            memory_gb=None if machine.instance_type else machine.memory_gb,
+                            provider=machine.provider or None,
                             secrets=secrets,
                             template=template,
                         )
@@ -196,7 +196,7 @@ class Client:
         try:
             return await api.create_template(
                 setup_script=setup_script,
-                provider=provider or get_settings().sandbox.provider or None,
+                provider=provider or get_settings().sandbox.default_machine.provider or None,
                 base_image=base_image,
                 label=label,
             )
@@ -206,7 +206,7 @@ class Client:
     async def get_template(
         self, *, provider: str | None, base_image: str = "", setup_script_hash: str
     ):
-        provider = provider or get_settings().sandbox.provider
+        provider = provider or get_settings().sandbox.default_machine.provider
         api = self._api()
         try:
             for template in await api.list_templates():
@@ -265,28 +265,24 @@ class Client:
     async def provision(
         self,
         *,
+        machine: Machine,
         idempotency_key: str | None = None,
-        provider: str | None = None,
         secrets: dict[str, Secret | Issuer] | None = None,
         template: str | None = None,
         identity: SandboxIdentity | None = None,
         lease_seconds: int = SANDBOX_HOST_LEASE_SECONDS,
-        cpu: int | None = None,
-        memory_gb: int | None = None,
         env: dict[str, str] | None = None,
         wait_seconds: int = SANDBOX_HOST_LEASE_SECONDS,
     ) -> Host:
-        """Create a host and return a handle that connects lazily. The caller
-        owns ``release``."""
+        """Create a host on the machine and return a handle that connects lazily. The
+        caller owns ``release``."""
         async with self.acquire(
+            machine=machine,
             idempotency_key=idempotency_key,
-            provider=provider,
             secrets=secrets,
             template=template,
             identity=identity,
             lease_seconds=lease_seconds,
-            cpu=cpu,
-            memory_gb=memory_gb,
             env=env,
             wait_seconds=wait_seconds,
         ) as host:

@@ -16,6 +16,7 @@ from druks.mcp.helpers import get_bearer_token_env_var
 from druks.mcp.inbound import get_druks_account_token, get_druks_mcp_server
 from druks.redis import get_client
 from druks.secrets.models import VaultSecret
+from druks.settings import get_settings
 
 from . import constants, exceptions
 from .client import provisioning_key, sandbox_client
@@ -36,8 +37,11 @@ class AgentRig:
     memory_gb: int | None
     env: dict[str, str]
     lease_seconds: int
-    # The provider of the rig's template. None is the installation's provider.
+    # The provider that the rig's sandbox names, for its box and its template. None: the
+    # rig's machine picks the box's provider.
     provider: str | None = None
+    # The name of the rig's box, which picks its machine.
+    box: str = ""
     # The image of the rig and the box of the call that can use the rig.
     template: str = ""
     host_id: str = ""
@@ -48,6 +52,7 @@ class AgentRig:
         cls,
         sandbox: Sandbox,
         *,
+        box: str,
         account_id: str | None,
         run_id: str,
         is_allowed: bool,
@@ -81,6 +86,7 @@ class AgentRig:
             env=sandbox.env,
             lease_seconds=lease_seconds,
             provider=sandbox.provider,
+            box=box,
         )
         if is_allowed:
             rig.template = (await sandbox.build(label=sandbox.setup)).id
@@ -115,20 +121,22 @@ class AgentRig:
 
     async def provision(self) -> None:
         """Make the run's rig or find the one that it has. Then bind the call's box to it.
-        A lock takes one request of a run at a time, so that a run never gets two rigs."""
+        A lock takes one request of a run at a time, so that a run never gets two rigs.
+        Raises ``NoMachineFitsError`` when no machine fits the rig."""
         redis = get_client()
         async with lock(f"lock:{self.run_key}"):
             if not (rig_id := await self._renew()):
                 # The idempotency key names the run. A retry of this request then finds the
                 # same rig. The tool must answer in the time limit of the agent's CLI. Thus, it
                 # waits for no free machine.
+                machine = get_settings().sandbox.get_machine(
+                    self.box, provider=self.provider, cpu=self.cpu, memory_gb=self.memory_gb
+                )
                 host = await sandbox_client.provision(
+                    machine=machine,
                     idempotency_key=provisioning_key(self.run_id, "rig"),
-                    provider=self.provider,
                     template=self.template,
                     lease_seconds=self.lease_seconds,
-                    cpu=self.cpu,
-                    memory_gb=self.memory_gb,
                     env=self.env or None,
                     wait_seconds=0,
                 )

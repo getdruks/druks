@@ -3,8 +3,9 @@ from types import SimpleNamespace
 import pytest
 from conftest import connect_service
 from druks.apps.exceptions import AppConfigError
+from druks.contrib.software_factory import app as app_module
 from druks.contrib.software_factory import workflows
-from druks.contrib.software_factory.app import SoftwareFactory
+from druks.contrib.software_factory.app import SoftwareFactory, check_rig_machines
 from druks.contrib.software_factory.models import Project, ProjectRepo
 from druks.contrib.software_factory.policy import RepoPolicy, Rig, Size, VerificationProfile
 from druks.contrib.software_factory.workflows import BuildWorkspace, Profile
@@ -14,6 +15,7 @@ from druks.sandbox import Sandbox
 from druks.services.exceptions import ServiceNotConnectedError
 from druks.skills.datastructures import InstalledSkill
 from druks.skills.models import SkillCollection
+from druks.testing import make_settings
 from sqlalchemy import update
 
 
@@ -288,3 +290,33 @@ async def test_a_profile_builds_the_image_of_the_rig(druks_db, monkeypatch, has_
         with pytest.raises(AppConfigError, match="setup.sh"):
             await Profile().run(repo_id=repo.id, refresh_only=True)
         assert not built
+
+
+async def test_the_doctor_names_each_repo_whose_rig_no_machine_fits(
+    druks_db, monkeypatch, tmp_path
+):
+    project = await Project.create(name="Acme")
+    for name, cpu, memory_gb in (("acme/small", 4, 8), ("acme/large", 32, 64)):
+        repo = await ProjectRepo.create(project_id=project.id, full_name=name)
+        rig = {"setup": "setup.sh", "cpu": cpu, "memory_gb": memory_gb}
+        await repo.set_profile(baseline={}, effective={"rig": rig})
+    settings = make_settings(
+        tmp_path,
+        sandbox={
+            "machines": {
+                "standard": {"provider": "exe"},
+                "big": {"provider": "exe", "cpu": 8, "memory_gb": 16},
+            },
+            "machine": "standard",
+        },
+    )
+    monkeypatch.setattr(app_module, "get_settings", lambda: settings)
+
+    result = await check_rig_machines()
+
+    assert not result.ok
+    assert result.detail == (
+        "acme/large: No machine fits the box software_factory.rig at 32 cpu and 64 GB. The "
+        "machines are: standard (exe, no size), big (exe, 8 cpu, 16 GB). Ask for a smaller "
+        "size, or add a machine that fits."
+    )

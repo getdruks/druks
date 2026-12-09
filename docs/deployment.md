@@ -92,8 +92,8 @@ The sandbox backend defaults to the local `docker` shape. On the first run, set
 Use another Drukbox provider name for the generic remote shape. Druks passes this
 name through without a provider registry.
 
-Later runs read `[sandbox].provider`
-from `druks.toml`. Thus, the environment flag only seeds a new installation.
+Later runs keep `DEFAULT_HOST_PROVIDER` in `.env`. Thus, the environment flag
+only seeds an installation whose `.env` names no provider.
 
 If you want another installation directory, set
 `DRUKS_INSTALL_DIR=/srv/druks`.

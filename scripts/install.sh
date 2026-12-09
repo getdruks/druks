@@ -25,7 +25,7 @@
 #   DRUKS_PROVIDER        default docker — sandbox provider on the first run,
 #                         which picks the install shape: `docker` local, `exe`
 #                         exe.dev + tailnet, any other name generic remote. Drukbox
-#                         validates it. Ignored after druks.toml exists.
+#                         validates it. Ignored once .env names a provider.
 #   DRUKS_SKIP_PULL       set to skip the backend image pull and docker compose
 #                         pull, so DRUKS_TAG can name an image you built. Compose
 #                         still pulls the images that are missing.
@@ -118,8 +118,8 @@ main() {
     exit "$setup_rc"
   fi
 
-  # setup rendered the provider from druks.toml — read the artifact so the
-  # shape branches below follow the authored configuration.
+  # setup keeps the provider in .env — read the artifact so the shape
+  # branches below follow the installation's provider.
   PROVIDER=$(sed -n 's/^DEFAULT_HOST_PROVIDER=//p' .env)
   DATA_HOST_DIR=$(sed -n 's/^DRUKS_DATA_HOST_DIR=//p' .env)
   if [ -z "$DATA_HOST_DIR" ]; then

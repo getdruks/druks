@@ -1,5 +1,6 @@
 import subprocess
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from types import SimpleNamespace
 
 import httpx
@@ -14,11 +15,20 @@ from druks.sandbox.constants import RIG_TOOLS
 from druks.sandbox.exceptions import HostGone, RigBindError
 from druks.sandbox.rigs import AgentRig
 from druks.secrets.models import VaultSecret
+from druks.settings import Machine
 from druks.testing import configure_app_for_test, make_settings
 
-SANDBOX = Sandbox(
-    setup="setup.sh", script="apt-get install -y redis", provider="docker", cpu=8, memory_gb=16
-)
+SANDBOX = Sandbox(setup="setup.sh", script="apt-get install -y redis", cpu=4, memory_gb=8)
+MACHINES = {
+    "standard": {"provider": "exe"},
+    "big": {"provider": "exe", "cpu": 8, "memory_gb": 16},
+    "hetzner-big": {
+        "provider": "hetzner",
+        "instance_type": "cx53",
+        "cpu": 16,
+        "memory_gb": 32,
+    },
+}
 
 
 class FakeHost:
@@ -88,9 +98,14 @@ async def wire(tmp_path, druks_db):
         yield client
 
 
-def lend(account, *, is_allowed=True):
+def lend(account, *, is_allowed=True, sandbox=SANDBOX):
     return AgentRig.lend(
-        SANDBOX, account_id=account.id, run_id="run-1", is_allowed=is_allowed, lease_seconds=600
+        sandbox,
+        box="software_factory.rig",
+        account_id=account.id,
+        run_id="run-1",
+        is_allowed=is_allowed,
+        lease_seconds=600,
     )
 
 
@@ -137,12 +152,73 @@ async def test_the_tool_makes_one_rig_for_the_run_and_binds_the_call_s_box(
     assert (first.status_code, again.status_code) == (200, 200)
     assert first.json()["host"] == "rig"
     [made] = drukbox.provisioned
-    assert (made["template"], made["cpu"], made["memory_gb"]) == ("template-1", 8, 16)
-    # The rig boots where its template was built.
-    assert made["provider"] == "docker"
+    # With no machines, Drukbox gets the rig's own size on its default provider.
+    assert (made["template"], made["machine"]) == (
+        "template-1",
+        Machine(provider="", cpu=4, memory_gb=8),
+    )
     # The tool answers in the time limit of the agent's CLI. It waits for no free machine.
     assert (made["idempotency_key"], made["wait_seconds"]) == ("run-1:rig", 0)
     assert drukbox.bound == [("box-1", "rig-1"), ("box-1", "rig-1")]
+
+
+@pytest.mark.parametrize(
+    ("sandbox", "pins", "machine"),
+    [
+        (SANDBOX, {}, Machine(provider="exe", cpu=8, memory_gb=16)),
+        (
+            SANDBOX,
+            {"software_factory.rig": "hetzner-big"},
+            Machine(provider="hetzner", instance_type="cx53", cpu=16, memory_gb=32),
+        ),
+        (
+            replace(SANDBOX, provider="docker"),
+            {"software_factory.rig": "hetzner-big"},
+            Machine(provider="docker", cpu=4, memory_gb=8),
+        ),
+    ],
+    ids=["first_that_fits", "pinned", "sandbox_provider_wins"],
+)
+async def test_the_rig_runs_on_its_machine(
+    druks_db, drukbox, account, wire, tmp_path, monkeypatch, sandbox, pins, machine
+):
+    settings = make_settings(
+        tmp_path, sandbox={"machines": MACHINES, "machine": "standard", "pins": pins}
+    )
+    monkeypatch.setattr(rigs, "get_settings", lambda: settings)
+    async with lend(account, sandbox=sandbox) as (_, secret, rig):
+        await rig.save("box-1")
+        await wire.post("/api/rig/provision", headers=await bearer_of(druks_db, secret))
+
+    [made] = drukbox.provisioned
+    assert made["machine"] == machine
+
+
+async def test_a_rig_that_no_machine_fits_fails_only_the_rig_tool(
+    druks_db, drukbox, account, wire, tmp_path, monkeypatch
+):
+    settings = make_settings(tmp_path, sandbox={"machines": MACHINES, "machine": "standard"})
+    monkeypatch.setattr(rigs, "get_settings", lambda: settings)
+    too_big = replace(SANDBOX, cpu=32, memory_gb=64)
+
+    # A call that cannot use the rig never asks for its machine.
+    async with lend(account, sandbox=too_big, is_allowed=False):
+        pass
+    async with lend(account, sandbox=too_big) as (_, secret, rig):
+        await rig.save("box-1")
+        refused = await wire.post("/api/rig/provision", headers=await bearer_of(druks_db, secret))
+
+    assert refused.status_code == 409
+    assert refused.json() == {
+        "code": "RIG_NO_MACHINE",
+        "message": (
+            "No machine fits the box software_factory.rig at 32 cpu and 64 GB. The machines "
+            "are: standard (exe, no size), big (exe, 8 cpu, 16 GB), hetzner-big (hetzner, "
+            "cx53, 16 cpu, 32 GB). Ask for a smaller size, or add a machine that fits."
+        ),
+        "retryable": False,
+    }
+    assert not drukbox.provisioned
 
 
 async def test_a_later_call_keeps_the_run_s_rig_alive_without_the_tool(

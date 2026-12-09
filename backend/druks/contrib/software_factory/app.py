@@ -21,9 +21,12 @@ from druks.contrib.software_factory.ticketing.jira import Jira
 from druks.contrib.software_factory.ticketing.linear import Linear
 from druks.core import services
 from druks.doctor import CheckResult
+from druks.exceptions import NoMachineFitsError
 from druks.services import OauthRefreshError, ServiceNotConnectedError
+from druks.settings import get_settings
 from druks.workflows import Instruction
 
+from .models import ProjectRepo
 from .services import GithubReviewer
 
 logger = logging.getLogger(__name__)
@@ -52,6 +55,23 @@ async def check_tracker_identity() -> CheckResult:
         detail=f"The tracker is {settings.tracker}, which is not connected. "
         "Connect it in Settings → Connections → Services.",
     )
+
+
+async def check_rig_machines() -> CheckResult:
+    """Whether a machine of the installation fits the rig of each repo."""
+    sandbox = get_settings().sandbox
+    misfits = []
+    for project_repo in await ProjectRepo.list_all():
+        if rig := project_repo.effective_profile.get("rig"):
+            try:
+                sandbox.get_machine(
+                    "software_factory.rig", cpu=rig.get("cpu"), memory_gb=rig.get("memory_gb")
+                )
+            except NoMachineFitsError as error:
+                misfits.append(f"{project_repo.full_name}: {error}")
+    if misfits:
+        return CheckResult(name="rig_machines", ok=False, detail=" ".join(misfits))
+    return CheckResult(name="rig_machines", ok=True, detail="a machine fits each rig")
 
 
 async def list_tracker_status_choices() -> list[dict[str, str]]:
@@ -156,7 +176,7 @@ class SoftwareFactory(App):
                 return {"resting_status": "Must differ from the trigger status."}
             return {}
 
-    checks = [check_tracker_identity, check_review_identity]
+    checks = [check_tracker_identity, check_review_identity, check_rig_machines]
 
     @classmethod
     async def get_tracker(cls, source: str | None = None) -> Tracker | None:
