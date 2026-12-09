@@ -6,6 +6,7 @@ from drukbox_sdk import Secret
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks import registry
+from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.sandbox.constants import MAX_AGENT_TIMEOUT_SECONDS
 from druks.sandbox.models import SecretRef
@@ -119,6 +120,23 @@ async def check_agent_configs(session: AsyncSession, settings: InstallationSetti
             raise exceptions.AgentConfigError(f"{agent.id}: {error}") from error
 
 
+async def check_billing(
+    session: AsyncSession, account_id: str | None, model: str, billing: str
+) -> None:
+    """Refuse a subscription for a bot account. Strangers act under it, and a
+    subscription belongs to one person."""
+    if (
+        billing == "subscription"
+        and account_id
+        and (await session.get(Account, account_id)).kind == AccountKind.BOT
+    ):
+        label = await provider_label(session, model.partition("/")[0])
+        raise exceptions.AgentConfigError(
+            "A public Bot cannot use subscription billing. Select API key billing, "
+            f"and add the {label} API key in Settings → Providers."
+        )
+
+
 async def has_credential(
     session: AsyncSession, model: str, billing: str, *, account_id: str | None = None
 ) -> bool:
@@ -218,6 +236,7 @@ async def build_config(
 ) -> AgentConfig:
     """Resolve these execution settings and the supplied or default account's credential.
     A missing credential raises."""
+    await check_billing(session, account_id, model, billing)
     account = await Account.get_secrets_owner(session, account_id)
     account_id = account.id if account else None
     harness_class = await check_config(session, harness_name, model, billing)

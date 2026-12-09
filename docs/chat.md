@@ -1064,8 +1064,10 @@ message to a conversation by its sender:
 The agents of a public number have no shell, file, or web tools. Their harness,
 model, billing, effort, and timeout come from the Bot's row in the app's
 **Settings → Bots**. A turn that runs past the timeout stops. Druks marks
-it `interrupted`. A bot or bot admin account holds no credential of its own. Its
-agents and runs bill the default account.
+it `interrupted`. A bot or bot admin account holds no credential of its own. The
+turns and runs of the bot admin account bill the default account. The turns and
+runs of the bot account use only API key billing, because strangers write under
+it and a subscription belongs to one person.
 
 An admin can give a public number one agent for Everyone, under **WhatsApp
 number** when they create or edit the agent. A number that another agent has
