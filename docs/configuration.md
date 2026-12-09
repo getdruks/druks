@@ -240,8 +240,9 @@ If it is a member, an admin adds it to a team that lists each scheduled app.
 The first account is also an admin. Each later person joins as a member when
 Druks first resolves their identity. An admin changes a person's role in
 **Settings → People**. Only an admin can change shared settings, app settings,
-installation connections, provider keys, browser profiles, MCP servers, and
-notification destinations. A member can change personal preferences,
+installation connections, provider keys, MCP servers, and notification
+destinations. Each person owns their
+[browser profiles](#browser-profiles). A member can change personal preferences,
 subscriptions, API tokens, and per-person connections and keys. A member can
 also pair a phone with a private Bot's number in **Settings → Phones**.
 
@@ -1289,6 +1290,57 @@ live in `[sandbox.<provider>]`. Drukbox interprets them. See
 topology.
 
 ## Browser
+
+### Browser profiles
+
+A browser profile is the stored login of one person for one site. A profile for
+`linkedin.com` serves `linkedin.com` and each subdomain of it, for example
+`www.linkedin.com`. A profile for `www.linkedin.com` does not serve
+`linkedin.com`. A person has at most one profile for a site.
+
+You manage your profiles in **Settings → Connections → Browser**. For now, only
+an admin can make a profile and open its sign-in window. An admin does this for a
+profile of their own.
+
+A profile has two switches:
+
+- **Everyone** shares the profile. A person who has no profile of their own for
+  the site uses it. A site has at most one shared profile.
+- **Read only** makes the browser drop each request that is not a GET. It is on
+  when you make the profile. A browser is also read only when the app declares
+  `read_only=True`.
+
+When a run of an app borrows a browser, Druks finds the login for the account of
+the run:
+
+1. The account's own profile for the site.
+2. With no own profile, the shared profile for the site.
+
+When two profiles fit the site, the profile for the longer site wins. An own
+profile wins in every state. When it is Stale or Needs login, the run stops with
+an error. It does not use the shared profile. The unattended account follows the
+same rule. Its scheduled runs use its own profile first, then the shared one.
+
+Only the owner sees a private profile. Each person sees a shared profile, with its
+owner and state. Only the owner signs in to a profile, turns its switches, and
+deletes it, also when it is shared. An admin has no part in another person's
+profile.
+
+A profile has one of three states:
+
+- **Needs login.** Nobody has signed in yet.
+- **Ready.** A run can borrow the login.
+- **Stale.** A run found that the site signed the login out. Druks marks the
+  profile that the run used. Sign in again with **Reconnect**.
+
+**Delete** removes the stored login and closes an open sign-in window. Druks
+keeps the row with a deleted mark. You can make a new profile for the same site.
+
+An upgrade to this version deletes each browser profile from before. Each person
+signs in again. To share a login with the team, an admin signs in and turns
+Everyone on.
+
+### Egress proxy
 
 | Key | Purpose |
 | --- | --- |

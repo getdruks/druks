@@ -261,6 +261,47 @@ Run `druks doctor` and inspect the boot error. Typical causes:
 The loader fails loudly because the app name owns API, settings, and
 migration namespaces. See [writing an app](writing-an-app.md).
 
+## A browser profile does not work
+
+[Browser profiles](configuration.md#browser-profiles) describes which login a
+run gets.
+
+### "No browser profile for '<site>' is ready"
+
+The account of the run has no profile for the site, and nobody shares one. An
+admin signs in at **Settings → Connections → Browser**. Anyone else asks the owner
+of a profile to turn Everyone on.
+
+### "Nobody has signed in to the browser profile for '<site>' yet"
+
+The profile exists, but its owner has not signed in. The owner clicks **Log in**
+on the profile.
+
+### "The browser profile for '<site>' is stale" while a shared profile is Ready
+
+The account of the run has its own profile for the site. An own profile wins in
+every state, so the run does not use the shared one. Click **Reconnect** on your
+profile, or delete it to use the shared profile.
+
+### A form on the site does nothing
+
+Read only is on, so the browser drops each request that is not a GET. The owner
+turns Read only off on the profile. If the app declares `read_only=True`, the
+browser stays read only.
+
+### "already has a persisting writer"
+
+An app that declares `persist=True` writes the login back after each run.
+Another run holds the profile now, and Druks refuses the second run. Run again
+when the first run ends. A shared profile makes this more frequent, because the
+runs of each person use it.
+
+### Each profile shows Needs login after an upgrade
+
+The upgrade to profiles that belong to one person deleted each stored login.
+Each person signs in again. An admin signs in and turns Everyone on to share a
+login with the team.
+
 ## Create a useful incident report
 
 Record:

@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from druks.accounts.dependencies import require_operator
+from druks.accounts.models import Account
 from druks.browser import login
 from druks.browser.enums import BrowserSessionPayloadFormat, BrowserSessionStatus
 from druks.browser.exceptions import BrowserExportError, BrowserLoginWindowGoneError
@@ -84,12 +85,10 @@ def window_runtime(tmp_path, monkeypatch):
     return client
 
 
-async def create_session(name: str = "acme-main") -> StoredBrowserSession:
-    return await StoredBrowserSession.get_or_create(
-        db_session(),
-        name=name,
-        payload_format=BrowserSessionPayloadFormat.STORAGE_STATE,
-        site="acme.example",
+async def create_session() -> StoredBrowserSession:
+    account = await Account.get_or_create(db_session(), "owner@example.com")
+    return await StoredBrowserSession.create(
+        db_session(), account=account, site="acme.example", is_shared=False, is_read_only=True
     )
 
 
@@ -166,7 +165,7 @@ async def test_open_seeds_a_blank_profile_and_records_the_container(window_runti
     }
     assert STATE_PATH not in browser.files
     assert PROFILE_PATH not in browser.files
-    assert (await LoginWindow.get_for_session(session.name)).host_id == browser.id
+    assert (await LoginWindow.get_for_profile(session.id)).host_id == browser.id
     assert client.provisions == [{"provider": "docker", "template": "browser-template"}]
 
 
@@ -178,13 +177,16 @@ async def test_reopening_disposes_the_previous_window(window_runtime):
     await LoginWindow.open(session)
 
     assert client.released == ["browser-1"]
-    assert (await LoginWindow.get_for_session(session.name)).host_id == "browser-2"
+    assert (await LoginWindow.get_for_profile(session.id)).host_id == "browser-2"
 
 
 async def test_storage_state_reconnect_saves_a_profile(window_runtime):
     client = window_runtime
     session = await create_session()
-    await session.store_payload(b'{"cookies": [{"name": "login"}], "origins": []}')
+    await session.store_payload(
+        b'{"cookies": [{"name": "login"}], "origins": []}',
+        payload_format=BrowserSessionPayloadFormat.STORAGE_STATE,
+    )
     await session.mark_stale()
 
     await LoginWindow.open(session)
@@ -195,16 +197,16 @@ async def test_storage_state_reconnect_saves_a_profile(window_runtime):
         "version": 1,
     }
 
-    saved = await (await LoginWindow.get_for_session(session.name)).save(db_session())
+    await (await LoginWindow.get_for_profile(session.id)).save(session)
 
-    assert saved.payload_format == BrowserSessionPayloadFormat.PROFILE_DIR
     db_session().expunge_all()
-    stored = await StoredBrowserSession.get_for_name(db_session(), session.name)
+    stored = await db_session().get(StoredBrowserSession, session.id)
+    assert stored.payload_format == BrowserSessionPayloadFormat.PROFILE_DIR
     assert stored.status == BrowserSessionStatus.READY.value
     assert stored.payload.decrypt() == b"fresh-profile"
     assert client.released == [browser.id]
     with pytest.raises(BrowserLoginWindowGoneError):
-        await LoginWindow.get_for_session(session.name)
+        await LoginWindow.get_for_profile(session.id)
 
 
 async def test_failed_export_closes_the_window(window_runtime):
@@ -214,11 +216,28 @@ async def test_failed_export_closes_the_window(window_runtime):
     client.browsers[0].export_exit_code = 1
 
     with pytest.raises(BrowserExportError):
-        await (await LoginWindow.get_for_session(session.name)).save(db_session())
+        await (await LoginWindow.get_for_profile(session.id)).save(session)
 
     assert client.released == [client.browsers[0].id]
     with pytest.raises(BrowserLoginWindowGoneError):
-        await LoginWindow.get_for_session(session.name)
+        await LoginWindow.get_for_profile(session.id)
+
+
+async def test_save_after_a_delete_stores_nothing(window_runtime):
+    """The owner deletes the profile while its window is open. The save does not
+    bring the login back."""
+    session = await create_session()
+    await LoginWindow.open(session)
+    window = await LoginWindow.get_for_profile(session.id)
+    await session.delete()
+
+    await window.save(session)
+
+    db_session().expunge_all()
+    stored = await db_session().get(StoredBrowserSession, session.id)
+    assert stored.deleted_at
+    assert not stored.payload
+    assert stored.status == BrowserSessionStatus.NEEDS_LOGIN.value
 
 
 async def test_cancel_then_cancel_again_reports_the_window_gone(window_runtime):
@@ -226,16 +245,16 @@ async def test_cancel_then_cancel_again_reports_the_window_gone(window_runtime):
     session = await create_session()
     await LoginWindow.open(session)
 
-    await (await LoginWindow.get_for_session(session.name)).cancel()
+    await (await LoginWindow.get_for_profile(session.id)).cancel()
 
     assert client.released == [client.browsers[0].id]
     with pytest.raises(BrowserLoginWindowGoneError):
-        await LoginWindow.get_for_session(session.name)
+        await LoginWindow.get_for_profile(session.id)
 
 
-async def test_get_for_session_reports_a_missing_window():
+async def test_get_for_profile_reports_a_missing_window():
     with pytest.raises(BrowserLoginWindowGoneError):
-        await LoginWindow.get_for_session("nope")
+        await LoginWindow.get_for_profile("nope")
 
 
 def _websocket(headers: list[tuple[bytes, bytes]]) -> WebSocket:

@@ -13,10 +13,10 @@ from typing import Any
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Capture a headed Chromium login and import it into the Druks session vault."
+        description="Capture a headed Chromium login and import it into your Druks browser profile."
     )
     parser.add_argument(
-        "--name", required=True, help="Declared browser-session name, for example night_watch.acme."
+        "--site", required=True, help="The site of your browser profile, for example linkedin.com."
     )
     parser.add_argument("--site-url", required=True, help="Login page to open in Chromium.")
     parser.add_argument(
@@ -96,12 +96,20 @@ def main() -> int:
         headers[name.strip()] = value
 
     sync_playwright = load_playwright()
+    site = args.site.lower()
     sessions = request_json(args.druks_url, "/api/browser-sessions", headers=headers)
-    if args.name not in {row["name"] for row in sessions if row["isDeclared"]}:
-        raise RuntimeError(
-            f"Browser session {args.name!r} is not declared by any installed "
-            "app; declare it on the App class first."
+    own = [row["id"] for row in sessions if row["isOwn"] and row["site"] == site]
+    if own:
+        profile_id = own[0]
+    else:
+        created = request_json(
+            args.druks_url,
+            "/api/browser-sessions",
+            headers=headers,
+            method="POST",
+            data=json.dumps({"site": site}).encode(),
         )
+        profile_id = created["id"]
 
     with tempfile.TemporaryDirectory(prefix="druks-browser-session-") as temporary_directory:
         storage_state_path = Path(temporary_directory) / "storage-state.json"
@@ -116,7 +124,7 @@ def main() -> int:
 
         request_json(
             args.druks_url,
-            f"/api/browser-sessions/{urllib.parse.quote(args.name)}/state"
+            f"/api/browser-sessions/{urllib.parse.quote(profile_id)}/state"
             "?payloadFormat=storage_state",
             headers=headers,
             method="PUT",
@@ -124,7 +132,7 @@ def main() -> int:
             content_type="application/octet-stream",
         )
 
-    print(f"Imported {args.name}.")
+    print(f"Imported your browser profile for {site}.")
     return 0
 
 

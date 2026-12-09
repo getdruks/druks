@@ -216,9 +216,5 @@ def iter_bots() -> "list[Bot]":
     return [bots[id] for id in sorted(bots)]
 
 
-def get_browser_session(name: str) -> "BrowserSession | None":
-    return _find("browser_sessions", name)
-
-
 def iter_browser_sessions() -> "list[BrowserSession]":
     return _list("browser_sessions")
