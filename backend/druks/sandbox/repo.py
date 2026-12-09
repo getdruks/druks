@@ -1,7 +1,7 @@
 import re
 import shlex
 
-from .exceptions import CommitNotFound, ExecFailed
+from .exceptions import CommitNotFoundError, ExecFailed
 from .host import Host
 from .layout import get_repo_root
 
@@ -22,7 +22,7 @@ async def clone(
 ) -> None:
     """Clone the repository at ``repo_url`` into ``target_path``, with all its history. A
     ``ref`` checks out a local branch of that name. A ``commit`` then moves the branch
-    that the clone checked out to that commit, and ``CommitNotFound`` when the clone
+    that the clone checked out to that commit, and ``CommitNotFoundError`` when the clone
     holds no such commit."""
     if not repo_url.startswith("https://github.com/"):
         raise ValueError(
@@ -69,7 +69,7 @@ async def clone(
             ["git", "-C", target_path, "cat-file", "-e", f"{commit}^{{commit}}"], timeout=10.0
         )
         if present.returncode:
-            raise CommitNotFound(
+            raise CommitNotFoundError(
                 f"the clone of {repo_url} holds no commit {commit}", exit_code=present.returncode
             )
         reset = await host.exec(
