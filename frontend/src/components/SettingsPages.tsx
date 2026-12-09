@@ -51,6 +51,7 @@ import { PageHeading } from './PageHeading'
 import { Sidebar } from './Sidebar'
 import { BrowserProfilesPane } from './BrowserProfilesPane'
 import { CallsPane } from './CallsPane'
+import { McpLinkPane } from './McpLinkPane'
 import { GitHubPane } from './GitHubPane'
 import { SlackPane } from './SlackPane'
 import { WhatsAppNumbersPane } from './WhatsAppNumbersPane'
@@ -98,6 +99,7 @@ const CONNECTION_TABS = [
 // One pane for each chat channel, by the channel's name.
 const CHANNEL_PANES: Record<string, ComponentType<{ app: AppSettings }>> = {
   call: CallsPane,
+  mcp: McpLinkPane,
   github: GitHubPane,
   slack: SlackPane,
   whatsapp: WhatsAppNumbersPane,
@@ -273,9 +275,9 @@ export function SettingsPages({
   const dirty = dirtyPages.includes(section)
   const app = appName ? apps.find((entry) => entry.name === appName) : undefined
   const hasInstructions = Boolean(app?.instructions.some((agent) => agent.name !== app.bot))
-  // Only a public Bot takes calls.
+  // Only a public Bot takes calls and has an MCP link.
   const channels = (appsQuery.data?.channels ?? []).filter(
-    (channel) => channel !== 'call' || app?.botAccess === 'public',
+    (channel) => !['call', 'mcp'].includes(channel) || app?.botAccess === 'public',
   )
   const hasChannels = Boolean(app?.bot && channels.length)
   const appTab = ['instructions', 'bots', 'channels'].find((tab) => location.endsWith(`/${tab}`)) ?? 'options'

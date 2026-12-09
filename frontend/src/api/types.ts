@@ -1028,6 +1028,11 @@ export interface WorkflowSettings {
   fields: WorkflowSettingField[]
 }
 
+export interface McpLink {
+  id: string
+  app: string
+}
+
 export interface AppSettings {
   name: string
   description: string

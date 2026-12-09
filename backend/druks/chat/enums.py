@@ -17,6 +17,7 @@ class ConversationSource(StrEnum):
     SLACK = "slack"
     GITHUB = "github"
     CALL = "call"
+    MCP = "mcp"
 
 
 class ConversationKind(StrEnum):

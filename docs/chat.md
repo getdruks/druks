@@ -1451,3 +1451,27 @@ A call belongs to the number's bot account. Nobody signs in as that
 account. As a result, every operator who can use the app can read calls. Other
 conversations are for their creator only. A removed number keeps its calls. An
 access token cannot read calls. The Chat page does not show them.
+
+## MCP links
+
+An **MCP link** opens an app's public Bot to people who use their own
+assistant. It is for the tools in the Bot's `user_tools`, at the installation's
+`/mcp`. Each link has its own bot account. A person on the link is a
+conversation on its connection, not an account. Druks runs no agent turn on
+these conversations.
+
+### Turn on a link
+
+1. As an admin, open the app's settings and select **Channels**. Only an app
+   with a public Bot shows the **MCP link** switch.
+2. Turn on **MCP link**. You do not set up a service first.
+
+Each instruction of the app must use API key billing. The installation must
+have the API key of each instruction's model provider. A subscription belongs
+to one person and must not serve strangers. If an instruction fails a check,
+the switch stays off, and Druks names the instruction and the provider. Druks
+does not check the Bot's own model, because an MCP link does not use it.
+
+When you turn off the link, Druks revokes its connection. Its conversations
+stay. When you turn it on again, the link gets a new connection and a new bot
+account.

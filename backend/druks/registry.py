@@ -2,7 +2,7 @@ import importlib
 import pkgutil
 from collections.abc import Callable
 from types import ModuleType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from druks.exceptions import AppsNotRegisteredError
 
@@ -39,12 +39,12 @@ class Registry:
     raises — two capabilities can't share a durable identity. ``all()`` returns
     the items in a stable order; ``get()`` resolves one by key."""
 
-    def __init__(self, name: str, *, key: Callable[[Any], str]) -> None:
+    def __init__(self, name: str, *, key: Callable[..., str]) -> None:
         self.name = name
         self._key = key
-        self._items: dict[str, Any] = {}
+        self._items = {}
 
-    def register(self, item: Any) -> Any:
+    def register(self, item):
         key = self._key(item)
         existing = self._items.get(key)
         if existing and existing is not item:
@@ -58,10 +58,10 @@ class Registry:
     def clear(self) -> None:
         self._items.clear()
 
-    def get(self, key: str) -> Any:
+    def get(self, key: str):
         return self._items.get(key)
 
-    def all(self) -> list[Any]:
+    def all(self) -> list:
         return [self._items[key] for key in sorted(self._items)]
 
     def __contains__(self, key: str) -> bool:
@@ -76,12 +76,18 @@ class ServiceRegistry(Registry):
     file when a service is looked up, not when its class is defined, so importing
     a service needs no configuration."""
 
-    def get(self, key: str) -> Any:
+    def get(self, key: str):
         service = super().get(key)
         return service if service and service.is_enabled() else None
 
-    def all(self) -> list[Any]:
-        return [service for service in super().all() if service.is_enabled()]
+    def all(self) -> list:
+        """The services that people and agents can set up. A service with no card field has
+        nothing to set up, so no list of services shows it."""
+        return [
+            service
+            for service in super().all()
+            if service.is_enabled() and service.settings_model.model_fields
+        ]
 
     def __contains__(self, key: str) -> bool:
         return bool(self.get(key))
@@ -174,15 +180,15 @@ def get_app_name(module: str) -> str:
     return get_app_by_module(module).name
 
 
-def _find(registry: str, name: str) -> Any:
+def _find(registry: str, name: str):
     # A durable name starts with the name of the app that declares it.
     if app := _app_classes.get(name.rpartition(".")[0]):
         return getattr(app, registry).get(name)
 
 
-def _list(registry: str) -> list[Any]:
+def _list(registry: str) -> list:
     # One order for the whole installation, whatever order the apps loaded in.
-    items: dict[str, Any] = {}
+    items = {}
     for app in _app_classes.values():
         items.update(getattr(app, registry)._items)
     return [items[name] for name in sorted(items)]
