@@ -55,16 +55,11 @@ export interface RowWithEmptyNeeds extends ScheduledRow {
   needs: string[]
 }
 
-export interface RowNotChecked extends ScheduledRow {
-  reason: string
-}
-
 // What a tick of a workflow on a record did with each row.
 export interface ScheduledRows {
   started: ScheduledRow[]
   emptyNeeds: RowWithEmptyNeeds[]
   upToDate: ScheduledRow[]
-  notChecked: RowNotChecked[]
 }
 
 export interface ScheduledRun {

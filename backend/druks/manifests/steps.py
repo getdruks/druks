@@ -31,7 +31,8 @@ from dbos import error as dbos_error
 from fastapi import HTTPException
 from githubkit.exception import RequestError, RequestFailed
 from pydantic_core import to_json, to_jsonable_python
-from sqlalchemy import delete, insert, select, update
+from sqlalchemy import delete, func, insert, literal, select, update
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -44,7 +45,6 @@ from druks.core.apis.exceptions import GitHubUnavailableError, RepositoryNotFoun
 from druks.core.services import Github
 from druks.durable import FatalError, Run, RunState
 from druks.durable.engine import bound_session, step_session
-from druks.durable.enums import ACTIVE_STATES
 from druks.events.models import Event
 from druks.exceptions import PermissionDenied
 from druks.prompts.resolver import get_text_template
@@ -335,6 +335,25 @@ def declare_steps(
             repo = values[repository_input.name]
         return await get_pin(repo)
 
+    async def save_version(self: Workflow, value: str, version: str) -> None:
+        """Save ``value`` and its ``version`` on the row as what this workflow last
+        finished on, which the next tick compares, as ``list_tick_starts`` says."""
+        subject = type(self).subject
+        saved = func.coalesce(subject.versions, literal({}, JSONB))
+        async with step_session() as session:
+            row = await self.subject
+            await session.execute(
+                update(subject)
+                .where(subject.id == row.id)
+                # A run that finishes changes nothing that a person sees on the row.
+                .values(
+                    versions=saved.op("||", return_type=JSONB)(
+                        literal({self.kind: {"value": value, "version": version}}, JSONB)
+                    ),
+                    updated_at=subject.updated_at,
+                )
+            )
+
     # A step is the attribute ``step.<name>``, so this name is the name of no step.
     attributes = {"run.values": step(read_values)}
     # What the body runs of each step that asks nobody, by the name of the step.
@@ -345,6 +364,8 @@ def declare_steps(
     known = schemas.FACTS | {entry.name for entry in workflow.inputs}
     if repository_field or repository_input:
         attributes["run.repository"] = step(pin_repository, retries=4)
+    if workflow.runs.skip_unchanged:
+        attributes["run.version"] = step(save_version)
     for workflow_step in workflow.steps:
         instruction = instructions.get(workflow_step.instruction)
         # The one read of ``uses``: each other place takes the Step file or the Workflow
@@ -385,6 +406,7 @@ def declare_steps(
         if read["written"]:
             await self.announce("fields.written", summary=f"inputs: {', '.join(read['written'])}")
         await start_from_run(self, read["starts"])
+        pin = None
         if repository_field or repository_input:
             try:
                 pin = await getattr(self, "run.repository")(values)
@@ -451,6 +473,8 @@ def declare_steps(
                 await start_from_run(self, result["starts"])
             else:
                 await self.announce("step.skipped", summary=workflow_step.name)
+        if workflow.runs.skip_unchanged and pin:
+            await getattr(self, "run.version")(pin["repo"], pin["commit"])
         outputs = {
             output.name: written[output.name]
             for output in workflow.outputs
@@ -1593,30 +1617,25 @@ async def list_tick_starts(
     run. This is the step ``schedule.tick`` of the cron of ``workflow``. It starts
     nothing: ``run_tick`` starts each run in its body.
 
-    A row of a record with a ``repository`` field that holds a value starts only when its
-    repository has a commit that no run covers. The newest run of the workflow on the row
-    that did not fail covers it: a run that waits, or works with no pin yet, pins the
-    newest commit when it gets there, and a run with a pin covers the head of the default
-    branch when its pin names this repository at that commit.
-
-    The tick reads the rows and the runs, then reads the heads at GitHub with no
-    transaction open. It writes nothing, so a step that runs again lists the same rows.
+    With ``skipUnchanged``, a row also gets no run when nothing changed for it since the
+    last finished run of the workflow on it. That run saved the value of the field that
+    changes and its version. The row changed when the field holds another value, or when
+    the type of the field says that the value is no longer at that version, as
+    ``IS_UNCHANGED`` says. The tick asks with no transaction open. It writes nothing,
+    so a step that runs again lists the same rows.
 
     Each row shows by its key, or by "row <id>" when it belongs to one account. Give the
     starts, each as ``start_listed`` takes it and with how its row shows as ``name``; the
-    rows not started, each with its empty needs; the rows whose repository has no new
-    commit, each with the commit that its newest run pinned, or None when that run has
-    not pinned yet; and the rows whose head GitHub did not give, each with the reason."""
+    rows not started, each with its empty needs; and the rows that did not change, each
+    with the version that its last finished run saved."""
     cls = type(self)
     module = sys.modules[cls.__module__]
     table = cls.subject.__table__
-    repository = next(
-        (
-            field.name
-            for field in records[workflow.record].fields
-            if field.type == "repository" and not field.many
-        ),
-        None,
+    # The check gives the record of a workflow with ``skipUnchanged`` such a field.
+    versioned = workflow.runs.skip_unchanged and next(
+        field
+        for field in records[workflow.record].fields
+        if field.type in python_types.IS_UNCHANGED and not field.many
     )
     # The Schedules page shows a tick to each person who can use the app. A row of a class
     # with an owner shows there by its id, not by its key, which is the login of its owner.
@@ -1628,83 +1647,43 @@ async def list_tick_starts(
         return f"row {row.id}" if is_owned else row.key
 
     not_started = []
-    unchanged = []
-    to_read = []
     # The start of each row with no empty need, by the id of the row.
     starts = {}
-    ready = []
+    # The value and the saved version of each row that may not have changed.
+    saved = {}
     async with step_session() as session:
         rows = (await session.scalars(select(cls.subject).order_by(cls.subject.id))).all()
-        repos = {}
-        if repository:
-            repos = dict((await session.execute(select(table.c.id, table.c[repository]))).all())
         for row in rows:
             needs = await actions.list_empty_needs(
                 session, module, workflow, records, python_types.ManifestInput(), row
             )
             if needs:
                 not_started.append({"id": row.id, "key": name(row), "needs": needs})
-                continue
-            starts[row.id] = get_listed_start(cls, row, inputs={}, account_id=row.owner_id) | {
-                "name": name(row)
-            }
-            repo = repos.get(row.id)
-            if not repo:
-                ready.append(row.id)
-                continue
-            runs = await Run.list_for_subject(session, row.subject_type, str(row.id), cls.kind)
-            newest = next(
-                (run for run in runs if run.state not in (RunState.FAILED, RunState.ORPHANED)),
-                None,
-            )
-            pin = await read_pin(newest.id, cls.kind) if newest else None
-            if pin:
-                to_read.append((row.id, name(row), repo, pin))
-            elif newest and newest.state in ACTIVE_STATES:
-                unchanged.append({"id": row.id, "key": name(row), "commit": None})
             else:
-                ready.append(row.id)
-    unread = []
-    for row_id, key, repo, pin in to_read:
-        try:
-            head, _ = await read_head_commit(repo)
-        except (FatalError, GitHubUnavailableError) as error:
-            logger.warning("The tick of %s did not read the row %s: %s", cls.kind, key, error)
-            unread.append({"id": row_id, "key": key, "reason": str(error)})
-            continue
-        # GitHub names a repository with no case.
-        if pin["repo"].lower() == repo.lower() and pin["commit"] == head:
-            unchanged.append({"id": row_id, "key": key, "commit": head})
-        else:
-            ready.append(row_id)
+                starts[row.id] = get_listed_start(cls, row, inputs={}, account_id=row.owner_id) | {
+                    "name": name(row)
+                }
+        if versioned:
+            query = select(table.c.id, table.c[versioned.name], cls.subject.versions)
+            saved = {
+                row_id: (value, versions[cls.kind]["version"])
+                for row_id, value, versions in (await session.execute(query)).all()
+                # Another workflow on the record saves its own version beside this one.
+                if value
+                and row_id in starts
+                and (versions or {}).get(cls.kind, {}).get("value") == value
+            }
+    up_to_date = []
+    for row_id, (value, version) in saved.items():
+        if await python_types.IS_UNCHANGED[versioned.type](value, version):
+            up_to_date.append({"id": row_id, "key": starts.pop(row_id)["name"], "version": version})
     async with step_session() as session:
         # A row removed since the first read is gone, and gets no run.
         kept = await session.scalars(
-            select(cls.subject.id).where(cls.subject.id.in_(ready)).order_by(cls.subject.id)
+            select(cls.subject.id).where(cls.subject.id.in_(starts)).order_by(cls.subject.id)
         )
         listed = [starts[row_id] for row_id in kept]
-    unchanged.sort(key=lambda entry: entry["id"])
-    return {
-        "starts": listed,
-        "empty_needs": not_started,
-        "up_to_date": unchanged,
-        "not_checked": unread,
-    }
-
-
-async def read_pin(run_id: str, kind: str) -> dict | None:
-    """The pin of the run ``run_id`` of the workflow ``kind``: the answer of its step
-    ``run.repository``. None when the run has not pinned, or has no repository."""
-    # Inside a step DBOS runs this read directly and records nothing.
-    steps = await DBOS.list_workflow_steps_async(run_id)
-    return next(
-        (
-            entry["output"]
-            for entry in steps
-            if entry["function_name"] == f"{kind}.run.repository" and not entry["error"]
-        ),
-        None,
-    )
+    return {"starts": listed, "empty_needs": not_started, "up_to_date": up_to_date}
 
 
 async def read_head_commit(repo: str) -> tuple[str, bool]:
@@ -1750,7 +1729,6 @@ async def run_tick(cls: type[Workflow]) -> None:
         ],
         "empty_needs": listed["empty_needs"],
         "up_to_date": listed["up_to_date"],
-        "not_checked": listed["not_checked"],
     }
     await DBOS.set_event_async(
         "rows", result, serialization_type=WorkflowSerializationFormat.PORTABLE

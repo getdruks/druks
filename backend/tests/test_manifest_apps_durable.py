@@ -39,6 +39,7 @@ from druks.apps import loader
 from druks.chat.models import Conversation, Message
 from druks.core.apis.exceptions import RepositoryNotFoundError
 from druks.core.apis.github import GitHubAppClient, GitHubClient
+from druks.core.services import Github
 from druks.database import configure_session, get_session, session_scope
 from druks.durable import AgentCall, FatalError, Run, RunState, WorkflowError
 from druks.durable.constants import REPLACE_WAITING_WORKFLOW, REPLACED_FAILURE
@@ -62,6 +63,7 @@ from druks.manifests import loader as manifest_loader
 from druks.manifests.check import check_manifests
 from druks.manifests.exceptions import StepCheckError
 from druks.manifests.models import WatcherPosition
+from druks.manifests.python_types import IS_UNCHANGED
 from druks.models import Base
 from druks.notifications.constants import SEND_WORKFLOW
 from druks.notifications.models import Notification
@@ -505,6 +507,13 @@ records:
       - {name: repo, type: repository, key: true}
 workflows:
   - name: review_site
+    record: Website
+    runs:
+      onSchedule: "0 0 1 1 *"
+      skipUnchanged: true
+    steps:
+      - {name: read, run: cat}
+  - name: list_site
     record: Website
     runs:
       onSchedule: "0 0 1 1 *"
@@ -3787,12 +3796,7 @@ async def test_a_replay_of_a_tick_starts_no_run_again_also_after_a_row_was_remov
 
 
 async def test_a_tick_of_a_record_with_no_row_starts_nothing(runtime, contenders):
-    assert await tick(contenders.kind) == {
-        "started": [],
-        "empty_needs": [],
-        "up_to_date": [],
-        "not_checked": [],
-    }
+    assert await tick(contenders.kind) == {"started": [], "empty_needs": [], "up_to_date": []}
 
 
 async def test_a_tick_of_a_workflow_with_no_record_is_one_run_as_the_default_account(runtime, box):
@@ -5093,14 +5097,17 @@ async def test_a_tick_starts_a_row_only_when_its_repository_has_a_new_commit(run
     assert [entry["id"] for entry in first["started"]] == [site.id]
     assert (second["started"], second["up_to_date"]) == (
         [],
-        [{"id": site.id, "key": "acme/site", "commit": "a1b2c3"}],
+        [{"id": site.id, "key": "acme/site", "version": "a1b2c3"}],
     )
     assert ([entry["id"] for entry in third["started"]], third["up_to_date"]) == ([site.id], [])
-    # The first tick finds no run, so it reads no head: the pins of two runs, two ticks.
+    # The first tick finds no saved version, so it reads no head: the pins of two runs,
+    # two ticks.
     assert sites.reads == ["acme/site"] * 4
 
 
-async def test_a_tick_passes_over_a_failed_run_and_counts_a_stopped_one(runtime, box, sites):
+async def test_a_tick_compares_with_the_last_run_that_finished_not_one_that_failed(
+    runtime, box, sites
+):
     site = await add_reviewed_site(runtime, sites, "acme/site", "a1b2c3")
     box.script = AsyncMock(return_value=printing({}))
     await tick_and_finish(runtime, sites)
@@ -5108,51 +5115,28 @@ async def test_a_tick_passes_over_a_failed_run_and_counts_a_stopped_one(runtime,
     box.script = AsyncMock(return_value=subprocess.CompletedProcess([], 1, stdout="", stderr=""))
     [failed] = (await tick_and_finish(runtime, sites))["started"]
 
-    release = blocking(box)
-    [again] = (await tick(sites.workflow.kind))["started"]
-    # The run pinned before its box step.
-    while not box.script.await_count:
-        await asyncio.sleep(0.05)
-    async with get_session(runtime.engine) as session:
-        row = await session.get(sites.workflow.subject, site.id)
-    await sites.workflow.cancel(row)
-    stopped = await wait_for_the_end(runtime.engine, again["run"])
-    after_stop = await tick(sites.workflow.kind)
-    release.set()
+    again = await tick_and_finish(runtime, sites)
 
     async with get_session(runtime.engine) as session:
         assert (await session.get(Run, failed["run"])).state == RunState.FAILED
-    assert stopped.state == RunState.CANCELLED
-    assert (after_stop["started"], after_stop["up_to_date"]) == (
-        [],
-        [{"id": site.id, "key": "acme/site", "commit": "d4e5f6"}],
-    )
+    assert [entry["id"] for entry in again["started"]] == [site.id]
 
 
-async def test_a_tick_starts_no_second_run_behind_a_run_that_covers_the_head(runtime, box, sites):
-    release = blocking(box)
+async def test_a_tick_without_skip_unchanged_starts_each_row_and_keeps_no_version_of_it(
+    runtime, box, sites
+):
+    box.script = AsyncMock(return_value=printing({}))
     site = await add_reviewed_site(runtime, sites, "acme/site", "a1b2c3")
-    going_id = await sites.workflow.start(subject=site)
-    await wait_for_the_state(runtime.engine, going_id, RunState.RUNNING)
-    while not box.script.await_count:
-        await asyncio.sleep(0.05)
+    listing = get_workflow("review_sites.list_site")
 
-    pinned = await tick(sites.workflow.kind)
-    await sites.workflow.start(subject=site)
-    reads = len(sites.reads)
-    behind_waiting = await tick(sites.workflow.kind)
-    reads_behind_waiting = len(sites.reads) - reads
-    await sites.workflow.cancel(site)
-    sites.heads["acme/site"] = "d4e5f6"
-    release.set()
-    await wait_for_the_end(runtime.engine, going_id)
-    moved = await tick_and_finish(runtime, sites)
+    for _ in range(2):
+        [listed] = (await tick(listing.kind))["started"]
+        await wait_for_the_end(runtime.engine, listed["run"])
+    reviewed = await tick_and_finish(runtime, sites)
 
-    assert pinned["up_to_date"] == [{"id": site.id, "key": "acme/site", "commit": "a1b2c3"}]
-    # The waiting run pins the newest commit when it runs, so the tick reads no head.
-    assert behind_waiting["up_to_date"] == [{"id": site.id, "key": "acme/site", "commit": None}]
-    assert reads_behind_waiting == 0
-    assert [entry["id"] for entry in moved["started"]] == [site.id]
+    assert listed["id"] == site.id
+    # The runs of list_site save no version, so review_site still finds none.
+    assert [entry["id"] for entry in reviewed["started"]] == [site.id]
 
 
 async def test_a_tick_starts_a_row_whose_repository_changed_since_its_run(runtime, box, sites):
@@ -5170,30 +5154,18 @@ async def test_a_tick_starts_a_row_whose_repository_changed_since_its_run(runtim
     assert [entry["id"] for entry in result["started"]] == [site.id]
 
 
-async def test_a_tick_names_a_row_whose_head_it_cannot_read_and_goes_on(runtime, box, sites):
+async def test_a_tick_starts_a_row_whose_head_github_does_not_give(runtime, box, sites):
     box.script = AsyncMock(return_value=printing({}))
     gone = await add_reviewed_site(runtime, sites, "acme/gone", "a1b2c3")
-    limited = await add_reviewed_site(runtime, sites, "acme/limited", "a1b2c3")
-    moved = await add_reviewed_site(runtime, sites, "acme/moved", "a1b2c3")
+    kept = await add_reviewed_site(runtime, sites, "acme/kept", "a1b2c3")
     await tick_and_finish(runtime, sites)
-    sites.heads.update({"acme/gone": 404, "acme/limited": 403, "acme/moved": "d4e5f6"})
+    sites.heads["acme/gone"] = 404
 
     result = await tick_and_finish(runtime, sites)
 
-    assert [entry["id"] for entry in result["started"]] == [moved.id]
-    assert result["not_checked"] == [
-        {
-            "id": gone.id,
-            "key": "acme/gone",
-            "reason": str(RepositoryNotFoundError("acme/gone", app="")),
-        },
-        {
-            "id": limited.id,
-            "key": "acme/limited",
-            "reason": "Druks could not read the head commit of the repository 'acme/limited': "
-            "GitHub answered with the status 403. Start the workflow again later.",
-        },
-    ]
+    # The run reads the head again, and fails with the reason.
+    assert [entry["id"] for entry in result["started"]] == [gone.id]
+    assert [entry["id"] for entry in result["up_to_date"]] == [kept.id]
 
 
 async def test_a_tick_starts_no_run_on_a_row_removed_while_it_read_the_heads(
@@ -5203,19 +5175,19 @@ async def test_a_tick_starts_no_run_on_a_row_removed_while_it_read_the_heads(
     await add_reviewed_site(runtime, sites, "acme/site", "a1b2c3")
     await tick_and_finish(runtime, sites)
     sites.heads["acme/site"] = "d4e5f6"
-    read = steps.read_head_commit
+    is_head = Github.is_head
 
-    async def read_and_remove(repo):
+    async def read_and_remove(repo, commit):
         async with get_session(runtime.engine) as session:
             await session.execute(delete(sites.workflow.subject.__table__))
             await session.commit()
-        return await read(repo)
+        return await is_head(repo, commit)
 
-    monkeypatch.setattr(steps, "read_head_commit", read_and_remove)
+    monkeypatch.setitem(IS_UNCHANGED, "repository", read_and_remove)
 
     result = await tick(sites.workflow.kind)
 
-    assert (result["started"], result["not_checked"]) == ([], [])
+    assert result["started"] == []
 
 
 async def read_mail(runtime, box, name, username, scopes=("mail.read",)):

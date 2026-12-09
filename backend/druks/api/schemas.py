@@ -136,18 +136,14 @@ class RowWithEmptyNeeds(ScheduledRow):
     needs: list[str]
 
 
-class RowNotChecked(ScheduledRow):
-    reason: str
-
-
 class ScheduledRows(Schema):
     """What a tick of a workflow on a record did with each row: its event ``rows``. A
-    row is not checked when Druks could not read the head of its repository."""
+    row is up to date when the workflow has ``skipUnchanged`` and nothing changed for the
+    row since its last finished run."""
 
     started: list[ScheduledRow]
     empty_needs: list[RowWithEmptyNeeds]
     up_to_date: list[ScheduledRow]
-    not_checked: list[RowNotChecked]
 
 
 class ScheduledRun(Schema):

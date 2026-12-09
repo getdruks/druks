@@ -121,7 +121,6 @@ async def test_schedule_history_gives_what_each_finished_tick_did_with_each_row(
             "started": [{"id": 1, "key": "getdruks/a", "run": "run-a"}],
             "empty_needs": [{"id": 2, "key": "getdruks/b", "needs": ["profile"]}],
             "up_to_date": [],
-            "not_checked": [],
         },
         "failed": None,
         "newest": {
@@ -130,8 +129,7 @@ async def test_schedule_history_gives_what_each_finished_tick_did_with_each_row(
                 {"id": 1, "key": "getdruks/a", "needs": ["profile"]},
                 {"id": 2, "key": "getdruks/b", "needs": ["profile", "market.name"]},
             ],
-            "up_to_date": [{"id": 3, "key": "acme/site", "commit": "a1b2c3"}],
-            "not_checked": [{"id": 4, "key": "acme/gone", "reason": "Gone."}],
+            "up_to_date": [{"id": 3, "key": "acme/site", "version": "a1b2c3"}],
         },
     }
     for index, (name, result) in enumerate(ticks.items()):
@@ -166,7 +164,6 @@ async def test_schedule_history_gives_what_each_finished_tick_did_with_each_row(
                     {"id": 2, "key": "getdruks/b", "needs": ["profile", "market.name"]},
                 ],
                 "upToDate": [{"id": 3, "key": "acme/site"}],
-                "notChecked": [{"id": 4, "key": "acme/gone", "reason": "Gone."}],
             },
         ),
         ("failed", None),
@@ -176,7 +173,6 @@ async def test_schedule_history_gives_what_each_finished_tick_did_with_each_row(
                 "started": [{"id": 1, "key": "getdruks/a"}],
                 "emptyNeeds": [{"id": 2, "key": "getdruks/b", "needs": ["profile"]}],
                 "upToDate": [],
-                "notChecked": [],
             },
         ),
     ]

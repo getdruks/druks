@@ -233,6 +233,17 @@ class GithubApp(Service):
             raise exceptions.RepositoryNotFoundError(repo, app=app) from error
 
     @classmethod
+    async def is_head(cls, repo: str, commit: str) -> bool:
+        """Whether ``commit`` is still the head of the default branch of ``repo``. False
+        when GitHub does not give the head: a run that starts reads it again, and fails
+        with the reason."""
+        try:
+            head, _ = await cls.get_head_commit(repo)
+        except (exceptions.RepositoryNotFoundError, RequestFailed, RequestError):
+            return False
+        return head == commit
+
+    @classmethod
     async def revoke_tokens(cls, owner_or_repo: str) -> None:
         """Revoke every token the vault keeps for the installation that covers a
         repository or an account, so the next fetch mints a new one. GitHub can refuse

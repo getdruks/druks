@@ -419,6 +419,7 @@ class Runs(Part):
     on_workflow_finished: list[str] = []
     on_event: EventFilters = {}
     on_demand: bool = False
+    skip_unchanged: bool = False
 
 
 class WorkflowPart(Part):

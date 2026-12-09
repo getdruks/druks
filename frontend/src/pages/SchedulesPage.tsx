@@ -321,12 +321,6 @@ function ScheduleRow({ schedule, edits, onEdit, onSaving, isAdmin }: {
           {lastRun.rows.emptyNeeds.map((row) => <li key={row.id}><code>{row.key}</code> · empty: {row.needs.join(', ')}</li>)}
         </ul>
       </details> : null}
-      {lastRun?.rows?.notChecked.length ? <details className="schedule-not-started">
-        <summary>Rows whose repository was not read at the last run</summary>
-        <ul>
-          {lastRun.rows.notChecked.map((row) => <li key={row.id}><code>{row.key}</code> · {row.reason}</li>)}
-        </ul>
-      </details> : null}
       {(pending || error || notice || hasEdits) && <div className="schedule-feedback">
         {error ? <>
           <span role="alert">{error.message}</span>

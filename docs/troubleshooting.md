@@ -305,15 +305,10 @@ See [A run in its repository](manifest-files.md#a-run-in-its-repository).
 
 ### A cron tick starts no run on a row
 
-On a record with a `repository` field, a tick starts a run only for a row with
-a commit that no run covers. The Schedules page counts the unchanged rows and
-names the others:
-
-- Unchanged: the newest run that did not fail pinned the head of the
-  repository, or it waits or works and pins it when it gets there. Push a
-  commit, or start the workflow on the row by hand.
-- A row named with a reason: GitHub did not give the head. The reason is the
-  one that a run gives at its pin, as above. The next tick tries again.
+A workflow with `skipUnchanged` starts no run on a row whose repository has no
+new commit since the last finished run of the workflow on it. The Schedules
+page counts these unchanged rows. Push a commit, or start the workflow on the
+row by hand. Remove `skipUnchanged` to start each row at each tick.
 
 A row that holds a sign-in starts as its owner. When Druks refuses the owner,
 the row gets the feed line "… on row …: … cannot use the app …". Ask an admin

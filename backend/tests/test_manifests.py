@@ -894,6 +894,19 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
         ),
         (
             "peer-tracker.yaml",
+            lambda manifest: runs(manifest).update(skipUnchanged=True),
+            "workflows.0.runs.skipUnchanged",
+            "The workflow 'compare_peer' has 'skipUnchanged' and no cron in 'onSchedule'.",
+        ),
+        (
+            "osv-scan-dependencies.yaml",
+            lambda manifest: manifest["runs"].update(onSchedule="0 9 * * *", skipUnchanged=True),
+            "runs.skipUnchanged",
+            "The workflow 'osv-scan-dependencies' has 'skipUnchanged', and no field of its "
+            "record tells whether a row changed. Only a field of the type 'repository' does.",
+        ),
+        (
+            "peer-tracker.yaml",
             lambda manifest: manifest["workflows"][1]["inputs"][0].update(type="number"),
             "workflows.1.inputs.0",
             "The add form of 'Peer' has the input 'brief' twice, with the types 'text' and "

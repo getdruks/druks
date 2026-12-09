@@ -6,6 +6,7 @@ from typing import Annotated, ClassVar, Literal
 
 import pydantic
 
+from druks.core.services import Github
 from druks.core.utils.time import ensure_utc
 from druks.workflows import InstructionOutput
 
@@ -13,6 +14,9 @@ from . import schemas
 
 # The length of a value of each type that gives no ``maxLength``.
 MAX_LENGTHS = {"markdown": 64_000, "text": 2_000, "repository": 140}
+# How a value of each type tells that nothing changed since the version that a run of it
+# saved when it finished. A repository changed when its head is another commit.
+IS_UNCHANGED = {"repository": Github.is_head}
 
 
 class ManifestInput(pydantic.BaseModel):
