@@ -1,8 +1,17 @@
 from datetime import datetime
+from decimal import Decimal
 
-from pydantic import Field
+from pydantic import ConfigDict, Field
 
 from druks.schemas import Schema
+
+
+class UsagePersonResponse(Schema):
+    model_config = ConfigDict(from_attributes=True)
+
+    app: str
+    user_id: str
+    cost_usd: Decimal
 
 
 class UsageMetricSummary(Schema):
