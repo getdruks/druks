@@ -29,7 +29,7 @@ from druks.durable.engine import enqueue_in_transaction
 from druks.workflows import Workflow
 
 from . import python_types, schemas, steps
-from .exceptions import NotStarted
+from .exceptions import StartRefusedError
 
 
 class Edit(pydantic.BaseModel):
@@ -285,7 +285,7 @@ def declare_add(
             try:
                 # A workflow reads only its own inputs in the body.
                 await check_start(session, listener, given, added)
-            except NotStarted as error:
+            except StartRefusedError as error:
                 if not error.needs:
                     raise HTTPException(
                         status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)
@@ -642,7 +642,7 @@ def declare_start(
     ) -> str:
         try:
             await check_start(session, started, values.model_dump(), row)
-        except NotStarted as error:
+        except StartRefusedError as error:
             reason = str(error)
             if error.needs:
                 names = ", ".join(f"'{need}'" for need in error.needs)
@@ -695,7 +695,7 @@ async def check_start(
     given: dict,
     row: models.StoredSubject | None,
 ) -> None:
-    """Raise ``NotStarted`` when no run of ``listener``, the workflow of a file, can start
+    """Raise ``StartRefusedError`` when no run of ``listener``, the workflow of a file, can start
     on ``row`` with the inputs ``given``: a value does not fit its input, a link names no
     row, or a need is empty. Each start of a workflow of a file goes through this check."""
     try:
@@ -711,11 +711,11 @@ async def check_start(
             row,
         )
     except pydantic.ValidationError as error:
-        raise NotStarted(steps.get_reasons(error), []) from error
+        raise StartRefusedError(steps.get_reasons(error), []) from error
     except HTTPException as error:
-        raise NotStarted(error.detail, []) from error
+        raise StartRefusedError(error.detail, []) from error
     if needs:
-        raise NotStarted(f"empty needs {', '.join(needs)}", needs)
+        raise StartRefusedError(f"empty needs {', '.join(needs)}", needs)
 
 
 def is_empty_need(value) -> bool:

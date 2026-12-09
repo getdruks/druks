@@ -58,7 +58,7 @@ from druks.workspaces import RepoWorkspace
 
 from . import actions, python_types, schemas
 from .check import DROPPED_EVENTS, is_cron
-from .exceptions import NotStarted, StepCheckError
+from .exceptions import StartRefusedError, StepCheckError
 
 logger = logging.getLogger(__name__)
 
@@ -1221,7 +1221,7 @@ async def check_listed(
     listener = registry.get_workflow(listed["workflow"])
     try:
         await actions.check_start(session, listener, listed["inputs"], row)
-    except NotStarted as error:
+    except StartRefusedError as error:
         return listed | {"reason": str(error)}
     return listed
 
