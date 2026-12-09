@@ -12,9 +12,9 @@ from typing import Annotated
 
 import pydantic
 from dbos import EnqueueOptions
-from fastapi import APIRouter, Body, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from githubkit.exception import RequestError, RequestFailed
-from sqlalchemy import Table, delete, insert, select, update
+from sqlalchemy import String, Table, cast, delete, insert, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -45,12 +45,28 @@ class Edit(pydantic.BaseModel):
     model_config = pydantic.ConfigDict(serialize_by_alias=True, extra="forbid")
 
 
+class ListQuery(pydantic.BaseModel):
+    """The query of a list. It refuses an argument that it does not name, such as a
+    ``key`` for a record with no key field. If the list dropped it, the caller would read
+    every row as the rows of that key."""
+
+    model_config = pydantic.ConfigDict(extra="forbid")
+
+    limit: int = pydantic.Field(50, ge=1, le=200, description="At most this many rows.")
+    before: int | None = pydantic.Field(
+        None,
+        ge=1,
+        description="Only the rows older than this id. Give the next_cursor of the last "
+        "answer to read the next part.",
+    )
+
+
 def get_routes(app: type[App], manifest: schemas.App) -> APIRouter:
     """The actions of the App file of ``app``. A record that a workflow of the file works
     on has an add and a remove. A record with ``saves`` has no add, because only its
     events add rows. A record with an ``editable`` field has an edit. A workflow that
-    runs ``onDemand`` has a start. The actions on a row whose key is a sign-in are only
-    for the person who signed in, as ``get_row`` says."""
+    runs ``onDemand`` has a start. Each record has a list. The actions on a row whose key
+    is a sign-in are only for the person who signed in, as ``get_row`` says."""
     router = APIRouter(prefix="/actions")
     records = {record.name: record for record in manifest.records}
     subjects = {workflow.record for workflow in manifest.workflows}
@@ -61,6 +77,7 @@ def get_routes(app: type[App], manifest: schemas.App) -> APIRouter:
             declare_edit(router, app, record, manifest, records)
         if record.name in subjects:
             declare_remove(router, app, record, manifest, records)
+        declare_list(router, app, record, records)
     for workflow in manifest.workflows:
         if workflow.runs.on_demand:
             started = app.workflows.get(f"{app.name}.{workflow.name}")
@@ -210,7 +227,7 @@ def take_empty_as_none(python_type):
 
 
 def get_record_operation(action: str, record: schemas.Record) -> str:
-    """The id of the operation ``action`` (add, edit or remove) of ``record``."""
+    """The id of the operation ``action`` (add, edit, remove or list) of ``record``."""
     return f"{action}_{models.snake_name(record.name)}"
 
 
@@ -469,6 +486,152 @@ def declare_remove(
         operation_id=get_record_operation("remove", record),
         tags=["agent"],
     )
+
+
+def declare_list(
+    router: APIRouter, app: type[App], record: schemas.Record, records: dict[str, schemas.Record]
+) -> None:
+    """Declare on ``router`` the route that lists the rows of ``record``, newest first by
+    id, and at most ``limit`` of them. ``before`` gives the rows older than a row, and
+    the answer gives ``next_cursor`` while older rows are left, so a caller reads a big
+    table part by part. A record with a key field takes ``key``, for the rows with that
+    key, and ``search``, for the rows whose key holds a text. The key of a listed record
+    is unique only among the rows of one owner row, so a key can give more than one row.
+
+    A row holds its ``id``, its ``key``, the ``owner`` row that lists it, and its
+    ``fields`` by name. A link holds the id and the key of the linked row. The rows that
+    a ``many`` field lists are rows of their own, so the list of their record gives
+    them. A markdown field is in a row only for a call with ``key``, because a page of
+    long texts would be too long an answer.
+
+    A row whose key is a sign-in is only for the person who signed in, as ``get_row``
+    says, so the list gives only the rows of the caller, and nothing tells that another
+    row exists. It shows the login of the sign-in, never its id, and takes no ``key`` and
+    no ``search``: a person has one row for each sign-in."""
+    module = sys.modules[f"{app.package}.manifest"]
+    model = getattr(module, record.name)
+    table = model.__table__
+    key = next((field for field in record.fields if field.key), None)
+    holds_a_sign_in = schemas.holds_a_sign_in(record, records)
+    query_model = ListQuery
+    if key and not holds_a_sign_in:
+        query_model = pydantic.create_model(
+            f"list_{models.snake_name(record.name)}",
+            __base__=ListQuery,
+            key=(
+                loader.value_type(key, records) | None,
+                pydantic.Field(None, description="Only the rows with this key."),
+            ),
+            search=(
+                str | None,
+                pydantic.Field(
+                    None, description="Only the rows whose key holds this text, in any case."
+                ),
+            ),
+        )
+    links = [field for field in record.fields if field.type in records and not field.many]
+    owners = list(
+        dict.fromkeys(
+            owner.name
+            for owner in records.values()
+            for field in owner.fields
+            if field.many and field.type == record.name
+        )
+    )
+
+    async def list_rows(query: Annotated[query_model, Query()], session: SessionDep) -> dict:
+        given = query.model_fields_set
+        statement = select(table).order_by(table.c.id.desc()).limit(query.limit + 1)
+        if holds_a_sign_in:
+            statement = statement.where(model.owner_id == current_account_id.get())
+        if query.before:
+            statement = statement.where(table.c.id < query.before)
+        if "key" in given:
+            statement = statement.where(table.c[key.name] == query.key)
+        if "search" in given:
+            # No B-tree index finds a text inside a key, so a search reads the whole table,
+            # about 100 ms on 100,000 rows. A trigram index would need the pg_trgm extension.
+            statement = statement.where(
+                cast(table.c[key.name], String).icontains(query.search, autoescape=True)
+            )
+        rows = (await session.execute(statement)).mappings().all()
+        next_cursor = rows[query.limit - 1]["id"] if len(rows) > query.limit else None
+        rows = rows[: query.limit]
+        owner_links = {name: f"_{models.snake_name(name)}_id" for name in owners}
+        keys = {
+            name: await read_keys(session, module, records, name, ids)
+            for name, ids in [
+                *[(link.type, [row[link.name] for row in rows]) for link in links],
+                *[(name, [row[column] for row in rows]) for name, column in owner_links.items()],
+            ]
+        }
+        own_keys = {row["id"]: key and str(row[key.name]) for row in rows}
+        if holds_a_sign_in:
+            # The key column holds the id of the sign-in, and the row shows its login.
+            signed_in = select(model).where(table.c.id.in_(own_keys))
+            own_keys = {row.id: str(row) for row in await session.scalars(signed_in)}
+        answered = []
+        for row in rows:
+            fields = {}
+            for field in record.fields:
+                if (field.many and field.type in records) or (
+                    field.type == "markdown" and "key" not in given
+                ):
+                    continue
+                value = row[field.name]
+                if field.key:
+                    value = own_keys[row["id"]]
+                elif field.type in records:
+                    value = value and {"id": value, "key": keys[field.type][value]}
+                fields[field.name] = value
+            # A listed row belongs to one row of one owner, as loader.declare_records says.
+            owner = next(
+                (
+                    {"record": name, "id": row[column], "key": keys[name][row[column]]}
+                    for name, column in owner_links.items()
+                    if row[column]
+                ),
+                None,
+            )
+            answered.append(
+                {
+                    "id": row["id"],
+                    "key": own_keys[row["id"]],
+                    "owner": owner,
+                    "fields": fields,
+                }
+            )
+        return {"rows": answered, "next_cursor": next_cursor}
+
+    list_rows.__doc__ = " ".join(
+        filter(None, [f"List the rows of {record.name}.", record.description])
+    )
+    router.add_api_route(
+        f"/records/{models.snake_name(record.name)}",
+        list_rows,
+        methods=["GET"],
+        operation_id=get_record_operation("list", record),
+        tags=["agent"],
+    )
+
+
+async def read_keys(
+    session: AsyncSession,
+    module: ModuleType,
+    records: dict[str, schemas.Record],
+    name: str,
+    row_ids: list[int | None],
+) -> dict[int, str | None]:
+    """The key of each row of the record ``name`` whose id is in ``row_ids``, by its id,
+    as the row shows itself. A row of a record with no key field shows itself by its
+    record and its id, so its key is None."""
+    table = getattr(module, name).__table__
+    row_ids = [row_id for row_id in row_ids if row_id]
+    key = next((field.name for field in records[name].fields if field.key), None)
+    if not key:
+        return dict.fromkeys(row_ids)
+    found = await session.execute(select(table.c.id, table.c[key]).where(table.c.id.in_(row_ids)))
+    return {row_id: str(value) for row_id, value in found.all()}
 
 
 def declare_start(

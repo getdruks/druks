@@ -1,6 +1,7 @@
 import json
 import re
 import shutil
+import sys
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -37,6 +38,7 @@ from druks.contrib.software_factory.ticketing.base import Tracker
 from druks.contrib.software_factory.workflows import Build
 from druks.core.apis.exceptions import UnknownTicketError
 from druks.durable.models import Artifact, Run
+from druks.manifests.tables import change_file_tables
 from druks.mcp.exceptions import InvalidAgentToolError
 from druks.mcp.server import create_mcp_app
 from druks.registry import get_workflow
@@ -54,7 +56,7 @@ from druks_field_notes.models import Note
 from fastapi import APIRouter, FastAPI
 from fastmcp.client import Client
 from fastmcp.client.transports import StreamableHttpTransport
-from sqlalchemy import select
+from sqlalchemy import insert, select
 from starlette.routing import Route
 
 _START_WORKFLOW = Workflow.start.__func__
@@ -1080,6 +1082,8 @@ async def test_an_app_file_gives_its_action_tools_to_the_accounts_that_can_use_t
             "vendor_tools_add_vendor",
             "vendor_tools_edit_vendor",
             "vendor_tools_remove_vendor",
+            "vendor_tools_list_vendor",
+            "vendor_tools_list_plan",
             "vendor_tools_start_research_vendor",
             "vendor_tools_start_shortlist",
         ]
@@ -1090,6 +1094,10 @@ async def test_an_app_file_gives_its_action_tools_to_the_accounts_that_can_use_t
         ),
         "vendor_tools_edit_vendor": "Edit a Vendor. A company whose plans the team compares.",
         "vendor_tools_remove_vendor": "Remove a Vendor. A company whose plans the team compares.",
+        "vendor_tools_list_vendor": (
+            "List the rows of Vendor. A company whose plans the team compares."
+        ),
+        "vendor_tools_list_plan": "List the rows of Plan.",
         "vendor_tools_start_research_vendor": (
             "Start research_vendor on a Vendor. Inputs: subject, from, count, brief."
         ),
@@ -1100,6 +1108,64 @@ async def test_an_app_file_gives_its_action_tools_to_the_accounts_that_can_use_t
         for name in ["vendor_tools_add_vendor", "vendor_tools_start_research_vendor"]
     } == {"How many plans to read."}
     assert "vendor_tools_add_vendor" not in hidden
+    assert tools["vendor_tools_list_vendor"].annotations.read_only_hint
+    assert "vendor_tools_list_vendor" not in hidden
+
+
+async def test_an_agent_lists_the_rows_of_a_record_with_the_arguments_of_its_tool(
+    manifests, druks_db, declared_services, pat_token
+):
+    vendors = (Path(__file__).parent / "vendor-review.yaml").read_text()
+    (manifests / "vendor-lists.yaml").write_text(vendors.replace("vendor_review", "vendor_lists"))
+    shutil.copy(Path(__file__).parent / "resend.yaml", manifests)
+    loader.load_installed_apps()
+    await (await druks_db.connection()).run_sync(change_file_tables)
+    table = sys.modules["druks_manifest_vendor_lists.manifest"].Vendor.__table__
+    billing, search = [
+        await druks_db.scalar(
+            insert(table).values(repo=repo, profile="# Plans", stage="new").returning(table.c.id)
+        )
+        for repo in ["acme/billing", "acme/search"]
+    ]
+    api = FastAPI()
+    loader.load(api)
+    api.router.routes.append(
+        Route(
+            "/mcp", mcp := create_mcp_app(api), methods=["POST", "DELETE"], include_in_schema=False
+        )
+    )
+
+    async with mcp.lifespan(api), _client(api, pat_token) as client:
+        every = (await client.call_tool("vendor_lists_list_vendor", {})).structured_content
+        one = await client.call_tool(
+            "vendor_lists_list_vendor", {"key": "acme/billing", "limit": 1}
+        )
+
+    assert every == {
+        "rows": [
+            {
+                "id": search,
+                "key": "acme/search",
+                "owner": None,
+                "fields": {"repo": "acme/search", "stage": "new"},
+            },
+            {
+                "id": billing,
+                "key": "acme/billing",
+                "owner": None,
+                "fields": {"repo": "acme/billing", "stage": "new"},
+            },
+        ],
+        "next_cursor": None,
+    }
+    assert one.structured_content["rows"] == [
+        {
+            "id": billing,
+            "key": "acme/billing",
+            "owner": None,
+            "fields": {"repo": "acme/billing", "profile": "# Plans", "stage": "new"},
+        }
+    ]
 
 
 WORKFLOW_FILE = """

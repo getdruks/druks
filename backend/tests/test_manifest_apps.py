@@ -1838,6 +1838,7 @@ async def test_a_record_whose_key_is_a_sign_in_has_each_action_and_asks_for_its_
     assert list(get_app("mail_actions").operations()) == [
         "add_mailbox",
         "edit_mailbox",
+        "list_mailbox",
         "remove_mailbox",
         "repeat_sort_mail",
         "start_sort_mail",
@@ -2608,6 +2609,207 @@ async def test_a_person_who_cannot_use_the_app_cannot_add_a_row(
             await client.post("/api/add_access/actions/records/shelf/add", json={"code": "a1"})
 
 
+async def test_a_list_gives_the_newest_rows_part_by_part_with_their_links_and_no_long_text(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "list_pages")
+    product = await add_row(druks_db, records.Product, {"name": "druks"})
+    first = await add_row(
+        druks_db,
+        records.Peer,
+        {"repo": "acme/one", "profile": "# One", "score": 12, "product": product, "tags": ["ai"]},
+    )
+    second = await add_row(druks_db, records.Peer, {"repo": "acme/two"})
+    third = await add_row(druks_db, records.Peer, {"repo": "acme/three", "score": 1.5})
+    await add_row(druks_db, records.Feature, {"_peer_id": first, "title": "Sandboxes"})
+
+    async with asgi_client(mount_app_files()) as client:
+        page = await client.get("/api/list_pages/actions/records/peer", params={"limit": 2})
+        rest = await client.get(
+            "/api/list_pages/actions/records/peer",
+            params={"limit": 2, "before": page.json()["next_cursor"]},
+        )
+
+    assert [row["id"] for row in page.json()["rows"]] == [third, second]
+    assert page.json()["next_cursor"] == second
+    assert page.json()["rows"][0]["fields"]["score"] == 1.5
+    assert page.json()["rows"][1]["fields"]["product"] is None
+    assert rest.json() == {
+        "rows": [
+            {
+                "id": first,
+                "key": "acme/one",
+                "owner": None,
+                "fields": {
+                    "repo": "acme/one",
+                    "title": None,
+                    "handle": None,
+                    "stage": None,
+                    "score": 12,
+                    "active": None,
+                    "due": None,
+                    "product": {"id": product, "key": "druks"},
+                    "tags": ["ai"],
+                },
+            }
+        ],
+        "next_cursor": None,
+    }
+
+
+async def test_a_list_gives_the_rows_of_a_key_or_whose_key_holds_a_text(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "list_keys")
+    druks = await add_row(druks_db, records.Peer, {"repo": "getdruks/druks", "profile": "# Druks"})
+    drukbox = await add_row(druks_db, records.Peer, {"repo": "getdruks/drukbox"})
+    await add_row(druks_db, records.Peer, {"repo": "acme/site"})
+    url = "/api/list_keys/actions/records/peer"
+
+    async with asgi_client(mount_app_files()) as client:
+        keyed = await client.get(url, params={"key": "getdruks/druks"})
+        searched = await client.get(url, params={"search": "DRUKS"})
+        unknown = await client.get(url, params={"key": "acme/none"})
+        percent = await client.get(url, params={"search": "%"})
+        refused = [await client.get(url, params={"limit": limit}) for limit in (0, 201)]
+
+    assert [(row["id"], row["fields"]["profile"]) for row in keyed.json()["rows"]] == [
+        (druks, "# Druks")
+    ]
+    assert [row["id"] for row in searched.json()["rows"]] == [drukbox, druks]
+    assert "profile" not in searched.json()["rows"][0]["fields"]
+    assert unknown.json() == {"rows": [], "next_cursor": None}
+    assert percent.json()["rows"] == []
+    assert [response.status_code for response in refused] == [422, 422]
+
+
+async def test_a_list_gives_each_listed_row_of_a_key_with_the_row_that_lists_it(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "list_owners")
+    peer = await add_row(druks_db, records.Peer, {"repo": "getdruks/druks"})
+    product = await add_row(druks_db, records.Product, {"name": "druks"})
+    by_peer = await add_row(druks_db, records.Feature, {"_peer_id": peer, "title": "Sandboxes"})
+    by_product = await add_row(
+        druks_db, records.Feature, {"_product_id": product, "title": "Sandboxes"}
+    )
+
+    async with asgi_client(mount_app_files()) as client:
+        listed = await client.get(
+            "/api/list_owners/actions/records/feature", params={"key": "Sandboxes"}
+        )
+
+    assert listed.json()["rows"] == [
+        {
+            "id": by_product,
+            "key": "Sandboxes",
+            "owner": {"record": "Product", "id": product, "key": "druks"},
+            "fields": {"title": "Sandboxes"},
+        },
+        {
+            "id": by_peer,
+            "key": "Sandboxes",
+            "owner": {"record": "Peer", "id": peer, "key": "getdruks/druks"},
+            "fields": {"title": "Sandboxes"},
+        },
+    ]
+
+
+LIST_SHAPES = """
+records:
+  - name: Score
+    fields:
+      - {name: points, type: number, key: true}
+  - name: Memo
+    fields:
+      - {name: body, type: text}
+  - name: Mark
+    fields:
+      - {name: body, type: text}
+workflows:
+  - name: read_memo
+    record: Memo
+    steps:
+      - {name: read, run: "true"}
+"""
+
+
+async def test_a_list_reads_a_number_key_and_gives_no_key_to_a_record_with_no_key_field(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "list_shapes", LIST_SHAPES)
+    whole = await add_row(druks_db, records.Score, {"points": 12})
+    half = await add_row(druks_db, records.Score, {"points": 1.5})
+    memo = await add_row(druks_db, records.Memo, {"body": "a"})
+    mark = await add_row(druks_db, records.Mark, {"body": "b"})
+    url = "/api/list_shapes/actions/records"
+
+    async with asgi_client(mount_app_files()) as client:
+        by_whole = await client.get(f"{url}/score", params={"key": 12})
+        by_half = await client.get(f"{url}/score", params={"key": 1.5})
+        searched = await client.get(f"{url}/score", params={"search": "1."})
+        memos = await client.get(f"{url}/memo")
+        marks = await client.get(f"{url}/mark")
+        refused = [
+            await client.get(f"{url}/{name}", params=params)
+            for name in ("memo", "mark")
+            for params in ({"key": "a"}, {"search": "a"})
+        ]
+
+    assert [(row["id"], row["key"]) for row in by_whole.json()["rows"]] == [(whole, "12")]
+    assert [(row["id"], row["key"]) for row in by_half.json()["rows"]] == [(half, "1.5")]
+    assert [row["id"] for row in searched.json()["rows"]] == [half]
+    assert memos.json()["rows"] == [
+        {"id": memo, "key": None, "owner": None, "fields": {"body": "a"}}
+    ]
+    assert marks.json()["rows"] == [
+        {"id": mark, "key": None, "owner": None, "fields": {"body": "b"}}
+    ]
+    assert [response.status_code for response in refused] == [422] * 4
+
+
+async def test_a_list_of_rows_with_a_sign_in_gives_only_the_rows_of_the_caller_by_login(
+    manifests, declared_services, druks_db
+):
+    ana, bo = await load_mailboxes(manifests, druks_db, "list_mail")
+    url = "/api/list_mail/actions/records/mailbox"
+    async with call_as(ana) as client:
+        added = await client.post(f"{url}/add", json={"account": "ana@example.com"})
+    async with call_as(bo) as client:
+        await client.post(f"{url}/add", json={"account": "bo@example.com"})
+        refused = await client.get(url, params={"key": "bo@example.com"})
+    async with call_as(ana) as client:
+        listed = await client.get(url)
+
+    sign_in = await druks_db.scalar(select(VaultSecret.id).where(VaultSecret.account_id == ana.id))
+    assert listed.json() == {
+        "rows": [
+            {
+                "id": added.json()["id"],
+                "key": "Ana@Example.com",
+                "owner": None,
+                "fields": {"account": "Ana@Example.com", "label": None},
+            }
+        ],
+        "next_cursor": None,
+    }
+    assert sign_in not in listed.text
+    assert refused.status_code == 422
+
+
+async def test_a_person_who_cannot_use_the_app_cannot_list_its_rows(
+    manifests, declared_services, druks_db
+):
+    await load_records(manifests, druks_db, "list_access", SHELVES)
+    await Account.get_or_create(druks_db, "admin@example.com")
+    member = await Account.get_or_create(druks_db, "member@example.com")
+    await Team.create(druks_db, name="Shelves", member_ids=[], apps=["list_access"])
+
+    async with asgi_client(mount_app_files(member)) as client:
+        with pytest.raises(PermissionDenied):
+            await client.get("/api/list_access/actions/records/shelf")
+
+
 async def test_an_edit_writes_only_the_fields_that_it_gives_and_moves_updated_at(
     manifests, declared_services, druks_db
 ):
@@ -3076,7 +3278,7 @@ async def test_a_start_reads_each_repository_that_it_gives_name_by_name(
     assert github[-4:] == ["acme/site", "PyThOn/CPython", "acme/site", "acme/secret"]
 
 
-def test_a_record_that_events_save_has_no_add_and_one_that_no_workflow_works_on_has_none(
+def test_a_record_that_events_save_has_no_add_and_one_that_no_workflow_works_on_has_a_list(
     manifests, pinger
 ):
     (manifests / "hosts.yaml").write_text(
@@ -3087,6 +3289,9 @@ def test_a_record_that_events_save_has_no_add_and_one_that_no_workflow_works_on_
 
     assert list(get_app("add_routes").operations()) == [
         "add_host",
+        "list_host",
+        "list_memo",
+        "list_ping",
         "remove_host",
         "remove_ping",
         "stop_schedule",
