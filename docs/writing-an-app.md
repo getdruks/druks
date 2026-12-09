@@ -4696,12 +4696,13 @@ Know these things when you write `onEvent`:
 
 - Each event on a row is one run. Twenty pushes are twenty runs, one after the
   other, and Druks has no limit for the line of a row.
-- An event of GitHub with no field that names its author is never dropped.
-  `ticket.created` and `ticket.updated` have none, so each person who can open
-  or edit an issue on the repository starts the workflow, also a person with no
-  Druks account. Druks refuses that person when the app has a team. With no
-  team, and in a Workflow file, the run starts as the default account. Give the
-  app a team when a stranger must not start its runs.
+- An event with no `author_is_bot`, no `author_can_write` and no `is_fork` is
+  never dropped. `ticket.created` and `ticket.updated` of GitHub have none of
+  them, so each person who can open or edit an issue on the repository starts
+  the workflow, also a person with no Druks account. Druks refuses that person
+  when the app has a team. With no team, and in a Workflow file, the run starts
+  as the default account. Give the app a team when a stranger must not start its
+  runs.
 - A push or a label of the bot of Druks itself is not dropped: these events
   have no field that names a bot. A workflow that pushes to the branch that it
   listens to starts itself again, one run at a time on a row.
