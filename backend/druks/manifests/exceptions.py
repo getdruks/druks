@@ -2,26 +2,25 @@ from druks.exceptions import DruksError
 
 
 class ManifestError(DruksError):
-    """The check refused one or more manifest files. The message has one line for
-    each refusal: the file, the key and the reason. When the lint needs a tool that is
-    not installed, the message names that tool."""
+    """One or more manifest files failed the check. The message has one line for each
+    problem: the file, the key, and the reason. When the lint needs a tool that is not
+    installed, the message names the tool."""
 
 
 class TableChangeError(DruksError):
-    """Druks does not change the tables of an App file to fit the file: a field changed
-    its type or its link, or the rows do not fit the change. The message names the app,
-    the record and the field, and says what to do."""
+    """Druks cannot change the table of a record to match its App file: a field changed
+    its type or its link, or the rows in the table do not fit the change. The message
+    names the app, the record, and the field, and says what to do."""
 
 
 class TableMismatchError(DruksError):
-    """The tables of one or more App files do not match their files, so Druks does not
-    start. The message names each app and each difference, and says to run
-    ``druks init-db``."""
+    """The table of a record does not match its App file, so Druks does not start. The
+    message names each app and each difference, and says to run ``druks init-db``."""
 
 
-class NotStarted(DruksError):
-    """A workflow of a file did not start. The message says why. ``needs`` holds its empty
-    needs when they are the reason."""
+class StartRefusedError(DruksError):
+    """Druks did not start a workflow of a file. The message gives the reason. ``needs``
+    holds the empty needs when they are the reason, and is empty otherwise."""
 
     def __init__(self, reason: str, needs: list[str]) -> None:
         super().__init__(reason)
@@ -29,5 +28,5 @@ class NotStarted(DruksError):
 
 
 class StepCheckError(DruksError):
-    """``druks check manifest --step`` refused its step, its sample or its person, before
-    the step ran. The message says why."""
+    """``druks check manifest --step`` did not run the step, because the step, the sample,
+    or the person to run it as is wrong. The message says why."""
