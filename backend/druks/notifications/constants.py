@@ -9,6 +9,11 @@ RUN_FAILED_MESSAGE = "Failed: {failure}"
 QUESTION_FIELD_PREFIX = "question:"
 NOTE_FIELD = "note"
 
+# The labels of the buttons that show the question before and the question after, in the
+# message of an `ask` step, which shows one question at a time.
+BACK_LABEL = "Back"
+NEXT_LABEL = "Next"
+
 # What a person reads who clicks a control that needs a note with an empty note input.
 NOTE_REQUIRED_MESSAGE = "This button needs a note. Write the note, then click the button again."
 

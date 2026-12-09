@@ -25,6 +25,7 @@ from druks.notifications.constants import (
     ACTION_RUNNING_MESSAGE,
     CLOSED_MESSAGE,
     NOTIFICATION_LOCK,
+    QUESTION_FIELD_PREFIX,
 )
 from druks.notifications.exceptions import (
     ActionRefusedError,
@@ -37,7 +38,11 @@ from druks.notifications.exceptions import (
     UnknownTokenError,
 )
 from druks.notifications.models import Notification
-from druks.notifications.services import get_action_request, respond_to_notification
+from druks.notifications.services import (
+    get_action_request,
+    respond_to_notification,
+    save_answers,
+)
 from druks.secrets.models import VaultSecret
 from druks.services.exceptions import ServiceNotConnectedError
 from druks.settings import get_settings
@@ -217,6 +222,26 @@ class SlackInteractivity(SlackWebhook):
                     message=message,
                 )
             token, choice_id = decode_button(action_id)
+            if choice_id.startswith(QUESTION_FIELD_PREFIX):
+                # Back and Next of an ask step name the question that they show. The run
+                # sees no answer until Continue or Stop.
+                notification = await save_answers(
+                    db_session(),
+                    token,
+                    choice_id,
+                    user_id=user,
+                    account_id=account_id,
+                    values=values,
+                )
+                await DBOS.start_workflow_async(
+                    replace_buttons,
+                    notification.id,
+                    channel=channel,
+                    message_ts=message_ts,
+                    outcome="",
+                    shown=choice_id,
+                )
+                return JSONResponse({"accepted": True})
             notification = await respond_to_notification(
                 db_session(),
                 token,
@@ -263,7 +288,9 @@ class SlackInteractivity(SlackWebhook):
             return JSONResponse({"accepted": False})
         # Druks escapes the person's words. They thus cannot mention anyone or link anywhere
         # in the message.
-        answers = escape_mrkdwn(get_answer(notification.fields or [], values))
+        answers = escape_mrkdwn(
+            get_answer(notification.fields or [], notification.get_values(values))
+        )
         if notification.fields and not notification.run_id:
             outcome = ANSWER_MESSAGE.format(user=user, answers=answers)
         else:
@@ -398,12 +425,18 @@ async def call_action(
 # and does not wait for them.
 @DBOS.step(name="slack.replace_buttons", retries_allowed=True, max_attempts=5)
 async def replace_buttons(
-    notification_id: str, *, channel: str, message_ts: str, outcome: str
+    notification_id: str,
+    *,
+    channel: str,
+    message_ts: str,
+    outcome: str,
+    shown: str | None = None,
 ) -> None:
     """Edit the notification's message in Slack. ``outcome`` replaces its buttons and
-    inputs. With no outcome, an open question keeps them. A closed question keeps its
-    message. The edit holds the lock of the message. It thus draws what an action of the
-    message stored."""
+    inputs. With no outcome, an open question keeps them. The message of an ``ask`` step
+    then shows the question field named ``shown``. A closed question keeps its message.
+    The edit holds the lock of the message. It thus draws what an action of the message
+    stored."""
     async with step_session() as session:
         notification = await session.get(Notification, notification_id)
     async with (
@@ -427,11 +460,8 @@ async def replace_buttons(
         if outcome:
             await edit(outcome=outcome)
         elif not notification.is_acknowledged:
-            await edit(
-                actions=notification.actions,
-                fields=notification.fields,
-                token=notification.correlation_token,
-            )
+            fields, actions = await notification.get_inputs(session, shown=shown)
+            await edit(actions=actions, fields=fields, token=notification.correlation_token)
 
 
 @DBOS.step(name="slack.explain_reason", retries_allowed=True, max_attempts=5)

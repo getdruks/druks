@@ -42,6 +42,9 @@ async def get_rendered_ask(session: AsyncSession, run: Run) -> dict:
     ask in order. The body is their text form. Each action is a control that a click can
     send. Delivery makes its button. Each field is an input for a reply field that the gate
     takes: one for each question, and one for the note."""
+    # The workflows import this module. Thus this import cannot be at the top.
+    from druks.workflows import AskReply  # noqa: PLC0415
+
     ask = await read_ask(session, run)
     # An external ask has no questions, controls or artifact. Only this branch thus reads them.
     if ask["presentation"] == "in_app":
@@ -59,7 +62,10 @@ async def get_rendered_ask(session: AsyncSession, run: Run) -> dict:
             blocks += stack.blocks
         elif context:
             blocks.append(ui.Markdown(context))
-        for question in ask["questions"]:
+        # The inputs of an ``ask`` step show its questions, one at a time. The text above
+        # them thus lists none.
+        listed = [] if run.input_gate == AskReply.name else ask["questions"]
+        for question in listed:
             lines = [question["prompt"]]
             for option in question["options"]:
                 mark = " (recommended)" if option.get("recommended") else ""
@@ -240,27 +246,15 @@ async def get_offered_control(ask: dict, control: str) -> dict:
     )
 
 
-async def validate_in_app_answer(
-    session: AsyncSession,
-    run: Run,
-    *,
-    account_id: str | None,
-    control: str,
-    answers: dict[str, str],
-    note: str,
-    has_note_input: bool = False,
-) -> dict:
-    # The in-app answer contract, shared by the runs resume route, the answer_gate
-    # tool, and the respond path of notifications. Only the owner answers a run on a row
+async def check_answerer(session: AsyncSession, run: Run, account_id: str | None) -> Account | None:
+    """The account of ``account_id``, when it may answer the ask of ``run``. Raises
+    AnswerNotAllowedError when it may not."""
+    # Who may answer, for the runs resume route, the answer_gate tool, the respond path of
+    # notifications, and Back and Next of an ask step. Only the owner answers a run on a row
     # that belongs to one account. Only the approver answers an ask that names one.
     # Otherwise, only the admin of an app's channel answers a question that a chat on
     # that channel asked. Only the team and the admins answer a run of an app that a team
     # lists.
-    #
-    # The control must be one that the ask offered. The workflow owns the vocabulary.
-    # Druks never reads it from the client. A spoofed control thus cannot change the
-    # control flow. The answering account comes from the identity of the caller, never
-    # from the client.
     account = await session.get(Account, account_id) if account_id else None
     # Before the approver: an ask never opens the row of one account to another.
     if run.is_hidden_from(account_id):
@@ -292,6 +286,24 @@ async def validate_in_app_answer(
         if run_link := run.get_link():
             reason += f" Open it in Druks: {run_link}"
         raise AnswerNotAllowedError(reason)
+    return account
+
+
+async def validate_in_app_answer(
+    session: AsyncSession,
+    run: Run,
+    *,
+    account_id: str | None,
+    control: str,
+    answers: dict[str, str],
+    note: str,
+    has_note_input: bool = False,
+) -> dict:
+    # The control must be one that the ask offered. The workflow owns the vocabulary.
+    # Druks never reads it from the client. A spoofed control thus cannot change the
+    # control flow. The answering account comes from the identity of the caller, never
+    # from the client.
+    account = await check_answerer(session, run, account_id)
     ask = await run.get_ask()
     offered = await get_offered_control(ask, control)
     if offered["note_required"] and not note.strip():
@@ -418,6 +430,7 @@ async def respond_to_notification(
     has_note_input = False
     if has_inputs:
         names = [field["name"] for field in notification.fields or []]
+        values = notification.get_values(values)
         answers = {
             name.removeprefix(QUESTION_FIELD_PREFIX): value
             for name in names
@@ -446,4 +459,46 @@ async def respond_to_notification(
             CLICK_ANSWER_MESSAGE.format(run=run.id, answer=to_json(resume_payload).decode()),
             is_internal=True,
         )
+    return notification
+
+
+async def save_answers(
+    session: AsyncSession,
+    token: str,
+    shown: str,
+    *,
+    user_id: str,
+    account_id: str | None,
+    values: dict,
+) -> Notification:
+    """Keep ``values``, the answers in the inputs of a click by ``user_id``, whose account
+    is ``account_id``, on Back or Next in the message of an ``ask`` step. ``shown`` is the
+    name of the question field that the click shows next. Raises when the question is
+    closed or the round ended, when the message has no such question, or when the clicker
+    may not answer, as for an answer."""
+    notification = await Notification.get_for_token(session, token)
+    if not notification:
+        raise UnknownTokenError()
+    if notification.is_acknowledged:
+        raise AlreadyAcknowledgedError()
+    # Only the questions of a run show one at a time.
+    names = [field["name"] for field in notification.fields or []]
+    if not notification.run_id or shown not in names:
+        raise InvalidChoiceError(
+            f"This question offers no choice {shown!r}. Answer with a choice that it offers."
+        )
+    run = await session.get(Run, notification.run_id, populate_existing=True)
+    if run.state != RunState.PARKED.value or run.input_requested_at != notification.run_parked_at:
+        raise StaleRoundError()
+    if notification.conversation_id:
+        conversation = await session.get(Conversation, notification.conversation_id)
+        if user_id != conversation.user_id:
+            raise AnswerNotAllowedError(
+                "Only the person of this conversation can answer it. Ask that person to answer it."
+            )
+        account_id = conversation.account_id
+    await check_answerer(session, run, account_id)
+    await notification.keep_answers(values)
+    # The edit of the message reads the answers in a session of its own.
+    await session.commit()
     return notification
