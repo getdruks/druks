@@ -72,7 +72,7 @@
 }
 
 .settings-pane .mcp-pane-sub { font-size: 15px; }
-.settings-pane :is(.mcp-help, .provider-state, .provider-save-note, .provider-directory-note, .provider-source, .provider-source p, .provider-account, .provider-key-details, .hr-quota, .hr-quota-reset, .svc-meta, .mcp-url, .mcp-tok, .browser-session-format, .browser-session-site, .browser-session-times, .browser-session-undeclared) { font-size: 13px; }
+.settings-pane :is(.mcp-help, .provider-state, .provider-save-note, .provider-directory-note, .provider-source, .provider-source p, .provider-account, .provider-key-details, .hr-quota, .hr-quota-reset, .svc-meta, .mcp-url, .mcp-tok, .browser-session-site, .browser-session-times, .browser-session-switch) { font-size: 13px; }
 .settings-pane :is(.mcp-h, .mcp-name, .mcp-conn, .provider-result-select strong, .provider-add-head label, .browser-session-name) { font-family: var(--font-sans); font-size: 15px; letter-spacing: 0; text-transform: none; }
 .settings-pane .provider-add-panel { width: 100%; padding: 20px; gap: 16px; }
 .settings-pane .provider-results { max-height: min(480px, 50dvh); }
