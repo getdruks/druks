@@ -64,10 +64,11 @@ class Connection:
         return self.row.account_id
 
     @property
-    def names(self) -> list[str]:
-        """How a person names this sign-in: its login at the provider, then its email."""
+    def login(self) -> str:
+        """How a person names this sign-in: its login at the provider, or else its email.
+        Empty when the provider gives neither."""
         profile = self.service.get_profile(self.identity)
-        return [profile[fact] for fact in ("login", "email") if profile.get(fact)]
+        return profile.get("login") or profile.get("email") or ""
 
     @property
     def connected_at(self):

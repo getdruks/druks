@@ -14,6 +14,7 @@ from druks.durable.enums import RunState
 from druks.durable.exceptions import ArtifactContentMissing
 from druks.durable.models import Artifact, Run
 from druks.durable.reads import read_ask
+from druks.durable.schemas import get_display_label
 from druks.exceptions import ObjectNotFound
 from druks.notifications.constants import (
     APPROVER_ONLY_MESSAGE,
@@ -152,9 +153,10 @@ async def create_park_notification(
 
 
 async def get_run_card(run: Run) -> ui.Card:
-    """The card that opens a message about ``run``: its app as the dashboard names it, then
-    what the run is about. A run with no subject shows its app alone."""
-    return ui.Card(title=run.app.replace("_", " ").title(), description=run.subject_key or "")
+    """The card that opens a message about ``run``: its app as the dashboard names it, or
+    the name of a workflow with no app, then what the run is about."""
+    title = run.app.replace("_", " ").title() or get_display_label(run.kind)
+    return ui.Card(title=title, description=run.subject_key or "")
 
 
 async def get_action_request(
@@ -465,28 +467,20 @@ async def respond_to_notification(
 async def save_answers(
     session: AsyncSession,
     token: str,
-    shown: str,
     *,
     user_id: str,
     account_id: str | None,
     values: dict,
 ) -> Notification:
     """Keep ``values``, the answers in the inputs of a click by ``user_id``, whose account
-    is ``account_id``, on Back or Next in the message of an ``ask`` step. ``shown`` is the
-    name of the question field that the click shows next. Raises when the question is
-    closed or the round ended, when the message has no such question, or when the clicker
-    may not answer, as for an answer."""
+    is ``account_id``, on Back or Next in the message of an ``ask`` step. Raises when the
+    question is closed or the round ended, or when the clicker may not answer, as for an
+    answer."""
     notification = await Notification.get_for_token(session, token)
     if not notification:
         raise UnknownTokenError()
     if notification.is_acknowledged:
         raise AlreadyAcknowledgedError()
-    # Only the questions of a run show one at a time.
-    names = [field["name"] for field in notification.fields or []]
-    if not notification.run_id or shown not in names:
-        raise InvalidChoiceError(
-            f"This question offers no choice {shown!r}. Answer with a choice that it offers."
-        )
     run = await session.get(Run, notification.run_id, populate_existing=True)
     if run.state != RunState.PARKED.value or run.input_requested_at != notification.run_parked_at:
         raise StaleRoundError()

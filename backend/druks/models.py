@@ -262,20 +262,6 @@ class StoredSubject(Model):
         return list(await db_session().scalars(statement))
 
     @classmethod
-    async def get_for_account(
-        cls, row_id: int | str, account_id: str | None, session: AsyncSession | None = None
-    ) -> Self | None:
-        """The row with the id ``row_id`` as the account ``account_id`` reads it, or None. A
-        class with an ``owner_id`` gives None for a row of another account, so a read of it
-        answers as for a row that does not exist."""
-        row = await cls.get_or_none(session, id=row_id)
-        # A SQL expression has no truth value.
-        # ast-grep-ignore: rule-2
-        if row and cls.owner_id is not None and row.owner_id != account_id:
-            return None
-        return row
-
-    @classmethod
     def _list_app_workflows(cls) -> "list[type[Workflow]]":
         """The workflows of the app this class belongs to. Its reads count their runs,
         so another app's run on the same subject does not show."""

@@ -89,7 +89,7 @@ docker compose restart web
 When `druks init-db` refuses the change, such as a field whose type changed,
 the line is the refusal of `druks init-db`. Do what it says, then run
 `druks init-db` again. See
-[Install an App file](writing-an-app.md#install-an-app-file).
+[Install an App file](manifest-files.md#install-an-app-file).
 
 To start Druks first and correct the file later, turn that app off in
 `druks.toml` and restart `web`. Druks then does not compare its tables. See
@@ -263,6 +263,7 @@ the DBOS system state disappeared or why Druks uses the wrong database.
 After a restart, Druks replays each run in progress with the workflow that is
 installed now. A replay reuses a finished step only when the workflow has the
 same step at the same position. A replay also reads the input of the run again.
+[Update and redeploy](deployment.md#update-and-redeploy) states the rule.
 
 - The failure "The run did the step 'step.scout'. The workflow now has the step
   'step.find' there" means that a finished step of the run was renamed, removed
@@ -290,16 +291,17 @@ cause:
 
 - "Druks cannot read the repository … It does not exist, or it is private and
   the GitHub App … is not installed on it": check the name of the repository,
-  or install the App on it. Druks did not read again.
+  or install the App on it. Druks did not read again, and started no box.
 - "Druks could not read the head commit of the repository …: GitHub answered
   with the status …" or "…: GitHub did not answer": Druks read five times.
   Start the workflow again later.
 - "The repository … is empty": push a first commit.
 - "The commit … that the run pinned is no longer in the repository", for
   example after a force push: start the workflow again.
-- "git clone … failed": the step fails with the reason of git.
+- "git clone … failed": the step fails with the reason of git. A clone has 600
+  seconds.
 
-See [A run in its repository](writing-an-app.md#a-run-in-its-repository).
+See [A run in its repository](manifest-files.md#a-run-in-its-repository).
 
 ### A cron tick starts no run on a row
 
@@ -316,9 +318,9 @@ names the others:
 A row that holds a sign-in starts as its owner. When Druks refuses the owner,
 the row gets the feed line "… on row …: … cannot use the app …". Ask an admin
 to add the owner to a team that lists the app; the next tick starts the row.
-See [A row that holds a sign-in](writing-an-app.md#a-row-that-holds-a-sign-in).
+See [A row that holds a sign-in](manifest-files.md#a-row-that-holds-a-sign-in).
 
-See [A start by a schedule](writing-an-app.md#a-start-by-a-schedule).
+See [A start by a schedule](manifest-files.md#a-start-by-a-schedule).
 
 ### A repeat did not run
 
@@ -328,21 +330,20 @@ reasons are an input or a need that is now empty, and a repository or a
 sign-in that the start refuses. A repeat of a
 row that was removed is gone with the row. A paused repeat makes no call: press
 Resume under the form. See
-[Repeat a workflow from its form](writing-an-app.md#repeat-a-workflow-from-its-form).
+[Repeat a workflow from its form](manifest-files.md#repeat-a-workflow-from-its-form).
 
 ### An add says you have no sign-in to a service
 
-"You have no sign-in to … as '…'. Connect it in Settings, or give the login or
-the email of one of your sign-ins: …" means that the value names no sign-in of
-the caller to that service. Give the login or the email of one of the sign-ins
-that the line lists. When it lists none, or not the one you want, connect the
+"You have no sign-in to … as '…'. Connect it in Settings, or give one of your
+sign-ins: …" means that the value names no sign-in of the caller to that
+service. Give one of the sign-ins that the line lists. When it lists none, or not the one you want, connect the
 account to the service in Settings, then add the row again. Nobody can give the
 sign-in of another person.
 
 A row whose key is the sign-in of another person is not on your board, and
 each action on it answers "Druks has no … with the id …".
 
-See [A row that holds a sign-in](writing-an-app.md#a-row-that-holds-a-sign-in).
+See [A row that holds a sign-in](manifest-files.md#a-row-that-holds-a-sign-in).
 
 ### A step fails at its sign-in
 
@@ -358,7 +359,7 @@ starts:
   asks for. Connect it again in Settings, so that the consent screen asks for
   them.
 
-See [The sign-in in a box](writing-an-app.md#the-sign-in-in-a-box).
+See [The sign-in in a box](manifest-files.md#the-sign-in-in-a-box).
 
 ### A watcher is not on the Schedules page
 
@@ -366,7 +367,7 @@ Druks runs a Watcher file only when something takes its event: the `saves` of a
 record, the `onEvent` of a workflow, or a Python subscriber. Else the log of
 the start has the line "Nothing takes the event … of the watcher …, so Druks
 does not run it." Name the event in a file or subscribe to it, then restart
-Druks. See [A Watcher file](writing-an-app.md#a-watcher-file).
+Druks. See [A Watcher file](manifest-files.md#a-watcher-file).
 
 ### A watcher polls nobody
 
@@ -374,7 +375,7 @@ A watcher on a service that people sign in to polls a sign-in only while a row
 holds it as the key of a record whose workflow takes the event. Its ticks show
 on the Schedules page with no run. Add a row with your sign-in to that record;
 the next tick polls it. A revoked sign-in is not polled: connect it again in
-Settings. See [A Watcher file](writing-an-app.md#a-watcher-file).
+Settings. See [A Watcher file](manifest-files.md#a-watcher-file).
 
 ## A run repeats or does not reflect new settings
 
@@ -398,7 +399,7 @@ names, so it reads the configuration of the install. The command finds
 `druks.toml` in the current folder, or the file that `DRUKS_CONFIG` names. Run
 it on the host of the install, in the folder of `druks.toml`, or set
 `DRUKS_CONFIG` to its path. A check without `--step` needs no install. See
-[Try one step](writing-an-app.md#try-one-step).
+[Try one step](manifest-files.md#try-one-step).
 
 ## An app does not load
 

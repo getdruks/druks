@@ -16,16 +16,15 @@ async def workflows() -> ui.Page:
     links = [
         ui.Link(
             f"Connect a {service.title} sign-in",
-            url=f"/api/oauth/{service.slug}/connect?next=/core/workflows",
+            url=f"/api/oauth/{service.slug}/connect?next=/workflows",
         )
         for service in signs_in
     ]
-    blocks = [*cards, *links] or [ui.EmptyState("No workflow outside an app runs on demand.")]
+    blocks = [*cards, *links] or [ui.EmptyState("No Workflow file runs on demand.")]
     return ui.Page(
         "Workflows",
         description=(
-            "Workflows that are not part of an app. Core, the built-in app of Druks, keeps "
-            "this page."
+            "Each Workflow file that runs on demand, with its latest run and a form that starts it."
         ),
         blocks=blocks,
     )

@@ -18,7 +18,7 @@ from druks.durable import Run
 from druks.exceptions import ObjectNotFound
 from druks.schedules.models import Schedule
 
-from . import actions, loader, schemas
+from . import actions, python_types, schemas
 
 
 async def get_home_page(app: type[App], manifest: schemas.App) -> ui.Page:
@@ -149,9 +149,8 @@ async def get_add_blocks(
     return [form, *links]
 
 
-# Quoted: actions imports this module through loader, so actions is half loaded here.
 async def get_form_field(
-    module, entry: "actions.BodyEntry", records: dict, services: dict
+    module, entry: actions.BodyEntry, records: dict, services: dict
 ) -> ui.Field:
     """The field of a form for ``entry``, a value of the body of an add, an edit or a
     start, which starts with the ``default`` of the entry. A link to a row is a select of
@@ -167,7 +166,7 @@ async def get_form_field(
         "help_text": entry.help or "",
         "is_required": entry.is_required,
     }
-    if getattr(declaration, "fields", []):
+    if declaration.fields:
         return await get_rows_field(module, entry, records, services, shared)
     if declaration.type in services:
         return await get_sign_in_field(services[declaration.type], shared, default or "")
@@ -196,7 +195,7 @@ async def get_form_field(
             return ui.CheckboxField(**{**shared, "is_required": False}, value=bool(default))
         case "time":
             # The file gives a time as text, and the body reads one with no offset as UTC.
-            python_type = loader.value_type(declaration, records) | None
+            python_type = python_types.value_type(declaration, records) | None
             time = pydantic.TypeAdapter(python_type).validate_python(default)
             return ui.DateTimeField(**shared, value=time)
         case "repository":
@@ -205,7 +204,7 @@ async def get_form_field(
 
 
 async def get_rows_field(
-    module, entry: "actions.BodyEntry", records: dict, services: dict, shared: dict
+    module, entry: actions.BodyEntry, records: dict, services: dict, shared: dict
 ) -> ui.RowsField:
     """A table of rows for ``entry``, a value with ``fields``, with a column for each of
     its fields, made as ``get_form_field`` makes a field, which starts empty. A value
@@ -228,34 +227,26 @@ async def get_rows_field(
         **shared,
         fields=columns,
         value=[row for row in rows or [] if row],
-        max_rows=declaration.max_items if declaration.many else 1,
+        max_rows=declaration.max_items,
         is_many=declaration.many,
     )
 
 
-def holds_rows_in_a_row(entries: list["actions.BodyEntry"]) -> bool:
+def holds_rows_in_a_row(entries: list[actions.BodyEntry]) -> bool:
     """Whether a value of ``entries`` holds a field with ``fields`` of its own. A form
     cannot give rows inside a row."""
-    return any(
-        field.fields for entry in entries for field in getattr(entry.declaration, "fields", [])
-    )
+    return any(field.fields for entry in entries for field in entry.declaration.fields)
 
 
 async def get_sign_in_field(service, shared: dict, value: str) -> ui.SelectField:
     """A select of the live sign-ins of the caller to ``service``, on the sign-in named
-    ``value``. A body takes the login or the email of a sign-in, so an option sends the
-    first of its names, and a sign-in with no name is no option. ``shared`` holds what
-    each field of the form takes."""
+    ``value``. A body takes the login of a sign-in, so a sign-in with no login is no
+    option. ``shared`` holds what each field of the form takes."""
     connections = await service.list_for_account(current_account_id.get())
     options = [
-        ui.Option(
-            f"{connection.names[0]} ({connection.names[1]})"
-            if len(connection.names) > 1
-            else connection.names[0],
-            value=connection.names[0],
-        )
+        ui.Option(connection.login, value=connection.login)
         for connection in connections
-        if connection.names
+        if connection.login
     ]
     if not options:
         shared = {
@@ -470,8 +461,10 @@ async def get_record_page(
     ``get_start_blocks`` say, and the page has Remove."""
     module = sys.modules[f"{app.package}.manifest"]
     model = getattr(module, record.name)
-    row = await model.get_for_account(row_id, current_account_id.get())
-    if not row:
+    row = await model.get_or_none(id=row_id)
+    # A SQL expression has no truth value.
+    # ast-grep-ignore: rule-2
+    if not row or (model.owner_id is not None and row.owner_id != current_account_id.get()):
         raise ObjectNotFound(record.name, {"id": row_id})
     records = {each.name: each for each in manifest.records}
     subjects = {workflow.record for workflow in manifest.workflows}
@@ -684,9 +677,13 @@ async def get_repeats_table(tool: str, row_id: int | None) -> list[ui.Table]:
     and an admin sees every repeat, with its owner. No table when there is none."""
     session = db_session()
     account = await session.get(Account, current_account_id.get())
-    schedules = await Schedule.list_for_tools(session, [tool], row_ids=[row_id] if row_id else None)
-    if not account.is_admin:
-        schedules = [schedule for schedule in schedules if schedule.account_id == account.id]
+    # The start of a workflow on a record takes the row as the argument "row_id".
+    schedules = [
+        schedule
+        for schedule in await Schedule.list_calling(session, tool)
+        if schedule.arguments.get("row_id") == row_id
+        and (account.is_admin or schedule.account_id == account.id)
+    ]
     if not schedules:
         return []
     states = await Schedule.list_enabled(schedules)

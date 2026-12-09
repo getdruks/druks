@@ -112,8 +112,9 @@ software-delivery behavior belong to the app, not to Druks.
 - **Evaluate Druks:** Complete the [quickstart](quickstart.md) on one machine.
 - **Understand recovery:** Read [concepts and guarantees](concepts.md).
 - **Build an app:** Start with [writing an app](writing-an-app.md).
+- **Write an app as one YAML file:** Read [manifest files](manifest-files.md).
 - **Check a manifest file:** Run
-  [`druks check manifest`](writing-an-app.md#check-a-manifest-file).
+  [`druks check manifest`](manifest-files.md#check-a-manifest-file).
 - **Give it screens:** Read the [Druks UI contract](druks-ui.md).
 - **Talk to an agent:** Open [Chat](chat.md).
 - **Run a production stack:** Follow the [deployment runbook](deployment.md).

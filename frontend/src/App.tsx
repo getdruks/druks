@@ -44,6 +44,7 @@ import { appHome, appLabel, appOwning, getAppUI, registeredApps } from './apps/r
 const ROUTER_BASE = import.meta.env.BASE_URL.replace(/\/$/, '')
 const SHELL_PAGES: Record<string, string> = {
   '/': 'Dashboard', '/events': 'Activity', '/usage': 'Usage', '/schedules': 'Schedules',
+  '/workflows': 'Workflows',
 }
 
 // Chat leads to Set up Druks until its steps are done.
@@ -367,9 +368,9 @@ function AppShell({
               Schedules
             </Link>
             <Link
-              href="/core/workflows"
+              href="/workflows"
               className="sidebar-link"
-              aria-current={location === '/core/workflows' ? 'page' : undefined}
+              aria-current={location === '/workflows' ? 'page' : undefined}
             >
               <Workflow size={17} aria-hidden="true" />
               Workflows
@@ -568,9 +569,9 @@ function AppShell({
           <Route path="/runs/:id">
             {(params) => <RunPage id={params.id} />}
           </Route>
-          {/* The SPA lists no builtin app, so the page of core that lists the Workflow
-              files has a route of its own. */}
-          <Route path="/core/workflows">
+          {/* The Workflow files belong to no app. Their page is a page of core, which the
+              SPA does not list, so it has a route of its own. */}
+          <Route path="/workflows">
             <AppPage app="core" page="workflows" />
           </Route>
           <Route path="/browser-sessions/:name/login">

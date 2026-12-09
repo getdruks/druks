@@ -513,7 +513,8 @@ function Rows({
   const rows = (field.isMany ? value : value ? [value] : []) as Record<string, unknown>[]
   const send = (next: Record<string, unknown>[]) =>
     onChange(field.name, field.isMany ? next : (next[0] ?? null))
-  const isFull = field.maxRows !== null && rows.length >= field.maxRows
+  const maxRows = field.isMany ? field.maxRows : 1
+  const isFull = maxRows !== null && rows.length >= maxRows
   return (
     <div className="dui-rows" role="group" {...group}>
       {rows.length > 0 && (

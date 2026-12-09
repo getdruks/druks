@@ -390,6 +390,8 @@ async def test_run_retry_forks_from_the_failed_step(druks_db, monkeypatch):
         {"function_id": 6, "function_name": f"{run.kind}.fetch", "error": RuntimeError("first")},
         {"function_id": 8, "function_name": f"{run.kind}.fetch", "error": RuntimeError("final")},
     ]
+    # DBOS gives each step the run that it started or waited for, and these did neither.
+    steps = [step | {"child_workflow_id": None} for step in steps]
     list_steps = mock.AsyncMock(return_value=steps)
     events = []
 

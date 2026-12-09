@@ -21,8 +21,7 @@ interface Props {
 }
 
 export function AgentCallPage({ workItemId, runId }: Props) {
-  // The call lives on its subject's timeline; its files come from the transcript
-  // routes of the app that declares its run, which the timeline names.
+  // The call lives on its subject's timeline.
   const query = useQuery({
     queryKey: ['agent-call', workItemId, runId],
     queryFn: async () => {
@@ -30,8 +29,8 @@ export function AgentCallPage({ workItemId, runId }: Props) {
       const run = subject.timeline.find((r) => r.agentCalls.some((c) => c.id === runId))
       const call = run?.agentCalls.find((c) => c.id === runId)
       if (!run || !call) throw new Error('agent call not found')
-      const files = await subjectApi.transcriptFiles(run.app, runId)
-      return { app: run.app, call, files, summary: subject.summary }
+      const files = await subjectApi.transcriptFiles(runId)
+      return { call, files, summary: subject.summary }
     },
   })
   useCanonicalPath(
@@ -55,11 +54,11 @@ function RunView({
   workItemId,
   runId,
 }: {
-  data: { app: string; call: AgentCallSummary; files: AgentCallFiles; summary: WorkItemSummary }
+  data: { call: AgentCallSummary; files: AgentCallFiles; summary: WorkItemSummary }
   workItemId: number
   runId: string
 }) {
-  const { app, call, files, summary } = data
+  const { call, files, summary } = data
   const statusGlyph =
     call.status === 'succeeded'
       ? '✓'
@@ -162,7 +161,7 @@ function RunView({
             </button>
           </div>
           <FilePane
-            url={activeName ? subjectApi.transcriptFile(app, call.id, activeName) : null}
+            url={activeName ? subjectApi.transcriptFile(call.id, activeName) : null}
             markdown={leftTab === 'artifact' && files.artifact?.kind === 'markdown'}
           />
         </section>
@@ -181,7 +180,7 @@ function RunView({
             )}
           </div>
           <RunTranscript
-            basePath={subjectApi.transcriptBase(app, runId)}
+            basePath={subjectApi.transcriptBase(runId)}
             stream="stdout"
             isLive={call.status === 'running'}
           />

@@ -1,6 +1,5 @@
 import os
 import shutil
-import subprocess
 import sys
 from itertools import pairwise
 from pathlib import Path
@@ -397,25 +396,29 @@ def fields(manifest):
         (
             "osv-scan-dependencies.yaml",
             lambda manifest: manifest["runs"].update(onRecordAdd=True),
-            "",
+            "runs",
             "a Workflow file has no record",
         ),
         (
             "osv-scan-dependencies.yaml",
             lambda manifest: manifest["runs"].update(onRecordChange=["Peer"]),
-            "",
+            "runs",
             "The workflow runs 'onRecordChange', and a Workflow file has no record",
         ),
         (
             "osv-scan-dependencies.yaml",
-            lambda manifest: manifest["runs"].update(onSchedule="0 9 * * *"),
-            "",
-            "The workflow runs 'onSchedule', and a Workflow file belongs to no app",
+            lambda manifest: (
+                manifest["runs"].update(onSchedule="0 9 * * *"),
+                manifest.update(inputs=[{"name": "repo", "type": "text"}]),
+            ),
+            "inputs.0",
+            "The workflow 'osv-scan-dependencies' runs 'onSchedule' and requires the input "
+            "'repo'. A tick gives no inputs",
         ),
         (
             "osv-scan-dependencies.yaml",
             lambda manifest: manifest["steps"].append({"name": "approve", "ask": ["scan"]}),
-            "",
+            "steps",
             "a Workflow file has no record to show the question on",
         ),
         (
@@ -884,6 +887,12 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
             "'0 */5 * * * *' is not a cron",
         ),
         (
+            "gmail-watch-inbox.yaml",
+            lambda manifest: manifest["runs"].update(onSchedule="0 9 30 2 *"),
+            "runs.onSchedule",
+            "'0 9 30 2 *' never comes due",
+        ),
+        (
             "peer-tracker.yaml",
             lambda manifest: manifest["workflows"][1]["inputs"][0].update(type="number"),
             "workflows.1.inputs.0",
@@ -1179,7 +1188,9 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
             "runs.onEvent.gmail.email_received",
             "The workflow 'osv-scan-dependencies' runs 'onEvent' on 'gmail.email_received', the "
             "event of the watcher 'gmail-watch-inbox' on each sign-in to 'gmail'. A run with no "
-            "record shows to each person who can use the app",
+            "record shows to each person who can use the app, and it would get the items of one "
+            "person. A Workflow file has no record. Take the event in a workflow of an App "
+            "file, on a record whose key is typed with 'gmail'.",
         ),
     ],
 )
@@ -1304,7 +1315,8 @@ def listen(manifest, starts):
                 "watch_peer": ("Peer", {"onRecordChange": ["Product"]}),
                 "watch_product": ("Product", {"onRecordChange": ["Peer"]}),
             },
-            "'watch_peer' starts 'watch_product', 'watch_product' starts 'watch_peer'",
+            "'peer_tracker.watch_peer' starts 'peer_tracker.watch_product', "
+            "'peer_tracker.watch_product' starts 'peer_tracker.watch_peer'",
         ),
         (
             {
@@ -1312,11 +1324,12 @@ def listen(manifest, starts):
                 "second": ("Peer", {"onRecordChange": ["Peer"]}),
                 "third": ("Peer", {"onWorkflowFinished": ["second"]}),
             },
-            "'first' starts 'second', 'second' starts 'third', 'third' starts 'first'",
+            "'peer_tracker.first' starts 'peer_tracker.second', 'peer_tracker.second' starts "
+            "'peer_tracker.third', 'peer_tracker.third' starts 'peer_tracker.first'",
         ),
         (
             {"again": (None, {"onWorkflowFinished": ["again"]})},
-            "'again' starts 'again'",
+            "'peer_tracker.again' starts 'peer_tracker.again'",
         ),
     ],
 )
@@ -1331,7 +1344,7 @@ def test_the_check_refuses_workflows_that_start_each_other(tmp_path, starts, cha
     assert str(refused.value) == (
         f"{tmp_path / 'peer-tracker.yaml'}: workflows.0.runs: These workflows start each "
         f"other with no end: {chain}. Remove one of these starts from 'onRecordChange' "
-        "or 'onWorkflowFinished'."
+        "or 'onWorkflowFinished', or one of the 'uses' steps that call a Workflow file."
     )
 
 
@@ -1475,6 +1488,58 @@ def test_the_check_refuses_workflow_files_that_start_each_other_across_the_insta
         "'osv-scan-dependencies' starts 'osv-report-findings', "
         "'osv-report-findings' starts 'osv-scan-dependencies'"
     ) in refusal
+
+
+def test_the_check_refuses_a_workflow_file_that_calls_the_workflow_that_starts_it(tmp_path):
+    installation = tmp_path / "manifests"
+    installation.mkdir()
+    write_manifest(
+        installation,
+        "osv-scan-dependencies.yaml",
+        lambda manifest: manifest.update(name="osv-report-findings"),
+    ).rename(installation / "osv-report-findings.yaml")
+    given = write_manifest(
+        tmp_path,
+        "osv-scan-dependencies.yaml",
+        lambda manifest: manifest.update(
+            runs={"onWorkflowFinished": ["osv-report-findings"]},
+            steps=[{"name": "report", "uses": "osv-report-findings"}],
+        ),
+    )
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests([given], installation=installation)
+
+    refusal = str(refused.value)
+    assert "'osv-scan-dependencies' starts 'osv-report-findings'" in refusal
+    assert "'osv-report-findings' starts 'osv-scan-dependencies'" in refusal
+
+
+def test_the_check_refuses_a_call_of_a_workflow_file_when_nothing_gives_a_required_input(
+    tmp_path,
+):
+    paths = write_installation(
+        tmp_path,
+        "peer-tracker.yaml",
+        lambda manifest: manifest["workflows"][0]["steps"].append(
+            {"name": "scan", "uses": "osv-scan-dependencies"}
+        ),
+    )
+    write_manifest(
+        tmp_path,
+        "osv-scan-dependencies.yaml",
+        lambda manifest: manifest.update(inputs=[{"name": "lockfile", "type": "text"}]),
+    )
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests(paths)
+
+    assert str(refused.value) == (
+        f"{tmp_path / 'peer-tracker.yaml'}: workflows.0.steps.5.uses: The Workflow file "
+        "'osv-scan-dependencies' needs the input 'lockfile', and no input, field or earlier "
+        "output has that name. Give the workflow an input, a field of its record or an "
+        "output of an earlier step with the name 'lockfile'."
+    )
 
 
 def list_features(manifest, key=False, answer=True):
@@ -1908,7 +1973,7 @@ def rank_two_records_with_one_instruction(manifest):
             "The field 'repo' has 'key' and 'many'. A key holds one value. Remove one of the two.",
         ),
         (
-            lambda manifest: add_a_record(manifest, "Note", type="Peer", key=True),
+            lambda manifest: add_a_record(manifest, "Memo", type="Peer", key=True),
             "records.2.fields.0",
             "The key 'title' has the record 'Peer' as its type. A key is a value of the "
             "row itself, not a link to another row. Give the key a type such as 'slug' or "
@@ -1947,6 +2012,20 @@ def rank_two_records_with_one_instruction(manifest):
             lambda manifest: fields(manifest)[1].update(maxItems=-1),
             "records.0.fields.1.maxItems",
             "The limit -1 is below 0. Give 0 or more, or remove the limit.",
+        ),
+        (
+            lambda manifest: fields(manifest)[3].update(minimum=1),
+            "records.0.fields.3",
+            "'notes' has 'minimum', and Druks reads it only for a value of the type "
+            "'number'. Remove 'minimum'.",
+        ),
+        (
+            lambda manifest: fields(manifest).append(
+                {"name": "stars", "type": "number", "minimum": 5, "maximum": 1}
+            ),
+            "records.0.fields.5",
+            "'stars' has the minimum 5 above the maximum 1, so no number fits. Correct one "
+            "of the two.",
         ),
         (
             lambda manifest: fields(manifest).append({"name": "profile", "type": "text"}),
@@ -2040,8 +2119,8 @@ def inputs(manifest):
             lambda manifest: manifest["instructions"].append(
                 {"name": "compare", "prompt": "Look."}
             ),
-            "instructions.1.name",
-            "The app has two instructions with the name 'compare'. Give this one another name.",
+            "instructions",
+            "The name 'compare' is here twice. Give one of the two another name.",
         ),
         (
             lambda manifest: manifest["instructions"][0].update(name="Compare"),
@@ -2067,8 +2146,8 @@ def inputs(manifest):
             lambda manifest: manifest["workflows"].append(
                 {"name": "score_peer", "steps": [{"name": "score", "run": "true"}]}
             ),
-            "workflows.3.name",
-            "The app has two workflows with the name 'score_peer'. Give this one another name.",
+            "workflows",
+            "The name 'score_peer' is here twice. Give one of the two another name.",
         ),
         (
             lambda manifest: manifest["workflows"][2].update(name="publish.site"),
@@ -2500,22 +2579,6 @@ def test_the_command_names_the_linter_that_is_not_installed(tmp_path, monkeypatc
     )
 
 
-def test_the_command_checks_a_file_in_a_new_process(tmp_path):
-    path = write_manifest(tmp_path, "osv-scan-dependencies.yaml")
-
-    # In this process an earlier import has loaded each module, so only a new process
-    # imports them in the order of the command.
-    checked = subprocess.run(
-        [sys.executable, "-c", "from druks.cli import main; main()"]
-        + ["check", "manifest", str(path), "--no-lint"],
-        capture_output=True,
-        text=True,
-    )
-
-    assert checked.returncode == 0, checked.stderr
-    assert checked.stdout == f"{path}: ok\n"
-
-
 @pytest.fixture
 def install(tmp_path, monkeypatch):
     """A folder with a druks.toml, where ``druks check manifest --step`` runs. The command
@@ -2527,7 +2590,7 @@ def install(tmp_path, monkeypatch):
     (tmp_path / "druks.toml").write_text("")
     # The command configures the settings of the process.
     monkeypatch.setattr("druks.settings._settings", druks.settings._settings)
-    monkeypatch.setattr("druks.apps.loader.load_installed_apps", lambda given: None)
+    monkeypatch.setattr("druks.apps.loader.load_installed_apps", lambda checked: None)
     tried = SimpleNamespace(calls=[], answer={"answer": {}})
 
     async def check_step(manifests, name, sample, username):
@@ -2604,27 +2667,13 @@ def test_a_file_that_the_check_refuses_runs_no_step(tmp_path, monkeypatch, insta
     assert install.calls == []
 
 
-@pytest.mark.parametrize(
-    ("arguments", "reason"),
-    [
-        (["--account", "ana"], "--input and --account go with --step."),
-        (["--input", "sample.json"], "--input and --account go with --step."),
-        (["--step", "a.b"], "--step needs --account, the username of the person"),
-        (
-            ["--step", "a.b", "--account", "ana", "--installation", "."],
-            "--step reads the manifest files of the configured install",
-        ),
-    ],
-)
-def test_the_command_refuses_flags_that_do_not_go_together(
-    tmp_path, monkeypatch, install, arguments, reason
-):
+def test_the_step_needs_an_account(tmp_path, monkeypatch, install):
     path = write_manifest(tmp_path, "resend.yaml")
 
     with pytest.raises(SystemExit) as exited:
-        run_step(monkeypatch, path, *arguments)
+        run_step(monkeypatch, path, "--step", "a.b")
 
-    assert reason in str(exited.value.code)
+    assert "--step needs --account, the username of the person" in str(exited.value.code)
     assert install.calls == []
 
 

@@ -2,8 +2,8 @@
 vault row that it polls: each sign-in of the service that something listens to, or the
 card of a service that people do not sign in to. A run reads the position of its vault
 row in ``<kind>.watcher.read``, runs the script of the file as a process on the app
-server in ``<kind>.watcher.run``, and saves the new position and publishes the event of
-each new item in ``<kind>.watcher.save``."""
+server in ``<kind>.watcher.run``, and saves the new position in
+``<kind>.watcher.save``. Its body then publishes the event of each new item."""
 
 import asyncio
 import contextlib
@@ -12,7 +12,7 @@ import os
 import signal
 import tempfile
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any, Self
 
 from blinker import signal as event_signal
@@ -71,8 +71,9 @@ class WatchedSignIn(Subject):
 
     @classmethod
     def from_row(cls, service: type[Service], row: VaultSecret) -> Self:
-        names = Connection(service, row).names
-        return cls(id=row.id, owner_id=row.account_id, login=names[0] if names else row.id)
+        return cls(
+            id=row.id, owner_id=row.account_id, login=Connection(service, row).login or row.id
+        )
 
 
 class WatchedCard(Subject):
@@ -87,48 +88,41 @@ def is_taken(name: str) -> bool:
     return any(event_signal(name).receivers_for(name))
 
 
-def has_subscriber(name: str) -> bool:
-    """Whether a Python subscriber takes the event ``name``. The loader connects
-    ``steps.start_on_event`` for each record and each workflow of a file."""
-    return any(
-        receiver is not steps.start_on_event for receiver in event_signal(name).receivers_for(name)
-    )
-
-
 def declare_body(manifest: schemas.Watcher, service: type[Service]) -> dict[str, Callable]:
     """The ``dispatch``, the body and the ``@step`` methods of the ``Workflow`` class of
     the Watcher file ``manifest``, which polls ``service``."""
     is_sign_in = service.Authentication.has_sign_in()
     failure = f"The watcher '{manifest.name}'"
 
-    async def tick(self: Workflow) -> dict:
-        """Start one run for each vault row that the watcher polls, as the owner of the
-        row, or one run on the card as the default account. A start in the step of the
-        tick is in its transaction, so a replay of the tick starts nothing again."""
-        started = []
+    async def tick(self: Workflow) -> list[dict]:
+        """The sign-ins that the watcher polls, each as the fields of its
+        ``WatchedSignIn``. It starts nothing: ``dispatch`` starts each run in its body."""
         async with step_session() as session:
-            if is_sign_in:
-                subjects = [
-                    (WatchedSignIn.from_row(service, row), row.account_id)
-                    for row in await list_polled(session, manifest, service)
-                ]
-            else:
-                subjects = [(WatchedCard(id=service.slug), None)]
-            for subject, account_id in subjects:
-                # One refused account does not stop the other starts.
-                try:
-                    run_id = await self.start(subject=subject, account_id=account_id)
-                except PermissionDenied as error:
-                    logger.info("The tick of %s did not start a run: %s", self.kind, error)
-                    continue
-                started.append({"run": run_id})
-        return {"started": started}
+            return [
+                asdict(WatchedSignIn.from_row(service, row))
+                for row in await list_polled(session, manifest, service)
+            ]
 
     async def dispatch(cls: type[Workflow]) -> None:
-        # A tick has no run, so the step runs on a bare instance, which holds nothing.
-        result = await getattr(cls(), "watcher.tick")()
+        """Start one run for each sign-in that the watcher polls, as its owner, or one run
+        on the card as the default account. DBOS records each start as a child of the
+        tick, so a replay of the tick starts nothing again."""
+        subjects = [WatchedCard(id=service.slug)]
+        if is_sign_in:
+            # A tick has no run, so the step runs on a bare instance, which holds nothing.
+            polled = await getattr(cls(), "watcher.tick")()
+            subjects = [WatchedSignIn(**sign_in) for sign_in in polled]
+        started = []
+        for subject in subjects:
+            # One refused account does not stop the other starts.
+            try:
+                run_id = await cls.start(subject=subject, account_id=subject.owner_id)
+            except PermissionDenied as error:
+                logger.info("The tick of %s did not start a run: %s", cls.kind, error)
+                continue
+            started.append({"run": run_id})
         await DBOS.set_event_async(
-            "tick", result, serialization_type=WorkflowSerializationFormat.PORTABLE
+            "tick", {"started": started}, serialization_type=WorkflowSerializationFormat.PORTABLE
         )
 
     async def read(self: Workflow) -> dict:
@@ -166,10 +160,10 @@ def declare_body(manifest: schemas.Watcher, service: type[Service]) -> dict[str,
         )
         return read_answer(stdout, manifest, failure=failure)
 
-    async def save(self: Workflow, read: dict, answer: dict) -> int:
-        """Save the position of ``answer`` over the position that ``read`` read, and
-        publish its events. A run writes nothing and publishes nothing when another run
-        wrote the position after the read. Return how many events it published."""
+    async def save(self: Workflow, read: dict, answer: dict) -> bool:
+        """Save the position of ``answer`` over the position that ``read`` read. A run
+        writes nothing when another run wrote the position after the read. Return whether
+        the position is the one that this run wrote."""
         key = {"name": manifest.name, "secret_id": read["secret_id"]}
         written = {"position": answer["position"], "run_id": self.workflow_id}
         async with step_session() as session:
@@ -187,23 +181,34 @@ def declare_body(manifest: schemas.Watcher, service: type[Service]) -> dict[str,
                 statement = (
                     insert(WatcherPosition).values(**key, **written).on_conflict_do_nothing()
                 )
-            if not (await session.execute(statement.returning(WatcherPosition.name))).first():
-                logger.info(
-                    "%s: another run wrote the position of %s since this run read it, so "
-                    "this run saves nothing and publishes nothing.",
-                    failure,
-                    read["secret_id"],
-                )
-                return 0
-            sign_in = {"sign_in": read["secret_id"]} if is_sign_in else {}
-            for item in answer["events"]:
-                await signals.publish(manifest.emits.name, **item, **sign_in)
-        return len(answer["events"])
+            if (await session.execute(statement.returning(WatcherPosition.name))).first():
+                return True
+            # A step that runs again after its commit finds the position that it wrote.
+            saved = await session.get(WatcherPosition, (manifest.name, read["secret_id"]))
+        # The position goes with its vault row, so a sign-in that is gone has none.
+        return bool(saved) and saved.run_id == self.workflow_id
 
     async def run_multistep(self: Workflow) -> int:
-        position = await getattr(self, "watcher.read")()
-        answer = await getattr(self, "watcher.run")(position["secret_id"], position["position"])
-        return await getattr(self, "watcher.save")(position, answer)
+        """Poll once, and return how many events the run published. The body publishes
+        after the position is saved, so a workflow that an event starts is a child of the
+        run, and a replay starts none again. A subscriber that fails then fails the run
+        with the position moved, and a retry of the run publishes the events again."""
+        read = await getattr(self, "watcher.read")()
+        answer = await getattr(self, "watcher.run")(read["secret_id"], read["position"])
+        if not await getattr(self, "watcher.save")(read, answer):
+            logger.info(
+                "%s: another run wrote the position of %s since this run read it, so "
+                "this run saves nothing and publishes nothing.",
+                failure,
+                read["secret_id"],
+            )
+            return 0
+        sign_in = {"sign_in": read["secret_id"]} if is_sign_in else {}
+        for item in answer["events"]:
+            # A subscriber reads the session of the publish, as in a delivery.
+            async with step_session():
+                await signals.publish(manifest.emits.name, **item, **sign_in)
+        return len(answer["events"])
 
     # A step is the attribute ``watcher.<name>``, so this name is the name of no step.
     return {
@@ -229,17 +234,14 @@ async def list_polled(
     session: AsyncSession, manifest: schemas.Watcher, service: type[Service]
 ) -> list[VaultSecret]:
     """The live sign-ins of ``service`` that the watcher ``manifest`` polls, in the order
-    of their creation. With a Python subscriber of its event, it polls each one. Else it
-    polls each one that a row holds as the key of a record whose workflow takes the event
-    in ``onEvent``."""
+    of their creation: each one that a row holds as the key of a record whose workflow
+    takes the event in ``onEvent``."""
     rows = [
         row
         for row in await VaultSecret.list_connections(session, Audience.service(service.slug))
         # The grant of the service itself belongs to nobody.
         if row.account_id
     ]
-    if has_subscriber(manifest.emits.name):
-        return rows
     held = set()
     for listener in registry.iter_workflows():
         workflow = vars(listener).get("manifest")

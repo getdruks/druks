@@ -1,17 +1,24 @@
 """How a run of a workflow of a manifest file goes through its steps. The first checkpoint
 of a run, ``<kind>.run.values``, reads the values that each step reads as ``workflow``,
 so a replay reads the same values. A run with a repository then reads the commit that it
-works at in ``<kind>.run.repository``, as ``pin_repository`` says. Each step is one
-checkpoint of the run, named ``<kind>.step.<name>``, so a replay does not run a finished
-step again, and a step that the run skipped stays skipped. An ``instruction`` step, and
-a ``uses`` step on a Step file with a ``prompt``, is three: ``<kind>.step.<name>.read``,
+works at in ``<kind>.run.repository``, as ``pin_repository`` says. A step is two
+checkpoints of the run: ``<kind>.step.<name>``, which fills its values and runs its
+script, and ``<kind>.step.<name>.write``, which saves the answer. So a replay does not
+run a finished step again, a write that runs again saves the answer that the script
+gave, and a step that the run skipped stays skipped. An ``instruction`` step, and a
+``uses`` step on a Step file with a ``prompt``, is three: ``<kind>.step.<name>.read``,
 the call ``<kind>.step.<name>``, and ``<kind>.step.<name>.write``. An ``ask`` step is
 the one checkpoint ``<kind>.step.<name>.read``, and then the run waits on the gate
-``ask``."""
+``ask``. A ``uses`` step on a Workflow file is two: ``<kind>.step.<name>.read``, which
+lists the start of the workflow of that file, and ``<kind>.step.<name>.write``, which
+saves its outputs. Between them the body starts that workflow and waits for it.
+
+No checkpoint starts a run. A checkpoint lists what its work starts, as
+``get_listed_start`` says, and the body starts it, as ``start_listed`` says."""
 
 import logging
 import sys
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType
@@ -19,7 +26,7 @@ from zoneinfo import ZoneInfo
 
 import jinja2
 import pydantic
-from dbos import DBOS, WorkflowSerializationFormat
+from dbos import DBOS, StepOptions, WorkflowSerializationFormat
 from dbos import error as dbos_error
 from fastapi import HTTPException
 from githubkit.exception import RequestError, RequestFailed
@@ -49,9 +56,9 @@ from druks.services.exceptions import ServiceDisabledError
 from druks.workflows import AskReply, Workflow, step
 from druks.workspaces import RepoWorkspace
 
-from . import actions, loader, schemas
+from . import actions, python_types, schemas
 from .check import DROPPED_EVENTS, is_cron
-from .exceptions import StepCheckError
+from .exceptions import NotStarted, StepCheckError
 
 logger = logging.getLogger(__name__)
 
@@ -85,7 +92,7 @@ class PinnedWorkspace(RepoWorkspace):
 
     @property
     def ref(self) -> None:
-        return None
+        return
 
     @property
     def commit(self) -> str:
@@ -153,13 +160,14 @@ def declare_steps(
     workflows: list[schemas.AppWorkflow],
     instructions: dict[str, schemas.Instruction],
     step_files: dict[str, schemas.Step],
+    workflow_files: dict[str, schemas.Workflow],
     givers: list[schemas.Entry],
 ) -> dict[str, Callable]:
     """The body of the ``Workflow`` class of ``workflow`` and the ``@step`` methods of
     its steps, as attributes of the class. ``workflows`` are those of the file, and a
-    change of the row starts them. ``instructions`` are those of the file, by name, and
-    ``step_files`` are the Step files of the installation, by name. ``givers`` give the
-    type of an output with only a name.
+    change of the row starts them. ``instructions`` are those of the file, by name.
+    ``step_files`` and ``workflow_files`` are the Step files and the Workflow files of
+    the installation, by name. ``givers`` give the type of an output with only a name.
 
     The body first reads the values of the run, in one checkpoint. They are the inputs
     of the start and the two times that Druks gives. ``started_at`` is when the run first
@@ -184,13 +192,14 @@ def declare_steps(
     feed line with the name of the step, and the run has no answer of that step.
 
     A workflow with a record and a cron in ``onSchedule`` also gets the step
-    ``schedule.tick`` and its ``dispatch``, as ``start_on_schedule`` and ``run_tick``
+    ``schedule.tick`` and its ``dispatch``, as ``list_tick_starts`` and ``run_tick``
     say. A workflow with a record and a ``time`` field in ``onSchedule`` gets the step
-    ``schedule.time`` instead, which its timer runs, as ``start_at_time`` says.
+    ``schedule.time`` instead, which its timer runs, as ``list_timer_starts`` says.
 
-    The first checkpoint and each step that changed the row start each run that the
-    change starts, as ``start_on_change`` says. The body then records one feed line for
-    each workflow that did not start, and the run goes on.
+    The first checkpoint and each step that changed the row list each run that the
+    change starts, as ``list_change_starts`` says. The body then starts each one, as
+    ``start_listed`` says, and records one feed line for each workflow that did not
+    start, and the run goes on.
 
     At an ``ask`` step, the run waits for a person, with the controls ``continue`` and
     ``stop``. The ask holds what ``get_asked`` gives for the values that the step names.
@@ -201,8 +210,9 @@ def declare_steps(
     that the step names is empty.
 
     When a workflow names the workflow in ``onWorkflowFinished``, the body ends with the
-    step ``run.listeners``, as ``start_on_finish`` says, and records one feed line for
-    each workflow that did not start. A run that a person stopped skips it.
+    step ``run.listeners``, as ``list_finish_starts`` says. The body then starts each run
+    that the step lists, and records one feed line for each workflow that did not start.
+    A run that a person stopped skips both.
 
     The body returns the outputs of the workflow that the run wrote."""
     record = records[workflow.record] if workflow.record else None
@@ -254,7 +264,7 @@ def declare_steps(
         given = self.input.model_dump(exclude_none=True)
         zone = ZoneInfo(self.account.local_timezone)
         fields = {}
-        not_started = []
+        starts = []
         async with step_session() as session:
             run = await session.get(Run, self.workflow_id)
             # The check refuses each circle of the files, so only a long chain, or the
@@ -296,10 +306,10 @@ def declare_steps(
                             fields=fields,
                             failure=f"The inputs of the workflow '{self.kind}'",
                         )
-                        not_started = await start_on_change(
-                            self, session, module, workflows, records, changed
+                        starts = await list_change_starts(
+                            session, module, workflows, records, changed, own=self.kind
                         )
-        return {"values": values, "written": list(fields), "not_started": not_started}
+        return {"values": values, "written": list(fields), "starts": starts}
 
     # The run's own repository: a field of its record, or else an input. A list of
     # repositories is data for the steps, and gives no checkout.
@@ -327,57 +337,54 @@ def declare_steps(
 
     # A step is the attribute ``step.<name>``, so this name is the name of no step.
     attributes = {"run.values": step(read_values)}
-    # What ``try_step`` runs of each step, and the values that a run has before it, by
-    # the name of the step.
+    # What the body runs of each step that asks nobody, by the name of the step.
+    runs = {}
+    # What ``try_step`` runs of each step, the part that holds its script, and the values
+    # that a run has before it, by the name of the step.
     trials = {}
     known = schemas.FACTS | {entry.name for entry in workflow.inputs}
     if repository_field or repository_input:
         attributes["run.repository"] = step(pin_repository, retries=4)
     for workflow_step in workflow.steps:
-        methods, shape, answer = declare_step(
+        instruction = instructions.get(workflow_step.instruction)
+        # The one read of ``uses``: each other place takes the Step file or the Workflow
+        # file from here.
+        step_file = step_files.get(workflow_step.uses)
+        workflow_file = workflow_files.get(workflow_step.uses)
+        holder = step_file or workflow_step
+        outputs = [
+            *workflow_step.outputs,
+            *(instruction.outputs if instruction else []),
+            *(step_file.outputs if step_file else []),
+            *(workflow_file.outputs if workflow_file else []),
+        ]
+        methods, runs[workflow_step.name], shape, try_answer = declare_step(
             workflow_step,
             record=record,
             columns=columns,
             records=records,
             workflows=workflows,
-            instruction=instructions.get(workflow_step.instruction),
-            step_file=step_files.get(workflow_step.uses),
+            instruction=instruction,
+            step_file=step_file,
+            workflow_file=workflow_file,
+            holder=holder,
+            outputs=outputs,
             givers=givers,
         )
         # Workflow makes each @step of the class a checkpoint named after its attribute.
         # A name with a dot is no Python name, so it never hides a method of Workflow.
         attributes |= {name: step(method) for name, method in methods.items()}
-        trials[workflow_step.name] = (shape, answer, set(known))
-        instruction = instructions.get(workflow_step.instruction)
-        step_file = step_files.get(workflow_step.uses)
-        known |= {
-            output.name
-            for output in [
-                *workflow_step.outputs,
-                *(instruction.outputs if instruction else []),
-                *(step_file.outputs if step_file else []),
-            ]
-        }
+        trials[workflow_step.name] = (shape, try_answer, holder, set(known))
+        known |= {output.name for output in outputs}
         if workflow_step.ask:
             known.add("answers")
-
-    def get_instruction(
-        self: Workflow, workflow_step: schemas.WorkflowStep
-    ) -> druks.workflows.Instruction:
-        # The instruction of a Step file has the name of the file. A Workflow file has no
-        # app, and its name is its kind.
-        step_file = step_files.get(workflow_step.uses)
-        return registry.get_instruction(
-            step_file.name if step_file else f"{self.app or self.kind}.{workflow_step.instruction}"
-        )
 
     async def run_multistep(self: Workflow, **inputs) -> dict:
         read = await getattr(self, "run.values")()
         values = read["values"]
         if read["written"]:
             await self.announce("fields.written", summary=f"inputs: {', '.join(read['written'])}")
-        for line in read["not_started"]:
-            await self.announce("workflow.not_started", summary=line)
+        await start_from_run(self, read["starts"])
         if repository_field or repository_input:
             try:
                 pin = await getattr(self, "run.repository")(values)
@@ -394,12 +401,9 @@ def declare_steps(
         written = {}
         is_stopped = False
         for workflow_step in workflow.steps:
-            attribute = f"step.{workflow_step.name}"
-            step_file = step_files.get(workflow_step.uses)
-            secrets = (step_file or workflow_step).secrets
             if workflow_step.ask:
                 result = None
-                given = await getattr(self, f"{attribute}.read")(values)
+                given = await getattr(self, f"step.{workflow_step.name}.read")(values)
                 if given:
                     questions, blocks = get_asked(
                         asked[workflow_step.name],
@@ -433,23 +437,9 @@ def declare_steps(
                     answers = [
                         reply.answers.get(str(position), "") for position in range(len(questions))
                     ]
-                    result = {
-                        "answer": {"answers": answers},
-                        "written": [],
-                        "not_started": [],
-                    }
-            elif workflow_step.instruction or (step_file and step_file.prompt):
-                result = None
-                given = await getattr(self, f"{attribute}.read")(values)
-                if given:
-                    agent_answer = await get_instruction(self, workflow_step)(
-                        step=workflow_step.name,
-                        secrets=get_box_secrets(secrets, record, given),
-                        **given,
-                    )
-                    result = await getattr(self, f"{attribute}.write")(given, agent_answer)
+                    result = {"answer": {"answers": answers}, "written": [], "starts": []}
             else:
-                result = await getattr(self, attribute)(values)
+                result = await runs[workflow_step.name](self, values)
             if result:
                 values |= result["answer"]
                 written |= result["answer"]
@@ -458,8 +448,7 @@ def declare_steps(
                         "fields.written",
                         summary=f"{workflow_step.name}: {', '.join(result['written'])}",
                     )
-                for line in result["not_started"]:
-                    await self.announce("workflow.not_started", summary=line)
+                await start_from_run(self, result["starts"])
             else:
                 await self.announce("step.skipped", summary=workflow_step.name)
         outputs = {
@@ -469,8 +458,7 @@ def declare_steps(
         }
         # A person who stops the run says "do not go on", so the stop starts nothing.
         if not is_stopped and list_finish_listeners(type(self)):
-            for line in await getattr(self, "run.listeners")(held | outputs):
-                await self.announce("workflow.not_started", summary=line)
+            await start_from_run(self, await getattr(self, "run.listeners")(held | outputs))
         return outputs
 
     async def try_step(self: Workflow, name: str, sample: dict) -> dict:
@@ -486,7 +474,7 @@ def declare_steps(
         step. No agent is called. A sample with a name that the step cannot read raises
         ``StepCheckError``. The step is no ``ask`` step."""
         workflow_step = next(entry for entry in workflow.steps if entry.name == name)
-        shape, answer, before = trials[name]
+        shape, try_answer, holder, before = trials[name]
         if type(sample) is not dict or not all(
             type(sample.get(part, {})) is dict for part in ("record", "workflow")
         ):
@@ -525,8 +513,6 @@ def declare_steps(
         }
         values |= read_field_inputs(row, given_values)[0]
         values |= given_values
-        step_file = step_files.get(workflow_step.uses)
-        holder = step_file or workflow_step
         if holder.run and (repository_field or repository_input):
             pin = await get_pin(
                 row.get(repository_field.name)
@@ -539,35 +525,24 @@ def declare_steps(
         given = await shape(self, {"record": row if record else None, "workflow": values})
         if not given:
             return {"skipped": workflow_step.needs}
-        if workflow_step.instruction or (step_file and step_file.prompt):
-            instruction = get_instruction(self, workflow_step)
-            context = await self.get_prompt_context(**given)
-            template = await instruction.get_prompt_template(context)
-            return {
-                "prompt": await template.render_async(**context, workspace=NoBox()),
-                "outputs": instruction.contract.model_json_schema(),
-            }
-        answers = {}
-        for checked in await answer(self, given):
-            answers |= checked.model_dump(mode="json", exclude_unset=True)
-        return {"answer": answers}
+        return await try_answer(self, given)
 
     attributes["run_multistep"] = run_multistep
     attributes["try_step"] = try_step
-    # The run ends its body with this step, and only a run that finishes gets there.
+    # The run ends its body after this step, and only a run that finishes gets there.
     # Its own work is done, so a failure that passes gets more attempts.
-    attributes["run.listeners"] = step(start_on_finish, retries=4)
+    attributes["run.listeners"] = step(list_finish_starts, retries=4)
     if workflow.record and workflow.runs.on_schedule:
         if is_cron(workflow.runs.on_schedule):
             attributes["schedule.tick"] = step(
-                lambda self: start_on_schedule(self, workflow, records)
+                lambda self: list_tick_starts(self, workflow, records)
             )
             attributes["dispatch"] = classmethod(run_tick)
         else:
             # A timer starts its run once, so a failure that passes gets more attempts.
             attributes["schedule.time"] = step(
-                lambda self, row_id, time, account_id: start_at_time(
-                    self, workflow, records, row_id=row_id, time=time, account_id=account_id
+                lambda self, row_id, time, account_id: list_timer_starts(
+                    self, workflow, row_id=row_id, time=time, account_id=account_id
                 ),
                 retries=4,
             )
@@ -583,24 +558,30 @@ def declare_step(
     workflows: list[schemas.AppWorkflow],
     instruction: schemas.Instruction | None,
     step_file: schemas.Step | None,
+    workflow_file: schemas.Workflow | None,
+    holder: schemas.Step | schemas.WorkflowStep,
+    outputs: list[schemas.Output],
     givers: list[schemas.Entry],
-) -> tuple[dict[str, Callable], Callable, Callable]:
+) -> tuple[dict[str, Callable], Callable | None, Callable, Callable | None]:
     """The methods that run ``workflow_step``, by the name of their attribute. Each one
     becomes a ``@step``, so it returns plain JSON, because DBOS keeps a step result with
-    pickle.
+    pickle. ``holder`` is the part that holds the ``run``, the ``prompt`` and the
+    ``secrets`` of the step: ``step_file``, or else the step itself. ``outputs`` are the
+    outputs of the step, of its instruction and of its Step file or its Workflow file.
 
     A step first reads ``{"record": ..., "workflow": ...}``: the row of the run and the
     values of the run. It does nothing else, and answers None, when a value that
-    ``needs`` names is empty: no value, an empty text, an empty list or false. A need
-    names a value of the run, or else, when the run has none, a field of the record,
-    also through one link, such as ``product.profile``.
+    ``needs`` names is empty, as ``actions.is_empty_need`` says. A need names a value of
+    the run, or else, when the run has none, a field of the record, also through one
+    link, such as ``product.profile``.
 
-    A step with ``run``, and a step with only ``value`` outputs, is the one method
-    ``step.<name>``. Druks fills each output that has a ``value`` before a box starts.
-    An empty value fills nothing, as an output that a script leaves out. A step with
-    ``run`` then runs its script in a box of its own. The script reads what the step
-    read as JSON on stdin, and prints one JSON object with the outputs that have no
-    ``value``.
+    A step with ``run``, and a step with only ``value`` outputs, is two methods.
+    ``step.<name>`` fills each output that has a ``value`` before a box starts. An empty
+    value fills nothing, as an output that a script leaves out. A step with ``run`` then
+    runs its script in a box of its own. The script reads what the step read as JSON on
+    stdin, and prints one JSON object with the outputs that have no ``value``.
+    ``step.<name>.write`` takes the answers and saves them. So a write that runs again
+    saves the answer that the script gave, and runs no script.
 
     A step with ``instruction``, the instruction of the file that it names, is two
     methods, and the body calls the instruction between them. ``step.<name>.read``
@@ -620,60 +601,64 @@ def declare_step(
     input then takes its ``default``, and an input that is required fails the run. So
     does a value that does not fit its input.
 
+    A step with ``uses`` can also name ``workflow_file``, a Workflow file. It is two
+    methods, and the body starts the workflow of the file between them, as a run of its
+    own for the account of the caller, and waits for it. ``step.<name>.read`` shapes the
+    inputs of the file as those of a Step file, and returns the start, as
+    ``get_listed_start`` gives it, after ``check_listed``. ``step.<name>.write`` takes
+    the outputs that the run of the file returned. The step fails the run when the
+    workflow of the file does not start, fails or is stopped.
+
     Druks checks the values and the answer against the outputs, and writes each one
     named like one of ``columns`` to that field of the row. An answer named like a
     ``many`` field of ``record`` that lists a record saves the rows of that field, as
     ``save_rows`` says. A step that ran answers its outputs as ``answer``, what the feed
-    line of the step names as ``written``, and what ``start_on_change`` gives for its
-    change of the row as ``not_started``.
+    line of the step names as ``written``, and what ``list_change_starts`` gives for its
+    change of the row as ``starts``.
 
-    Beside the methods, ``declare_step`` returns the two parts of a step that
-    ``try_step`` runs on a sample. ``shape(given)`` is what ``read`` does after it reads
-    the row: it answers None for a step that ``needs`` skip, and what the step reads
-    otherwise. ``answer(given)`` fills the outputs, runs the script of a ``run`` step,
-    and returns the answers that fit the outputs, which ``write`` saves in a run."""
+    Beside the methods, ``declare_step`` returns three functions. ``run(values)`` is
+    what the body does for the step: it calls the methods, and the instruction between
+    them, and answers what ``write`` answers, or None for a step that ``needs`` skip.
+    ``shape(given)`` is what ``read`` does after it reads the row: it answers None for a
+    step that ``needs`` skip, and what the step reads otherwise. ``try_answer(given)`` is
+    what ``try_step`` gives for a step that ``shape`` did not skip. An ``ask`` step has
+    no ``run`` and no ``try_answer``: the body asks the person itself."""
+    attribute = f"step.{workflow_step.name}"
     templates = {}
     filled_types = {}
     printed_types = {}
-    holder = step_file or workflow_step
-    if step_file:
-        inputs_model = loader.create_model(
+    # The file that ``uses`` names. The step gives it its inputs.
+    used = step_file or workflow_file
+    if used:
+        inputs_model = python_types.create_model(
             f"{workflow_step.name}_inputs",
             {
                 entry.name: (
-                    (loader.value_type(entry, {}), ...)
+                    (python_types.value_type(entry, {}), ...)
                     if entry.is_required and "default" not in entry.model_fields_set
-                    else (loader.value_type(entry, {}) | None, entry.default)
+                    else (python_types.value_type(entry, {}) | None, entry.default)
                 )
-                for entry in step_file.inputs
+                for entry in used.inputs
             },
-            loader.ManifestInput,
+            python_types.ManifestInput,
         )
-    for output in [
-        *workflow_step.outputs,
-        *(instruction.outputs if instruction else []),
-        *(step_file.outputs if step_file else []),
-    ]:
+    for output in outputs:
         declaration = schemas.find_declaration(output, givers)
-        python_type = loader.value_type(declaration, records)
+        python_type = python_types.value_type(declaration, records)
         typed = (python_type | None, None) if output.optional else (python_type, ...)
         if output.value:
             templates[output.name] = (
                 output.value,
-                bool(
-                    declaration.many
-                    or getattr(declaration, "fields", [])
-                    or declaration.type in TYPED
-                ),
+                bool(declaration.many or declaration.fields or declaration.type in TYPED),
             )
             filled_types[output.name] = typed
         else:
             printed_types[output.name] = typed
-    filled_model = loader.create_model(
-        f"{workflow_step.name}_values", filled_types, loader.ManifestOutput
+    filled_model = python_types.create_model(
+        f"{workflow_step.name}_values", filled_types, python_types.ManifestOutput
     )
-    printed_model = loader.create_model(
-        f"{workflow_step.name}_answer", printed_types, loader.ManifestOutput
+    printed_model = python_types.create_model(
+        f"{workflow_step.name}_answer", printed_types, python_types.ManifestOutput
     )
     column_names = {field.name for field in columns}
     link_names = {field.name for field in columns if field.type in records}
@@ -701,18 +686,15 @@ def declare_step(
 
     async def shape(self: Workflow, given: dict) -> dict | None:
         for need in workflow_step.needs:
-            value = read_value(need, given, link_names)
-            # The number 0 is a value, and False is not. Each run has the facts that Druks
-            # gives, so a need that names one is never empty.
-            if (
-                need.split(".")[0] not in schemas.FACTS
-                and not value
-                and type(value) not in (int, float)
+            # Each run has the facts that Druks gives, so a need that names one is never
+            # empty.
+            if need.split(".")[0] not in schemas.FACTS and actions.is_empty_need(
+                read_value(need, given, link_names)
             ):
-                return None
-        if step_file:
+                return
+        if used:
             inputs = {
-                entry.name: read_value(entry.name, given, link_names) for entry in step_file.inputs
+                entry.name: read_value(entry.name, given, link_names) for entry in used.inputs
             }
             try:
                 checked = inputs_model.model_validate(
@@ -722,7 +704,7 @@ def declare_step(
             except pydantic.ValidationError as error:
                 raise FatalError(
                     f"The step '{workflow_step.name}' of the workflow '{self.kind}' did not "
-                    f"get the inputs of the Step file '{step_file.name}': "
+                    f"get the inputs of the {used.kind} file '{used.name}': "
                     f"{get_reasons(error)}. Give each of these inputs a value that fits, "
                     "in a field of the record or in an earlier step."
                 ) from error
@@ -797,7 +779,7 @@ def declare_step(
                 if name in lists and rows is not None:
                     listed_rows[name] = rows
         written = list(fields)
-        not_started = []
+        starts = []
         if fields or listed_rows:
             module = sys.modules[type(self).__module__]
             # One transaction, so a row that Druks refuses leaves each field and each
@@ -834,10 +816,10 @@ def declare_step(
                         )
                         written.append(f"{name} ({saved})")
                         changed.append((record.name, row.id))
-                not_started = await start_on_change(
-                    self, session, module, workflows, records, changed
+                starts = await list_change_starts(
+                    session, module, workflows, records, changed, own=self.kind
                 )
-        return {"answer": answer, "written": written, "not_started": not_started}
+        return {"answer": answer, "written": written, "starts": starts}
 
     async def answer(self: Workflow, given: dict) -> list[pydantic.BaseModel]:
         failure = f"The step '{workflow_step.name}' of the workflow '{self.kind}'"
@@ -866,13 +848,31 @@ def declare_step(
                     ) from error
         return checked_answers
 
-    async def run_step(self: Workflow, values: dict) -> dict | None:
-        given = await read(self, values)
-        if not given:
-            return None
-        return await write(self, await answer(self, given))
+    # The models of what ``answer`` gives, in its order.
+    answer_models = [
+        *([filled_model] if templates else []),
+        *([printed_model] if holder.run and printed_types else []),
+    ]
 
-    async def write_answer(self: Workflow, given: dict, agent_answer: dict) -> dict:
+    async def answer_step(self: Workflow, values: dict) -> dict | None:
+        given = await read(self, values)
+        if given:
+            answers = await answer(self, given)
+            # A step with no output has no answer, and it still ran.
+            return {
+                "answers": [
+                    checked.model_dump(mode="json", exclude_unset=True) for checked in answers
+                ]
+            }
+
+    async def write_answers(self: Workflow, answers: list[dict]) -> dict:
+        checked_answers = [
+            model.model_validate(dumped)
+            for model, dumped in zip(answer_models, answers, strict=True)
+        ]
+        return await write(self, checked_answers)
+
+    async def write_agent_answer(self: Workflow, given: dict, agent_answer: dict) -> dict:
         # The contract of an agent has no default, so the agent answers an optional
         # output that it leaves out with a null. False, 0 and an empty list are answers.
         # ast-grep-ignore: rule-2
@@ -880,16 +880,121 @@ def declare_step(
         given = {**given, "workflow": given["workflow"] | answered}
         return await write(self, [printed_model.model_validate(answered), *await fill(self, given)])
 
-    if instruction or (step_file and step_file.prompt):
-        methods = {
-            f"step.{workflow_step.name}.read": read,
-            f"step.{workflow_step.name}.write": write_answer,
+    def get_agent(self: Workflow) -> druks.workflows.Instruction:
+        # The instruction of a Step file has the name of the file. A Workflow file has no
+        # app, and its name is its kind.
+        return registry.get_instruction(
+            step_file.name if step_file else f"{self.app or self.kind}.{workflow_step.instruction}"
+        )
+
+    async def run_script(self: Workflow, values: dict) -> dict | None:
+        ran = await getattr(self, attribute)(values)
+        if ran:
+            return await getattr(self, f"{attribute}.write")(ran["answers"])
+
+    async def run_agent(self: Workflow, values: dict) -> dict | None:
+        given = await getattr(self, f"{attribute}.read")(values)
+        if given:
+            # The body calls the agent between two steps, because a call inside a
+            # ``@step`` does not wait for quota.
+            agent_answer = await get_agent(self)(
+                step=workflow_step.name,
+                secrets=get_box_secrets(holder.secrets, record, given),
+                **given,
+            )
+            return await getattr(self, f"{attribute}.write")(given, agent_answer)
+
+    async def read_call(self: Workflow, values: dict) -> dict | None:
+        given = await read(self, values)
+        if given:
+            start = get_listed_start(
+                registry.get_workflow(workflow_file.name),
+                None,
+                inputs={
+                    entry.name: given["workflow"][entry.name] for entry in workflow_file.inputs
+                },
+                account_id=None,
+            )
+            async with step_session() as session:
+                return await check_listed(session, start, None)
+
+    async def write_called_outputs(self: Workflow, called_outputs: dict) -> dict:
+        try:
+            checked = printed_model.model_validate(called_outputs)
+        except pydantic.ValidationError as error:
+            # A run returns only the outputs that its steps gave.
+            raise FatalError(
+                f"The step '{workflow_step.name}' of the workflow '{self.kind}' did not get "
+                f"the outputs of the Workflow file '{workflow_file.name}': "
+                f"{get_reasons(error)}. Make each of these outputs optional in the Workflow "
+                "file, or give it a value in a step that no 'needs' skips."
+            ) from error
+        return await write(self, [checked])
+
+    async def run_called(self: Workflow, values: dict) -> dict | None:
+        start = await getattr(self, f"{attribute}.read")(values)
+        if start:
+            failure = f"The step '{workflow_step.name}' of the workflow '{self.kind}'"
+            [started] = await start_listed([start])
+            if "reason" in started:
+                raise FatalError(
+                    f"{failure} did not start the workflow '{workflow_file.name}': "
+                    f"{started['reason']}"
+                )
+            called_run = f"the run {started['run']} of the workflow '{workflow_file.name}'"
+            # A wait through a handle records the called run, so that a retry goes back
+            # to the start of that run and starts it again.
+            called = await DBOS.retrieve_workflow_async(started["run"], existing_workflow=False)
+            try:
+                called_outputs = await called.get_result()
+            except dbos_error.DBOSUnexpectedStepError:
+                # The mismatch of a replay is of this run, and the run reports it.
+                raise
+            except dbos_error.DBOSAwaitedWorkflowCancelledError as error:
+                raise FatalError(
+                    f"{failure} did not finish, because {called_run} was stopped before it "
+                    "finished. Retry this workflow to start that workflow again."
+                ) from error
+            except Exception as error:
+                # The wait raises the error of the called run, of any class.
+                raise FatalError(
+                    f"{failure} did not finish, because {called_run} failed: {error}"
+                ) from error
+            return await getattr(self, f"{attribute}.write")(called_outputs)
+
+    async def try_called(self: Workflow, given: dict) -> dict:
+        raise StepCheckError(
+            f"The step '{workflow_step.name}' calls the Workflow file '{workflow_file.name}', "
+            "and a check starts no workflow. Name a step of that file."
+        )
+
+    async def try_script(self: Workflow, given: dict) -> dict:
+        answers = {}
+        for checked in await answer(self, given):
+            answers |= checked.model_dump(mode="json", exclude_unset=True)
+        return {"answer": answers}
+
+    async def try_agent(self: Workflow, given: dict) -> dict:
+        agent = get_agent(self)
+        context = await self.get_prompt_context(**given)
+        template = await agent.get_prompt_template(context)
+        return {
+            "prompt": await template.render_async(**context, workspace=NoBox()),
+            "outputs": agent.contract.model_json_schema(),
         }
-    elif workflow_step.ask:
-        methods = {f"step.{workflow_step.name}.read": read}
-    else:
-        methods = {f"step.{workflow_step.name}": run_step}
-    return methods, shape, answer
+
+    # The one place that tells what runs a step: a workflow of its own, an agent, a
+    # person or a script. Each other kind of step is one more case here.
+    if workflow_file:
+        methods = {f"{attribute}.read": read_call, f"{attribute}.write": write_called_outputs}
+        return methods, run_called, shape, try_called
+    if instruction or (step_file and step_file.prompt):
+        methods = {f"{attribute}.read": read, f"{attribute}.write": write_agent_answer}
+        return methods, run_agent, shape, try_agent
+    if workflow_step.ask:
+        return {f"{attribute}.read": read}, None, shape, None
+    methods = {attribute: answer_step, f"{attribute}.write": write_answers}
+    return methods, run_script, shape, try_script
 
 
 async def get_pin(repo: str | None) -> dict | None:
@@ -898,7 +1003,7 @@ async def get_pin(repo: str | None) -> dict | None:
     is no repository. A repository that GitHub does not find, or that holds no commit,
     fails the run at once: a new read would find none either."""
     if not repo:
-        return None
+        return
     commit, covered = await read_head_commit(repo)
     return {"repo": repo, "commit": commit, "covered": covered}
 
@@ -1060,40 +1165,160 @@ def get_reasons(error: pydantic.ValidationError) -> str:
     return "; ".join(reasons)
 
 
-async def start_on_change(
-    run: Workflow | None,
+def get_listed_start(
+    listener: type[Workflow],
+    row: models.StoredSubject | None,
+    *,
+    inputs: dict,
+    account_id: str | None,
+    waits_its_turn: bool = False,
+) -> dict:
+    """One start of ``listener``, the workflow of a file, on ``row``, or on no row, as
+    plain JSON: a step returns it, and ``start_listed`` starts it. It holds the id and
+    the key of the row, so the start reads no row. ``account_id`` is the account of the
+    run, or None for the account of the caller. With ``waits_its_turn``, the run replaces
+    no run that waits on the row, and no later start replaces it. ``label`` is how a feed
+    line names the start."""
+    name = listener.manifest.name
+    return {
+        "workflow": listener.kind,
+        "row": row.id if row else None,
+        "key": row.key if row else None,
+        "inputs": inputs,
+        "account": account_id,
+        "waits_its_turn": waits_its_turn,
+        "label": f"{name} on row {row.id}" if row else name,
+    }
+
+
+async def check_listed(
+    session: AsyncSession, listed: dict, row: models.StoredSubject | None
+) -> dict:
+    """``listed``, a start on ``row`` from ``get_listed_start``, after
+    ``actions.check_start``. A start that the check refuses holds why as ``reason``,
+    and ``start_listed`` does not start it."""
+    listener = registry.get_workflow(listed["workflow"])
+    try:
+        await actions.check_start(session, listener, listed["inputs"], row)
+    except NotStarted as error:
+        return listed | {"reason": str(error)}
+    return listed
+
+
+async def start_listed(listed: list[dict]) -> list[dict]:
+    """Start a run for each start of ``listed`` that holds no ``reason``. Give each start
+    with the id of its run as ``run``, or with why it did not start as ``reason``: what
+    it held, or why Druks refused the account.
+
+    Call it in a workflow body, or in the session of a delivery, and never in a
+    ``@step``. In a body, DBOS records each start as a child of the run, so a replay
+    finds the run and starts nothing again. It reads no row, so a replay makes the same
+    starts in the same order. In a delivery, the run enters the queue in the transaction
+    of the delivery."""
+    entries = []
+    for entry in listed:
+        if "reason" in entry:
+            entries.append(entry)
+            continue
+        listener = registry.get_workflow(entry["workflow"])
+        subject = None
+        if entry["row"]:
+            subject = {"type": listener.subject.subject_type, "id": entry["row"]}
+        try:
+            run_id = await listener._start(
+                entry["inputs"],
+                subject=subject,
+                subject_key=entry["key"],
+                account_id=entry["account"],
+                waits_its_turn=entry["waits_its_turn"],
+            )
+        except PermissionDenied as error:
+            entries.append(entry | {"reason": str(error)})
+        else:
+            entries.append(entry | {"run": run_id})
+    return entries
+
+
+async def start_from_run(run: Workflow, listed: list[dict]) -> None:
+    """Start ``listed`` in the body of ``run``, as ``start_listed`` says, and record one
+    feed line of ``run`` for each start that did not start."""
+    for entry in await start_listed(listed):
+        if "reason" in entry:
+            await run.announce(
+                "workflow.not_started", summary=f"{entry['label']}: {entry['reason']}"
+            )
+
+
+async def start_from_trigger(listed: list[dict], trigger: str) -> list[dict]:
+    """Start ``listed`` for a tick, a timer or an event, as ``start_listed`` says, and
+    give the starts that started. Each start that did not start gives one feed line
+    ``workflow.not_started`` on its row, or with no row one log line that starts with
+    ``trigger``, such as "The event site.pushed"."""
+    entries = await start_listed(listed)
+    refused = [entry for entry in entries if "reason" in entry]
+
+    async def announce(session: AsyncSession) -> None:
+        for entry in refused:
+            line = f"{entry['label']}: {entry['reason']}"
+            if entry["row"]:
+                subject = registry.get_workflow(entry["workflow"]).subject
+                # A row that is gone has no feed.
+                if row := await session.get(subject, entry["row"]):
+                    await Event.announce(session, row, "workflow.not_started", {"summary": line})
+            else:
+                logger.info("%s did not start %s", trigger, line)
+
+    if refused:
+        await run_recorded("manifest.not_started", announce)
+    return [entry for entry in entries if "run" in entry]
+
+
+async def run_recorded(name: str, work: Callable[[AsyncSession], Awaitable]):
+    """Run ``work`` with a session and give its answer. In a workflow body it is one
+    checkpoint named ``name`` with a transaction of its own: its writes commit before
+    the body goes on, and a replay does not run it again. Elsewhere, in a delivery or in
+    a step, it runs in the session of the caller."""
+
+    async def checkpoint():
+        async with step_session() as session:
+            return await work(session)
+
+    if DBOS.workflow_id and not DBOS.step_status:
+        return await DBOS.run_step_async(StepOptions(name=name), checkpoint)
+    async with bound_session() as session:
+        return await work(session)
+
+
+async def list_change_starts(
     session: AsyncSession,
     module: ModuleType,
     workflows: list[schemas.AppWorkflow],
     records: dict[str, schemas.Record],
     changed: list[tuple[str, int]],
-) -> list[str]:
-    """Start each run that the change of the rows ``changed`` by a step of ``run``, or
-    by an event when ``run`` is None, starts, as ``actions.list_listeners`` says, with
-    no input, as the account of ``run`` or the person of the event. The change starts no
-    run of the workflow of ``run``, on any row. The runs enter the queue in the
-    transaction of ``session``, with the write. So a step that runs again after its
-    write finds no change and starts nothing, and a replay of ``run`` starts nothing.
+    *,
+    own: str = "",
+) -> list[dict]:
+    """What the change of the rows ``changed`` starts, as ``actions.list_listeners``
+    says, with no input, as the account of the caller: one start for each workflow, as
+    ``start_listed`` takes it. A workflow with an empty need holds that as its
+    ``reason``. The change by a step of a run lists no start of ``own``, the kind of
+    that run, on any row.
 
-    Give one feed line for each workflow that did not start, with its row and its
-    reason: its empty needs, or why Druks refused the account."""
+    The step that made the change lists the starts in the transaction of its write. So
+    when Druks stops after the write and before DBOS records the step, the step runs
+    again, finds no change, and lists nothing: the change then starts no run."""
     starts, not_started = await actions.list_listeners(session, module, workflows, records, changed)
     app = registry.get_app_name(module.__name__)
-    own = run.kind.removeprefix(f"{app}.") if run else None
-    lines = [
-        f"{entry['workflow']} on row {entry['row']}: empty needs {', '.join(entry['needs'])}"
-        for entry in not_started
-        if entry["workflow"] != own
-    ]
-    for entry in starts:
-        if entry["workflow"] != own:
-            listener = registry.get_workflow(f"{app}.{entry['workflow']}")
+    listed = []
+    for entry in [*not_started, *starts]:
+        listener = registry.get_workflow(f"{app}.{entry['workflow']}")
+        if listener.kind != own:
             row = await session.get(listener.subject, entry["row"])
-            try:
-                await listener.start(subject=row)
-            except PermissionDenied as error:
-                lines.append(f"{entry['workflow']} on row {entry['row']}: {error}")
-    return lines
+            start = get_listed_start(listener, row, inputs={}, account_id=None)
+            if "needs" in entry:
+                start["reason"] = f"empty needs {', '.join(entry['needs'])}"
+            listed.append(start)
+    return listed
 
 
 def list_finish_listeners(finished: type[Workflow]) -> list[type[Workflow]]:
@@ -1113,25 +1338,22 @@ def list_finish_listeners(finished: type[Workflow]) -> list[type[Workflow]]:
     ]
 
 
-async def start_on_finish(self: Workflow, held: dict) -> list[str]:
-    """Start each workflow that ``list_finish_listeners`` gives for the finished run
-    ``self``, as the account of ``self``. This is the step ``run.listeners`` at the end of
-    the body. It reads the needs and starts the runs in one transaction, as a change of a
-    row does. So a replay after DBOS recorded the step starts nothing again. When Druks
-    stops after the commit and before DBOS records the step, the step runs again, and
-    each workflow gets one more run.
+async def list_finish_starts(self: Workflow, held: dict) -> list[dict]:
+    """What the finished run ``self`` starts: one start, as ``start_listed`` takes it,
+    for each workflow that ``list_finish_listeners`` gives, as the account of ``self``.
+    This is the step ``run.listeners`` at the end of the body. It reads the needs and
+    starts nothing: the body starts each run, so a replay starts none again.
 
     A workflow with a record starts on the row of ``self``, and one with no record
-    starts with no row. A row that is gone starts nothing. ``held`` holds the inputs and
+    starts with no row. A row that is gone lists nothing. ``held`` holds the inputs and
     the outputs of ``self``, by name. Each input of a workflow takes the value of its
     name, when that value is not empty and the input is no field of the record of the
     workflow: the run reads such an input from the row.
 
-    Give one feed line for each workflow that did not start on a row that is still
-    there, with its reason: a value that does not fit an input, its empty needs, or why
-    Druks refused the account."""
+    A workflow that cannot start holds why as its ``reason``: a value that does not fit
+    an input, or its empty needs."""
     finished = type(self)
-    lines = []
+    listed = []
     async with step_session() as session:
         row = await self.subject if finished.manifest.record else None
         for listener in list_finish_listeners(finished):
@@ -1150,42 +1372,11 @@ async def start_on_finish(self: Workflow, held: dict) -> list[str]:
                 and entry.name not in fields
                 and not is_empty(held[entry.name])
             }
-            if reason := await start_with_inputs(session, listener, given, subject):
-                lines.append(f"{manifest.name}: {reason}")
-    return lines
-
-
-async def start_with_inputs(
-    session: AsyncSession,
-    listener: type[Workflow],
-    given: dict,
-    subject: models.StoredSubject | None,
-    *,
-    waits_its_turn: bool = False,
-) -> str | None:
-    """Start a run of the workflow ``listener`` of a file on ``subject`` with the inputs
-    ``given``, when they fit its inputs and leave none of its ``needs`` empty. Return why
-    it did not start: a value that does not fit an input, its empty needs, or why Druks
-    refused the account. Return None when it started."""
-    try:
-        values = listener._run_input_model.model_validate(given)
-        needs = await actions.list_empty_needs(
-            session,
-            sys.modules[listener.__module__],
-            listener.manifest,
-            listener.records,
-            values,
-            subject,
-        )
-        if needs:
-            return f"empty needs {', '.join(needs)}"
-        await listener.start(given, subject=subject, waits_its_turn=waits_its_turn)
-    except pydantic.ValidationError as error:
-        return get_reasons(error)
-    except HTTPException as error:
-        return error.detail
-    except PermissionDenied as error:
-        return str(error)
+            start = get_listed_start(listener, subject, inputs=given, account_id=None)
+            # The feed of the run holds the line, and the run is on that row.
+            start["label"] = manifest.name
+            listed.append(await check_listed(session, start, subject))
+    return listed
 
 
 def read_event_value(published: dict, name: str, missing=None):
@@ -1205,86 +1396,100 @@ def is_empty(value) -> bool:
 
 async def start_on_event(name: str, /, **published) -> None:
     """Save the rows of the event ``name``, and then start each workflow of the files
-    that names the event in ``onEvent``. A record or a workflow takes the event when its
-    filters equal the values of ``published``. ``signals.publish`` sends the name of the
-    event as the sender, so the loader connects this one function to each event that a
-    workflow or the ``saves`` of a record names. blinker keeps a receiver once, so a file
-    that is loaded twice still saves once and starts one run. The rows and the starts are
-    in the session of the delivery, so they stay and start only when it commits. A
-    workflow thus finds the row that the same event saved.
+    that names the event in ``onEvent``, as ``take_event`` lists them.
+    ``signals.publish`` sends the name of the event as the sender, so the loader connects
+    this one function to each event that a workflow or the ``saves`` of a record names.
+    blinker keeps a receiver once, so a file that is loaded twice still saves once and
+    starts one run.
 
     Druks drops an event of a kind in ``DROPPED_EVENTS``: it saves no row and starts no
-    workflow. Each record with ``saves``, in the order of the records of its file, saves
-    one row as ``save_row`` says. A workflow with a record starts on each row whose key
-    equals the value of the event with the name of the key, in the order of the ids. A
-    key typed with a service takes the value ``sign_in``, which the event of a watcher on
-    a sign-in gives, so such an event starts the workflow on the row of its sign-in. A
-    value that does not fit the key names no row. Each run of ``onEvent`` waits its turn
-    on its row, as the person of the delivery."""
+    workflow.
+
+    A webhook publishes in the session of its delivery, so the rows stay and the runs
+    start only when it commits. A watcher publishes in the body of its run. There the
+    rows are one checkpoint, as ``run_recorded`` says, and DBOS records each start as a
+    child of the run, so a replay saves no row and starts no run again."""
     if any(read_event_value(published, field) is value for field, value in DROPPED_EVENTS.items()):
         return
-    async with bound_session() as session:
-        for app in registry.app_registry.all():
-            if app.has_app_file:
-                for record in app.manifest.records:
-                    if not record.saves or name not in record.saves.on_event:
-                        continue
-                    filters = record.saves.on_event[name]
-                    if any(
-                        read_event_value(published, field) != value
-                        for field, value in filters.items()
-                    ):
-                        continue
-                    await save_row(session, app, record, name, published)
-        for listener in registry.iter_workflows():
-            manifest = vars(listener).get("manifest")
-            if not manifest or name not in manifest.runs.on_event:
-                continue
-            filters = manifest.runs.on_event[name]
-            if any(read_event_value(published, field) != value for field, value in filters.items()):
-                continue
-            rows = [None]
-            if manifest.record:
-                record = listener.records[manifest.record]
-                key = next(field for field in record.fields if field.key)
-                # Only the event of a watcher names a sign-in, so only it reaches a row
-                # that holds one.
-                is_sign_in = schemas.holds_a_sign_in(record, listener.records)
-                value = read_event_value(published, "sign_in" if is_sign_in else key.name)
-                if is_empty(value):
-                    continue
-                try:
-                    value = pydantic.TypeAdapter(
-                        loader.value_type(key, listener.records)
-                    ).validate_python(value)
-                except pydantic.ValidationError:
-                    continue
-                table = listener.subject.__table__
-                rows = (
-                    await session.scalars(
-                        select(listener.subject)
-                        .where(table.c[key.name] == value)
-                        .order_by(table.c.id)
-                    )
-                ).all()
-            for row in rows:
-                await start_from_event(session, name, listener, published, row, waits_its_turn=True)
+    listed = await run_recorded(
+        f"{name}.rows", lambda session: take_event(session, name, published)
+    )
+    await start_from_trigger(listed, f"The event {name}")
 
 
-async def start_from_event(
+async def take_event(session: AsyncSession, name: str, published: dict) -> list[dict]:
+    """Save the rows of the event ``name`` with the values ``published``, and list what
+    the event starts, each start as ``start_listed`` takes it. A record or a workflow
+    takes the event when its filters equal the values of ``published``.
+
+    Each record with ``saves``, in the order of the records of its file, saves one row
+    as ``save_row`` says. A workflow with a record starts on each row whose key equals
+    the value of the event with the name of the key, in the order of the ids, so a
+    workflow finds the row that the same event saved. A key typed with a service takes
+    the value ``sign_in``, which the event of a watcher on a sign-in gives, so such an
+    event starts the workflow on the row of its sign-in. A value that does not fit the
+    key names no row. Each run of ``onEvent`` waits its turn on its row, as the person
+    of the delivery."""
+    listed = []
+    for app in registry.app_registry.all():
+        if app.has_app_file:
+            for record in app.manifest.records:
+                if not record.saves or name not in record.saves.on_event:
+                    continue
+                filters = record.saves.on_event[name]
+                if any(
+                    read_event_value(published, field) != value for field, value in filters.items()
+                ):
+                    continue
+                listed += await save_row(session, app, record, name, published)
+    for listener in registry.iter_workflows():
+        manifest = vars(listener).get("manifest")
+        if not manifest or name not in manifest.runs.on_event:
+            continue
+        filters = manifest.runs.on_event[name]
+        if any(read_event_value(published, field) != value for field, value in filters.items()):
+            continue
+        rows = [None]
+        if manifest.record:
+            record = listener.records[manifest.record]
+            key = next(field for field in record.fields if field.key)
+            # Only the event of a watcher names a sign-in, so only it reaches a row
+            # that holds one.
+            is_sign_in = schemas.holds_a_sign_in(record, listener.records)
+            value = read_event_value(published, "sign_in" if is_sign_in else key.name)
+            if is_empty(value):
+                continue
+            try:
+                value = pydantic.TypeAdapter(
+                    python_types.value_type(key, listener.records)
+                ).validate_python(value)
+            except pydantic.ValidationError:
+                continue
+            table = listener.subject.__table__
+            rows = (
+                await session.scalars(
+                    select(listener.subject).where(table.c[key.name] == value).order_by(table.c.id)
+                )
+            ).all()
+        for row in rows:
+            listed.append(
+                await get_event_start(session, listener, published, row, waits_its_turn=True)
+            )
+    return listed
+
+
+async def get_event_start(
     session: AsyncSession,
-    name: str,
     listener: type[Workflow],
     published: dict,
     row: models.StoredSubject | None,
     *,
-    waits_its_turn: bool = False,
-) -> None:
-    """Start a run of the workflow ``listener`` of a file on ``row`` for the event
-    ``name``. Each input that is no field of the record takes the value of the event with
-    its name, when that value is not empty. A workflow that does not start for the
-    reasons of ``start_with_inputs`` gives one feed line ``workflow.not_started`` on its
-    row, or one log line with no row."""
+    waits_its_turn: bool,
+) -> dict:
+    """The start of ``listener``, the workflow of a file, on ``row`` for an event with the
+    values ``published``, as ``check_listed`` gives it. Each input that is no field of
+    the record takes the value of the event with its name, when that value is not
+    empty."""
     manifest = listener.manifest
     fields = set()
     if manifest.record:
@@ -1295,33 +1500,27 @@ async def start_from_event(
         if entry.name not in fields
         and not is_empty(found := read_event_value(published, entry.name))
     }
-    reason = await start_with_inputs(session, listener, given, row, waits_its_turn=waits_its_turn)
-    if reason and row:
-        await Event.announce(
-            session,
-            row,
-            "workflow.not_started",
-            {"summary": f"{manifest.name} on row {row.id}: {reason}"},
-        )
-    elif reason:
-        logger.info("The event %s did not start %s: %s", name, manifest.name, reason)
+    start = get_listed_start(
+        listener, row, inputs=given, account_id=None, waits_its_turn=waits_its_turn
+    )
+    return await check_listed(session, start, row)
 
 
 async def save_row(
     session: AsyncSession, app: type[App], record: schemas.Record, name: str, published: dict
-) -> None:
+) -> list[dict]:
     """Save one row of ``record``, a record of the App file of ``app``, from the event
-    ``name`` with the values ``published``. Each field named like a field of the event
-    takes its value, read as the type of the field, when the delivery has it, also when
-    it is empty. A ``many`` field that lists a record takes nothing. A row with the key of
-    the event takes the values that differ. Else Druks adds the row, and two deliveries
-    with one new key make one row: the second one updates it.
+    ``name`` with the values ``published``, and list what the row starts, each start as
+    ``start_listed`` takes it. Each field named like a field of the event takes its
+    value, read as the type of the field, when the delivery has it, also when it is
+    empty. A ``many`` field that lists a record takes nothing. A row with the key of the
+    event takes the values that differ. Else Druks adds the row, and two deliveries with
+    one new key make one row: the second one updates it.
 
     A new row starts each workflow that runs ``onRecordAdd`` on the record, as
-    ``start_from_event`` says. A changed row starts the workflows that the change
-    starts, as ``start_on_change`` says, and gives its lines to the feed of the row, or
-    to the log when no workflow works on the record. An empty key, a value that does not
-    fit its field, and a link that names no row save nothing and give one log line."""
+    ``get_event_start`` says. A changed row starts the workflows that the change starts,
+    as ``list_change_starts`` says. An empty key, a value that does not fit its field,
+    and a link that names no row save nothing, start nothing and give one log line."""
     manifest = app.manifest
     records = {each.name: each for each in manifest.records}
     module = sys.modules[f"{app.package}.manifest"]
@@ -1341,11 +1540,11 @@ async def save_row(
     }
     if is_empty(given.get(key.name)):
         logger.info("The event %s saved no %s: its key '%s' is empty.", name, record.name, key.name)
-        return
-    body_model = loader.create_model(
+        return []
+    body_model = python_types.create_model(
         f"save_{models.snake_name(record.name)}",
-        {field.name: (loader.value_type(field, records) | None, None) for field in saved},
-        loader.ManifestInput,
+        {field.name: (python_types.value_type(field, records) | None, None) for field in saved},
+        python_types.ManifestInput,
     )
     links = [field for field in record.fields if field.type in records and not field.many]
     try:
@@ -1355,10 +1554,10 @@ async def save_row(
         )
     except pydantic.ValidationError as error:
         logger.info("The event %s saved no %s: %s", name, record.name, get_reasons(error))
-        return
+        return []
     except HTTPException as error:
         logger.info("The event %s saved no %s: %s", name, record.name, error.detail)
-        return
+        return []
     row_id = await session.scalar(
         pg_insert(table).values(columns).on_conflict_do_nothing().returning(table.c.id)
     )
@@ -1366,39 +1565,33 @@ async def save_row(
         await actions.set_timers(
             session, module, manifest.workflows, record, row_id=row_id, values=columns
         )
-        listeners = [
-            app.workflows.get(f"{app.name}.{workflow.name}")
+        added = await session.get(model, row_id)
+        return [
+            await get_event_start(
+                session,
+                app.workflows.get(f"{app.name}.{workflow.name}"),
+                published,
+                added,
+                waits_its_turn=False,
+            )
             for workflow in manifest.workflows
             if workflow.record == record.name and workflow.runs.on_record_add
         ]
-        if listeners:
-            added = await session.get(model, row_id)
-            for listener in listeners:
-                await start_from_event(session, name, listener, published, added)
-        return
     row_id = await session.scalar(select(table.c.id).where(table.c[key.name] == values[key.name]))
     changed = await actions.update_row(
         session, module, manifest.workflows, record, records, row_id=row_id, values=values
     )
-    lines = await start_on_change(None, session, module, manifest.workflows, records, changed)
-    if any(workflow.record == record.name for workflow in manifest.workflows):
-        row = await session.get(model, row_id)
-        for line in lines:
-            await Event.announce(session, row, "workflow.not_started", {"summary": line})
-    else:
-        for line in lines:
-            logger.info("The event %s did not start %s", name, line)
+    return await list_change_starts(session, module, manifest.workflows, records, changed)
 
 
-async def start_on_schedule(
+async def list_tick_starts(
     self: Workflow, workflow: schemas.AppWorkflow, records: dict[str, schemas.Record]
 ) -> dict:
-    """Start a run of the workflow of ``self`` on each row of its record, in the order of
-    the ids, with no input, as the owner of the row when the row belongs to one account,
-    else as the default account. A row with an empty need gets no run. A start that Druks
-    refuses for the account gets no run, and the row gets one feed line
-    ``workflow.not_started`` with the reason, as a time field does.
-    This is the step ``schedule.tick`` of the cron of ``workflow``.
+    """List one start of the workflow of ``self`` for each row of its record that a tick
+    starts, in the order of the ids, with no input, as the owner of the row when the row
+    belongs to one account, else as the default account. A row with an empty need gets no
+    run. This is the step ``schedule.tick`` of the cron of ``workflow``. It starts
+    nothing: ``run_tick`` starts each run in its body.
 
     A row of a record with a ``repository`` field that holds a value starts only when its
     repository has a commit that no run covers. The newest run of the workflow on the row
@@ -1407,17 +1600,13 @@ async def start_on_schedule(
     branch when its pin names this repository at that commit.
 
     The tick reads the rows and the runs, then reads the heads at GitHub with no
-    transaction open, then starts the runs in one transaction, as a change of a row does.
-    So a tick that fails starts no run, and a replay after DBOS recorded the step starts
-    no run again. When Druks stops after the commit and before DBOS records the step, the
-    replay runs the step again. A row with no repository then gets one more run, which
-    waits; a row with a repository finds the waiting run and gets none.
+    transaction open. It writes nothing, so a step that runs again lists the same rows.
 
     Each row shows by its key, or by "row <id>" when it belongs to one account. Give the
-    rows started, each with its run; the rows not started, each with its empty
-    needs; the rows whose repository has no new commit, each with the commit that its
-    newest run pinned, or None when that run has not pinned yet; and the rows whose head
-    GitHub did not give, each with the reason."""
+    starts, each as ``start_listed`` takes it and with how its row shows as ``name``; the
+    rows not started, each with its empty needs; the rows whose repository has no new
+    commit, each with the commit that its newest run pinned, or None when that run has
+    not pinned yet; and the rows whose head GitHub did not give, each with the reason."""
     cls = type(self)
     module = sys.modules[cls.__module__]
     table = cls.subject.__table__
@@ -1441,6 +1630,8 @@ async def start_on_schedule(
     not_started = []
     unchanged = []
     to_read = []
+    # The start of each row with no empty need, by the id of the row.
+    starts = {}
     ready = []
     async with step_session() as session:
         rows = (await session.scalars(select(cls.subject).order_by(cls.subject.id))).all()
@@ -1449,11 +1640,14 @@ async def start_on_schedule(
             repos = dict((await session.execute(select(table.c.id, table.c[repository]))).all())
         for row in rows:
             needs = await actions.list_empty_needs(
-                session, module, workflow, records, loader.ManifestInput(), row
+                session, module, workflow, records, python_types.ManifestInput(), row
             )
             if needs:
                 not_started.append({"id": row.id, "key": name(row), "needs": needs})
                 continue
+            starts[row.id] = get_listed_start(cls, row, inputs={}, account_id=row.owner_id) | {
+                "name": name(row)
+            }
             repo = repos.get(row.id)
             if not repo:
                 ready.append(row.id)
@@ -1483,29 +1677,15 @@ async def start_on_schedule(
             unchanged.append({"id": row_id, "key": key, "commit": head})
         else:
             ready.append(row_id)
-    started = []
     async with step_session() as session:
         # A row removed since the first read is gone, and gets no run.
-        rows = await session.scalars(
-            select(cls.subject).where(cls.subject.id.in_(ready)).order_by(cls.subject.id)
+        kept = await session.scalars(
+            select(cls.subject.id).where(cls.subject.id.in_(ready)).order_by(cls.subject.id)
         )
-        for row in rows.all():
-            # A row with an owner starts as its owner, and each other row as the default
-            # account. One refused account does not stop the other rows.
-            try:
-                run_id = await cls.start(subject=row, account_id=row.owner_id)
-            except PermissionDenied as error:
-                await Event.announce(
-                    session,
-                    row,
-                    "workflow.not_started",
-                    {"summary": f"{workflow.name} on row {row.id}: {error}"},
-                )
-                continue
-            started.append({"id": row.id, "key": name(row), "run": run_id})
+        listed = [starts[row_id] for row_id in kept]
     unchanged.sort(key=lambda entry: entry["id"])
     return {
-        "started": started,
+        "starts": listed,
         "not_started": not_started,
         "unchanged": unchanged,
         "unread": unread,
@@ -1556,39 +1736,46 @@ async def read_head_commit(repo: str) -> tuple[str, bool]:
 
 async def run_tick(cls: type[Workflow]) -> None:
     """The ``dispatch`` of a workflow of a file with a record and a cron. Run its step
-    ``schedule.tick``, and set its result as the event ``tick`` of the tick in portable
-    JSON, which the Schedules page reads."""
+    ``schedule.tick``, and start each run that the step lists, as ``start_from_trigger``
+    says. DBOS records each start as a child of the tick, so a replay starts no run
+    again. Set the result as the event ``tick`` of the tick in portable JSON, which the
+    Schedules page reads: the rows started, each with its run, and what the step gives
+    for the other rows."""
     # A tick has no run, so the step runs on a bare instance, which holds nothing.
-    result = await getattr(cls(), "schedule.tick")()
+    listed = await getattr(cls(), "schedule.tick")()
+    started = await start_from_trigger(listed["starts"], f"The tick of {cls.kind}")
+    result = {
+        "started": [
+            {"id": entry["row"], "key": entry["name"], "run": entry["run"]} for entry in started
+        ],
+        "not_started": listed["not_started"],
+        "unchanged": listed["unchanged"],
+        "unread": listed["unread"],
+    }
     await DBOS.set_event_async(
         "tick", result, serialization_type=WorkflowSerializationFormat.PORTABLE
     )
 
 
-async def start_at_time(
+async def list_timer_starts(
     self: Workflow,
     workflow: schemas.AppWorkflow,
-    records: dict[str, schemas.Record],
     *,
     row_id: int,
     time: datetime,
     account_id: str | None,
-) -> None:
-    """Start a run of the workflow of ``self`` on the row with the id ``row_id``, with no
-    input, as the account ``account_id``, when the ``time`` field that ``onSchedule``
+) -> list[dict]:
+    """List the start of the workflow of ``self`` on the row with the id ``row_id``, with
+    no input, as the account ``account_id``, when the ``time`` field that ``onSchedule``
     names still holds ``time``. A removed row, and a field that holds another time or
-    none, start nothing. This is the step ``schedule.time`` of the timer that
-    ``actions.set_timers`` sets. It reads the row and starts the run in one
-    transaction, as a tick does. When Druks stops after the commit and before DBOS
-    records the step, the step runs again, and the row gets one more run, which waits,
-    or one more feed line.
+    none, list nothing. This is the step ``schedule.time`` of the timer that
+    ``actions.set_timers`` sets. It writes nothing and starts nothing: ``run_timer``
+    starts the run in its body.
 
     A timer with no account, which ``set_held_timers`` sets, starts as the owner of the
     row when the row belongs to one account, else as the default account, as a tick does.
-    A row with an empty need, and a start that Druks refuses for the account, get no
-    run. The row then gets one feed line ``workflow.not_started`` with the reason."""
+    A row with an empty need holds that as the ``reason`` of its start."""
     cls = type(self)
-    module = sys.modules[cls.__module__]
     async with step_session() as session:
         table = cls.subject.__table__
         held = await session.scalar(
@@ -1597,35 +1784,25 @@ async def start_at_time(
         # A removed row holds no time. Python compares two times by their instant.
         if held == time:
             row = await session.get(cls.subject, row_id)
-            reason = None
-            needs = await actions.list_empty_needs(
-                session, module, workflow, records, loader.ManifestInput(), row
-            )
-            if needs:
-                reason = f"empty needs {', '.join(needs)}"
-            else:
-                try:
-                    await cls.start(subject=row, account_id=account_id or row.owner_id)
-                except PermissionDenied as error:
-                    reason = str(error)
-            if reason:
-                await Event.announce(
-                    session,
-                    row,
-                    "workflow.not_started",
-                    {"summary": f"{workflow.name} on row {row_id}: {reason}"},
-                )
+            start = get_listed_start(cls, row, inputs={}, account_id=account_id or row.owner_id)
+            return [await check_listed(session, start, row)]
+    return []
 
 
 @DBOS.workflow(name=TIMER_WORKFLOW)
 async def run_timer(kind: str, row_id: int, time: str, account_id: str | None) -> None:
     """The timer that ``actions.set_timers`` sets. Run the step ``schedule.time`` of the
-    workflow ``kind``. A workflow that the files no longer hold, or that no longer runs
-    on a ``time`` field, starts nothing, and the timer finishes."""
+    workflow ``kind``, and start the run that the step lists, as ``start_from_trigger``
+    says. DBOS records the start as a child of the timer, so a replay starts no run
+    again. A workflow that the files no longer hold, or that no longer runs on a ``time``
+    field, starts nothing, and the timer finishes."""
     workflow = registry.get_workflow(kind)
     if workflow and hasattr(workflow, "schedule.time"):
         # A timer has no run, so the step runs on a bare instance, which holds nothing.
-        await getattr(workflow(), "schedule.time")(row_id, datetime.fromisoformat(time), account_id)
+        listed = await getattr(workflow(), "schedule.time")(
+            row_id, datetime.fromisoformat(time), account_id
+        )
+        await start_from_trigger(listed, f"The timer of {kind}")
 
 
 async def set_held_timers(app: type[App]) -> None:
@@ -1633,7 +1810,7 @@ async def set_held_timers(app: type[App]) -> None:
     ahead in the ``time`` field that the ``onSchedule`` of a workflow names, as
     ``actions.set_timers`` does for a write. A row that has its timer keeps it, with the
     account of its write. A timer set here has no account, as the row does not record who
-    wrote the time, so ``start_at_time`` starts its run as the owner of the row, else as
+    wrote the time, so ``list_timer_starts`` lists its run as the owner of the row, else as
     the default account. So a row that held its time before the file named the field
     gets its run, and so does each row after DBOS lost its timers."""
     manifest = app.manifest

@@ -35,7 +35,8 @@ from druks.schedules.models import Schedule
 from druks.schedules.service import apply_schedule
 from druks.workflows import Workflow
 
-from . import loader, schemas, steps
+from . import python_types, schemas, steps
+from .exceptions import NotStarted
 
 
 class Edit(pydantic.BaseModel):
@@ -204,7 +205,7 @@ def get_body_field(entry: BodyEntry, records: dict[str, schemas.Record]) -> tupl
     """The type and the default of ``entry`` in the body of an add or a start. A value
     that the call leaves out takes its ``default``, also when the value is required: the
     default gives it. A value that is not required takes an empty text as no value."""
-    python_type = loader.value_type(entry.declaration, records)
+    python_type = python_types.value_type(entry.declaration, records)
     default = ...
     if not entry.is_required:
         python_type = take_empty_as_none(python_type)
@@ -279,8 +280,8 @@ def declare_add(
     entries = list_add_entries(record, manifest, records)
     declarations = {entry.name: entry.declaration for entry in entries}
     body = {entry.name: get_body_field(entry, records) for entry in entries}
-    body_model = loader.create_model(
-        f"add_{models.snake_name(record.name)}", body, loader.ManifestInput
+    body_model = python_types.create_model(
+        f"add_{models.snake_name(record.name)}", body, python_types.ManifestInput
     )
     links = [
         field
@@ -308,14 +309,19 @@ def declare_add(
         started = []
         not_started = []
         for workflow in listeners:
-            empty = await list_empty_needs(session, module, workflow, records, values, added)
-            if empty:
-                not_started.append({"workflow": workflow.name, "row": row_id, "needs": empty})
-            else:
-                listener = app.workflows.get(f"{app.name}.{workflow.name}")
+            listener = app.workflows.get(f"{app.name}.{workflow.name}")
+            try:
                 # A workflow reads only its own inputs in the body.
-                run_id = await listener.start(given, subject=added)
-                started.append({"workflow": workflow.name, "run": run_id})
+                await check_start(session, listener, given, added)
+            except NotStarted as error:
+                if not error.needs:
+                    raise HTTPException(
+                        status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)
+                    ) from error
+                not_started.append({"workflow": workflow.name, "row": row_id, "needs": error.needs})
+                continue
+            run_id = await listener.start(given, subject=added)
+            started.append({"workflow": workflow.name, "run": run_id})
         starts, change_not_started = await list_listeners(
             session,
             module,
@@ -362,11 +368,11 @@ def declare_edit(
     entries = list_edit_entries(record, records)
     body = {}
     for entry in entries:
-        python_type = loader.value_type(entry.declaration, records)
+        python_type = python_types.value_type(entry.declaration, records)
         if not entry.is_required:
             python_type = take_empty_as_none(python_type)
         body[entry.name] = (python_type, None)
-    body_model = loader.create_model(f"edit_{models.snake_name(record.name)}", body, Edit)
+    body_model = python_types.create_model(f"edit_{models.snake_name(record.name)}", body, Edit)
     declarations = {entry.name: entry.declaration for entry in entries}
 
     async def edit(row_id: int, values: body_model, session: SessionDep) -> dict:
@@ -468,9 +474,11 @@ def declare_remove(
                 for workflow in manifest.workflows
                 if workflow.record == each.name and workflow.runs.on_demand
             ]
-            row_ids = [removed_row.id for removed_row in rows]
-            for schedule in await Schedule.list_for_tools(session, tools, row_ids=row_ids):
-                await schedule.delete()
+            row_ids = {removed_row.id for removed_row in rows}
+            for tool in tools:
+                for schedule in await Schedule.list_calling(session, tool):
+                    if schedule.arguments.get("row_id") in row_ids:
+                        await schedule.delete()
         await session.execute(delete(model.__table__).where(model.__table__.c.id == row_id))
         starts, not_started = await list_listeners(
             session, module, manifest.workflows, records, owners
@@ -519,7 +527,7 @@ def declare_list(
             f"list_{models.snake_name(record.name)}",
             __base__=ListQuery,
             key=(
-                loader.value_type(key, records) | None,
+                python_types.value_type(key, records) | None,
                 pydantic.Field(None, description="Only the rows with this key."),
             ),
             search=(
@@ -660,14 +668,13 @@ def declare_start(
     schedule goes through the start, which checks the ``needs``, the repositories and
     the sign-ins then. The runs report in ``report_to``, or else in a chat of their own.
     ``app`` is None for a Workflow file."""
-    # The class of a workflow of an App file is in the module of the tables of its app.
-    # A Workflow file has no table, so the start reads nothing from its module.
-    module = sys.modules[started.__module__]
     record = records[workflow.record] if workflow.record else None
     entries = list_start_entries(workflow, records)
     declarations = {entry.name: entry.declaration for entry in entries}
     body = {entry.name: get_body_field(entry, records) for entry in entries}
-    body_model = loader.create_model(f"start_{workflow.name}", body, loader.ManifestInput)
+    body_model = python_types.create_model(
+        f"start_{workflow.name}", body, python_types.ManifestInput
+    )
     # A tool call with no arguments sends no body, so a start that requires no input
     # takes none.
     body_parameter = (
@@ -676,24 +683,27 @@ def declare_start(
         else Body(default_factory=body_model)
     )
     tool = get_start_tool(app, workflow)
-    repeat_model = loader.create_model(
+    repeat_model = python_types.create_model(
         f"repeat_{workflow.name}",
         {**body, "repeat": (str, ...), "report_to": (str, "")},
-        loader.ManifestInput,
+        python_types.ManifestInput,
     )
 
     async def start_run(
         session: AsyncSession, values: pydantic.BaseModel, row: models.StoredSubject | None
     ) -> str:
-        empty = await list_empty_needs(session, module, workflow, records, values, row)
-        if empty:
-            names = ", ".join(f"'{need}'" for need in empty)
-            raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_CONTENT,
-                f"The workflow '{workflow.name}' cannot start, because these needs are "
-                f"empty: {names}. Give each a value in the call"
-                f"{' or in the row' if record else ''}, then start the workflow again.",
-            )
+        try:
+            await check_start(session, started, values.model_dump(), row)
+        except NotStarted as error:
+            reason = str(error)
+            if error.needs:
+                names = ", ".join(f"'{need}'" for need in error.needs)
+                reason = (
+                    f"The workflow '{workflow.name}' cannot start, because these needs are "
+                    f"empty: {names}. Give each a value in the call"
+                    f"{' or in the row' if record else ''}, then start the workflow again."
+                )
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, reason) from error
         checked = await check_repositories(values.model_dump(), declarations)
         given = await check_sign_ins(checked, declarations)
         return await started.start(given, subject=row)
@@ -794,6 +804,41 @@ def declare_start(
     )
 
 
+async def check_start(
+    session: AsyncSession,
+    listener: type[Workflow],
+    given: dict,
+    row: models.StoredSubject | None,
+) -> None:
+    """Raise ``NotStarted`` when no run of ``listener``, the workflow of a file, can start
+    on ``row`` with the inputs ``given``: a value does not fit its input, a link names no
+    row, or a need is empty. Each start of a workflow of a file goes through this check."""
+    try:
+        values = listener._run_input_model.model_validate(given)
+        needs = await list_empty_needs(
+            session,
+            # The class of a workflow of an App file is in the module of the tables of
+            # its app. A Workflow file has no table, so the check reads nothing there.
+            sys.modules[listener.__module__],
+            listener.manifest,
+            listener.records,
+            values,
+            row,
+        )
+    except pydantic.ValidationError as error:
+        raise NotStarted(steps.get_reasons(error), []) from error
+    except HTTPException as error:
+        raise NotStarted(error.detail, []) from error
+    if needs:
+        raise NotStarted(f"empty needs {', '.join(needs)}", needs)
+
+
+def is_empty_need(value) -> bool:
+    """Whether a ``needs`` reads ``value`` as empty: no value, an empty text, an empty
+    list or false. The number 0 is a value."""
+    return not value and type(value) not in (int, float)
+
+
 async def list_empty_needs(
     session: AsyncSession,
     module: ModuleType,
@@ -803,9 +848,9 @@ async def list_empty_needs(
     row: models.StoredSubject | None,
 ) -> list[str]:
     """The ``needs`` of ``workflow`` that are empty for a start on ``row`` with the body
-    ``values``. Druks reads each need in the row that a link of the body names, or else
-    in the body, or else in ``row``. A link of the body whose key names no row is a 422.
-    ``module`` holds the tables of the records."""
+    ``values``, as ``is_empty_need`` says. Druks reads each need in the row that a link of
+    the body names, or else in the body, or else in ``row``. A link of the body whose key
+    names no row is a 422. ``module`` holds the tables of the records."""
     given = values.model_dump(exclude_none=True)
     record = records[workflow.record] if workflow.record else None
     fields = record.fields if record else []
@@ -848,9 +893,7 @@ async def list_empty_needs(
             value = given[first]
         elif row and any(field.name == first for field in fields):
             value = await read_field(record, row.id, [first, *rest])
-        # False and 0 are values.
-        # ast-grep-ignore: rule-2
-        if value is None or value in ("", []):
+        if is_empty_need(value):
             empty.append(need)
     return empty
 
@@ -1008,7 +1051,7 @@ async def list_listeners(
             continue
         row = await session.get(getattr(module, workflow.record), row_id)
         empty = await list_empty_needs(
-            session, module, workflow, records, loader.ManifestInput(), row
+            session, module, workflow, records, python_types.ManifestInput(), row
         )
         if empty:
             not_started.append({"workflow": name, "row": row_id, "needs": empty})
@@ -1062,8 +1105,8 @@ async def check_repositories(values: dict, declarations: dict[str, schemas.Entry
 
 async def check_sign_ins(values: dict, declarations: dict[str, schemas.Entry]) -> dict:
     """``values`` with the id of a sign-in in place of each value typed with a service.
-    ``declarations`` gives the part that types each name. A person gives the login or the
-    email of one of their own sign-ins, so nobody names the sign-in of another person.
+    ``declarations`` gives the part that types each name. A person gives the login of one
+    of their own sign-ins, so nobody names the sign-in of another person.
     A value that names none is a 422 that lists the sign-ins of the caller."""
     services = {service.slug: service for service in registry.service_registry.declared()}
     checked = dict(values)
@@ -1074,18 +1117,13 @@ async def check_sign_ins(values: dict, declarations: dict[str, schemas.Entry]) -
             continue
         connections = await service.list_for_account(current_account_id.get())
         given = values[name].casefold()
-        matched = [
-            connection
-            for connection in connections
-            if given in {each.casefold() for each in connection.names}
-        ]
+        matched = [connection for connection in connections if connection.login.casefold() == given]
         if not matched:
-            names = ", ".join(connection.names[0] for connection in connections if connection.names)
+            logins = ", ".join(connection.login for connection in connections if connection.login)
             raise HTTPException(
                 status.HTTP_422_UNPROCESSABLE_CONTENT,
                 f"You have no sign-in to {service.slug} as '{values[name]}'. Connect it in "
-                "Settings, or give the login or the email of one of your sign-ins: "
-                f"{names or 'none'}.",
+                f"Settings, or give one of your sign-ins: {logins or 'none'}.",
             )
         checked[name] = matched[0].id
     return checked

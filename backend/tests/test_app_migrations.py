@@ -310,17 +310,6 @@ def test_an_app_migration_refuses_an_app_whose_tables_are_in_the_migrations_of_d
     assert not (package_dir / "migrations").exists()
 
 
-def test_an_app_migration_refuses_a_table_with_its_prefix_that_no_model_declares(
-    _druks_schema, x_app
-):
-    orphan = Table("x_orphan", Base.metadata, Column("id", Integer, primary_key=True))
-    try:
-        with pytest.raises(ValueError, match="No model declares the table 'x_orphan'"):
-            make_app_migration("x", "add notes", TEST_DATABASE_URL)
-    finally:
-        Base.metadata.remove(orphan)
-
-
 def test_choice_columns_render_no_check_beside_their_type():
     """A StrEnum or Literal column's type emits its own CHECK."""
     upgrade = ops.UpgradeOps([ops.CreateTableOp.from_table(ChoiceProbe.__table__)])

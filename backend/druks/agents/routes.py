@@ -117,7 +117,7 @@ async def list_agent_details(
     include_public_billing: bool = False,
 ) -> list[dict]:
     since = datetime.now(UTC) - timedelta(days=7)
-    kinds = await account.list_usable_kinds()
+    kinds = await account.list_workflow_names()
     activity = await Agent.list_activity(
         session, [agent.id for agent in agents], kinds=kinds, since=since
     )
@@ -407,9 +407,9 @@ async def list_agent_waiting_runs(
     runs = await Run.list_for_agent(
         session,
         agent.id,
-        kinds=await account.list_usable_kinds(),
-        waiting_for=account,
-        account_id=account.id,
+        account=account,
+        kinds=await account.list_workflow_names(),
+        waiting=True,
     )
     return await _agent_runs(session, runs, asks=[])
 
@@ -436,10 +436,10 @@ async def list_agent_runs(
     runs = await Run.list_for_agent(
         session,
         agent.id,
-        kinds=await account.list_usable_kinds(),
+        account=account,
+        kinds=await account.list_workflow_names(),
         limit=limit + 1,
         before=cursor,
-        account_id=account.id,
     )
     asks = await Message.list_for_agent(session, agent.id, limit=limit + 1, before=cursor)
     rows = await _agent_runs(session, runs, asks)

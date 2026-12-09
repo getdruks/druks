@@ -291,8 +291,8 @@ every other `/api/<app>` route.
 The shell reads a page at `/<app><page path>`. It calls the page API route
 that matches.
 
-`pages` is a reserved segment under `/api/<app>`, with `transcripts` and
-`uploads`. A subject type with one of those names is a boot error. An app router
+`pages` is a reserved segment under `/api/<app>`, with `uploads` and
+`actions`. A subject type with one of those names is a boot error. An app router
 whose prefix is one of them is a boot error. Without the check, FastAPI hides
 one of the two by registration order.
 
@@ -2458,7 +2458,8 @@ The shell sends a list of objects, one for each row, with the value of each
 column under its name. An empty cell is null. With `is_many=False`, the table
 holds at most one row, and the shell sends that row as an object, or null when
 there is none. An error of the operation about a value in a row shows under the
-field, with the number of the row and the name of the column.
+field, with the label of the column. With `is_many=True`, the number of the row
+comes first.
 
 ## Page and Follows
 

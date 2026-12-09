@@ -3,15 +3,14 @@ Watcher. A model decides only what one file can decide by itself. It does not re
 a name that points to another part."""
 
 import re
-from typing import Annotated, ClassVar, Literal
+from typing import Annotated, Literal
 
 from pydantic import (
     AfterValidator,
     BaseModel,
     ConfigDict,
     JsonValue,
-    SecretStr,
-    create_model,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
@@ -160,6 +159,36 @@ class Entry(Part):
     def get_label(self) -> str:
         return self.label or make_label(self.name)
 
+    @model_validator(mode="after")
+    def refuse_a_limit_that_nothing_reads(self) -> "Entry":
+        is_number = self.type == "number" and not self.choices
+        holds_text = bool(self.type) and self.type not in ("number", "boolean", "time")
+        limits = [
+            ("minimum", self.minimum, is_number, "a value of the type 'number'"),
+            ("maximum", self.maximum, is_number, "a value of the type 'number'"),
+            ("maxLength", self.max_length, holds_text and not self.choices, "a text"),
+            ("maxItems", self.max_items, self.many, "a 'many' value"),
+        ]
+        for limit, value, is_read, reader in limits:
+            # A limit of 0 is a limit, so only None means none.
+            # ast-grep-ignore: rule-2
+            if value is not None and not is_read:
+                raise PydanticCustomError(
+                    "unread_limit",
+                    "'{name}' has '{limit}', and Druks reads it only for {reader}. Remove "
+                    "'{limit}'.",
+                    {"name": self.name, "limit": limit, "reader": reader},
+                )
+        # ast-grep-ignore: rule-2
+        if self.minimum is not None and self.maximum is not None and self.minimum > self.maximum:
+            raise PydanticCustomError(
+                "minimum_above_maximum",
+                "'{name}' has the minimum {minimum} above the maximum {maximum}, so no "
+                "number fits. Correct one of the two.",
+                {"name": self.name, "minimum": self.minimum, "maximum": self.maximum},
+            )
+        return self
+
 
 class Field(Entry):
     """A field of a record. A field with ``choices`` needs no ``type``: it holds text."""
@@ -170,6 +199,11 @@ class Field(Entry):
     @property
     def is_required(self) -> bool:
         return self.key
+
+    @property
+    def fields(self) -> list["Value"]:
+        """A field of a record holds no fields of its own, as a value can."""
+        return []
 
     @model_validator(mode="after")
     def refuse_no_type(self) -> "Field":
@@ -326,7 +360,13 @@ class WorkflowStep(Part):
 
     @model_validator(mode="after")
     def refuse_a_wrong_mix(self) -> "WorkflowStep":
-        ways = [way for way in ("run", "instruction", "ask", "uses") if getattr(self, way)]
+        given = {
+            "run": self.run,
+            "instruction": self.instruction,
+            "ask": self.ask,
+            "uses": self.uses,
+        }
+        ways = [way for way, value in given.items() if value]
         if len(ways) > 1:
             raise PydanticCustomError(
                 "step_ways",
@@ -351,7 +391,8 @@ class WorkflowStep(Part):
             raise PydanticCustomError(
                 "uses_with_outputs",
                 "The step has 'uses' and 'outputs'. A 'uses' step gives only the outputs "
-                "of its Step file. Remove 'outputs', or move them to another step.",
+                "of its Step file or its Workflow file. Remove 'outputs', or move them to "
+                "another step.",
             )
         if self.shell and not self.run:
             raise PydanticCustomError(
@@ -380,12 +421,15 @@ class Runs(Part):
     on_demand: bool = False
 
 
-class AppWorkflow(Part):
-    name: Slug
+class WorkflowPart(Part):
+    """What a workflow of an App file and a Workflow file share. Only the first has a
+    ``record`` and a ``label``, and only the second has a ``description``. Each of the
+    two refuses the keys that it does not have, so a reader finds the three on both."""
+
+    name: str
     record: str | None = None
-    # Only a Workflow file has a description. The start action reads both alike.
-    description: ClassVar[None] = None
     label: str | None = None
+    description: str | None = None
     runs: Runs = Runs()
     needs: list[str] = []
     inputs: Inputs = []
@@ -393,7 +437,7 @@ class AppWorkflow(Part):
     steps: Steps
 
     @model_validator(mode="after")
-    def refuse_a_start_that_cannot_happen(self) -> "AppWorkflow":
+    def refuse_a_start_that_cannot_happen(self) -> "WorkflowPart":
         if self.label and not self.runs.on_demand:
             raise PydanticCustomError(
                 "label_without_on_demand",
@@ -415,7 +459,7 @@ class AppWorkflow(Part):
         return self
 
     @model_validator(mode="after")
-    def refuse_an_ask_step_without_a_record(self) -> "AppWorkflow":
+    def refuse_an_ask_step_without_a_record(self) -> "WorkflowPart":
         for step in self.steps:
             if step.ask and not self.record:
                 raise PydanticCustomError(
@@ -427,11 +471,23 @@ class AppWorkflow(Part):
         return self
 
 
-def list_typed_values(workflow, records, instructions, step_files) -> list[Entry]:
+class AppWorkflow(WorkflowPart):
+    name: Slug
+
+    @field_validator("description")
+    @classmethod
+    def refuse_a_description(cls, description: str | None) -> None:
+        raise PydanticCustomError(
+            "description_of_an_app_workflow",
+            "A workflow of an App file has no 'description'. Remove 'description'.",
+        )
+
+
+def list_typed_values(workflow, records, instructions, step_files, workflow_files) -> list[Entry]:
     """What gives a type to an output with only a name in ``workflow``: each field of its
-    record, and each typed output of the workflow, of its steps, of their instructions
-    and of their Step files. ``records``, ``instructions`` and ``step_files`` hold those
-    parts by name."""
+    record, and each typed output of the workflow, of its steps, of their instructions,
+    of their Step files and of the Workflow files that they call. ``records``,
+    ``instructions``, ``step_files`` and ``workflow_files`` hold those parts by name."""
     givers = [*(records[workflow.record].fields if workflow.record else []), *workflow.outputs]
     for step in workflow.steps:
         givers += step.outputs
@@ -439,6 +495,19 @@ def list_typed_values(workflow, records, instructions, step_files) -> list[Entry
             givers += instructions[step.instruction].outputs
         if step.uses in step_files:
             givers += step_files[step.uses].outputs
+        if step.uses in workflow_files:
+            called = workflow_files[step.uses]
+            # A file that calls itself through other files would be read with no end.
+            # Each file is read once on the way down.
+            others = {name: other for name, other in workflow_files.items() if name != step.uses}
+            typed = list_typed_values(
+                called,
+                {},
+                {instruction.name: instruction for instruction in called.instructions},
+                step_files,
+                others,
+            )
+            givers += [find_declaration(output, typed) or output for output in called.outputs]
     return [giver for giver in givers if giver.is_typed]
 
 
@@ -494,7 +563,7 @@ def get_asked_form(declaration: Entry, records: dict[str, "Record"]) -> str:
     ``many`` text is one of the ``questions``. Each other value is context: ``rows`` of a
     record or of ``fields``, a ``markdown`` or a ``text``. It is empty for a type that
     an ``ask`` step cannot show."""
-    fields = getattr(declaration, "fields", [])
+    fields = declaration.fields
     # An entry with only ``choices`` holds text.
     holds_text = declaration.type == "text" or not (declaration.type or fields)
     if declaration.many:
@@ -507,7 +576,7 @@ def get_asked_form(declaration: Entry, records: dict[str, "Record"]) -> str:
 
 
 def list_declarations(
-    output, instruction, workflows, records, instructions, step_files
+    output, instruction, workflows, records, instructions, step_files, workflow_files
 ) -> list[Entry]:
     """The parts that give the type of ``output`` of ``instruction``: the output itself
     when it is typed, or else the part with its name in each of ``workflows`` that has
@@ -521,7 +590,8 @@ def list_declarations(
         if any(step.instruction == instruction.name for step in workflow.steps)
         and (
             declaration := find_declaration(
-                output, list_typed_values(workflow, records, instructions, step_files)
+                output,
+                list_typed_values(workflow, records, instructions, step_files, workflow_files),
             )
         )
     ]
@@ -538,69 +608,66 @@ class App(Manifest):
     icon: str | None = None
     description: str | None = None
     records: list[Record] = []
-    instructions: list[Instruction] = []
-    workflows: list[AppWorkflow] = []
+    # The id of an instruction and the kind of a workflow hold the name.
+    instructions: Annotated[list[Instruction], AfterValidator(refuse_a_name_twice)] = []
+    workflows: Annotated[list[AppWorkflow], AfterValidator(refuse_a_name_twice)] = []
     python: PackageName | None = None
 
 
-class Workflow(Manifest):
+class Workflow(WorkflowPart, Manifest):
+    """A Workflow file keeps nothing between two starts, so it has no record. It refuses
+    each key that needs one where the file gives it, before the rules of ``WorkflowPart``
+    run, so that the refusal says what a Workflow file can do about it."""
+
     kind: Literal["Workflow"]
     name: PoolName
-    # A Workflow file keeps nothing between two starts. The loader reads it like a
-    # workflow of an App file that names no record.
-    record: ClassVar[None] = None
-    # Only a workflow of an App file has a label. A form of a page reads both alike.
-    label: ClassVar[None] = None
-    description: str | None = None
-    runs: Runs = Runs()
-    needs: list[str] = []
-    inputs: Inputs = []
-    outputs: Outputs = []
-    instructions: list[Instruction] = []
-    steps: Steps
+    instructions: Annotated[list[Instruction], AfterValidator(refuse_a_name_twice)] = []
 
-    @model_validator(mode="after")
-    def refuse_a_start_on_a_record(self) -> "Workflow":
-        if self.runs.on_record_add:
+    @field_validator("record", "label")
+    @classmethod
+    def refuse_a_key_of_an_app_workflow(cls, value: str | None, info: ValidationInfo) -> None:
+        raise PydanticCustomError(
+            "key_of_an_app_workflow",
+            "A Workflow file has no '{key}'. Only a workflow of an App file has one. Remove "
+            "'{key}'.",
+            {"key": info.field_name},
+        )
+
+    @field_validator("runs")
+    @classmethod
+    def refuse_a_start_of_an_app_workflow(cls, runs: Runs) -> Runs:
+        if runs.on_record_add:
             raise PydanticCustomError(
                 "on_record_add_without_record",
                 "The workflow runs 'onRecordAdd', and a Workflow file has no record. "
-                "Remove 'onRecordAdd', or move the workflow into the App file that "
-                "owns the record.",
+                "Remove 'onRecordAdd'. Give the App file that owns the record a workflow "
+                "on the record that runs 'onRecordAdd' and names this file in a 'uses' "
+                "step.",
             )
-        if self.runs.on_record_change:
+        if runs.on_record_change:
             raise PydanticCustomError(
                 "on_record_change_without_record",
                 "The workflow runs 'onRecordChange', and a Workflow file has no record. "
-                "Remove 'onRecordChange', or move the workflow into the App file that "
-                "owns the record.",
+                "Remove 'onRecordChange'. Give the App file that owns the record a "
+                "workflow on the record that runs 'onRecordChange' and names this file in "
+                "a 'uses' step.",
             )
-        return self
+        return runs
 
-    @model_validator(mode="after")
-    def refuse_a_schedule(self) -> "Workflow":
-        if self.runs.on_schedule:
-            raise PydanticCustomError(
-                "on_schedule_in_workflow_file",
-                "The workflow runs 'onSchedule', and a Workflow file belongs to no app. "
-                "Its runs would start as the default account for each person, and no "
-                "screen lists or pauses its schedule. Remove 'onSchedule', or move the "
-                "workflow into an App file.",
-            )
-        return self
-
-    @model_validator(mode="after")
-    def refuse_an_ask_step(self) -> "Workflow":
-        for step in self.steps:
+    @field_validator("steps")
+    @classmethod
+    def refuse_an_ask_step(cls, steps: list[WorkflowStep]) -> list[WorkflowStep]:
+        for step in steps:
             if step.ask:
                 raise PydanticCustomError(
                     "ask_without_record",
                     "The step '{step}' asks a person, and a Workflow file has no record "
-                    "to show the question on. Remove 'ask', or move the workflow into "
-                    "the App file that owns the record.",
+                    "to show the question on. Remove 'ask'. Give the App file that owns "
+                    "the record a workflow on the record with the 'ask' step, and name "
+                    "this file in a 'uses' step of it.",
                     {"step": step.name},
                 )
-        return self
+        return steps
 
 
 class Step(Manifest):
@@ -638,15 +705,14 @@ class CardField(Part):
     @field_validator("name")
     @classmethod
     def refuse_a_name_of_a_model(cls, name: str) -> str:
-        # Each secret and each fact is one field of the Settings model of the service.
-        try:
-            create_model("Settings", **{name: (SecretStr, ...)})
-        except (TypeError, ValueError) as error:
+        # Each secret and each fact is one field of the Settings model of the service,
+        # and a field named like an attribute of a model hides that attribute.
+        if name.startswith("model_") or hasattr(BaseModel, name):
             raise PydanticCustomError(
                 "card_field_name",
                 "A pydantic model cannot take '{name}' as a field. Give it another name.",
                 {"name": name},
-            ) from error
+            )
         return name
 
 

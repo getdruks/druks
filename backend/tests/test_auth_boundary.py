@@ -242,7 +242,7 @@ def test_every_internal_api_route_sits_behind_the_identity_gate(api_routes):
     # The sweep covers the stream families only if they exist. The test pins them.
     paths = {route.path for route in api_routes}
     assert "/api/events/stream" in paths
-    assert any(path.endswith("/transcripts/{call_id}/stream") for path in paths)
+    assert "/api/transcripts/{call}/stream" in paths
 
 
 def test_the_exemptions_are_exactly_the_enumerated_ones(api_routes):

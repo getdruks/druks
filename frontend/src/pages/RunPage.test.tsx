@@ -23,6 +23,7 @@ registerAppUI({
 const getRun = vi.mocked(api.getRun)
 const failed: RunDetail = {
   subject: null,
+  started: [],
   run: {
     id: 'run-1', app: 'run_page_notes', kind: 'run_page_notes.digest', label: 'Digest', retryFrom: null, causedBy: null, state: 'failed',
     failure: 'the disk is full', gate: null, createdAt: '2026-11-17T10:00:00Z',
@@ -54,6 +55,12 @@ it('links the run that started this run', async () => {
   getRun.mockResolvedValue({ ...failed, run: { ...failed.run, causedBy: 'run-0' } })
   mount()
   expect((await screen.findByRole('link', { name: 'run-0' })).getAttribute('href')).toBe('/runs/run-0')
+})
+
+it('links each run that this run started, by the label of its workflow', async () => {
+  getRun.mockResolvedValue({ ...failed, started: [{ id: 'run-9', label: 'Osv scan dependencies', state: 'running' }] })
+  mount()
+  expect((await screen.findByRole('link', { name: 'Osv scan dependencies' })).getAttribute('href')).toBe('/runs/run-9')
 })
 
 it('shows a run about no work item with why it failed', async () => {

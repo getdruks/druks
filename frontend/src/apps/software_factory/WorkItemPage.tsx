@@ -619,7 +619,7 @@ function RunInspector({
   // operator came for; the transcript is how it got there.
   const files = useQuery({
     queryKey: ['agent-call-files', call?.id],
-    queryFn: () => subjectApi.transcriptFiles(run.app, call!.id),
+    queryFn: () => subjectApi.transcriptFiles(call!.id),
     enabled: call != null && call.status !== 'running',
   })
   const artifact = files.data?.artifact ?? null
@@ -669,7 +669,7 @@ function RunInspector({
           </AppPagesProvider>
         ) : showResult ? (
           <FilePane
-            url={subjectApi.transcriptFile(run.app, call.id, artifact.name)}
+            url={subjectApi.transcriptFile(call.id, artifact.name)}
             markdown={artifact.kind === 'markdown'}
           />
         ) : (
@@ -821,7 +821,7 @@ function TranscriptBody({
       )}
       <div className="ins-xscript">
         <RunTranscript
-          basePath={subjectApi.transcriptBase(run.app, call.id)}
+          basePath={subjectApi.transcriptBase(call.id)}
           stream="stdout"
           isLive={Boolean(isLive)}
         />

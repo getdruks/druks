@@ -19,6 +19,15 @@ class TableMismatchError(DruksError):
     ``druks init-db``."""
 
 
+class NotStarted(DruksError):
+    """A workflow of a file did not start. The message says why. ``needs`` holds its empty
+    needs when they are the reason."""
+
+    def __init__(self, reason: str, needs: list[str]) -> None:
+        super().__init__(reason)
+        self.needs = needs
+
+
 class StepCheckError(DruksError):
     """``druks check manifest --step`` refused its step, its sample or its person, before
     the step ran. The message says why."""
