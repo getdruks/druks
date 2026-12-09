@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import ClassVar
 
+from druks.accounts.context import current_account_id
 from druks.browser.constants import (
     CDP_CONNECT_TIMEOUT_SECONDS,
     SESSION_EXPORT_TIMEOUT_SECONDS,
@@ -18,6 +19,7 @@ from druks.browser.exceptions import (
     BrowserClientMissingError,
     BrowserExportError,
     BrowserLaunchError,
+    BrowserSessionNoAccountError,
     BrowserSessionNotReadyError,
     BrowserSessionSignedOutError,
     BrowserSessionWriterLockedError,
@@ -36,7 +38,7 @@ SESSION_ROOT = "/work/session"
 CDP_PORT = 9222
 
 
-async def _playwright_context(connection, name: str):
+async def _playwright_context(connection, site: str):
     """The default context a borrow drives. Playwright-launched Chrome has it
     immediately; a raw debugger sometimes advertises it a beat late."""
     if connection.contexts:
@@ -45,17 +47,16 @@ async def _playwright_context(connection, name: str):
         await asyncio.sleep(0.1)
         if connection.contexts:
             return connection.contexts[0]
-    raise BrowserLaunchError(name, "Chrome opened without a browser context")
+    raise BrowserLaunchError(site, "Chrome opened without a browser context")
 
 
 @dataclass
 class BrowserSession:
-    """A named browser login the app's runs borrow.
+    """A site whose browser login the app's runs borrow.
 
-    Declared on the App class — ``atlas = BrowserSession(site="atlas.example")``
-    — the attribute name and the app's name become the session's identity
-    (``field_notes.atlas``). The operator signs in once through the login window;
-    a workflow then borrows the logged-in browser::
+    Declared on the App class — ``atlas = BrowserSession(site="atlas.example")``.
+    A person signs in to the site once, in a browser profile of their own; a
+    workflow then borrows the logged-in browser of its run's account::
 
         async with FieldNotes.atlas.playwright() as browser:
             page = await browser.new_page()
@@ -71,13 +72,16 @@ class BrowserSession:
     persist: bool = False
     # Opt-in optimization for sites that don't fingerprint headless chromium.
     headless: bool = False
-    # The session needs no login: every borrow opens a blank profile and the
-    # operator is never asked to sign in.
+    # The session needs no login: every borrow opens a blank profile and
+    # nobody is asked to sign in.
     anonymous: bool = False
-    # Every borrow drops each request that is not a GET, in the browser. The
-    # login window is unaffected.
+    # Every borrow drops each request that is not a GET, in the browser, as a
+    # profile with Read only on does. The login window is unaffected.
     read_only: bool = False
+    # ``name`` is ``<app>.<attribute>``; ``app`` is the name of that App.
+    # __set_name__ reads both from the class.
     name: str = field(init=False, default="")
+    app: str = field(init=False, default="")
 
     def __post_init__(self) -> None:
         if self.anonymous and self.persist:
@@ -88,6 +92,7 @@ class BrowserSession:
 
     def __set_name__(self, owner: type, attr: str) -> None:
         self.name = f"{owner.name}.{attr}"
+        self.app = owner.name
         owner.browser_sessions.register(self)
 
     @property
@@ -99,13 +104,24 @@ class BrowserSession:
         return BrowserSessionStatus.NEEDS_LOGIN
 
     async def get_status(self) -> BrowserSessionStatus:
-        """Where the login stands: READY to borrow, STALE after a run found it
-        signed out, NEEDS_LOGIN before the first sign-in. Does not load the
-        stored profile."""
-        status = await StoredBrowserSession.get_status_for_name(db_session(), self.name)
-        if status:
-            return BrowserSessionStatus(status)
-        return self.initial_status
+        """Where the login that a borrow would get stands: READY to borrow,
+        STALE after a run found it signed out, NEEDS_LOGIN before the first
+        sign-in or with no profile. Does not load the stored profile."""
+        if self.anonymous:
+            return BrowserSessionStatus.ANONYMOUS
+        if profile := await self._get_profile():
+            return BrowserSessionStatus(profile.status)
+        return BrowserSessionStatus.NEEDS_LOGIN
+
+    async def _get_profile(self) -> StoredBrowserSession | None:
+        """The profile whose login a borrow gets: the current account's own
+        profile for the site, else the shared one. A run's account is current
+        in its body, a caller's in its request."""
+        if account_id := current_account_id.get():
+            return await StoredBrowserSession.lookup(
+                db_session(), account_id=account_id, host=self.site
+            )
+        raise BrowserSessionNoAccountError(self.name)
 
     @asynccontextmanager
     async def cdp(self):
@@ -152,52 +168,39 @@ class BrowserSession:
                 )
             except TimeoutError as error:
                 raise BrowserLaunchError(
-                    self.name, "timed out attaching to Chrome over CDP"
+                    self.site, "timed out attaching to Chrome over CDP"
                 ) from error
             try:
-                yield await _playwright_context(connection, self.name)
+                yield await _playwright_context(connection, self.site)
             finally:
                 await connection.close()
 
-    async def get_or_create_row(self) -> StoredBrowserSession:
-        """The declaration's stored half, written by the first action that
-        needs it — a borrow, a login-window open, or a state import. Until
-        then the declaration alone puts the session in the pane, wanting a
-        login."""
-        return await StoredBrowserSession.get_or_create(
-            db_session(),
-            name=self.name,
-            payload_format=BrowserSessionPayloadFormat.PROFILE_DIR,
-            site=self.site,
-            status=self.initial_status,
-        )
-
-    async def _ready_row(self) -> StoredBrowserSession:
-        row = await self.get_or_create_row()
-        if row.status != BrowserSessionStatus.READY.value:
-            raise BrowserSessionNotReadyError(self.name, row.status)
-        return row
+    async def _ready_profile(self) -> StoredBrowserSession:
+        profile = await self._get_profile()
+        if profile and profile.status == BrowserSessionStatus.READY.value:
+            return profile
+        raise BrowserSessionNotReadyError(self.site, profile and profile.status)
 
     @asynccontextmanager
     async def _borrow(self, *, client: BrowserClient | None = None, token: str = ""):
         """The launched browser container. ``client`` starts beside Chrome and
         answers only ``token``."""
-        row = await (self.get_or_create_row() if self.anonymous else self._ready_row())
+        profile = None if self.anonymous else await self._ready_profile()
         writer_lock = AsyncExitStack()
         if self.persist:
             try:
                 await writer_lock.enter_async_context(
-                    lock(f"browser_session:{row.id}", blocking=False)
+                    lock(f"browser_session:{profile.id}", blocking=False)
                 )
             except LockHeldError as error:
-                raise BrowserSessionWriterLockedError(row.id) from error
+                raise BrowserSessionWriterLockedError(self.site) from error
         async with writer_lock:
             env: dict[str, str] = {}
             if client:
                 env["DRUKS_BROWSER_CLIENT"] = client
                 env["DRUKS_BROWSER_CLIENT_TOKEN"] = token
                 env["DRUKS_BROWSER_SITE"] = self.site
-            if self.read_only:
+            if self.read_only or (profile and profile.is_read_only):
                 env["DRUKS_BROWSER_READ_ONLY"] = "1"
             settings = get_settings()
             if settings.browser.proxy_scope == "all":
@@ -207,35 +210,41 @@ class BrowserSession:
             async with sandbox_client.ephemeral(
                 provider=self.sandbox.provider, template=template
             ) as browser:
-                await seed_state(browser, row)
-                await launch(browser, self.name, headless=self.headless, env=env)
-                await row.mark_used()
+                await seed_state(browser, profile)
+                await launch(browser, self.site, headless=self.headless, env=env)
+                if profile:
+                    await profile.mark_used()
                 try:
                     yield browser
                 except BrowserSessionSignedOutError as error:
                     # The app says the login bounced; only the door knows
-                    # which session that was. The run machinery does the rest.
-                    error.session_name = self.name
+                    # which profile that was. The run machinery does the rest.
+                    if profile:
+                        error.profile_id = profile.id
                     raise
                 if self.persist:
-                    row.payload_format = BrowserSessionPayloadFormat.PROFILE_DIR.value
-                    await row.store_payload(await export_state(browser, self.name))
+                    await profile.store_payload(
+                        await export_state(browser, self.site),
+                        payload_format=BrowserSessionPayloadFormat.PROFILE_DIR,
+                    )
 
 
-async def seed_state(browser, row: StoredBrowserSession) -> None:
-    """Put the row's stored browser state in the container before launch."""
+async def seed_state(browser, profile: StoredBrowserSession | None) -> None:
+    """Put the profile's stored browser state in the container before launch.
+    An anonymous borrow has no profile."""
+    payload = profile and await profile.awaitable_attrs.payload
     with tempfile.TemporaryDirectory(prefix="druks-browser-") as staging:
-        if row.payload:
-            if row.payload_format == BrowserSessionPayloadFormat.STORAGE_STATE.value:
+        if payload:
+            if profile.payload_format == BrowserSessionPayloadFormat.STORAGE_STATE.value:
                 state_filename = "state.json"
             else:
                 state_filename = "state.tar.gz"
             state_path = Path(staging) / state_filename
-            state_path.write_bytes(row.payload.decrypt())
+            state_path.write_bytes(payload.decrypt())
             await browser.upload_file(local=state_path, remote=f"{SESSION_ROOT}/{state_filename}")
-            metadata = {"format": row.payload_format, "version": 1}
+            metadata = {"format": profile.payload_format, "version": 1}
         else:
-            # Nothing stored — an anonymous session, or a login window opened
+            # Nothing stored — an anonymous borrow, or a login window opened
             # before the first sign-in. Version zero tells the launcher to
             # open a blank profile.
             metadata = {"format": BrowserSessionPayloadFormat.PROFILE_DIR.value, "version": 0}
@@ -244,7 +253,7 @@ async def seed_state(browser, row: StoredBrowserSession) -> None:
         await browser.upload_file(local=metadata_path, remote=f"{SESSION_ROOT}/state.meta.json")
 
 
-async def launch(browser, name: str, *, headless: bool, env: dict[str, str]) -> None:
+async def launch(browser, site: str, *, headless: bool, env: dict[str, str]) -> None:
     """Start the launcher and wait for Chrome to report ready. ``env`` reaches the
     launcher's process; an empty value is left unset."""
     # The scripts ship with this code, so a change to them needs no template build.
@@ -271,16 +280,16 @@ async def launch(browser, name: str, *, headless: bool, env: dict[str, str]) -> 
         timeout=SESSION_LAUNCH_TIMEOUT_SECONDS,
     )
     if ready.returncode:
-        raise BrowserLaunchError(name, ready.stderr.strip())
+        raise BrowserLaunchError(site, ready.stderr.strip())
 
 
-async def export_state(browser, name: str) -> bytes:
+async def export_state(browser, site: str) -> bytes:
     """Close the browser and read back its profile archive."""
     exported = await browser.exec(
         [f"{SESSION_ROOT}/session-export"], timeout=SESSION_EXPORT_TIMEOUT_SECONDS
     )
     if exported.returncode:
-        raise BrowserExportError(name, exported.stderr.strip())
+        raise BrowserExportError(site, exported.stderr.strip())
     with tempfile.TemporaryDirectory(prefix="druks-browser-") as staging:
         exported_path = Path(staging) / "state.tar.gz"
         await browser.download(remote=f"{SESSION_ROOT}/out/state.tar.gz", local=exported_path)

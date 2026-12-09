@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import RFB from '@novnc/novnc'
+import { useQuery } from '@tanstack/react-query'
 
 import { api } from '../api/client'
 import { Page } from '../components/Page'
@@ -15,35 +16,37 @@ const CONNECTION_COPY: Record<ConnectionState, string> = {
 }
 
 interface Props {
-  name: string
+  id: string
 }
 
-export function LoginWindowPage({ name }: Props) {
+export function LoginWindowPage({ id }: Props) {
   const canvas = useRef<HTMLDivElement>(null)
   const rfb = useRef<RFB | null>(null)
-  const openingName = useRef(name)
+  const openingId = useRef(id)
   const opening = useRef<ReturnType<typeof api.openBrowserSessionLoginWindow> | null>(null)
   const [connection, setConnection] = useState<ConnectionState>('opening')
   const [windowOpen, setWindowOpen] = useState(false)
   const [action, setAction] = useState<'save' | 'cancel' | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const profiles = useQuery({ queryKey: ['browserSessions'], queryFn: () => api.browserSessions() })
+  const site = profiles.data?.find((profile) => profile.id === id)?.site
 
   useEffect(() => {
     let active = true
 
     async function connect() {
       try {
-        if (openingName.current !== name) {
-          openingName.current = name
+        if (openingId.current !== id) {
+          openingId.current = id
           opening.current = null
         }
-        opening.current ??= api.openBrowserSessionLoginWindow(name)
+        opening.current ??= api.openBrowserSessionLoginWindow(id)
         await opening.current
         if (!active || !canvas.current) return
         setWindowOpen(true)
         setConnection('connecting')
         const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws'
-        const path = `/api/browser-sessions/${encodeURIComponent(name)}/login-window/ws`
+        const path = `/api/browser-sessions/${encodeURIComponent(id)}/login-window/ws`
         const socketUrl = `${scheme}://${window.location.host}${path}`
         const client = new RFB(canvas.current, socketUrl)
         client.scaleViewport = true
@@ -66,13 +69,13 @@ export function LoginWindowPage({ name }: Props) {
       rfb.current?.disconnect()
       rfb.current = null
     }
-  }, [name])
+  }, [id])
 
   async function save() {
     setAction('save')
     setError(null)
     try {
-      await api.saveBrowserSessionLoginWindow(name)
+      await api.saveBrowserSessionLoginWindow(id)
       window.history.back()
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught))
@@ -84,7 +87,7 @@ export function LoginWindowPage({ name }: Props) {
     setAction('cancel')
     setError(null)
     try {
-      await api.cancelBrowserSessionLoginWindow(name)
+      await api.cancelBrowserSessionLoginWindow(id)
       window.history.back()
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught))
@@ -99,7 +102,7 @@ export function LoginWindowPage({ name }: Props) {
       <header className="login-window-head">
         <div>
           <span className="login-window-kicker mono">browser profile</span>
-          <h1>{name}</h1>
+          <h1>{site}</h1>
           <p className={`login-window-connection is-${connection}`}>
             {CONNECTION_COPY[connection]}
           </p>
