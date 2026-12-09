@@ -1,7 +1,7 @@
 from druks.apps.loader import load_app
 from druks.browser import BrowserClient
 from druks.models import Base
-from druks.registry import get_browser_session, get_instruction
+from druks.registry import get_instruction
 
 _PACKAGE = "druks_field_notes"
 
@@ -34,7 +34,7 @@ def test_discovery_registers_the_agent_hooks():
 def test_boot_registers_the_read_only_browser_session():
     app = load_app("field_notes")
 
-    assert get_browser_session("field_notes.atlas") is app.atlas
+    assert app.browser_sessions.get("field_notes.atlas") is app.atlas
     assert app.atlas.read_only
 
 

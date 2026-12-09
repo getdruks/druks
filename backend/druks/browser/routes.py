@@ -6,6 +6,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Web
 from druks.accounts.dependencies import (
     current_account,
     current_admin_account,
+    current_session_account,
     require_operator,
 )
 from druks.accounts.models import Account
@@ -18,7 +19,8 @@ from druks.browser.login import LoginWindow, is_same_origin
 from druks.browser.models import StoredBrowserSession
 from druks.browser.schemas import BrowserSessionResponse
 from druks.database import session_scope
-from druks.registry import get_browser_session, iter_browser_sessions
+from druks.exceptions import ObjectNotFound, PermissionDenied
+from druks.registry import iter_browser_sessions
 
 logger = logging.getLogger(__name__)
 
@@ -28,88 +30,128 @@ router = APIRouter(prefix="/api/browser-sessions", tags=["browser-sessions"])
 agent_browser_router = APIRouter(prefix="/api/browser", tags=["browser"])
 
 
+def _profile_entry(profile: StoredBrowserSession, owner: str, account: Account) -> dict:
+    return {
+        "id": profile.id,
+        "site": profile.site,
+        "status": profile.status,
+        "owner": owner,
+        "is_own": profile.account_id == account.id,
+        "is_shared": profile.is_shared,
+        "is_read_only": profile.is_read_only,
+        "apps": [],
+        "payload_format": profile.payload_format,
+        "created_at": profile.created_at,
+        "last_refreshed_at": profile.last_refreshed_at,
+        "last_used_at": profile.last_used_at,
+    }
+
+
 @router.get("", response_model=list[BrowserSessionResponse])
 async def list_browser_sessions(session: SessionDep, account: Account = Depends(current_account)):
-    rows = {row.name: row for row in await StoredBrowserSession.list_all(session)}
-    sessions = []
+    profiles = {
+        profile.id: _profile_entry(profile, owner, account)
+        for profile, owner in await StoredBrowserSession.list_for_account(session, account)
+    }
+    sites = {}
     for declaration in iter_browser_sessions():
-        try:
-            row = rows.pop(declaration.name)
-        except KeyError:
-            sessions.append(
-                {
-                    "name": declaration.name,
-                    "site": declaration.site,
-                    "is_declared": True,
-                    "status": declaration.initial_status,
-                }
+        profile = None
+        if not declaration.anonymous:
+            profile = await StoredBrowserSession.lookup(
+                session, account_id=account.id, host=declaration.site
             )
+        if profile:
+            entry = profiles[profile.id]
         else:
-            sessions.append(
-                {
-                    "name": declaration.name,
-                    "site": declaration.site,
-                    "is_declared": True,
-                    "status": row.status,
-                    "payload_format": row.payload_format,
-                    "created_at": row.created_at,
-                    "last_refreshed_at": row.last_refreshed_at,
-                    "last_used_at": row.last_used_at,
-                }
+            entry = sites.setdefault(
+                (declaration.site, declaration.initial_status),
+                {"site": declaration.site, "status": declaration.initial_status, "apps": []},
             )
-    sessions.extend(rows.values())
-    return sessions
+        if declaration.app not in entry["apps"]:
+            entry["apps"].append(declaration.app)
+    return [*profiles.values(), *sites.values()]
 
 
-@router.put("/{name}/state", status_code=204, dependencies=[Depends(current_admin_account)])
+@router.post("", status_code=201, response_model=BrowserSessionResponse)
+async def create_browser_session(
+    session: SessionDep,
+    site: str = Body(...),
+    is_shared: bool = Body(False, alias="isShared"),
+    is_read_only: bool = Body(True, alias="isReadOnly"),
+    account: Account = Depends(current_admin_account),
+):
+    profile = await StoredBrowserSession.create(
+        session, account=account, site=site, is_shared=is_shared, is_read_only=is_read_only
+    )
+    return _profile_entry(profile, account.username, account)
+
+
+@router.patch("/{profile_id}", response_model=BrowserSessionResponse)
+async def update_browser_session(
+    session: SessionDep,
+    profile_id: str,
+    is_shared: bool = Body(..., alias="isShared"),
+    is_read_only: bool = Body(..., alias="isReadOnly"),
+    account: Account = Depends(current_session_account),
+):
+    profile = await StoredBrowserSession.get_for_owner(session, profile_id, account)
+    await profile.update(is_shared=is_shared, is_read_only=is_read_only)
+    return _profile_entry(profile, account.username, account)
+
+
+@router.delete("/{profile_id}", status_code=204)
+async def delete_browser_session(
+    session: SessionDep, profile_id: str, account: Account = Depends(current_session_account)
+) -> None:
+    profile = await StoredBrowserSession.get_for_owner(session, profile_id, account)
+    await profile.delete()
+    await LoginWindow.close_for(profile.id)
+
+
+@router.put("/{profile_id}/state", status_code=204)
 async def upload_state(
-    name: str,
+    session: SessionDep,
+    profile_id: str,
     payload_format: Annotated[BrowserSessionPayloadFormat, Query(alias="payloadFormat")],
     request: Request,
+    account: Account = Depends(current_admin_account),
 ) -> None:
-    if declaration := get_browser_session(name):
-        if declaration.anonymous:
-            raise exceptions.BrowserSessionAnonymousError(name)
-        row = await declaration.get_or_create_row()
-        payload = bytearray()
-        async for chunk in request.stream():
-            payload.extend(chunk)
-            if len(payload) > MAX_PAYLOAD_BYTES:
-                raise HTTPException(
-                    status_code=413,
-                    detail="Browser session payload exceeds the 256 MB limit.",
-                )
-        if len(payload) >= PAYLOAD_WARNING_BYTES:
-            logger.warning("Browser session %s received a %d-byte payload.", name, len(payload))
-        row.payload_format = payload_format.value
-        await row.store_payload(bytes(payload))
-        return
-    raise exceptions.BrowserSessionUnknownError(name)
+    profile = await StoredBrowserSession.get_for_owner(session, profile_id, account)
+    payload = bytearray()
+    async for chunk in request.stream():
+        payload.extend(chunk)
+        if len(payload) > MAX_PAYLOAD_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail="Browser session payload exceeds the 256 MB limit.",
+            )
+    if len(payload) >= PAYLOAD_WARNING_BYTES:
+        logger.warning("Browser profile %s received a %d-byte payload.", profile.id, len(payload))
+    await profile.store_payload(bytes(payload), payload_format=payload_format)
 
 
-@router.post("/{name}/login-window", status_code=204, dependencies=[Depends(current_admin_account)])
-async def open_login_window(name: str) -> None:
-    if declaration := get_browser_session(name):
-        if declaration.anonymous:
-            raise exceptions.BrowserSessionAnonymousError(name)
-        await LoginWindow.open(await declaration.get_or_create_row())
-        return
-    raise exceptions.BrowserSessionUnknownError(name)
+@router.post("/{profile_id}/login-window", status_code=204)
+async def open_login_window(
+    session: SessionDep, profile_id: str, account: Account = Depends(current_admin_account)
+) -> None:
+    await LoginWindow.open(await StoredBrowserSession.get_for_owner(session, profile_id, account))
 
 
-@router.websocket("/{name}/login-window/ws")
-async def login_window_socket(websocket: WebSocket, name: str) -> None:
+@router.websocket("/{profile_id}/login-window/ws")
+async def login_window_socket(websocket: WebSocket, profile_id: str) -> None:
     if not is_same_origin(websocket):
         await websocket.close(code=1008)
         return
     try:
+        # A socket takes no route dependency, so it checks the owner and the
+        # admin itself.
         async with session_scope(websocket.app.state.engine) as session:
             account = await require_operator(session, websocket)
-        window = await LoginWindow.get_for_session(name)
-    except (HTTPException, exceptions.BrowserApiError):
-        await websocket.close(code=1008)
-        return
-    if not account.is_admin:
+            await StoredBrowserSession.get_for_owner(session, profile_id, account)
+        window = await LoginWindow.get_for_profile(profile_id) if account.is_admin else None
+    except (HTTPException, ObjectNotFound, PermissionDenied, exceptions.BrowserApiError):
+        window = None
+    if not window:
         await websocket.close(code=1008)
         return
     try:
@@ -118,28 +160,22 @@ async def login_window_socket(websocket: WebSocket, name: str) -> None:
         await websocket.close(code=1011)
 
 
-@router.post(
-    "/{name}/login-window/save", status_code=204, dependencies=[Depends(current_admin_account)]
-)
-async def save_login_window(session: SessionDep, name: str) -> None:
-    window = await LoginWindow.get_for_session(name)
-    await window.save(session)
+@router.post("/{profile_id}/login-window/save", status_code=204)
+async def save_login_window(
+    session: SessionDep, profile_id: str, account: Account = Depends(current_admin_account)
+) -> None:
+    profile = await StoredBrowserSession.get_for_owner(session, profile_id, account)
+    window = await LoginWindow.get_for_profile(profile.id)
+    await window.save(profile)
 
 
-@router.post(
-    "/{name}/login-window/cancel", status_code=204, dependencies=[Depends(current_admin_account)]
-)
-async def cancel_login_window(name: str) -> None:
-    window = await LoginWindow.get_for_session(name)
+@router.post("/{profile_id}/login-window/cancel", status_code=204)
+async def cancel_login_window(
+    session: SessionDep, profile_id: str, account: Account = Depends(current_admin_account)
+) -> None:
+    profile = await StoredBrowserSession.get_for_owner(session, profile_id, account)
+    window = await LoginWindow.get_for_profile(profile.id)
     await window.cancel()
-
-
-@router.delete("/{name}", status_code=204, dependencies=[Depends(current_admin_account)])
-async def delete_browser_session(session: SessionDep, name: str) -> None:
-    if row := await StoredBrowserSession.get_for_name(session, name):
-        await row.delete()
-        return
-    raise exceptions.BrowserSessionUnknownError(name)
 
 
 async def current_agent_browser(request: Request) -> AgentBrowser:
