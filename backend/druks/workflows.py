@@ -1103,7 +1103,12 @@ class Workflow:
                 "that declares it supplies the namespace. Remove the namespace from the kind."
             )
         cls.kind = f"{cls.app}.{local_kind}"
-        if (sandbox := cls.sandbox) and (sandbox.cpu or sandbox.memory_gb):
+        if "sandbox" in cls.__dict__ and not cls.__dict__["sandbox"]:
+            raise WorkflowError(
+                f"{cls.__name__}.sandbox is None. Every agent runs in a sandbox, and the "
+                "default one holds the agent toolchain alone. Remove sandbox = None."
+            )
+        if cls.sandbox.cpu or cls.sandbox.memory_gb:
             raise WorkflowError(
                 f"{cls.__name__}.sandbox sets cpu or memory_gb. The box of an agent has the "
                 "same size for every workflow. Remove the size, or give it to the rig that "
@@ -1377,14 +1382,8 @@ class Workflow:
                 # The box of a crashed attempt still exists. Its identity finds it again.
                 vm = sandbox_client.resume(host_id=identity.host_id)
             else:
-                template = None
-                provider = None
-                env = None
-                if self.sandbox:
-                    template = await get_template_id(self.sandbox)
-                    provider = self.sandbox.provider
-                    env = self.sandbox.env or None
-                    await set_run_phase("provisioning_vm")
+                template = await get_template_id(self.sandbox)
+                await set_run_phase("provisioning_vm")
                 # A box that fetches gets its own identity. The key names that identity. A
                 # replay then finds the box through the identity.
                 entries = {}
@@ -1400,13 +1399,15 @@ class Workflow:
                     )
                     key = identity.id
                 vm = sandbox_client.ephemeral(
+                    machine=get_settings().sandbox.get_machine(
+                        "agent", provider=self.sandbox.provider
+                    ),
                     idempotency_key=provisioning_key(self._workflow_id, step, key),
-                    provider=provider,
                     secrets={**secrets, **entries},
                     template=template,
                     identity=identity,
                     lease_seconds=WORKFLOW_HOST_LEASE_SECONDS,
-                    env=env,
+                    env=self.sandbox.env or None,
                 )
             await session.commit()
             try:
@@ -1468,14 +1469,8 @@ class Workflow:
                     # Drukbox binds entries at creation.
                     await self._reap_run()
                 if not self._host:
-                    template = None
-                    provider = None
-                    env = None
-                    if self.sandbox:
-                        template = await get_template_id(self.sandbox)
-                        provider = self.sandbox.provider
-                        env = self.sandbox.env or None
-                        await set_run_phase("provisioning_vm")
+                    template = await get_template_id(self.sandbox)
+                    await set_run_phase("provisioning_vm")
                     # The key names the pasted key that the VM holds. A replay then finds
                     # its VM. A box that fetches gets its own identity. The key names that
                     # identity instead. A replay finds that box through the identity.
@@ -1494,13 +1489,15 @@ class Workflow:
                         key = identity.id
                     await session.commit()
                     self._host = await sandbox_client.provision(
+                        machine=get_settings().sandbox.get_machine(
+                            "agent", provider=self.sandbox.provider
+                        ),
                         idempotency_key=provisioning_key(self._workflow_id, "workflow", key),
-                        provider=provider,
                         secrets={**config.secrets, **entries},
                         template=template,
                         identity=identity,
                         lease_seconds=WORKFLOW_HOST_LEASE_SECONDS,
-                        env=env,
+                        env=self.sandbox.env or None,
                     )
                     self._host_secrets_hash = config.secrets_hash
             return self._host.id
@@ -2354,6 +2351,7 @@ class Instruction:
         if rig_sandbox:
             rig_loan = AgentRig.lend(
                 rig_sandbox,
+                box=f"{workflow.app}.rig",
                 account_id=workflow.account_id,
                 run_id=workflow_id,
                 is_allowed=self.allow_rig,

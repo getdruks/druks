@@ -4,6 +4,7 @@ from importlib.metadata import entry_points
 from typing import TYPE_CHECKING
 
 from druks.apps import App
+from druks.exceptions import UnknownBoxError
 from druks.models import Base
 from druks.registry import app_registry, iter_apps
 from druks.settings import get_settings
@@ -22,8 +23,9 @@ _GROUP = "druks.apps"
 
 def load_installed_apps() -> None:
     """Fill the apps registry with every installed app that druks.toml leaves
-    enabled, and check that each secret file of an app names a Secret setting of it.
-    A process calls this once where it starts."""
+    enabled. Check that each secret file of an app names a Secret setting of it, and
+    that each pin of ``[sandbox.pins]`` names a box. A process calls this once where it
+    starts."""
     # A model can name a model of another package: Account.teams names Team. The
     # name resolves only when that package is loaded, so a process loads it here.
     import druks.teams.models  # noqa: F401
@@ -59,6 +61,9 @@ def load_installed_apps() -> None:
                     f"The file apps.{name}.{field} in DRUKS_SECRETS_DIR names no Secret "
                     "setting of an enabled app. Remove the file."
                 )
+    boxes = ["agent", "chat", *(f"{app.name}.rig" for app in app_registry.all())]
+    if unknown := sorted(get_settings().sandbox.pins.keys() - set(boxes)):
+        raise UnknownBoxError(unknown, boxes)
 
 
 def load_app(name: str) -> type[App]:

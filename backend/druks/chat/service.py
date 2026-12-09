@@ -267,6 +267,7 @@ async def get_sandbox(
             secrets_hash=config.secrets_hash,
         )
         host = await sandbox_client.provision(
+            machine=get_settings().sandbox.get_machine("chat"),
             idempotency_key=f"chat:{account_id}:{identity.id}",
             secrets={**config.secrets, **entries},
             template=template,

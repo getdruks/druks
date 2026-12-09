@@ -47,7 +47,7 @@ shape. `DRUKS_PROVIDER=docker` makes the same selection explicit.
 
 The local shape needs no authored values, so the first run goes all the way:
 
-- The installer writes `~/druks/druks.toml` with `[sandbox].provider = "docker"`.
+- The installer writes `~/druks/druks.toml`.
 - It creates `~/druks/.env` with `DEFAULT_HOST_PROVIDER=docker`.
 - It creates `~/.config/druks/harnesses` for optional harness configuration.
 - It generates the database password and the stored-secret key.

@@ -119,6 +119,13 @@ def test_a_workflow_sandbox_without_the_toolchain_fails_at_class_definition():
         _workflow("Bare", "bare_pkg.workflows", sandbox=Sandbox(setup="setup.sh", toolchain=False))
 
 
+def test_a_workflow_without_a_sandbox_fails_at_class_definition():
+    _app("boxless", "boxless_pkg")
+
+    with pytest.raises(WorkflowError, match="sandbox is None"):
+        _workflow("Boxless", "boxless_pkg.workflows", sandbox=None)
+
+
 def test_declaring_app_namespaces_the_kind():
     _app("alpha", "alpha_pkg")
     _app("beta", "beta_pkg")

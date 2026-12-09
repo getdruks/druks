@@ -217,9 +217,9 @@ These terms describe different ownership layers:
 Each agent call validates a strict Pydantic output contract. It records model
 and cost metadata. It also stores the transcript, stderr, prompt, output, and a
 secret-free capability manifest. The model choice determines the harness.
-[`[sandbox].provider`](configuration.md#sandboxes) names the sandbox provider.
-With no value, the configured Drukbox service uses its default. Workflow
-authors do not write provider-specific execution code.
+The [machine](configuration.md#machines) of each box names its sandbox
+provider. With no machines, the configured Drukbox service uses its default.
+Workflow authors do not write provider-specific execution code.
 
 By default, each agent call uses an ephemeral sandbox. A workflow can retain one
 warm sandbox across a segment. Druks releases it before a gate, during a

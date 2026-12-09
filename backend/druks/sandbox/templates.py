@@ -19,8 +19,7 @@ def get_declared_sandboxes(*, extra: tuple[Sandbox, ...] = ()) -> dict[str, Sand
     declared = {sandbox.setup_script_hash: sandbox for sandbox in extra}
     for app in iter_apps():
         for workflow in app.workflows.all():
-            if sandbox := workflow.sandbox:
-                declared[sandbox.setup_script_hash] = sandbox
+            declared[workflow.sandbox.setup_script_hash] = workflow.sandbox
         for session in app.browser_sessions.all():
             declared[session.sandbox.setup_script_hash] = session.sandbox
     return declared

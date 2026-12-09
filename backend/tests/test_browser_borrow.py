@@ -27,6 +27,7 @@ from druks.browser.sessions import BrowserSession
 from druks.core.subscribers import signed_out_session_goes_stale
 from druks.db import db_session
 from druks.redis import get_client
+from druks.settings import Machine
 from druks.testing import make_settings
 
 
@@ -86,8 +87,8 @@ def borrow(druks_db, tmp_path, monkeypatch):
     browser = FakeBrowser()
 
     @asynccontextmanager
-    async def ephemeral(*, provider, template):
-        browser.provider = provider
+    async def ephemeral(*, machine, template):
+        browser.machine = machine
         browser.template = template
         try:
             yield browser
@@ -168,7 +169,7 @@ async def test_borrow_yields_a_tunneled_cdp_url(borrow, notebook):
         assert cdp_url == "http://127.0.0.1:43987"
 
     assert browser.forwarded_port == 9222
-    assert browser.provider == "docker"
+    assert browser.machine == Machine(provider="docker")
     assert browser.template == "browser-template"
     assert browser.files["/work/session/state.json"] == b"stored-state"
     assert json.loads(browser.files["/work/session/state.meta.json"]) == {

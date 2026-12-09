@@ -331,6 +331,37 @@ async def test_chat_identity_authenticates_until_lease_expiry_and_is_not_an_orph
     )
 
 
+async def test_the_chat_box_runs_on_its_machine(druks_db, conversation, monkeypatch, tmp_path):
+    settings = make_settings(
+        tmp_path,
+        urls={"webhook_host": "hooks.example.com"},
+        sandbox={
+            "machines": {
+                "standard": {"provider": "exe"},
+                "big": {"provider": "exe", "cpu": 8, "memory_gb": 16},
+            },
+            "machine": "standard",
+            "pins": {"chat": "big"},
+        },
+    )
+    monkeypatch.setattr(service, "get_settings", lambda: settings)
+    provision = AsyncMock(return_value=SimpleNamespace(id="sandbox-1", aclose=AsyncMock()))
+    monkeypatch.setattr(service, "sandbox_client", SimpleNamespace(provision=provision))
+    monkeypatch.setattr(service, "get_template_id", AsyncMock(return_value="chat-template"))
+    monkeypatch.setattr(Bridge, "start", AsyncMock())
+
+    await service.get_sandbox(
+        druks_db,
+        conversation.account_id,
+        scoped_to="chat",
+        config=SimpleNamespace(secret_refs=[], secrets={}, secrets_hash="key-one"),
+        allowed_tools=Toolkit.ALL,
+        secret_refs=[],
+    )
+
+    assert provision.await_args.kwargs["machine"] == settings.sandbox.machines["big"]
+
+
 async def test_conversations_share_the_account_sandbox_until_its_secrets_change(
     druks_db, conversation, monkeypatch
 ):
