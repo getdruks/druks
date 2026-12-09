@@ -85,6 +85,7 @@ SESSION_ONLY_API_ROUTES = {
 
 # Shared settings and connections admit an admin from the browser only.
 ADMIN_API_ROUTES = {
+    ("GET", "/api/usage/people"),
     ("GET", "/api/agents/channels"),
     ("GET", "/api/teams"),
     ("POST", "/api/teams"),
