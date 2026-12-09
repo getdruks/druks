@@ -368,13 +368,13 @@ class SlackChannel(Channel):
 
     @classmethod
     async def create_room_conversation(
-        cls, session: AsyncSession, account_id: str, *, room: str, agent_id: str | None
+        cls, session: AsyncSession, conversation: Conversation, *, room: str
     ) -> Conversation:
         """The internal conversation at the top of the Slack channel that ``room`` names by
         id or by name. The bot and the person must both be members: Druks posts in a
         channel for nobody who is not in it."""
         sign_ins = await VaultSecret.list_account_connections(
-            session, audience=Audience.service(Slack.slug), account_id=account_id
+            session, audience=Audience.service(Slack.slug), account_id=conversation.account_id
         )
         if not sign_ins:
             raise ValidationError(
@@ -402,13 +402,13 @@ class SlackChannel(Channel):
         created = await Conversation.get_or_create_for_user(
             session,
             await Slack.get(),
-            account_id,
+            conversation.account_id,
             source=ConversationSource.SLACK,
             user_id=user_id,
             user_name="",
             user_phone="",
             thread_id=found_room["id"],
-            agent_id=agent_id,
+            agent_id=conversation.agent_id,
         )
         created.title = f"#{found_room['name']}"
         created.kind = ConversationKind.SCHEDULE

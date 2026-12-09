@@ -1,7 +1,6 @@
 from druks.apps import App
 from druks.apps.schemas import Operation
 from druks.manifests.actions import get_workflow_routes
-from druks.schedules.routes import list_operations as list_schedule_operations
 
 
 class Core(App):
@@ -17,11 +16,10 @@ class Core(App):
 
     @classmethod
     def operations(cls):
-        """The operations of the app, the start and the repeat of each Workflow file
-        that runs ``onDemand``, and the pause and the stop of a repeat. They are not
-        routes of this app, and the Workflows page names them, so the shell finds them
-        here, at their own paths."""
-        found = super().operations() | list_schedule_operations()
+        """The operations of the app, and the start of each Workflow file that runs
+        ``onDemand``. The start is not a route of this app, and the Workflows page names
+        it, so the shell finds it here, at its own path."""
+        found = super().operations()
         for route in get_workflow_routes().routes:
             found[route.operation_id] = Operation(
                 id=route.operation_id, method="POST", path=route.path

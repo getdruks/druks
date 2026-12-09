@@ -322,16 +322,6 @@ See [A row that holds a sign-in](manifest-files.md#a-row-that-holds-a-sign-in).
 
 See [A start by a schedule](manifest-files.md#a-start-by-a-schedule).
 
-### A repeat did not run
-
-When Druks skips a call of a repeat, it reports the reason where the runs of
-the repeat report: its own chat, or the Slack channel of Report to. Common
-reasons are an input or a need that is now empty, and a repository or a
-sign-in that the start refuses. A repeat of a
-row that was removed is gone with the row. A paused repeat makes no call: press
-Resume under the form. See
-[Repeat a workflow from its form](manifest-files.md#repeat-a-workflow-from-its-form).
-
 ### An add says you have no sign-in to a service
 
 "You have no sign-in to … as '…'. Connect it in Settings, or give one of your

@@ -10,13 +10,10 @@ from sqlalchemy import func, inspect, select
 
 from druks import models, registry, ui
 from druks.accounts.context import current_account_id
-from druks.accounts.models import Account
 from druks.apps import App
-from druks.chat.channels.base import Channel
 from druks.db import db_session
 from druks.durable import Run
 from druks.exceptions import ObjectNotFound
-from druks.schedules.models import Schedule
 
 from . import actions, python_types, schemas
 
@@ -50,7 +47,7 @@ async def get_home_page(app: type[App], manifest: schemas.App) -> ui.Page:
     ]
     if workflows:
         kinds = [f"{app.name}.{workflow.name}" for workflow in workflows]
-        cards, signs_in = await get_workflow_cards(app, module, workflows, kinds, records)
+        cards, signs_in = await get_workflow_cards(module, workflows, kinds, records)
         links = [
             ui.Link(
                 f"Connect a {service.title} sign-in", url=getattr(app, service.slug).connect_url
@@ -62,22 +59,18 @@ async def get_home_page(app: type[App], manifest: schemas.App) -> ui.Page:
 
 
 async def get_workflow_cards(
-    app: type[App] | None, module, workflows: list, kinds: list[str], records: dict
+    module, workflows: list, kinds: list[str], records: dict
 ) -> tuple[list[ui.Card], list]:
     """A card for each of ``workflows``, a workflow with no record that runs
     ``onDemand``, whose runs have the kind of the same place in ``kinds``. A card has the
     ``description`` of a Workflow file, the newest run of the workflow that the caller
     may see, and a form that starts it, with a field for each input, as
-    ``get_form_field`` says. Its button is the ``label`` of the workflow, and its second
-    button repeats it, with the fields of ``get_repeat_fields``. Under the form, the
-    repeats of the workflow, as ``get_repeats_table`` says. A form cannot give rows
-    inside a row, so the card of a workflow whose start takes them says so. Also gives
-    each service that the forms ask for a sign-in of, so the page can link to the
-    sign-in. ``module`` holds the tables of the records of an App file, and ``app`` is
-    None for the Workflow files."""
+    ``get_form_field`` says. Its button is the ``label`` of the workflow. A form cannot
+    give rows inside a row, so the card of a workflow whose start takes them says so.
+    Also gives each service that the forms ask for a sign-in of, so the page can link
+    to the sign-in. ``module`` holds the tables of the records of an App file."""
     services = {service.slug: service for service in registry.service_registry.declared()}
     latest = await Run.get_latest_for_kinds(db_session(), kinds, current_account_id.get())
-    repeat_fields = await get_repeat_fields()
     cards = []
     signs_in = {}
     for workflow, kind in zip(workflows, kinds, strict=True):
@@ -102,17 +95,13 @@ async def get_workflow_cards(
                 fields.append(await get_form_field(module, entry, records, services))
             blocks.append(
                 ui.Form(
-                    fields=[*fields, *repeat_fields],
+                    fields=fields,
                     action=ui.Action(
                         label=workflow.label or f"Start {name.lower()}",
                         operation=actions.get_start_operation(workflow),
                     ),
-                    extra_actions=[
-                        ui.Action(label="Repeat", operation=actions.get_repeat_operation(workflow))
-                    ],
                 )
             )
-            blocks += await get_repeats_table(actions.get_start_tool(app, workflow), None)
         cards.append(ui.Card(title=name, description=workflow.description or "", blocks=blocks))
     return cards, list(signs_in.values())
 
@@ -597,11 +586,8 @@ async def get_start_blocks(
     connects a sign-in for each service that the forms ask for. Its button is the
     ``label`` of the workflow. An input named like a field takes the value of the row
     when the form leaves it empty. A form cannot give rows inside a row, so a workflow
-    whose start takes them has no form. Each form also repeats its workflow on ``row``,
-    and the repeats of the workflow on ``row`` follow it, as ``get_workflow_cards``
-    says."""
+    whose start takes them has no form."""
     services = {service.slug: service for service in registry.service_registry.declared()}
-    repeat_fields = await get_repeat_fields()
     field_names = {field.name for field in record.fields}
     blocks = []
     signs_in = {}
@@ -623,110 +609,16 @@ async def get_start_blocks(
         blocks.append(
             ui.Form(
                 title=name,
-                fields=[*fields, *repeat_fields],
+                fields=fields,
                 action=ui.Action(
                     label=workflow.label or f"Start {name.lower()}",
                     operation=actions.get_start_operation(workflow),
                     arguments={"row_id": str(row.id)},
                 ),
-                extra_actions=[
-                    ui.Action(
-                        label="Repeat",
-                        operation=actions.get_repeat_operation(workflow),
-                        arguments={"row_id": str(row.id)},
-                    )
-                ],
             )
         )
-        blocks += await get_repeats_table(actions.get_start_tool(app, workflow), row.id)
     links = [
         ui.Link(f"Connect a {service.title} sign-in", url=getattr(app, service.slug).connect_url)
         for service in signs_in.values()
     ]
     return [*blocks, *links]
-
-
-async def get_repeat_fields() -> list[ui.TextField]:
-    """The fields of a Start form that only its Repeat sends: a cron, and the room where
-    the runs report. The room shows only when a channel with rooms is connected."""
-    fields = [
-        ui.TextField(
-            name="repeat",
-            label="Repeat",
-            placeholder="0 9 * * 1",
-            help_text="A cron in your time zone. Fill it, then press Repeat.",
-        )
-    ]
-    for channel in registry.channel_registry.all():
-        if channel.has_room_messaging and await channel.service.is_connected():
-            fields.append(
-                ui.TextField(
-                    name="report_to",
-                    label="Report to",
-                    placeholder="#eng",
-                    help_text=f"A {channel.service.title} channel. Leave it empty to get the "
-                    "reports in a chat of their own.",
-                )
-            )
-    return fields
-
-
-async def get_repeats_table(tool: str, row_id: int | None) -> list[ui.Table]:
-    """The repeats that call ``tool``, the start of a workflow, on the row ``row_id`` when
-    it is given, each with Pause or Resume and Stop. The caller sees their own repeats,
-    and an admin sees every repeat, with its owner. No table when there is none."""
-    session = db_session()
-    account = await session.get(Account, current_account_id.get())
-    # The start of a workflow on a record takes the row as the argument "row_id".
-    schedules = [
-        schedule
-        for schedule in await Schedule.list_calling(session, tool)
-        if schedule.arguments.get("row_id") == row_id
-        and (account.is_admin or schedule.account_id == account.id)
-    ]
-    if not schedules:
-        return []
-    states = await Schedule.list_enabled(schedules)
-    rooms = await Channel.list_room_names([schedule.conversation for schedule in schedules])
-    owner = ["Owner"] if account.is_admin else []
-    columns = ["Repeat", "Next run", "Reports to", "Inputs", *owner, ""]
-    rows = []
-    for schedule in schedules:
-        is_enabled = states[schedule.schedule_name]
-        reports_to = ui.TextValue("A chat")
-        # Chat opens only the caller's own chats, also for an admin.
-        if schedule.account_id == account.id:
-            reports_to.link = ui.Link(url=f"/chat/{schedule.conversation_id}")
-        if schedule.conversation_id in rooms:
-            reports_to = ui.TextValue(rooms[schedule.conversation_id])
-        inputs = ", ".join(
-            f"{name}: {value}" for name, value in schedule.arguments.items() if name != "row_id"
-        )
-        controls = ui.ControlsValue(
-            [
-                ui.Action(
-                    label="Pause" if is_enabled else "Resume",
-                    operation="pause_schedule",
-                    arguments={"schedule_id": schedule.id, "isEnabled": not is_enabled},
-                ),
-                ui.Action(
-                    label="Stop",
-                    operation="stop_schedule",
-                    arguments={"schedule_id": schedule.id},
-                    tone="danger",
-                    confirm="Stop this repeat? Its runs that already started go on.",
-                ),
-            ]
-        )
-        cells = [
-            ui.TextValue(schedule.cron),
-            ui.TimeValue(schedule.next_run_at if is_enabled else None, empty="Paused"),
-            reports_to,
-            ui.TextValue(inputs or "None"),
-        ]
-        if account.is_admin:
-            cells.append(ui.TextValue(schedule.account.username))
-        rows.append(ui.TableRow([*cells, controls]))
-    return [
-        ui.Table(title="Repeats", columns=[ui.TableColumn(label) for label in columns], rows=rows)
-    ]

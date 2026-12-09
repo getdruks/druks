@@ -213,7 +213,7 @@ def mount(api: "FastAPI", app: type[App], modules: list["ModuleType"]) -> None:
 
 def load(api: "FastAPI") -> None:
     """API boot: for each app — discover, validate subjects and pages, mount. Then mount
-    the start and the repeat of each Workflow file, for each account that is signed in."""
+    the start of each Workflow file, for each account that is signed in."""
     # Local, as in mount: the loader stays importable headlessly.
     from fastapi import Depends
 
