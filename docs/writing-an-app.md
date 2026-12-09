@@ -3641,9 +3641,12 @@ Each other value is context above the questions: Druks shows a `markdown` as
 for each plain field. An empty value shows nothing. Druks reads each name as a
 `needs` name: a value of the run, or else a field of the record. The run waits
 on the page of the record, and Druks tells the account of the run, as for each
-run that waits. The person sees all questions together, with the controls
-Continue and Stop. A step with context and no question shows the context with
-the two controls.
+run that waits. The person sees the context and one question at a time, on the
+page and in Slack. Next shows the next question, and Back shows the question
+before with its answer. In Slack, Next and Back change the same message. Stop
+is on each question, and the last question has Continue in place of Next.
+Continue sends every answer together, and the run sees none before it. A step with context and no question
+shows the context with the two controls.
 
 After Continue, each later step reads `workflow.answers`: one text for each
 question, in the order of the questions. A question that the person left empty
