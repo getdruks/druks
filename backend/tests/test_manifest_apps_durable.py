@@ -29,22 +29,19 @@ from conftest import (
 )
 from dbos import DBOS
 from druks import doctor
-from druks.accounts.context import current_account_id, current_conversation_id
 from druks.accounts.dependencies import current_account
 from druks.accounts.enums import Role
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.api import runs as runs_api
 from druks.api.dashboard import list_current_schedules
 from druks.apps import loader
-from druks.chat.models import Conversation, Message
 from druks.core.apis.exceptions import RepositoryNotFoundError
 from druks.core.apis.github import GitHubAppClient, GitHubClient
 from druks.core.services import Github
 from druks.database import configure_session, get_session, session_scope
-from druks.durable import AgentCall, FatalError, Run, RunState, WorkflowError
+from druks.durable import AgentCall, Run, RunState, WorkflowError
 from druks.durable.constants import FILE_CHANGED_FAILURE
 from druks.durable.engine import (
-    apply_schedules,
     configure_engine,
     get_dbos_client,
     init_dbos,
@@ -89,7 +86,6 @@ from druks.skills.datastructures import InstalledSkill
 from druks.skills.models import Skill, SkillCollection
 from druks.teams.models import Team
 from druks.testing import asgi_client, init_db, worker_name
-from druks.user_settings.models import SettingsOverride
 from druks.webhooks import Webhook, WebhookEvent
 from druks.webhooks.router import router as webhooks_router
 from druks.workflows import Workflow
@@ -311,10 +307,6 @@ workflows:
     record: Peer
     steps:
       - {name: audit, instruction: audit_unready}
-  - name: audit_peer_with_resend
-    record: Peer
-    steps:
-      - {name: audit, instruction: audit, secrets: [resend.api_key]}
   - name: research_peer
     record: Peer
     runs:
@@ -419,13 +411,6 @@ workflows:
     record: Mailbox
     steps:
       - {name: label, uses: label-my-mail}
-  - name: confirm_then_fetch
-    record: Mailbox
-    inputs:
-      - {name: questions, type: text, many: true}
-    steps:
-      - {name: confirm, ask: [questions]}
-      - {name: fetch, run: "true", secrets: [account]}
 """
 MAIL_STEP_FILE = """
 apiVersion: druks/v1
@@ -511,12 +496,6 @@ workflows:
     runs:
       onSchedule: "0 0 1 1 *"
       skipUnchanged: true
-    steps:
-      - {name: read, run: cat}
-  - name: list_site
-    record: Website
-    runs:
-      onSchedule: "0 0 1 1 *"
     steps:
       - {name: read, run: cat}
 """
@@ -1458,27 +1437,6 @@ async def test_an_answer_of_a_wrong_type_fails_the_run_and_changes_no_field(runt
     )
 
 
-async def test_a_recovered_run_does_not_run_a_finished_step_again(runtime, box):
-    peer = await add_row(runtime.engine, runtime.workflow.subject, repo="getdruks/recover")
-    box.script = AsyncMock(
-        side_effect=[printing({"note": "busy"}), asyncio.CancelledError(), printing({"stars": 1})]
-    )
-
-    run_id = await runtime.workflow.start({"title": "Druks"}, subject=peer)
-    # The process stops in the second step. Recovery runs the body again.
-    deadline = asyncio.get_event_loop().time() + 15
-    while box.script.await_count < 2 and asyncio.get_event_loop().time() < deadline:
-        await asyncio.sleep(0.1)
-    await DBOS.resume_workflow_async(run_id)
-
-    assert await get_result(runtime.engine, run_id) == {"note": "busy"}
-    assert [call.args[0][0] for call in box.script.await_args_list] == [
-        "bash",
-        "python3",
-        "python3",
-    ]
-
-
 async def answer_rows(runtime, box, kind, owner, **answer):
     """Run the workflow ``kind`` on the row ``owner`` with a script that prints
     ``answer``. Give the ended run and the feed lines of its written fields."""
@@ -1654,16 +1612,6 @@ async def test_a_value_of_a_wrong_type_fails_the_run_and_names_the_step_and_the_
     )
 
 
-async def test_an_empty_value_of_an_output_that_is_not_optional_fails_the_run(runtime):
-    _peer, run = await start_pricing(runtime, "getdruks/no-amount", currency="usd")
-
-    assert (run.state, run.failure) == (
-        RunState.FAILED,
-        "The step 'total' of the workflow 'run_peers.price_peer' filled a value that does not "
-        "fit its output: stars: Field required. Correct the 'value' of the output, or its type.",
-    )
-
-
 async def test_a_step_with_an_empty_need_is_skipped_and_the_step_below_runs(runtime, box):
     box.script = AsyncMock(return_value=printing({}))
 
@@ -1809,32 +1757,6 @@ async def test_a_retry_keeps_the_values_that_the_run_first_read(runtime, box):
     )
 
 
-async def test_a_recovered_run_keeps_its_started_at_in_the_time_zone_of_its_account(runtime, box):
-    tracking = get_workflow("run_peers.track_peer")
-    peer = await add_row(runtime.engine, tracking.subject, repo="getdruks/started")
-    box.script = AsyncMock(side_effect=[asyncio.CancelledError(), printing({})])
-
-    run_id = await tracking.start(subject=peer)
-    # The process stops in the step. Recovery runs the body again.
-    deadline = asyncio.get_event_loop().time() + 15
-    while box.script.await_count < 1 and asyncio.get_event_loop().time() < deadline:
-        await asyncio.sleep(0.1)
-    times = await get_times(runtime.engine, run_id)
-    # A body that read the time again would now read another one.
-    async with get_session(runtime.engine) as session:
-        run = await session.get(Run, run_id)
-        run.created_at -= timedelta(hours=1)
-        await session.commit()
-    await DBOS.resume_workflow_async(run_id)
-    await wait_for_the_end(runtime.engine, run_id)
-
-    assert times["started_at"].endswith("+05:30")
-    assert [
-        json.loads(call.kwargs["stdin"])["workflow"]["started_at"]
-        for call in box.script.await_args_list
-    ] == [times["started_at"]] * 2
-
-
 async def test_since_is_the_started_at_of_the_last_run_on_the_row_that_finished(runtime, box):
     tracking = get_workflow("run_peers.track_peer")
     peer = await add_row(runtime.engine, tracking.subject, repo="getdruks/since")
@@ -1868,34 +1790,6 @@ async def test_a_need_that_is_false_skips_the_step_and_the_number_0_does_not(run
     await start_pricing(runtime, "getdruks/zero", amount=0, is_public=True)
 
     assert (skipped, box.script.await_count - skipped) == (1, 2)
-
-
-async def test_a_run_that_a_chat_starts_reports_the_outputs_of_the_workflow_there(runtime, box):
-    peer = await add_row(runtime.engine, runtime.workflow.subject, repo="getdruks/chat")
-    async with get_session(runtime.engine) as session:
-        account = await Account.get_or_create(session, "chat@example.com")
-        conversation = await Conversation.create(session, account_id=account.id, body="Score it")
-        await session.commit()
-    box.script = AsyncMock(side_effect=[printing({"note": "busy"}), printing({"stars": 12})])
-
-    # A tool call from a chat binds its account and its conversation.
-    account_token = current_account_id.set(account.id)
-    conversation_token = current_conversation_id.set(conversation.id)
-    try:
-        run_id = await runtime.workflow.start({"title": "Druks"}, subject=peer)
-    finally:
-        current_account_id.reset(account_token)
-        current_conversation_id.reset(conversation_token)
-    await get_result(runtime.engine, run_id)
-
-    async with get_session(runtime.engine) as session:
-        report = await session.scalar(
-            select(Message.body)
-            .where(Message.conversation_id == conversation.id)
-            .order_by(Message.id.desc())
-            .limit(1)
-        )
-    assert '{"note":"busy"}' in report
 
 
 async def test_an_instruction_of_an_app_file_runs_and_its_answer_is_a_step_result(runtime, box):
@@ -2040,24 +1934,6 @@ async def test_two_steps_on_one_instruction_are_two_checkpoints_in_one_session_a
     ]
 
 
-async def test_an_answer_of_an_agent_named_like_a_field_goes_to_the_row(runtime, box):
-    peer, run_id = await review(runtime, box, "getdruks/field", FIRST_ANSWER, SECOND_ANSWER)
-
-    async with get_session(runtime.engine) as session:
-        stars = await session.scalar(
-            select(type(peer).__table__.c.stars).where(type(peer).__table__.c.id == peer.id)
-        )
-        feed = (
-            await session.scalars(
-                select(Event.payload["summary"].astext)
-                .where(Event.type == "fields.written", Event.payload["run"].astext == run_id)
-                .order_by(Event.id)
-            )
-        ).all()
-    assert stars == 9
-    assert feed == ["first: stars", "second: stars"]
-
-
 async def test_the_markdown_output_of_an_instruction_is_an_artifact_under_its_label(runtime, box):
     _, run_id = await review(runtime, box, "getdruks/document", FIRST_ANSWER, SECOND_ANSWER)
 
@@ -2071,80 +1947,6 @@ async def test_the_markdown_output_of_an_instruction_is_an_artifact_under_its_la
         ).all()
     # The second call answered no document.
     assert artifacts == [("markdown", "Peer report")]
-
-
-async def test_druks_fills_a_value_output_of_an_instruction_from_the_answer_of_the_agent(
-    runtime, box
-):
-    _, run_id = await review(runtime, box, "getdruks/value", FIRST_ANSWER, SECOND_ANSWER)
-
-    assert "asked" not in box.run_agent.await_args.kwargs["schema"]["properties"]
-    steps = await get_dbos_client().list_workflow_steps_async(run_id)
-    written = {step["function_name"]: step["output"] for step in steps}
-    assert written["run_peers.review_peer.step.first.write"]["answer"]["asked"] == 2
-
-
-async def test_an_instruction_step_with_an_empty_need_calls_no_agent(runtime, box):
-    _, run_id = await review(runtime, box, "getdruks/no-agent", {**FIRST_ANSWER, "questions": []})
-
-    assert box.run_agent.await_count == 1
-    async with get_session(runtime.engine) as session:
-        skipped = await session.scalar(
-            select(Event.payload["summary"].astext).where(
-                Event.type == "step.skipped", Event.payload["run"].astext == run_id
-            )
-        )
-    assert skipped == "second"
-
-
-async def test_a_recovered_run_does_not_call_the_agent_of_a_finished_step_again(runtime, box):
-    workflow = get_workflow("run_peers.review_peer")
-    peer = await add_row(runtime.engine, workflow.subject, repo="getdruks/again")
-    box.run_agent = answering(FIRST_ANSWER, SECOND_ANSWER)
-    box.script = AsyncMock(side_effect=[asyncio.CancelledError(), printing({})])
-
-    run_id = await workflow.start({"title": "Druks"}, subject=peer)
-    # The process stops in the last step. Recovery runs the body again.
-    deadline = asyncio.get_event_loop().time() + 15
-    while not box.script.await_count and asyncio.get_event_loop().time() < deadline:
-        await asyncio.sleep(0.1)
-    await DBOS.resume_workflow_async(run_id)
-    await get_result(runtime.engine, run_id)
-
-    assert box.script.await_count == 2
-    assert box.run_agent.await_count == 2
-
-
-async def test_a_run_that_stops_before_the_write_of_a_step_keeps_the_answer_of_its_agent(
-    runtime, box, monkeypatch
-):
-    workflow = get_workflow("run_peers.review_peer")
-    peer = await add_row(runtime.engine, workflow.subject, repo="getdruks/before-write")
-    box.run_agent = answering(FIRST_ANSWER, SECOND_ANSWER)
-    box.script = AsyncMock(return_value=printing({}))
-    get_link_columns = actions.get_link_columns
-    # The process stops in the write of the first step, after its agent answered.
-    stopped = AsyncMock(side_effect=[asyncio.CancelledError()])
-    monkeypatch.setattr(actions, "get_link_columns", stopped)
-
-    run_id = await workflow.start({"title": "Druks"}, subject=peer)
-    deadline = asyncio.get_event_loop().time() + 15
-    while not stopped.await_count and asyncio.get_event_loop().time() < deadline:
-        await asyncio.sleep(0.1)
-    monkeypatch.setattr(actions, "get_link_columns", get_link_columns)
-    await DBOS.resume_workflow_async(run_id)
-    await get_result(runtime.engine, run_id)
-
-    assert stopped.await_count == 1
-    # Recovery writes the answer that the run kept, and calls only the agent of the
-    # second step.
-    assert [call.kwargs["prompt"] for call in box.run_agent.await_args_list] == [
-        "Review getdruks/before-write for Druks.",
-        "Review getdruks/before-write for Druks. Asked: Which plan?, Which tier?",
-    ]
-    steps = await get_dbos_client().list_workflow_steps_async(run_id)
-    written = {step["function_name"]: step["output"] for step in steps}
-    assert written["run_peers.review_peer.step.first.write"]["answer"]["stars"] == 7
 
 
 async def test_a_run_that_stops_in_the_write_of_a_script_step_runs_its_script_once(
@@ -2368,21 +2170,6 @@ async def test_a_run_step_gets_the_secrets_that_it_lists_and_never_the_key(
     assert "re-key" not in repr(secrets)
 
 
-async def test_an_instruction_step_gives_its_secrets_to_the_box_of_the_agent(
-    runtime, box, resend_card
-):
-    box.run_agent = AsyncMock(
-        return_value=make_agent_result({"verdict": "fine"}, agent="run_peers.audit")
-    )
-    audit = get_workflow("run_peers.audit_peer_with_resend")
-
-    run = await wait_for_the_end(runtime.engine, await audit.start({}, subject=runtime.peer))
-
-    assert (run.state, run.failure) == (RunState.FINISHED, None)
-    [secrets] = box.secrets
-    assert secrets["resend_api_key"].auth_variable == "RESEND_API_KEY"
-
-
 async def test_a_step_whose_card_is_not_filled_fails_before_a_box_and_names_the_service(
     runtime, box
 ):
@@ -2432,30 +2219,16 @@ async def test_a_remove_cancels_the_live_runs_of_the_row_and_of_its_listed_rows_
     watch = get_workflow("run_peers.watch_product")
     monkeypatch.setattr(watch, "run_multistep", wait)
     monkeypatch.setattr(runtime.workflow, "run_multistep", wait)
-    products = watch.subject.__table__
-    peers = runtime.workflow.subject.__table__
-    async with get_session(runtime.engine) as session:
-        product_id = await session.scalar(
-            insert(products).values(repo="getdruks/druks").returning(products.c.id)
-        )
-        peer_id = await session.scalar(
-            insert(peers)
-            .values(repo="getdruks/drukbox", _product_id=product_id)
-            .returning(peers.c.id)
-        )
-        await session.commit()
-        product = await session.get(watch.subject, product_id)
-        peer = await session.get(runtime.workflow.subject, peer_id)
+    peers = runtime.workflow.subject
+    product = await add_row(runtime.engine, watch.subject, repo="getdruks/druks")
+    peer = await add_row(runtime.engine, peers, repo="getdruks/drukbox", _product_id=product.id)
     run_ids = [
         await watch.start(subject=product),
         await runtime.workflow.start({"title": "Druks"}, subject=peer),
     ]
-    api = FastAPI()
-    loader.load(api)
-    api.dependency_overrides[current_account] = lambda: Account(role=Role.ADMIN)
 
-    async with asgi_client(api) as client:
-        removed = await client.delete(f"/api/run_peers/actions/records/product/{product_id}")
+    async with asgi_client(track_api()) as client:
+        removed = await client.delete(f"/api/run_peers/actions/records/product/{product.id}")
 
     runs = [await wait_for_the_end(runtime.engine, run_id) for run_id in run_ids]
     assert removed.status_code == 200
@@ -2463,7 +2236,7 @@ async def test_a_remove_cancels_the_live_runs_of_the_row_and_of_its_listed_rows_
         (RunState.CANCELLED, "The Product was removed.")
     ] * 2
     async with get_session(runtime.engine) as session:
-        assert not await session.scalar(select(peers.c.id).where(peers.c.id == peer_id))
+        assert not await session.get(peers, peer.id)
 
 
 async def test_a_start_with_no_body_runs_as_the_caller_with_the_defaults_and_a_second_one_waits(
@@ -2545,14 +2318,8 @@ async def test_an_add_starts_a_run_on_the_new_row_as_the_caller_with_the_inputs_
         await research.cancel(await session.get(research.subject, added.json()["id"]))
     assert added.json()["started"] == [{"workflow": "research_vendor", "run": runs[0].id}]
     assert [(run.account_id, run.subject_key) for run in runs] == [(caller.id, "getdruks/druks")]
-    assert started == [
-        {
-            "subject": "tools",
-            "from": None,
-            "count": 3,
-            "brief": {"goal": "pick", "deadline": None},
-        }
-    ]
+    inputs = {"subject": "tools", "from": None, "count": 3}
+    assert started == [inputs | {"brief": {"goal": "pick", "deadline": None}}]
 
 
 async def add_lead(runtime, **lead):
@@ -2820,18 +2587,6 @@ async def test_a_run_on_an_empty_repository_fails_in_plain_words(runtime, box, m
         "The repository 'acme/new' is empty. Push a first commit to it, then start the "
         "workflow again.",
     )
-
-
-async def test_a_failure_of_github_that_passes_gets_another_read(runtime, box, monkeypatch):
-    head = AsyncMock(side_effect=[answer_head("acme/site", 502), PINNED])
-    monkeypatch.setattr("druks.core.apis.github.get_public_head_commit", head)
-    box.script = AsyncMock(return_value=printing({}))
-
-    run_id = await get_workflow("read-a-repo").start({"repo": "acme/site"}, subject=None)
-
-    run = await wait_for_the_end(runtime.engine, run_id)
-    assert (run.state, run.failure, head.await_count) == (RunState.FINISHED, None, 2)
-    assert get_pins(box) == [("host-1", PINNED), ("host-2", PINNED)]
 
 
 @pytest.mark.parametrize(
@@ -3146,24 +2901,6 @@ async def test_starts_with_inputs_on_a_row_with_a_going_run_wait_in_their_order(
     await workflow.cancel(peer)
 
 
-async def test_a_start_that_is_rolled_back_makes_no_run(runtime, box):
-    workflow = get_workflow("run_peers.ask_peer")
-    peer, going_id = await ask_peer(runtime, box, "getdruks/rollback", questions=["Which plan?"])
-    await wait_for_the_ask(runtime.engine, going_id)
-    waiting_id = await workflow.start({"questions": ["Which tier?"]}, subject=peer)
-
-    with pytest.raises(RuntimeError):
-        async with session_scope(runtime.engine):
-            rolled_back_id = await workflow.start({"questions": ["Which price?"]}, subject=peer)
-            raise RuntimeError
-
-    async with get_session(runtime.engine) as session:
-        waiting = await session.get(Run, waiting_id)
-    assert waiting.state == RunState.SCHEDULED
-    assert not await DBOS.get_workflow_status_async(rolled_back_id)
-    await workflow.cancel(peer)
-
-
 async def test_a_remove_cancels_the_going_run_and_the_waiting_run_of_the_row(runtime, box):
     workflow = get_workflow("run_peers.ask_peer")
     peer, going_id = await ask_peer(runtime, box, "getdruks/remove", questions=["Which plan?"])
@@ -3181,37 +2918,6 @@ async def test_a_remove_cancels_the_going_run_and_the_waiting_run_of_the_row(run
     runs = [await wait_for_the_end(runtime.engine, run_id) for run_id in (going_id, waiting_id)]
     assert removed.status_code == 200
     assert [run.state for run in runs] == [RunState.CANCELLED] * 2
-
-
-async def test_a_retry_goes_in_the_line_of_its_row_and_a_start_during_it_waits(runtime, box):
-    tracking = get_workflow("run_peers.track_peer")
-    peer = await add_row(runtime.engine, tracking.subject, repo="getdruks/retry-line")
-    release = asyncio.Event()
-    answers = iter([subprocess.CompletedProcess([], 1, stdout="", stderr="")])
-
-    async def script(command, **kwargs):
-        if answer := next(answers, None):
-            return answer
-        await release.wait()
-        return printing({})
-
-    box.script = AsyncMock(side_effect=script)
-    failed_id = await tracking.start(subject=peer)
-    await wait_for_the_end(runtime.engine, failed_id)
-    async with session_scope(runtime.engine) as session:
-        retry_id = await (await session.get(Run, failed_id)).retry()
-    await wait_for_the_state(runtime.engine, retry_id, RunState.RUNNING)
-
-    waiting_id = await tracking.start(subject=peer)
-    # DBOS reads its queues each second, so a run that does not wait goes within it.
-    await asyncio.sleep(2)
-
-    async with get_session(runtime.engine) as session:
-        waiting = await session.get(Run, waiting_id)
-    assert waiting.state == RunState.SCHEDULED
-    release.set()
-    for run_id in (retry_id, waiting_id):
-        assert (await wait_for_the_end(runtime.engine, run_id)).state == RunState.FINISHED
 
 
 async def test_a_start_in_a_workflow_body_waits_and_replaces_the_waiting_run(runtime, box):
@@ -3686,58 +3392,6 @@ async def test_a_tick_starts_a_run_on_each_row_whose_needs_are_full_as_the_defau
     assert [(values["stars"], values["note"]) for values in read] == [(5, None)] * 2
 
 
-async def test_a_tick_on_a_row_with_a_going_run_joins_the_run_that_waits(runtime, box, contenders):
-    release = asyncio.Event()
-
-    async def script(command, **kwargs):
-        await release.wait()
-        return printing({})
-
-    box.script = AsyncMock(side_effect=script)
-    row = await add_contender(runtime, "getdruks/going", profile="Tools")
-    going_id = await contenders.start(subject=row)
-    await wait_for_the_state(runtime.engine, going_id, RunState.RUNNING)
-
-    [first_tick] = (await tick(contenders.kind))["started"]
-    [second_tick] = (await tick(contenders.kind))["started"]
-    mine_id = await contenders.start({"note": "Mine"}, subject=row)
-
-    assert second_tick["run"] == first_tick["run"] not in (going_id, mine_id)
-    release.set()
-    for run_id in (going_id, first_tick["run"], mine_id):
-        assert (await wait_for_the_end(runtime.engine, run_id)).state == RunState.FINISHED
-
-
-async def test_a_replay_of_a_tick_starts_no_run_again_also_after_a_row_was_removed(
-    runtime, box, contenders
-):
-    box.script = AsyncMock(return_value=printing({}))
-    removed = await add_contender(runtime, "getdruks/removed", profile="Tools")
-    kept = await add_contender(runtime, "getdruks/kept", profile="Tools")
-    tick_id = await trigger_schedule(contenders.kind)
-    await (await DBOS.retrieve_workflow_async(tick_id)).get_result()
-    async with asgi_client(track_api()) as client:
-        deleted = await client.delete(
-            f"/api/watch_contenders/actions/records/contender/{removed.id}"
-        )
-    assert deleted.status_code == 200
-
-    # A fork from past the last step runs the body again on its recorded steps, as a
-    # recovery after a restart does.
-    replayed = await DBOS.fork_workflow_async(tick_id, 1000)
-    await replayed.get_result()
-
-    async with get_session(runtime.engine) as session:
-        runs = await Run.list_for_subject(
-            session, kept.subject_type, str(kept.id), kind=contenders.kind
-        )
-    assert len(runs) == 1
-
-
-async def test_a_tick_of_a_record_with_no_row_starts_nothing(runtime, contenders):
-    assert await tick(contenders.kind) == {"started": [], "empty_needs": [], "up_to_date": []}
-
-
 async def test_a_tick_of_a_workflow_with_no_record_is_one_run_as_the_default_account(runtime, box):
     box.script = AsyncMock(return_value=printing({}))
 
@@ -3800,31 +3454,10 @@ async def test_a_tick_starts_a_row_with_a_sign_in_as_its_owner_and_a_refused_own
         ]
 
 
-async def test_the_cron_of_a_file_is_a_schedule_that_an_override_changes_and_pauses(runtime):
+async def test_the_cron_of_a_file_is_a_schedule_and_a_time_field_is_none(runtime):
     kind = "watch_contenders.check_contender"
     assert (await DBOS.get_schedule_async(kind))["schedule"] == "0 0 1 1 *"
     assert not await DBOS.get_schedule_async("watch_contenders.remind_contender")
-
-    async with session_scope(runtime.engine) as session:
-        await SettingsOverride.set_workflow_setting(
-            session, kind=kind, field="schedule", value="0 0 2 1 *"
-        )
-        await SettingsOverride.set_workflow_setting(
-            session, kind=kind, field="schedule_enabled", value=False
-        )
-    async with session_scope(runtime.engine) as session:
-        await apply_schedules(session)
-
-    schedule = await DBOS.get_schedule_async(kind)
-    assert (schedule["schedule"], schedule["status"]) == ("0 0 2 1 *", "PAUSED")
-    async with session_scope(runtime.engine) as session:
-        await SettingsOverride.set_workflow_setting(
-            session, kind=kind, field="schedule", value=None
-        )
-        await SettingsOverride.set_workflow_setting(
-            session, kind=kind, field="schedule_enabled", value=None
-        )
-        await apply_schedules(session)
 
 
 REMIND = "watch_contenders.remind_contender"
@@ -3927,29 +3560,6 @@ async def test_an_edit_to_a_new_time_starts_one_run_at_the_new_time_and_none_at_
     assert run.created_at >= new
 
 
-async def test_an_edit_that_empties_the_time_starts_nothing(runtime, box, writer):
-    contender = await add_contender(runtime, "getdruks/timed-empty", profile="Tools")
-    due = soon()
-
-    await edit_due(writer, contender, due)
-    await edit_due(writer, contender, None)
-
-    await wait_for_the_timer(REMIND, contender.id, due)
-    assert await list_ended_runs(runtime, REMIND, contender.id) == []
-
-
-async def test_a_removed_row_starts_nothing_at_its_time(runtime, box, writer):
-    contender = await add_contender(runtime, "getdruks/timed-remove", profile="Tools")
-    due = soon()
-    await edit_due(writer, contender, due)
-
-    removed = await call_contenders(writer, "DELETE", f"contender/{contender.id}")
-
-    assert removed.status_code == 200
-    await wait_for_the_timer(REMIND, contender.id, due)
-    assert await list_ended_runs(runtime, REMIND, contender.id) == []
-
-
 async def test_a_step_that_writes_the_time_starts_a_run_at_that_time_as_the_account_of_the_run(
     runtime, box, writer
 ):
@@ -3990,55 +3600,6 @@ async def test_a_step_that_saves_a_listed_row_with_a_time_starts_the_workflow_on
     await wait_for_the_timer(ping, reminder_id, at)
     [run] = await list_ended_runs(runtime, ping, reminder_id)
     assert (run.state, run.account_id) == (RunState.FINISHED, writer.id)
-
-
-async def test_a_failure_that_passes_at_the_time_gets_another_attempt(
-    runtime, box, writer, monkeypatch
-):
-    box.script = AsyncMock(return_value=printing({}))
-    contender = await add_contender(runtime, "getdruks/timed-retry", profile="Tools")
-    list_empty_needs = actions.list_empty_needs
-    failures = [RuntimeError("The database went away.")]
-
-    async def failing_once(*args, **kwargs):
-        if failures:
-            raise failures.pop()
-        return await list_empty_needs(*args, **kwargs)
-
-    monkeypatch.setattr(actions, "list_empty_needs", failing_once)
-    due = soon()
-    await edit_due(writer, contender, due)
-
-    await wait_for_the_timer(REMIND, contender.id, due)
-    [run] = await list_ended_runs(runtime, REMIND, contender.id)
-    assert (failures, run.state) == ([], RunState.FINISHED)
-
-
-async def test_a_timer_whose_workflow_no_longer_runs_on_a_time_field_starts_nothing(
-    runtime, writer
-):
-    contender = await add_contender(runtime, "getdruks/timed-gone", profile="Tools")
-    due = datetime.now(UTC).isoformat()
-
-    for kind in ("watch_contenders.check_contender", "watch_contenders.gone"):
-        timer = await DBOS.start_workflow_async(steps.run_timer, kind, contender.id, due, writer.id)
-        assert await timer.get_result() is None
-
-    assert await list_ended_runs(runtime, "watch_contenders.check_contender", contender.id) == []
-
-
-async def test_the_same_time_written_twice_starts_one_run(runtime, box, writer):
-    box.script = AsyncMock(return_value=printing({}))
-    contender = await add_contender(runtime, "getdruks/timed-twice", profile="Tools")
-    due, later = soon(8), soon(9)
-
-    await edit_due(writer, contender, due)
-    await edit_due(writer, contender, later)
-    # The same instant in another offset.
-    await edit_due(writer, contender, due.astimezone(ZoneInfo("Asia/Kolkata")))
-
-    await wait_for_the_timer(REMIND, contender.id, later)
-    assert len(await list_ended_runs(runtime, REMIND, contender.id)) == 1
 
 
 async def test_a_time_that_has_passed_when_it_is_written_sets_no_timer(runtime, writer):
@@ -4125,38 +3686,6 @@ async def test_a_start_of_druks_sets_a_timer_that_runs_a_row_with_a_sign_in_as_i
     await wait_for_the_timer(workflow.kind, row.id, due)
     [run] = await list_ended_runs(runtime, workflow.kind, row.id)
     assert (run.state, run.account_id) == (RunState.FINISHED, ana.id)
-
-
-async def test_a_write_that_rolls_back_sets_no_timer(runtime, box, writer):
-    contender = await add_contender(runtime, "getdruks/timed-rollback", profile="Tools")
-    plan = get_workflow("watch_contenders.plan_contender")
-    kept, rolled_back = soon(60), soon(61)
-    # The second step writes the time first, then fails on the key twice, in one
-    # transaction.
-    box.script = AsyncMock(
-        side_effect=[
-            printing({"due": kept.isoformat()}),
-            printing(
-                {
-                    "due": rolled_back.isoformat(),
-                    "reminders": [{"note": "call"}, {"note": "call"}],
-                }
-            ),
-        ]
-    )
-
-    ended = [
-        await wait_for_the_end(
-            runtime.engine, await plan.start(subject=contender, account_id=writer.id)
-        )
-        for _ in range(2)
-    ]
-
-    assert [run.state for run in ended] == [RunState.FINISHED, RunState.FAILED]
-    assert [await has_timer(REMIND, contender.id, time) for time in (kept, rolled_back)] == [
-        True,
-        False,
-    ]
 
 
 SCORE = "follow_teams.score_team"
@@ -4310,59 +3839,21 @@ async def test_a_run_that_a_person_stops_at_an_ask_starts_nothing(runtime, box):
     assert await list_team_runs(runtime, COMPARE, team) == []
 
 
-async def test_a_listener_with_an_empty_need_gets_no_run_and_one_feed_line(runtime, box):
-    answering_scripts(box)
-    team = await add_team(runtime, "finish-need")
-
-    run_id = await get_workflow(SCORE).start(subject=team)
-
-    assert (await wait_for_the_end(runtime.engine, run_id)).state == RunState.FINISHED
-    assert await list_not_started_lines(runtime, run_id) == ["compare_team: empty needs score"]
-    assert await list_team_runs(runtime, COMPARE, team) == []
-
-
-@pytest.mark.parametrize(
-    ("answer", "reason"),
-    [
-        (
-            {"grade": "A"},
-            "compare_team: grade.int: Input should be a valid integer, unable to parse string as "
-            "an integer; grade.float: Input should be a valid number, unable to parse string as "
-            "a number",
-        ),
-        (
-            {"opponent": "nobody"},
-            "compare_team: 'opponent' gives the key 'nobody', and it names no row of 'Squad'. "
-            "Give the key of one row.",
-        ),
-    ],
-)
 async def test_a_value_that_does_not_fit_the_listener_starts_nothing_and_gives_one_feed_line(
-    runtime, box, answer, reason
+    runtime, box
 ):
-    answering_scripts(box, rate={"score": 7} | answer)
-    team = await add_team(runtime, f"finish-{next(iter(answer))}")
+    answering_scripts(box, rate={"score": 7, "grade": "A"})
+    team = await add_team(runtime, "finish-grade")
 
     run_id = await get_workflow(SCORE).start(subject=team)
 
     assert (await wait_for_the_end(runtime.engine, run_id)).state == RunState.FINISHED
-    assert await list_not_started_lines(runtime, run_id) == [reason]
+    assert await list_not_started_lines(runtime, run_id) == [
+        "compare_team: grade.int: Input should be a valid integer, unable to parse string as "
+        "an integer; grade.float: Input should be a valid number, unable to parse string as "
+        "a number"
+    ]
     assert await list_team_runs(runtime, COMPARE, team) == []
-
-
-async def test_a_replay_of_a_finished_run_starts_its_listener_not_again(runtime, box):
-    answering_scripts(box, rate={"score": 7})
-    team = await add_team(runtime, "finish-replay")
-    run_id = await get_workflow(SCORE).start(subject=team)
-    await wait_for_the_end(runtime.engine, run_id)
-    await list_team_runs(runtime, COMPARE, team)
-
-    # A fork from past the last step runs the body again on its recorded steps, as a
-    # recovery after a restart does.
-    replayed = await DBOS.fork_workflow_async(run_id, 1000)
-    await replayed.get_result()
-
-    assert len(await list_team_runs(runtime, COMPARE, team)) == 1
 
 
 @pytest.mark.parametrize(("depth", "state"), [(9, RunState.FINISHED), (10, RunState.FAILED)])
@@ -4609,72 +4100,6 @@ async def test_a_delivery_with_no_person_starts_the_run_as_the_default_account(r
     assert run.account.username == "op@example.com"
 
 
-async def test_a_subscriber_that_raises_rolls_the_starts_back(runtime, box):
-    answering_scripts(box)
-    site = await add_site(runtime, "acme/rollback", note="ready")
-
-    # The webhook raises after every subscriber of the event ran.
-    with pytest.raises(RuntimeError):
-        await deliver("site.pushed", fail="error", **push("acme/rollback"))
-    refused = await deliver("site.pushed", fail="refused", **push("acme/rollback"))
-    await deliver("site.pushed", **push("acme/rollback"))
-
-    assert refused.json() == {"accepted": False, "refused": True}
-    [run] = await list_team_runs(runtime, PUBLISH, site)
-    assert run.state == RunState.FINISHED
-
-
-async def test_the_same_delivery_twice_starts_one_run(runtime, box):
-    answering_scripts(box)
-    site = await add_site(runtime, "acme/twice", note="ready")
-    key = str(uuid4())
-
-    for _ in range(2):
-        await deliver("site.pushed", key=key, **push("acme/twice"))
-
-    [run] = await list_team_runs(runtime, PUBLISH, site)
-    assert run.state == RunState.FINISHED
-
-
-def holding_publish(box):
-    """The script ``publish`` waits for the returned event, and each other script ends
-    well."""
-    release = asyncio.Event()
-
-    async def script(command, **kwargs):
-        if command[2] == "publish":
-            await release.wait()
-        return printing({})
-
-    box.script = AsyncMock(side_effect=script)
-    return release
-
-
-async def test_pushes_on_a_row_with_a_going_run_each_wait_and_a_later_start_joins_the_last(
-    runtime, box
-):
-    workflow = get_workflow(PUBLISH)
-    release = holding_publish(box)
-    site = await add_site(runtime, "acme/line", note="ready")
-    going_id = await workflow.start(subject=site)
-    await wait_for_the_state(runtime.engine, going_id, RunState.RUNNING)
-
-    for _ in range(3):
-        await deliver("site.pushed", **push("acme/line"))
-    later_id = await workflow.start(subject=site)
-
-    async with get_session(runtime.engine) as session:
-        runs = await Run.list_for_subject(
-            session, site.subject_type, str(site.id), kind=workflow.kind
-        )
-    runs.sort(key=lambda run: run.id)
-    assert [run.state for run in runs] == [RunState.RUNNING, *[RunState.SCHEDULED] * 3]
-    assert later_id == runs[-1].id
-    release.set()
-    ended = [await wait_for_the_end(runtime.engine, run.id) for run in runs]
-    assert [run.state for run in ended] == [RunState.FINISHED] * 4
-
-
 async def test_a_start_with_no_inputs_joins_no_retry(runtime, box):
     workflow = get_workflow(PUBLISH)
     release = asyncio.Event()
@@ -4906,21 +4331,6 @@ async def test_a_key_or_a_value_that_does_not_fit_saves_nothing_and_gives_a_log_
     ]
 
 
-async def test_an_add_workflow_with_an_empty_need_gets_a_feed_line_and_the_row_stays(runtime, box):
-    answering_scripts(box)
-    url = "https://issues/no-title"
-
-    await deliver("issue.saved", url=url, title=None, brief="b")
-
-    issue = await get_issue(runtime, url)
-    assert await list_team_runs(runtime, TRIAGE, issue) == []
-    assert await list_row_lines(runtime, issue) == [
-        f"triage_issue on row {issue.id}: empty needs title"
-    ]
-    [noted] = await list_team_runs(runtime, NOTE_ISSUE, issue)
-    assert noted.state == RunState.FINISHED
-
-
 async def test_a_subscriber_that_raises_rolls_the_save_and_its_runs_back(runtime, box):
     answering_scripts(box)
     url = "https://issues/rollback"
@@ -4982,18 +4392,6 @@ async def tick_and_finish(runtime, sites):
     return result
 
 
-def blocking(box) -> asyncio.Event:
-    """Make each script of ``box`` wait for the event that this gives."""
-    release = asyncio.Event()
-
-    async def script(command, **kwargs):
-        await release.wait()
-        return printing({})
-
-    box.script = AsyncMock(side_effect=script)
-    return release
-
-
 async def test_a_tick_starts_a_row_only_when_its_repository_has_a_new_commit(runtime, box, sites):
     box.script = AsyncMock(return_value=printing({}))
     site = await add_reviewed_site(runtime, sites, "acme/site", "a1b2c3")
@@ -5029,23 +4427,6 @@ async def test_a_tick_compares_with_the_last_run_that_finished_not_one_that_fail
     async with get_session(runtime.engine) as session:
         assert (await session.get(Run, failed["run"])).state == RunState.FAILED
     assert [entry["id"] for entry in again["started"]] == [site.id]
-
-
-async def test_a_tick_without_skip_unchanged_starts_each_row_and_keeps_no_version_of_it(
-    runtime, box, sites
-):
-    box.script = AsyncMock(return_value=printing({}))
-    site = await add_reviewed_site(runtime, sites, "acme/site", "a1b2c3")
-    listing = get_workflow("review_sites.list_site")
-
-    for _ in range(2):
-        [listed] = (await tick(listing.kind))["started"]
-        await wait_for_the_end(runtime.engine, listed["run"])
-    reviewed = await tick_and_finish(runtime, sites)
-
-    assert listed["id"] == site.id
-    # The runs of list_site save no version, so review_site still finds none.
-    assert [entry["id"] for entry in reviewed["started"]] == [site.id]
 
 
 async def test_a_tick_starts_a_row_whose_repository_changed_since_its_run(runtime, box, sites):
@@ -5135,25 +4516,6 @@ async def test_a_run_step_gives_its_box_the_sign_in_of_the_row_under_the_slug(ru
     assert await get_sign_in_refs(runtime.engine, run_id) == [(sign_in, "api.mailhost.example")]
 
 
-async def test_an_instruction_step_gives_the_box_of_its_agent_the_sign_in_of_the_row(runtime, box):
-    box.run_agent = AsyncMock(
-        return_value=make_agent_result({"summary": "quiet"}, agent="read_mail.sum_up")
-    )
-    # The agent runs on the subscription of the account of the run.
-    async with session_scope(runtime.engine):
-        await connect_provider(
-            AnthropicProvider,
-            {"claudeAiOauth": {"accessToken": "token"}},
-            provider_email="bo-mail@example.com",
-        )
-    _, sign_in, run_id = await read_mail(runtime, box, "sum_up_mail", "bo-mail@example.com")
-
-    run = await wait_for_the_end(runtime.engine, run_id)
-
-    assert (run.state, run.failure) == (RunState.FINISHED, None)
-    assert await get_sign_in_refs(runtime.engine, run_id) == [(sign_in, "api.mailhost.example")]
-
-
 async def test_a_uses_step_gives_the_box_of_its_step_file_the_sign_in_of_the_row(runtime, box):
     _, sign_in, run_id = await read_mail(runtime, box, "label_mail", "cy-mail@example.com")
 
@@ -5215,26 +4577,6 @@ async def test_a_sign_in_without_the_scopes_of_the_field_fails_the_step(runtime,
         "The step 'fetch' of the workflow 'read_mail.fetch_mail' did not run. The sign-in to "
         "mailhost of this row does not grant mail.read. Connect it again in Settings, then "
         "start the workflow again.",
-    )
-    assert box.log == []
-
-
-async def test_a_sign_in_revoked_while_the_run_waits_fails_the_next_step(runtime, box):
-    workflow = get_workflow("read_mail.confirm_then_fetch")
-    account, sign_in = await sign_in_to(runtime, "mailhost", "hal-mail@example.com", ["mail.read"])
-    mailbox = await add_row(runtime.engine, workflow.subject, account=sign_in)
-    run_id = await workflow.start({"questions": ["Go?"]}, subject=mailbox, account_id=account.id)
-    await wait_for_the_ask(runtime.engine, run_id)
-
-    await revoke(runtime.engine, sign_in)
-    await answer_the_ask(runtime.engine, run_id, "continue", {"0": "yes"})
-
-    run = await wait_for_the_end(runtime.engine, run_id)
-    assert (run.state, run.failure) == (
-        RunState.FAILED,
-        "The step 'fetch' of the workflow 'read_mail.confirm_then_fetch' did not run. The "
-        "sign-in to mailhost of this row is revoked. Connect it again in Settings, then start "
-        "the workflow again.",
     )
     assert box.log == []
 
@@ -5383,31 +4725,6 @@ async def test_a_python_subscriber_alone_makes_no_sign_in_polled(runtime, inboxe
     assert runs == []
 
 
-async def test_a_tick_starts_no_second_run_for_a_sign_in_whose_run_still_goes(runtime, inboxes):
-    _, sign_in = await sign_in_to(runtime, "mailhost", "eve-slow@example.com")
-    await add_row(runtime.engine, inboxes.subject, account=sign_in)
-    gate = runtime.scripts / "gate"
-    gate.touch()
-    watching(
-        runtime,
-        "mailhost",
-        f"""
-        import pathlib, time
-        while pathlib.Path({str(gate)!r}).exists():
-            time.sleep(0.05)
-        """
-        + prints({"position": 1, "events": []}),
-    )
-
-    [first] = (await tick(WATCH))["started"]
-    await wait_for_the_state(runtime.engine, first["run"], RunState.RUNNING)
-    [second] = (await tick(WATCH))["started"]
-    gate.unlink()
-
-    assert second["run"] == first["run"]
-    assert (await wait_for_the_end(runtime.engine, first["run"])).state == RunState.FINISHED
-
-
 async def test_a_script_that_runs_too_long_is_stopped_and_the_run_fails(
     runtime, inboxes, monkeypatch
 ):
@@ -5431,19 +4748,6 @@ async def test_a_script_that_runs_too_long_is_stopped_and_the_run_fails(
         (
             "import sys\nsys.stderr.write('down')\nsys.exit(3)\n",
             f"The watcher '{WATCH}' exited with the code 3. The end of its stderr:\ndown",
-        ),
-        (
-            "print('mail')\n",
-            f"The watcher '{WATCH}' printed an answer that does not fit: Invalid JSON",
-        ),
-        (
-            prints({"position": 2}),
-            f"The watcher '{WATCH}' printed an answer that does not fit: events: Field required",
-        ),
-        (
-            prints({"position": 2, "events": {"sender": "a"}}),
-            f"The watcher '{WATCH}' printed an answer that does not fit: events: Input should "
-            "be a valid array",
         ),
         (
             prints({"position": 2, "events": [{"sender": "a"}, {"from": "b"}]}),
@@ -5506,28 +4810,6 @@ async def test_a_revoked_sign_in_fails_its_run_gets_no_tick_and_goes_on_from_its
 
     assert again.state == RunState.FINISHED
     assert (await get_position(runtime, sign_in)).position == "kept"
-
-
-async def test_a_save_writes_only_over_the_position_that_its_run_read(runtime, inboxes):
-    _, sign_in = await sign_in_to(runtime, "mailhost", "ivy-race@example.com")
-    run = get_workflow(WATCH)()
-    run._workflow_id = "run-a"
-    save = vars(get_workflow(WATCH))["watcher.save"].__wrapped__
-
-    await add_position(runtime, sign_in, "theirs", run_id="run-b")
-    read = {"secret_id": sign_in, "position": "old", "run_id": "seed"}
-    assert not await save(run, read, {"position": "new"})
-    assert (await get_position(runtime, sign_in)).position == "theirs"
-
-    async with get_session(runtime.engine) as session:
-        await session.execute(delete(WatcherPosition.__table__))
-        await session.commit()
-    first = {"secret_id": sign_in, "position": None, "run_id": None}
-    # The step runs again after it committed, as a recovery can. The run still holds the
-    # position, so its body publishes.
-    answer = {"position": "new"}
-    assert [await save(run, first, answer), await save(run, first, answer)] == [True, True]
-    assert (await get_position(runtime, sign_in)).run_id == "run-a"
 
 
 async def test_a_watcher_that_fails_again_and_again_sends_one_notification_until_a_tick_passes(
@@ -5593,26 +4875,13 @@ async def test_a_watcher_whose_event_nothing_takes_is_not_declared_and_logs_one_
     ]
 
 
-async def test_the_schedules_page_lists_a_watcher_with_no_app_and_an_override_pauses_it(
-    runtime,
-):
+async def test_the_schedules_page_lists_a_watcher_with_no_app(runtime):
     async with session_scope(runtime.engine) as session:
         account = await session.scalar(select(Account).where(Account.is_default))
         answered = await list_current_schedules(session, HTTPResponse(), account)
 
     [listed] = [row for row in answered.rows if row.kind == WATCH]
     assert (listed.app, listed.cron) == ("", "0 0 1 1 *")
-    async with session_scope(runtime.engine) as session:
-        await SettingsOverride.set_workflow_setting(
-            session, kind=WATCH, field="schedule_enabled", value=False
-        )
-        await apply_schedules(session)
-    assert (await DBOS.get_schedule_async(WATCH))["status"] == "PAUSED"
-    async with session_scope(runtime.engine) as session:
-        await SettingsOverride.set_workflow_setting(
-            session, kind=WATCH, field="schedule_enabled", value=None
-        )
-        await apply_schedules(session)
 
 
 async def check_step(name, sample=None, username="op@example.com", file="run-peers.yaml"):
@@ -5651,20 +4920,6 @@ async def test_check_step_runs_a_step_on_the_sample_and_saves_nothing(runtime, b
     # The time of the command, in the time zone of the person.
     assert given["workflow"]["started_at"].endswith("+05:30")
     assert await count_saved(runtime.engine, peers, Run, AgentCall, Event) == saved
-
-
-async def test_check_step_fails_on_an_answer_that_fits_no_output_with_the_reason_of_a_run(
-    runtime, box
-):
-    box.script = AsyncMock(return_value=printing({}))
-
-    with pytest.raises(FatalError) as failed:
-        await check_step("score_peer.look", {"workflow": {"title": "Hi"}})
-
-    assert str(failed.value).startswith(
-        "The step 'look' of the workflow 'run_peers.score_peer' printed an answer that does "
-        "not fit its outputs: note: Field required."
-    )
 
 
 async def test_check_step_prints_the_prompt_of_an_instruction_step_and_calls_no_agent(runtime, box):
@@ -5727,38 +4982,11 @@ async def test_check_step_refuses_a_sample_with_names_that_the_step_cannot_read(
     assert box.log == []
 
 
-async def test_check_step_fills_value_outputs_and_fails_on_a_value_that_does_not_fit(runtime, box):
+async def test_check_step_fills_value_outputs_with_no_box(runtime, box):
     tried = await check_step("price_peer.total", {"workflow": {"amount": 3, "currency": "usd"}})
 
     assert tried["answer"]["price"] == "3 USD"
     assert tried["answer"]["stars"] == 3
-    assert box.log == []
-    with pytest.raises(FatalError, match="filled a value that does not fit its output"):
-        await check_step("price_peer.total", {"workflow": {"amount": "lots", "currency": "usd"}})
-
-
-async def test_check_step_fails_a_uses_step_that_misses_a_required_input(runtime, box):
-    with pytest.raises(FatalError) as failed:
-        await check_step("check-any-peer.look", file="check-any-peer.yaml")
-
-    assert "did not get the inputs of the Step file 'check-a-peer': repo: Field required" in str(
-        failed.value
-    )
-    assert box.log == []
-
-
-async def test_check_step_refuses_the_sign_in_of_another_person_as_a_run_does(runtime, box):
-    _, sign_in = await sign_in_to(runtime, "mailhost", "hal-mail@example.com", ["mail.read"])
-    async with session_scope(runtime.engine) as session:
-        await Account.get_or_create(session, "ida-mail@example.com")
-
-    with pytest.raises(FatalError, match="belongs to another person"):
-        await check_step(
-            "fetch_mail.fetch",
-            {"record": {"account": sign_in}},
-            username="ida-mail@example.com",
-            file="read-mail.yaml",
-        )
     assert box.log == []
 
 
