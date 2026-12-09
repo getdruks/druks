@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING, Any
 from druks.exceptions import AppsNotRegisteredError
 
 if TYPE_CHECKING:
+    from pydantic import BaseModel
+
     from druks.apps import App
     from druks.browser.sessions import BrowserSession
     from druks.chat.bots.base import Bot
@@ -117,10 +119,10 @@ channel_registry = Registry("channels", key=lambda cls: cls.name)
 workflow_registry = Registry("workflows", key=lambda cls: cls.kind)
 instruction_registry = Registry("instructions", key=lambda instruction: instruction.id)
 
-# The events that a manifest file can listen to, each with the names of its fields.
-# The code that publishes an event declares it. Two webhooks can publish one event,
-# so a declaration adds its fields to the fields that the event has.
-event_fields: dict[str, set[str]] = {}
+# The class of each event that a manifest file can listen to, by the name of the event.
+# A ``WebhookEvent`` adds its own class. The loader of a Watcher file adds a model of
+# the event of the file, whose fields take any value.
+event_registry: dict[str, type["BaseModel"]] = {}
 
 app_registry = Registry("apps", key=lambda app: app.name)
 

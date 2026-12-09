@@ -160,9 +160,9 @@ async def test_the_webhook_publishes_each_comment_once(card, github, tmp_path, m
         (
             facts["repo"],
             facts["pr_number"],
-            facts["payload"]["comment_id"],
-            facts["payload"]["review_thread_id"],
-            facts["payload"]["author_can_write"],
+            facts["comment_id"],
+            facts["review_thread_id"],
+            facts["author_can_write"],
         )
         for _, facts in published[1:]
     ] == [

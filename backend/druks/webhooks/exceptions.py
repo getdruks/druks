@@ -5,6 +5,6 @@ class InvalidWebhookError(DruksError):
     """Raised when a request path doesn't match any registered webhook."""
 
 
-class UndeclaredEventError(DruksError):
-    """Raised when a webhook publishes an event, or a field of one, that its
-    ``events`` does not declare."""
+class EventNameTakenError(DruksError):
+    """Raised when a second ``WebhookEvent`` class takes the name of an event that has
+    a class."""

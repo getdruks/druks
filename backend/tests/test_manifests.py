@@ -1265,7 +1265,7 @@ def test_the_check_refuses_a_step_file_whose_sign_in_is_no_key_of_the_row(tmp_pa
     )
 
 
-def test_the_check_refuses_a_filter_on_an_event_that_druks_drops(tmp_path):
+def test_the_check_refuses_a_filter_on_an_event_that_druks_drops_or_of_another_type(tmp_path):
     paths = write_installation(
         tmp_path,
         "peer-tracker.yaml",
@@ -1274,7 +1274,6 @@ def test_the_check_refuses_a_filter_on_an_event_that_druks_drops(tmp_path):
             {
                 "pr.opened": {"is_fork": True, "draft": True},
                 "pr.commented": {"author_is_bot": True, "author_can_write": False},
-                # A text is a filter like any other.
                 "pr.synchronized": {"is_fork": "true"},
             },
         ),
@@ -1290,8 +1289,13 @@ def test_the_check_refuses_a_filter_on_an_event_that_druks_drops(tmp_path):
             "workflows.2.runs.onEvent.pr.commented",
             f"The filter 'author_can_write: false' {DROPS}",
         ),
+        (
+            "workflows.2.runs.onEvent.pr.synchronized",
+            "The filter 'is_fork: \"true\"' does not fit the field 'is_fork' of the event "
+            "'pr.synchronized': Input should be a valid boolean.",
+        ),
     }
-    assert len(str(refused.value).splitlines()) == 3
+    assert len(str(refused.value).splitlines()) == 4
 
 
 def test_the_check_takes_a_value_of_an_instruction_that_reads_the_answer_of_its_agent(tmp_path):
@@ -1894,7 +1898,6 @@ def test_the_check_accepts_a_workflow_on_the_row_of_a_sign_in_that_takes_its_wat
 @pytest.mark.parametrize(
     ("fields", "reason"),
     [
-        (["payload"], "A field of an event cannot take the name 'payload'."),
         (["sign_in"], "A field of an event cannot take the name 'sign_in'."),
         (["Sender"], "'Sender' is not a slug."),
     ],

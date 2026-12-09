@@ -8,26 +8,12 @@ from druks.core import services
 from druks.services import ServiceNotConnectedError
 from druks.webhooks import Webhook
 
+from .tickets import TicketTransitioned
+
 
 class JiraEvents(Webhook):
     provider = "jira"
     category = "events"
-    events = {
-        "ticket.transitioned": [
-            "source",
-            "ticket_id",
-            "identifier",
-            "status",
-            "title",
-            "url",
-            "project_name",
-            "labels",
-            "actor_id",
-            "assignee_id",
-            "assignee_email",
-            "assignee_name",
-        ],
-    }
 
     async def request_is_authentic(self) -> bool:
         try:
@@ -76,21 +62,19 @@ class JiraEvents(Webhook):
         base_url = (await services.Jira.get()).identity["base_url"]
         # An unassigned issue has a null assignee. Privacy settings can hide the email.
         assignee = fields["assignee"] or {}
-        await self.publish(
-            "ticket.transitioned",
-            payload={
-                "source": "jira",
-                "ticket_id": issue["id"],
-                "identifier": key,
-                "status": issue_status["name"],
-                "title": fields["summary"],
-                "url": f"{base_url.rstrip('/')}/browse/{key}",
-                "project_name": fields["project"]["name"],
-                "labels": fields["labels"],
-                "actor_id": self.get_actor_id(),
-                "assignee_id": assignee.get("accountId"),
-                "assignee_email": assignee.get("emailAddress"),
-                "assignee_name": assignee.get("displayName"),
-            },
-        )
+        await TicketTransitioned(
+            source="jira",
+            ticket_id=issue["id"],
+            identifier=key,
+            status=issue_status["name"],
+            title=fields["summary"],
+            url=f"{base_url.rstrip('/')}/browse/{key}",
+            project_name=fields["project"]["name"],
+            labels=fields["labels"],
+            team=None,
+            actor_id=self.get_actor_id(),
+            assignee_id=assignee.get("accountId"),
+            assignee_email=assignee.get("emailAddress"),
+            assignee_name=assignee.get("displayName"),
+        ).publish()
         return JSONResponse({"accepted": True})

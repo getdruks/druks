@@ -20,6 +20,7 @@ from druks import registry
 from druks.apps.base import RESERVED_NAMES, RESERVED_SEGMENTS
 from druks.models import snake_name
 from druks.secrets.enums import SecretKind
+from druks.webhooks import WebhookEvent
 
 from . import schemas
 from .exceptions import ManifestError
@@ -234,16 +235,22 @@ class Installation:
             for manifest in manifests.values()
             if manifest.kind == "Service"
         } | self.python_services
-        # The events that Druks publishes, and the event of each Watcher file.
-        self.events = registry.event_fields | {
-            manifest.emits.name: set(manifest.emits.fields)
+        # The type of each field of each event that Druks publishes, and of the event of
+        # each Watcher file, whose fields take any value.
+        self.events = {
+            name: {field: info.annotation for field, info in model.model_fields.items()}
+            for name, model in registry.event_registry.items()
+        } | {
+            manifest.emits.name: dict.fromkeys(manifest.emits.fields, object)
             for manifest in manifests.values()
             if manifest.kind == "Watcher"
         }
-        # The events that a webhook publishes. A watcher declares its own event in
-        # event_fields too, so a check after a load must not read the event there.
+        # The events that a webhook publishes. A loaded Watcher file has its event in the
+        # registry too, so a check after a load must not count that event here.
         self.webhook_events = {
-            name for hook in registry.webhook_registry.all() for name in hook.events
+            name
+            for name, model in registry.event_registry.items()
+            if issubclass(model, WebhookEvent)
         }
         # The first Watcher file of each event.
         self.watchers = {}
@@ -526,8 +533,9 @@ class Installation:
 
     def check_events(self, on_event, key):
         """Yield a refusal for each event that does not exist, for each filter on a
-        field that its event does not have, and for each filter that asks for a kind of
-        event that Druks drops."""
+        field that its event does not have, for each filter whose value does not fit the
+        type of its field, and for each filter that asks for a kind of event that Druks
+        drops."""
         for name, filters in on_event.items():
             if name not in self.events:
                 yield (
@@ -543,8 +551,19 @@ class Installation:
                         f"The event '{name}' has no field '{field}'. Its fields are: "
                         f"{', '.join(sorted(self.events[name])) or 'none'}.",
                     )
-                # Only the JSON value is the kind that Druks drops. The text "true" is a
-                # filter like any other.
+                else:
+                    try:
+                        pydantic.TypeAdapter(self.events[name][field]).validate_python(
+                            value, strict=True
+                        )
+                    except pydantic.ValidationError as error:
+                        yield (
+                            f"{key}.{name}",
+                            f"The filter '{field}: {json.dumps(value, default=str)}' does not "
+                            f"fit the field '{field}' of the event '{name}': "
+                            f"{error.errors()[0]['msg']}.",
+                        )
+                # Only the JSON value is the kind that Druks drops.
                 if field in DROPPED_EVENTS and value is DROPPED_EVENTS[field]:
                     yield (
                         f"{key}.{name}",
@@ -1389,7 +1408,7 @@ class Installation:
                 if (
                     name in self.events
                     and name not in self.sign_in_events
-                    and not keys & self.events[name]
+                    and not keys & self.events[name].keys()
                 ):
                     yield (
                         f"{place}runs.onEvent.{name}",

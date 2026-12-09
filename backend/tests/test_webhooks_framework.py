@@ -7,12 +7,12 @@ from druks.core.apis.linear import LINEAR_AUTHORITY
 from druks.database import configure_session
 from druks.db import db_session
 from druks.exceptions import PermissionDenied
-from druks.registry import event_fields, webhook_registry
+from druks.registry import event_registry, webhook_registry
 from druks.settings import Settings, configure_settings
 from druks.signals import subscribe
 from druks.testing import TEST_DATABASE_URL
-from druks.webhooks import InvalidWebhookError, Webhook, verify_hmac_sha256
-from druks.webhooks.exceptions import UndeclaredEventError
+from druks.webhooks import InvalidWebhookError, Webhook, WebhookEvent, verify_hmac_sha256
+from druks.webhooks.exceptions import EventNameTakenError
 from druks.webhooks.router import match_webhook
 from druks.webhooks.router import router as webhooks_router
 from fastapi import FastAPI, HTTPException
@@ -25,20 +25,20 @@ from starlette.requests import ClientDisconnect, Request
 
 @pytest.fixture(autouse=True)
 def _isolated_registry():
-    """Snapshot the global webhook registry and the declared events around every test.
+    """Snapshot the global webhook registry and the event classes around every test.
 
     Defining Webhook subclasses registers them globally via
     ``__init_subclass__``. Restore the pre-test state so tests don't
     bleed registrations into each other.
     """
     snapshot = dict(webhook_registry._items)
-    declared = {name: set(fields) for name, fields in event_fields.items()}
+    declared = dict(event_registry)
     try:
         yield
     finally:
         webhook_registry._items = snapshot
-        event_fields.clear()
-        event_fields.update(declared)
+        event_registry.clear()
+        event_registry.update(declared)
 
 
 @pytest.fixture
@@ -475,41 +475,34 @@ def test_failed_commit_releases_claim_so_retry_reprocesses(settings):
     assert attempts == [1, 2]
 
 
-# Declared events
+# Event classes
 
 
-def _reports(settings):
-    class Reports(Webhook):
-        provider = "nightwatch"
-        category = "reports"
-        events = {"test.report_approved": ["report_id", "approver"]}
-
-    return Reports(request=None, kwargs={}, settings=settings)
+class ReportApproved(WebhookEvent):
+    name = "test.report_approved"
+    report_id: int
+    approver: str
 
 
-async def test_a_webhook_publishes_a_declared_event_to_its_subscribers(settings):
+async def test_an_event_publishes_its_fields_to_its_subscribers():
     received = []
 
     @subscribe("test.report_approved")
     async def record(**facts: object) -> None:
         received.append(facts)
 
-    await _reports(settings).publish(
-        "test.report_approved", report_id=7, payload={"approver": "ada"}
-    )
+    await ReportApproved(report_id=7, approver="ada").publish()
 
-    assert received == [{"report_id": 7, "payload": {"approver": "ada"}}]
-    assert event_fields["test.report_approved"] == {"report_id", "approver"}
+    assert received == [{"report_id": 7, "approver": "ada"}]
+    assert event_registry["test.report_approved"] is ReportApproved
 
 
-async def test_a_webhook_refuses_to_publish_an_event_that_it_does_not_declare(settings):
-    with pytest.raises(UndeclaredEventError, match="'test.report_rejected'"):
-        await _reports(settings).publish("test.report_rejected", report_id=7)
+def test_a_second_class_of_an_event_is_refused():
+    with pytest.raises(EventNameTakenError, match="ReportApproved is that event too"):
 
-
-async def test_a_webhook_refuses_to_publish_other_fields_than_its_event_declares(settings):
-    with pytest.raises(UndeclaredEventError, match="'report_id'"):
-        await _reports(settings).publish("test.report_approved", report_id=7)
+        class ReportApprovedAgain(WebhookEvent):
+            name = "test.report_approved"
+            report_id: int
 
 
 # Signature helper

@@ -198,7 +198,10 @@ def declare_watcher(manifest: schemas.Watcher) -> None:
             "_tells_a_failure_once": True,
         },
     )
-    registry.event_fields.setdefault(name, set()).update(manifest.emits.fields)
+    # A script prints the values of the fields, so they have no type.
+    registry.event_registry[name] = pydantic.create_model(
+        name, **dict.fromkeys(manifest.emits.fields, (object, None))
+    )
 
 
 def declare_service(manifest: schemas.Service) -> None:
