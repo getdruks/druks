@@ -479,7 +479,7 @@ async def test_a_run_of_an_app_that_is_not_installed_reads_as_gone(client: TestC
         client.get(f"/api/runs/{run.id}"),
         client.post(f"/api/runs/{run.id}/cancel", json={"reason": "stop"}),
         client.get(f"/api/agent-calls/{call.id}"),
-        client.get(f"/api/field_notes/transcripts/{call.id}", params={"stream": "stdout"}),
+        client.get(f"/api/transcripts/{call.id}", params={"stream": "stdout"}),
     ]
 
     assert [response.status_code for response in requests] == [404] * 4
@@ -810,7 +810,7 @@ async def test_transcript_route_matches_the_read_machinery(client: TestClient, d
     (call_dir / "stdout.jsonl").write_bytes(b"hello " + "é".encode() + b" transcript")
 
     response = client.get(
-        f"/api/field_notes/transcripts/{call.id}",
+        f"/api/transcripts/{call.id}",
         params={"stream": "stdout", "limit": 7},
     )
     assert response.status_code == 200

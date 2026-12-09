@@ -46,16 +46,25 @@ export interface DashboardOverview {
   lastFailedAt: string | null
 }
 
-export interface RowNotStarted {
+export interface TickRow {
   id: number
   key: string
+}
+
+export interface RowNotStarted extends TickRow {
   needs: string[]
 }
 
-export interface RowNotRead {
-  id: number
-  key: string
+export interface RowNotRead extends TickRow {
   reason: string
+}
+
+// What a tick of a workflow on a record did with each row.
+export interface Tick {
+  started: TickRow[]
+  notStarted: RowNotStarted[]
+  unchanged: TickRow[]
+  unread: RowNotRead[]
 }
 
 export interface ScheduledRun {
@@ -64,14 +73,8 @@ export interface ScheduledRun {
   createdAt: string
   startedAt: string | null
   finishedAt: string | null
-  // Only a finished tick of a workflow of a file with a record gives these. Only the
-  // newest tick gives its rows.
-  started: number | null
-  notStarted: number | null
-  notStartedRows: RowNotStarted[] | null
-  // A tick from before the commit check of a repository gives neither.
-  unchanged: number | null
-  unreadRows: RowNotRead[] | null
+  // Only a finished tick of a workflow on a record has one.
+  tick: Tick | null
 }
 
 export interface DashboardSchedule {
@@ -235,9 +238,12 @@ export interface AgentAsk {
 }
 
 // One run with its app and its subject. ``subject`` is null for a run about no subject.
+// ``started`` holds the runs that this run started and that the reader can see, oldest
+// first.
 export interface RunDetail {
   subject: { type: string; id: string } | null
   run: RunSummary
+  started: { id: string; label: string; state: RunState }[]
 }
 
 // One row of the active board. It holds the subject summary and the lifecycle status.

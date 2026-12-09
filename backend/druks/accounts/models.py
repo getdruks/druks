@@ -125,9 +125,9 @@ class Account(Model, Uuid7Pk, ordering=("created_at", "id")):
         """Every installed app that this account can use."""
         return [app for app in iter_apps() if await self.can_use_app(app)]
 
-    async def list_usable_kinds(self) -> list[str]:
-        """The workflow kinds of every installed app that this account can use, and of
-        every Workflow file."""
+    async def list_workflow_names(self) -> list[str]:
+        """The names of the workflows of every installed app that this account can use,
+        and of every Workflow file, such as ``software_factory.build``."""
         return [
             *(
                 workflow.kind

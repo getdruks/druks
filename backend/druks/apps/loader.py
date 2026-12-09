@@ -7,30 +7,31 @@ from typing import TYPE_CHECKING
 from druks import models, registry
 from druks.apps import App
 from druks.manifests.check import check_manifests
-from druks.manifests.exceptions import ManifestError
-from druks.settings import get_settings, list_disabled_apps
+from druks.settings import get_settings
 
 from . import exceptions
+from .installed import resolve_app
 from .settings import field_kind
 
 if TYPE_CHECKING:
-    from importlib.metadata import EntryPoint
     from types import ModuleType
 
     from fastapi import FastAPI
 
+    from druks.manifests.schemas import Manifest
+
 _GROUP = "druks.apps"
 
 
-def load_installed_apps(given: list[Path] | None = None) -> None:
+def load_installed_apps(checked: "dict[Path, Manifest] | None" = None) -> None:
     """Fill the apps registry with every installed app and every App file of
     ``<data_dir>/manifests/`` that druks.toml leaves enabled. Check the manifest files
-    of that folder as one installation, with the ``given`` files in place of the
-    installed files with their file names, file the workflow and the instructions of each
+    of that folder as one installation, file the workflow and the instructions of each
     Workflow file and the workflow of each Watcher file in the registries of the
-    installation, and register the service of each Service file. Check that each secret
-    file of an app names a Secret setting of it. A process calls this once where it
-    starts."""
+    installation, and register the service of each Service file. ``checked`` holds the
+    files as ``check_manifests`` read them, for a caller that ran the check itself.
+    Check that each secret file of an app names a Secret setting of it. A process
+    calls this once where it starts."""
     # A model can name a model of another package: Account.teams names Team. The
     # name resolves only when that package is loaded, so a process loads it here.
     import druks.teams.models  # noqa: F401
@@ -40,25 +41,17 @@ def load_installed_apps(given: list[Path] | None = None) -> None:
 
     settings = get_settings()
     tables = settings.apps
-    entries = entry_points(group=_GROUP)
-    disabled = list_disabled_apps()
+    disabled = {name for name, table in tables.items() if not table.get("enabled", True)}
     registry.app_registry.clear()
     registry.workflow_registry.clear()
     registry.instruction_registry.clear()
     register_enabled_apps(disabled)
-    manifests = {}
-    if given or any(settings.manifests_dir.glob("*.yaml")):
+    manifests = checked or {}
+    if not checked and any(settings.manifests_dir.glob("*.yaml")):
         discover_apps()
-        installation = settings.manifests_dir if settings.manifests_dir.is_dir() else None
-        manifests = check_manifests(given or [], installation=installation)
-    installed = {entry.name for entry in entries}
+        manifests = check_manifests([], installation=settings.manifests_dir)
+    installed = {entry.name for entry in entry_points(group=_GROUP)}
     files = {manifest.name: path for path, manifest in manifests.items() if manifest.kind == "App"}
-    for name, path in files.items():
-        if name in installed:
-            raise ManifestError(
-                f"{path}: name: An installed Python app has the name '{name}'. An App "
-                "file cannot take it. Give the app of the file another name."
-            )
     for name in tables:
         if name not in installed | set(files):
             raise exceptions.AppNotFound(
@@ -69,30 +62,15 @@ def load_installed_apps(given: list[Path] | None = None) -> None:
     step_files = {
         manifest.name: manifest for manifest in manifests.values() if manifest.kind == "Step"
     }
-    subject_apps = {
-        workflow.subject.subject_type: app.name
-        for app in registry.app_registry.all()
-        for workflow in app.workflows.all()
-        if workflow.subject
+    workflow_files = {
+        manifest.name: manifest for manifest in manifests.values() if manifest.kind == "Workflow"
     }
     for name, path in files.items():
-        if name in disabled:
-            continue
-        for number, record in enumerate(manifests[path].records):
-            subject_type = models.snake_name(record.name)
-            if subject_type in subject_apps:
-                # A run names its subject by the type alone, and the type of a
-                # record is its bare name.
-                raise ManifestError(
-                    f"{path}: records.{number}.name: The Python app "
-                    f"'{subject_apps[subject_type]}' has a subject of the type "
-                    f"'{subject_type}'. A record cannot take that name. Give the record "
-                    "another name."
-                )
-        manifest_loader.declare_app(manifests[path], step_files)
+        if name not in disabled:
+            manifest_loader.declare_app(manifests[path], step_files, workflow_files)
     for manifest in manifests.values():
         if manifest.kind == "Workflow":
-            manifest_loader.declare_workflow_file(manifest, step_files)
+            manifest_loader.declare_workflow_file(manifest, step_files, workflow_files)
         elif manifest.kind == "Service":
             manifest_loader.declare_service(manifest)
         elif manifest.kind == "Step" and manifest.prompt:
@@ -166,69 +144,6 @@ def load_app(name: str) -> type[App]:
     app.subjects()
     app.navigation_pages()
     app.operations()
-    return app
-
-
-def resolve_app(name: str) -> type[App]:
-    """The single installed app named ``name``, loaded to its ``App``
-    class. Entry points are listed, not imported, so an unknown name fails before
-    any app code runs."""
-    matches = [e for e in entry_points(group=_GROUP) if e.name == name]
-    if not matches:
-        raise exceptions.AppNotFound(f"no installed app named {name!r} — install its package first")
-    if len(matches) > 1:
-        # Two installed distributions register the same entry-point key — the name
-        # keys the /api, settings, and migration namespaces, so this is a broken
-        # install. Caught from metadata alone, without importing anything.
-        raise exceptions.MalformedApp(
-            f"app {name!r} is declared by {len(matches)} installed packages "
-            f"({', '.join(e.value for e in matches)}) — uninstall all but one"
-        )
-    app = _load_entry(matches[0])
-    # The entry-point key must equal the class's ``name`` — the key scopes the
-    # /api, settings, and migration namespaces, which is what lets the
-    # duplicate-key check above stand in for a duplicate-name check without
-    # importing sibling apps.
-    if app.name != name:
-        raise exceptions.MalformedApp(
-            f"app {name!r} entry point resolves to an App named "
-            f"{app.name!r} — the entry-point name must match App.name"
-        )
-    return app
-
-
-def _load_entry(entry: "EntryPoint") -> type[App]:
-    """Resolve one entry point to its ``App`` class, distinguishing a
-    packaging mistake from the app's own code failing on import. A missing
-    target module or attribute is ``MalformedApp`` (bad metadata); the
-    target module existing but raising on import is ``AppImportError`` (the
-    app's code) — the two the caller's taxonomy must tell apart."""
-    try:
-        module = importlib.import_module(entry.module)
-    except ModuleNotFoundError as error:
-        if error.name == entry.module or entry.module.startswith(f"{error.name}."):
-            raise exceptions.MalformedApp(
-                f"entry point {entry.value!r} points at a module that isn't installed: {error}"
-            ) from error
-        # A dependency the entry module imports is missing — its code ran and failed.
-        raise exceptions.AppImportError(
-            f"app entry module {entry.module!r} failed to import: {error}"
-        ) from error
-    except Exception as error:
-        raise exceptions.AppImportError(
-            f"app entry module {entry.module!r} failed to import: {error}"
-        ) from error
-
-    app = module
-    for attribute in filter(None, (entry.attr or "").split(".")):
-        try:
-            app = getattr(app, attribute)
-        except AttributeError as error:
-            raise exceptions.MalformedApp(
-                f"entry point {entry.value!r} names {attribute!r}, which its module doesn't define"
-            ) from error
-    if not (isinstance(app, type) and issubclass(app, App)):
-        raise exceptions.MalformedApp(f"entry point {entry.value!r} is not an App")
     return app
 
 

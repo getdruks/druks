@@ -1,17 +1,20 @@
-from collections import defaultdict
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from sqlalchemy import create_engine
+from sqlalchemy import MetaData, create_engine
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy_encrypted_field import configure
 
 from druks.db import db_session
-from druks.manifests.tables import change_file_tables
-from druks.registry import get_app, get_app_by_module, iter_apps
+from druks.models import Base
+from druks.registry import get_app, iter_apps
 from druks.settings import get_settings
 from druks.tracing import instrument_engine
+
+if TYPE_CHECKING:
+    from druks.apps import App
 
 _ALEMBIC_INI = Path(__file__).resolve().parent / "alembic.ini"
 _MIGRATION_SUPPORT_ONLY = "migration_support_only"
@@ -25,6 +28,8 @@ def run_migrations(database_url: str) -> None:
     tables of the App files come last, in one transaction."""
     from alembic import command
     from alembic.config import Config
+
+    from druks.manifests.tables import change_file_tables
 
     core = Config(str(_ALEMBIC_INI))
     core.set_main_option("sqlalchemy.url", database_url)
@@ -51,11 +56,8 @@ def make_app_migration(app_name: str, message: str, database_url: str) -> None:
     database, not migration state."""
     from alembic import command
     from alembic.config import Config
-    from sqlalchemy import MetaData
 
     from druks.apps.loader import import_app_models
-    from druks.files import models  # noqa: F401  # the files table joins Base.metadata
-    from druks.models import Base
 
     import_app_models()
     app = get_app(app_name)
@@ -71,53 +73,48 @@ def make_app_migration(app_name: str, message: str, database_url: str) -> None:
         raise ValueError(f"app {app_name!r} ships no package to write migrations into")
     versions_dir = package_dir / "migrations" / "versions"
 
-    # A table belongs to the app that owns the module of its model, as Model names a
-    # table. The secondary table of a relationship belongs with that model, and two
-    # models can share a table. The name does not tell the owner: the app 'x_more'
-    # can declare the table 'x_more_note', and so can 'x'.
-    declarers = defaultdict(set)
-    for mapper in Base.registry.mappers:
-        links = [relationship.secondary for relationship in mapper.relationships]
-        for table in [mapper.local_table, *links]:
-            # A table has no truth value, and a relationship without a secondary
-            # gives None.
-            # ast-grep-ignore: rule-2
-            if table is not None:
-                try:
-                    declarers[table.name].add(get_app_by_module(mapper.class_.__module__))
-                except LookupError:
-                    # A model of the platform belongs to no app.
-                    declarers[table.name].add(None)
-    scoped = MetaData()
-    for table in Base.metadata.tables.values():
-        if table.name in declarers:
-            if app in declarers[table.name]:
-                table.to_metadata(scoped)
-        elif table.name.startswith(app.table_prefix):
-            raise ValueError(
-                f"No model declares the table {table.name!r}, so Druks cannot tell which "
-                "app owns it. Give the table a model class, or use it as the secondary "
-                "of a relationship."
-            )
-    # FileField points at the platform files table, and that table points at
-    # others. They all ride along so every foreign key resolves; include_object
-    # keeps each of them out of the app's own diff.
-    supporting = [Base.metadata.tables["files"]]
-    for table in supporting:
-        for key in table.foreign_key_constraints:
-            if key.referred_table not in supporting:
-                supporting.append(key.referred_table)
-    for table in supporting:
-        table.to_metadata(scoped).info[_MIGRATION_SUPPORT_ONLY] = True
-
     config = Config(str(_ALEMBIC_INI))
     config.set_main_option("version_locations", str(versions_dir))
     config.set_main_option("sqlalchemy.url", database_url)
     config.attributes["version_table"] = f"alembic_version_{app.name}"
-    config.attributes["target_metadata"] = scoped
+    config.attributes["target_metadata"] = get_app_metadata(app)
     # The app's history reads in order: ``<name>_0001``, ``<name>_0002``, and so on.
     revision = f"{app.name}_{len(list(versions_dir.glob('*.py'))) + 1:04d}"
     command.revision(config, message=message, autogenerate=True, rev_id=revision)
+
+
+def get_app_metadata(app: "type[App]") -> MetaData:
+    """The tables of the models of ``app``, as copies for Alembic to compare with the
+    database. Each table of Druks that they link rides along, marked support-only."""
+    from druks.files import models  # noqa: F401  # the files table joins Base.metadata
+
+    # A table belongs to the app whose package defines its model, and so does the
+    # secondary table of each of its relationships. The name does not tell the owner:
+    # the apps 'x' and 'x_more' can both name a table 'x_more_note'.
+    owned = []
+    for mapper in Base.registry.mappers:
+        if f"{mapper.class_.__module__}.".startswith(f"{app.package}."):
+            for table in [mapper.local_table, *(link.secondary for link in mapper.relationships)]:
+                # A relationship without a secondary gives None, and a table has no
+                # truth value.
+                # ast-grep-ignore: rule-2
+                if table is not None and table not in owned:
+                    owned.append(table)
+    # FileField points at the platform files table, a table of the app can point at
+    # another table of Druks, and those tables point at others. They all ride along so
+    # every foreign key resolves; include_object keeps each of them out of the app's
+    # own diff.
+    linked = [*owned, Base.metadata.tables["files"]]
+    for table in linked:
+        for key in table.foreign_key_constraints:
+            if key.referred_table not in linked:
+                linked.append(key.referred_table)
+    scoped = MetaData()
+    for table in owned:
+        table.to_metadata(scoped)
+    for table in linked[len(owned) :]:
+        table.to_metadata(scoped).info[_MIGRATION_SUPPORT_ONLY] = True
+    return scoped
 
 
 def _app_migration_dirs() -> list[tuple[str, Path]]:

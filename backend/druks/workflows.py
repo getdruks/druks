@@ -7,7 +7,7 @@ import random
 import subprocess
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager, nullcontext
-from contextvars import ContextVar
+from contextvars import Context, ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from functools import partial, wraps
@@ -33,11 +33,6 @@ from dbos import (
     StepOptions,
 )
 from dbos import error as dbos_error
-from dbos._context import (
-    _clear_local_dbos_context,
-    _set_local_dbos_context,
-    get_local_dbos_context,
-)
 from dbos._dbos import _get_or_create_dbos_registry
 from drukbox_sdk import Secret
 from opentelemetry import trace
@@ -56,7 +51,7 @@ from druks.accounts.context import (
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.agents.models import Agent
-from druks.apps.loader import resolve_app
+from druks.apps.installed import resolve_app
 from druks.apps.settings import (
     coerce_setting_value,
     field_live_choices,
@@ -1034,19 +1029,8 @@ async def _fail_replay(workflow_id: str, subject: dict | None, failure: str) -> 
         recorded_failure = run.failure
     if recorded_failure:
         return
-    # From 3.7, DBOS refuses a queue write in a workflow body (``refuse_in_workflow_body``),
-    # and the writes below queue the close of the run's question and the send of the
-    # notice. A step cannot hold them: DBOS checks a step by its position, so a step after
-    # the mismatch meets the next recorded step and raises the mismatch again. They
-    # therefore run with the DBOS context of the workflow cleared, as the writes of a
-    # route do. The check above and the fixed ids of the queued work keep a second replay
-    # from repeating them, which is the protection that DBOS no longer gives here.
-    # ``dbos._context`` is private to DBOS, and DBOS has no public way to do this. An
-    # upgrade of DBOS that renames these functions fails this import. The two tests of a
-    # replay mismatch in ``test_manifest_apps_durable.py`` fail when the block stops working.
-    dbos_context = get_local_dbos_context()
-    _clear_local_dbos_context()
-    try:
+
+    async def _record() -> None:
         facts = {**_GATE_CLEARED, "failure": failure}
         await _emit_run_event(
             workflow_id, RunState.FAILED, subject=subject, facts=facts, is_checkpoint=False
@@ -1055,11 +1039,21 @@ async def _fail_replay(workflow_id: str, subject: dict | None, failure: str) -> 
         notification_id = await _create_failure_notification(
             workflow_id, subject, failure, has_chat_report=False
         )
-        # A send that the run starts takes a position of the replay. The outbox takes none.
-        async with step_session() as session:
-            await queue_send(session, await session.get(Notification, notification_id))
-    finally:
-        _set_local_dbos_context(dbos_context)
+        # A workflow that tells a failure once gives no notice for the next failure.
+        if notification_id:
+            # A send that the run starts takes a position of the replay. The outbox
+            # takes none.
+            async with step_session() as session:
+                await queue_send(session, await session.get(Notification, notification_id))
+
+    # From 3.7, DBOS refuses a queue write in a workflow body (``refuse_in_workflow_body``),
+    # and these writes queue the close of the run's question and the send of the notice. A
+    # step cannot hold them: DBOS checks a step by its position, so a step after the
+    # mismatch meets the next recorded step and raises the mismatch again. They therefore
+    # run in a task with an empty context, which holds no DBOS workflow, as the writes of a
+    # route do. The check above and the fixed ids of the queued work keep a second replay
+    # from repeating them, which is the protection that DBOS no longer gives here.
+    await asyncio.create_task(_record(), context=Context())
 
 
 async def _execute_run(
@@ -1086,7 +1080,6 @@ async def _execute_run(
             account_id=account_id,
             conversation_id=conversation_id,
         )
-    await _emit_run_event(workflow_id, RunState.RUNNING, subject=subject)
 
     async def record_failed(error: BaseException, code: str) -> None:
         # DBOS records no exception on the workflow's span.
@@ -1101,10 +1094,33 @@ async def _execute_run(
             await _post_to_chat(workflow_id, name="chat.report_failure", post=post)
         await _notify_failure(workflow_id, subject=subject, failure=str(error))
 
+    # The events of the run are steps too, so the mismatch of a replay can come from
+    # each of them, and not only from the body.
     try:
-        result = await body()
-    except (dbos_error.DBOSAwaitedWorkflowCancelledError, dbos_error.DBOSWorkflowCancelledError):
-        raise
+        await _emit_run_event(workflow_id, RunState.RUNNING, subject=subject)
+        try:
+            result = await body()
+        except (
+            dbos_error.DBOSAwaitedWorkflowCancelledError,
+            dbos_error.DBOSWorkflowCancelledError,
+            dbos_error.DBOSUnexpectedStepError,
+        ):
+            raise
+        except FatalError as error:
+            await record_failed(error, code=error.code)
+            if error.broadcast_topic:
+                await _broadcast_fatal(error)
+            raise
+        except HarnessError as error:
+            await record_failed(error, code=error.code)
+            raise
+        except Exception as error:
+            await record_failed(error, code="")
+            raise
+        await _emit_run_event(workflow_id, RunState.FINISHED, subject=subject, result=result)
+        if conversation_id:
+            post = partial(report_result, result=result)
+            await _post_to_chat(workflow_id, name="chat.report_result", post=post)
     except dbos_error.DBOSUnexpectedStepError as error:
         _, _, expected_name, recorded_name = error.inputs
         failure = STEP_MISMATCH_FAILURE.format(
@@ -1113,21 +1129,6 @@ async def _execute_run(
         )
         await _fail_replay(workflow_id, subject=subject, failure=failure)
         raise
-    except FatalError as error:
-        await record_failed(error, code=error.code)
-        if error.broadcast_topic:
-            await _broadcast_fatal(error)
-        raise
-    except HarnessError as error:
-        await record_failed(error, code=error.code)
-        raise
-    except Exception as error:
-        await record_failed(error, code="")
-        raise
-    await _emit_run_event(workflow_id, RunState.FINISHED, subject=subject, result=result)
-    if conversation_id:
-        post = partial(report_result, result=result)
-        await _post_to_chat(workflow_id, name="chat.report_result", post=post)
     return result
 
 
@@ -1864,21 +1865,13 @@ class Workflow:
         *,
         subject: Subject | StoredSubject | None,
         account_id: str | None = None,
-        waits_its_turn: bool = False,
         **input_,
     ) -> str:
         """Start a run of the workflow and return the id of the run to follow. A subject
         has at most one active run of a workflow, and a start on a subject with a live run
         returns that run. A workflow whose runs wait in line returns a new run instead: it
-        waits behind the going run of the subject and replaces the run that waited. With
-        ``waits_its_turn``, it replaces no run, and no later start replaces it. A start
+        waits behind the going run of the subject and replaces the run that waited. A start
         inside a run records that run as the cause of the new run, ``Run.caused_by``.
-
-        In a ``@step``, the run enters the queue through the session that the step
-        holds, and only when that session is one transaction: the run starts when the
-        transaction commits, and a rollback starts nothing. A step whose operations each
-        commit on their own would start the run again on a retry, so there start()
-        raises.
 
         The input must match the body's signature. A bad shape fails here. ``subject`` has
         no default. Pass ``subject=None`` for a run with no subject. ``inputs`` gives the
@@ -1888,17 +1881,35 @@ class Workflow:
             raise WorkflowError(
                 "start() takes the input as one mapping or as keyword arguments. Pass one of them."
             )
-        input_ = inputs or input_
         cls._validate_subject(subject)
+        return await cls._start(
+            inputs or input_,
+            subject=subject.identity if subject else None,
+            subject_key=subject.key if subject else None,
+            account_id=account_id,
+            waits_its_turn=False,
+        )
+
+    @classmethod
+    async def _start(
+        cls,
+        input_: Mapping[str, object],
+        *,
+        subject: dict | None,
+        subject_key: str | None,
+        account_id: str | None,
+        waits_its_turn: bool,
+    ) -> str:
+        """What ``start`` does, from the identity and the key of the subject. It reads no
+        row of the subject, so a replay takes the same path when the row is gone. With
+        ``waits_its_turn``, the run of a workflow whose runs wait in line replaces no run,
+        and no later start replaces it."""
+        if _in_step.get():
+            raise WorkflowError(
+                "start() cannot run inside a @step, because DBOS starts a run only from a "
+                "workflow body. Call it there."
+            )
         async with bound_session() as session:
-            # atomic() reads the same flag. Outside one transaction the enqueue commits
-            # before DBOS records the step, and a retried step mints a new run id.
-            if _in_step.get() and not session.info.get("atomic", True):
-                raise WorkflowError(
-                    "start() cannot run inside a @step whose operations each commit on their "
-                    "own, because a retried step starts the run again. Call it in the "
-                    "workflow body."
-                )
             account = await cls._get_run_account(session, account_id or current_account_id.get())
             account_id = account.id
             arguments = {}
@@ -1925,7 +1936,7 @@ class Workflow:
                 "workflow_id": workflow_id,
             }
             if subject:
-                key = f"{cls.kind}:{subject.subject_type}:{subject.id}"
+                key = f"{cls.kind}:{subject['type']}:{subject['id']}"
                 if cls._runs_wait_in_line:
                     # The queue runs one run of each key at a time, and a parked run holds
                     # its key. DBOS refuses a deduplication id beside a partition key.
@@ -1944,20 +1955,19 @@ class Workflow:
                 # workflow_status itself answers "runs for this subject". The subject id is
                 # a string: the one shape that every reader compares.
                 options["attributes"] = {
-                    "subject_type": subject.subject_type,
-                    "subject_id": str(subject.id),
-                    "subject_key": subject.key,
+                    "subject_type": subject["type"],
+                    "subject_id": str(subject["id"]),
+                    "subject_key": subject_key,
                 }
             if cause := current_workflow.get(None):
-                # A start in a step gets no DBOS parent, so the run keeps its cause here. A
-                # retry is a DBOS fork, which copies the attributes.
+                # A retry is a DBOS fork. It copies the attributes, so the run keeps its
+                # cause here.
                 options.setdefault("attributes", {})["caused_by"] = cause.workflow_id
             if waits_its_turn and cls._runs_wait_in_line:
                 # Run.list_waiting_before leaves this run out. A retry is a DBOS fork, which
                 # copies the attributes, so a retry keeps its turn too.
                 options.setdefault("attributes", {})["waits_its_turn"] = True
-            subject_record = subject.identity if subject else None
-            if DBOS.workflow_id and not _in_step.get():
+            if DBOS.workflow_id:
                 # In a workflow body, DBOS records the start as a child of the workflow. A
                 # replay then finds the run. It does not start the run again.
                 enqueue_options = nullcontext()
@@ -1976,19 +1986,18 @@ class Workflow:
                     enqueue_options,
                 ):
                     handle = await DBOS.enqueue_workflow_async(
-                        options["queue_name"], cls._entry, subject_record, arguments
+                        options["queue_name"], cls._entry, subject, arguments
                     )
                 run_id = handle.workflow_id
             else:
-                # Elsewhere the run enters the queue in the caller's transaction. A
-                # rollback then starts nothing. A @step is such a caller: DBOS starts a
-                # child only from a workflow body.
-                run_id = await enqueue_in_transaction(session, options, subject_record, arguments)
+                # Outside a workflow the run enters the queue in the caller's transaction.
+                # A rollback then starts nothing.
+                run_id = await enqueue_in_transaction(session, options, subject, arguments)
             if cls._runs_wait_in_line and not waits_its_turn:
                 # The replace enters the queue as the start did. Its id is that of the
                 # run, so a replay queues it once.
                 replace_id = f"{REPLACE_WAITING_WORKFLOW}:{run_id}"
-                if DBOS.workflow_id and not _in_step.get():
+                if DBOS.workflow_id:
                     # DBOS takes a queue write in a workflow body only as a child.
                     with SetWorkflowID(replace_id):
                         await DBOS.enqueue_workflow_async(TASK_QUEUE, replace_waiting, run_id)
@@ -2016,13 +2025,13 @@ class Workflow:
                 await Event.emit(
                     session,
                     type=WorkflowEvent.SCHEDULED,
-                    subject=subject.identity,
-                    key=subject.key,
+                    subject=subject,
+                    key=subject_key,
                     run=workflow_id,
                     kind=cls.kind,
                     app=cls.app,
                 )
-                await publish(WorkflowEvent.SCHEDULED, subject=subject.identity, kind=cls.kind)
+                await publish(WorkflowEvent.SCHEDULED, subject=subject, kind=cls.kind)
             return workflow_id
 
     @classmethod

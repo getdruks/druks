@@ -4,7 +4,7 @@ from typing import Literal
 from pydantic import AliasPath, BaseModel, ConfigDict, Field
 
 from druks.durable.enums import RunState
-from druks.durable.schemas import RunResponse
+from druks.durable.schemas import RunResponse, StartedRun
 from druks.schemas import Schema
 
 
@@ -32,6 +32,8 @@ class RunDetailResponse(Schema):
     # The run's work item; None for a run about no work item.
     subject: dict[str, str] | None
     run: RunResponse
+    # The runs that this run started and that the caller can see, oldest first.
+    started: list[StartedRun]
 
 
 class IssuedSandboxSecretResponse(Schema):
@@ -123,16 +125,26 @@ class DashboardOverview(Schema):
     last_failed_at: datetime | None
 
 
-class RowNotStarted(Schema):
+class TickRow(Schema):
     id: int
     key: str
+
+
+class RowNotStarted(TickRow):
     needs: list[str]
 
 
-class RowNotRead(Schema):
-    id: int
-    key: str
+class RowNotRead(TickRow):
     reason: str
+
+
+class Tick(Schema):
+    """What a tick of a workflow on a record did with each row: its event ``tick``."""
+
+    started: list[TickRow]
+    not_started: list[RowNotStarted]
+    unchanged: list[TickRow]
+    unread: list[RowNotRead]
 
 
 class ScheduledRun(Schema):
@@ -143,13 +155,8 @@ class ScheduledRun(Schema):
     created_at: datetime
     started_at: datetime | None
     finished_at: datetime | None
-    # A finished tick of a workflow of a file with a record gives these. Only the newest
-    # tick gives its rows.
-    started: int | None
-    not_started: int | None
-    not_started_rows: list[RowNotStarted] | None
-    unchanged: int | None
-    unread_rows: list[RowNotRead] | None
+    # Only a finished tick of a workflow on a record has one.
+    tick: Tick | None
 
 
 class DashboardSchedule(Schema):

@@ -223,25 +223,15 @@ class SlackInteractivity(SlackWebhook):
                 )
             token, choice_id = decode_button(action_id)
             if choice_id.startswith(QUESTION_FIELD_PREFIX):
-                # Back and Next of an ask step name the question that they show. The run
-                # sees no answer until Continue or Stop.
-                notification = await save_answers(
-                    db_session(),
+                return await self.show_question(
                     token,
                     choice_id,
-                    user_id=user,
-                    account_id=account_id,
                     values=values,
-                )
-                await DBOS.start_workflow_async(
-                    replace_buttons,
-                    notification.id,
+                    account_id=account_id,
+                    user=user,
                     channel=channel,
                     message_ts=message_ts,
-                    outcome="",
-                    shown=choice_id,
                 )
-                return JSONResponse({"accepted": True})
             notification = await respond_to_notification(
                 db_session(),
                 token,
@@ -305,6 +295,32 @@ class SlackInteractivity(SlackWebhook):
             channel=channel,
             message_ts=message_ts,
             outcome=outcome,
+        )
+        return JSONResponse({"accepted": True})
+
+    async def show_question(
+        self,
+        token: str,
+        question: str,
+        *,
+        values: dict,
+        account_id: str | None,
+        user: str,
+        channel: str,
+        message_ts: str,
+    ) -> Response:
+        """Back or Next of an ``ask`` step: keep what the person typed, and show ``question``
+        in the same message. The run gets the answers at Continue."""
+        notification = await save_answers(
+            db_session(), token, user_id=user, account_id=account_id, values=values
+        )
+        await DBOS.start_workflow_async(
+            replace_buttons,
+            notification.id,
+            channel=channel,
+            message_ts=message_ts,
+            outcome="",
+            question=question,
         )
         return JSONResponse({"accepted": True})
 
@@ -430,13 +446,13 @@ async def replace_buttons(
     channel: str,
     message_ts: str,
     outcome: str,
-    shown: str | None = None,
+    question: str | None = None,
 ) -> None:
     """Edit the notification's message in Slack. ``outcome`` replaces its buttons and
     inputs. With no outcome, an open question keeps them. The message of an ``ask`` step
-    then shows the question field named ``shown``. A closed question keeps its message.
-    The edit holds the lock of the message. It thus draws what an action of the message
-    stored."""
+    then shows ``question``, or else its first question. A closed question keeps its
+    message. The edit holds the lock of the message. It thus draws what an action of the
+    message stored."""
     async with step_session() as session:
         notification = await session.get(Notification, notification_id)
     async with (
@@ -460,7 +476,7 @@ async def replace_buttons(
         if outcome:
             await edit(outcome=outcome)
         elif not notification.is_acknowledged:
-            fields, actions = await notification.get_inputs(session, shown=shown)
+            fields, actions = await notification.get_inputs(session, question=question)
             await edit(actions=actions, fields=fields, token=notification.correlation_token)
 
 

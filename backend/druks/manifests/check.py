@@ -5,6 +5,7 @@ import os
 import pkgutil
 import re
 import subprocess
+from datetime import datetime
 from itertools import pairwise
 from pathlib import Path
 from typing import Annotated
@@ -12,13 +13,12 @@ from typing import Annotated
 import jinja2
 import pydantic
 import yaml
-from croniter import croniter
+from croniter import CroniterBadDateError, croniter
 from jinja2 import meta, nodes
 
+from druks import registry
 from druks.apps.base import RESERVED_NAMES, RESERVED_SEGMENTS
-from druks.core.services import Github
 from druks.models import snake_name
-from druks.registry import event_fields, service_registry, webhook_registry
 from druks.secrets.enums import SecretKind
 
 from . import schemas
@@ -68,16 +68,52 @@ def is_cron(text: str) -> bool:
     return len(text.split()) == 5 and croniter.is_valid(text)
 
 
+def comes_due(cron: str) -> bool:
+    """Whether ``cron`` names a date that exists. '0 9 30 2 *' is a cron, and no February
+    has a day 30."""
+    try:
+        croniter(cron).get_next(datetime)
+    except CroniterBadDateError:
+        return False
+    return True
+
+
+def find_key(record: schemas.Record) -> schemas.Field | None:
+    """The key field of ``record``. It is None when the record has no key."""
+    keys = [field for field in record.fields if field.key]
+    return keys[0] if keys else None
+
+
+def list_sign_ins(record: schemas.Record | None, records: dict[str, schemas.Record]) -> dict:
+    """The service of the sign-in that a row of ``record`` holds, by the name of its key.
+    It is empty when a row holds no sign-in, and for a workflow with no record."""
+    if record and schemas.holds_a_sign_in(record, records):
+        key = find_key(record)
+        return {key.name: key.type}
+    return {}
+
+
+def find_circle(graph: dict) -> list[str]:
+    """One circle of ``graph``, which holds for each name the names that come before it.
+    Each name of the circle comes before the next one, and the last is the first. It is
+    empty when the graph has no circle."""
+    try:
+        graphlib.TopologicalSorter(graph).prepare()
+    except graphlib.CycleError as error:
+        return error.args[1]
+    return []
+
+
 def has_field(record: schemas.Record, path: list[str], records: dict[str, schemas.Record]) -> bool:
     """Whether ``path`` names a field of ``record``, through fields typed with a record."""
     for name in path:
         # The path left the records. The check does not know what a plain value holds.
         if not record:
             return True
-        field = next((field for field in record.fields if field.name == name), None)
-        if not field:
+        fields = {field.name: field for field in record.fields}
+        if name not in fields:
             return False
-        record = records.get(field.type)
+        record = records.get(fields[name].type)
     return True
 
 
@@ -85,6 +121,24 @@ def is_given(name, record, records, values) -> bool:
     """Whether a name of ``needs`` or ``ask`` is a value of the run or a field of its record."""
     path = name.split(".")
     return path[0] in values or bool(record and has_field(record, path, records))
+
+
+def check_read(name, key, record, records, values):
+    """Yield a refusal when a step cannot read ``name`` in its ``needs`` or its ``ask``."""
+    if not is_given(name, record, records, values):
+        yield (
+            key,
+            f"'{name}' names a value that no input, field or earlier output gives. Name an "
+            "input, a field of the record, or an output of an earlier step.",
+        )
+    # A step reads its record one link deep, so a longer name is always empty.
+    elif name.count(".") > 1:
+        yield (
+            key,
+            f"'{name}' reads through more than one link. A step reads a field of its "
+            "record or a field of a linked row, such as product.profile. Name a value "
+            "that one link reaches.",
+        )
 
 
 def check_template(text, key, records, uses):
@@ -149,9 +203,8 @@ class Installation:
         self.steps = {
             manifest.name: manifest for manifest in manifests.values() if manifest.kind == "Step"
         }
-        # Each Workflow file, with the workflows that start it.
         self.workflows = {
-            manifest.name: set(manifest.runs.on_workflow_finished)
+            manifest.name: manifest
             for manifest in manifests.values()
             if manifest.kind == "Workflow"
         }
@@ -160,20 +213,20 @@ class Installation:
         # after the load does not count it as a service of Python.
         self.python_services = {
             service.slug: {name for name, field in vars(service.fields).items() if field.is_secret}
-            for service in service_registry.declared()
+            for service in registry.service_registry.declared()
             if not service.__module__.startswith("druks_manifest_")
         }
         # A box sends a secret to one host, and it holds no key that issues tokens.
         self.services_no_box_holds = {
             service.slug
-            for service in service_registry.declared()
+            for service in registry.service_registry.declared()
             if not (service.host and service.secret_kind == SecretKind.STATIC)
         }
         # A field typed with a service holds one sign-in. A box sends a sign-in only to
         # the host of its service, so each one maps to that host.
         self.sign_in_services = {
             service.slug: service.host
-            for service in service_registry.declared()
+            for service in registry.service_registry.declared()
             if service.Authentication.has_sign_in()
         }
         self.secret_fields = {
@@ -182,14 +235,16 @@ class Installation:
             if manifest.kind == "Service"
         } | self.python_services
         # The events that Druks publishes, and the event of each Watcher file.
-        self.events = event_fields | {
+        self.events = registry.event_fields | {
             manifest.emits.name: set(manifest.emits.fields)
             for manifest in manifests.values()
             if manifest.kind == "Watcher"
         }
         # The events that a webhook publishes. A watcher declares its own event in
         # event_fields too, so a check after a load must not read the event there.
-        self.webhook_events = {name for hook in webhook_registry.all() for name in hook.events}
+        self.webhook_events = {
+            name for hook in registry.webhook_registry.all() for name in hook.events
+        }
         # The first Watcher file of each event.
         self.watchers = {}
         for manifest in manifests.values():
@@ -201,18 +256,71 @@ class Installation:
             for name, watcher in self.watchers.items()
             if watcher.watches in self.sign_in_services
         }
+        # The first file of each name, and the first record of each name.
+        self.holders = {}
+        self.record_holders = {}
+        for path, manifest in manifests.items():
+            self.holders.setdefault(manifest.name, path)
+            if manifest.kind == "App":
+                for number, record in enumerate(manifest.records):
+                    self.record_holders.setdefault(snake_name(record.name), (path, number))
+        self.app_names = sorted(
+            manifest.name for manifest in manifests.values() if manifest.kind == "App"
+        )
+        # The apps of Python. The loader files the app of an App file in the same
+        # registry, and a check after a load does not count it.
+        python_apps = [app for app in registry.app_registry.all() if not app.has_app_file]
+        self.python_apps = {app.name for app in python_apps}
+        # A run names its subject by the type alone, and the type of a record is its
+        # bare name.
+        self.python_subjects = {
+            workflow.subject.subject_type: app.name
+            for app in python_apps
+            for workflow in app.workflows.all()
+            if workflow.subject
+        }
+        # Each workflow of the installation by its kind, with the kinds that start it. A
+        # workflow of an App file is ``<app>.<name>``, and a Workflow file is its name.
+        callers = dict(self.workflows)
+        starters = {
+            name: set(workflow.runs.on_workflow_finished)
+            for name, workflow in self.workflows.items()
+        }
+        for app in manifests.values():
+            if app.kind == "App":
+                named = {workflow.name for workflow in app.workflows}
+                for workflow in app.workflows:
+                    callers[f"{app.name}.{workflow.name}"] = workflow
+                    starters[f"{app.name}.{workflow.name}"] = {
+                        # A name of a workflow of the file means that workflow, and else
+                        # a Workflow file.
+                        *(
+                            f"{app.name}.{name}" if name in named else name
+                            for name in workflow.runs.on_workflow_finished
+                        ),
+                        # A workflow starts the workflows that listen to its record, and
+                        # never itself that way.
+                        *(
+                            f"{app.name}.{other.name}"
+                            for other in app.workflows
+                            if other.record in workflow.runs.on_record_change
+                            and other.name != workflow.name
+                        ),
+                    }
+        for kind, workflow in callers.items():
+            for step in workflow.steps:
+                if step.uses in self.workflows:
+                    starters[step.uses].add(kind)
+        # The check sorts the starts of the installation once, and the first workflow of
+        # a circle takes its refusal.
+        self.circle = find_circle(starters)
 
     def list_refusals(self) -> list[str]:
         """One line for each name that is taken, or that points to nothing."""
         refusals = []
-        holders = {}
-        record_holders = {}
-        app_names = {
-            manifest.name for manifest in self.manifests.values() if manifest.kind == "App"
-        }
         for path, manifest in self.manifests.items():
             found = []
-            holder = holders.setdefault(manifest.name, path)
+            holder = self.holders[manifest.name]
             if holder != path:
                 found.append(
                     (
@@ -223,47 +331,9 @@ class Installation:
                 )
             match manifest.kind:
                 case "App":
-                    for number, record in enumerate(manifest.records):
-                        place = (path, number)
-                        first = record_holders.setdefault(snake_name(record.name), place)
-                        if first != place:
-                            found.append(
-                                (
-                                    f"records.{number}.name",
-                                    f"The record name '{record.name}' is taken by a "
-                                    f"record of {first[0]}. An installation has one "
-                                    "record of each name, because the name is the type "
-                                    "of its runs. Give this record another name.",
-                                )
-                            )
-                        table = f"{manifest.name}_{snake_name(record.name)}"
-                        # A table belongs to the app with the longest name that starts it.
-                        for other in sorted(app_names):
-                            if len(other) > len(manifest.name) and table.startswith(f"{other}_"):
-                                found.append(
-                                    (
-                                        f"records.{number}.name",
-                                        f"The record '{record.name}' makes the table "
-                                        f"'{table}', and each table that starts with "
-                                        f"'{other}_' belongs to the App file '{other}'. "
-                                        "Give this record another name.",
-                                    )
-                                )
-                    found += self.check_app(manifest)
+                    found += self.check_app(path, manifest)
                 case "Workflow":
-                    prompts = {}
-                    found += self.check_workflow(
-                        manifest,
-                        "",
-                        None,
-                        {},
-                        manifest.instructions,
-                        self.workflows,
-                        prompts,
-                        bare_start="",
-                    )
-                    found += self.check_prompts(manifest.instructions, {}, prompts)
-                    found += self.check_unused_instructions(manifest.instructions, [manifest])
+                    found += self.check_workflow_file(manifest)
                 case "Step":
                     found += self.check_step(manifest)
                 case "Service":
@@ -271,8 +341,7 @@ class Installation:
                 case "Watcher":
                     found += self.check_watcher(manifest)
             refusals += [f"{path}: {key}: {reason}" for key, reason in found]
-        # Two steps can use one instruction, and each use finds the same refusal.
-        return list(dict.fromkeys(refusals))
+        return refusals
 
     def check_type(self, entry, key, records):
         if entry.type and entry.type not in {*schemas.TYPES, *records, *self.secret_fields}:
@@ -311,23 +380,27 @@ class Installation:
                 f"'{entry.name}' with another record, or make '{entry.type}' the record of "
                 "the workflow.",
             )
-        # An input and an output can hold fields. A field of a record cannot.
-        for index, field in enumerate(getattr(entry, "fields", [])):
+
+    def check_value(self, value, key, records):
+        """Check the type of an input or an output, and of each field inside its
+        ``fields``. A field of a record holds no fields."""
+        yield from self.check_type(value, key, records)
+        for index, field in enumerate(value.fields):
             if not field.is_typed:
                 yield (
                     f"{key}.fields.{index}",
                     f"The field '{field.name}' has no type. Give it a 'type', 'choices' or "
                     "'fields'.",
                 )
-            yield from self.check_type(field, f"{key}.fields.{index}", records)
+            yield from self.check_value(field, f"{key}.fields.{index}", records)
 
     def check_default(self, entry, declaration, key, records):
         """The ``default`` of the input ``entry`` fits ``declaration``, the part that
         gives its type."""
         if "default" in entry.model_fields_set:
-            # The loader imports druks.workflows, which imports the loader of the apps,
+            # python_types imports druks.workflows, which imports the loader of the apps,
             # which imports this module.
-            from .loader import value_type  # noqa: PLC0415
+            from .python_types import value_type  # noqa: PLC0415
 
             # The file gives a default as JSON. Strict JSON takes a time as a text, and
             # refuses a number as a text.
@@ -362,11 +435,11 @@ class Installation:
                     "Remove 'many'.",
                 )
 
-    def check_sign_in_answer(self, answer, key, sign_in_key):
-        """An agent or a script never names a sign-in. ``sign_in_key`` is the key of the
+    def check_sign_in_answer(self, answer, key, sign_ins):
+        """An agent or a script never names a sign-in. ``sign_ins`` holds the key of the
         record of the workflow when that key is a sign-in, because an answer with its name
         writes it."""
-        if answer.type in self.sign_in_services or answer.name == sign_in_key:
+        if answer.type in self.sign_in_services or answer.name in sign_ins:
             yield (
                 key,
                 f"The output '{answer.name}' would give a sign-in, and only the person who "
@@ -438,17 +511,17 @@ class Installation:
                     "of a list holds one line. Remove the column, or give the field the type "
                     "'text'.",
                 )
-        record_key = next((field.name for field in record.fields if field.key), None)
+        record_key = find_key(record)
         if (
             record.columns
             and record.name in subjects
             and record_key
-            and record_key not in record.columns
+            and record_key.name not in record.columns
         ):
             yield (
                 key,
-                f"The columns of '{record.name}' leave out its key '{record_key}'. The key "
-                "links a row of the list to its page. Add the key to 'columns'.",
+                f"The columns of '{record.name}' leave out its key '{record_key.name}'. The "
+                "key links a row of the list to its page. Add the key to 'columns'.",
             )
 
     def check_events(self, on_event, key):
@@ -523,13 +596,81 @@ class Installation:
                     line, code = finding["line"], f"SC{finding['code']}"
                 yield key, f"Line {line}: {tool} {code}: {finding['message']}"
 
-    def check_app(self, app):
+    def check_app(self, path, app):
+        """Check one App file: its name, its package, its records, its workflows and its
+        instructions."""
+        records = {record.name: record for record in app.records}
+        subjects = {workflow.record for workflow in app.workflows}
+        # Each record that a 'many' field lists, with the records that list it.
+        listers = {}
+        for record in app.records:
+            for field in record.fields:
+                if field.many and field.type in records and field.type != record.name:
+                    listers.setdefault(field.type, []).append(record.name)
+        yield from self.check_app_name(app)
+        yield from self.check_package(app)
+        for number, record in enumerate(app.records):
+            yield from self.check_record_name(path, app, number, record)
+            for index, field in enumerate(record.fields):
+                yield from self.check_field(
+                    record, field, f"records.{number}.fields.{index}", records
+                )
+            yield from self.check_columns(record, f"records.{number}.columns", subjects)
+        circle = find_circle(listers)
+        if circle:
+            # Each record of the circle lists the next one, and the last is the first.
+            chain = ", ".join(f"'{first}' lists '{second}'" for first, second in pairwise(circle))
+            yield (
+                f"records.{list(records).index(circle[0])}",
+                f"These records list each other with no end: {chain}. Remove one of "
+                "these 'many' fields.",
+            )
+        for number, record in enumerate(app.records):
+            if record.saves:
+                yield from self.check_saves(record, f"records.{number}.saves", records, listers)
+        named = {workflow.name: workflow for workflow in app.workflows}
+        for number, workflow in enumerate(app.workflows):
+            place = f"workflows.{number}."
+            record = records.get(workflow.record)
+            if workflow.record and not record:
+                yield (
+                    f"{place}record",
+                    f"'{workflow.record}' names no record of the app. Name one of its "
+                    "records, or add the record.",
+                )
+                continue
+            yield from self.check_workflow(
+                workflow,
+                place,
+                record,
+                records,
+                app.instructions,
+                named,
+                f"{app.name}.{workflow.name}",
+            )
+            yield from self.check_finished(workflow, place, record, records, named)
+            yield from self.check_events_of_people(workflow, place, record, records)
+        yield from self.check_add_forms(app, records)
+        yield from self.check_instructions(app.instructions, app.workflows, records)
+        yield from self.check_keyless_lists(app, records)
+
+    def check_app_name(self, app):
         if app.name in RESERVED_NAMES:
             yield (
                 "name",
                 f"An app cannot take the name '{app.name}'. Druks keeps that name for "
                 "its own routes. Give the app another name.",
             )
+        if app.name in self.python_apps:
+            yield (
+                "name",
+                f"An installed Python app has the name '{app.name}'. An App file cannot "
+                "take it. Give the app of the file another name.",
+            )
+
+    def check_package(self, app):
+        """Check the package that ``python`` names. An App file makes the tables and the
+        services of its app, so the package holds none."""
         if app.python:
             # Python finds a top-level package and lists its modules without importing
             # it, so the check runs no code of the app.
@@ -569,292 +710,218 @@ class Installation:
                     f"'{app.python}' names no installed package. Install the package, or "
                     "remove 'python'.",
                 )
-        records = {record.name: record for record in app.records}
-        subjects = {workflow.record for workflow in app.workflows}
-        listers = {}
-        for number, record in enumerate(app.records):
-            if snake_name(record.name) in RESERVED_SEGMENTS:
-                yield (
-                    f"records.{number}.name",
-                    f"A record cannot take the name '{record.name}'. Druks keeps that "
-                    "name for its own routes of each app. Give the record another name.",
-                )
-            if record.name in self.secret_fields:
-                yield (
-                    f"records.{number}.name",
-                    f"A record cannot take the name '{record.name}'. It is the name of a "
-                    "service, and a field of that type holds one sign-in. Give the record "
-                    "another name.",
-                )
-            for index, field in enumerate(record.fields):
-                key = f"records.{number}.fields.{index}"
-                yield from self.check_type(field, key, records)
-                if (
-                    field.many
-                    and field.type in records
-                    and schemas.holds_a_sign_in(record, records)
-                ):
-                    yield (
-                        key,
-                        f"The field '{field.name}' lists the record '{field.type}', and the "
-                        f"key of '{record.name}' is a sign-in. A listed row would belong to "
-                        "the person who signed in, and only the row with the sign-in names "
-                        f"that person. Remove 'many', or give '{field.type}' a sign-in key of "
-                        "its own.",
-                    )
-                if field.type in self.sign_in_services and not field.key:
-                    yield (
-                        key,
-                        f"The field '{field.name}' is typed with the service '{field.type}' "
-                        "and is no key. A row with a sign-in belongs to the person who signed "
-                        "in, so the sign-in names the row. Make it the key of "
-                        f"'{record.name}', or move it to a record of its own.",
-                    )
-                if field.key and field.type in records:
-                    yield (
-                        key,
-                        f"The key '{field.name}' has the record '{field.type}' as its "
-                        "type. A key is a value of the row itself, not a link to another "
-                        "row. Give the key a type such as 'slug' or 'text'.",
-                    )
-                if field.many and field.type == record.name:
-                    yield (
-                        key,
-                        f"The field '{field.name}' lists the record '{record.name}' that "
-                        "holds it. A row cannot belong to a row of its own record. List "
-                        "another record.",
-                    )
-                elif field.many and field.type in records:
-                    listers.setdefault(field.type, []).append(record.name)
-            yield from self.check_columns(record, f"records.{number}.columns", subjects)
-        try:
-            graphlib.TopologicalSorter(listers).prepare()
-        except graphlib.CycleError as error:
-            # Each record of the circle lists the next one, and the last is the first.
-            circle = error.args[1]
-            chain = ", ".join(f"'{first}' lists '{second}'" for first, second in pairwise(circle))
+
+    def check_record_name(self, path, app, number, record):
+        """Refuse a record name that another part of the installation holds: a record, a
+        table of another App file, a route of Druks, a service, or a subject of a Python
+        app."""
+        key = f"records.{number}.name"
+        subject_type = snake_name(record.name)
+        holder, _ = self.record_holders[subject_type]
+        if self.record_holders[subject_type] != (path, number):
             yield (
-                f"records.{list(records).index(circle[0])}",
-                f"These records list each other with no end: {chain}. Remove one of "
-                "these 'many' fields.",
+                key,
+                f"The record name '{record.name}' is taken by a "
+                f"record of {holder}. An installation has one "
+                "record of each name, because the name is the type "
+                "of its runs. Give this record another name.",
             )
-        for number, record in enumerate(app.records):
-            if not record.saves:
-                continue
-            place = f"records.{number}.saves"
-            yield from self.check_events(record.saves.on_event, f"{place}.onEvent")
-            key = next((field for field in record.fields if field.key), None)
-            if not key:
+        table = f"{app.name}_{subject_type}"
+        # A table belongs to the app with the longest name that starts it.
+        for other in self.app_names:
+            if len(other) > len(app.name) and table.startswith(f"{other}_"):
+                yield (
+                    key,
+                    f"The record '{record.name}' makes the table "
+                    f"'{table}', and each table that starts with "
+                    f"'{other}_' belongs to the App file '{other}'. "
+                    "Give this record another name.",
+                )
+        if subject_type in RESERVED_SEGMENTS:
+            yield (
+                key,
+                f"A record cannot take the name '{record.name}'. Druks keeps that "
+                "name for its own routes of each app. Give the record another name.",
+            )
+        if record.name in self.secret_fields:
+            yield (
+                key,
+                f"A record cannot take the name '{record.name}'. It is the name of a "
+                "service, and a field of that type holds one sign-in. Give the record "
+                "another name.",
+            )
+        if subject_type in self.python_subjects:
+            yield (
+                key,
+                f"The Python app '{self.python_subjects[subject_type]}' has a subject of "
+                f"the type '{subject_type}'. A record cannot take that name. Give the "
+                "record another name.",
+            )
+
+    def check_field(self, record, field, key, records):
+        """Check one field of ``record``: its type, its sign-in, its key and its list."""
+        yield from self.check_type(field, key, records)
+        if field.many and field.type in records and schemas.holds_a_sign_in(record, records):
+            yield (
+                key,
+                f"The field '{field.name}' lists the record '{field.type}', and the "
+                f"key of '{record.name}' is a sign-in. A listed row would belong to "
+                "the person who signed in, and only the row with the sign-in names "
+                f"that person. Remove 'many', or give '{field.type}' a sign-in key of "
+                "its own.",
+            )
+        if field.type in self.sign_in_services and not field.key:
+            yield (
+                key,
+                f"The field '{field.name}' is typed with the service '{field.type}' "
+                "and is no key. A row with a sign-in belongs to the person who signed "
+                "in, so the sign-in names the row. Make it the key of "
+                f"'{record.name}', or move it to a record of its own.",
+            )
+        if field.key and field.type in records:
+            yield (
+                key,
+                f"The key '{field.name}' has the record '{field.type}' as its "
+                "type. A key is a value of the row itself, not a link to another "
+                "row. Give the key a type such as 'slug' or 'text'.",
+            )
+        if field.many and field.type == record.name:
+            yield (
+                key,
+                f"The field '{field.name}' lists the record '{record.name}' that "
+                "holds it. A row cannot belong to a row of its own record. List "
+                "another record.",
+            )
+
+    def check_saves(self, record, place, records, listers):
+        """Check the ``saves`` of ``record``: each event finds one row by the key, and
+        the row belongs to no person and to no other row."""
+        yield from self.check_events(record.saves.on_event, f"{place}.onEvent")
+        key = find_key(record)
+        if not key:
+            yield (
+                place,
+                f"The record '{record.name}' has 'saves' and no key. Druks finds the "
+                "row of an event by its key, to update the row or to add it. Give "
+                f"'{record.name}' a field with 'key: true'.",
+            )
+        else:
+            if key.editable:
                 yield (
                     place,
-                    f"The record '{record.name}' has 'saves' and no key. Druks finds the "
-                    "row of an event by its key, to update the row or to add it. Give "
-                    f"'{record.name}' a field with 'key: true'.",
+                    f"The record '{record.name}' has 'saves', and a person edits its key "
+                    f"'{key.name}'. The next event with the old key then adds a second "
+                    f"row. Remove 'editable' from '{key.name}'.",
                 )
-            else:
-                if key.editable:
+            for name in record.saves.on_event:
+                if watcher := self.sign_in_events.get(name):
                     yield (
-                        place,
-                        f"The record '{record.name}' has 'saves', and a person edits its key "
-                        f"'{key.name}'. The next event with the old key then adds a second "
-                        f"row. Remove 'editable' from '{key.name}'.",
+                        f"{place}.onEvent.{name}",
+                        f"The record '{record.name}' has 'saves' on '{name}', the event "
+                        f"of the watcher '{watcher.name}' on each sign-in to "
+                        f"'{watcher.watches}'. A row shows to each person who can use the "
+                        "app, and it would hold the items of one person. Remove the event "
+                        "from 'saves', and take it with 'onEvent' in a workflow on a record "
+                        f"whose key is typed with '{watcher.watches}'.",
                     )
-                for name in record.saves.on_event:
-                    if watcher := self.sign_in_events.get(name):
-                        yield (
-                            f"{place}.onEvent.{name}",
-                            f"The record '{record.name}' has 'saves' on '{name}', the event "
-                            f"of the watcher '{watcher.name}' on each sign-in to "
-                            f"'{watcher.watches}'. A row shows to each person who can use the "
-                            "app, and it would hold the items of one person. Remove the event "
-                            "from 'saves', and take it with 'onEvent' in a workflow on a record "
-                            f"whose key is typed with '{watcher.watches}'.",
-                        )
-                    # An unknown event takes its own refusal.
-                    elif name in self.events and key.name not in self.events[name]:
-                        yield (
-                            f"{place}.onEvent.{name}",
-                            f"The event '{name}' has no field with the name of the key of "
-                            f"the record '{record.name}', so it finds no row to save. Its "
-                            f"fields are: {', '.join(sorted(self.events[name])) or 'none'}. "
-                            "Name the key of the record like one of them, or remove the "
-                            "event from 'saves'.",
-                        )
-            if record.name in listers:
+                # An unknown event takes its own refusal.
+                elif name in self.events and key.name not in self.events[name]:
+                    yield (
+                        f"{place}.onEvent.{name}",
+                        f"The event '{name}' has no field with the name of the key of "
+                        f"the record '{record.name}', so it finds no row to save. Its "
+                        f"fields are: {', '.join(sorted(self.events[name])) or 'none'}. "
+                        "Name the key of the record like one of them, or remove the "
+                        "event from 'saves'.",
+                    )
+        if record.name in listers:
+            yield (
+                place,
+                f"The record '{record.name}' has 'saves', and '{listers[record.name][0]}' "
+                "lists it in a 'many' field. A listed row belongs to the row that lists "
+                "it, and an event names no such row. Remove 'saves', or remove the "
+                "'many' field.",
+            )
+        if schemas.holds_a_sign_in(record, records):
+            yield (
+                place,
+                f"The record '{record.name}' has 'saves', and its rows hold a sign-in. "
+                "A row with a sign-in belongs to the person who signed in, and an event "
+                "cannot give it that person yet. Remove 'saves', or remove the field "
+                "typed with a service.",
+            )
+
+    def check_finished(self, workflow, place, record, records, named):
+        """A run that starts after another one works on the row of that one. ``named``
+        holds the workflows of the App file by name."""
+        for name in workflow.runs.on_workflow_finished:
+            finished = named.get(name)
+            # A name of a workflow of the file means that workflow, and else a
+            # Workflow file, which has no record.
+            finished_record = finished.record if finished else None
+            if record and (finished or name in self.workflows) and finished_record != record.name:
+                other = f"'{finished_record}'" if finished_record else "no record"
                 yield (
-                    place,
-                    f"The record '{record.name}' has 'saves', and '{listers[record.name][0]}' "
-                    "lists it in a 'many' field. A listed row belongs to the row that lists "
-                    "it, and an event names no such row. Remove 'saves', or remove the "
-                    "'many' field.",
+                    f"{place}runs.onWorkflowFinished",
+                    f"The workflow '{workflow.name}' works on '{record.name}' and runs "
+                    f"after '{name}', which works on {other}. Druks cannot tell which "
+                    f"'{record.name}' the new run works on. Name a workflow on "
+                    f"'{record.name}', or remove the record of '{workflow.name}'.",
                 )
-            if schemas.holds_a_sign_in(record, records):
+            holder = records.get(finished_record)
+            if not record and holder and schemas.holds_a_sign_in(holder, records):
                 yield (
-                    place,
-                    f"The record '{record.name}' has 'saves', and its rows hold a sign-in. "
-                    "A row with a sign-in belongs to the person who signed in, and an event "
-                    "cannot give it that person yet. Remove 'saves', or remove the field "
-                    "typed with a service.",
+                    f"{place}runs.onWorkflowFinished",
+                    f"The workflow '{workflow.name}' has no record and runs after "
+                    f"'{name}', whose rows of '{finished.record}' hold a sign-in. A run "
+                    "with no record shows to each person who can use the app, and it "
+                    "would get the values of the run of the person who signed in. Give "
+                    f"'{workflow.name}' the record '{finished.record}', or remove '{name}' "
+                    "from 'onWorkflowFinished'.",
                 )
-        instructions = {}
-        for number, instruction in enumerate(app.instructions):
-            if instructions.setdefault(instruction.name, number) != number:
+
+    def check_events_of_people(self, workflow, place, record, records):
+        """A run on a sign-in is the run of the person who signed in, and each other run
+        of an App file shows to each person who can use the app."""
+        sign_ins = list_sign_ins(record, records)
+        for name in workflow.runs.on_event:
+            watcher = self.sign_in_events.get(name)
+            if watcher and watcher.watches not in sign_ins.values():
+                taker = f"A run on a row of '{record.name}'" if record else "A run with no record"
                 yield (
-                    f"instructions.{number}.name",
-                    f"The app has two instructions with the name '{instruction.name}'. "
-                    "Give this one another name.",
+                    f"{place}runs.onEvent.{name}",
+                    f"The workflow '{workflow.name}' runs 'onEvent' on '{name}', the event of "
+                    f"the watcher '{watcher.name}' on each sign-in to '{watcher.watches}'. "
+                    f"{taker} shows to each person who can use the app, and it would get the "
+                    f"items of one person. Give '{workflow.name}' a record whose key is typed "
+                    f"with '{watcher.watches}'.",
                 )
-        yield from self.check_unused_instructions(app.instructions, app.workflows)
-        # Each workflow of the file, with the workflows that start it. A workflow
-        # starts the workflows that listen to its record, and never itself that way.
-        starters = {
-            workflow.name: {
-                *workflow.runs.on_workflow_finished,
-                *(
-                    other.name
-                    for other in app.workflows
-                    if other.record in workflow.runs.on_record_change
-                    and other.name != workflow.name
-                ),
-            }
-            for workflow in app.workflows
-        }
-        add_forms = {}
-        workflows = {}
-        prompts = {}
+        # The event of a watcher on a sign-in names the sign-in, and the rule above
+        # checks it.
+        others = [name for name in workflow.runs.on_event if name not in self.sign_in_events]
+        if others and sign_ins:
+            yield (
+                f"{place}runs.onEvent",
+                f"The workflow '{workflow.name}' runs 'onEvent', and the rows of "
+                f"'{record.name}' hold a sign-in. An event starts its runs as the person of "
+                "the delivery or the default account, and a run on a sign-in must be the "
+                "run of the person who signed in. Remove 'onEvent', or use another record.",
+            )
+
+    def check_add_forms(self, app, records):
+        """The add form of a record holds the inputs of each workflow that runs
+        ``onRecordAdd`` on it, so an input has one type in all of them."""
+        types = {}
         for number, workflow in enumerate(app.workflows):
             place = f"workflows.{number}."
-            if workflows.setdefault(workflow.name, number) != number:
-                yield (
-                    f"{place}name",
-                    f"The app has two workflows with the name '{workflow.name}'. Give "
-                    "this one another name.",
-                )
             record = records.get(workflow.record)
-            if workflow.record and not record:
-                yield (
-                    f"{place}record",
-                    f"'{workflow.record}' names no record of the app. Name one of its "
-                    "records, or add the record.",
-                )
-                continue
-            schedule = workflow.runs.on_schedule
-            has_cron = schedule and is_cron(schedule)
-            # A change, a tick and a start at a time give no inputs, so only the row fills an
-            # input of their run.
-            bare_start, start = "", ""
-            if workflow.runs.on_record_change:
-                bare_start, start = "onRecordChange", "change"
-            elif has_cron:
-                bare_start, start = "onSchedule", "tick"
-            elif record and any(
-                field.name == schedule and field.type == "time" for field in record.fields
-            ):
-                bare_start, start = "onSchedule", "start at the time"
-            yield from self.check_workflow(
-                workflow,
-                place,
-                record,
-                records,
-                app.instructions,
-                starters,
-                prompts,
-                bare_start=bare_start,
-            )
-            if record:
-                for name in workflow.runs.on_workflow_finished:
-                    finished = next((each for each in app.workflows if each.name == name), None)
-                    # A name of a workflow of the file means that workflow, and else a
-                    # Workflow file, which has no record.
-                    finished_record = finished.record if finished else None
-                    if (finished or name in self.workflows) and finished_record != record.name:
-                        other = f"'{finished_record}'" if finished_record else "no record"
-                        yield (
-                            f"{place}runs.onWorkflowFinished",
-                            f"The workflow '{workflow.name}' works on '{record.name}' and runs "
-                            f"after '{name}', which works on {other}. Druks cannot tell which "
-                            f"'{record.name}' the new run works on. Name a workflow on "
-                            f"'{record.name}', or remove the record of '{workflow.name}'.",
-                        )
-            for name in workflow.runs.on_workflow_finished:
-                finished = next((each for each in app.workflows if each.name == name), None)
-                if (
-                    not record
-                    and finished
-                    and finished.record
-                    and schemas.holds_a_sign_in(records[finished.record], records)
-                ):
-                    yield (
-                        f"{place}runs.onWorkflowFinished",
-                        f"The workflow '{workflow.name}' has no record and runs after "
-                        f"'{name}', whose rows of '{finished.record}' hold a sign-in. A run "
-                        "with no record shows to each person who can use the app, and it "
-                        "would get the values of the run of the person who signed in. Give "
-                        f"'{workflow.name}' the record '{finished.record}', or remove '{name}' "
-                        "from 'onWorkflowFinished'.",
-                    )
-            # The event of a watcher on a sign-in names the sign-in, and check_workflow
-            # checks it.
-            others = [name for name in workflow.runs.on_event if name not in self.sign_in_events]
-            if others and record and schemas.holds_a_sign_in(record, records):
-                yield (
-                    f"{place}runs.onEvent",
-                    f"The workflow '{workflow.name}' runs 'onEvent', and the rows of "
-                    f"'{record.name}' hold a sign-in. An event starts its runs as the person of "
-                    "the delivery or the default account, and a run on a sign-in must be the "
-                    "run of the person who signed in. Remove 'onEvent', or use another record.",
-                )
-            if workflow.runs.on_record_add or bare_start:
-                types = {field.name: field.type for field in record.fields} if record else {}
-                no_field = f", which is no field of '{record.name}'" if record else ""
+            if workflow.runs.on_record_add and record:
+                fields = {field.name: field.type for field in record.fields}
                 for index, entry in enumerate(workflow.inputs):
-                    # A run reads an input named like a field from the row.
-                    is_required = not entry.optional and entry.name not in types
-                    if (
-                        workflow.runs.on_record_add
-                        and is_required
-                        and entry.many
-                        and entry.type in records
-                    ):
-                        yield (
-                            f"{place}inputs.{index}",
-                            f"The workflow '{workflow.name}' runs 'onRecordAdd' and "
-                            f"requires the input '{entry.name}', which holds rows of "
-                            f"'{entry.type}'. The add takes no rows, so no add can start "
-                            "the workflow. Make the input optional, or remove "
-                            "'onRecordAdd'.",
-                        )
-                    elif bare_start and is_required:
-                        yield (
-                            f"{place}inputs.{index}",
-                            f"The workflow '{workflow.name}' runs '{bare_start}' and "
-                            f"requires the input '{entry.name}'{no_field}. A {start} gives "
-                            f"no inputs, so no {start} can start the workflow. Make the "
-                            f"input optional, or remove '{bare_start}'.",
-                        )
-                    # 'onWorkflowFinished' already refuses a required input that is no
-                    # field.
-                    elif (
-                        workflow.runs.on_record_add
-                        and record.saves
-                        and is_required
-                        and not workflow.runs.on_workflow_finished
-                    ):
-                        for event in record.saves.on_event:
-                            if event in self.events and entry.name not in self.events[event]:
-                                yield (
-                                    f"{place}inputs.{index}",
-                                    f"The workflow '{workflow.name}' runs 'onRecordAdd' on "
-                                    f"'{record.name}', which the event '{event}' saves, and "
-                                    f"requires the input '{entry.name}'{no_field}. The event "
-                                    f"has no field '{entry.name}', so no '{event}' can start "
-                                    "the workflow. Make the input optional, or remove "
-                                    f"'{event}' from the 'saves' of '{record.name}'.",
-                                )
                     # An input named like a field takes the type of the field.
-                    declared = types.get(entry.name, entry.type)
-                    if workflow.runs.on_record_add and declared:
-                        first = add_forms.setdefault((record.name, entry.name), declared)
+                    declared = fields.get(entry.name, entry.type)
+                    if declared:
+                        first = types.setdefault((record.name, entry.name), declared)
                         if first != declared:
                             yield (
                                 f"{place}inputs.{index}",
@@ -863,74 +930,10 @@ class Installation:
                                 f"'{declared}'. Give the input one type in each workflow "
                                 "that runs 'onRecordAdd'.",
                             )
-            if bare_start:
-                unfilled = {entry.name for entry in workflow.inputs} - types.keys()
-                for name in workflow.needs:
-                    first = name.split(".")[0]
-                    if first in unfilled:
-                        yield (
-                            f"{place}needs",
-                            f"The workflow '{workflow.name}' runs '{bare_start}' and needs "
-                            f"'{name}' from the input '{first}'{no_field}. A "
-                            f"{start} gives no inputs, so the need is always empty, and no "
-                            f"{start} starts the workflow. Need a field of the record, or "
-                            "remove the need.",
-                        )
-            elif workflow.runs.on_record_add and record.saves:
-                unfilled = {entry.name for entry in workflow.inputs} - types.keys()
-                for event in record.saves.on_event:
-                    for name in workflow.needs:
-                        first = name.split(".")[0]
-                        if (
-                            first in unfilled
-                            and event in self.events
-                            and first not in self.events[event]
-                        ):
-                            yield (
-                                f"{place}needs",
-                                f"The workflow '{workflow.name}' runs 'onRecordAdd' on "
-                                f"'{record.name}', which the event '{event}' saves, and needs "
-                                f"'{name}' from the input '{first}'{no_field}. The event has "
-                                f"no field '{first}', so the need is always empty, and no "
-                                f"'{event}' starts the workflow. Need a field of the record or "
-                                "of the event, or remove the need.",
-                            )
-        yield from self.check_prompts(app.instructions, records, prompts)
-        named = {instruction.name: instruction for instruction in app.instructions}
-        placed = [
-            workflow
-            for workflow in app.workflows
-            if not workflow.record or workflow.record in records
-        ]
-        for number, instruction in enumerate(app.instructions):
-            for index, output in enumerate(instruction.outputs):
-                declarations = schemas.list_declarations(
-                    output, instruction, placed, records, named, self.steps
-                )
-                # What the loader reads to make the type of a value.
-                shapes = {
-                    declaration.model_dump_json(
-                        include={
-                            "type",
-                            "many",
-                            "choices",
-                            "max_length",
-                            "max_items",
-                            "minimum",
-                            "maximum",
-                            "fields",
-                        },
-                        exclude_defaults=True,
-                    )
-                    for declaration in declarations
-                }
-                if len(shapes) > 1:
-                    yield (
-                        f"instructions.{number}.outputs.{index}",
-                        f"The output '{output.name}' has only a name, and the workflows "
-                        f"that use the instruction '{instruction.name}' do not give it "
-                        "one type. Give the output a 'type'.",
-                    )
+
+    def check_keyless_lists(self, app, records):
+        """A listed record with no key loses its rows to each answer, and a listed record
+        that nothing writes stays empty."""
         workers = {workflow.record for workflow in app.workflows}
         answers = {
             (workflow.record, output.name)
@@ -975,32 +978,111 @@ class Installation:
                     "field.",
                 )
 
-    def check_unused_instructions(self, instructions, workflows):
-        """No workflow gives a type to an output of an instruction that no step of
-        ``workflows`` uses, so each of its outputs is typed."""
-        used = {step.instruction for workflow in workflows for step in workflow.steps}
+    def check_instructions(self, instructions, workflows, records):
+        """Check each instruction once, against the steps of ``workflows`` that use it.
+        Its prompt and each ``value`` of its outputs read what those steps have, and
+        those workflows give the type of an output with only a name. Nothing gives a
+        type to an output of an instruction that no step uses."""
+        by_name = {instruction.name: instruction for instruction in instructions}
         for number, instruction in enumerate(instructions):
             key = f"instructions.{number}"
-            if instruction.name not in used:
+            users = [
+                workflow
+                for workflow in workflows
+                if any(step.instruction == instruction.name for step in workflow.steps)
+            ]
+            if not users:
                 yield from self.check_documents(instruction, f"{key}.outputs", [])
                 for index, output in enumerate(instruction.outputs):
-                    if not schemas.find_declaration(output, []):
+                    if not output.is_typed:
                         yield (
                             f"{key}.outputs.{index}",
                             f"The output '{output.name}' has only a name, and no step "
                             f"uses the instruction '{instruction.name}', so nothing gives "
                             "its type. Give the output a 'type'.",
                         )
+                continue
+            # A workflow on an unknown record takes its own refusal, and gives no type.
+            placed = [
+                workflow for workflow in users if not workflow.record or workflow.record in records
+            ]
+            if not placed:
+                continue
+            givers = [
+                schemas.list_typed_values(workflow, records, by_name, self.steps, self.workflows)
+                for workflow in placed
+            ]
+            # The record and the values of each step that uses the instruction.
+            uses = [
+                (records.get(workflow.record), values)
+                for workflow in placed
+                for step, values in zip(
+                    workflow.steps, self.list_values(workflow, instructions), strict=False
+                )
+                if step.instruction == instruction.name
+            ]
+            # The check refuses givers that differ below, so the first one counts here.
+            yield from self.check_documents(
+                instruction, f"{key}.outputs", [giver for each in givers for giver in each]
+            )
+            if instruction.prompt:
+                yield from check_template(instruction.prompt, f"{key}.prompt", records, uses)
+            # A ``value`` also reads the outputs that the agent answers, because Druks
+            # fills it after the answer.
+            answered = {output.name for output in instruction.outputs if not output.value}
+            for index, output in enumerate(instruction.outputs):
+                if output.value:
+                    yield from check_template(
+                        output.value,
+                        f"{key}.outputs.{index}.value",
+                        records,
+                        [(record, values | answered) for record, values in uses],
+                    )
+                yield from self.check_value(output, f"{key}.outputs.{index}", records)
+                found = [schemas.find_declaration(output, each) for each in givers]
+                declarations = [declaration for declaration in found if declaration]
+                if len(declarations) < len(found):
+                    yield (
+                        f"{key}.outputs.{index}",
+                        f"The output '{output.name}' has only a name, and no field of the "
+                        "record and no output of a step or an instruction has that name. "
+                        "Give the output a 'type'.",
+                    )
+                # What the loader reads to make the type of a value.
+                shapes = {
+                    declaration.model_dump_json(
+                        include={
+                            "type",
+                            "many",
+                            "choices",
+                            "max_length",
+                            "max_items",
+                            "minimum",
+                            "maximum",
+                            "fields",
+                        },
+                        exclude_defaults=True,
+                    )
+                    for declaration in declarations
+                }
+                if len(shapes) > 1:
+                    yield (
+                        f"instructions.{number}.outputs.{index}",
+                        f"The output '{output.name}' has only a name, and the workflows "
+                        f"that use the instruction '{instruction.name}' do not give it "
+                        "one type. Give the output a 'type'.",
+                    )
 
     def list_answers(self, step, instructions):
         """The outputs that a step gives: its own, those of its instruction and those
-        of its Step file."""
+        of its Step file or its Workflow file."""
         answers = list(step.outputs)
         for instruction in instructions:
             if instruction.name == step.instruction:
                 answers += instruction.outputs
-        if step.uses in self.steps:
-            answers += self.steps[step.uses].outputs
+        used = self.steps.get(step.uses) or self.workflows.get(step.uses)
+        if used:
+            answers += used.outputs
         return answers
 
     def check_documents(self, instruction, key, givers):
@@ -1020,66 +1102,67 @@ class Installation:
                 "'text'.",
             )
 
-    def check_prompts(self, instructions, records, prompts):
-        """Check the prompt of each instruction that a step uses, against the record and
-        the values of each of those steps. ``prompts`` holds them by instruction. Check
-        each ``value`` of its outputs in the same way. A ``value`` also reads the outputs
-        that the agent answers, because Druks fills it after the answer."""
-        for index, instruction in enumerate(instructions):
-            if instruction.name in prompts:
-                if instruction.prompt:
-                    yield from check_template(
-                        instruction.prompt,
-                        f"instructions.{index}.prompt",
-                        records,
-                        prompts[instruction.name],
-                    )
-                answered = {output.name for output in instruction.outputs if not output.value}
-                for position, output in enumerate(instruction.outputs):
-                    if output.value:
-                        yield from check_template(
-                            output.value,
-                            f"instructions.{index}.outputs.{position}.value",
-                            records,
-                            [
-                                (record, values | answered)
-                                for record, values in prompts[instruction.name]
-                            ],
-                        )
-
-    def check_workflow(
-        self, workflow, place, record, records, instructions, starters, prompts, *, bare_start
-    ):
-        """Check one workflow. Add the record and the values of each step that uses an
-        instruction to ``prompts``, so that ``check_prompts`` reads each prompt once.
-        ``bare_start`` names the start of the workflow that gives no inputs, and the app
-        loop refuses each required input that is no field for it."""
-        fields = {field.name: field for field in record.fields} if record else {}
-        # A step writes an answer named like a field to the row, so it would write the key.
-        sign_in_key = None
-        if record and schemas.holds_a_sign_in(record, records):
-            sign_in_key = next(field.name for field in record.fields if field.key)
-        sign_ins = {sign_in_key: fields[sign_in_key].type} if sign_in_key else {}
-        numbered = {
-            instruction.name: (number, instruction)
-            for number, instruction in enumerate(instructions)
-        }
+    def list_values(self, workflow, instructions):
+        """The names under ``workflow`` that each step of ``workflow`` can read: the facts
+        of the run, the inputs, and what the steps before it give. The last set holds
+        what the workflow has after its last step."""
         values = schemas.FACTS | {entry.name for entry in workflow.inputs}
-        outputs = [
-            (f"{place}outputs.{index}", output) for index, output in enumerate(workflow.outputs)
-        ]
+        reads = [set(values)]
+        for step in workflow.steps:
+            values |= {output.name for output in self.list_answers(step, instructions)}
+            if step.ask:
+                values.add("answers")
+            reads.append(set(values))
+        return reads
+
+    def check_workflow_file(self, workflow):
+        """Check one Workflow file. It has no record, so it takes no event of a sign-in."""
+        yield from self.check_workflow(
+            workflow, "", None, {}, workflow.instructions, {}, workflow.name
+        )
+        for name in workflow.runs.on_event:
+            watcher = self.sign_in_events.get(name)
+            if watcher:
+                yield (
+                    f"runs.onEvent.{name}",
+                    f"The workflow '{workflow.name}' runs 'onEvent' on '{name}', the event of "
+                    f"the watcher '{watcher.name}' on each sign-in to '{watcher.watches}'. A run "
+                    "with no record shows to each person who can use the app, and it would get "
+                    "the items of one person. A Workflow file has no record. Take the event in "
+                    "a workflow of an App file, on a record whose key is typed with "
+                    f"'{watcher.watches}'.",
+                )
+        yield from self.check_instructions(workflow.instructions, [workflow], {})
+
+    def check_workflow(self, workflow, place, record, records, instructions, named, kind):
+        """Check what a workflow of an App file and a Workflow file share. ``named``
+        holds each workflow that ``onWorkflowFinished`` can name beside a Workflow file,
+        and ``kind`` is the kind of the workflow."""
+        fields = {field.name: field for field in record.fields} if record else {}
+        sign_ins = list_sign_ins(record, records)
         givers = schemas.list_typed_values(
             workflow,
             records,
             {instruction.name: instruction for instruction in instructions},
             self.steps,
+            self.workflows,
+        )
+        yield from self.check_inputs(workflow, place, fields, records)
+        yield from self.check_unfilled(workflow, place, record, records)
+        yield from self.check_repositories(workflow, place, fields, sign_ins)
+        yield from self.check_runs(workflow, place, record, records, fields, named, kind)
+        yield from self.check_steps(
+            workflow, place, record, records, instructions, givers, sign_ins
+        )
+        yield from self.check_outputs(
+            workflow, place, records, fields, instructions, givers, sign_ins
         )
 
-        inputs = {entry.name for entry in workflow.inputs}
-        # The events that exist. An unknown one takes its own refusal.
-        events = [name for name in workflow.runs.on_event if name in self.events]
+    def check_inputs(self, workflow, place, fields, records):
+        """Check each input by itself. ``fields`` holds the fields of the record by name,
+        and an input named like a field is that field."""
         for index, entry in enumerate(workflow.inputs):
-            yield from self.check_type(entry, f"{place}inputs.{index}", records)
+            yield from self.check_value(entry, f"{place}inputs.{index}", records)
             yield from self.check_sign_in_input(entry, f"{place}inputs.{index}")
             if workflow.runs.on_demand and entry.name in ("repeat", "report_to"):
                 yield (
@@ -1088,31 +1171,6 @@ class Installation:
                     f"'{entry.name}'. Its Start form uses the names repeat and report_to "
                     "for a repeat. Give the input another name.",
                 )
-            if (
-                workflow.runs.on_workflow_finished
-                and not bare_start
-                and not entry.optional
-                and entry.name not in fields
-            ):
-                no_field = f", which is no field of '{record.name}'" if record else ""
-                yield (
-                    f"{place}inputs.{index}",
-                    f"The workflow '{workflow.name}' runs 'onWorkflowFinished' and requires "
-                    f"the input '{entry.name}'{no_field}. A finished run can leave any value "
-                    "empty. Make the input optional, and name it in 'needs' when the "
-                    "workflow cannot run without it.",
-                )
-            elif not bare_start and not entry.optional and entry.name not in fields:
-                no_field = f", which is no field of '{record.name}'" if record else ""
-                for event in events:
-                    if entry.name not in self.events[event]:
-                        yield (
-                            f"{place}inputs.{index}",
-                            f"The workflow '{workflow.name}' runs 'onEvent' on '{event}' and "
-                            f"requires the input '{entry.name}'{no_field}. The event has no "
-                            f"field '{entry.name}', so no '{event}' can start the workflow. "
-                            f"Make the input optional, or remove '{event}' from 'onEvent'.",
-                        )
             if not schemas.find_declaration(entry, list(fields.values())):
                 yield (
                     f"{place}inputs.{index}",
@@ -1138,6 +1196,127 @@ class Installation:
                 yield from self.check_default(
                     entry, fields.get(entry.name, entry), f"{place}inputs.{index}", records
                 )
+
+    def check_unfilled(self, workflow, place, record, records):
+        """A start fills an input from the names that it gives, and the row fills an input
+        named like a field. Refuse each required input and each need that a start of the
+        workflow cannot fill, because that start then never runs the workflow."""
+        runs = workflow.runs
+        fields = {field.name for field in record.fields} if record else set()
+        no_field = f", which is no field of '{record.name}'" if record else ""
+        the_workflow = f"The workflow '{workflow.name}'"
+        required = [
+            (f"{place}inputs.{index}", entry)
+            for index, entry in enumerate(workflow.inputs)
+            if entry.is_required and entry.name not in fields
+        ]
+        # A need reads its first name, and only an input that is no field can be empty.
+        unfilled = {entry.name for entry in workflow.inputs} - fields
+        needed = [
+            (need, need.split(".")[0]) for need in workflow.needs if need.split(".")[0] in unfilled
+        ]
+        # The add form gives each input but rows.
+        rows = {
+            entry.name
+            for _, entry in required
+            if runs.on_record_add and entry.many and entry.type in records
+        }
+        for key, entry in required:
+            if entry.name in rows:
+                yield (
+                    key,
+                    f"{the_workflow} runs 'onRecordAdd' and requires the input "
+                    f"'{entry.name}', which holds rows of '{entry.type}'. The add takes no "
+                    "rows, so no add can start the workflow. Make the input optional, or "
+                    "remove 'onRecordAdd'.",
+                )
+        # A change, a tick and a start at a time give no inputs. Such a start takes the
+        # refusal alone, so that an input or a need is one line.
+        schedule = runs.on_schedule
+        word, start = "", ""
+        if runs.on_record_change:
+            word, start = "onRecordChange", "change"
+        elif schedule and is_cron(schedule):
+            word, start = "onSchedule", "tick"
+        elif record and any(
+            field.name == schedule and field.type == "time" for field in record.fields
+        ):
+            word, start = "onSchedule", "start at the time"
+        if word:
+            for key, entry in required:
+                if entry.name not in rows:
+                    yield (
+                        key,
+                        f"{the_workflow} runs '{word}' and requires the input "
+                        f"'{entry.name}'{no_field}. A {start} gives no inputs, so no {start} "
+                        "can start the workflow. Make the input optional, or remove "
+                        f"'{word}'.",
+                    )
+            for need, first in needed:
+                yield (
+                    f"{place}needs",
+                    f"{the_workflow} runs '{word}' and needs '{need}' from the input "
+                    f"'{first}'{no_field}. A {start} gives no inputs, so the need is always "
+                    f"empty, and no {start} starts the workflow. Need a field of the "
+                    "record, or remove the need.",
+                )
+            return
+        # Each event that starts the workflow gives its fields: an event of 'onEvent',
+        # and an event that saves a row and so runs 'onRecordAdd'.
+        on_event = [
+            (f"runs 'onEvent' on '{event}'", f"remove '{event}' from 'onEvent'", event)
+            for event in runs.on_event
+            if event in self.events
+        ]
+        saved = []
+        if runs.on_record_add and record.saves:
+            saved = [
+                (
+                    f"runs 'onRecordAdd' on '{record.name}', which the event '{event}' saves,",
+                    f"remove '{event}' from the 'saves' of '{record.name}'",
+                    event,
+                )
+                for event in record.saves.on_event
+                if event in self.events
+            ]
+        for key, entry in required:
+            if runs.on_workflow_finished:
+                # This refusal covers each other start of the input.
+                yield (
+                    key,
+                    f"{the_workflow} runs 'onWorkflowFinished' and requires the input "
+                    f"'{entry.name}'{no_field}. A finished run can leave any value empty. "
+                    "Make the input optional, and name it in 'needs' when the workflow "
+                    "cannot run without it.",
+                )
+                continue
+            # The refusal of the add covers an input that holds rows.
+            for how, removal, event in on_event if entry.name in rows else [*on_event, *saved]:
+                if entry.name not in self.events[event]:
+                    yield (
+                        key,
+                        f"{the_workflow} {how} and requires the input '{entry.name}'"
+                        f"{no_field}. The event has no field '{entry.name}', so no "
+                        f"'{event}' can start the workflow. Make the input optional, or "
+                        f"{removal}.",
+                    )
+        for how, _, event in [*on_event, *saved]:
+            for need, first in needed:
+                if first not in self.events[event]:
+                    yield (
+                        f"{place}needs",
+                        f"{the_workflow} {how} and needs '{need}' from the input '{first}'"
+                        f"{no_field}. The event has no field '{first}', so the need is "
+                        f"always empty, and no '{event}' starts the workflow. Need a field "
+                        "of the record or of the event, or remove the need.",
+                    )
+
+    def check_repositories(self, workflow, place, fields, sign_ins):
+        """A run works in one repository, and its box already holds the token for it."""
+        # Local, as in the app loader: core.services imports FastAPI through accounts,
+        # and the loader imports this module, so the loader stays importable headlessly.
+        from druks.core.services import Github  # noqa: PLC0415
+
         # An input named like a field is that field.
         repositories = [
             f"the field '{name}'" for name, field in fields.items() if field.type == "repository"
@@ -1155,7 +1334,7 @@ class Installation:
             )
         # The box of a run in its repository holds the token of the GitHub App under the
         # name of the service, and a box holds one secret under a name.
-        if repositories and sign_ins.get(sign_in_key) == Github.slug:
+        if repositories and Github.slug in sign_ins.values():
             for number, step in enumerate(workflow.steps):
                 holder = self.steps.get(step.uses, step)
                 if any("." not in secret for secret in holder.secrets):
@@ -1167,6 +1346,11 @@ class Installation:
                         "already, and a box holds one secret under a name. Remove the "
                         "sign-in from the step, or give the repository the type 'text'.",
                     )
+
+    def check_runs(self, workflow, place, record, records, fields, named, kind):
+        """Check each start that ``runs`` names: the records, the workflows, the events
+        and the schedule. A workflow whose kind is the first of the circle of starts of
+        the installation takes the refusal of the circle."""
         for name in workflow.runs.on_record_change:
             if name != record.name and schemas.holds_a_sign_in(record, records):
                 yield (
@@ -1198,40 +1382,13 @@ class Installation:
                     f"remove '{name}' from 'onRecordChange'.",
                 )
         for name in workflow.runs.on_workflow_finished:
-            if name not in self.workflows | starters:
+            if name not in self.workflows and name not in named:
                 yield (
                     f"{place}runs.onWorkflowFinished",
                     f"'{name}' names no workflow. Name a Workflow file, or a workflow of "
                     "this file.",
                 )
         yield from self.check_events(workflow.runs.on_event, f"{place}runs.onEvent")
-        if not bare_start:
-            unfilled = inputs - fields.keys()
-            for event in events:
-                for need in workflow.needs:
-                    first = need.split(".")[0]
-                    if first in unfilled and first not in self.events[event]:
-                        no_field = f", which is no field of '{record.name}'" if record else ""
-                        yield (
-                            f"{place}needs",
-                            f"The workflow '{workflow.name}' runs 'onEvent' on '{event}' and "
-                            f"needs '{need}' from the input '{first}'{no_field}. The event has "
-                            f"no field '{first}', so the need is always empty, and no "
-                            f"'{event}' starts the workflow. Need a field of the record or "
-                            "of the event, or remove the need.",
-                        )
-        for name in workflow.runs.on_event:
-            watcher = self.sign_in_events.get(name)
-            if watcher and sign_ins.get(sign_in_key) != watcher.watches:
-                taker = f"A run on a row of '{record.name}'" if record else "A run with no record"
-                yield (
-                    f"{place}runs.onEvent.{name}",
-                    f"The workflow '{workflow.name}' runs 'onEvent' on '{name}', the event of "
-                    f"the watcher '{watcher.name}' on each sign-in to '{watcher.watches}'. "
-                    f"{taker} shows to each person who can use the app, and it would get the "
-                    f"items of one person. Give '{workflow.name}' a record whose key is typed "
-                    f"with '{watcher.watches}'.",
-                )
         if record:
             keys = {field.name for field in record.fields if field.key}
             for name in workflow.runs.on_event:
@@ -1249,21 +1406,17 @@ class Installation:
                         "Name the key of the record like one of them, or remove the "
                         "record from the workflow.",
                     )
-        try:
-            graphlib.TopologicalSorter(starters).prepare()
-        except graphlib.CycleError as error:
-            # Each workflow of the circle starts the next one, and the last is the
-            # first. The first one takes the refusal, so one circle is one line.
-            circle = error.args[1]
-            if circle[0] == workflow.name:
-                chain = ", ".join(
-                    f"'{first}' starts '{second}'" for first, second in pairwise(circle)
-                )
-                yield (
-                    f"{place}runs",
-                    f"These workflows start each other with no end: {chain}. Remove one "
-                    "of these starts from 'onRecordChange' or 'onWorkflowFinished'.",
-                )
+        if self.circle and self.circle[0] == kind:
+            # Each workflow of the circle starts the next one, and the last is the first.
+            chain = ", ".join(
+                f"'{first}' starts '{second}'" for first, second in pairwise(self.circle)
+            )
+            yield (
+                f"{place}runs",
+                f"These workflows start each other with no end: {chain}. Remove one "
+                "of these starts from 'onRecordChange' or 'onWorkflowFinished', or one "
+                "of the 'uses' steps that call a Workflow file.",
+            )
         schedule = workflow.runs.on_schedule
         if schedule and not (
             is_cron(schedule) or (schedule in fields and fields[schedule].type == "time")
@@ -1273,6 +1426,18 @@ class Installation:
                 f"'{schedule}' is neither a cron nor a 'time' field of the record. Use a "
                 "cron of five fields, such as '0 9 * * *', or the name of a 'time' field.",
             )
+        elif schedule and is_cron(schedule) and not comes_due(schedule):
+            yield (
+                f"{place}runs.onSchedule",
+                f"'{schedule}' never comes due. Write a date that exists, such as '0 9 28 2 *'.",
+            )
+
+    def check_steps(self, workflow, place, record, records, instructions, givers, sign_ins):
+        """Check what the workflow needs before it starts, and each step against the
+        values that it can read. ``givers`` give the type of a value with only a name."""
+        named = {instruction.name for instruction in instructions}
+        reads = self.list_values(workflow, instructions)
+        values = reads[0]
         for name in workflow.needs:
             # A start reads a name with a dot through the fields of the record.
             if name not in values and not (record and has_field(record, name.split("."), records)):
@@ -1281,45 +1446,31 @@ class Installation:
                     f"'{name}' names a value that no input and no field gives. Name an "
                     "input of the workflow or a field of its record.",
                 )
-
         for number, step in enumerate(workflow.steps):
             key = f"{place}steps.{number}"
-            for word in ("needs", "ask"):
-                for name in getattr(step, word):
-                    if not is_given(name, record, records, values):
-                        yield (
-                            f"{key}.{word}",
-                            f"'{name}' names a value that no input, field or earlier "
-                            "output gives. Name an input, a field of the record, or an "
-                            "output of an earlier step.",
-                        )
-                    # A step reads its record one link deep, so a longer name is always empty.
-                    elif name.count(".") > 1:
-                        yield (
-                            f"{key}.{word}",
-                            f"'{name}' reads through more than one link. A step reads a "
-                            "field of its record or a field of a linked row, such as "
-                            "product.profile. Name a value that one link reaches.",
-                        )
-                    elif word == "ask":
-                        declaration = schemas.find_asked(name, workflow, records, givers)
-                        if not (declaration and schemas.get_asked_form(declaration, records)):
-                            yield (
-                                f"{key}.ask",
-                                f"'{name}' holds a value that an 'ask' step cannot show. "
-                                "An 'ask' step shows a text, a markdown, rows, and each "
-                                "item of a 'many' text as a question. Name a value of one "
-                                "of these types.",
-                            )
+            values = reads[number]
+            for name in step.needs:
+                yield from check_read(name, f"{key}.needs", record, records, values)
+            for name in step.ask:
+                refused = list(check_read(name, f"{key}.ask", record, records, values))
+                yield from refused
+                if refused:
+                    continue
+                declaration = schemas.find_asked(name, workflow, records, givers)
+                if not (declaration and schemas.get_asked_form(declaration, records)):
+                    yield (
+                        f"{key}.ask",
+                        f"'{name}' holds a value that an 'ask' step cannot show. An 'ask' "
+                        "step shows a text, a markdown, rows, and each item of a 'many' "
+                        "text as a question. Name a value of one of these types.",
+                    )
             for secret in step.secrets:
                 yield from self.check_secret(secret, f"{key}.secrets", sign_ins)
             if step.run:
                 yield from self.check_script(step.run, step.shell, f"{key}.run")
-            given = self.list_answers(step, instructions)
-            for answer in given:
-                yield from self.check_sign_in_answer(answer, key, sign_in_key)
+            for answer in self.list_answers(step, instructions):
+                yield from self.check_sign_in_answer(answer, key, sign_ins)
             for index, output in enumerate(step.outputs):
-                outputs.append((f"{key}.outputs.{index}", output))
                 if step.instruction and not output.value:
                     yield (
                         f"{key}.outputs.{index}",
@@ -1332,61 +1483,69 @@ class Installation:
                     yield from check_template(
                         output.value, f"{key}.outputs.{index}.value", records, [(record, values)]
                     )
-            if step.instruction in numbered:
-                index, instruction = numbered[step.instruction]
-                prompts.setdefault(step.instruction, []).append((record, set(values)))
-                yield from self.check_documents(
-                    instruction, f"instructions.{index}.outputs", givers
-                )
-                outputs += [
-                    (f"instructions.{index}.outputs.{position}", output)
-                    for position, output in enumerate(instruction.outputs)
-                ]
-            elif step.instruction:
+            if step.instruction and step.instruction not in named:
                 yield (
                     f"{key}.instruction",
                     f"'{step.instruction}' names no instruction of the file. Name one of "
                     "its instructions, or add the instruction.",
                 )
-            if step.uses in self.steps:
-                types = {entry.name: entry.type for entry in self.steps[step.uses].inputs}
-                for secret in self.steps[step.uses].secrets:
-                    if (
-                        types.get(secret) in self.sign_in_services
-                        and sign_ins.get(secret) != types[secret]
-                    ):
-                        yield (
-                            f"{key}.uses",
-                            f"The Step file '{step.uses}' gives its box the sign-in "
-                            f"'{secret}', and the key of the record is no '{types[secret]}' "
-                            f"named '{secret}'. A Step file gets only the sign-in that the "
-                            "key of the row holds. Use it in a workflow whose record has "
-                            "that key.",
-                        )
-                for entry in self.steps[step.uses].inputs:
-                    if (
-                        entry.is_required
-                        and "default" not in entry.model_fields_set
-                        and not is_given(entry.name, record, records, values)
-                    ):
-                        yield (
-                            f"{key}.uses",
-                            f"The Step file '{step.uses}' needs the input '{entry.name}', "
-                            "and no input, field or earlier output has that name. Give "
-                            "the workflow an input, a field of its record or an output "
-                            f"of an earlier step with the name '{entry.name}'.",
-                        )
-            elif step.uses:
-                yield (
-                    f"{key}.uses",
-                    f"'{step.uses}' names no Step file. Add the Step file, or correct the name.",
-                )
-            values |= {output.name for output in given}
-            if step.ask:
-                values.add("answers")
+            yield from self.check_uses(step, key, record, records, values, sign_ins)
 
+    def check_uses(self, step, key, record, records, values, sign_ins):
+        """Check what a ``uses`` step names: the Step file or the Workflow file exists,
+        the key of the record gives each sign-in that a Step file takes, and something
+        gives each input that the file needs."""
+        step_file = self.steps.get(step.uses)
+        used = step_file or self.workflows.get(step.uses)
+        if step_file:
+            types = {entry.name: entry.type for entry in step_file.inputs}
+            for secret in step_file.secrets:
+                if (
+                    types.get(secret) in self.sign_in_services
+                    and sign_ins.get(secret) != types[secret]
+                ):
+                    yield (
+                        f"{key}.uses",
+                        f"The Step file '{step.uses}' gives its box the sign-in "
+                        f"'{secret}', and the key of the record is no '{types[secret]}' "
+                        f"named '{secret}'. A Step file gets only the sign-in that the "
+                        "key of the row holds. Use it in a workflow whose record has "
+                        "that key.",
+                    )
+        if used:
+            for entry in used.inputs:
+                if (
+                    entry.is_required
+                    and "default" not in entry.model_fields_set
+                    and not is_given(entry.name, record, records, values)
+                ):
+                    yield (
+                        f"{key}.uses",
+                        f"The {used.kind} file '{step.uses}' needs the input "
+                        f"'{entry.name}', and no input, field or earlier output has that "
+                        "name. Give the workflow an input, a field of its record or an "
+                        f"output of an earlier step with the name '{entry.name}'.",
+                    )
+        elif step.uses:
+            yield (
+                f"{key}.uses",
+                f"'{step.uses}' names no Step file and no Workflow file. Add the file, or "
+                "correct the name.",
+            )
+
+    def check_outputs(self, workflow, place, records, fields, instructions, givers, sign_ins):
+        """Check each output of the workflow and of its steps, and the names that the
+        workflow gives its values."""
+        outputs = [
+            *((f"{place}outputs.{index}", output) for index, output in enumerate(workflow.outputs)),
+            *(
+                (f"{place}steps.{number}.outputs.{index}", output)
+                for number, step in enumerate(workflow.steps)
+                for index, output in enumerate(step.outputs)
+            ),
+        ]
         for key, output in outputs:
-            yield from self.check_type(output, key, records)
+            yield from self.check_value(output, key, records)
             if not schemas.find_declaration(output, givers):
                 yield (
                     key,
@@ -1394,8 +1553,9 @@ class Installation:
                     "record and no output of a step or an instruction has that name. "
                     "Give the output a 'type'.",
                 )
+        inputs = {entry.name for entry in workflow.inputs}
         for index, output in enumerate(workflow.outputs):
-            yield from self.check_sign_in_answer(output, f"{place}outputs.{index}", sign_in_key)
+            yield from self.check_sign_in_answer(output, f"{place}outputs.{index}", sign_ins)
             if output.name in inputs:
                 yield (
                     f"{place}outputs.{index}.name",
@@ -1409,6 +1569,7 @@ class Installation:
                     "output of a step takes one. Move the 'value' to an output of a step "
                     "with this name.",
                 )
+        values = self.list_values(workflow, instructions)[-1]
         values |= set(fields) | {output.name for output in workflow.outputs}
         for number, step in enumerate(workflow.steps):
             if step.name in values:
@@ -1420,22 +1581,25 @@ class Installation:
 
     def check_step(self, step):
         values = schemas.FACTS | {entry.name for entry in step.inputs}
-        for word in ("inputs", "outputs"):
-            for index, entry in enumerate(getattr(step, word)):
-                yield from self.check_type(entry, f"{word}.{index}", {})
-                if not entry.is_typed:
-                    yield (
-                        f"{word}.{index}",
-                        f"'{entry.name}' has only a name. Each workflow that uses a Step "
-                        "file has its own record, so no field gives the type. Give it a "
-                        "'type', 'choices' or 'fields'.",
-                    )
+        entries = [
+            *((f"inputs.{index}", entry) for index, entry in enumerate(step.inputs)),
+            *((f"outputs.{index}", entry) for index, entry in enumerate(step.outputs)),
+        ]
+        for key, entry in entries:
+            yield from self.check_value(entry, key, {})
+            if not entry.is_typed:
+                yield (
+                    key,
+                    f"'{entry.name}' has only a name. Each workflow that uses a Step "
+                    "file has its own record, so no field gives the type. Give it a "
+                    "'type', 'choices' or 'fields'.",
+                )
         for index, entry in enumerate(step.inputs):
             yield from self.check_sign_in_input(entry, f"inputs.{index}")
             if entry.is_typed:
                 yield from self.check_default(entry, entry, f"inputs.{index}", {})
         for index, output in enumerate(step.outputs):
-            yield from self.check_sign_in_answer(output, f"outputs.{index}", None)
+            yield from self.check_sign_in_answer(output, f"outputs.{index}", {})
             if output.value:
                 yield from check_template(
                     output.value, f"outputs.{index}.value", {}, [(None, values)]
@@ -1493,6 +1657,12 @@ class Installation:
                 "runs.onSchedule",
                 f"'{watcher.runs.on_schedule}' is not a cron. Write five fields, such as "
                 "'*/5 * * * *'.",
+            )
+        elif not comes_due(watcher.runs.on_schedule):
+            yield (
+                "runs.onSchedule",
+                f"'{watcher.runs.on_schedule}' never comes due. Write a date that exists, "
+                "such as '0 9 28 2 *'.",
             )
         yield from self.check_script(watcher.run, watcher.shell, "run")
 

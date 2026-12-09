@@ -22,6 +22,7 @@ from druks.api.dependencies import commit_before_response
 from druks.api.exceptions import AgentApiError
 from druks.api.runs import router as runs_router
 from druks.api.subjects import router as subjects_router
+from druks.api.transcripts import router as transcripts_router
 from druks.apps.loader import load, load_installed_apps
 from druks.apps.routes import router as apps_router
 from druks.browser.exceptions import BrowserApiError
@@ -366,6 +367,7 @@ app.include_router(dashboard_router, dependencies=_identity_gate)
 app.include_router(subjects_router, dependencies=_identity_gate)
 app.include_router(gateway_router, dependencies=_identity_gate)
 app.include_router(artifacts_router, dependencies=_identity_gate)
+app.include_router(transcripts_router, dependencies=_identity_gate)
 app.include_router(files_router, dependencies=_identity_gate)
 app.include_router(chat_sockets_router)
 load(app)

@@ -101,7 +101,9 @@ def main() -> None:
         ),
     )
     manifest_parser.add_argument("files", nargs="+", metavar="file", help="A manifest file.")
-    manifest_parser.add_argument(
+    # --step reads the manifest files of the configured install.
+    installation_or_step = manifest_parser.add_mutually_exclusive_group()
+    installation_or_step.add_argument(
         "--installation",
         metavar="dir",
         help=(
@@ -114,7 +116,7 @@ def main() -> None:
         action="store_true",
         help="Do not lint the scripts with ruff and shellcheck. The check still parses them.",
     )
-    manifest_parser.add_argument(
+    installation_or_step.add_argument(
         "--step",
         metavar="workflow.step",
         help=(
@@ -199,15 +201,8 @@ def main() -> None:
         from .manifests.check import check_manifests
         from .manifests.exceptions import ManifestError
 
-        if not args.step and (args.input or args.account):
-            raise SystemExit("druks check manifest: --input and --account go with --step.")
         installation = Path(args.installation) if args.installation else None
         if args.step:
-            if args.installation:
-                raise SystemExit(
-                    "druks check manifest: --step reads the manifest files of the configured "
-                    "install. Leave out --installation."
-                )
             if not args.account:
                 raise SystemExit(
                     "druks check manifest: --step needs --account, the username of the "
@@ -240,7 +235,7 @@ def main() -> None:
 
         try:
             sample = json.loads(Path(args.input).read_text()) if args.input else {}
-            load_installed_apps(given=paths)
+            load_installed_apps(checked=manifests)
             tried = asyncio.run(
                 check_step(
                     {path: manifests[path] for path in paths}, args.step, sample, args.account

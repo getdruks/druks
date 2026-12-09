@@ -1098,7 +1098,7 @@ async def test_enqueue_inside_a_step_fails_the_run(runtime):
     assert "inside a @step" in failed.failure
 
 
-async def test_a_start_inside_a_step_that_commits_each_operation_fails_the_run(
+async def test_a_start_inside_a_step_fails_the_run_also_in_one_transaction(
     runtime, declared_workflows
 ):
     class StartedFlow(Workflow):
@@ -1108,7 +1108,8 @@ async def test_a_start_inside_a_step_that_commits_each_operation_fails_the_run(
     class StartInStepFlow(Workflow):
         @step
         async def misuse(self) -> None:
-            await StartedFlow.start(subject=None)
+            async with atomic():
+                await StartedFlow.start(subject=None)
 
         async def run_multistep(self) -> None:
             await self.misuse()
@@ -1117,7 +1118,7 @@ async def test_a_start_inside_a_step_that_commits_each_operation_fails_the_run(
     failed = await _wait_for_run(
         runtime.engine, workflow_id, lambda run: run.state == RunState.FAILED
     )
-    assert "a retried step starts the run again" in failed.failure
+    assert "start() cannot run inside a @step" in failed.failure
 
 
 async def test_a_body_enqueues_its_task_as_the_runs_child(runtime):
@@ -1242,7 +1243,11 @@ async def test_an_ask_to_an_agent_starts_a_run_as_the_asker_who_can_use_the_app(
 
     async with session_scope(runtime.engine) as session:
         runs = await Run.list_for_agent(
-            session, agent.id, kinds=[runtime.RecordFeedback.kind], limit=20, account_id=asker_id
+            session,
+            agent.id,
+            account=await session.get(Account, asker_id),
+            kinds=[runtime.RecordFeedback.kind],
+            limit=20,
         )
     assert [(run.id, run.account_id) for run in runs] == [(workflow_id, asker_id)]
 

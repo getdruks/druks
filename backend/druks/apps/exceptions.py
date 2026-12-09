@@ -57,7 +57,7 @@ class AppRouteConflict(AppLoadError):
 
 class AppSubjectContractError(AppLoadError):
     """A declared subject fails the read-side contract: no ``list_summaries()``
-    implementation, or it names the reserved ``transcripts`` segment."""
+    implementation, or it names a reserved segment."""
 
 
 class AppBotError(AppLoadError):

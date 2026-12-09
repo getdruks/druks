@@ -252,12 +252,11 @@ export const subjectApi = {
     `/api/${app}/${subjectType}/stream`,
   stream: (app: string, subjectType: string, id: string | number) =>
     `${subjectApi.base(app, subjectType, id)}/stream`,
-  transcriptBase: (app: string, callId: string) =>
-    `/api/${app}/transcripts/${callId}`,
-  transcriptFiles: (app: string, callId: string) =>
-    getJSON<AgentCallFiles>(`/api/${app}/transcripts/${callId}/files`),
-  transcriptFile: (app: string, callId: string, name: string) =>
-    `/api/${app}/transcripts/${callId}/files/${encodeURIComponent(name)}`,
+  transcriptBase: (callId: string) => `/api/transcripts/${callId}`,
+  transcriptFiles: (callId: string) =>
+    getJSON<AgentCallFiles>(`${subjectApi.transcriptBase(callId)}/files`),
+  transcriptFile: (callId: string, name: string) =>
+    `${subjectApi.transcriptBase(callId)}/files/${encodeURIComponent(name)}`,
 }
 
 async function sendOperation(method: string, path: string, body: unknown): Promise<unknown> {

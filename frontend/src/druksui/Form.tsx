@@ -377,8 +377,6 @@ function Confirm({ action, run }: { action: Action; run: ReturnType<typeof useAc
 // refresh, or navigate. A form shares one run; `call` takes the action.
 // eslint-disable-next-line react-refresh/only-export-components -- drop zones run the same action hook
 export function useAction(fields: Field[] = [], clear?: () => void) {
-  const fieldNames = fields.map((one) => one.name)
-  const secretNames = fields.filter((one) => one.field === 'secret').map((one) => one.name)
   const [pending, setPending] = useState(false)
   const [saved, setSaved] = useState(false)
   const [problem, setProblem] = useState('')
@@ -436,8 +434,8 @@ export function useAction(fields: Field[] = [], clear?: () => void) {
     } catch (error) {
       // A validation error names where it came from; the ones naming a field
       // this form shows go to that field, and everything else is the form's.
-      const { fields, rest } = problems(error, fieldNames, secretNames)
-      setFieldErrors(fields)
+      const { fields: fieldProblems, rest } = problems(error, fields)
+      setFieldErrors(fieldProblems)
       setProblem(rest)
       setPending(false)
       return
@@ -568,10 +566,9 @@ const SECRET_FORM_MESSAGE = 'Some of what you entered is not valid.'
 
 function problems(
   error: unknown,
-  fieldNames: string[],
-  secretNames: string[] = [],
+  shown: Field[],
 ): { fields: Record<string, string>; rest: string } {
-  const hasSecret = secretNames.length > 0
+  const hasSecret = shown.some((one) => one.field === 'secret')
   // A failure that never reached the server carries no server words, so there
   // is nothing in it to take away.
   if (!(error instanceof ApiError)) return { fields: {}, rest: message(error) }
@@ -583,15 +580,20 @@ function problems(
   let redactForm = false
   for (const one of error.detail as { loc?: unknown[]; msg?: string }[]) {
     const loc = one.loc ?? []
-    // A value inside the rows of a field names the field before the row and the column.
-    const at = loc.findIndex((part) => typeof part === 'string' && fieldNames.includes(part))
-    const name = at === -1 ? loc.at(-1) : loc[at]
-    const [row, column] = at === -1 ? [] : loc.slice(at + 1)
-    const said = (typeof row === 'number' ? `Row ${row + 1}, ${String(column)}: ` : '') + (one.msg ?? 'is not valid')
-    if (typeof name === 'string' && fieldNames.includes(name)) {
-      fields[name] = secretNames.includes(name) ? SECRET_MESSAGE : said
+    // A value inside the rows of a field names the field, then the row when the
+    // field holds many rows, then the column.
+    const at = loc.findIndex((part) => shown.some((each) => each.name === part))
+    const owner = shown.find((each) => each.name === loc[at])
+    const inside = owner ? loc.slice(at + 1) : []
+    const row = typeof inside[0] === 'number' ? inside.shift() : null
+    const column = owner?.field === 'rows' ? owner.fields.find((each) => each.name === inside[0]) : null
+    const where = [typeof row === 'number' && `Row ${row + 1}`, column?.label].filter(Boolean).join(', ')
+    const said = (where && `${where}: `) + (one.msg ?? 'is not valid')
+    if (owner) {
+      fields[owner.name] = owner.field === 'secret' ? SECRET_MESSAGE : said
       continue
     }
+    const name = loc.at(-1)
     if (hasSecret) {
       // No field on screen owns this one. Whatever raised it saw the whole
       // body, so keep its words off the screen.

@@ -817,12 +817,13 @@ describe('submitting a form', () => {
   })
 
   it('sends the one row of a rows field that is not many as an object, and none as null', async () => {
-    const brief: Field = { ...CRATES, name: 'brief', label: 'Brief', value: [], maxRows: 1, isMany: false }
+    const brief: Field = { ...CRATES, name: 'brief', label: 'Brief', value: [], maxRows: null, isMany: false }
     renderBlocks([form([brief], action({ refresh: 'none' }))])
 
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(callOperation).toHaveBeenCalledTimes(1))
     fireEvent.click(screen.getByRole('button', { name: 'Add row' }))
+    expect(screen.queryByRole('button', { name: 'Add row' })).toBeNull()
     fireEvent.change(screen.getByLabelText('Size, row 1'), { target: { value: '3' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
@@ -833,7 +834,7 @@ describe('submitting a form', () => {
     ])
   })
 
-  it('shows an error in a row under its rows field, with the row and the column', async () => {
+  it('shows an error in a row under its rows field, with the row and the label of the column', async () => {
     callOperation.mockRejectedValueOnce(
       new ApiError('validation', 422, [
         { loc: ['body', 'crates', 0, 'size', 'int'], msg: 'Input should be a valid integer' },
@@ -845,8 +846,20 @@ describe('submitting a form', () => {
 
     expect(await screen.findByRole('alert')).toHaveProperty(
       'textContent',
-      'Row 1, size: Input should be a valid integer',
+      'Row 1, Size: Input should be a valid integer',
     )
+  })
+
+  it('shows an error in the one row of a rows field that is not many with the label of the column', async () => {
+    callOperation.mockRejectedValueOnce(
+      new ApiError('validation', 422, [{ loc: ['body', 'brief', 'size'], msg: 'Field required' }]),
+    )
+    const brief: Field = { ...CRATES, name: 'brief', label: 'Brief', value: [], maxRows: null, isMany: false }
+    renderBlocks([form([brief], action({ refresh: 'none' }))])
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'Size: Field required')
   })
 
   it('fills the path from the payload and sends what is left as the body', async () => {

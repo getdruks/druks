@@ -54,7 +54,7 @@ async def test_list_files_inventories_call_artifacts(
 ):
     call_id = await _seed_call_id(druks_db)
 
-    response = client.get(f"/api/field_notes/transcripts/{call_id}/files")
+    response = client.get(f"/api/transcripts/{call_id}/files")
 
     assert response.status_code == 200
     files = response.json()
@@ -73,7 +73,7 @@ async def test_get_agent_call_files_raises_for_unknown_call(druks_db):
 
 def test_transcript_unknown_call_returns_unified_404(client: TestClient, druks_db):
     response = client.get(
-        "/api/field_notes/transcripts/missing",
+        "/api/transcripts/missing",
         params={"stream": "stdout"},
     )
 
@@ -86,7 +86,7 @@ def test_transcript_unknown_call_returns_unified_404(client: TestClient, druks_d
 
 
 def test_file_listing_unknown_call_returns_unified_404(client: TestClient, druks_db):
-    response = client.get("/api/field_notes/transcripts/missing/files")
+    response = client.get("/api/transcripts/missing/files")
 
     assert response.status_code == 404
     assert response.json() == {
@@ -97,7 +97,7 @@ def test_file_listing_unknown_call_returns_unified_404(client: TestClient, druks
 
 
 def test_file_download_unknown_call_returns_unified_404(client: TestClient, druks_db):
-    response = client.get("/api/field_notes/transcripts/missing/files/output.json")
+    response = client.get("/api/transcripts/missing/files/output.json")
 
     assert response.status_code == 404
     assert response.json() == {
@@ -107,23 +107,6 @@ def test_file_download_unknown_call_returns_unified_404(client: TestClient, druk
     }
 
 
-async def test_a_call_under_another_apps_address_reads_as_unknown(
-    client: TestClient,
-    druks_db,
-):
-    call_id = await _seed_call_id(druks_db)
-
-    for path in ("", "/stream", "/files", "/files/output.json"):
-        response = client.get(
-            f"/api/software_factory/transcripts/{call_id}{path}", params={"stream": "stdout"}
-        )
-        unknown = client.get(
-            f"/api/software_factory/transcripts/missing{path}", params={"stream": "stdout"}
-        )
-        assert response.status_code == 404
-        assert response.json()["code"] == unknown.json()["code"]
-
-
 async def test_transcript_range_fetch_paginates(
     client: TestClient,
     druks_db,
@@ -131,7 +114,7 @@ async def test_transcript_range_fetch_paginates(
     call_id = await _seed_call_id(druks_db)
 
     first = client.get(
-        f"/api/field_notes/transcripts/{call_id}",
+        f"/api/transcripts/{call_id}",
         params={"stream": "stdout", "limit": 5},
     )
     assert first.status_code == 200
@@ -143,7 +126,7 @@ async def test_transcript_range_fetch_paginates(
     assert data["text"] == "hello"
 
     second = client.get(
-        f"/api/field_notes/transcripts/{call_id}",
+        f"/api/transcripts/{call_id}",
         params={"stream": "stdout", "offset": 5, "limit": 1024},
     )
     assert second.status_code == 200
@@ -159,7 +142,7 @@ async def test_transcript_of_a_running_call_is_never_cached(
     call_id = await _seed_call_id(druks_db, finished=False)
 
     response = client.get(
-        f"/api/field_notes/transcripts/{call_id}",
+        f"/api/transcripts/{call_id}",
         params={"stream": "stdout", "limit": 5},
     )
 
@@ -176,7 +159,7 @@ async def test_transcript_of_an_abandoned_call_is_cached_immutably(
     call_id = await _seed_call_id(druks_db, finished=False, run_state="failed")
 
     response = client.get(
-        f"/api/field_notes/transcripts/{call_id}",
+        f"/api/transcripts/{call_id}",
         params={"stream": "stdout", "limit": 5},
     )
 
@@ -193,7 +176,7 @@ async def test_transcript_missing_file_returns_eof(
     call = await seed_call(druks_db, run, "summarize", status="running")
 
     response = client.get(
-        f"/api/field_notes/transcripts/{call.id}",
+        f"/api/transcripts/{call.id}",
         params={"stream": "stdout"},
     )
 
@@ -212,7 +195,7 @@ async def test_transcript_stream_emits_chunk_then_finishes(
     call_id = await _seed_call_id(druks_db)
 
     response = client.get(
-        f"/api/field_notes/transcripts/{call_id}/stream",
+        f"/api/transcripts/{call_id}/stream",
         params={"stream": "stdout"},
     )
 
@@ -230,7 +213,7 @@ async def test_transcript_stream_rejects_a_negative_offset(
     call_id = await _seed_call_id(druks_db)
 
     response = client.get(
-        f"/api/field_notes/transcripts/{call_id}/stream",
+        f"/api/transcripts/{call_id}/stream",
         params={"stream": "stdout", "offset": -1},
     )
 
@@ -240,7 +223,7 @@ async def test_transcript_stream_rejects_a_negative_offset(
 
 def test_transcript_stream_unknown_call_returns_unified_404(client: TestClient, druks_db):
     response = client.get(
-        "/api/field_notes/transcripts/no-such-call/stream",
+        "/api/transcripts/no-such-call/stream",
         params={"stream": "stdout"},
     )
 
@@ -254,12 +237,12 @@ async def test_get_file_serves_inventory_paths(
 ):
     call_id = await _seed_call_id(druks_db)
 
-    files = client.get(f"/api/field_notes/transcripts/{call_id}/files").json()
+    files = client.get(f"/api/transcripts/{call_id}/files").json()
     # Build the download URL as the client does: the route of the file list, then the
     # file's name. The wire carries only names.
     name = files["response"]["name"]
 
-    response = client.get(f"/api/field_notes/transcripts/{call_id}/files/{name}")
+    response = client.get(f"/api/transcripts/{call_id}/files/{name}")
     assert response.status_code == 200
     assert response.headers["cache-control"] == "private"
     assert response.json() == {"ok": True}
@@ -272,7 +255,7 @@ async def test_get_file_rejects_path_traversal(
     call_id = await _seed_call_id(druks_db)
 
     response = client.get(
-        f"/api/field_notes/transcripts/{call_id}/files/..%2F..%2Fetc%2Fpasswd",
+        f"/api/transcripts/{call_id}/files/..%2F..%2Fetc%2Fpasswd",
     )
 
     assert response.status_code == 404
@@ -289,7 +272,7 @@ async def test_get_file_missing_returns_404(
     call_id = await _seed_call_id(druks_db)
 
     response = client.get(
-        f"/api/field_notes/transcripts/{call_id}/files/nope.json",
+        f"/api/transcripts/{call_id}/files/nope.json",
     )
 
     assert response.status_code == 404

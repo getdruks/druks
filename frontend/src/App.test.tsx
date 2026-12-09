@@ -146,6 +146,14 @@ describe('command center navigation', () => {
     await waitFor(() => expect(drawer.hasAttribute('open')).toBe(false))
   })
 
+  it('shows the Workflows page with no top bar of an app', async () => {
+    vi.mocked(api.listApps).mockResolvedValue([...roster, { ...roster[2]!, name: 'core', builtin: true }])
+    renderApp('/workflows')
+    await screen.findByRole('heading', { name: 'core home' })
+    await within(await screen.findByRole('navigation', { name: 'Apps' })).findByRole('link', { name: 'External' })
+    expect(document.querySelector('.command-app-title')).toBeNull()
+  })
+
   it('keeps app destinations stable on list and detail pages', async () => {
     renderApp()
     const apps = await screen.findByRole('navigation', { name: 'Apps' })

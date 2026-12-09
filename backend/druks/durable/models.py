@@ -30,7 +30,7 @@ from druks.database import get_session
 from druks.durable.constants import NOTIFICATIONS_QUEUE, RUN_QUEUE, SUBJECT_RUN_QUEUE, TASK_QUEUE
 from druks.durable.dbos_state import (
     event_expression,
-    goes_in_line,
+    is_dequeued,
     retry_chain,
     retry_from_expression,
     state_expression,
@@ -248,6 +248,27 @@ class Run(Base):
             statement = statement.options(selectinload(cls.agent_calls))
         return list(await session.scalars(statement.limit(limit)))
 
+    @classmethod
+    async def list_started_by(
+        cls,
+        session: AsyncSession,
+        run_ids: Sequence[str],
+        *,
+        kinds: Sequence[str],
+        account_id: str | None,
+    ) -> list["Run"]:
+        """The runs of ``kinds`` that the runs ``run_ids`` started and that ``account_id``
+        can see, oldest first."""
+        return list(
+            await session.scalars(
+                select(cls)
+                .where(
+                    cls.caused_by.in_(run_ids), cls.kind.in_(kinds), cls.is_visible_to(account_id)
+                )
+                .order_by(cls.created_at, cls.id)
+            )
+        )
+
     @staticmethod
     async def list_inputs(run_ids: Sequence[str]) -> dict[str, dict]:
         """The input that each run started with, by run id."""
@@ -297,16 +318,16 @@ class Run(Base):
         session: AsyncSession,
         agent_id: str,
         *,
+        account: Account,
         kinds: Sequence[str],
         limit: int | None = None,
         before: tuple[datetime, str] | None = None,
-        waiting_for: Account | None = None,
-        account_id: str | None,
+        waiting: bool = False,
     ) -> list["Run"]:
-        """Runs of the given kinds in the agent's conversations that the account
-        ``account_id`` sees, newest first, with calls. ``before`` excludes that row and
-        newer ones. ``waiting_for`` keeps current runs that need that account's answer.
-        Without ``limit``, return every matching run."""
+        """Runs of the given kinds in the agent's conversations that ``account`` sees,
+        newest first, with calls. ``before`` excludes that row and newer ones. ``waiting``
+        keeps current runs that need the answer of ``account``. Without ``limit``, return
+        every matching run."""
         # The chat models import the durable package. This import cannot be at the top.
         from druks.chat.models import Conversation  # noqa: PLC0415
 
@@ -317,19 +338,19 @@ class Run(Base):
                 Conversation.agent_id == agent_id,
                 Conversation.is_active,
                 cls.kind.in_(kinds),
-                cls.is_visible_to(account_id),
+                cls.is_visible_to(account.id),
             )
             .order_by(cls.created_at.desc(), cls.id.desc())
             .options(selectinload(cls.agent_calls))
         )
         if before:
             statement = statement.where(tuple_(cls.created_at, cls.id) < tuple_(*before))
-        if waiting_for:
+        if waiting:
             current = cls.get_open_subjects(
-                kinds=kinds, include_subjectless=True, account_id=account_id
+                kinds=kinds, include_subjectless=True, account_id=account.id
             )
             current = current.with_only_columns(current.selected_columns.run_id).order_by(None)
-            statement = statement.where(cls.id.in_(current), cls.needs_answer_from(waiting_for))
+            statement = statement.where(cls.id.in_(current), cls.needs_answer_from(account))
         if limit:
             statement = statement.limit(limit)
         return list(await session.scalars(statement))
@@ -362,7 +383,7 @@ class Run(Base):
         gate: str | None = None,
         state: RunState | None = None,
     ) -> "Run | None":
-        """The run that speaks for the subject: a run that goes in its line, else the
+        """The run that speaks for the subject: the run that DBOS dequeued, else the
         newest run. A Python workflow holds at most one active run per subject (queue
         dedup), so its newest run speaks. A workflow whose runs wait in line holds one
         going run, and newer runs that wait or were replaced. ``gate`` narrows to the
@@ -370,7 +391,7 @@ class Run(Base):
         statement = (
             select(cls)
             .where(subject_filter(cls.id, subject_type, subject_id))
-            .order_by(goes_in_line(cls.id).desc(), cls.created_at.desc(), cls.id.desc())
+            .order_by(is_dequeued(cls.id).desc(), cls.created_at.desc(), cls.id.desc())
             .limit(1)
             .options(selectinload(cls.agent_calls))
         )
@@ -406,7 +427,7 @@ class Run(Base):
                 func.row_number()
                 .over(
                     partition_by=(subject_type, subject_id),
-                    order_by=(goes_in_line(cls.id).desc(), cls.created_at.desc(), cls.id.desc()),
+                    order_by=(is_dequeued(cls.id).desc(), cls.created_at.desc(), cls.id.desc()),
                 )
                 .label("rank"),
             )
@@ -477,7 +498,7 @@ class Run(Base):
                 func.row_number()
                 .over(
                     partition_by=subject_id,
-                    order_by=(goes_in_line(cls.id).desc(), cls.created_at.desc(), cls.id.desc()),
+                    order_by=(is_dequeued(cls.id).desc(), cls.created_at.desc(), cls.id.desc()),
                 )
                 .label("rank"),
             )
@@ -531,7 +552,7 @@ class Run(Base):
             func.row_number()
             .over(
                 partition_by=(cls.kind, subject_type, func.coalesce(subject_id, cls.id)),
-                order_by=(goes_in_line(cls.id).desc(), cls.created_at.desc(), cls.id.desc()),
+                order_by=(is_dequeued(cls.id).desc(), cls.created_at.desc(), cls.id.desc()),
             )
             .label("rank"),
         ).join_from(
@@ -775,7 +796,20 @@ class Run(Base):
             if step["error"] and finished_ids.get(step["function_name"], 0) < step["function_id"]
         ]
         own_steps = [step for step in steps if step["function_name"].startswith(f"{self.kind}.")]
-        start_step = max((step["function_id"] for step in failed_steps or own_steps), default=1)
+        # A wait for a run that failed names that run, as the step that started it does.
+        # The fork goes to that start, so the retry starts the run again and does not
+        # wait for the failed one.
+        start_ids = {}
+        for step in steps:
+            if step["child_workflow_id"]:
+                start_ids.setdefault(step["child_workflow_id"], step["function_id"])
+        start_step = max(
+            (
+                start_ids.get(step["child_workflow_id"], step["function_id"])
+                for step in failed_steps or own_steps
+            ),
+            default=1,
+        )
         # A run in a line retries in its line, so that a start during the retry waits.
         partition_key = await self.session.scalar(
             select(workflow_status.c.queue_partition_key).where(

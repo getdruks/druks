@@ -26,8 +26,9 @@ class TokenUsage(Schema):
 
 
 def get_display_label(kind: str) -> str:
-    # "software_factory.build" → "Build", "implement" → "Implement".
-    return kind.rsplit(".", 1)[-1].replace("_", " ").capitalize()
+    # "software_factory.build" → "Build", "implement" → "Implement", and the Workflow file
+    # "osv-scan-dependencies" → "Osv scan dependencies".
+    return kind.rsplit(".", 1)[-1].replace("_", " ").replace("-", " ").capitalize()
 
 
 # A display name that validation makes from the kind or the agent that it names.
@@ -109,6 +110,15 @@ class RunResponse(Schema):
     updated_at: datetime
     account_username: str = Field(validation_alias=AliasPath("account", "username"))
     agent_calls: list[AgentCallResponse] = Field(default_factory=list)
+
+
+class StartedRun(Schema):
+    # A run that another run started, as the page of that run links it.
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    label: DisplayLabel = Field(validation_alias="kind")
+    state: RunState
 
 
 class ActiveRunResponse(Schema):

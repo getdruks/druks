@@ -107,15 +107,11 @@ async def test_schedule_history_is_bounded_and_excludes_downstream_runs(
         "createdAt": "2026-01-01T00:11:00Z",
         "startedAt": "2026-01-01T00:11:01Z",
         "finishedAt": "2026-01-01T00:11:39Z",
-        "started": None,
-        "notStarted": None,
-        "notStartedRows": None,
-        "unchanged": None,
-        "unreadRows": None,
+        "tick": None,
     }
 
 
-async def test_schedule_history_gives_the_rows_that_each_finished_tick_started_and_did_not(
+async def test_schedule_history_gives_what_each_finished_tick_did_with_each_row(
     client, druks_db, monkeypatch
 ):
     monkeypatch.setattr(Summarize, "every", "0 9 * * *")
@@ -124,6 +120,8 @@ async def test_schedule_history_gives_the_rows_that_each_finished_tick_started_a
         "older": {
             "started": [{"id": 1, "key": "getdruks/a", "run": "run-a"}],
             "not_started": [{"id": 2, "key": "getdruks/b", "needs": ["profile"]}],
+            "unchanged": [],
+            "unread": [],
         },
         "failed": None,
         "newest": {
@@ -158,31 +156,29 @@ async def test_schedule_history_gives_the_rows_that_each_finished_tick_started_a
     response = client.get("/api/dashboard/schedules")
 
     row = next(row for row in response.json()["rows"] if row["kind"] == Summarize.kind)
-    assert [
-        (
-            run["run"],
-            run["started"],
-            run["notStarted"],
-            run["notStartedRows"],
-            run["unchanged"],
-            run["unreadRows"],
-        )
-        for run in row["runs"]
-    ] == [
+    assert [(run["run"], run["tick"]) for run in row["runs"]] == [
         (
             "newest",
-            0,
-            2,
-            [
-                {"id": 1, "key": "getdruks/a", "needs": ["profile"]},
-                {"id": 2, "key": "getdruks/b", "needs": ["profile", "market.name"]},
-            ],
-            1,
-            [{"id": 4, "key": "acme/gone", "reason": "Gone."}],
+            {
+                "started": [],
+                "notStarted": [
+                    {"id": 1, "key": "getdruks/a", "needs": ["profile"]},
+                    {"id": 2, "key": "getdruks/b", "needs": ["profile", "market.name"]},
+                ],
+                "unchanged": [{"id": 3, "key": "acme/site"}],
+                "unread": [{"id": 4, "key": "acme/gone", "reason": "Gone."}],
+            },
         ),
-        ("failed", None, None, None, None, None),
-        # A tick from before the commit check gives no unchanged count.
-        ("older", 1, 1, None, None, None),
+        ("failed", None),
+        (
+            "older",
+            {
+                "started": [{"id": 1, "key": "getdruks/a"}],
+                "notStarted": [{"id": 2, "key": "getdruks/b", "needs": ["profile"]}],
+                "unchanged": [],
+                "unread": [],
+            },
+        ),
     ]
 
 

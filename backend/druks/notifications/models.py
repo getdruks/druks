@@ -297,10 +297,10 @@ class Notification(Base, Uuid7Pk):
         raise InvalidChoiceError(constants.ACTION_GONE_MESSAGE)
 
     async def get_inputs(
-        self, session: AsyncSession, *, shown: str | None = None
+        self, session: AsyncSession, *, question: str | None = None
     ) -> tuple[list[dict] | None, list[dict] | None]:
         """The inputs and the buttons of the message. The message of an ``ask`` step shows
-        one question: the field named ``shown``, or else the first, with the answer that
+        one question: the field named ``question``, or else the first, with the answer that
         Back or Next kept. Back shows the question before it, and Next the question after
         it. The last question has Continue in place of Next. Stop is on each question, so
         that a person can stop at any of them. Each other message shows every input and
@@ -313,7 +313,7 @@ class Notification(Base, Uuid7Pk):
         if not (run and run.input_gate == AskReply.name and self.fields):
             return self.fields, self.actions
         names = [field["name"] for field in self.fields]
-        index = names.index(shown) if shown else 0
+        index = names.index(question) if question else 0
         actions = []
         if index:
             actions.append({"id": names[index - 1], "label": constants.BACK_LABEL})

@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 from conftest import snapshot_apps
+from druks.apps import installed as installed_apps
 from druks.apps import loader
 from druks.apps.exceptions import (
     AppImportError,
@@ -142,7 +143,7 @@ def external_app(tmp_path_factory):
 @pytest.fixture
 def installed(external_app, monkeypatch):
     """The probe entry point as the only one the loader sees."""
-    monkeypatch.setattr(loader, "entry_points", lambda *, group: [external_app])
+    monkeypatch.setattr(installed_apps, "entry_points", lambda *, group: [external_app])
     return external_app
 
 
@@ -172,7 +173,6 @@ def test_surfaces_are_enumerable_from_the_loaded_app(installed):
 
     router_prefixes = {router.prefix for router in app.routers()}
     assert "/widgets" in router_prefixes  # the app's own router
-    assert "/transcripts/{call_id}" in router_prefixes  # the free read-side
     # Its one workflow declares ProbeItem, so the subject read-side mounts too.
     assert "/probe_item" in router_prefixes
 
@@ -221,7 +221,7 @@ def test_named_failures_share_one_load_error_base(installed):
 def test_malformed_entry_point_raises_malformed_app(monkeypatch):
     """An entry point resolving to a non-App fails as MalformedApp."""
     entry = EntryPoint(name="bad", value="builtins:object", group="druks.apps")
-    monkeypatch.setattr(loader, "entry_points", lambda *, group: [entry])
+    monkeypatch.setattr(installed_apps, "entry_points", lambda *, group: [entry])
 
     with pytest.raises(MalformedApp, match="is not an App"):
         load_app("bad")
@@ -234,7 +234,7 @@ def test_duplicate_entry_points_raise_malformed_app(monkeypatch):
         EntryPoint(name="probe", value="one.app:Probe", group="druks.apps"),
         EntryPoint(name="probe", value="two.app:Probe", group="druks.apps"),
     ]
-    monkeypatch.setattr(loader, "entry_points", lambda *, group: duplicates)
+    monkeypatch.setattr(installed_apps, "entry_points", lambda *, group: duplicates)
 
     with pytest.raises(MalformedApp, match="declared by 2 installed packages"):
         load_app("probe")
@@ -244,7 +244,7 @@ def test_load_does_not_import_sibling_apps(installed, monkeypatch):
     """Loading one app imports only its own package — a single-app load
     must not pull sibling entry modules and pollute the global registries."""
     sibling = EntryPoint(name="other", value="druks_never_imported.app:Other", group="druks.apps")
-    monkeypatch.setattr(loader, "entry_points", lambda *, group: [installed, sibling])
+    monkeypatch.setattr(installed_apps, "entry_points", lambda *, group: [installed, sibling])
 
     load_app("probe")
 
@@ -256,7 +256,7 @@ def test_unresolvable_entry_point_target_raises_malformed_app(monkeypatch):
     """An entry point whose target attribute doesn't exist fails as MalformedApp,
     not as a raw AttributeError leaking from importlib."""
     entry = EntryPoint(name="bad", value="druks.apps.base:NoSuchClass", group="druks.apps")
-    monkeypatch.setattr(loader, "entry_points", lambda *, group: [entry])
+    monkeypatch.setattr(installed_apps, "entry_points", lambda *, group: [entry])
 
     with pytest.raises(MalformedApp, match="doesn't define"):
         load_app("bad")
@@ -266,7 +266,7 @@ def test_missing_entry_module_raises_malformed_app(monkeypatch):
     """An entry point pointing at a module that isn't installed is a packaging
     mistake — MalformedApp, not AppImportError."""
     entry = EntryPoint(name="bad", value="not_installed_pkg.app:X", group="druks.apps")
-    monkeypatch.setattr(loader, "entry_points", lambda *, group: [entry])
+    monkeypatch.setattr(installed_apps, "entry_points", lambda *, group: [entry])
 
     with pytest.raises(MalformedApp, match="isn't installed"):
         load_app("bad")
@@ -276,7 +276,7 @@ def test_entry_point_key_mismatch_raises_malformed_app(installed, monkeypatch):
     """An entry-point key that doesn't equal the class's ``name`` — the key scopes
     the namespaces, so a mismatch is malformed."""
     aliased = EntryPoint(name="not_probe", value=f"{_PACKAGE}.app:Probe", group="druks.apps")
-    monkeypatch.setattr(loader, "entry_points", lambda *, group: [aliased])
+    monkeypatch.setattr(installed_apps, "entry_points", lambda *, group: [aliased])
 
     with pytest.raises(MalformedApp, match="must match App.name"):
         load_app("not_probe")
@@ -307,7 +307,7 @@ def test_import_error_in_entry_module_raises_app_import_error(tmp_path, monkeypa
     )
     monkeypatch.syspath_prepend(str(tmp_path))
     entry = EntryPoint(name="boom", value=f"{package}.app:Boom", group="druks.apps")
-    monkeypatch.setattr(loader, "entry_points", lambda *, group: [entry])
+    monkeypatch.setattr(installed_apps, "entry_points", lambda *, group: [entry])
 
     with pytest.raises(AppImportError, match="entry module") as caught:
         load_app("boom")
@@ -321,7 +321,7 @@ def test_import_error_in_models_raises_app_import_error(tmp_path, monkeypatch):
     files = {**_FILES, "models.py": "raise RuntimeError('boom on import')\n"}
     _write_package(tmp_path, package, files)
     monkeypatch.syspath_prepend(str(tmp_path))
-    monkeypatch.setattr(loader, "entry_points", lambda *, group: [_entry(package)])
+    monkeypatch.setattr(installed_apps, "entry_points", lambda *, group: [_entry(package)])
 
     with pytest.raises(AppImportError, match="failed to import") as caught:
         load_app("probe")

@@ -97,7 +97,7 @@ export function RunBlock({
       )}
       {open && call && (
         <RunTranscript
-          basePath={subjectApi.transcriptBase(run.app, call.id)}
+          basePath={subjectApi.transcriptBase(call.id)}
           isLive={call.status === 'running'}
         />
       )}

@@ -4,6 +4,8 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Path, status
 from sqlalchemy.orm import selectinload
 
 from druks.accounts.context import current_account_id, current_conversation_id
+from druks.accounts.dependencies import current_account
+from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
 from druks.api.exceptions import (
     ConversationDeleted,
@@ -39,7 +41,9 @@ router = APIRouter(prefix="/api/runs", tags=["runs"])
     dependencies=[Depends(require_run_access)],
 )
 async def get_run(
-    session: SessionDep, run_id: Annotated[str, Path(alias="run")]
+    session: SessionDep,
+    run_id: Annotated[str, Path(alias="run")],
+    account: Account = Depends(current_account),
 ) -> RunDetailResponse:
     run = await session.get(Run, run_id, options=[selectinload(Run.agent_calls)])
     if not run:
@@ -47,6 +51,9 @@ async def get_run(
     return RunDetailResponse(
         subject=await run.get_subject(),
         run=await get_run_response(run),
+        started=await Run.list_started_by(
+            session, [run.id], kinds=await account.list_workflow_names(), account_id=account.id
+        ),
     )
 
 

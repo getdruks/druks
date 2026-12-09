@@ -61,12 +61,6 @@ class Subject:
         return cls(id=id)
 
     @classmethod
-    async def get_for_account(cls, id: str, account_id: str | None) -> Self | None:
-        """The subject this id names, as the account ``account_id`` reads it. A subject that
-        is no row belongs to no account, so this is ``get_or_none``."""
-        return await cls.get_or_none(id)
-
-    @classmethod
     async def get(cls, id: str) -> Self:
         """The subject this id names. A shape it could never wear raises
         ``ObjectNotFound``, which a route answers with 404 and a page with an empty

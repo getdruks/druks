@@ -8,10 +8,11 @@ from alembic.autogenerate import produce_migrations
 from alembic.autogenerate.rewriter import Rewriter
 from alembic.migration import MigrationContext
 from alembic.operations import Operations, ops
-from sqlalchemy import Column, Connection, MetaData, Table, func, inspect, sql, update
+from sqlalchemy import Column, Connection, Table, func, inspect, sql, update
 from sqlalchemy.exc import IntegrityError
 
 from druks.apps import App
+from druks.database import get_app_metadata
 from druks.models import Base
 from druks.registry import iter_apps
 from druks.settings import list_disabled_apps
@@ -84,8 +85,8 @@ def list_table_changes(
     line for each table and each column that the file no longer has, and a line for
     each new table and each change. Druks keeps such a table and such a column with its
     data. A kept column takes an empty value and is unique no more, so a new row fits
-    it. Raise ``TableChangeError`` for a field whose type or link changed: Druks changes
-    no column that holds data."""
+    it. Raise ``TableChangeError`` for a field whose type or link changed, because Druks
+    changes no column that holds data, and for a new key of a record that has rows."""
     records = get_records(app)
     in_database = set(inspect(connection).get_table_names())
     # A turned-off app keeps its tables, so its prefix counts too.
@@ -109,15 +110,7 @@ def list_table_changes(
     if not old_tables:
         # With no table to compare, Alembic reads each table of the database.
         return new_tables, [], kept, differences
-    scoped = MetaData()
-    for table in records:
-        Base.metadata.tables[table].to_metadata(scoped)
-        # A field typed with a service links the table of Druks that keeps the sign-in.
-        # Alembic compares only the tables of the app, and needs only the linked column.
-        for link in Base.metadata.tables[table].foreign_keys:
-            linked = link.column.table.name
-            if linked not in records and linked not in scoped.tables:
-                Table(linked, scoped, Column(link.column.name, link.column.type, primary_key=True))
+    scoped = get_app_metadata(app)
     context = MigrationContext.configure(
         connection,
         opts={
@@ -221,6 +214,14 @@ def list_table_changes(
                     existing_type=column.type,
                 ),
             ]
+        rows = sql.select(func.count()).select_from(sql.table(change.table_name))
+        # Only a key takes no empty value, and a row that exists has no value for it.
+        if not column.nullable and connection.scalar(rows):
+            raise TableChangeError(
+                f"The App file '{app.name}' adds the key '{column.name}' to the record "
+                f"'{records[change.table_name]}', and the rows of the record have no value "
+                "for it. Add the field without 'key', fill it on each row, then add 'key'."
+            )
         if column.unique:
             # Alembic adds the unique rule of a new key field with an operation of its own.
             return ops.AddColumnOp(

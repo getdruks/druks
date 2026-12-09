@@ -231,18 +231,18 @@ def test_a_composed_router_loads(monkeypatch):
     }
 
 
-def test_a_subject_cannot_take_the_transcripts_segment():
-    """Every app's agent-call reads live there, so the collision is between two
+def test_a_subject_cannot_take_the_pages_segment():
+    """Every app's page snapshots live there, so the collision is between two
     platform surfaces — an author would never see which one answered."""
 
-    class Transcripts(Subject):
+    class Pages(Subject):
         pass
 
     class Colliding(App):
         name = "colliding"
         package = "colliding"
 
-        workflows = SimpleNamespace(all=lambda: [SimpleNamespace(subject=Transcripts)])
+        workflows = SimpleNamespace(all=lambda: [SimpleNamespace(subject=Pages)])
 
     with pytest.raises(AppSubjectContractError, match="serves every app's platform reads"):
         Colliding.subjects()

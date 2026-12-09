@@ -182,7 +182,7 @@ Services page and from `druks doctor`.
 `[apps.<name>]` also names the app of an App file in
 `<DRUKS_DATA_DIR>/manifests/`. Druks makes no app for a disabled App file. It
 still checks the file, and the file keeps its name. See
-[Install an App file](writing-an-app.md#install-an-app-file).
+[Install an App file](manifest-files.md#install-an-app-file).
 
 An app that uses a disabled service fails as it fails when nobody connected the
 service. Nothing changes stored data. The card and the sign-ins of a disabled
@@ -1534,7 +1534,9 @@ session. A token cannot add them. A collection comes from one of two places:
 - **A folder on the admin's computer.** **Upload a folder** opens the folder
   picker of the browser. The browser sends only each folder that holds a
   `SKILL.md`, with everything under it, so a `.git` or `node_modules` folder
-  at the top stays on the computer. One upload is at most 25 MB and 1000 files.
+  beside the skill folders stays on the computer. When the picked folder is
+  itself a skill, the browser sends all of it. One upload is at most 25 MB and
+  1000 files.
   The collection takes the name of the picked folder, and a second folder with
   that name is refused. **Upload again** on its card replaces its skills with
   the folder that the admin picks then.

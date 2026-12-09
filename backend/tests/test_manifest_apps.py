@@ -12,7 +12,7 @@ from unittest.mock import ANY, AsyncMock
 
 import httpx
 import pytest
-from druks import cli, exceptions, signals, ui
+from druks import cli, exceptions, ui
 from druks.accounts.context import current_account_id
 from druks.accounts.dependencies import current_account
 from druks.accounts.enums import Role
@@ -25,10 +25,10 @@ from druks.chat.enums import ConversationKind, ConversationSource
 from druks.chat.models import Conversation
 from druks.core.apis.exceptions import GitHubAppNotInstalledError
 from druks.core.services import Github
+from druks.durable.dbos_state import workflow_status
 from druks.durable.models import Artifact, Run
 from druks.events.models import Event
 from druks.exceptions import ObjectNotFound, PermissionDenied
-from druks.manifests import steps
 from druks.manifests.check import check_manifests
 from druks.manifests.exceptions import ManifestError, TableChangeError, TableMismatchError
 from druks.manifests.tables import change_file_tables, check_file_tables, list_table_changes
@@ -38,7 +38,7 @@ from druks.models import Base
 from druks.notifications import routes as notification_routes
 from druks.notifications.exceptions import AnswerNotAllowedError
 from druks.notifications.models import Notification
-from druks.notifications.services import validate_in_app_answer
+from druks.notifications.services import get_run_card, validate_in_app_answer
 from druks.registry import (
     app_registry,
     event_fields,
@@ -76,7 +76,7 @@ def declare_gmail():
                 token_endpoint="https://oauth2.googleapis.com/token",
                 identity_endpoint="https://openidconnect.googleapis.com/v1/userinfo",
                 identity_key="sub",
-                field_scopes=("https://www.googleapis.com/auth/gmail.modify",),
+                app_file_scopes=("https://www.googleapis.com/auth/gmail.modify",),
             )
 
 
@@ -122,16 +122,18 @@ def test_a_wrong_file_stops_the_load_and_the_error_names_the_file(manifests):
     assert str(refused.value).startswith(f"{path}: colour: ")
 
 
-def test_an_app_file_cannot_take_the_name_of_an_installed_python_app(manifests):
-    path = manifests / "notes.yaml"
+def test_the_check_command_refuses_the_name_of_an_installed_python_app(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "notes.yaml"
     path.write_text(APP_FILE.replace("peer_tracker", "field_notes"))
+    monkeypatch.setattr(sys, "argv", ["druks", "check", "manifest", str(path)])
 
-    with pytest.raises(ManifestError) as refused:
-        loader.load_installed_apps()
+    with pytest.raises(SystemExit) as exited:
+        cli.main()
 
-    assert str(refused.value) == (
-        f"{path}: name: An installed Python app has the name 'field_notes'. An App "
-        "file cannot take it. Give the app of the file another name."
+    assert str(exited.value.code) == (
+        f"druks check manifest:\n{path}: name: An installed Python app has the name "
+        "'field_notes'. An App file cannot take it. Give the app of the file another name."
     )
 
 
@@ -241,59 +243,6 @@ def test_the_command_reads_the_events_of_the_apps_that_the_installation_enables(
     cli.main()
 
     assert capsys.readouterr().out == f"{path}: ok\n"
-
-
-HEARD_PINGS = """
-workflows:
-  - name: note_ping
-    runs:
-      onEvent:
-        pinger.pinged: {}
-    inputs:
-      - {name: host, type: slug}
-    steps:
-      - {name: note, run: "true"}
-"""
-
-
-async def test_a_file_that_is_loaded_twice_starts_one_run_for_one_event(
-    manifests, pinger, druks_db, monkeypatch
-):
-    (manifests / "hear-pings.yaml").write_text(APP_FILE + HEARD_PINGS)
-    started = []
-
-    async def start_with_inputs(session, listener, given, subject, **options):
-        started.append(given)
-
-    monkeypatch.setattr(steps, "start_with_inputs", start_with_inputs)
-    loader.load_installed_apps()
-    loader.load_installed_apps()
-
-    await signals.publish("pinger.pinged", host="ana")
-
-    assert started == [{"host": "ana"}]
-
-
-async def test_a_file_that_is_loaded_twice_saves_one_row_for_one_event(
-    manifests, pinger, druks_db, monkeypatch
-):
-    (manifests / "peer-tracker.yaml").write_text(APP_FILE + PINGS)
-    saved = []
-
-    async def save_row(session, app, record, name, published):
-        saved.append((record.name, published))
-
-    monkeypatch.setattr(steps, "save_row", save_row)
-    tables = set(Base.metadata.tables)
-    loader.load_installed_apps()
-    # A table is defined once in a process, so the second load makes it again.
-    for name in set(Base.metadata.tables) - tables:
-        Base.metadata.remove(Base.metadata.tables[name])
-    loader.load_installed_apps()
-
-    await signals.publish("pinger.pinged", host="ana")
-
-    assert saved == [("Ping", {"host": "ana"})]
 
 
 RECORDS = """
@@ -875,18 +824,40 @@ async def test_a_change_that_the_rows_do_not_fit_changes_no_table(
                 druks_db,
                 "rows_misfit",
                 TRACKED.replace("type: repository, key: true", "type: repository").replace(
-                    "{name: stage, type: text}", "{name: handle, type: slug, key: true}"
+                    "{name: stage, type: text}", "{name: stage, type: text, key: true}"
                 ),
             )
 
     assert str(refused.value) == (
         "The rows of the record 'Peer' of the App file 'rows_misfit' do not fit the file: "
-        'column "handle" of relation "rows_misfit_peer" contains null values. Change the '
+        'column "stage" of relation "rows_misfit_peer" contains null values. Change the '
         "rows, or put the file back."
     )
     columns = await (await druks_db.connection()).run_sync(read_columns, "rows_misfit_peer")
-    assert "handle" not in columns
-    assert columns["repo"] == ("VARCHAR", False)
+    assert (columns["repo"], columns["stage"]) == (("VARCHAR", False), ("VARCHAR", True))
+
+
+async def test_druks_refuses_a_new_key_of_a_record_that_has_rows(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "new_key", TRACKED)
+    await add_row(druks_db, records.Peer, {"repo": "getdruks/druks"})
+
+    with pytest.raises(TableChangeError) as refused:
+        await load_records(
+            manifests,
+            druks_db,
+            "new_key",
+            TRACKED.replace("type: repository, key: true", "type: repository").replace(
+                "{name: stage, type: text}", "{name: handle, type: slug, key: true}"
+            ),
+        )
+
+    assert str(refused.value) == (
+        "The App file 'new_key' adds the key 'handle' to the record 'Peer', and the rows "
+        "of the record have no value for it. Add the field without 'key', fill it on each "
+        "row, then add 'key'."
+    )
 
 
 async def test_init_db_makes_two_records_that_link_each_other(
@@ -1164,13 +1135,16 @@ steps:
 
 
 def test_a_workflow_file_is_a_workflow_of_the_installation(manifests):
-    (manifests / "osv-scan-dependencies.yaml").write_text(WORKFLOW_FILE)
+    (manifests / "osv-scan-dependencies.yaml").write_text(
+        WORKFLOW_FILE.replace("onDemand: true", 'onDemand: true\n  onSchedule: "0 0 1 1 *"')
+    )
 
     loader.load_installed_apps()
 
     workflow = get_workflow("osv-scan-dependencies")
     triage = get_instruction("osv-scan-dependencies.triage")
     assert not (workflow.app or triage.app)
+    assert workflow.every == "0 0 1 1 *"
     assert triage.prompt_text == "Sort the findings of the scan."
     assert workflow in iter_workflows()
     assert triage in iter_instructions()
@@ -1257,7 +1231,7 @@ async def test_an_account_on_no_team_can_use_the_workflow_of_a_workflow_file(man
     outsider = await Account.get_or_create(druks_db, "op@example.com")
     await Team.create(druks_db, name="Notes", member_ids=[], apps=["field_notes"])
 
-    kinds = await outsider.list_usable_kinds()
+    kinds = await outsider.list_workflow_names()
 
     assert "osv-scan-dependencies" in kinds
     assert not [kind for kind in kinds if kind.startswith("field_notes.")]
@@ -1281,16 +1255,27 @@ async def test_an_account_that_is_no_admin_reads_a_run_of_a_workflow_file(
         event={},
     )
     artifact = await Artifact.get_for_call(druks_db, call.id)
+    started = await seed_run(druks_db, kind="osv-scan-dependencies")
+    await druks_db.execute(
+        update(workflow_status)
+        .where(workflow_status.c.workflow_uuid == started.id)
+        .values(attributes={"caused_by": run.id})
+    )
     # configure_app_for_test sends each request as op@example.com, who is no admin.
     client = TestClient(configure_app_for_test(settings=make_settings(tmp_path)))
 
     requests = [
         client.get(f"/api/runs/{run.id}"),
         client.get(f"/api/agent-calls/{call.id}"),
+        client.get(f"/api/transcripts/{call.id}/files"),
         client.get(f"/api/artifacts/{artifact.id}"),
     ]
 
-    assert [response.status_code for response in requests] == [200] * 3
+    assert [response.status_code for response in requests] == [200] * 4
+    assert requests[0].json()["started"] == [
+        {"id": started.id, "label": "Osv scan dependencies", "state": "running"}
+    ]
+    assert (await get_run_card(run)).title == "Osv scan dependencies"
 
 
 def test_the_contract_of_an_instruction_refuses_an_answer_that_the_outputs_do_not_allow(
@@ -1876,7 +1861,7 @@ async def test_an_add_keeps_the_sign_in_of_the_caller_and_shows_its_email(
     assert (others.status_code, others.json()["detail"]) == (
         422,
         "You have no sign-in to gmail as 'bo@example.com'. Connect it in Settings, or give "
-        "the login or the email of one of your sign-ins: Ana@Example.com.",
+        "one of your sign-ins: Ana@Example.com.",
     )
 
 
@@ -2370,7 +2355,7 @@ async def test_the_add_form_of_a_record_whose_key_is_a_sign_in_lists_the_sign_in
     assert (own["field"], own["isRequired"]) == ("select", True)
     assert [(option["label"], option["value"]) for option in own["options"]] == [
         ("Ana@Example.com", "Ana@Example.com"),
-        ("ana-g (ana.g@example.com)", "ana-g"),
+        ("ana-g", "ana-g"),
     ]
     assert [option["value"] for option in other["options"]] == ["bo@example.com"]
     assert (none["options"], none["helpText"]) == (
@@ -2572,7 +2557,7 @@ async def test_only_the_owner_finds_the_runs_of_a_row_with_a_sign_in_in_a_list(
 
     async def list_agent_runs(account):
         runs = await Run.list_for_agent(
-            druks_db, agent.id, kinds=["mail_lists.sort_mail"], account_id=account.id
+            druks_db, agent.id, account=account, kinds=["mail_lists.sort_mail"]
         )
         return [run.id for run in runs]
 
@@ -2981,6 +2966,34 @@ async def test_a_start_of_a_workflow_with_no_record_reads_each_need_in_the_call(
         "Give each a value in the call, then start the workflow again."
     )
     assert started.status_code == 202
+
+
+async def test_a_need_that_is_false_is_empty_and_the_number_0_is_not(
+    manifests, declared_services, druks_db
+):
+    opening = """
+  - name: open_shelves
+    runs:
+      onDemand: true
+    needs: [is_open, count]
+    inputs:
+      - {name: is_open, type: boolean, optional: true}
+      - {name: count, type: number, optional: true}
+    steps:
+      - {name: open, run: "true"}
+"""
+    await load_records(manifests, druks_db, "start_false", SHELVES + opening)
+
+    async with asgi_client(mount_app_files()) as client:
+        refused = await client.post(
+            "/api/start_false/actions/workflows/open_shelves/start",
+            json={"is_open": False, "count": 0},
+        )
+
+    assert refused.json()["detail"] == (
+        "The workflow 'open_shelves' cannot start, because these needs are empty: 'is_open'. "
+        "Give each a value in the call, then start the workflow again."
+    )
 
 
 async def test_a_start_that_leaves_out_a_required_input_with_a_default_takes_the_default(
@@ -3757,7 +3770,7 @@ async def test_the_home_page_lists_each_workflow_with_no_record_that_runs_on_dem
         ("size", "number", True),
         ("note", "text", False),
     ]
-    assert (brief["isMany"], brief["maxRows"], brief["value"]) == (False, 1, [])
+    assert (brief["isMany"], brief["maxRows"], brief["value"]) == (False, None, [])
     _, nested = read_card(cards["Nest shelves"])
     assert nested == {
         **nested,

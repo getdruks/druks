@@ -21,7 +21,7 @@ def test_discovery_registers_the_tables_and_capabilities():
     assert [workflow.__name__ for workflow in app.workflows.all()] == ["Summarize", "Survey"]
 
     prefixes = {router.prefix for router in app.routers()}
-    assert prefixes >= {"/notes", "/transcripts/{call_id}", "/note"}
+    assert prefixes >= {"/notes", "/note"}
 
 
 def test_discovery_registers_the_agent_hooks():

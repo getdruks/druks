@@ -12,6 +12,7 @@ Start with `README.md`, then read only the material relevant to the task:
 
 - Workflow lifecycle, state, replay, or recovery: `docs/concepts.md`
 - App contracts or the public author surface: `docs/writing-an-app.md`
+- App, Workflow, Step, Service, or Watcher files: `docs/manifest-files.md`
 - App pages, blocks, values, fields, actions, and liveness: `docs/druks-ui.md`
 - Configuration or environment variables: `docs/configuration.md`
 - Local install and operations: `docs/full-local.md`
@@ -109,6 +110,9 @@ For app-surface changes, inspect the proof app at
 - **Backend:** `backend/druks/` contains FastAPI, DBOS, SQLAlchemy 2.0,
   Pydantic v2, and bundled apps.
 - **Migrations:** `backend/druks/migrations/` contains platform Alembic migrations.
+- **Manifest files:** `backend/druks/manifests/` contains the check, the loader, and
+  the runtime of App, Workflow, Step, Service, and Watcher files. An installation
+  keeps its files in `<DRUKS_DATA_DIR>/manifests/`.
 - **Tests:** `backend/tests/` contains the pytest suite backed by real Postgres.
 - **Proof app:** `backend/tests/druks-field_notes/` contains the independently
   packaged proof app.

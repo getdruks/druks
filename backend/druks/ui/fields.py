@@ -134,7 +134,7 @@ Cell = Annotated[
 class RowsField(PageField):
     """A table of rows that the operator fills, one column for each of ``fields``. The
     shell sends a list of objects, each with the values of one row under the names of
-    its fields, and leaves out a cell that is empty. With ``is_many`` false the field
+    its fields, and sends an empty cell as null. With ``is_many`` false the field
     holds at most one row, and the shell sends that row as an object, or null when
     there is none. A row holds no rows, so a column is never a ``RowsField``."""
 

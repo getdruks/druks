@@ -717,12 +717,12 @@ async def test_next_keeps_the_answer_and_the_same_message_shows_the_next_questio
             channel="C1",
             message_ts=_MESSAGE_TS,
             outcome="",
-            shown="question:1",
+            question="question:1",
         )
     ]
     ambient_db_session().expunge_all()
     kept = await ambient_db_session().get(Notification, notification.id)
-    fields, actions = await kept.get_inputs(ambient_db_session(), shown="question:1")
+    fields, actions = await kept.get_inputs(ambient_db_session(), question="question:1")
     assert [(field["name"], field["value"]) for field in fields] == [("question:1", "")]
     assert [action["label"] for action in actions] == ["Back", "Continue", "Stop"]
 
@@ -740,10 +740,10 @@ async def test_back_shows_the_question_before_with_its_answer(tmp_path, druks_db
                 "/_external/slack/interactivity/", content=body, headers=_signed_headers(body)
             )
 
-    assert started.await_args.kwargs["shown"] == "question:0"
+    assert started.await_args.kwargs["question"] == "question:0"
     ambient_db_session().expunge_all()
     kept = await ambient_db_session().get(Notification, notification.id)
-    fields, actions = await kept.get_inputs(ambient_db_session(), shown="question:0")
+    fields, actions = await kept.get_inputs(ambient_db_session(), question="question:0")
     assert [(field["name"], field["value"]) for field in fields] == [("question:0", "Team")]
     assert [action["label"] for action in actions] == ["Next", "Stop"]
     assert (
