@@ -6,35 +6,14 @@ from druks.core.apis.linear import compute_delivery_key
 from druks.services import ServiceNotConnectedError
 from druks.webhooks import Webhook, verify_hmac_sha256
 
+from . import tickets
+
 _CONTENT_FIELDS = frozenset({"title", "description", "labelIds", "projectId"})
-_TICKET = [
-    "source",
-    "ticket_id",
-    "identifier",
-    "title",
-    "url",
-    "project_name",
-    "labels",
-    "team",
-    "actor_id",
-]
 
 
 class LinearEvents(Webhook):
     provider = "linear"
     category = "events"
-    events = {
-        "ticket.created": _TICKET,
-        "ticket.updated": _TICKET,
-        "ticket.transitioned": [
-            *_TICKET,
-            "status",
-            "assignee_id",
-            "assignee_email",
-            "assignee_name",
-        ],
-        "ticket.commented": [*_TICKET, "comment_id", "body", "parent_id"],
-    }
 
     async def request_is_authentic(self) -> bool:
         try:
@@ -72,56 +51,54 @@ class LinearEvents(Webhook):
         return "ticket_change"
 
     async def on_issue_created(self) -> Response:
-        await self.publish("ticket.created", payload=self._ticket())
+        await tickets.TicketCreated(**self._ticket()).publish()
         return _accepted()
 
     async def on_issue_updated(self) -> Response:
-        await self.publish("ticket.updated", payload=self._ticket())
+        await tickets.TicketUpdated(**self._ticket()).publish()
         return _accepted()
 
     async def on_state_transition(self) -> Response:
         issue = self.data["data"]
         # An unassigned issue has no assignee.
         assignee = issue.get("assignee") or {}
-        await self.publish(
-            "ticket.transitioned",
-            payload={
-                **self._ticket(),
-                "status": issue["state"]["name"],
-                "assignee_id": assignee.get("id"),
-                "assignee_email": assignee.get("email"),
-                "assignee_name": assignee.get("name"),
-            },
-        )
+        await tickets.TicketTransitioned(
+            **self._ticket(),
+            status=issue["state"]["name"],
+            assignee_id=assignee.get("id"),
+            assignee_email=assignee.get("email"),
+            assignee_name=assignee.get("name"),
+        ).publish()
         return _accepted()
 
     async def on_comment_created(self) -> Response:
         comment = self.data["data"]
         # A comment on a project or a document belongs to no ticket.
         if issue := comment.get("issue"):
-            await self.publish(
-                "ticket.commented",
-                payload={
-                    "source": "linear",
-                    "ticket_id": issue["id"],
-                    "identifier": issue["identifier"],
-                    "title": issue["title"],
-                    "url": issue["url"],
-                    # A comment's issue carries neither its project nor its labels.
-                    "project_name": None,
-                    "labels": None,
-                    "team": issue["teamId"],
-                    "actor_id": self.get_actor_id(),
-                    "comment_id": comment["id"],
-                    "body": comment["body"],
-                    # Top-level comments have no parent.
-                    "parent_id": comment.get("parentId"),
-                },
-            )
+            await tickets.TicketCommented(
+                source="linear",
+                ticket_id=issue["id"],
+                identifier=issue["identifier"],
+                title=issue["title"],
+                url=issue["url"],
+                # A comment's issue carries neither its project nor its labels.
+                project_name=None,
+                labels=None,
+                team=issue["teamId"],
+                actor_id=self.get_actor_id(),
+                comment_id=comment["id"],
+                body=comment["body"],
+                # The event of a Linear comment names its writer by actor_id only.
+                author=None,
+                author_is_bot=None,
+                author_can_write=None,
+                # Top-level comments have no parent.
+                parent_id=comment.get("parentId"),
+            ).publish()
         return _accepted()
 
     def _ticket(self) -> dict:
-        """The keys every ``ticket.*`` event carries, for the issue in this delivery."""
+        """The fields of each ticket event, for the issue in this delivery."""
         issue = self.data["data"]
         # An issue outside a project has no project.
         project = issue.get("project") or {}

@@ -70,7 +70,7 @@ from druks.notifications.models import Notification
 from druks.notifications.services import get_rendered_ask, validate_in_app_answer
 from druks.registry import (
     app_registry,
-    event_fields,
+    event_registry,
     get_instruction,
     get_workflow,
     service_registry,
@@ -85,12 +85,13 @@ from druks.secrets.models import VaultSecret
 from druks.services import Service, auth
 from druks.services.oauth import OauthClient
 from druks.settings import Settings, configure_settings, get_settings
+from druks.signals import publish
 from druks.skills.datastructures import InstalledSkill
 from druks.skills.models import Skill, SkillCollection
 from druks.teams.models import Team
 from druks.testing import asgi_client, init_db, worker_name
 from druks.user_settings.models import SettingsOverride
-from druks.webhooks import Webhook
+from druks.webhooks import Webhook, WebhookEvent
 from druks.webhooks.router import router as webhooks_router
 from druks.workflows import Workflow, _fail_replay, _make_step
 from fastapi import FastAPI
@@ -1043,29 +1044,55 @@ async def runtime(tmp_path_factory):
     shutil.copy(Path(__file__).parent / "vendor-review.yaml", data_dir / "manifests")
     shutil.copy(Path(__file__).parent / "resend.yaml", data_dir / "manifests")
     webhooks = dict(webhook_registry._items)
-    declared = {name: set(fields) for name, fields in event_fields.items()}
+    declared = dict(event_registry)
+
+    # The events of the files. Their fields take any value, so a test can send a value
+    # that a field of a record does not fit.
+    class SitePushed(WebhookEvent):
+        name = "site.pushed"
+        repo: object
+        to_default_branch: object
+        paths: object
+        branch: object
+
+    class SiteForked(WebhookEvent):
+        name = "site.forked"
+        repo: object
+        is_fork: object
+        author_is_bot: object
+        author_can_write: object
+
+    class IssueSaved(WebhookEvent):
+        name = "issue.saved"
+        url: object
+        title: object
+        brief: object
+        labels: object
+        due: object
+        count: object
+        closed: object
+        board: object
+        notes: object
+        seen: object
+
+    class IssueFiled(WebhookEvent):
+        name = "issue.filed"
+        url: object
+        kind: object
+        board: object
+        brief: object
+        is_fork: object
+        author_is_bot: object
+        author_can_write: object
 
     class Pushes(Webhook):
         """Publishes the event ``event`` of the body with its ``facts``, as the GitHub user
-        ``person``, and then raises the error ``fail`` of the body, if any. The check of the
-        files reads its events."""
+        ``person``, and then raises the error ``fail`` of the body, if any. It publishes the
+        facts as they are, so a delivery can lack a field, as the event of a Watcher file
+        can."""
 
         provider = "github"
         category = "file-pushes"
-        events = {
-            "site.pushed": ["repo", "to_default_branch", "paths", "branch"],
-            "site.forked": ["repo", "is_fork", "author_is_bot", "author_can_write"],
-            "issue.saved": ["url", "title", "brief"],
-            "issue.filed": [
-                "url",
-                "kind",
-                "board",
-                "brief",
-                "is_fork",
-                "author_is_bot",
-                "author_can_write",
-            ],
-        }
 
         async def request_is_authentic(self):
             return True
@@ -1080,30 +1107,15 @@ async def runtime(tmp_path_factory):
             return self.data["person"]
 
         async def on_push(self):
-            await self.publish(self.data["event"], **self.data["facts"])
+            await publish(self.data["event"], **self.data["facts"])
             if fail := self.data.get("fail"):
                 raise {"error": RuntimeError("down"), "refused": PermissionDenied("refused")}[fail]
             return JSONResponse({"ok": True})
 
     class Edits(Pushes):
-        """Publishes each field of an issue. ``Pushes`` publishes a few of them, so a
-        delivery of ``Pushes`` lacks the others."""
+        """Publishes each field of an issue."""
 
         path = "github/issue-edits/"
-        events = {
-            "issue.saved": [
-                "url",
-                "title",
-                "brief",
-                "labels",
-                "due",
-                "count",
-                "closed",
-                "board",
-                "notes",
-                "seen",
-            ]
-        }
 
     class Mailhost(Service):
         """A service that people sign in to, and whose host takes their sign-in."""
@@ -1207,8 +1219,8 @@ async def runtime(tmp_path_factory):
         await engine.dispose()
         configure_settings(original_settings)
         webhook_registry._items = webhooks
-        event_fields.clear()
-        event_fields.update(declared)
+        event_registry.clear()
+        event_registry.update(declared)
         app_registry._items.clear()
         app_registry._items.update(apps)
         service_registry._items.clear()
@@ -4486,7 +4498,8 @@ def push(repo, *, to_default_branch=True, branch="main", paths=("index.html",)):
     return {
         "repo": repo,
         "to_default_branch": to_default_branch,
-        "payload": {"paths": list(paths), "branch": branch},
+        "paths": list(paths),
+        "branch": branch,
     }
 
 
@@ -4634,7 +4647,7 @@ async def test_an_empty_need_a_value_that_does_not_fit_and_a_refused_account_are
         await session.execute(update(sites).where(sites.c.id == site.id).values(note="ready"))
         await session.commit()
     not_fitting = await deliver(
-        "site.pushed", **push("acme/skips") | {"payload": {"paths": "index.html", "branch": "main"}}
+        "site.pushed", **push("acme/skips") | {"paths": "index.html", "branch": "main"}
     )
 
     async def exists_for_app(cls, session, app):
@@ -4852,7 +4865,7 @@ async def test_a_new_key_adds_the_row_and_starts_each_add_workflow_and_then_the_
     url = "https://issues/new"
 
     delivered = await deliver(
-        "issue.saved", person="bo-gh", url=url, title="Crash", payload={"brief": "Look at it"}
+        "issue.saved", person="bo-gh", url=url, title="Crash", brief="Look at it"
     )
 
     assert delivered.status_code == 200
@@ -4911,7 +4924,7 @@ async def test_a_name_that_the_delivery_lacks_keeps_its_field_and_an_empty_value
     }
     await deliver("issue.saved", **edit(url, **full))
 
-    # ``Pushes`` gives no labels, count, closed or due.
+    # This delivery gives no labels, count, closed or due.
     await deliver("issue.saved", url=url, title="", brief="b")
     kept = await get_saved(runtime, get_issue_model(), url)
     await deliver(

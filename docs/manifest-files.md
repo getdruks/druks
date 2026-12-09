@@ -120,9 +120,9 @@ services of the apps that the installation enables and the Service files.
   it.
 - The `watches` of a Watcher is a service that people sign in to, or a service
   with a host and a pasted secret, such as a Service file.
-- The `emits.name` of a Watcher is no event that a webhook of Druks declares,
+- The `emits.name` of a Watcher is no event that a webhook of Druks publishes,
   and no event of another Watcher file. Each name in `emits.fields` is a slug,
-  and none is `payload` or `sign_in`.
+  and none is `sign_in`.
 - Only a workflow on a record whose key is typed with the watched service takes
   the event of a Watcher on a service that people sign in to. The check refuses
   `saves` on that event, and `onEvent` on it in a workflow with another record,
@@ -215,12 +215,14 @@ services of the apps that the installation enables and the Service files.
   name that record are a circle, because each one starts the other. The check
   does not see a start through `onEvent`.
 - Each `onEvent`, on a workflow or in the `saves` of a record, names an event
-  that exists. An event is one that a webhook of Druks declares in `events`, or
-  the `emits` of a Watcher file of the installation. A file follows a workflow
+  that exists. An event is one that a webhook of Druks declares as a
+  `WebhookEvent` class, or the `emits` of a Watcher file of the installation. A file follows a workflow
   with `onWorkflowFinished`, not with an event.
   `druks check manifest` loads the apps that the installation enables, as the
   start does, so it knows the events of their webhooks.
-  Each filter names a field of its event. On a workflow with a record, and in
+  Each filter names a field of its event, and its value fits the type of that
+  field: `merged: "yes"` does not fit a field that is true or false. A field of
+  the event of a Watcher file takes any value. On a workflow with a record, and in
   the `saves` of a record, the event has a field with the name of the `key`
   field of the record.
 - A workflow, or the `saves` of a record, has no filter that asks for an event
@@ -1660,11 +1662,10 @@ The key of the row is the value of the event with the name of the key field.
 When a row has that key, Druks updates it. Else Druks adds the row. Two
 deliveries with the same new key make one row: the second one updates it.
 
-Each field with the name of a field of the event takes the value of the event,
-read at the top of the event, and else in its `payload`. A field with another
-name keeps its value: above, an event never touches `stage`. A name that the
-delivery does not have is left out, because two webhooks can declare one event
-with other fields. A value that the delivery has is written, also null, an
+Each field with the name of a field of the event takes the value of the event.
+A field with another name keeps its value: above, an event never touches
+`stage`. A name that the delivery does not have is left out, because the script of
+a Watcher file can leave out a field of its event. A value that the delivery has is written, also null, an
 empty text and an empty list, so an event can empty a field. A link field takes
 the key of the linked row, as the add does. A `many` field that lists a record
 takes nothing from an event. Druks reads each value as the type of its field
@@ -1729,10 +1730,9 @@ Know these things when you write `saves`:
 
 When a webhook of Druks publishes an event, Druks starts each workflow of each
 enabled App file and each Workflow file that names the event in `onEvent`. The
-events are those that a webhook declares in `events`;
-[GitHub facts](writing-an-app.md#github-facts) and [Tracker events](writing-an-app.md#tracker-events) list them. A filter is an equality match: Druks reads
-the value of the name at the top of the event, and else in its `payload`. The
-workflow starts only when each filter equals its value. An event with no filter
+events are those that a webhook declares as a `WebhookEvent` class;
+[GitHub facts](writing-an-app.md#github-facts) and [Tracker events](writing-an-app.md#tracker-events) list them. A filter is an equality match on the value of
+a field of the event. The workflow starts only when each filter equals its value. An event with no filter
 (`{}`) always matches.
 
 ```yaml

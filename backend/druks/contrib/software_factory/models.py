@@ -21,9 +21,9 @@ from druks.contrib.software_factory.schemas import ProjectRepoSummary, WorkItemS
 from druks.contrib.software_factory.ticketing.enums import TicketStatus
 from druks.core.apis.exceptions import GitHubAppNotInstalledError
 from druks.core.services import Github
+from druks.core.webhooks.tickets import TicketTransitioned
 from druks.db import StoredSubject, atomic, db_session
 from druks.models import Base
-from druks.signals import publish
 from druks.workflows import FatalError
 
 logger = logging.getLogger(__name__)
@@ -656,10 +656,10 @@ class Ticket(Base):
                 await self._emit_transitioned()
 
     async def _emit_transitioned(self) -> None:
-        await publish("ticket.transitioned", payload=await self.to_tracker_ticket())
+        await TicketTransitioned(**await self.to_tracker_ticket(), team=None).publish()
 
     async def to_tracker_ticket(self) -> dict:
-        """The ticket in the shape of a ``ticket.transitioned`` payload."""
+        """The ticket in the shape of a ``ticket.transitioned`` event, with no team."""
         assignee = await Account.get_or_none(id=self.assignee_id) if self.assignee_id else None
         return {
             "source": "druks",

@@ -1403,15 +1403,6 @@ async def list_finish_starts(self: Workflow, held: dict) -> list[dict]:
     return listed
 
 
-def read_event_value(published: dict, name: str, missing=None):
-    """The value of ``name`` in an event: at its top, and else in its ``payload``. A
-    delivery of an event that two webhooks declare can lack a name: then give
-    ``missing``."""
-    if name in published:
-        return published[name]
-    return published.get("payload", {}).get(name, missing)
-
-
 def is_empty(value) -> bool:
     # False and 0 are values.
     # ast-grep-ignore: rule-2
@@ -1433,7 +1424,7 @@ async def start_on_event(name: str, /, **published) -> None:
     start only when it commits. A watcher publishes in the body of its run. There the
     rows are one checkpoint, as ``run_recorded`` says, and DBOS records each start as a
     child of the run, so a replay saves no row and starts no run again."""
-    if any(read_event_value(published, field) is value for field, value in DROPPED_EVENTS.items()):
+    if any(published.get(field) is value for field, value in DROPPED_EVENTS.items()):
         return
     listed = await run_recorded(
         f"{name}.rows", lambda session: take_event(session, name, published)
@@ -1461,9 +1452,7 @@ async def take_event(session: AsyncSession, name: str, published: dict) -> list[
                 if not record.saves or name not in record.saves.on_event:
                     continue
                 filters = record.saves.on_event[name]
-                if any(
-                    read_event_value(published, field) != value for field, value in filters.items()
-                ):
+                if any(published.get(field) != value for field, value in filters.items()):
                     continue
                 listed += await save_row(session, app, record, name, published)
     for listener in registry.iter_workflows():
@@ -1471,7 +1460,7 @@ async def take_event(session: AsyncSession, name: str, published: dict) -> list[
         if not manifest or name not in manifest.runs.on_event:
             continue
         filters = manifest.runs.on_event[name]
-        if any(read_event_value(published, field) != value for field, value in filters.items()):
+        if any(published.get(field) != value for field, value in filters.items()):
             continue
         rows = [None]
         if manifest.record:
@@ -1480,7 +1469,7 @@ async def take_event(session: AsyncSession, name: str, published: dict) -> list[
             # Only the event of a watcher names a sign-in, so only it reaches a row
             # that holds one.
             is_sign_in = schemas.holds_a_sign_in(record, listener.records)
-            value = read_event_value(published, "sign_in" if is_sign_in else key.name)
+            value = published.get("sign_in" if is_sign_in else key.name)
             if is_empty(value):
                 continue
             try:
@@ -1521,8 +1510,7 @@ async def get_event_start(
     given = {
         entry.name: found
         for entry in manifest.inputs
-        if entry.name not in fields
-        and not is_empty(found := read_event_value(published, entry.name))
+        if entry.name not in fields and not is_empty(found := published.get(entry.name))
     }
     start = get_listed_start(
         listener, row, inputs=given, account_id=None, waits_its_turn=waits_its_turn
@@ -1554,13 +1542,12 @@ async def save_row(
     saved = [
         field
         for field in record.fields
-        if field.name in registry.event_fields[name] and not (field.many and field.type in records)
+        if field.name in registry.event_registry[name].model_fields
+        and not (field.many and field.type in records)
     ]
     # No JSON value is Ellipsis, so it marks a name that the delivery lacks.
     given = {
-        field.name: found
-        for field in saved
-        if (found := read_event_value(published, field.name, missing=...)) is not ...
+        field.name: found for field in saved if (found := published.get(field.name, ...)) is not ...
     }
     if is_empty(given.get(key.name)):
         logger.info("The event %s saved no %s: its key '%s' is empty.", name, record.name, key.name)

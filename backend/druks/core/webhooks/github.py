@@ -7,33 +7,113 @@ from fastapi.responses import JSONResponse, Response
 from druks.apps.fetcher import evict_files, evict_repo
 from druks.core.services import Github
 from druks.services.exceptions import ServiceNotConnectedError
-from druks.webhooks import Webhook, verify_hmac_sha256
+from druks.webhooks import Webhook, WebhookEvent, verify_hmac_sha256
+
+from . import tickets
 
 _REVIEW_ACTION = {"APPROVED": "approve", "CHANGES_REQUESTED": "request_changes"}
-_TICKET = [
-    "source",
-    "ticket_id",
-    "identifier",
-    "title",
-    "url",
-    "project_name",
-    "labels",
-    "actor_id",
-]
-_COMMENT = ["comment_id", "body", "author", "author_is_bot", "author_can_write"]
-_PULL_REQUEST = [
-    "repo",
-    "pr_number",
-    "branch",
-    "is_fork",
-    "base_branch",
-    "head_sha",
-    "title",
-    "body",
-    "draft",
-    "author",
-    "author_can_write",
-]
+
+
+class PullRequestEvent(WebhookEvent):
+    """The fields of each change to a pull request."""
+
+    repo: str
+    pr_number: int
+    branch: str
+    is_fork: bool
+    base_branch: str
+    head_sha: str
+    title: str
+    body: str
+    draft: bool
+    author: str
+    author_can_write: bool
+
+
+class PullRequestOpened(PullRequestEvent):
+    name = "pr.opened"
+
+
+class PullRequestSynchronized(PullRequestEvent):
+    name = "pr.synchronized"
+
+
+class PullRequestEdited(PullRequestEvent):
+    name = "pr.edited"
+
+
+class PullRequestReadyForReview(PullRequestEvent):
+    name = "pr.ready_for_review"
+
+
+class PullRequestReviewSubmitted(WebhookEvent):
+    name = "pr.review_submitted"
+    repo: str
+    pr_number: int
+    branch: str
+    action: str
+    reviewer: str
+    author_can_write: bool
+    body: str
+    is_latest_commit: bool
+
+
+class PullRequestCommented(WebhookEvent):
+    name = "pr.commented"
+    repo: str
+    pr_number: int
+    comment_id: int
+    body: str
+    author: str
+    author_is_bot: bool
+    author_can_write: bool
+    actor_id: str
+    review_thread_id: int | None
+
+
+class PullRequestClosed(WebhookEvent):
+    name = "pr.closed"
+    repo: str
+    pr_number: int
+    branch: str
+    merged: bool
+    resolved_at: datetime | None
+
+
+class IssueLabeled(WebhookEvent):
+    name = "issue.labeled"
+    repo: str
+    number: int
+    issue_id: int
+    label: str
+    actor_id: int
+    title: str
+    url: str
+    assignee: str | None
+    assignee_id: int | None
+
+
+class CommitCheckSuiteCompleted(WebhookEvent):
+    name = "commit.check_suite_completed"
+    repo: str
+    head_sha: str
+    branches: list[str]
+
+
+class CommitStatusUpdated(WebhookEvent):
+    name = "commit.status_updated"
+    repo: str
+    head_sha: str
+    branches: list[str]
+    state: str
+    is_pending: bool
+
+
+class RepoPushed(WebhookEvent):
+    name = "repo.pushed"
+    repo: str
+    to_default_branch: bool
+    paths: list[str]
 
 
 class GitHubEvents(Webhook):
@@ -42,42 +122,6 @@ class GitHubEvents(Webhook):
 
     provider = "github"
     category = "events"
-    events = {
-        "pr.review_submitted": [
-            "repo",
-            "pr_number",
-            "branch",
-            "action",
-            "reviewer",
-            "author_can_write",
-            "body",
-            "is_latest_commit",
-        ],
-        "pr.commented": ["repo", "pr_number", *_COMMENT, "actor_id", "review_thread_id"],
-        "pr.opened": _PULL_REQUEST,
-        "pr.synchronized": _PULL_REQUEST,
-        "pr.edited": _PULL_REQUEST,
-        "pr.ready_for_review": _PULL_REQUEST,
-        "pr.closed": ["repo", "pr_number", "branch", "merged", "resolved_at"],
-        "ticket.created": _TICKET,
-        "ticket.updated": _TICKET,
-        "ticket.commented": [*_TICKET, *_COMMENT],
-        "issue.labeled": [
-            "repo",
-            "number",
-            "issue_id",
-            "label",
-            "actor_id",
-            "title",
-            "url",
-            "assignee",
-            "assignee_id",
-        ],
-        "commit.check_suite_completed": ["repo", "head_sha", "branches"],
-        "commit.status_updated": ["repo", "head_sha", "branches", "state", "is_pending"],
-        "repo.pushed": ["repo", "to_default_branch", "paths"],
-    }
-
     SIGNATURE_HEADER: ClassVar[str] = "x-hub-signature-256"
     EVENT_HEADER: ClassVar[str] = "x-github-event"
     DELIVERY_HEADER: ClassVar[str] = "x-github-delivery"
@@ -122,19 +166,16 @@ class GitHubEvents(Webhook):
         review, pull_request = self.data["review"], self.data["pull_request"]
         action = _REVIEW_ACTION.get(review["state"].upper())
         if sender["type"] == "User" and action:
-            await self.publish(
-                "pr.review_submitted",
+            await PullRequestReviewSubmitted(
                 repo=_repo_name(self.data),
                 pr_number=pull_request["number"],
-                payload={
-                    "branch": pull_request["head"]["ref"],
-                    "action": action,
-                    "reviewer": sender["login"],
-                    "author_can_write": await self._can_write(sender, review["author_association"]),
-                    "body": review["body"] or "",  # body is nullable on an approve
-                    "is_latest_commit": review["commit_id"] == pull_request["head"]["sha"],
-                },
-            )
+                branch=pull_request["head"]["ref"],
+                action=action,
+                reviewer=sender["login"],
+                author_can_write=await self._can_write(sender, review["author_association"]),
+                body=review["body"] or "",  # body is nullable on an approve
+                is_latest_commit=review["commit_id"] == pull_request["head"]["sha"],
+            ).publish()
         return _accepted()
 
     async def on_issue_comment_created(self) -> Response:
@@ -143,9 +184,9 @@ class GitHubEvents(Webhook):
         if "pull_request" in issue:
             await self._publish_pull_request_comment(issue["number"])
         else:
-            await self.publish(
-                "ticket.commented", payload={**self._ticket(issue), **await self._comment()}
-            )
+            await tickets.TicketCommented(
+                **self._ticket(issue), **await self._comment(), parent_id=None
+            ).publish()
         return _accepted()
 
     async def on_pull_request_review_comment_created(self) -> Response:
@@ -161,19 +202,16 @@ class GitHubEvents(Webhook):
     ) -> None:
         """Publish a comment on a pull request. An inline comment names the review comment
         GitHub takes replies under."""
-        await self.publish(
-            "pr.commented",
+        await PullRequestCommented(
             repo=_repo_name(self.data),
             pr_number=pr_number,
-            payload={
-                **await self._comment(),
-                "actor_id": str(self.data["sender"]["id"]),
-                "review_thread_id": review_thread_id,
-            },
-        )
+            **await self._comment(),
+            actor_id=str(self.data["sender"]["id"]),
+            review_thread_id=review_thread_id,
+        ).publish()
 
     async def _comment(self) -> dict[str, Any]:
-        """The keys every comment event carries, for the comment in this delivery."""
+        """The fields of each comment event, for the comment in this delivery."""
         sender, comment = self.data["sender"], self.data["comment"]
         return {
             "comment_id": comment["id"],
@@ -202,40 +240,37 @@ class GitHubEvents(Webhook):
         own_bot = f"{(await Github.get()).identity['slug']}[bot]"
         if sender["type"] == "User" or sender["login"] == own_bot:
             assignee = issue.get("assignee") or {}
-            await self.publish(
-                "issue.labeled",
+            await IssueLabeled(
                 repo=_repo_name(self.data),
                 number=issue["number"],
-                payload={
-                    "issue_id": issue["id"],
-                    "label": self.data["label"]["name"],
-                    "actor_id": sender["id"],
-                    "title": issue["title"],
-                    "url": issue["html_url"],
-                    "assignee": assignee.get("login"),
-                    "assignee_id": assignee.get("id"),
-                },
-            )
+                issue_id=issue["id"],
+                label=self.data["label"]["name"],
+                actor_id=sender["id"],
+                title=issue["title"],
+                url=issue["html_url"],
+                assignee=assignee.get("login"),
+                assignee_id=assignee.get("id"),
+            ).publish()
         return _accepted()
 
     async def on_issues_opened(self) -> Response:
-        return await self._publish_ticket("ticket.created")
+        return await self._publish_ticket(tickets.TicketCreated)
 
     async def on_issues_edited(self) -> Response:
-        return await self._publish_ticket("ticket.updated")
+        return await self._publish_ticket(tickets.TicketUpdated)
 
     async def on_issues_reopened(self) -> Response:
-        return await self._publish_ticket("ticket.updated")
+        return await self._publish_ticket(tickets.TicketUpdated)
 
-    async def _publish_ticket(self, fact: str) -> Response:
+    async def _publish_ticket(self, event: type[tickets.TicketEvent]) -> Response:
         """Publish a change to an issue. GitHub sends a pull request's own changes as
         ``pull_request`` events, so these are issues only."""
         issue = self.data["issue"]
-        await self.publish(fact, payload=self._ticket(issue))
+        await event(**self._ticket(issue)).publish()
         return _accepted()
 
     def _ticket(self, issue: dict[str, Any]) -> dict[str, Any]:
-        """The keys every ``ticket.*`` event carries, for one issue."""
+        """The fields of each ticket event, for one issue."""
         repo = _repo_name(self.data)
         return {
             "source": "github",
@@ -248,45 +283,43 @@ class GitHubEvents(Webhook):
             # The issue's repo is where it belongs, as ``ticket.transitioned`` has it.
             "project_name": repo,
             "labels": [label["name"] for label in issue["labels"]],
+            "team": None,
             "actor_id": str(self.data["sender"]["id"]),
         }
 
     async def on_pull_request_opened(self) -> Response:
-        return await self._publish_pull_request("pr.opened")
+        return await self._publish_pull_request(PullRequestOpened)
 
     async def on_pull_request_synchronize(self) -> Response:
-        return await self._publish_pull_request("pr.synchronized")
+        return await self._publish_pull_request(PullRequestSynchronized)
 
     async def on_pull_request_edited(self) -> Response:
-        return await self._publish_pull_request("pr.edited")
+        return await self._publish_pull_request(PullRequestEdited)
 
     async def on_pull_request_ready_for_review(self) -> Response:
-        return await self._publish_pull_request("pr.ready_for_review")
+        return await self._publish_pull_request(PullRequestReadyForReview)
 
-    async def _publish_pull_request(self, fact: str) -> Response:
+    async def _publish_pull_request(self, event: type[PullRequestEvent]) -> Response:
         pull_request = self.data["pull_request"]
         repo = _repo_name(self.data)
         head_repo = pull_request["head"]["repo"]
         # GitHub nulls the head repo after the fork is deleted.
         is_fork = not head_repo or head_repo["full_name"] != repo
-        await self.publish(
-            fact,
+        await event(
             repo=repo,
             pr_number=pull_request["number"],
-            payload={
-                "branch": pull_request["head"]["ref"],
-                "is_fork": is_fork,
-                "base_branch": pull_request["base"]["ref"],
-                "head_sha": pull_request["head"]["sha"],
-                "title": pull_request["title"],
-                "body": pull_request["body"] or "",
-                "draft": pull_request["draft"],
-                "author": pull_request["user"]["login"],
-                "author_can_write": await self._can_write(
-                    pull_request["user"], pull_request["author_association"]
-                ),
-            },
-        )
+            branch=pull_request["head"]["ref"],
+            is_fork=is_fork,
+            base_branch=pull_request["base"]["ref"],
+            head_sha=pull_request["head"]["sha"],
+            title=pull_request["title"],
+            body=pull_request["body"] or "",
+            draft=pull_request["draft"],
+            author=pull_request["user"]["login"],
+            author_can_write=await self._can_write(
+                pull_request["user"], pull_request["author_association"]
+            ),
+        ).publish()
         return _accepted()
 
     async def on_pull_request_closed(self) -> Response:
@@ -296,44 +329,34 @@ class GitHubEvents(Webhook):
         # sorts where it happened. A payload missing it leaves receipt time.
         announced = pull_request["merged_at"] if merged else pull_request["closed_at"]
         resolved_at = datetime.fromisoformat(announced) if announced else datetime.now(UTC)
-        await self.publish(
-            "pr.closed",
+        await PullRequestClosed(
             repo=_repo_name(self.data),
             pr_number=pull_request["number"],
-            payload={
-                "branch": pull_request["head"]["ref"],
-                "merged": merged,
-                "resolved_at": resolved_at,
-            },
-        )
+            branch=pull_request["head"]["ref"],
+            merged=merged,
+            resolved_at=resolved_at,
+        ).publish()
         return _accepted()
 
     async def on_check_suite_completed(self) -> Response:
         check_suite = self.data["check_suite"]
         # A suite on a fork's commit or a tag has no head branch.
         branch = check_suite["head_branch"]
-        return await self._publish_commit(
-            "commit.check_suite_completed", check_suite["head_sha"], [branch] if branch else []
-        )
+        await CommitCheckSuiteCompleted(
+            repo=_repo_name(self.data),
+            head_sha=check_suite["head_sha"],
+            branches=[branch] if branch else [],
+        ).publish()
+        return _accepted()
 
     async def on_status(self) -> Response:
-        return await self._publish_commit(
-            "commit.status_updated",
-            self.data["sha"],
-            [branch["name"] for branch in self.data["branches"]],
+        await CommitStatusUpdated(
+            repo=_repo_name(self.data),
+            head_sha=self.data["sha"],
+            branches=[branch["name"] for branch in self.data["branches"]],
             state=self.data["state"],
             is_pending=self.data["state"] == "pending",
-        )
-
-    async def _publish_commit(
-        self, fact: str, head_sha: str, branches: list[str], **facts: Any
-    ) -> Response:
-        """Publish a change to the checks of one commit, with the branches it heads."""
-        await self.publish(
-            fact,
-            repo=_repo_name(self.data),
-            payload={"head_sha": head_sha, "branches": branches, **facts},
-        )
+        ).publish()
         return _accepted()
 
     async def on_push(self) -> Response:
@@ -356,9 +379,7 @@ class GitHubEvents(Webhook):
             else:
                 evict_files(repo=repo, paths=paths)
         # Normalized facts only — which paths matter is each subscriber's call.
-        await self.publish(
-            "repo.pushed", repo=repo, to_default_branch=to_default_branch, paths=paths
-        )
+        await RepoPushed(repo=repo, to_default_branch=to_default_branch, paths=paths).publish()
         return _accepted()
 
 

@@ -46,7 +46,7 @@ from druks.notifications.services import (
 from druks.secrets.models import VaultSecret
 from druks.services.exceptions import ServiceNotConnectedError
 from druks.settings import get_settings
-from druks.webhooks import Webhook
+from druks.webhooks import Webhook, WebhookEvent
 
 # Slack signs v0:{ts}:{body}. A timestamp outside the window is a replayed capture.
 _TIMESTAMP_TOLERANCE_SECONDS = 300
@@ -490,12 +490,21 @@ async def explain_reason(channel: str, *, user: str, reason: str, thread_ts: str
         )
 
 
+class SlackMessage(WebhookEvent):
+    name = "slack.message"
+    message: dict
+
+
+class SlackBotJoined(WebhookEvent):
+    name = "slack.bot_joined"
+    room: str
+
+
 class SlackEvents(SlackWebhook):
     """Publishes each person's message, another bot's tag in a room, and the bot's join
     to a room, as facts. It does not handle conversations."""
 
     category = "events"
-    events = {"slack.message": ["message"], "slack.bot_joined": ["room"]}
 
     def get_delivery_key(self) -> str | None:
         if self.data["type"] == "event_callback":
@@ -531,7 +540,7 @@ class SlackEvents(SlackWebhook):
             and event.get("user_team", self.data["team_id"]) == self.data["team_id"]
         )
         if is_fact:
-            await self.publish("slack.message", message=event)
+            await SlackMessage(message=event).publish()
         elif event["type"] == "member_joined_channel" and event["user"] == bot_user_id:
-            await self.publish("slack.bot_joined", room=event["channel"])
+            await SlackBotJoined(room=event["channel"]).publish()
         return JSONResponse({"accepted": True})

@@ -37,7 +37,7 @@ from druks.notifications.models import Notification
 from druks.notifications.services import get_run_card, validate_in_app_answer
 from druks.registry import (
     app_registry,
-    event_fields,
+    event_registry,
     get_app,
     get_instruction,
     get_workflow,
@@ -165,7 +165,7 @@ def test_druks_toml_turns_off_an_app_file_and_the_check_still_reads_it(
 
 @pytest.fixture
 def pinger(tmp_path, monkeypatch):
-    """An installed Python app whose webhook declares the event ``pinger.pinged``."""
+    """An installed Python app whose webhook publishes the event ``pinger.pinged``."""
     package = tmp_path / "druks_pinger"
     package.mkdir()
     (package / "__init__.py").write_text("")
@@ -180,24 +180,28 @@ def pinger(tmp_path, monkeypatch):
     )
     (package / "webhooks.py").write_text(
         textwrap.dedent("""
-            from druks.webhooks import Webhook
+            from druks.webhooks import Webhook, WebhookEvent
+
+
+            class Pinged(WebhookEvent):
+                name = "pinger.pinged"
+                host: str
 
 
             class Pings(Webhook):
                 provider = "pinger"
                 category = "pings"
-                events = {"pinger.pinged": ["host"]}
         """)
     )
     monkeypatch.syspath_prepend(str(tmp_path))
     entry = EntryPoint(name="pinger", value="druks_pinger.app:Pinger", group="druks.apps")
     monkeypatch.setattr(loader, "entry_points", lambda *, group: [entry])
     webhooks = dict(webhook_registry._items)
-    declared = {name: set(fields) for name, fields in event_fields.items()}
+    declared = dict(event_registry)
     yield
     webhook_registry._items = webhooks
-    event_fields.clear()
-    event_fields.update(declared)
+    event_registry.clear()
+    event_registry.update(declared)
     for name in [name for name in sys.modules if name.startswith("druks_pinger")]:
         del sys.modules[name]
 

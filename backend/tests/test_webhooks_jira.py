@@ -108,7 +108,7 @@ async def test_emits_normalized_ticket_transition(tmp_path, druks_db, monkeypatc
     ).on_issue_event()
 
     assert captured["event"] == "ticket.transitioned"
-    payload = captured["payload"]
+    payload = captured
     assert payload["source"] == "jira"
     assert payload["ticket_id"] == "10042"
     assert payload["identifier"] == "IT-9"

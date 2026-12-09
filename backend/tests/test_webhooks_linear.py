@@ -46,7 +46,7 @@ def _capture(monkeypatch):
     events = []
 
     async def _emit(event_type, **kwargs):
-        events.append((event_type, kwargs["payload"]))
+        events.append((event_type, kwargs))
 
     monkeypatch.setattr("druks.signals.publish", _emit)
     return events
@@ -225,6 +225,9 @@ async def test_a_comment_publishes_ticket_commented(tmp_path, monkeypatch):
                 "actor_id": "user-3",
                 "comment_id": "comment-1",
                 "body": "Hi",
+                "author": None,
+                "author_is_bot": None,
+                "author_can_write": None,
                 "parent_id": None,
             },
         )

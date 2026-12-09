@@ -121,7 +121,7 @@ async def test_the_tracker_funnel_swallows_the_missing_identity(druks_db, monkey
 
     await publish(
         "ticket.transitioned",
-        payload=_ticket(item, source=settings.tracker, status=settings.trigger_status),
+        **_ticket(item, source=settings.tracker, status=settings.trigger_status),
     )
 
     assert not started
@@ -294,7 +294,7 @@ async def test_a_done_ticket_starts_each_ticket_it_blocks_at_the_trigger_status(
 
     await publish(
         "ticket.transitioned",
-        payload=_ticket(ready_item, identifier="ACME-22", status=settings.done_status),
+        **_ticket(ready_item, identifier="ACME-22", status=settings.done_status),
     )
 
     assert started == ["ACME-23"]
@@ -316,7 +316,7 @@ async def test_a_done_ticket_leaves_a_ticket_with_another_open_blocker(
 
     await publish(
         "ticket.transitioned",
-        payload=_ticket(item, identifier="ACME-25", status=settings.done_status),
+        **_ticket(item, identifier="ACME-25", status=settings.done_status),
     )
 
     assert started == []
@@ -336,7 +336,7 @@ async def test_a_blocker_at_another_status_starts_nothing(druks_db, monkeypatch,
 
     await publish(
         "ticket.transitioned",
-        payload=_ticket(item, identifier="ACME-28", status=settings.in_review_status),
+        **_ticket(item, identifier="ACME-28", status=settings.in_review_status),
     )
 
     assert started == []
@@ -524,12 +524,14 @@ async def test_a_blockers_pr_starts_the_tickets_it_blocks_when_it_leaves_draft_n
         "pr.opened",
         repo="o/r",
         pr_number=53,
-        payload={"branch": "agent/ACME-51", "base_branch": "main", "is_fork": False},
+        branch="agent/ACME-51",
+        base_branch="main",
+        is_fork=False,
     )
 
     assert started == []
 
-    await publish("pr.ready_for_review", repo="o/r", pr_number=53, payload={"is_fork": False})
+    await publish("pr.ready_for_review", repo="o/r", pr_number=53, is_fork=False)
 
     assert started == ["ACME-52"]
 
@@ -685,7 +687,7 @@ async def test_a_push_to_a_blocker_or_its_merge_moves_each_branch_that_follows_i
         monkeypatch, blocker=_OPEN_BLOCKER, pr_base="agent/ACME-80"
     )
 
-    await publish(topic, repo="o/r", pr_number=81, payload=payload)
+    await publish(topic, repo="o/r", pr_number=81, **payload)
 
     follow_blocker.enqueue.assert_awaited_once_with(work_item_id=item.id)
 
@@ -710,7 +712,9 @@ async def test_only_the_blockers_pr_that_closes_without_a_merge_stops_the_builds
         "pr.closed",
         repo="o/r",
         pr_number=pr_number,
-        payload={"branch": "agent/ACME-80", "merged": False, "resolved_at": datetime.now(UTC)},
+        branch="agent/ACME-80",
+        merged=False,
+        resolved_at=datetime.now(UTC),
     )
 
     await druks_db.refresh(run)
@@ -730,7 +734,9 @@ async def test_a_branch_that_follows_a_blockers_pr_moves_when_its_own_pr_opens(
         "pr.opened",
         repo="o/r",
         pr_number=83,
-        payload={"branch": "agent/ACME-82", "base_branch": "agent/ACME-80", "is_fork": False},
+        branch="agent/ACME-82",
+        base_branch="agent/ACME-80",
+        is_fork=False,
     )
 
     assert item.pr_number == 83
@@ -746,14 +752,12 @@ async def test_a_review_wakes_the_build_that_waits_for_its_blocker(druks_db, mon
         "pr.review_submitted",
         repo="o/r",
         pr_number=83,
-        payload={
-            "branch": "agent/ACME-82",
-            "action": "request_changes",
-            "reviewer": "paulo",
-            "author_can_write": True,
-            "body": "Rename it.",
-            "is_latest_commit": True,
-        },
+        branch="agent/ACME-82",
+        action="request_changes",
+        reviewer="paulo",
+        author_can_write=True,
+        body="Rename it.",
+        is_latest_commit=True,
     )
 
     Build.answer.assert_awaited_once_with(

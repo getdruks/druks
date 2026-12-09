@@ -155,14 +155,12 @@ async def test_pr_review_answers_through_the_review_gate(
         "pr.review_submitted",
         repo=item.repo,
         pr_number=item.pr_number,
-        payload={
-            "branch": item.branch,
-            "action": action,
-            "reviewer": "alice",
-            "author_can_write": author_can_write,
-            "body": "Please split the migration.",
-            "is_latest_commit": is_latest_commit,
-        },
+        branch=item.branch,
+        action=action,
+        reviewer="alice",
+        author_can_write=author_can_write,
+        body="Please split the migration.",
+        is_latest_commit=is_latest_commit,
     )
 
     reply = {"action": action, "reviewer": "alice", "body": "Please split the migration."}
@@ -181,7 +179,8 @@ async def test_github_pr_open_records_the_pr_of_the_items_branch(druks_db):
             "pr.opened",
             repo="acme/widget",
             pr_number=12,
-            payload={"branch": "agent/ACME-8", "is_fork": False},
+            branch="agent/ACME-8",
+            is_fork=False,
         )
 
     opened = await druks_db.scalars(
@@ -201,7 +200,8 @@ async def test_a_fork_pr_on_the_items_branch_leaves_the_item_alone(druks_db):
         "pr.opened",
         repo="acme/widget",
         pr_number=13,
-        payload={"branch": "agent/ACME-9", "is_fork": True},
+        branch="agent/ACME-9",
+        is_fork=True,
     )
 
     assert not item.pr_number
@@ -309,7 +309,8 @@ async def test_a_finished_check_wakes_the_build_of_its_branch(druks_db, monkeypa
     await publish(
         "commit.check_suite_completed",
         repo="acme/widget",
-        payload={"head_sha": "0f3a2c1d", "branches": ["agent/acme-32", "agent/nobody"]},
+        head_sha="0f3a2c1d",
+        branches=["agent/acme-32", "agent/nobody"],
     )
 
     assert answers == [(item.id, "check.completed", {})]
@@ -322,12 +323,10 @@ async def test_a_settled_status_wakes_the_build_of_its_branch(druks_db, monkeypa
     await publish(
         "commit.status_updated",
         repo="acme/widget",
-        payload={
-            "head_sha": "0f3a2c1d",
-            "branches": ["agent/acme-34"],
-            "state": "failure",
-            "is_pending": False,
-        },
+        head_sha="0f3a2c1d",
+        branches=["agent/acme-34"],
+        state="failure",
+        is_pending=False,
     )
 
     assert answers == [(item.id, "check.completed", {})]
@@ -340,12 +339,10 @@ async def test_a_pending_status_wakes_no_build(druks_db, monkeypatch):
     await publish(
         "commit.status_updated",
         repo="acme/widget",
-        payload={
-            "head_sha": "0f3a2c1d",
-            "branches": ["agent/acme-33"],
-            "state": "pending",
-            "is_pending": True,
-        },
+        head_sha="0f3a2c1d",
+        branches=["agent/acme-33"],
+        state="pending",
+        is_pending=True,
     )
 
     assert answers == []

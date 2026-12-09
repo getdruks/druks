@@ -90,6 +90,7 @@ TICKET = {
     "url": "https://github.com/acme/widget/issues/7",
     "project_name": "acme/widget",
     "labels": ["bug"],
+    "team": None,
     # Whoever acted, not the issue's author.
     "actor_id": "99",
 }
@@ -118,7 +119,7 @@ async def test_an_issue_action_publishes_a_tracker_fact(
 
     await getattr(_events(tmp_path, payload=_issue(action=action)), handler)()
 
-    assert published == [(fact, {"payload": TICKET})]
+    assert published == [(fact, TICKET)]
 
 
 async def test_an_issue_comment_publishes_ticket_commented(tmp_path, monkeypatch):
@@ -127,7 +128,7 @@ async def test_an_issue_comment_publishes_ticket_commented(tmp_path, monkeypatch
 
     await _events(tmp_path, payload=_issue(action="created")).on_issue_comment_created()
 
-    assert published == [("ticket.commented", {"payload": TICKET | COMMENT})]
+    assert published == [("ticket.commented", TICKET | COMMENT | {"parent_id": None})]
 
 
 async def test_a_pull_request_comment_publishes_pr_commented(tmp_path, monkeypatch):
@@ -143,7 +144,9 @@ async def test_a_pull_request_comment_publishes_pr_commented(tmp_path, monkeypat
             {
                 "repo": "acme/widget",
                 "pr_number": 7,
-                "payload": COMMENT | {"actor_id": "99", "review_thread_id": None},
+                **COMMENT,
+                "actor_id": "99",
+                "review_thread_id": None,
             },
         )
     ]
@@ -155,7 +158,7 @@ async def test_an_apps_comment_says_its_author_is_a_bot(tmp_path, monkeypatch):
 
     await _events(tmp_path, payload=payload).on_issue_comment_created()
 
-    assert published[0][1]["payload"]["author_is_bot"] is True
+    assert published[0][1]["author_is_bot"] is True
 
 
 @pytest.mark.parametrize(
@@ -180,17 +183,15 @@ async def test_a_pull_request_action_publishes_its_fact(
             {
                 "repo": "acme/widget",
                 "pr_number": 12,
-                "payload": {
-                    "branch": "agent/eng-1",
-                    "is_fork": False,
-                    "base_branch": "main",
-                    "head_sha": "0f3a2c1d",
-                    "title": "Import contacts",
-                    "body": "Closes #7",
-                    "draft": False,
-                    "author": "octocat",
-                    "author_can_write": True,
-                },
+                "branch": "agent/eng-1",
+                "is_fork": False,
+                "base_branch": "main",
+                "head_sha": "0f3a2c1d",
+                "title": "Import contacts",
+                "body": "Closes #7",
+                "draft": False,
+                "author": "octocat",
+                "author_can_write": True,
             },
         )
     ]
@@ -204,7 +205,7 @@ async def test_a_pull_request_from_a_fork_says_so(tmp_path, monkeypatch, head_re
 
     await _events(tmp_path, payload=delivery).on_pull_request_opened()
 
-    assert published[0][1]["payload"]["is_fork"] is True
+    assert published[0][1]["is_fork"] is True
 
 
 @pytest.mark.parametrize(
@@ -229,7 +230,7 @@ async def test_a_review_says_whether_it_is_of_the_latest_commit(
 
     [(event_type, published_event)] = published
     assert event_type == "pr.review_submitted"
-    assert published_event["payload"]["is_latest_commit"] is is_latest_commit
+    assert published_event["is_latest_commit"] is is_latest_commit
 
 
 @pytest.mark.parametrize("association", ["MEMBER", "COLLABORATOR", "CONTRIBUTOR"])
@@ -253,7 +254,7 @@ async def test_a_review_from_anyone_but_the_owner_asks_github_whether_they_write
 
     await _events(tmp_path, payload=payload).on_pull_request_review_submitted()
 
-    assert published[0][1]["payload"]["author_can_write"] is can_write
+    assert published[0][1]["author_can_write"] is can_write
 
 
 @pytest.mark.parametrize(("sender_type", "association"), [("User", "OWNER"), ("Bot", "NONE")])
@@ -281,7 +282,8 @@ async def test_a_completed_check_suite_names_its_commit_and_branch(tmp_path, mon
     assert event_type == "commit.check_suite_completed"
     assert published_event == {
         "repo": "acme/widget",
-        "payload": {"head_sha": "0f3a2c1d", "branches": ["agent/eng-1"]},
+        "head_sha": "0f3a2c1d",
+        "branches": ["agent/eng-1"],
     }
 
 
@@ -301,7 +303,8 @@ async def test_a_status_names_its_state_and_the_branches_its_commit_heads(
 
     [(event_type, published_event)] = published
     assert event_type == "commit.status_updated"
-    assert published_event["payload"] == {
+    assert published_event == {
+        "repo": "acme/widget",
         "head_sha": "0f3a2c1d",
         "branches": ["agent/eng-1", "agent/eng-1-2"],
         "state": state,

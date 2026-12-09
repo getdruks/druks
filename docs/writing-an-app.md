@@ -1893,18 +1893,23 @@ webhook provider or DBOS retries the publication. Make each reaction idempotent.
 ## Receive webhooks
 
 A webhook authenticates and normalizes provider input. It must publish a
-domain-neutral signal rather than contain workflow policy:
+domain-neutral event rather than contain workflow policy:
 
 ```python
 from fastapi.responses import JSONResponse
 
-from druks.webhooks import Webhook, verify_hmac_sha256
+from druks.webhooks import Webhook, WebhookEvent, verify_hmac_sha256
+
+
+class ReportApproved(WebhookEvent):
+    name = "report.approved"
+    report_id: int
+    approver: str
 
 
 class NightWatchWebhook(Webhook):
     provider = "night_watch"
     category = "events"
-    events = {"report.approved": ["report_id", "approver"]}
 
     async def request_is_authentic(self) -> bool:
         verify_hmac_sha256(
@@ -1918,21 +1923,22 @@ class NightWatchWebhook(Webhook):
         return self.data["type"].replace(".", "_")
 
     async def on_report_approved(self) -> JSONResponse:
-        await self.publish(
-            "report.approved",
-            report_id=self.data["report"]["id"],
-            payload={"approver": self.data["approver"]},
-        )
+        await ReportApproved(
+            report_id=self.data["report"]["id"], approver=self.data["approver"]
+        ).publish()
         return JSONResponse({"accepted": True})
 ```
 
-Declare each event that the webhook publishes in `events`, with the names of its
-fields. A field is a name that the webhook passes to `self.publish`, or a key of
-`payload`. `self.publish` raises for an event that `events` does not hold, and for
-an event whose fields are not the declared ones.
-[`druks check manifest`](manifest-files.md#check-a-manifest-file) reads the declared events to check
-each `onEvent` of a manifest file, and each published event starts the workflows of
-the files that name it ([A start by an event](manifest-files.md#a-start-by-an-event)).
+Declare each event as one `WebhookEvent` class: its `name` and its typed fields.
+Each field is at the top of the event. `publish()` sends the fields to each
+subscriber of the name. The class refuses a missing field or a value of another
+type when the webhook makes the event. One event name has one class in the
+installation. Two webhooks that publish one event fill the same class, and a
+second class with a name that a class has already taken raises at import.
+[`druks check manifest`](manifest-files.md#check-a-manifest-file) reads the event classes to check
+each `onEvent` of a manifest file: the event, its fields, and the type of each filter
+value. Each published event starts the workflows of the files that name it
+([A start by an event](manifest-files.md#a-start-by-an-event)).
 
 A delivery that is a person's request, such as a ticket's status change, names
 that person. Override `get_actor_id()` to return the provider's id for the person.
@@ -1955,25 +1961,24 @@ the claim, so that the provider can retry.
 
 The operator App's webhook publishes `pr.opened`, `pr.synchronized`,
 `pr.edited`, and `pr.ready_for_review`, the App's own pull requests included.
-Each carries `repo`, `pr_number`, and a `payload` with `branch`, `is_fork`,
-`base_branch`, `head_sha`, `title`, `body`, `draft`, `author`, and
-`author_can_write`. A fork can use any branch name. A subscriber that matches
-on `branch` then filters with `payload__is_fork=False`.
+Each carries `repo`, `pr_number`, `branch`, `is_fork`, `base_branch`,
+`head_sha`, `title`, `body`, `draft`, `author`, and `author_can_write`. A fork
+can use any branch name. A subscriber that matches on `branch` then filters with
+`is_fork=False`.
 
 A comment on a pull request or on a line of its diff publishes `pr.commented`
-with `repo`, `pr_number`, and a `payload`. The payload holds `comment_id`,
-`body`, `author`, `author_is_bot`, `author_can_write`, `actor_id`, and
-`review_thread_id`. `review_thread_id` is the review comment that GitHub puts
+with `repo`, `pr_number`, `comment_id`, `body`, `author`, `author_is_bot`,
+`author_can_write`, `actor_id`, and `review_thread_id`. `review_thread_id` is the review comment that GitHub puts
 replies under. It is `null` for a comment outside a review thread.
 
 A comment on an issue publishes `ticket.commented` instead, one of the
 [tracker events](#tracker-events). Both come from any sender, apps included.
-Filter with `payload__author_is_bot=False` to get people only. The GitHub chat
+Filter with `author_is_bot=False` to get people only. The GitHub chat
 channel answers both.
 
 A completed check suite publishes `commit.check_suite_completed`. A commit
-status publishes `commit.status_updated`. Each carries `repo` and a `payload`
-with `head_sha` and `branches`, the branches that commit heads. The status fact
+status publishes `commit.status_updated`. Each carries `repo`, `head_sha`, and
+`branches`, the branches that commit heads. The status fact
 also carries `state` and `is_pending`, which is true while that state is
 `pending`. A commit on a fork or a tag heads no branch.
 
@@ -1987,12 +1992,12 @@ from druks.signals import subscribe
 
 
 @subscribe("pr.synchronized")
-async def check_the_head(*, repo: str, payload: dict, **_: object) -> None:
-    findings = await lint(repo, payload["head_sha"])
+async def check_the_head(*, repo: str, head_sha: str, **_: object) -> None:
+    findings = await lint(repo, head_sha)
     github = await Github.get_client(repo)
     await github.post_check_run(
         repo,
-        head_sha=payload["head_sha"],
+        head_sha=head_sha,
         name="night-watch",
         status="completed",
         conclusion="failure" if findings else "success",
@@ -2031,15 +2036,15 @@ async def deploy(environment: str) -> dict:
 
 ### Tracker events
 
-Linear and GitHub tickets publish the same events. Each `payload` names its
-tracker in `source`. Filter on it:
+Linear and GitHub tickets publish the same events, each with one class. Each event
+names its tracker in `source`. Filter on it:
 
 ```python
 from druks.signals import subscribe
 
 
-@subscribe("ticket.created", payload__source="linear")
-async def on_new_issue(*, payload: dict, **_: object) -> None:
+@subscribe("ticket.created", source="linear")
+async def on_new_issue(*, identifier: str, **_: object) -> None:
     ...
 ```
 
@@ -2050,15 +2055,15 @@ async def on_new_issue(*, payload: dict, **_: object) -> None:
 | `ticket.commented` | someone comments on an issue | a comment on an issue, from any sender |
 | `ticket.transitioned` | an issue's status changes | someone adds a label, through Software Factory's GitHub tracker |
 
-Every `ticket.*` event carries the same ticket keys, whatever the tracker:
+Every `ticket.*` event carries the same ticket fields, whatever the tracker:
 `source`, `ticket_id`, `identifier`, `title`, `url`, `project_name`, `labels`,
-and `actor_id`. A key that the tracker sends no value for is `null`.
+`team`, and `actor_id`. A field that the tracker sends no value for is `None`.
 `identifier` is the ticket's name: `DRU-123` in Linear, `owner/repo#number` on
 GitHub. It changes when a Linear issue moves to another team, or when someone
 renames a GitHub repository. Store state under `ticket_id`, the tracker's own
 id.
 
-`actor_id` is whoever made the change. A payload carries the ticket as it
+`actor_id` is whoever made the change. An event carries the ticket as it
 is after the change, not what changed. Read the ticket for its description or
 body. A Linear update that also changes the status publishes only
 `ticket.transitioned`.
@@ -2066,17 +2071,17 @@ body. A Linear update that also changes the status publishes only
 | Event | Adds |
 | --- | --- |
 | `ticket.created`, `ticket.updated` | nothing |
-| `ticket.commented` | `comment_id`, `body` |
+| `ticket.commented` | `comment_id`, `body`, `author`, `author_is_bot`, `author_can_write`, `parent_id` |
 | `ticket.transitioned` | `status`, `assignee_id`, `assignee_email`, `assignee_name` |
 
-A key that only one tracker has is only in that tracker's events. Filter on
-`source` before you read it. Every Linear event adds `team`, the team's id.
+A field that only one tracker gives is `None` in the events of the others. Filter
+on `source` before you read it. `team` is the id of a Linear team.
 
-A Linear `ticket.commented` also adds `parent_id`. A Linear comment's payload has
-no project or labels. `ticket.commented` from Linear then carries `null` for
-both. A Linear comment on a project or a document publishes nothing.
+`parent_id` is the comment that a Linear comment answers. A Linear comment names
+no project or labels, so `ticket.commented` from Linear carries `None` for both.
+A Linear comment on a project or a document publishes nothing.
 
-On GitHub, `project_name` is the repository. A GitHub `ticket.commented` adds
+On GitHub, `project_name` is the repository. A GitHub `ticket.commented` gives
 `author`, `author_is_bot`, and `author_can_write`, as `pr.commented` has them.
 Jira and Software Factory's own board publish `ticket.transitioned` too.
 
@@ -3232,7 +3237,7 @@ Import from concern namespaces, not from `druks.durable` or internal modules:
 | `druks.events` | `Event` |
 | `druks.files` | `File`, `FileField` |
 | `druks.prompts` | `render_prompt` |
-| `druks.webhooks` | `Webhook`, `InvalidWebhookError`, `verify_hmac_sha256` |
+| `druks.webhooks` | `Webhook`, `WebhookEvent`, `InvalidWebhookError`, `verify_hmac_sha256` |
 | `druks.testing` | `run_workflow`, `seed_run`, `seed_call`, `init_db`, `asgi_client`, and the fixtures that the plugin registers |
 
 The root `druks` package deliberately exports only its version.
