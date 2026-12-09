@@ -252,9 +252,9 @@ the sandbox-building phase while Drukbox builds it. A build that fails raises
 `TemplateUnavailable`. A size that no machine fits raises `NoMachineFitsError`.
 
 `env` sets variables when the box boots, as in `Sandbox(setup="sandboxes/build.sh",
-env={"NODE_ENV": "test"})`. Its values are not secrets. The agent's box has the same size
-for every workflow. Thus, Druks refuses a workflow whose sandbox sets `cpu` or
-`memory_gb`. Only a [rig](#give-an-instruction-a-rig) takes a size.
+env={"NODE_ENV": "test"})`. Its values are not secrets. The agent's box runs on the same
+machine for every workflow. Thus, Druks refuses a workflow whose sandbox sets `cpu`,
+`memory_gb`, or `machine`. Only a [rig](#give-an-instruction-a-rig) takes them.
 
 Use provider idempotency keys for writes. An interrupted operation can run again.
 DBOS reuses completed checkpoints on recovery. Keep decisions in replayable
@@ -1275,7 +1275,9 @@ class NightWatch(App):
 `get_rig` returns a `Sandbox`, or `None` for a subject with no rig. `setup`, `script`, and
 `env` work as they do for a workflow's sandbox. Druks builds the image when a call with
 `allow_rig=True` starts, once for each version of the script. `cpu` and `memory_gb` set
-the size of the rig.
+the size of the rig. `machine` names the [machine](configuration.md#machines) that the
+operator chose for the rig, when the app stores such a choice. Do not write a machine's
+name in code, because each installation names its own machines.
 
 The call gets the tool `provision_rig`. Druks creates the rig when the agent calls the
 tool, not before. A run has one rig at most. One call of a run can use it at a time.

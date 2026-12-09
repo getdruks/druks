@@ -43,6 +43,8 @@ class AgentRig:
     provider: str | None = None
     # The name of the rig's box, which picks its machine.
     box: str = ""
+    # The operator's choice of machine for the rig.
+    machine: str = ""
     # The image of the rig and the box of the call that can use the rig.
     template: str = ""
     host_id: str = ""
@@ -88,6 +90,7 @@ class AgentRig:
             lease_seconds=lease_seconds,
             provider=sandbox.provider,
             box=box,
+            machine=sandbox.machine,
         )
         if is_allowed:
             # The rig tool tells the agent when no machine fits the rig.
@@ -133,7 +136,11 @@ class AgentRig:
                 # same rig. The tool must answer in the time limit of the agent's CLI. Thus, it
                 # waits for no free machine.
                 machine = get_settings().sandbox.get_machine(
-                    self.box, provider=self.provider, cpu=self.cpu, memory_gb=self.memory_gb
+                    self.box,
+                    provider=self.provider,
+                    cpu=self.cpu,
+                    memory_gb=self.memory_gb,
+                    choice=self.machine,
                 )
                 host = await sandbox_client.provision(
                     machine=machine,

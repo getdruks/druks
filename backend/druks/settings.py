@@ -386,18 +386,31 @@ class Sandbox(BaseModel):
         for a size that no machine fits."""
         if provider or not self.machines:
             return Machine(provider=provider or "", cpu=cpu, memory_gb=memory_gb)
+        name = self.get_machine_name(box, cpu=cpu, memory_gb=memory_gb, choice=choice)
+        return self.machines[name]
+
+    def get_machine_name(
+        self,
+        box: str,
+        *,
+        cpu: int | None = None,
+        memory_gb: int | None = None,
+        choice: str = "",
+    ) -> str:
+        """The name of the declared machine that ``get_machine`` gives a box whose sandbox
+        names no provider. Empty with no machines."""
         if pin := self.pins.get(box):
-            return self.machines[pin]
-        if machine := self.machines.get(choice):
-            return machine
-        if cpu or memory_gb:
-            for machine in self.machines.values():
+            return pin
+        if choice in self.machines:
+            return choice
+        if self.machines and (cpu or memory_gb):
+            for name, machine in self.machines.items():
                 if (machine.cpu or 0) >= (cpu or 0) and (machine.memory_gb or 0) >= (
                     memory_gb or 0
                 ):
-                    return machine
+                    return name
             raise NoMachineFitsError(box, cpu=cpu, memory_gb=memory_gb, machines=self.machines)
-        return self.default_machine
+        return self.machine
 
 
 class Browser(BaseModel):

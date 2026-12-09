@@ -3,8 +3,7 @@ from types import SimpleNamespace
 import pytest
 from conftest import connect_service
 from druks.apps.exceptions import AppConfigError
-from druks.contrib.software_factory import app as app_module
-from druks.contrib.software_factory import workflows
+from druks.contrib.software_factory import models, workflows
 from druks.contrib.software_factory.app import SoftwareFactory, check_rig_machines
 from druks.contrib.software_factory.models import Project, ProjectRepo
 from druks.contrib.software_factory.policy import RepoPolicy, Rig, Size, VerificationProfile
@@ -246,10 +245,12 @@ class TestRefreshOnly:
 
 @pytest.mark.parametrize("has_setup_script", [True, False])
 async def test_a_profile_builds_the_image_of_the_rig(druks_db, monkeypatch, has_setup_script):
-    """The profile builds the image from the setup script of the default branch. It keeps
-    the rig that the build agent can ask for. A setup script that the default branch lacks
-    fails the profile before any build. The agent runs the start script from its own work."""
+    """The profile builds the image from the setup script of the default branch, for the
+    machine that the operator chose. It keeps the rig that the build agent can ask for. A
+    setup script that the default branch lacks fails the profile before any build. The
+    agent runs the start script from its own work."""
     repo = await _seed_repo()
+    repo.rig_machine = "hetzner-big"
     baseline = _profiled()["baseline"]
     await repo.set_profile(baseline=baseline, effective=baseline)
     folder = ".druks/software_factory"
@@ -269,7 +270,7 @@ async def test_a_profile_builds_the_image_of_the_rig(druks_db, monkeypatch, has_
         return scripts.get(path)
 
     async def _build(sandbox, *, label: str, box: str):
-        built.append((sandbox.script, label, box))
+        built.append((sandbox.script, sandbox.machine, label, box))
         return SimpleNamespace(id="template-1")
 
     monkeypatch.setattr(RepoPolicy, "resolve", staticmethod(_policy))
@@ -280,13 +281,19 @@ async def test_a_profile_builds_the_image_of_the_rig(druks_db, monkeypatch, has_
         await Profile().run(repo_id=repo.id, refresh_only=True)
         await db_session().refresh(repo)
         assert built == [
-            ("apt-get install -y redis", f"acme/widget:{folder}/setup.sh", "software_factory.rig")
+            (
+                "apt-get install -y redis",
+                "hetzner-big",
+                f"acme/widget:{folder}/setup.sh",
+                "software_factory.rig",
+            )
         ]
         assert await BuildWorkspace.get_rig(SimpleNamespace(repo=repo.full_name)) == Sandbox(
             setup=f"{folder}/setup.sh",
             script="apt-get install -y redis",
             cpu=8,
             memory_gb=16,
+            machine="hetzner-big",
         )
     else:
         with pytest.raises(AppConfigError, match="setup.sh"):
@@ -326,8 +333,15 @@ async def test_the_doctor_names_each_repo_whose_rig_no_machine_fits(
     druks_db, monkeypatch, tmp_path
 ):
     project = await Project.create(name="Acme")
-    for name, cpu, memory_gb in (("acme/small", 4, 8), ("acme/large", 32, 64)):
-        repo = await ProjectRepo.create(project_id=project.id, full_name=name)
+    for name, cpu, memory_gb, rig_machine in (
+        ("acme/small", 4, 8, ""),
+        ("acme/large", 32, 64, ""),
+        # The operator's choice runs the rig, whatever its size.
+        ("acme/chosen", 32, 64, "big"),
+    ):
+        repo = await ProjectRepo.create(
+            project_id=project.id, full_name=name, rig_machine=rig_machine
+        )
         rig = {"setup": "setup.sh", "cpu": cpu, "memory_gb": memory_gb}
         await repo.set_profile(baseline={}, effective={"rig": rig})
     settings = make_settings(
@@ -340,7 +354,7 @@ async def test_the_doctor_names_each_repo_whose_rig_no_machine_fits(
             "machine": "standard",
         },
     )
-    monkeypatch.setattr(app_module, "get_settings", lambda: settings)
+    monkeypatch.setattr(models, "get_settings", lambda: settings)
 
     result = await check_rig_machines()
 

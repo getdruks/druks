@@ -23,7 +23,6 @@ from druks.core import services
 from druks.doctor import CheckResult
 from druks.exceptions import NoMachineFitsError
 from druks.services import OauthRefreshError, ServiceNotConnectedError
-from druks.settings import get_settings
 from druks.workflows import Instruction
 
 from .models import ProjectRepo
@@ -59,14 +58,11 @@ async def check_tracker_identity() -> CheckResult:
 
 async def check_rig_machines() -> CheckResult:
     """Whether a machine of the installation fits the rig of each repo."""
-    sandbox = get_settings().sandbox
     misfits = []
     for project_repo in await ProjectRepo.list_all():
-        if rig := project_repo.effective_profile.get("rig"):
+        if project_repo.effective_profile.get("rig"):
             try:
-                sandbox.get_machine(
-                    "software_factory.rig", cpu=rig.get("cpu"), memory_gb=rig.get("memory_gb")
-                )
+                project_repo.get_rig_machine()
             except NoMachineFitsError as error:
                 misfits.append(f"{project_repo.full_name}: {error}")
     if misfits:
