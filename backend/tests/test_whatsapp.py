@@ -841,18 +841,18 @@ async def test_a_bot_tool_serves_only_the_callers_own_conversation(druks_db, tmp
     assert own.json() == {"user": ANA, "ticket": "T-1"}
 
 
-def test_a_bot_tool_is_never_in_the_operator_toolkit():
-    def visible(allowed_tools, name, tags):
+async def test_a_bot_tool_is_never_in_the_operator_toolkit():
+    async def visible(allowed_tools, name, tags):
         token = SimpleNamespace(claims={"allowed_tools": allowed_tools})
-        return _is_visible(
+        return await _is_visible(
             SimpleNamespace(token=token, component=SimpleNamespace(name=name, tags=tags))
         )
 
-    assert not visible(None, "helpdesk_get_ticket", {"bot", "helpdesk"})
-    assert visible(None, "get_usage", {"agent"})
-    assert visible(["helpdesk_get_ticket"], "helpdesk_get_ticket", {"bot", "helpdesk"})
-    assert not visible(["helpdesk_get_ticket"], "get_usage", {"agent"})
-    assert not visible([], "get_usage", {"agent"})
+    assert not await visible(None, "helpdesk_get_ticket", {"bot", "helpdesk"})
+    assert await visible(None, "get_usage", {"agent"})
+    assert await visible(["helpdesk_get_ticket"], "helpdesk_get_ticket", {"bot", "helpdesk"})
+    assert not await visible(["helpdesk_get_ticket"], "get_usage", {"agent"})
+    assert not await visible([], "get_usage", {"agent"})
 
 
 def test_a_bot_under_another_name_or_an_unknown_tool_stops_boot(helpdesk):

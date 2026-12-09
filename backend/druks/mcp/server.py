@@ -7,6 +7,7 @@ from functools import partial
 from urllib.parse import urlsplit
 
 import httpx2
+from dbos import DBOS
 from fastapi import FastAPI
 from fastapi.routing import APIRoute, iter_route_contexts
 from fastmcp import FastMCP
@@ -20,6 +21,7 @@ from fastmcp.tools import ToolResult
 from fastmcp.utilities.authorization import AuthCheck, AuthContext
 from fastmcp.utilities.openapi import HTTPRoute
 from mcp.types import CallToolRequestParams, ToolAnnotations
+from sqlalchemy import select
 from starlette.routing import Route
 
 from druks.accounts.exceptions import InvalidPatError
@@ -27,6 +29,7 @@ from druks.accounts.models import Account, PersonalAccessToken
 from druks.api.exceptions import (
     AgentApiError,
     InvalidToolArguments,
+    RunNotFound,
     ToolNotAvailable,
     get_refusal,
 )
@@ -37,7 +40,10 @@ from druks.chat.constants import CONVERSATION_HEADER
 from druks.chat.enums import ConversationSource
 from druks.chat.models import Conversation
 from druks.database import session_scope
+from druks.durable.enums import RunState
+from druks.durable.models import Run
 from druks.mcp.auth import SignInProxy, get_identity
+from druks.mcp.constants import RUN_FAILED_MESSAGE
 from druks.mcp.exceptions import IdentityLookupError, InvalidAgentToolError
 from druks.mcp.inbound import get_druks_account_token
 from druks.registry import get_app, iter_apps, iter_bots
@@ -118,7 +124,7 @@ class PersonToolCall(Middleware):
         call_next: CallNext[CallToolRequestParams, ToolResult],
     ) -> ToolResult:
         token = get_access_token()
-        if not token.claims.get("person"):
+        if not token.claims.get("person") or context.message.name == "get_run":
             return await call_next(context)
 
         tool = await context.fastmcp_context.fastmcp.get_tool(context.message.name)
@@ -206,10 +212,13 @@ class StrictInputValidation(Middleware):
         try:
             return await call_next(context)
         except ToolError as error:
-            # A route refusal keeps its response. Without one, fastmcp refused to build
-            # the request from these arguments. Its wrapper holds the reason.
+            # A route refusal keeps its response. fastmcp wraps the refusal of a Druks
+            # tool, so Druks raises it again as it is. Without either, fastmcp refused to
+            # build the request from these arguments. Its wrapper holds the reason.
             if isinstance(error.__cause__, httpx2.HTTPStatusError):
                 raise
+            if isinstance(error.__cause__, AgentApiError):
+                raise error.__cause__ from None
             raise InvalidToolArguments(tool.name, reason=str(error.__cause__.__cause__)) from error
 
 
@@ -388,7 +397,14 @@ def _annotate(
         tool.auth = _visible_while(preconditions, app_name)
 
 
-def _is_visible(context: AuthContext) -> bool:
+async def _is_visible(context: AuthContext) -> bool:
+    if context.component.name == "get_run":
+        if context.token.claims.get("person"):
+            async with session_scope() as session:
+                for app in iter_apps():
+                    if await Mcp.get_for_app(session, app.name):
+                        return True
+        return False
     if context.token.claims.get("person"):
         app_names = {app.name for app in iter_apps()}
         app_name = _get_app_name(list(context.component.tags), app_names)
@@ -407,6 +423,54 @@ def _is_visible(context: AuthContext) -> bool:
     if allowed is not None:
         return context.component.name in allowed
     return "agent" in context.component.tags
+
+
+async def get_run(run_id: str) -> dict:
+    """Read the state of a run that you started with another tool of this server.
+
+    run_id is the run id that the tool gave when it started the run. The answer has
+    state, result, and failure. The state is one of these:
+
+    - scheduled: the run waits to start.
+    - running: the run does its work.
+    - parked: the run waits for an answer from someone else. You cannot give that answer.
+    - finished: the run ended. result is what the run reports.
+    - failed: the run stopped with an error. failure says so, with no error details.
+    - cancelled: someone stopped the run. failure gives the reason, if they gave one.
+    - orphaned: Druks lost the run. It will never run.
+
+    While the state is scheduled, running, or parked, wait about 30 seconds. Then call
+    again. Stop at finished, failed, cancelled, or orphaned. Do not call again after that.
+    A run that you did not start gives the same error as a run that does not exist.
+    This tool still answers when the sign-in service refuses the other tools.
+    """
+    # Chat's service imports the MCP tool names.
+    from druks.chat.service import get_result_message  # noqa: PLC0415
+
+    person = get_access_token().claims["person"]
+    async with session_scope() as session:
+        run = await session.scalar(
+            select(Run)
+            .join(Conversation, Conversation.id == Run.conversation_id)
+            .where(
+                Run.id == run_id,
+                Conversation.source == ConversationSource.MCP,
+                Conversation.user_id == person["id"],
+            )
+        )
+        if not run:
+            raise RunNotFound(run_id)
+        state = RunState(run.state)
+        result = None
+        failure = None
+
+        if state == RunState.FINISHED:
+            result = await get_result_message(run, result=await DBOS.get_result_async(run.id))
+        elif state == RunState.FAILED:
+            failure = RUN_FAILED_MESSAGE
+        elif state == RunState.CANCELLED:
+            failure = run.failure
+        return {"state": state, "result": result, "failure": failure}
 
 
 def create_mcp_app(api: FastAPI) -> StarletteWithLifespan:
@@ -452,6 +516,13 @@ def create_mcp_app(api: FastAPI) -> StarletteWithLifespan:
             PersonToolCall(),
             StrictInputValidation(),
         ],
+    )
+    server.tool(
+        get_run,
+        annotations=ToolAnnotations(
+            read_only_hint=True, destructive_hint=False, idempotent_hint=True
+        ),
+        meta={"anthropic/alwaysLoad": True},
     )
     # The derivation filled the cache of app.openapi() during the assembly. Drop it.
     api.openapi_schema = None

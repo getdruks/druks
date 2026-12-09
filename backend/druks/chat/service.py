@@ -1014,6 +1014,12 @@ async def report_result(session: AsyncSession, run: Run, *, result) -> str | Non
     for an answer. A run that returns nothing put its output where it belongs, such as a
     pull request that it opened; the chat still hears that it ended, so the agent keeps
     its promise to report back. Returns the conversation to deliver."""
+    body = await get_result_message(run, result=result)
+    return await report_run(session, run, body, outcome="finished")
+
+
+async def get_result_message(run: Run, *, result) -> str:
+    """The result text that Druks reports to the conversation that started the run."""
     # ast-grep-ignore: rule-2 -- Zero and empty text are results; None means no result.
     if result is None and (key := run.subject_key):
         # The query can flush the run, and a flush expires subject_key's SQL expression.
@@ -1023,7 +1029,7 @@ async def report_result(session: AsyncSession, run: Run, *, result) -> str | Non
         body = NO_RESULT_MESSAGE.format(run=run.id)
     else:
         body = RESULT_MESSAGE.format(run=run.id, result=to_json(result, fallback=str).decode())
-    return await report_run(session, run, body, outcome="finished")
+    return body
 
 
 async def report_failure(session: AsyncSession, run: Run, *, failure: str) -> str | None:
