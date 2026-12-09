@@ -463,7 +463,8 @@ class SlackChannel(Channel):
         """Post ``body`` and ``blocks`` as the message of the notification, where
         ``post_buttons`` says. A status gives its content as its message draws it."""
         thread_ts, sender = "", {}
-        actions, fields, outcome = notification.actions, notification.fields, ""
+        fields, actions = await notification.get_inputs(session)
+        outcome = ""
         account = await notification.get_account(session)
         if conversation:
             room, _, thread_ts = conversation.thread_id.partition(":")

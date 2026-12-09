@@ -101,11 +101,15 @@ const CONTROL_LABEL: Record<string, string> = {
 export function InAppReview({
   runId,
   ask,
+  gate,
   send,
   disabled = false,
 }: {
   runId: string
   ask: InputRequest
+  // The gate that the run waits on. An ask step's gate, ask, shows one question at a time,
+  // with Stop on each one.
+  gate?: string
   disabled?: boolean
   // How the answer reaches the platform. A page's GateControls answers through
   // the gate route with the run's parkedAt; without one, this resumes the run.
@@ -118,6 +122,7 @@ export function InAppReview({
   const formId = useId()
   const [answers, setAnswers] = useState<Record<string, string>>({})
   const [note, setNote] = useState('')
+  const [shown, setShown] = useState(0)
   const [pending, setPending] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   let critique = ''
@@ -152,6 +157,10 @@ export function InAppReview({
       .map(([id, text]) => [id, text.trim()])
       .filter(([, text]) => text),
   )
+
+  const questions = ask.questions ?? []
+  const isOneAtATime = gate === 'ask'
+  const isLastShown = !isOneAtATime || shown >= questions.length - 1
 
   async function choose(control: string) {
     setPending(control)
@@ -201,7 +210,7 @@ export function InAppReview({
           <Markdown source={artifact.content} />
         </div>
       )}
-      {ask.questions?.map((question) => {
+      {(isOneAtATime ? questions.slice(shown, shown + 1) : questions).map((question) => {
         const picked = answers[question.id] ?? ''
         return (
           <fieldset key={question.id} className="review-question">
@@ -245,7 +254,17 @@ export function InAppReview({
         </>
       )}
       <div className="review-controls">
-        {ask.controls?.map((control) => {
+        {isOneAtATime && shown > 0 && (
+          <button className="druks-button" disabled={pending !== null} onClick={() => setShown(shown - 1)}>
+            Back
+          </button>
+        )}
+        {!isLastShown && (
+          <button className="druks-button druks-button--primary" onClick={() => setShown(shown + 1)}>
+            Next
+          </button>
+        )}
+        {ask.controls?.filter((control) => isLastShown || control.id === 'stop').map((control) => {
           const needsGuidance =
             control.note_required && note.trim() === '' && Object.keys(written).length === 0
           return (
