@@ -25,6 +25,8 @@ list each command that you ran. Explain each command that you did not run.
   security boundaries, and deployment changes.
 - Do not commit credentials, local configuration, exports, research, generated
   build output, or files under `tmp/`.
+- Sign the [Contributor License Agreement](CLA.md) once: in your first pull
+  request, add your GitHub login as a line to `.github/cla-signers.txt`.
 - Your contribution uses the repository's [Functional Source License](LICENSE).
 
 Security reports do not belong in public issues. Follow [SECURITY.md](SECURITY.md).
