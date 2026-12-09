@@ -5,8 +5,6 @@ TASK_QUEUE = "druks_tasks"
 # The runs of a workflow whose runs on a subject wait in line. The queue runs one run of
 # each workflow and subject at a time: its partition key is the workflow and the subject.
 SUBJECT_RUN_QUEUE = "druks_subject_runs"
-# The task that cancels the older waiting runs of a workflow and a subject, after a start.
-REPLACE_WAITING_WORKFLOW = "druks.replace_waiting"
 # A pause holds a chat for hours, so it has its own queue, apart from runs.
 PAUSE_QUEUE = "druks_chat_pauses"
 # Delivery retries on its own schedule, fully decoupled from run lifecycles.

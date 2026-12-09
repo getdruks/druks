@@ -42,7 +42,6 @@ from druks.core.apis.github import GitHubAppClient, GitHubClient
 from druks.core.services import Github
 from druks.database import configure_session, get_session, session_scope
 from druks.durable import AgentCall, FatalError, Run, RunState, WorkflowError
-from druks.durable.constants import REPLACE_WAITING_WORKFLOW, REPLACED_FAILURE
 from druks.durable.engine import (
     apply_schedules,
     configure_engine,
@@ -3154,18 +3153,16 @@ async def test_a_replay_fails_the_run_when_the_workflow_no_longer_takes_its_inpu
     )
 
 
-async def test_a_start_on_a_row_with_a_going_run_waits_and_a_newer_start_replaces_it(runtime, box):
+async def test_starts_with_inputs_on_a_row_with_a_going_run_wait_in_their_order(runtime, box):
     workflow = get_workflow("run_peers.ask_peer")
     peer, going_id = await ask_peer(runtime, box, "getdruks/line", questions=["Which plan?"])
     await wait_for_the_ask(runtime.engine, going_id)
 
-    replaced_id = await workflow.start({"questions": ["Which tier?"]}, subject=peer)
-    waiting_id = await workflow.start({"questions": ["Which price?"]}, subject=peer)
+    first_id = await workflow.start({"questions": ["Which tier?"]}, subject=peer)
+    second_id = await workflow.start({"questions": ["Which price?"]}, subject=peer)
 
-    await wait_for_the_end(runtime.engine, replaced_id)
     async with get_session(runtime.engine) as session:
-        going = await session.get(Run, going_id)
-        waiting = await session.get(Run, waiting_id)
+        runs = [await session.get(Run, run_id) for run_id in (going_id, first_id, second_id)]
         status = (
             await get_subject_response(
                 session,
@@ -3175,22 +3172,18 @@ async def test_a_start_on_a_row_with_a_going_run_waits_and_a_newer_start_replace
                 kinds=[workflow.kind],
             )
         ).status
-    assert (going.state, waiting.state) == (RunState.PARKED, RunState.SCHEDULED)
+    assert [run.state for run in runs] == [RunState.PARKED, RunState.SCHEDULED, RunState.SCHEDULED]
     assert (status.run, status.gate) == (going_id, "ask")
 
     await answer_the_ask(runtime.engine, status.run, "continue", {"0": "Team"})
 
     assert (await wait_for_the_end(runtime.engine, going_id)).state == RunState.FINISHED
-    _, ask = await wait_for_the_ask(runtime.engine, waiting_id)
-    assert [question["prompt"] for question in ask["questions"]] == ["Which price?"]
-    # DBOS commits a cancel before the task commits its reason, so the reason is read last.
-    async with get_session(runtime.engine) as session:
-        replaced = await session.get(Run, replaced_id)
-    assert (replaced.state, replaced.failure) == (RunState.CANCELLED, REPLACED_FAILURE)
+    _, ask = await wait_for_the_ask(runtime.engine, first_id)
+    assert [question["prompt"] for question in ask["questions"]] == ["Which tier?"]
     await workflow.cancel(peer)
 
 
-async def test_a_start_that_is_rolled_back_makes_no_run_and_replaces_nothing(runtime, box):
+async def test_a_start_that_is_rolled_back_makes_no_run(runtime, box):
     workflow = get_workflow("run_peers.ask_peer")
     peer, going_id = await ask_peer(runtime, box, "getdruks/rollback", questions=["Which plan?"])
     await wait_for_the_ask(runtime.engine, going_id)
@@ -3205,7 +3198,6 @@ async def test_a_start_that_is_rolled_back_makes_no_run_and_replaces_nothing(run
         waiting = await session.get(Run, waiting_id)
     assert waiting.state == RunState.SCHEDULED
     assert not await DBOS.get_workflow_status_async(rolled_back_id)
-    assert not await DBOS.get_workflow_status_async(f"{REPLACE_WAITING_WORKFLOW}:{rolled_back_id}")
     await workflow.cancel(peer)
 
 
@@ -3552,15 +3544,6 @@ async def test_a_replay_finishes_after_a_row_that_the_run_started_a_run_on_was_r
         await asyncio.sleep(0.1)
     async with asgi_client(track_api()) as client:
         await client.delete(f"/api/track_brands/actions/records/rival/{rival.id}")
-    # The remove changed the brand, so a newer sum_up_brand waits in line. Its task that
-    # cancels the runs waiting before it must end before the replay puts the run back in line.
-    workflow = get_workflow("track_brands.sum_up_brand")
-    async with get_session(runtime.engine) as session:
-        runs = await Run.list_for_subject(
-            session, workflow.subject.subject_type, str(brand.id), kind=workflow.kind
-        )
-    (newer,) = [run.id for run in runs if run.id != run_id]
-    await (await DBOS.retrieve_workflow_async(f"{REPLACE_WAITING_WORKFLOW}:{newer}")).get_result()
 
     await replay(run_id)
     release.set()
@@ -3615,9 +3598,7 @@ async def test_a_start_refused_for_the_account_of_the_writer_is_a_feed_line_and_
     assert await list_runs(runtime, "compare_rival", rival) == []
 
 
-async def test_changes_while_a_run_goes_leave_one_run_waiting_and_replace_a_started_one(
-    runtime, box
-):
+async def test_changes_while_a_run_goes_join_the_run_that_waits(runtime, box):
     release = asyncio.Event()
 
     async def script(command, **kwargs):
@@ -3632,22 +3613,14 @@ async def test_changes_while_a_run_goes_leave_one_run_waiting_and_replace_a_star
         path = f"/api/track_brands/actions/records/rival/{rival.id}/edit"
         [going] = (await client.post(path, json={"profile": "First"})).json()["started"]
         await wait_for_the_state(runtime.engine, going["run"], RunState.RUNNING)
-        started_id = await compare.start({"brand": "line-owner"}, subject=rival)
         [second] = (await client.post(path, json={"profile": "Second"})).json()["started"]
         [third] = (await client.post(path, json={"profile": "Third"})).json()["started"]
-        await wait_for_the_end(runtime.engine, second["run"])
+        started_id = await compare.start({"brand": "line-owner"}, subject=rival)
     release.set()
 
-    runs = {run.id: run for run in await list_runs(runtime, "compare_rival", rival)}
-    assert (runs[started_id].state, runs[started_id].failure) == (
-        RunState.CANCELLED,
-        REPLACED_FAILURE,
-    )
-    assert [runs[each["run"]].state for each in (going, second, third)] == [
-        RunState.FINISHED,
-        RunState.CANCELLED,
-        RunState.FINISHED,
-    ]
+    assert third["run"] == second["run"] not in (going["run"], started_id)
+    for run_id in (going["run"], second["run"], started_id):
+        assert (await wait_for_the_end(runtime.engine, run_id)).state == RunState.FINISHED
 
 
 async def test_an_answer_with_the_same_rows_of_a_record_with_no_key_keeps_them(runtime, box):
@@ -3750,9 +3723,7 @@ async def test_a_tick_starts_a_run_on_each_row_whose_needs_are_full_as_the_defau
     assert [(values["stars"], values["note"]) for values in read] == [(5, None)] * 2
 
 
-async def test_a_tick_on_a_row_with_a_going_run_waits_and_replaces_the_waiting_run(
-    runtime, box, contenders
-):
+async def test_a_tick_on_a_row_with_a_going_run_joins_the_run_that_waits(runtime, box, contenders):
     release = asyncio.Event()
 
     async def script(command, **kwargs):
@@ -3765,19 +3736,12 @@ async def test_a_tick_on_a_row_with_a_going_run_waits_and_replaces_the_waiting_r
     await wait_for_the_state(runtime.engine, going_id, RunState.RUNNING)
 
     [first_tick] = (await tick(contenders.kind))["started"]
-    mine_id = await contenders.start({"note": "Mine"}, subject=row)
     [second_tick] = (await tick(contenders.kind))["started"]
+    mine_id = await contenders.start({"note": "Mine"}, subject=row)
 
-    for run_id in (mine_id, second_tick["run"]):
-        task = await DBOS.retrieve_workflow_async(f"{REPLACE_WAITING_WORKFLOW}:{run_id}")
-        await task.get_result()
-    async with get_session(runtime.engine) as session:
-        replaced = [await session.get(Run, run_id) for run_id in (first_tick["run"], mine_id)]
-    assert [(run.state, run.failure) for run in replaced] == [
-        (RunState.CANCELLED, REPLACED_FAILURE)
-    ] * 2
+    assert second_tick["run"] == first_tick["run"] not in (going_id, mine_id)
     release.set()
-    for run_id in (going_id, second_tick["run"]):
+    for run_id in (going_id, first_tick["run"], mine_id):
         assert (await wait_for_the_end(runtime.engine, run_id)).state == RunState.FINISHED
 
 
@@ -4709,21 +4673,6 @@ async def test_the_same_delivery_twice_starts_one_run(runtime, box):
     assert run.state == RunState.FINISHED
 
 
-async def wait_for_the_replace(run_id):
-    """Wait until the task that cancels the runs waiting before ``run_id`` ended."""
-    deadline = asyncio.get_event_loop().time() + 15
-    while asyncio.get_event_loop().time() < deadline:
-        status = await DBOS.get_workflow_status_async(f"{REPLACE_WAITING_WORKFLOW}:{run_id}")
-        if status and status.status == "SUCCESS":
-            return
-        await asyncio.sleep(0.1)
-    raise AssertionError(f"The replace task of {run_id} did not end.")
-
-
-async def has_a_replace(run_id):
-    return bool(await DBOS.get_workflow_status_async(f"{REPLACE_WAITING_WORKFLOW}:{run_id}"))
-
-
 def holding_publish(box):
     """The script ``publish`` waits for the returned event, and each other script ends
     well."""
@@ -4738,7 +4687,7 @@ def holding_publish(box):
     return release
 
 
-async def test_pushes_on_a_row_with_a_going_run_each_wait_and_a_later_start_replaces_none(
+async def test_pushes_on_a_row_with_a_going_run_each_wait_and_a_later_start_joins_the_last(
     runtime, box
 ):
     workflow = get_workflow(PUBLISH)
@@ -4750,27 +4699,20 @@ async def test_pushes_on_a_row_with_a_going_run_each_wait_and_a_later_start_repl
     for _ in range(3):
         await deliver("site.pushed", **push("acme/line"))
     later_id = await workflow.start(subject=site)
-    await wait_for_the_replace(later_id)
 
     async with get_session(runtime.engine) as session:
         runs = await Run.list_for_subject(
             session, site.subject_type, str(site.id), kind=workflow.kind
         )
-    assert [run.state for run in sorted(runs, key=lambda run: run.id)] == [
-        RunState.RUNNING,
-        *[RunState.SCHEDULED] * 4,
-    ]
-    assert later_id in {run.id for run in runs}
-    pushed = {run.id for run in runs} - {going_id, later_id}
-    assert [await has_a_replace(run_id) for run_id in pushed] == [False] * 3
+    runs.sort(key=lambda run: run.id)
+    assert [run.state for run in runs] == [RunState.RUNNING, *[RunState.SCHEDULED] * 3]
+    assert later_id == runs[-1].id
     release.set()
     ended = [await wait_for_the_end(runtime.engine, run.id) for run in runs]
-    assert [run.state for run in ended] == [RunState.FINISHED] * 5
+    assert [run.state for run in ended] == [RunState.FINISHED] * 4
 
 
-async def test_a_push_replaces_no_waiting_run_and_a_later_start_does_not_replace_its_retry(
-    runtime, box
-):
+async def test_a_start_with_no_inputs_joins_no_retry(runtime, box):
     workflow = get_workflow(PUBLISH)
     release = asyncio.Event()
     failures = iter([True])
@@ -4788,24 +4730,15 @@ async def test_a_push_replaces_no_waiting_run_and_a_later_start_does_not_replace
     [failed] = await list_team_runs(runtime, PUBLISH, site)
     going_id = await workflow.start(subject=site)
     await wait_for_the_state(runtime.engine, going_id, RunState.RUNNING)
-    waiting_id = await workflow.start(subject=site)
-
-    await deliver("site.pushed", **push("acme/retry-turn"))
     async with session_scope(runtime.engine) as session:
         retry_id = await (await session.get(Run, failed.id)).retry()
-    later_id = await workflow.start(subject=site)
-    await wait_for_the_replace(later_id)
 
+    later_id = await workflow.start(subject=site)
+
+    assert later_id not in (going_id, retry_id)
     release.set()
-    ended = {run.id: run.state for run in await list_team_runs(runtime, PUBLISH, site)}
-    # A push queues no replace task, so it cancels no waiting run, and the later start
-    # replaced the run of the first start only.
-    pushed = set(ended) - {failed.id, going_id, waiting_id, retry_id, later_id}
-    assert [await has_a_replace(run_id) for run_id in (*pushed, retry_id)] == [False] * 2
-    assert ended.pop(waiting_id) == RunState.CANCELLED
-    assert ended.pop(failed.id) == RunState.FAILED
-    assert {ended[run_id] for run_id in (going_id, retry_id, later_id)} == {RunState.FINISHED}
-    assert sorted(ended.values()) == [RunState.FINISHED] * 4
+    for run_id in (going_id, retry_id, later_id):
+        assert (await wait_for_the_end(runtime.engine, run_id)).state == RunState.FINISHED
 
 
 TRIAGE = "save_issues.triage_issue"
