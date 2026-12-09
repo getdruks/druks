@@ -9,7 +9,7 @@ from fastapi import FastAPI
 from fastapi.routing import APIRoute, iter_route_contexts
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
-from fastmcp.server.auth import AccessToken, TokenVerifier
+from fastmcp.server.auth import AccessToken, MultiAuth, TokenVerifier
 from fastmcp.server.dependencies import get_http_request
 from fastmcp.server.http import StarletteWithLifespan
 from fastmcp.server.middleware import AuthMiddleware, CallNext, Middleware, MiddlewareContext
@@ -18,6 +18,7 @@ from fastmcp.tools import ToolResult
 from fastmcp.utilities.authorization import AuthCheck, AuthContext
 from fastmcp.utilities.openapi import HTTPRoute
 from mcp.types import CallToolRequestParams, ToolAnnotations
+from starlette.routing import Route
 
 from druks.accounts.exceptions import InvalidPatError
 from druks.accounts.models import Account, PersonalAccessToken
@@ -29,8 +30,10 @@ from druks.api.exceptions import (
 )
 from druks.apps.exceptions import AppBotError
 from druks.database import session_scope
+from druks.mcp.auth import SignInProxy
 from druks.mcp.exceptions import InvalidAgentToolError
 from druks.registry import get_app, iter_apps, iter_bots
+from druks.settings import get_settings
 
 _INSTRUCTIONS = """\
 Druks coordinates durable agent runs over shared work items. Start with
@@ -275,6 +278,8 @@ def _list_tool_preconditions(api: FastAPI, app_names: set[str]) -> dict[str, lis
 
 def _visible_while(preconditions: list[Callable], app_name: str) -> AuthCheck:
     async def is_visible(context: AuthContext) -> bool:
+        if context.token.claims.get("person"):
+            return False
         # The MCP layer binds no request session.
         async with session_scope() as session:
             try:
@@ -347,14 +352,37 @@ def create_mcp_app(api: FastAPI) -> StarletteWithLifespan:
         ],
         mcp_component_fn=partial(_annotate, tool_preconditions, app_names),
     )
+    proxy = SignInProxy() if get_settings().manager.authorization_endpoint.strip() else None
+    if proxy:
+        auth = MultiAuth(server=proxy, verifiers={"pat": PatTokenVerifier()})
+    else:
+        auth = PatTokenVerifier()
     server = FastMCP(
         name="druks",
         website_url="https://docs.druks.ai/connect-your-agent",
         providers=[provider],
         instructions=_INSTRUCTIONS,
-        auth=PatTokenVerifier(),
+        auth=auth,
+        lifespan=proxy.lifespan if proxy else None,
         middleware=[AuthMiddleware(auth=_is_visible), ToolErrors(), StrictInputValidation()],
     )
     # The derivation filled the cache of app.openapi() during the assembly. Drop it.
     api.openapi_schema = None
-    return server.http_app(path="/mcp", stateless_http=True, json_response=False)
+    mcp_app = server.http_app(path="/mcp", stateless_http=True, json_response=False)
+    if proxy:
+        routes = []
+        for route in mcp_app.routes:
+            if route.path == "/mcp":
+                routes.append(route)
+            elif not route.path.startswith("/.well-known/"):
+                routes.append(Route(f"/mcp{route.path}", route.endpoint, methods=route.methods))
+        mcp_app.routes[:] = routes + [
+            route
+            for route in auth.get_well_known_routes("/mcp")
+            if route.path
+            in (
+                "/.well-known/oauth-protected-resource/mcp",
+                "/.well-known/oauth-authorization-server/mcp",
+            )
+        ]
+    return mcp_app

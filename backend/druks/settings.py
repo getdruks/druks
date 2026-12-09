@@ -4,7 +4,7 @@ import os
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 import asyncssh
@@ -43,7 +43,7 @@ PACKAGED_MCP_CATALOG = Path(__file__).with_name("mcp") / "catalog.json"
 PACKAGED_MCP_DIRECTORY = Path(__file__).with_name("mcp") / "directory.json"
 
 
-def _expand_path(value: Any) -> Any:
+def _expand_path(value):
     if isinstance(value, str):
         return Path(value).expanduser()
     if isinstance(value, Path):
@@ -51,7 +51,7 @@ def _expand_path(value: Any) -> Any:
     return value
 
 
-def _expand_optional_path(value: Any) -> Any:
+def _expand_optional_path(value):
     return _expand_path(value) if value else None
 
 
@@ -86,9 +86,9 @@ def secret_variable(key: str) -> str:
     return f"DRUKS_{key.replace('.', '_').upper()}"
 
 
-def _pick(values: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
+def _pick(values: dict, keys: tuple[str, ...]) -> dict:
     """The dotted ``keys`` that ``values`` sets, in the nested shape of ``values``."""
-    picked: dict[str, Any] = {}
+    picked: dict = {}
     for key in keys:
         table, _, name = key.rpartition(".")
         scope = values.get(table) if table else values
@@ -99,8 +99,8 @@ def _pick(values: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
 
 
 class _TomlSource(TomlConfigSettingsSource):
-    def __call__(self) -> dict[str, Any]:
-        def drop_blank_values(value: Any) -> Any:
+    def __call__(self) -> dict:
+        def drop_blank_values(value):
             if isinstance(value, dict):
                 return {key: drop_blank_values(item) for key, item in value.items() if item != ""}
             return value
@@ -137,12 +137,12 @@ class _TomlSource(TomlConfigSettingsSource):
         return document
 
 
-def _pick_injected(values: dict[str, Any], variables: Mapping[str, str | None]) -> dict[str, Any]:
+def _pick_injected(values: dict, variables: Mapping[str, str | None]) -> dict:
     """What the environment sets: the settings that carry an alias, and each secret
     under the name that ``secret_variable`` builds from its key. A secret in both
     places is refused, so neither one overrides."""
     aliases = {field.alias for field in Settings.model_fields.values() if field.alias}
-    secrets: dict[str, Any] = {}
+    secrets: dict = {}
     secrets_dir = _secrets_dir()
     for key in Settings.secret_keys():
         # The sources hold each variable name in lowercase.
@@ -159,17 +159,17 @@ def _pick_injected(values: dict[str, Any], variables: Mapping[str, str | None]) 
 
 
 class _EnvSource(EnvSettingsSource):
-    def __call__(self) -> dict[str, Any]:
+    def __call__(self) -> dict:
         return _pick_injected(super().__call__(), self.env_vars)
 
 
 class _DotEnvSource(DotEnvSettingsSource):
-    def __call__(self) -> dict[str, Any]:
+    def __call__(self) -> dict:
         return _pick_injected(super().__call__(), self.env_vars)
 
 
 class _SecretsSource(NestedSecretsSettingsSource):
-    def __call__(self) -> dict[str, Any]:
+    def __call__(self) -> dict:
         # Each file in the table of a configured service is a secret of its card.
         tables = tuple(f"services.{slug}" for slug in self.current_state.get("services", {}))
         values = _pick(super().__call__(), (*Settings.secret_keys(), *tables))
@@ -198,6 +198,9 @@ class Manager(BaseModel):
     jwks_url: str = ""
     issuer: str = ""
     audience: str = ""
+    authorization_endpoint: str = ""
+    token_endpoint: str = ""
+    identity_endpoint: str = ""
     # The services it manages. Each one's table gives the ``url`` where it answers.
     services: list[str] = []
     # The credential of the manager's token exchange: the secret file ``manager.token``.
@@ -205,6 +208,15 @@ class Manager(BaseModel):
 
     @model_validator(mode="after")
     def _is_fully_configured(self) -> "Manager":
+        endpoints = {
+            "manager.authorization_endpoint": self.authorization_endpoint,
+            "manager.token_endpoint": self.token_endpoint,
+            "manager.identity_endpoint": self.identity_endpoint,
+        }
+        missing_endpoints = [name for name, value in endpoints.items() if not value.strip()]
+        has_sign_in = len(missing_endpoints) < len(endpoints)
+        if has_sign_in and missing_endpoints:
+            raise ValueError(f"[manager] requires {', '.join(missing_endpoints)}")
         values = {
             "manager.name": self.name,
             "manager.jwks_url": self.jwks_url,
@@ -214,7 +226,7 @@ class Manager(BaseModel):
             "manager.token": self.token.get_secret_value(),
         }
         missing = [name for name, value in values.items() if not value.strip()]
-        if missing and len(missing) < len(values):
+        if missing and (has_sign_in or len(missing) < len(values)):
             raise ValueError(f"[manager] requires {', '.join(missing)}")
         return self
 
