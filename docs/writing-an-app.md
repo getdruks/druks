@@ -3824,6 +3824,50 @@ says. A row that Postgres deletes with the row, and a link that Postgres
 empties, change nothing. The remove answers 200 with `started` and
 `not_started`, as in the add.
 
+Druks makes one list action for each record of the file. The action is the
+route `GET /api/<app>/actions/records/<record>` and the tool
+`<app>_list_<record>`, with the text "List the rows of Vendor." and then the
+`description` of the record. An agent reads the id of a row there, and gives
+it to the edit, the remove and the start. The list reads only. It answers
+`rows`, newest first by id, and `next_cursor`:
+
+```json
+{
+  "rows": [
+    {
+      "id": 7,
+      "key": "acme/billing",
+      "owner": null,
+      "fields": {"repo": "acme/billing", "stage": "watched"}
+    }
+  ],
+  "next_cursor": null
+}
+```
+
+`key` is the value that the row shows itself by, and null for a record with
+no key field. `fields` holds each field by its name. A link holds the `id`
+and the `key` of the linked row, or null. A `many` field that lists a record
+is not in `fields`: the list of that record gives its rows, and `owner` gives
+the `record`, the `id` and the `key` of the row that lists each one. A
+`markdown` field is in `fields` only when the call gives `key`, so a list of
+many rows stays short.
+
+The call takes these arguments, each optional:
+
+- `limit`: at most this many rows, from 1 to 200. With no `limit`, the list
+  answers 50 rows at most.
+- `before`: only the rows older than this id. Give the `next_cursor` of the
+  last answer to read the next part. `next_cursor` is null when no older row
+  is left.
+- `key`: only the rows with this key. The key of a listed record is unique
+  only among the rows of one owner row, so a key can give more than one row.
+- `search`: only the rows whose key holds this text, in small or capital
+  letters.
+
+A record with no key field takes no `key` and no `search`, and an argument
+that the list does not take is a 422.
+
 Druks makes one start action for each workflow that runs `onDemand`. A
 workflow with no `onDemand` has no start. For a workflow on a record, the
 action is the route
@@ -4123,7 +4167,9 @@ id, so the row shows the login that the sign-in has after it.
 Only the owner of the row sees it on the board of its record and on its page,
 and only the owner can edit it, remove it and start a workflow on it. For each
 other account, the row does not exist: each of these reads and actions is a
-404 that names the id. An agent acts as the account that it runs for.
+404 that names the id. The list action of such a record gives only the rows
+of the caller, with the login in place of the sign-in, and takes no `key` and
+no `search`. An agent acts as the account that it runs for.
 
 The runs on the row are the owner's too. Each one starts as the owner, so the
 account of the run names the owner, also after the row is removed. For each
