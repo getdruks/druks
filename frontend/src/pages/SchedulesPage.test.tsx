@@ -266,13 +266,13 @@ it('shows counts, the next invocation, and accessible recorded history', async (
   expect(screen.queryByText(/not started/)).toBeNull()
 })
 
-it('shows the rows that each tick started, and the rows that the newest tick did not start or did not read', async () => {
+it('shows the rows that each tick started, and the rows that the newest tick did not start', async () => {
   savedRows = [{ ...daily, enabled: true, runs: [
     { run: 'new', status: 'SUCCESS', createdAt: '2026-09-19T10:00:00Z', startedAt: '2026-09-19T10:00:00Z', finishedAt: '2026-09-19T10:00:02Z',
       rows: { started: scheduledRows(12), emptyNeeds: [{ id: 7, key: 'getdruks/druks', needs: ['product.profile'] }],
-        upToDate: scheduledRows(4), notChecked: [{ id: 9, key: 'acme/gone', reason: 'Druks cannot read the repository.' }] } },
+        upToDate: scheduledRows(4) } },
     { run: 'old', status: 'SUCCESS', createdAt: '2026-09-19T09:00:00Z', startedAt: '2026-09-19T09:00:00Z', finishedAt: '2026-09-19T09:00:02Z',
-      rows: { started: scheduledRows(10), emptyNeeds: scheduledRows(3).map((row) => ({ ...row, needs: ['product.profile'] })), upToDate: [], notChecked: [] } },
+      rows: { started: scheduledRows(10), emptyNeeds: scheduledRows(3).map((row) => ({ ...row, needs: ['product.profile'] })), upToDate: [] } },
   ] }]
   mount()
   const form = await screen.findByRole('form', { name: 'Daily Digest' })
@@ -283,8 +283,6 @@ it('shows the rows that each tick started, and the rows that the newest tick did
   expect(invocations[0]!.getAttribute('aria-label')).not.toContain('unchanged')
   fireEvent.click(within(form).getByText('Rows not started at the last run'))
   expect(within(form).getByText('getdruks/druks').closest('li')!.textContent).toBe('getdruks/druks · empty: product.profile')
-  fireEvent.click(within(form).getByText('Rows whose repository was not read at the last run'))
-  expect(within(form).getByText('acme/gone').closest('li')!.textContent).toBe('acme/gone · Druks cannot read the repository.')
 })
 
 it('triggers a paused schedule without changing its settings and allows retry', async () => {

@@ -1424,6 +1424,29 @@ class Installation:
                 f"{place}runs.onSchedule",
                 f"'{schedule}' never comes due. Write a date that exists, such as '0 9 28 2 *'.",
             )
+        if workflow.runs.skip_unchanged:
+            # python_types imports druks.workflows, which imports the loader of the apps,
+            # which imports this module.
+            from .python_types import IS_UNCHANGED  # noqa: PLC0415
+
+            if not (schedule and is_cron(schedule)):
+                yield (
+                    f"{place}runs.skipUnchanged",
+                    f"The workflow '{workflow.name}' has 'skipUnchanged' and no cron in "
+                    "'onSchedule'. Only the tick of a cron skips a row. Add a cron to "
+                    "'onSchedule', or remove 'skipUnchanged'.",
+                )
+            elif not (
+                record
+                and any(field.type in IS_UNCHANGED and not field.many for field in record.fields)
+            ):
+                yield (
+                    f"{place}runs.skipUnchanged",
+                    f"The workflow '{workflow.name}' has 'skipUnchanged', and no field of its "
+                    "record tells whether a row changed. Only a field of the type "
+                    f"{', '.join(repr(name) for name in IS_UNCHANGED)} does. Give the record "
+                    "such a field, or remove 'skipUnchanged'.",
+                )
 
     def check_steps(self, workflow, place, record, records, instructions, givers, sign_ins):
         """Check what the workflow needs before it starts, and each step against the

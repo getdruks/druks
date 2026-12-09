@@ -163,6 +163,8 @@ services of the apps that the installation enables and the Service files.
   such an output a `type`.
 - `onSchedule` is a cron of five fields, or the name of a `time` field of the
   record. On a Watcher and in a Workflow file it is a cron of five fields.
+- `skipUnchanged` needs a cron in `onSchedule`, and a record with a field that
+  tells whether a row changed: a `repository` field with no `many`.
 - Two workflows that run `onRecordAdd` on one record give an input of one name
   the same type. An input with the name of a field takes the type of the
   field.
@@ -1371,9 +1373,9 @@ run keeps the repository and the commit: a replay, a retry and a wait at an
 `ask` step keep them, and so does a step that writes another repository to the
 field. The next run reads the field again. Each run with a repository reads
 once at GitHub, also a run whose steps open no box. GitHub answers 60 reads an
-hour with no token. A cron tick compares the pin with the head of the
-repository, and starts no run when nothing new was pushed, as
-[A start by a schedule](#a-start-by-a-schedule) says.
+hour with no token. A cron tick with `skipUnchanged` compares the pin of
+the last finished run with the head of the repository, and starts no run when
+nothing new was pushed, as [A start by a schedule](#a-start-by-a-schedule) says.
 
 **The checkout.** Before each instruction step and each `run` step, Druks
 clones the repository into a new box, with all its history, and moves the
@@ -1459,25 +1461,35 @@ optional input is empty, also when it has a `default`. Druks reads the `needs`
 of the workflow for each row, as the start action does. A row with an empty
 need gets no run, and the tick goes on.
 
-A record with a `repository` field gets a check of the commit at each tick.
-Druks takes the newest run of the workflow on the row that did not fail,
-whoever started it. A run that a person stopped counts.
+`skipUnchanged: true` under `runs` makes a tick skip a row when nothing
+changed for it since the last finished run of the workflow on it:
 
-- No run, or a run with no pin that finished or stopped: the row starts.
-- A run that waits, or works and has not pinned yet: no run. That run pins the
-  newest commit when it gets there, so Druks reads nothing at GitHub.
-- A run with a pin: Druks reads the head of the default branch at GitHub, as
-  the pin does. The row starts when the head or the repository differs from
-  the pin, and else the row is unchanged.
-- GitHub does not give the head: no run on the row, and the tick goes on. The
-  next tick tries again.
+```yaml
+runs:
+  onSchedule: "0 9 * * *"
+  skipUnchanged: true
+```
 
-A row with an empty repository, and a `repository` field with `many: true`,
-start at each tick. See [A run in its repository](#a-run-in-its-repository)
-for the pin.
+The type of a field of the record says what a change is. A `repository` field
+changes when its default branch has a new commit. When a run of the workflow
+finishes, Druks saves on the row the repository and the commit that the run
+pinned. Each workflow on the record keeps its own. At each tick, for each row:
 
-The tick reads the rows and their runs, then reads the heads at GitHub, and
-lists the rows to start, in one checkpoint. A tick that fails there starts no
+- No saved commit: the row starts. A run that failed, or that a person
+  cancelled, saves nothing. A run that a person stopped at an `ask` step
+  finishes, and saves its commit.
+- The field holds another repository than the saved one: the row starts.
+- Druks reads the head of the default branch at GitHub, as the pin does. The
+  row starts when the head is another commit, and else the row is unchanged.
+- GitHub does not give the head: the row starts. Its run reads the head again
+  at its pin, and fails with the reason.
+
+A row with an empty repository starts at each tick. Without `skipUnchanged`, a
+tick starts each row that has its needs, whatever its fields hold. See
+[A run in its repository](#a-run-in-its-repository) for the pin.
+
+The tick reads the rows and their saved commits, then reads the heads at
+GitHub, and lists the rows to start, in one checkpoint. A tick that fails there starts no
 run. The tick then starts one run for each listed row. DBOS records each start,
 so a replay of the tick starts no run again.
 
@@ -1485,26 +1497,22 @@ The workflow shows on the Schedules page and in the settings of its app, with
 the cron of the file as its default. An operator changes the cron or pauses it
 there, as for a Python workflow. Run now starts a tick at once. For each tick of
 a workflow on a record, the Schedules page shows the number of rows that the
-tick started and did not start, and the number of unchanged rows when a
-record with a `repository` field has any. It names each row that the newest tick did not
-start, with its empty needs, and each row whose head it could not read, with
-the reason. A tick that failed shows no numbers, and its reason is in the log.
+tick started and did not start, and the number of unchanged rows when the
+workflow has `skipUnchanged`. It names each row that the newest tick did not
+start, with its empty needs. A tick that failed shows no numbers, and its
+reason is in the log.
 
-Know four things when you write a cron in `onSchedule`:
+Know three things when you write a cron in `onSchedule`:
 
 - A tick starts a run on each row of the record. 200 Peers are 200 runs at each
-  tick, or, with a `repository` field, one run for each Peer with a new commit.
+  tick, or, with `skipUnchanged`, one run for each Peer with a new commit.
   Druks has no limit for it. Run now does the same, and each person
   who can use the app can press it.
 - A start by a tick takes the place of the workflow that waits on the row, also a
   run that a person started with inputs, but not a run that an event started.
   Druks cancels that run with the reason "A newer run replaced this run."
-  On a record with a `repository` field, a run that waits keeps its place,
-  and the tick starts nothing on the row.
 - A row whose `needs` are empty gets no run at the tick. Only the Schedules page
   names it.
-- A row whose repository has no new commit gets no run. A workflow about
-  issues, not code, on such a record runs only after a push.
 
 The name of a `time` field in `onSchedule`, such as `due`, starts the workflow
 once on a row, at the time that the field of the row holds:

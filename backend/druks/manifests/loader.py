@@ -239,11 +239,15 @@ def declare_records(app: type[App], manifest: schemas.App) -> None:
     ``value_<position>``, so a name of an author is never an attribute of the class: a
     row is written and read by name through the table of the class. A ``many`` field
     that lists a record is no column: the listed record links to the row that holds it
-    in the column ``_<owner>_id``, a name that no field can take."""
+    in the column ``_<owner>_id``, a name that no field can take. A record that a
+    workflow with ``skipUnchanged`` works on gets the column ``_versions``: for each
+    such workflow, by its kind, the value of the field that changes and its version, as
+    the last finished run of the workflow saved them."""
     name = f"{app.package}.manifest"
     module = sys.modules[name] = importlib.util.module_from_spec(ModuleSpec(name, None))
     records = {record.name for record in manifest.records}
     subjects = {workflow.record for workflow in manifest.workflows}
+    skipping = {workflow.record for workflow in manifest.workflows if workflow.runs.skip_unchanged}
     owners = {}
     for record in manifest.records:
         for field in record.fields:
@@ -319,6 +323,9 @@ def declare_records(app: type[App], manifest: schemas.App) -> None:
                     )
         if record.name in subjects:
             attributes["subject_type"] = models.snake_name(record.name)
+        if record.name in skipping:
+            annotations["versions"] = Mapped[dict | None]
+            attributes["versions"] = mapped_column("_versions", JSONB)
         # A model of Druks or of a Python app has a CamelCase name, and a relationship
         # finds a model by its class name, so the class takes the name of its app too.
         model = type(
