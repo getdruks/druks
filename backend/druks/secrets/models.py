@@ -57,7 +57,7 @@ class VaultSecret(Base, Uuid7Pk):
         ),
         # An app holds at most one live MCP connection.
         Index(
-            "ix_vault_one_mcp_link",
+            "ix_vault_one_mcp_connection",
             text("(identity ->> 'app')"),
             unique=True,
             postgresql_where=text(

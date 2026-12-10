@@ -51,7 +51,7 @@ import { PageHeading } from './PageHeading'
 import { Sidebar } from './Sidebar'
 import { BrowserProfilesPane } from './BrowserProfilesPane'
 import { CallsPane } from './CallsPane'
-import { McpLinkPane } from './McpLinkPane'
+import { McpPane } from './McpPane'
 import { GitHubPane } from './GitHubPane'
 import { SlackPane } from './SlackPane'
 import { WhatsAppNumbersPane } from './WhatsAppNumbersPane'
@@ -99,7 +99,7 @@ const CONNECTION_TABS = [
 // One pane for each chat channel, by the channel's name.
 const CHANNEL_PANES: Record<string, ComponentType<{ app: AppSettings }>> = {
   call: CallsPane,
-  mcp: McpLinkPane,
+  mcp: McpPane,
   github: GitHubPane,
   slack: SlackPane,
   whatsapp: WhatsAppNumbersPane,

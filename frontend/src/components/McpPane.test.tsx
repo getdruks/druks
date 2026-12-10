@@ -2,19 +2,19 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
-import type { AppSettings, McpLink } from '../api/types'
-import { McpLinkPane } from './McpLinkPane'
+import type { AppSettings, McpConnection } from '../api/types'
+import { McpPane } from './McpPane'
 
 const helpdesk: AppSettings = {
   name: 'helpdesk', description: 'Helpdesk.', icon: 'messages-square',
   builtin: false, bot: 'helpdesk.bot', botAccess: 'public', instructions: [], workflows: [], settings: [],
 }
-const linksPath = '/api/chat/services/mcp/links'
+const connectionsPath = '/api/chat/services/mcp/connections'
 
 function mount() {
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <McpLinkPane app={helpdesk} />
+      <McpPane app={helpdesk} />
     </QueryClientProvider>,
   )
 }
@@ -24,22 +24,22 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-it('keeps the switch state after a reload and turns the link off', async () => {
-  let links: McpLink[] = []
+it('keeps the switch state after a reload and turns MCP off', async () => {
+  let connections: McpConnection[] = []
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (init?.method === 'POST') {
-      expect(url).toBe(linksPath)
+      expect(url).toBe(connectionsPath)
       expect(JSON.parse(String(init.body))).toEqual({ app: 'helpdesk' })
-      links = [{ id: 'link-1', app: 'helpdesk' }]
-      return new Response(JSON.stringify(links[0]), { status: 201 })
+      connections = [{ id: 'connection-1', app: 'helpdesk' }]
+      return new Response(JSON.stringify(connections[0]), { status: 201 })
     }
     if (init?.method === 'DELETE') {
-      expect(url).toBe(`${linksPath}/link-1`)
-      links = []
+      expect(url).toBe(`${connectionsPath}/connection-1`)
+      connections = []
       return new Response(null, { status: 204 })
     }
-    expect(url).toBe(`${linksPath}?app=helpdesk`)
-    return new Response(JSON.stringify(links))
+    expect(url).toBe(`${connectionsPath}?app=helpdesk`)
+    return new Response(JSON.stringify(connections))
   }))
   mount()
 
