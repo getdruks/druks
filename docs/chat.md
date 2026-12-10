@@ -1454,12 +1454,12 @@ account. As a result, every operator who can use the app can read calls. Other
 conversations are for their creator only. A removed number keeps its calls. An
 access token cannot read calls. The Chat page does not show them.
 
-## MCP links
+## MCP
 
-An **MCP link** opens an app's public Bot to people who use their own
-assistant. It is for the tools in the Bot's `user_tools`, at the installation's
-`/mcp`. Each link has its own bot account. A person on the link is a
-conversation on its connection, not an account. Druks runs no agent turn on
+Turn on **MCP** for an app to open its public Bot to people who use their own
+assistant. They call the tools in the Bot's `user_tools` at the installation's
+`/mcp`, one address for all apps. Each app with MCP on has its own connection
+and bot account. A person is a conversation on that connection, not an account. Druks runs no agent turn on
 these conversations.
 
 An admin can read what each person's runs cost at `GET /api/usage/people`.
@@ -1471,8 +1471,8 @@ The route returns one row per person and app:
 
 `userId` is the conversation's user ID from the sign-in service. `costUsd` is
 the total cost in USD of agent calls in runs that this person's MCP
-conversations started on that app's links. The decimal string has four decimal
-places. The total covers all time, including revoked links. Calls without a
+conversations started on that app's connections. The decimal string has four decimal
+places. The total covers all time, including revoked connections. Calls without a
 cost add nothing. A person who started no run has no row.
 
 The sign-in service can read these totals again to track use. Each read returns
@@ -1483,18 +1483,18 @@ The route accepts only the signed-in identity of an admin. It refuses a member.
 It also refuses every request with an `Authorization` header, such as a
 person's token from sign-in. Druks keeps no credit and makes no credit check.
 
-### Turn on a link
+### Turn on MCP
 
 1. As an admin, open the app's settings and select **Channels**. Only an app
-   with a public Bot shows the **MCP link** switch.
-2. Turn on **MCP link**. You do not set up a service first.
+   with a public Bot shows **MCP**.
+2. Turn on **Open to people**. You do not set up a service first.
 
 Each instruction of the app must use API key billing. The installation must
 have the API key of each instruction's model provider. A subscription belongs
 to one person and must not serve strangers. If an instruction fails a check,
 the switch stays off, and Druks names the instruction and the provider. Druks
-does not check the Bot's own model, because an MCP link does not use it.
+does not check the Bot's own model, because MCP does not use it.
 
-When you turn off the link, Druks revokes its connection. Its conversations
-stay. When you turn it on again, the link gets a new connection and a new bot
-account.
+When you turn off MCP for the app, Druks revokes its connection. Its
+conversations stay. When you turn it on again, the app gets a new connection
+and a new bot account.

@@ -43,7 +43,7 @@ it('keeps the switch state after a reload and turns the link off', async () => {
   }))
   mount()
 
-  const control = screen.getByRole('button', { name: 'MCP link' })
+  const control = screen.getByRole('button', { name: 'Open to people' })
   await waitFor(() => expect(control.hasAttribute('disabled')).toBe(false))
   expect(control.getAttribute('aria-pressed')).toBe('false')
   fireEvent.click(control)
@@ -51,7 +51,7 @@ it('keeps the switch state after a reload and turns the link off', async () => {
   cleanup()
   mount()
 
-  const reloaded = screen.getByRole('button', { name: 'MCP link' })
+  const reloaded = screen.getByRole('button', { name: 'Open to people' })
   await waitFor(() => expect(reloaded.getAttribute('aria-pressed')).toBe('true'))
   fireEvent.click(reloaded)
   await waitFor(() => expect(reloaded.getAttribute('aria-pressed')).toBe('false'))
@@ -65,7 +65,7 @@ it('keeps the switch off and shows the instruction and provider after a refusal'
   }))
   mount()
 
-  const control = screen.getByRole('button', { name: 'MCP link' })
+  const control = screen.getByRole('button', { name: 'Open to people' })
   await waitFor(() => expect(control.hasAttribute('disabled')).toBe(false))
   fireEvent.click(control)
 

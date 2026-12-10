@@ -17,7 +17,7 @@ from druks.user_settings.models import InstallationSettings, SettingsOverride
 
 
 class Mcp(Service):
-    """The MCP links of the installation's public Bots. Mcp has nothing to set up, so no
+    """The MCP connections of the installation's public Bots. Mcp has nothing to set up, so no
     list of services shows it."""
 
     @classmethod
@@ -43,7 +43,7 @@ class Mcp(Service):
 
     @classmethod
     async def link(cls, session: AsyncSession, app: type[App]) -> VaultSecret:
-        """The app's live MCP link. When the app has none, Druks creates it with a new bot
+        """The app's live MCP connection. When the app has none, Druks creates it with a new bot
         account."""
         if not app.bot or app.bot.access != BotAccess.PUBLIC:
             raise ValidationError(
@@ -65,7 +65,7 @@ class Mcp(Service):
             if billing.value == "subscription":
                 raise ValidationError(
                     f"Instruction {instruction.id!r} uses {provider} subscription billing. "
-                    "Select API key billing before you turn on the MCP link."
+                    "Select API key billing before you turn on MCP."
                 )
             if not await has_credential(session, model.value, "api_key"):
                 raise ValidationError(
@@ -86,7 +86,7 @@ class Mcp(Service):
                 session.add(connection)
                 await session.flush()
         except IntegrityError as error:
-            # Another turn-on linked the app first. The index keeps its link, and this
+            # Another turn-on linked the app first. The index keeps its connection, and this
             # turn-on answers with it.
             if error.orig.diag.constraint_name != "ix_vault_one_mcp_link":
                 raise

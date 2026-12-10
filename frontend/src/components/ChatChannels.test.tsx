@@ -85,11 +85,11 @@ it('keeps WhatsApp setup out of Connections Accounts', async () => {
   expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes('/waha/'))).toBe(false)
 })
 
-it('shows the MCP link only for a public Bot', async () => {
+it('shows MCP only for a public Bot', async () => {
   channels = ['mcp']
   botAccess = 'public'
   mount('/apps/helpdesk/settings/channels', 'helpdesk')
-  expect(await screen.findByRole('button', { name: 'MCP link' })).toBeTruthy()
+  expect(await screen.findByRole('button', { name: 'Open to people' })).toBeTruthy()
 
   for (const access of ['private', null] as const) {
     cleanup()
@@ -98,6 +98,6 @@ it('shows the MCP link only for a public Bot', async () => {
     await screen.findByRole('heading', { name: 'Helpdesk', level: 1 })
     await waitFor(() => expect(screen.queryByText('Loading app settings…')).toBeNull())
     expect(screen.queryByRole('link', { name: 'Channels' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'MCP link' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Open to people' })).toBeNull()
   }
 })
