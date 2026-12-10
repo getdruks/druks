@@ -16,7 +16,7 @@ from druks.user_settings.models import InstallationSettings, SettingsOverride
 from druks.workflows import Instruction
 from sqlalchemy import func, select
 
-LINKS = "/api/chat/services/mcp/links"
+CONNECTIONS = "/api/chat/services/mcp/connections"
 
 
 @pytest.fixture
@@ -38,7 +38,7 @@ async def helpdesk(druks_db, monkeypatch, declared_apps):
     return Helpdesk
 
 
-async def test_the_mcp_channel_is_available_without_a_card_or_link(druks_client):
+async def test_the_mcp_channel_is_available_without_a_card_or_connection(druks_client):
     settings = await druks_client.get("/api/settings/apps")
     services = await druks_client.get("/api/services")
 
@@ -47,13 +47,15 @@ async def test_the_mcp_channel_is_available_without_a_card_or_link(druks_client)
     assert "mcp" not in [service["slug"] for service in services.json()]
 
 
-async def test_turn_on_keeps_one_link_and_ignores_the_bot_model(druks_db, druks_client, helpdesk):
+async def test_turn_on_keeps_one_connection_and_ignores_the_bot_model(
+    druks_db, druks_client, helpdesk
+):
     await SettingsOverride.set_agent_model(druks_db, helpdesk.bot.id, "openai/gpt-5.4")
     await SettingsOverride.set_agent_billing(druks_db, helpdesk.bot.id, "subscription")
 
-    created = await druks_client.post(LINKS, json={"app": helpdesk.name})
-    again = await druks_client.post(LINKS, json={"app": helpdesk.name})
-    reloaded = await druks_client.get(LINKS, params={"app": helpdesk.name})
+    created = await druks_client.post(CONNECTIONS, json={"app": helpdesk.name})
+    again = await druks_client.post(CONNECTIONS, json={"app": helpdesk.name})
+    reloaded = await druks_client.get(CONNECTIONS, params={"app": helpdesk.name})
 
     assert created.status_code == again.status_code == 201
     assert again.json() == created.json()
@@ -70,7 +72,7 @@ async def test_turn_on_keeps_one_link_and_ignores_the_bot_model(druks_db, druks_
     assert bot_count == 1
 
 
-async def test_turn_off_keeps_conversations_and_a_new_link_gets_a_new_owner(
+async def test_turn_off_keeps_conversations_and_a_new_connection_gets_a_new_owner(
     druks_db, druks_client, helpdesk
 ):
     connection = await Mcp.link(druks_db, helpdesk)
@@ -85,9 +87,9 @@ async def test_turn_off_keeps_conversations_and_a_new_link_gets_a_new_owner(
         thread_id="",
     )
 
-    removed = await druks_client.delete(f"{LINKS}/{connection.id}")
-    again = await druks_client.delete(f"{LINKS}/{connection.id}")
-    reloaded = await druks_client.get(LINKS, params={"app": helpdesk.name})
+    removed = await druks_client.delete(f"{CONNECTIONS}/{connection.id}")
+    again = await druks_client.delete(f"{CONNECTIONS}/{connection.id}")
+    reloaded = await druks_client.get(CONNECTIONS, params={"app": helpdesk.name})
 
     assert removed.status_code == again.status_code == 204
     assert reloaded.json() == []
@@ -107,7 +109,7 @@ async def test_turn_off_keeps_conversations_and_a_new_link_gets_a_new_owner(
     ("override", "reason", "instruction"),
     [(True, "subscription billing", "review"), (False, "needs an API key", "answer")],
 )
-async def test_instruction_billing_and_provider_key_must_allow_the_link(
+async def test_instruction_billing_and_provider_key_must_allow_mcp(
     druks_db, druks_client, helpdesk, override, reason, instruction
 ):
     # Druks checks the instructions in the order of their ids and names the first that fails.
@@ -118,7 +120,7 @@ async def test_instruction_billing_and_provider_key_must_allow_the_link(
         settings = await InstallationSettings.get_or_create(druks_db)
         await settings.update(default_model="openai/gpt-5.4", default_billing="api_key")
 
-    refused = await druks_client.post(LINKS, json={"app": helpdesk.name})
+    refused = await druks_client.post(CONNECTIONS, json={"app": helpdesk.name})
 
     assert refused.status_code == 422
     assert f"helpdesk.{instruction}" in refused.json()["detail"]
@@ -131,7 +133,7 @@ async def test_instruction_billing_and_provider_key_must_allow_the_link(
 
 
 @pytest.mark.parametrize("access", [BotAccess.PRIVATE, None])
-async def test_only_a_public_bot_can_have_an_mcp_link(
+async def test_only_a_public_bot_can_turn_on_mcp(
     druks_db, druks_client, helpdesk, monkeypatch, access
 ):
     if access:
@@ -139,14 +141,14 @@ async def test_only_a_public_bot_can_have_an_mcp_link(
     else:
         monkeypatch.setattr(helpdesk, "bot", None)
 
-    refused = await druks_client.post(LINKS, json={"app": helpdesk.name})
+    refused = await druks_client.post(CONNECTIONS, json={"app": helpdesk.name})
 
     assert refused.status_code == 422
     assert "public Bot" in refused.json()["detail"]
     assert not await Mcp.get_for_app(druks_db, helpdesk.name)
 
 
-async def test_a_member_cannot_turn_a_link_on_or_off(druks_db, druks_client, helpdesk):
+async def test_a_member_cannot_turn_mcp_on_or_off(druks_db, druks_client, helpdesk):
     admin = await Account.get_or_create(druks_db, "admin@example.com")
     admin.role = Role.ADMIN
     member = await Account.get_or_create(druks_db, "op@example.com")
@@ -154,8 +156,8 @@ async def test_a_member_cannot_turn_a_link_on_or_off(druks_db, druks_client, hel
     await druks_db.flush()
     connection = await Mcp.link(druks_db, helpdesk)
 
-    refused_on = await druks_client.post(LINKS, json={"app": helpdesk.name})
-    refused_off = await druks_client.delete(f"{LINKS}/{connection.id}")
+    refused_on = await druks_client.post(CONNECTIONS, json={"app": helpdesk.name})
+    refused_off = await druks_client.delete(f"{CONNECTIONS}/{connection.id}")
 
     assert refused_on.status_code == refused_off.status_code == 403
     await druks_db.refresh(connection)
