@@ -160,6 +160,16 @@ Examine the MCP path:
 6. Make sure that the backend answers directly:
    `curl -X POST http://127.0.0.1:8001/mcp` returns 401, never 404.
 
+### A tool answers "is outside this key's chats"
+
+Each chat box holds its own key: one box for each agent of a person, and one for
+the Bot. The key acts only in the chats of its box. A tool call that names a chat,
+a reminder, or a schedule of another agent answers 403 with "Conversation <id> is
+outside this key's chats. The key acts only in the chats of its own agent, or only
+in the Bot's chats. Act in a chat of your own." A schedule's call follows the same
+rule. Ask the agent of that chat, or use a token from **Settings → API tokens**,
+which acts in every chat of its person.
+
 ## An agent run will not start
 
 ### Harness not connected or expired
