@@ -101,8 +101,8 @@ class CallerPat(httpx2.Auth):
         self, request: httpx2.Request
     ) -> Generator[httpx2.Request, httpx2.Response, None]:
         if headers := _bot_call_headers.get():
-            # All people on a link share its bot account, so the account check cannot keep
-            # them apart. The caller's identity, conversation, and schedule never pass.
+            # All people on an app's MCP connection share its bot account, so the account check
+            # cannot keep them apart. The caller's identity, conversation, and schedule never pass.
             for name in (get_settings().identity.header, CONVERSATION_HEADER, SCHEDULE_HEADER):
                 request.headers.pop(name, None)
             request.headers.update(headers)
@@ -143,7 +143,7 @@ class PersonToolCall(Middleware):
         async with session_scope() as session:
             connection = await Mcp.get_for_app(session, app_name)
             if not connection:
-                raise ToolNotAvailable("The MCP link is off. Ask the app's operator.")
+                raise ToolNotAvailable("MCP is off for this app. Ask the app's operator.")
             conversation = await Conversation.get_or_create_for_user(
                 session,
                 connection,

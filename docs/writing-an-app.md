@@ -878,7 +878,7 @@ class Helpdesk(App):
   `source` and `thread_id`. Druks gives the result to the agent as its system
   prompt.
 - `user_tools` are the tools of each person who writes to the connection.
-  A person who signs in at an [MCP link](chat.md#mcp-links) can call them too.
+  A person who signs in at [MCP](chat.md#mcp) can call them too.
   Druks does not use the Bot's `prompt` there.
 - `admin_tools` are the tools of the number's admin. The admin also gets
   Druks's admin prompt, `get_gate`, `answer_gate`, `chat_resume_conversation`,

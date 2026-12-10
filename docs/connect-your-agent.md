@@ -30,10 +30,10 @@ If the installation configures the [sign-in endpoints](configuration.md#managed-
 a person can connect without a personal access token. The assistant opens the
 sign-in service in the browser. After sign-in and consent, the assistant keeps
 the token that Druks gives it. A person sees and calls the `user_tools` of each
-app with a live [MCP link](chat.md#mcp-links). This sign-in gives no operator
+app with [MCP](chat.md#mcp) turned on. This sign-in gives no operator
 tools, admin tools, or dashboard access.
 
-With one or more live MCP links, a person also sees `get_run` beside the
+With MCP on for one or more apps, a person also sees `get_run` beside the
 `user_tools`. A Bot tool that starts a run gives its id. The assistant passes
 that id as `run_id` to `get_run`. The answer gives the run's `state`.
 At `finished`, `result` gives the same text that Druks reports to the
