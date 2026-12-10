@@ -41,6 +41,7 @@ from druks.core.services import Github
 from druks.database import configure_session, get_session, session_scope
 from druks.durable import AgentCall, Run, RunState, WorkflowError
 from druks.durable.constants import FILE_CHANGED_FAILURE
+from druks.durable.dbos_state import workflow_status
 from druks.durable.engine import (
     configure_engine,
     get_dbos_client,
@@ -3710,17 +3711,6 @@ async def list_team_runs(runtime, kind, team):
     return [await wait_for_the_end(runtime.engine, run.id) for run in runs]
 
 
-async def list_caused_runs(runtime, kind, cause):
-    """The runs of the workflow ``kind`` that the run ``cause`` started, each once it
-    ended."""
-    async with get_session(runtime.engine) as session:
-        run_ids = await session.scalars(
-            select(Run.id).where(Run.kind == kind, Run.caused_by == cause)
-        )
-        run_ids = run_ids.all()
-    return [await wait_for_the_end(runtime.engine, run_id) for run_id in run_ids]
-
-
 def list_stdins(box, script):
     """What each call of the script ``script`` read on stdin."""
     return [
@@ -3739,7 +3729,7 @@ async def test_a_finished_run_starts_its_listener_on_its_row_with_its_values_by_
     finished = await wait_for_the_end(runtime.engine, run_id)
     [compare] = await list_team_runs(runtime, COMPARE, team)
     assert (finished.state, compare.state) == (RunState.FINISHED, RunState.FINISHED)
-    assert (compare.caused_by, compare.account_id) == (run_id, finished.account_id)
+    assert compare.account_id == finished.account_id
     # The run read 'coach' from the row, which the step wrote after the finished run read it.
     [read] = list_stdins(box, "compare")
     assert {name: read["workflow"][name] for name in ("title", "score", "coach", "grade")} == {
@@ -3748,10 +3738,9 @@ async def test_a_finished_run_starts_its_listener_on_its_row_with_its_values_by_
         "coach": "New",
         "grade": None,
     }
-    assert finished.caused_by is None
 
 
-async def test_a_finished_workflow_file_starts_listeners_with_no_row_and_a_retry_keeps_the_cause(
+async def test_a_finished_workflow_file_starts_listeners_with_no_row_and_a_retry_keeps_the_depth(
     runtime, box
 ):
     filed = []
@@ -3764,12 +3753,14 @@ async def test_a_finished_workflow_file_starts_listeners_with_no_row_and_a_retry
         return printing({"findings": "Two"} if command[2] == "scan" else {})
 
     box.script = AsyncMock(side_effect=script)
+    reports = await list_run_ids(runtime, "follow_teams.report_scans")
+    filings = await list_run_ids(runtime, "file-scan-report")
 
     scan_id = await get_workflow("scan-all-teams").start(subject=None)
 
     await wait_for_the_end(runtime.engine, scan_id)
-    [report] = await list_caused_runs(runtime, "follow_teams.report_scans", scan_id)
-    [filing] = await list_caused_runs(runtime, "file-scan-report", scan_id)
+    [report] = await list_new_runs(runtime, "follow_teams.report_scans", reports)
+    [filing] = await list_new_runs(runtime, "file-scan-report", filings)
     assert (report.state, filing.state) == (RunState.FINISHED, RunState.FAILED)
     assert [read["workflow"]["findings"] for read in list_stdins(box, "report")] == ["Two"]
     api = FastAPI()
@@ -3778,9 +3769,17 @@ async def test_a_finished_workflow_file_starts_listeners_with_no_row_and_a_retry
     async with asgi_client(api) as client:
         shown = await client.get(f"/api/runs/{filing.id}")
         retried = await client.post(f"/api/runs/{filing.id}/retry")
-    assert (shown.json()["subject"], shown.json()["run"]["causedBy"]) == (None, scan_id)
+    assert shown.json()["subject"] is None
     retry = await wait_for_the_end(runtime.engine, retried.json()["run"])
-    assert (retry.state, retry.caused_by) == (RunState.FINISHED, scan_id)
+    assert retry.state == RunState.FINISHED
+    async with get_session(runtime.engine) as session:
+        depths = await session.execute(
+            select(
+                workflow_status.c.workflow_uuid,
+                workflow_status.c.attributes["depth"].as_integer(),
+            ).where(workflow_status.c.workflow_uuid.in_([scan_id, filing.id, retry.id]))
+        )
+    assert dict(depths.all()) == {scan_id: None, filing.id: 1, retry.id: 1}
 
 
 RATE = "follow_teams.rate_team"
@@ -3789,11 +3788,12 @@ RATE = "follow_teams.rate_team"
 async def test_a_uses_step_calls_a_workflow_file_and_a_later_step_reads_its_outputs(runtime, box):
     answering_scripts(box, judge={"rating": 8})
     team = await add_team(runtime, "call-rated")
+    rated = await list_run_ids(runtime, "rate-a-team")
 
     run_id = await get_workflow(RATE).start(subject=team)
 
     caller = await wait_for_the_end(runtime.engine, run_id)
-    [called] = await list_caused_runs(runtime, "rate-a-team", run_id)
+    [called] = await list_new_runs(runtime, "rate-a-team", rated)
     assert (caller.state, caller.failure) == (RunState.FINISHED, None)
     assert (called.state, called.account_id) == (RunState.FINISHED, caller.account_id)
     # The Workflow file reads its input from the row of the caller.
@@ -3817,11 +3817,12 @@ async def test_a_called_workflow_that_fails_fails_its_caller_and_a_retry_calls_i
 
     box.script = AsyncMock(side_effect=script)
     team = await add_team(runtime, "call-failed")
+    rated = await list_run_ids(runtime, "rate-a-team")
 
     run_id = await get_workflow(RATE).start(subject=team)
 
     failed = await wait_for_the_end(runtime.engine, run_id)
-    [called] = await list_caused_runs(runtime, "rate-a-team", run_id)
+    [called] = await list_new_runs(runtime, "rate-a-team", rated)
     assert (failed.state, called.state) == (RunState.FAILED, RunState.FAILED)
     assert failed.failure.startswith(
         "The step 'rate' of the workflow 'follow_teams.rate_team' did not finish, because "
@@ -3830,7 +3831,7 @@ async def test_a_called_workflow_that_fails_fails_its_caller_and_a_retry_calls_i
     async with session_scope(runtime.engine) as session:
         retry_id = await (await session.get(Run, run_id)).retry()
     retry = await wait_for_the_end(runtime.engine, retry_id)
-    [again] = await list_caused_runs(runtime, "rate-a-team", retry_id)
+    [again] = await list_new_runs(runtime, "rate-a-team", rated | {called.id})
     assert (retry.state, again.state) == (RunState.FINISHED, RunState.FINISHED)
 
 
@@ -3863,32 +3864,29 @@ async def test_a_value_that_does_not_fit_the_listener_starts_nothing_and_gives_o
     assert await list_team_runs(runtime, COMPARE, team) == []
 
 
-@pytest.mark.parametrize(("depth", "state"), [(9, RunState.FINISHED), (10, RunState.FAILED)])
-async def test_a_run_of_a_file_with_more_than_10_runs_above_it_fails_before_its_first_step(
-    runtime, box, depth, state
+@pytest.mark.parametrize(
+    ("depth", "state", "started"), [(9, RunState.FINISHED, 1), (10, RunState.FAILED, 0)]
+)
+async def test_a_start_of_a_file_workflow_with_more_than_10_runs_above_it_starts_no_run(
+    runtime, box, depth, state, started
 ):
     box.script = AsyncMock(side_effect=[printing({"note": "Hop"}), printing({"stars": 12})])
     peer = await add_row(runtime.engine, runtime.workflow.subject, repo=f"getdruks/hop-{depth}")
 
-    await runtime.relay.start(subject=None, depth=depth, peer_id=peer.id)
+    run_id = await runtime.relay.start(subject=None, depth=depth, peer_id=peer.id)
 
-    deadline = asyncio.get_event_loop().time() + 30
-    runs = []
-    while not runs and asyncio.get_event_loop().time() < deadline:
-        async with get_session(runtime.engine) as session:
-            runs = await Run.list_for_subject(
-                session, peer.subject_type, str(peer.id), kind=runtime.workflow.kind
-            )
-        await asyncio.sleep(0.1)
-    run = await wait_for_the_end(runtime.engine, runs[0].id)
-    table = runtime.workflow.subject.__table__
+    # Each run of the relay gives the id of the run that it started.
+    for _ in range(depth):
+        run_id = await (await DBOS.retrieve_workflow_async(run_id)).get_result()
+    last = await wait_for_the_end(runtime.engine, run_id)
     async with get_session(runtime.engine) as session:
-        assert await (await session.get(Run, run.id)).get_hops() == depth + 1
-        stars = await session.scalar(select(table.c.stars).where(table.c.id == peer.id))
-    assert run.state == state
-    if state == RunState.FAILED:
-        assert "the limit is 10" in run.failure
-        assert stars is None
+        runs = await Run.list_for_subject(
+            session, peer.subject_type, str(peer.id), kind=runtime.workflow.kind
+        )
+    for run in runs:
+        await wait_for_the_end(runtime.engine, run.id)
+    assert (last.state, len(runs)) == (state, started)
+    assert ("the limit is 10" in str(last.failure)) == (state == RunState.FAILED)
 
 
 PUBLISH = "hear_pushes.publish_site"
@@ -3989,7 +3987,6 @@ async def test_a_push_starts_the_workflow_on_the_row_of_its_key_and_one_with_no_
     [noted] = await list_new_runs(runtime, NOTE, notes)
     assert [run.state for run in (published, noted)] == [RunState.FINISHED] * 2
     assert (published.account_id, noted.account_id) == (ana.id, ana.id)
-    assert (published.caused_by, noted.caused_by) == (None, None)
     # 'branch' is a field of Site, so the run reads it from the row, and the push writes
     # nothing to the row.
     [read] = list_stdins(box, "publish")

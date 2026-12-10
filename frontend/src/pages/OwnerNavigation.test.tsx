@@ -40,7 +40,6 @@ const run = (id: string): RunSummary => ({
   kind: 'notes.summarize',
   label: id,
   retryFrom: null,
-  causedBy: null,
   state: 'parked',
   gate: 'review',
   inputRequest: { presentation: 'in_app', controls: [{ id: 'approve', note_required: false }] },

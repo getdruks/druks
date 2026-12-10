@@ -5,7 +5,7 @@ from pydantic import AliasPath, BaseModel, ConfigDict, Field
 
 from druks.apps.schemas import Operation
 from druks.durable.enums import RunState
-from druks.durable.schemas import RunResponse, StartedRun
+from druks.durable.schemas import RunResponse
 from druks.schemas import Schema
 from druks.ui import Page
 
@@ -34,8 +34,6 @@ class RunDetailResponse(Schema):
     # The run's work item; None for a run about no work item.
     subject: dict[str, str] | None
     run: RunResponse
-    # The runs that this run started and that the caller can see, oldest first.
-    started: list[StartedRun]
 
 
 class IssuedSandboxSecretResponse(Schema):

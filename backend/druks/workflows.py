@@ -80,6 +80,7 @@ from druks.durable.constants import (
     TASK_QUEUE,
 )
 from druks.durable.datastructures import Subject
+from druks.durable.dbos_state import workflow_status
 from druks.durable.engine import (
     _step_engine,
     autocommit_session,
@@ -1190,6 +1191,10 @@ class Workflow:
     # each run. At start-up, Druks cancels a live run whose fingerprint is no longer that
     # of the loaded file, before DBOS can replay it. The loader sets it.
     _fingerprint: ClassVar[str] = ""
+    # How many runs can be above a run on the chain of runs that started it. A start
+    # refuses a run above the limit. 0 sets no limit. The loader sets it for a workflow of
+    # a file.
+    _max_depth: ClassVar[int] = 0
 
     class Settings(BaseModel):
         # The settings that an operator tunes. A workflow overrides this inner class to
@@ -1820,8 +1825,7 @@ class Workflow:
         has at most one active run of a workflow, and a start on a subject with a live run
         returns that run. A workflow whose runs wait in line returns a new run instead: it
         waits behind the going run of the subject. There, a start with no input returns the
-        run that waits and has not begun, because that run reads its record when it begins. A start
-        inside a run records that run as the cause of the new run, ``Run.caused_by``.
+        run that waits and has not begun, because that run reads its record when it begins.
 
         The input must match the body's signature. A bad shape fails here. ``subject`` has
         no default. Pass ``subject=None`` for a run with no subject. ``inputs`` gives the
@@ -1894,6 +1898,25 @@ class Workflow:
                     waiting_id = await Run.get_waiting_id(session, key)
                 if waiting_id:
                     return waiting_id
+            depth = 0
+            if starter := current_workflow.get(None):
+                # A start stamps the depth of a run once, and a retry copies it, so a replay
+                # reads the same number.
+                depth = 1 + (
+                    await session.scalar(
+                        select(workflow_status.c.attributes["depth"].as_integer()).where(
+                            workflow_status.c.workflow_uuid == starter.workflow_id
+                        )
+                    )
+                    or 0
+                )
+            if cls._max_depth and depth > cls._max_depth:
+                raise FatalError(
+                    f"The workflow '{cls.kind}' did not start, because a chain of {depth} runs "
+                    f"started it, and the limit is {cls._max_depth}. Start the workflow by "
+                    "hand, or make the chain of 'onWorkflowFinished' and 'onRecordChange' "
+                    "shorter."
+                )
             workflow_id = str(uuid7())
             options: EnqueueOptions = {
                 "workflow_name": cls.kind,
@@ -1923,10 +1946,10 @@ class Workflow:
                     "subject_id": str(subject["id"]),
                     "subject_key": subject_key,
                 }
-            if cause := current_workflow.get(None):
+            if depth:
                 # A retry is a DBOS fork. It copies the attributes, so the run keeps its
-                # cause here.
-                options.setdefault("attributes", {})["caused_by"] = cause.workflow_id
+                # depth.
+                options.setdefault("attributes", {})["depth"] = depth
             if cls._fingerprint:
                 # A retry is a DBOS fork, so it keeps the fingerprint of the file it started on.
                 options.setdefault("attributes", {})["fingerprint"] = cls._fingerprint

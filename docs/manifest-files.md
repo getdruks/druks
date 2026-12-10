@@ -763,9 +763,9 @@ The step starts that workflow as a run of its own, for the same person, and
 waits for it. The inputs of the Workflow file come from the record and the
 run, by name, and its outputs go back by name, as for a Step file. Here
 `report` reads `workflow.findings`. An output that the called workflow did
-not give fails the step, unless the output is `optional`. The run of the caller links to the run
-that it started. So an app names a workflow of the installation and never
-copies it: the workflow keeps its name, its runs and its schedules.
+not give fails the step, unless the output is `optional`. So an app names a
+workflow of the installation and never copies it: the workflow keeps its name,
+its runs and its schedules.
 
 When the called workflow fails, or a person stops it, the step fails its
 workflow, and the failure names the called workflow and its run. A retry
@@ -1638,21 +1638,21 @@ The finished run lists these runs in its last checkpoint, and then starts each
 one. DBOS records each start, so a replay of the workflow starts nothing again. Each
 workflow that does not start gets one
 feed line `workflow.not_started` in the finished run, with its reason: a value
-that does not fit an input, its empty needs, or why Druks refused the account.
-For these reasons the finished run stays finished.
+that does not fit an input, its empty needs, why Druks refused the account, or
+a chain of runs that is too long. For these reasons the finished run stays
+finished.
 
-The new run has its own entry in the feed, and its run page links the run that
-started it. The run page of the finished run lists each run that it started and
-that you may see, by the label of its workflow. Each run that another run
-starts keeps that run as its cause: a run
+The new run has its own entry in the feed. Each run that another run starts
+keeps the number of runs above it on the chain of runs that started it: a run
 that a change of a row starts, and a run that the Python code of an app starts,
-too. A retry keeps the cause.
+too. A retry keeps the number.
 
-A run of a file fails before its first step when more than 10 runs are above it
-on its chain of causes, and its failure names the limit. The check refuses each
-circle of `onRecordChange` and `onWorkflowFinished`, so the limit stops a
-straight chain of 12 or more workflows, and a chain through the Python code of
-an app.
+Druks starts no run of a file that would have more than 10 runs above it on
+that chain, and the reason names the limit. A `uses` step that calls such a
+workflow fails, and a start in the Python code of an app raises `FatalError`.
+The check refuses each circle of `onRecordChange` and `onWorkflowFinished`, so
+the limit stops a straight chain of 12 or more workflows, and a chain through
+the Python code of an app.
 
 Know two things when you write `onWorkflowFinished`:
 
@@ -1837,7 +1837,7 @@ The starts happen in the delivery of the webhook, in its transaction, and the
 runs enter the queue when the delivery commits. When a subscriber fails, the
 delivery rolls back, no run starts, and the provider sends the delivery again. A
 delivery whose key the webhook holds starts nothing. A run that an event starts
-has no cause.
+has no run above it.
 
 Know these things when you write `onEvent`:
 
@@ -1857,8 +1857,8 @@ Know these things when you write `onEvent`:
   the delivery back and answers 200. The runs and the feed lines of the files in
   that delivery are lost too, and the provider does not send it again.
 - The check does not see a start through `onEvent`, and a run that an event
-  starts has no cause, so the limit of 10 runs above a run does not count
-  across an event.
+  starts has no run above it, so the limit of 10 runs above a run does not
+  count across an event.
 - The check does not compare the type of an input with the value of the event.
   A value that does not fit shows when the event arrives, as a feed line or a
   log line.
