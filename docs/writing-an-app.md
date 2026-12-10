@@ -2090,6 +2090,16 @@ On GitHub, `project_name` is the repository. A GitHub `ticket.commented` gives
 `author`, `author_is_bot`, and `author_can_write`, as `pr.commented` has them.
 Jira and Software Factory's own board publish `ticket.transitioned` too.
 
+### Zoom facts
+
+The webhook of Zoom publishes `zoom.recording_completed` when each cloud
+recording of a meeting is ready. See [Zoom](configuration.md#zoom) for the
+endpoint. The event carries `meeting_id`, `meeting_uuid`, `topic`, `host_id`,
+`host_email`, `started_at`, and `duration_minutes`. `host_id` is the Zoom user
+who owns the recording. `meeting_uuid` names one occurrence of a meeting that
+recurs under one `meeting_id`. The event carries no file and no token: read
+the recording with the sign-in of its owner.
+
 ## Models and migrations
 
 Models subclass `druks.db.Model`. Druks names the table for the app and the
@@ -2559,11 +2569,12 @@ account's facts (email, username, name). Druks calls it once at consent and
 shows the facts as the connection label in Settings. `identity_scopes` are the
 scopes that this call requires. Druks adds them to the consent request.
 
-`access` gives a name to each scope that a manifest file can ask for, such as
-`access={"read": "https://www.googleapis.com/auth/gmail.readonly"}`. A step
-of an App file writes the name after the slug, such as `gmail.read`, and its
-box gets a token for only that scope. A service with no `access` is written
-alone, such as `github`.
+`access` gives a name to what a manifest file can ask for, with the scopes of
+the provider behind the name in a tuple, such as
+`access={"read": ("https://www.googleapis.com/auth/gmail.readonly",)}`. A name
+can hold more than one scope. A step of an App file writes the name after the
+slug, such as `gmail.read`, and its box gets a token for only the scopes of
+its names. A service with no `access` is written alone, such as `github`.
 See [The access of a step](manifest-files.md#the-access-of-a-step).
 
 People sign in through the client when it declares `identity_key`, the
