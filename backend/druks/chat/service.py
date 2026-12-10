@@ -229,7 +229,9 @@ async def get_sandbox(
     """The account's sandbox in this scope for a new turn: a live sandbox that holds
     the agent's current secrets, or a new one."""
     server = get_druks_mcp_server(allowed_tools=())
-    token = await get_druks_account_token(session, account_id, allowed_tools, name=CHAT_KEY_NAME)
+    token = await get_druks_account_token(
+        session, account_id, allowed_tools, name=CHAT_KEY_NAME, sandbox_scope=scoped_to
+    )
     refs = [
         *config.secret_refs,
         *secret_refs,

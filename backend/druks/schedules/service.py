@@ -65,11 +65,14 @@ async def call_tool(schedule_id: str) -> None:
         # The agent can change owner or turn private after the schedule was made.
         if conversation.agent and not conversation.account.can_talk_to(conversation.agent):
             raise ScheduleSkipped(PRIVATE_AGENT_MESSAGE)
+        # The agent chose the tool and its arguments, so the call acts only where the
+        # agent acts: in the chats of its box.
         key = await get_druks_account_token(
             session,
             schedule.account_id,
             chat_service.get_agent_tools(conversation),
             name=SCHEDULE_KEY_NAME,
+            sandbox_scope=conversation.sandbox_scope,
         )
         bearer = key.secrets["value"].removeprefix(BEARER_PREFIX)
         tool, arguments, conversation_id = (

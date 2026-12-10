@@ -405,6 +405,41 @@ async def test_conversations_share_the_account_sandbox_until_its_secrets_change(
     assert release.await_args_list == [call(host_id=first_host.id), call(host_id=moved_host.id)]
 
 
+async def test_each_chat_box_holds_a_key_that_acts_only_in_its_chats(
+    druks_db, conversation, monkeypatch
+):
+    async def provision(**values):
+        await values["identity"].bind(f"sandbox-{values['identity'].id}")
+        return SimpleNamespace(id=f"sandbox-{values['identity'].id}")
+
+    monkeypatch.setattr(service, "sandbox_client", SimpleNamespace(provision=provision))
+    monkeypatch.setattr(service, "get_template_id", AsyncMock(return_value="chat-template"))
+    monkeypatch.setattr(Bridge, "start", AsyncMock())
+    config = SimpleNamespace(secret_refs=[], secrets={}, secrets_hash="")
+
+    tokens = {}
+    for scoped_to in ("chat", "agent:reviewer"):
+        _host, identity = await service.get_sandbox(
+            druks_db,
+            conversation.account_id,
+            scoped_to=scoped_to,
+            config=config,
+            allowed_tools=Toolkit.ALL,
+            secret_refs=[],
+        )
+        [ref] = identity.secret_refs
+        key = await VaultSecret.reload(druks_db, ref.secret_id)
+        tokens[scoped_to] = await PersonalAccessToken.get_for_prefix(
+            druks_db, key.identity["token_prefix"]
+        )
+
+    # The key of one box stays when another box gets its key.
+    assert {scope: (token.sandbox_scope, token.status) for scope, token in tokens.items()} == {
+        "chat": ("chat", "active"),
+        "agent:reviewer": ("agent:reviewer", "active"),
+    }
+
+
 @pytest.mark.parametrize("kind, prepares", [(AccountKind.OPERATOR, 1), (AccountKind.BOT, 0)])
 async def test_each_operator_turn_prepares_the_box_for_its_sign_ins(
     druks_db, conversation, sandbox, monkeypatch, kind, prepares

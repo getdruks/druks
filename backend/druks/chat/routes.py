@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 
 from dbos import DBOS
-from fastapi import APIRouter, Body, Depends, HTTPException, Path
+from fastapi import APIRouter, Body, Depends, HTTPException, Path, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import RedirectResponse
 from githubkit.exception import RequestFailed
@@ -42,6 +42,7 @@ from .enums import ConversationKind, MessageState
 from .exceptions import (
     ChannelHasNoThreadsError,
     ChannelStartsNoConversationsError,
+    ChatOutsideKeyError,
     ChatSandboxGone,
     FileNotInThreadError,
     FormError,
@@ -632,6 +633,7 @@ async def start_conversation(
     response_model_by_alias=True,
 )
 async def create_reminder(
+    request: Request,
     session: SessionDep,
     body: Annotated[str, Body(description="The words to send, as the person wants them.")],
     conversation_id: Annotated[
@@ -663,6 +665,8 @@ async def create_reminder(
     conversation = await Conversation.get_for_account(session, conversation_id, account)
     if not conversation:
         raise HTTPException(404, "Conversation not found. Choose one from chat_list_conversations.")
+    if not conversation.is_open_to(request.state.pat):
+        raise ChatOutsideKeyError(conversation.id)
     if conversation.kind == ConversationKind.PREVIEW:
         raise HTTPException(409, "A reminder cannot send to a preview.")
     try:
@@ -703,6 +707,7 @@ async def list_reminders(
     tags=["agent", "bot"],
 )
 async def cancel_reminder(
+    request: Request,
     session: SessionDep,
     reminder_id: Annotated[str, Path(description="A reminder from chat_list_reminders.")],
     account: Account = Depends(current_account),
@@ -711,6 +716,8 @@ async def cancel_reminder(
     reminder = await Reminder.get_for_account(session, reminder_id, account.id)
     if not reminder:
         raise HTTPException(404, "Reminder not found.")
+    if not reminder.conversation.is_open_to(request.state.pat):
+        raise ChatOutsideKeyError(reminder.conversation_id)
     await session.delete(reminder)
     await session.commit()
 

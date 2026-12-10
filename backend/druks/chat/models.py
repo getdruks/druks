@@ -13,7 +13,7 @@ from sqlalchemy.orm import Mapped, column_property, mapped_column, relationship
 
 from druks import ui
 from druks.accounts.enums import AccountKind
-from druks.accounts.models import Account
+from druks.accounts.models import Account, PersonalAccessToken
 from druks.core.models import SoftDelete, Uuid7Pk, uuid7_str
 from druks.durable.constants import TASK_QUEUE
 from druks.durable.dbos_state import workflow_status
@@ -266,6 +266,15 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
         """A conversation with an agent runs in the box for its person and that agent,
         apart from their chat box."""
         return f"agent:{self.agent_id}" if self.agent_id else "chat"
+
+    def is_open_to(self, key: PersonalAccessToken | None) -> bool:
+        """Whether a request with this key can act in the conversation. The key of a
+        chat box acts in its account's chats of that box only. It does not limit the
+        chats of another account that its account can reach, such as those of a
+        number that the account administers."""
+        if key and key.sandbox_scope and key.account_id == self.account_id:
+            return key.sandbox_scope == self.sandbox_scope
+        return True
 
     @property
     def admin_account_id(self) -> str | None:
