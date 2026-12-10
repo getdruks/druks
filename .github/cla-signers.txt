@@ -1,0 +1,12 @@
+# GitHub logins that agreed to CLA.md, one for each line.
+# The Druks team and the bots that open pull requests for Druks are listed
+# first: their contributions belong to Druks under separate agreements.
+czpython
+jasoneka
+p-r-a-v-i-n
+chaosk
+RCheesley
+yuripulga
+kakshilshah
+dependabot[bot]
+druks-ai[bot]
