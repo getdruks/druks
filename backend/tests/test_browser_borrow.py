@@ -1,7 +1,6 @@
 import asyncio
 import json
 import re
-import shlex
 import subprocess
 import sys
 import types
@@ -74,6 +73,9 @@ class FakeBrowser:
     async def upload_file(self, *, local, remote, mode=0o600):
         self.files[remote] = local.read_bytes()
 
+    async def write_secret(self, *, remote, secret, mode=0o600):
+        self.files[remote] = secret.encode()
+
     async def download(self, *, remote, local):
         local.write_bytes(self.files[remote])
 
@@ -99,9 +101,10 @@ def borrow(person, tmp_path, monkeypatch):
     browser = FakeBrowser()
 
     @asynccontextmanager
-    async def ephemeral(*, provider, template):
+    async def ephemeral(*, provider, template, egress):
         browser.provider = provider
         browser.template = template
+        browser.egress = egress
         try:
             yield browser
         finally:
@@ -190,6 +193,7 @@ async def test_borrow_yields_a_tunneled_cdp_url(borrow, notebook):
     assert browser.forwarded_port == 9222
     assert browser.provider == "docker"
     assert browser.template == "browser-template"
+    assert browser.egress == "public"
     assert browser.files["/work/session/state.json"] == b"stored-state"
     assert json.loads(browser.files["/work/session/state.meta.json"]) == {
         "format": "storage_state",
@@ -252,8 +256,9 @@ async def test_borrow_launch_routes_through_the_proxy_when_the_scope_is_all(
     async with notebook.journal.cdp():
         pass
 
+    assert browser.files["/work/session/proxy"] == proxy.encode()
     command = browser.commands[0][2]
-    assert f"DRUKS_BROWSER_PROXY={shlex.quote(proxy)}" in command
+    assert proxy not in command
     assert "TZ=Europe/Madrid" in command
 
 
@@ -270,9 +275,8 @@ async def test_borrow_launch_keeps_the_box_ip_under_the_login_scope(
     async with notebook.journal.cdp():
         pass
 
-    command = browser.commands[0][2]
-    assert "DRUKS_BROWSER_PROXY" not in command
-    assert "TZ=" not in command
+    assert "/work/session/proxy" not in browser.files
+    assert "TZ=" not in browser.commands[0][2]
 
 
 async def test_persisting_borrow_locks_exports_and_stores(borrow, notebook):
