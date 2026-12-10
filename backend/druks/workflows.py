@@ -145,7 +145,7 @@ from druks.tracing import record_gate_wait
 from druks.ui.blocks import Action, Block, Stack, iter_parts
 from druks.ui.fields import PageField
 from druks.usage.models import UsageScrape
-from druks.user_settings.models import SettingsOverride
+from druks.user_settings.models import InstallationSettings, SettingsOverride
 from druks.workspaces import Workspace
 
 # Authors import Workflow, Gate, step, task and the read contracts for authors from
@@ -1382,8 +1382,9 @@ class Workflow:
                 # The box of a crashed attempt still exists. Its identity finds it again.
                 vm = sandbox_client.resume(host_id=identity.host_id)
             else:
+                installation = await InstallationSettings.get_or_create(session)
                 machine = get_settings().sandbox.get_machine(
-                    "agent", provider=self.sandbox.provider
+                    "agent", provider=self.sandbox.provider, choice=installation.agent_machine
                 )
                 # A template build can take minutes. The session holds no connection meanwhile.
                 await session.commit()
@@ -1472,8 +1473,9 @@ class Workflow:
                     # Drukbox binds entries at creation.
                     await self._reap_run()
                 if not self._host:
+                    installation = await InstallationSettings.get_or_create(session)
                     machine = get_settings().sandbox.get_machine(
-                        "agent", provider=self.sandbox.provider
+                        "agent", provider=self.sandbox.provider, choice=installation.agent_machine
                     )
                     # A template build can take minutes. The session holds no connection
                     # meanwhile.

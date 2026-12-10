@@ -205,6 +205,8 @@ these defaults. Shared instruction overrides take priority. A declared
 instruction timeout also takes priority over the installation default. The one
 exception is what a person chooses for their own chats with Chat: see
 [Choose the model of your chats](chat.md#choose-the-model-of-your-chats).
+The same page sets the [machines](#machines) of the agent boxes and of Chat's box,
+which no instruction overrides.
 
 Effort is one of `low`, `medium`, `high`, `xhigh`, and `max`. Claude and Pi
 take the level as it is. Codex's scale ends at `xhigh`. It runs `max` as `xhigh`.
@@ -1337,11 +1339,20 @@ Druks takes the machine of a box from the first rule that applies:
 1. A provider that the box's sandbox names, such as the browser's `docker`. The
    box then runs on that provider, because its template comes from there.
 2. A pin of the box.
-3. For a rig, the first machine in file order that fits the rig's `size`. List
+3. For an agent's box or Chat's box, the machine that an admin picks.
+4. For a rig, the first machine in file order that fits the rig's `size`. List
    the cheaper machines first.
-4. The default machine.
+5. The default machine.
 
-The box of an agent and the box of Chat take no size, so they skip the third
+An admin picks both machines under **Settings → Instructions**. **Agent box
+machine** is the machine of every workflow's agent box. **Chat box machine** is the
+machine of Chat's box. A pick applies to the next box that Druks starts. A live chat
+box keeps its machine until Druks replaces the box. A pinned box shows its machine as
+**Managed by configuration**, and Druks refuses a change. With no machines declared,
+neither field shows. When `druks.toml` no longer declares the picked machine, the
+next rule applies.
+
+The box of an agent and the box of Chat take no size, so they skip the fourth
 rule. Druks does not start when a pin names a box that the installation does
 not have, or a machine that `[sandbox.machines]` does not declare. The error
 lists the boxes. When no machine fits the `size` of a rig, the rig tool refuses
@@ -1355,8 +1366,9 @@ share its template. `druks sandboxes build` builds each declared sandbox on each
 provider of `[sandbox.machines]`, and a sandbox that names its provider only on
 that provider. `sandbox.image` is the base image on the provider of the default
 machine. On another provider, a template builds on that provider's default
-image. A box whose provider has no template yet, for example after a pin moves
-it to a machine on a new provider, builds the template when it first starts.
+image. A box whose provider has no template yet, for example after a pin or an
+admin's pick moves it to a machine on a new provider, builds the template when it
+first starts.
 A run shows the phase `sandbox_building` while the build runs. Chat shows no
 phase, and its first answer waits for the build. On a provider that builds on a
 server of its own, such as Hetzner, a build takes minutes. To build before the

@@ -936,6 +936,12 @@ export interface InstallationSettings {
   fastMode: boolean
   includeApps: boolean
   defaultTimeout: number
+  // An empty machine is the default machine.
+  agentMachine: string
+  chatMachine: string
+  agentMachineManaged: boolean
+  chatMachineManaged: boolean
+  machines: { value: string; label: string }[]
 }
 
 export interface UpdatePersonalSettingsRequest {
@@ -953,6 +959,8 @@ export interface UpdateSettingsRequest {
   fastMode?: boolean
   includeApps?: boolean
   defaultTimeout?: number
+  agentMachine?: string
+  chatMachine?: string
 }
 
 export type BrowserSessionStatus = 'needs_login' | 'ready' | 'stale' | 'anonymous'

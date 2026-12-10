@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException
 
+import druks.settings
 from druks.accounts.dependencies import current_account, current_admin_account
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
@@ -56,8 +57,9 @@ async def list_harnesses() -> tuple[type[Harness], ...]:
 
 
 @router.get("", response_model=SettingsResponse, response_model_by_alias=True)
-async def get_settings(session: SessionDep) -> InstallationSettings:
-    return await InstallationSettings.get_or_create(session)
+async def get_settings(session: SessionDep) -> SettingsResponse:
+    settings = await InstallationSettings.get_or_create(session)
+    return SettingsResponse.from_settings(settings, druks.settings.get_settings().sandbox)
 
 
 @router.get("/personal", response_model=PersonalSettingsResponse, response_model_by_alias=True)
@@ -73,8 +75,24 @@ async def get_personal_settings(
     response_model_by_alias=True,
     dependencies=[Depends(current_admin_account)],
 )
-async def update_settings(session: SessionDep, body: UpdateSettingsRequest) -> InstallationSettings:
+async def update_settings(session: SessionDep, body: UpdateSettingsRequest) -> SettingsResponse:
     fields = body.model_dump(exclude_unset=True, exclude_none=True)
+    sandbox = druks.settings.get_settings().sandbox
+    for box in ("agent", "chat"):
+        if f"{box}_machine" in fields:
+            machine = fields[f"{box}_machine"]
+            if pin := sandbox.pins.get(box):
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Configuration sets the {box} box machine to {pin!r}. Change the pin "
+                    "in [sandbox.pins] of druks.toml.",
+                )
+            if machine and machine not in sandbox.machines:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Druks has no machine {machine!r}. Select one that "
+                    "[sandbox.machines] of druks.toml declares.",
+                )
     settings = await InstallationSettings.get_or_create(session)
     if fields:
         await settings.update(**fields)
@@ -82,7 +100,7 @@ async def update_settings(session: SessionDep, body: UpdateSettingsRequest) -> I
             await check_agent_configs(session, settings)
         if "default_model" in fields or "default_billing" in fields:
             await Instruction.wake_runs_waiting_for_quota(session)
-    return settings
+    return SettingsResponse.from_settings(settings, sandbox)
 
 
 @router.patch("/personal", response_model=PersonalSettingsResponse, response_model_by_alias=True)

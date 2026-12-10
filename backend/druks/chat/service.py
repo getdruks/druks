@@ -257,7 +257,8 @@ async def get_sandbox(
             session, account_id=account_id, run_id=None, scoped_to=scoped_to
         ):
             await sandbox_client.release(host_id=previous.host_id)
-        machine = get_settings().sandbox.get_machine("chat")
+        installation = await InstallationSettings.get_or_create(session)
+        machine = get_settings().sandbox.get_machine("chat", choice=installation.chat_machine)
         # A template build can take minutes. The session holds no connection meanwhile.
         await session.commit()
         template = await get_template_id(Bridge.sandbox, provider=machine.provider)

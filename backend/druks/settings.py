@@ -355,6 +355,13 @@ class Sandbox(BaseModel):
                 )
         return self
 
+    def list_machine_choices(self) -> list[dict[str, str]]:
+        """The machines as the choices of a settings field, in file order."""
+        return [
+            {"value": name, "label": f"{name} ({machine})"}
+            for name, machine in self.machines.items()
+        ]
+
     @property
     def default_machine(self) -> Machine:
         """The machine of a box that nothing else picks. With no machines, it names no
@@ -368,17 +375,21 @@ class Sandbox(BaseModel):
         provider: str | None = None,
         cpu: int | None = None,
         memory_gb: int | None = None,
+        choice: str = "",
     ) -> Machine:
         """The machine of the box: ``agent``, ``chat`` or ``<app>.rig``. A ``provider`` that
         the box's sandbox names wins, because the box's template comes from it. Then the
-        first layer that answers wins: the box's pin, then for a rig the first machine that
-        fits its ``cpu`` and ``memory_gb``, then the default machine. With no machines, the
-        box gets no provider and its own size. Raises ``NoMachineFitsError`` for a size that
-        no machine fits."""
+        first layer that answers wins: the box's pin, then the operator's ``choice``, then
+        for a rig the first machine that fits its ``cpu`` and ``memory_gb``, then the
+        default machine. A ``choice`` that names no machine does not answer. With no
+        machines, the box gets no provider and its own size. Raises ``NoMachineFitsError``
+        for a size that no machine fits."""
         if provider or not self.machines:
             return Machine(provider=provider or "", cpu=cpu, memory_gb=memory_gb)
         if pin := self.pins.get(box):
             return self.machines[pin]
+        if machine := self.machines.get(choice):
+            return machine
         if cpu or memory_gb:
             for machine in self.machines.values():
                 if (machine.cpu or 0) >= (cpu or 0) and (machine.memory_gb or 0) >= (

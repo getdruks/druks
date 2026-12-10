@@ -5,8 +5,9 @@ import pytest
 from druks import doctor
 from druks.apps import App, AppSettings
 from druks.db import db_session
+from druks.settings import configure_settings
 from druks.testing import make_settings
-from druks.user_settings.models import SettingsOverride
+from druks.user_settings.models import InstallationSettings, SettingsOverride
 from druks_field_notes.app import FieldNotes
 
 
@@ -107,6 +108,29 @@ async def test_coherent_stored_settings_pass(
 
     assert result.ok
     assert result.detail == "coherent"
+
+
+@pytest.mark.parametrize("field", ["agent_machine", "chat_machine"])
+async def test_a_picked_machine_that_druks_toml_no_longer_declares_passes(
+    tmp_path: Path, druks_db, monkeypatch: pytest.MonkeyPatch, field
+) -> None:
+    monkeypatch.setenv("FIELD_NOTES_API_KEY", "sk-test")
+    installation = await InstallationSettings.get_or_create(druks_db)
+    await installation.update(**{field: "removed"})
+    settings = make_settings(
+        tmp_path,
+        sandbox={"machines": {"standard": {"provider": "exe"}}, "machine": "standard"},
+    )
+    configure_settings(settings)
+    monkeypatch.setattr(doctor, "_check_engine", _fixture_check_engine)
+
+    try:
+        results = await doctor.check_apps(settings)
+    finally:
+        db_session.registry.set(druks_db)
+
+    assert results
+    assert [result for result in results if not result.ok and not result.pending] == []
 
 
 async def test_app_without_settings_has_no_settings_row(

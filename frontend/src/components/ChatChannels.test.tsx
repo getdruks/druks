@@ -32,7 +32,7 @@ beforeEach(() => {
     let response: unknown = []
     if (url === '/api/settings') response = {
       defaultHarness: 'claude', defaultModel: '', defaultBilling: 'subscription',
-      defaultEffort: '', defaultTimeout: 1800, fastMode: false,
+      defaultEffort: '', defaultTimeout: 1800, agentMachine: '', chatMachine: '', agentMachineManaged: false, chatMachineManaged: false, machines: [], fastMode: false,
     }
     if (url === '/api/settings/personal') response = { timezone: 'UTC', theme: 'system', notificationChannelId: null }
     if (url === '/api/settings/apps') response = {
