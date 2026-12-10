@@ -521,7 +521,7 @@ async def test_a_blockers_pr_starts_the_tickets_it_blocks_when_it_leaves_draft_n
     _use_blockers_pull_request(monkeypatch)
 
     await publish(
-        "pr.opened",
+        "github.pr_opened",
         repo="o/r",
         pr_number=53,
         branch="agent/ACME-51",
@@ -531,7 +531,7 @@ async def test_a_blockers_pr_starts_the_tickets_it_blocks_when_it_leaves_draft_n
 
     assert started == []
 
-    await publish("pr.ready_for_review", repo="o/r", pr_number=53, is_fork=False)
+    await publish("github.pr_ready_for_review", repo="o/r", pr_number=53, is_fork=False)
 
     assert started == ["ACME-52"]
 
@@ -673,9 +673,9 @@ async def test_a_branch_with_no_pr_yet_stays_where_it_is(druks_db, monkeypatch) 
 @pytest.mark.parametrize(
     ("topic", "payload"),
     [
-        ("pr.synchronized", {"branch": "agent/ACME-80"}),
+        ("github.pr_synchronized", {"branch": "agent/ACME-80"}),
         (
-            "pr.closed",
+            "github.pr_closed",
             {"branch": "agent/ACME-80", "merged": True, "resolved_at": datetime.now(UTC)},
         ),
     ],
@@ -709,7 +709,7 @@ async def test_only_the_blockers_pr_that_closes_without_a_merge_stops_the_builds
     run = await seed_build_run(druks_db, work_item_id=item.id, state="running")
 
     await publish(
-        "pr.closed",
+        "github.pr_closed",
         repo="o/r",
         pr_number=pr_number,
         branch="agent/ACME-80",
@@ -731,7 +731,7 @@ async def test_a_branch_that_follows_a_blockers_pr_moves_when_its_own_pr_opens(
     await item.update(pr_number=None)
 
     await publish(
-        "pr.opened",
+        "github.pr_opened",
         repo="o/r",
         pr_number=83,
         branch="agent/ACME-82",
@@ -749,7 +749,7 @@ async def test_a_review_wakes_the_build_that_waits_for_its_blocker(druks_db, mon
     )
 
     await publish(
-        "pr.review_submitted",
+        "github.pr_review_submitted",
         repo="o/r",
         pr_number=83,
         branch="agent/ACME-82",

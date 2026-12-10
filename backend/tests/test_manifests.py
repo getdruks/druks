@@ -99,7 +99,7 @@ workflows:
     record: Peer
     runs:
       onEvent:
-        repo.pushed: {to_default_branch: true}
+        github.repo_pushed: {to_default_branch: true}
     steps:
       - name: publish
         uses: wrangler-deploy-repo
@@ -1013,7 +1013,7 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
             "mailbox.yaml",
             lambda manifest: (
                 manifest["records"][0]["fields"][0].update(name="repo"),
-                manifest["workflows"][0]["runs"].update(onEvent={"repo.pushed": {}}),
+                manifest["workflows"][0]["runs"].update(onEvent={"github.repo_pushed": {}}),
             ),
             "workflows.0.runs.onEvent",
             "The workflow 'sort_mail' runs 'onEvent', and the rows of 'Mailbox' hold a sign-in.",
@@ -1052,9 +1052,9 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
         ),
         (
             "peer-tracker.yaml",
-            lambda manifest: listen_to(manifest, {"repo.pushed": {"branch": "main"}}),
-            "workflows.2.runs.onEvent.repo.pushed",
-            "The event 'repo.pushed' has no field 'branch'. Its fields are: paths, repo, "
+            lambda manifest: listen_to(manifest, {"github.repo_pushed": {"branch": "main"}}),
+            "workflows.2.runs.onEvent.github.repo_pushed",
+            "The event 'github.repo_pushed' has no field 'branch'. Its fields are: paths, repo, "
             "to_default_branch.",
         ),
         (
@@ -1062,13 +1062,13 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
             lambda manifest: listen_to(manifest, {"workflow.finished": {}}),
             "workflows.2.runs.onEvent",
             "'workflow.finished' names no event. Name an event that a webhook of Druks "
-            "publishes, such as repo.pushed, or the event of a Watcher file.",
+            "publishes, such as github.repo_pushed, or the event of a Watcher file.",
         ),
         (
             "peer-tracker.yaml",
             push_with_branch,
             "workflows.2.inputs.0",
-            "The workflow 'publish_site' runs 'onEvent' on 'repo.pushed' and requires the "
+            "The workflow 'publish_site' runs 'onEvent' on 'github.repo_pushed' and requires the "
             "input 'branch', which is no field of 'Peer'. The event has no field 'branch'",
         ),
         (
@@ -1078,7 +1078,7 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
                 manifest["workflows"][2].update(needs=["branch"]),
             ),
             "workflows.2.needs",
-            "The workflow 'publish_site' runs 'onEvent' on 'repo.pushed' and needs 'branch' "
+            "The workflow 'publish_site' runs 'onEvent' on 'github.repo_pushed' and needs 'branch' "
             "from the input 'branch', which is no field of 'Peer'. The event has no field "
             "'branch', so the need is always empty",
         ),
@@ -1239,9 +1239,9 @@ def test_the_check_refuses_a_filter_on_an_event_that_druks_drops_or_of_another_t
         lambda manifest: listen_to(
             manifest,
             {
-                "pr.opened": {"is_fork": True, "draft": True},
-                "pr.commented": {"author_is_bot": True, "author_can_write": False},
-                "pr.synchronized": {"is_fork": "true"},
+                "github.pr_opened": {"is_fork": True, "draft": True},
+                "github.pr_commented": {"author_is_bot": True, "author_can_write": False},
+                "github.pr_synchronized": {"is_fork": "true"},
             },
         ),
     )
@@ -1250,16 +1250,19 @@ def test_the_check_refuses_a_filter_on_an_event_that_druks_drops_or_of_another_t
         check_manifests(paths)
 
     assert {tuple(line.split(": ", 2)[1:]) for line in str(refused.value).splitlines()} == {
-        ("workflows.2.runs.onEvent.pr.opened", f"The filter 'is_fork: true' {DROPS}"),
-        ("workflows.2.runs.onEvent.pr.commented", f"The filter 'author_is_bot: true' {DROPS}"),
+        ("workflows.2.runs.onEvent.github.pr_opened", f"The filter 'is_fork: true' {DROPS}"),
         (
-            "workflows.2.runs.onEvent.pr.commented",
+            "workflows.2.runs.onEvent.github.pr_commented",
+            f"The filter 'author_is_bot: true' {DROPS}",
+        ),
+        (
+            "workflows.2.runs.onEvent.github.pr_commented",
             f"The filter 'author_can_write: false' {DROPS}",
         ),
         (
-            "workflows.2.runs.onEvent.pr.synchronized",
+            "workflows.2.runs.onEvent.github.pr_synchronized",
             "The filter 'is_fork: \"true\"' does not fit the field 'is_fork' of the event "
-            "'pr.synchronized': Input should be a valid boolean.",
+            "'github.pr_synchronized': Input should be a valid boolean.",
         ),
     }
     assert len(str(refused.value).splitlines()) == 4

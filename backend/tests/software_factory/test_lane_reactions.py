@@ -152,7 +152,7 @@ async def test_pr_review_answers_through_the_review_gate(
     monkeypatch.setattr(ReviewWork, "answer", answer)
 
     await publish(
-        "pr.review_submitted",
+        "github.pr_review_submitted",
         repo=item.repo,
         pr_number=item.pr_number,
         branch=item.branch,
@@ -176,7 +176,7 @@ async def test_github_pr_open_records_the_pr_of_the_items_branch(druks_db):
     # GitHub redelivers.
     for _ in range(2):
         await publish(
-            "pr.opened",
+            "github.pr_opened",
             repo="acme/widget",
             pr_number=12,
             branch="agent/ACME-8",
@@ -197,7 +197,7 @@ async def test_a_fork_pr_on_the_items_branch_leaves_the_item_alone(druks_db):
     await item.update(branch="agent/ACME-9")
 
     await publish(
-        "pr.opened",
+        "github.pr_opened",
         repo="acme/widget",
         pr_number=13,
         branch="agent/ACME-9",
@@ -307,7 +307,7 @@ async def test_a_finished_check_wakes_the_build_of_its_branch(druks_db, monkeypa
     answers = await _answers_to_the_build(monkeypatch)
 
     await publish(
-        "commit.check_suite_completed",
+        "github.check_suite_completed",
         repo="acme/widget",
         head_sha="0f3a2c1d",
         branches=["agent/acme-32", "agent/nobody"],
@@ -321,7 +321,7 @@ async def test_a_settled_status_wakes_the_build_of_its_branch(druks_db, monkeypa
     answers = await _answers_to_the_build(monkeypatch)
 
     await publish(
-        "commit.status_updated",
+        "github.commit_status_updated",
         repo="acme/widget",
         head_sha="0f3a2c1d",
         branches=["agent/acme-34"],
@@ -337,7 +337,7 @@ async def test_a_pending_status_wakes_no_build(druks_db, monkeypatch):
     answers = await _answers_to_the_build(monkeypatch)
 
     await publish(
-        "commit.status_updated",
+        "github.commit_status_updated",
         repo="acme/widget",
         head_sha="0f3a2c1d",
         branches=["agent/acme-33"],

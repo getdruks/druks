@@ -348,7 +348,7 @@ class WorkItem(StoredSubject):
 
     async def create_branch(self, *, base: dict | None = None) -> None:
         """Create the attempt's branch, so the implementer starts on it and the
-        ``pr.opened`` webhook finds this item. A name GitHub holds gets a number. ``base``
+        ``github.pr_opened`` webhook finds this item. A name GitHub holds gets a number. ``base``
         is the open PR of the blocker that the ticket builds on: its ``branch`` and its
         ``pr_number``."""
         stem = f"agent/{self.ticket_key}"

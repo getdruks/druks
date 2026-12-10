@@ -1844,7 +1844,7 @@ Know these things when you write `saves`:
 When a webhook of Druks publishes an event, Druks starts each workflow of each
 enabled App file and each Workflow file that names the event in `onEvent`. The
 events are those that a webhook declares as a `WebhookEvent` class;
-[GitHub facts](writing-an-app.md#github-facts) and [Tracker events](writing-an-app.md#tracker-events) list them. A filter is an equality match on the value of
+[GitHub facts](writing-an-app.md#github-facts), [Stripe facts](writing-an-app.md#stripe-facts) and [Tracker events](writing-an-app.md#tracker-events) list them. A filter is an equality match on the value of
 a field of the event. The workflow starts only when each filter equals its value. An event with no filter
 (`{}`) always matches.
 
@@ -1854,13 +1854,13 @@ workflows:
     record: Peer
     runs:
       onEvent:
-        repo.pushed: {to_default_branch: true}
+        github.repo_pushed: {to_default_branch: true}
     steps:
       - {name: publish, uses: wrangler-deploy-repo}
   - name: note_push
     runs:
       onEvent:
-        repo.pushed: {}
+        github.repo_pushed: {}
     inputs:
       - {name: repo, type: text}
       - {name: paths, type: text, many: true, optional: true}

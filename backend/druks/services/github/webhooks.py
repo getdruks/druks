@@ -31,23 +31,23 @@ class PullRequestEvent(WebhookEvent):
 
 
 class PullRequestOpened(PullRequestEvent):
-    name = "pr.opened"
+    name = "github.pr_opened"
 
 
 class PullRequestSynchronized(PullRequestEvent):
-    name = "pr.synchronized"
+    name = "github.pr_synchronized"
 
 
 class PullRequestEdited(PullRequestEvent):
-    name = "pr.edited"
+    name = "github.pr_edited"
 
 
 class PullRequestReadyForReview(PullRequestEvent):
-    name = "pr.ready_for_review"
+    name = "github.pr_ready_for_review"
 
 
 class PullRequestReviewSubmitted(WebhookEvent):
-    name = "pr.review_submitted"
+    name = "github.pr_review_submitted"
     repo: str
     pr_number: int
     branch: str
@@ -59,7 +59,7 @@ class PullRequestReviewSubmitted(WebhookEvent):
 
 
 class PullRequestCommented(WebhookEvent):
-    name = "pr.commented"
+    name = "github.pr_commented"
     repo: str
     pr_number: int
     comment_id: int
@@ -72,7 +72,7 @@ class PullRequestCommented(WebhookEvent):
 
 
 class PullRequestClosed(WebhookEvent):
-    name = "pr.closed"
+    name = "github.pr_closed"
     repo: str
     pr_number: int
     branch: str
@@ -81,7 +81,7 @@ class PullRequestClosed(WebhookEvent):
 
 
 class IssueLabeled(WebhookEvent):
-    name = "issue.labeled"
+    name = "github.issue_labeled"
     repo: str
     number: int
     issue_id: int
@@ -93,15 +93,24 @@ class IssueLabeled(WebhookEvent):
     assignee_id: int | None
 
 
-class CommitCheckSuiteCompleted(WebhookEvent):
-    name = "commit.check_suite_completed"
+class CheckSuiteCompleted(WebhookEvent):
+    name = "github.check_suite_completed"
     repo: str
     head_sha: str
     branches: list[str]
 
 
+class CheckRunCompleted(WebhookEvent):
+    name = "github.check_run_completed"
+    repo: str
+    head_sha: str
+    branches: list[str]
+    check_name: str
+    conclusion: str
+
+
 class CommitStatusUpdated(WebhookEvent):
-    name = "commit.status_updated"
+    name = "github.commit_status_updated"
     repo: str
     head_sha: str
     branches: list[str]
@@ -110,7 +119,7 @@ class CommitStatusUpdated(WebhookEvent):
 
 
 class RepoPushed(WebhookEvent):
-    name = "repo.pushed"
+    name = "github.repo_pushed"
     repo: str
     to_default_branch: bool
     paths: list[str]
@@ -342,10 +351,23 @@ class GitHubEvents(Webhook):
         check_suite = self.data["check_suite"]
         # A suite on a fork's commit or a tag has no head branch.
         branch = check_suite["head_branch"]
-        await CommitCheckSuiteCompleted(
+        await CheckSuiteCompleted(
             repo=_repo_name(self.data),
             head_sha=check_suite["head_sha"],
             branches=[branch] if branch else [],
+        ).publish()
+        return _accepted()
+
+    async def on_check_run_completed(self) -> Response:
+        check_run = self.data["check_run"]
+        # A run on a fork's commit or a tag has no head branch.
+        branch = check_run["check_suite"]["head_branch"]
+        await CheckRunCompleted(
+            repo=_repo_name(self.data),
+            head_sha=check_run["head_sha"],
+            branches=[branch] if branch else [],
+            check_name=check_run["name"],
+            conclusion=check_run["conclusion"],
         ).publish()
         return _accepted()
 

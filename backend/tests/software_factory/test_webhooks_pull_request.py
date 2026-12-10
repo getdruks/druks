@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-import druks.contrib.software_factory.subscribers  # noqa: F401 — registers the pr.closed subscriber
+import druks.contrib.software_factory.subscribers  # noqa: F401 — registers the github.pr_closed subscriber
 import pytest
 from druks.contrib.software_factory.contracts import ReviewWork
 from druks.contrib.software_factory.models import WorkItem
@@ -398,7 +398,7 @@ async def test_external_close_survives_policy_resolution_failure(druks_db, tmp_p
 
 @pytest.mark.asyncio
 async def test_stale_close_after_redispatch_spares_the_new_run(druks_db, tmp_path):
-    """A delayed pr.closed for a superseded attempt's PR must not touch the new
+    """A delayed github.pr_closed for a superseded attempt's PR must not touch the new
     run: the new attempt claimed the item, so the stale close no longer resolves
     it."""
     from druks.db import db_session as ds

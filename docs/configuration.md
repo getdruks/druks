@@ -1137,6 +1137,31 @@ While the bot token lacks `files:write`, Slack refuses the upload. The images of
 the message then go out as links. After the workspace approves the app again, the
 next message or edit shows the images.
 
+## Stripe
+
+**Stripe** is in an installation when an enabled app uses it or `druks.toml`
+turns it on. See [Services of Druks](#services-of-druks). Paste a secret key on
+its card in **Settings → Connections → Services**.
+
+To receive the events of Stripe, add a webhook endpoint in the Stripe
+Dashboard:
+
+1. Set the endpoint URL:
+
+   `https://<webhook-host>/_external/stripe/events/`
+
+2. Select the events `payment_intent.succeeded`,
+   `payment_intent.payment_failed`, `charge.dispute.created`, and
+   `charge.dispute.closed`.
+3. Paste the signing secret of the endpoint in **Webhook signing secret** on
+   the card.
+
+Druks checks the signature of each delivery with that secret, and refuses a
+delivery that Stripe signed more than five minutes before. It acknowledges each
+other event of Stripe and publishes nothing for it.
+[Stripe facts](writing-an-app.md#stripe-facts) lists the events that Druks
+publishes.
+
 ## Speech to text
 
 **Speech To Text** is the service that Druks sends voice notes to. It can be a
