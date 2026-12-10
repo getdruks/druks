@@ -85,6 +85,14 @@ _WIRE_HEADERS = {
 
 # tools/list order is route declaration order: the subjects router mounts
 # between the runs and gateway routers.
+_BROWSER_TOOL_NAMES = [
+    "browser_navigate",
+    "browser_sign_in",
+    "browser_evaluate",
+    "browser_snapshot",
+    "browser_text",
+    "browser_action",
+]
 _TOOL_NAMES = [
     "cancel_run",
     "retry_run",
@@ -220,8 +228,9 @@ async def test_tools_list_pins_platform_and_app_tools(app, pat_token, mode):
             assert client.protocol_version == "2026-07-28"
         tools = {tool.name: tool for tool in await client.list_tools()}
 
-    assert list(tools)[:12] == _TOOL_NAMES
-    assert list(tools)[12:] == [
+    assert list(tools)[:6] == _BROWSER_TOOL_NAMES
+    assert list(tools)[6:18] == _TOOL_NAMES
+    assert list(tools)[18:] == [
         "chat_list_conversations",
         "chat_read_thread",
         "chat_read_file",
@@ -442,7 +451,8 @@ async def test_a_browser_key_lists_the_browser_tools_only(druks_db, app, account
         toolkit = {tool.name for tool in await client.list_tools()}
 
     assert names == set(BROWSER_TOOLS)
-    assert not toolkit & names
+    # A person's key lists them too, with the one that only a Chat turn calls.
+    assert toolkit & {*names, "browser_sign_in"} == {*names, "browser_sign_in"}
 
 
 @pytest.mark.parametrize(

@@ -33,7 +33,7 @@
   .settings-pane :is(.set-thead, .set-trow) { display: grid; min-width: 760px; grid-template-columns: minmax(150px, 1.4fr) 100px minmax(140px, 1.2fr) 104px 86px 86px; gap: 8px; padding: 8px 12px; }
   .settings-pane .instructions-app { min-width: 760px; }
 }
-.settings-pane :is(.hr-conn-error, .hr-conn-step, .browser-session-times dt, .browser-session-times dd) { font-size: 13px; }
+.settings-pane :is(.hr-conn-error, .hr-conn-step, .browser-session-times dt, .browser-session-times dd, .browser-session-agents-label, .browser-session-agents li) { font-size: 13px; }
 .settings-pane .mcp-custom-summary { font-family: var(--font-sans); font-size: 15px; }
 .settings-tabs { margin-bottom: 28px; }
 .settings-error { color: var(--druks-color-status-danger); padding: 12px 0; }

@@ -429,6 +429,31 @@ The account of the run has its own profile for the site. An own profile wins in
 every state, so the run does not use the shared one. Click **Reconnect** on your
 profile, or delete it to use the shared profile.
 
+### An agent in a chat says it is not allowed yet
+
+The agent answers "You are not allowed yet to use the person's login for
+<site>" with a link. The person has not allowed this agent on the profile.
+The person opens the link, clicks **Allow**, and asks again in the chat. See
+[Browser](chat.md#browser).
+
+### An agent in a chat says that no login is ready
+
+The answer starts with "The person has no login for <site>", "Nobody has signed
+in to the browser profile for <site> yet", or "The login for <site> is signed
+out". The person opens the link and clicks **Sign in**. The entries above give
+each cause for a run.
+
+### An agent gets "No turn runs in this conversation"
+
+A browser tool works only while a turn runs in a chat. A schedule gets "A
+schedule gets no browser". An agent outside Chat gets no browser.
+
+### The login is signed out again after some days of use in a chat
+
+A browser in a chat does not save the login back to the profile. On a site that
+renews its login at each visit, use in a chat does not keep the login fresh.
+Sign in again with **Reconnect**.
+
 ### "the browser container can reach private addresses"
 
 The browser did not open, because the rules that keep a browser to public

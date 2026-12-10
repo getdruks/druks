@@ -195,18 +195,12 @@ class BrowserSession:
             except LockHeldError as error:
                 raise BrowserSessionWriterLockedError(self.site) from error
         async with writer_lock:
-            env: dict[str, str] = {}
-            if client:
-                env["DRUKS_BROWSER_CLIENT"] = client
-                env["DRUKS_BROWSER_CLIENT_TOKEN"] = token
-                env["DRUKS_BROWSER_SITE"] = self.site
-            if self.read_only or (profile and profile.is_read_only):
-                env["DRUKS_BROWSER_READ_ONLY"] = "1"
-            settings = get_settings()
-            proxy = ""
-            if settings.browser.proxy_scope == "all":
-                env["TZ"] = settings.browser.timezone
-                proxy = settings.browser.proxy.get_secret_value()
+            env, proxy = get_launch_options(
+                self.site,
+                client=client,
+                token=token,
+                read_only=self.read_only or bool(profile and profile.is_read_only),
+            )
             template = await get_template_id(self.sandbox)
             async with sandbox_client.ephemeral(
                 provider=self.sandbox.provider, template=template, egress="public"
@@ -228,6 +222,26 @@ class BrowserSession:
                         await export_state(browser, self.site),
                         payload_format=BrowserSessionPayloadFormat.PROFILE_DIR,
                     )
+
+
+def get_launch_options(
+    site: str, *, client: BrowserClient | None, token: str, read_only: bool
+) -> tuple[dict[str, str], str]:
+    """The launcher's environment and proxy for a borrowed browser. ``client``
+    starts beside Chrome and answers only ``token``."""
+    env: dict[str, str] = {}
+    if client:
+        env["DRUKS_BROWSER_CLIENT"] = client
+        env["DRUKS_BROWSER_CLIENT_TOKEN"] = token
+        env["DRUKS_BROWSER_SITE"] = site
+    if read_only:
+        env["DRUKS_BROWSER_READ_ONLY"] = "1"
+    settings = get_settings()
+    proxy = ""
+    if settings.browser.proxy_scope == "all":
+        env["TZ"] = settings.browser.timezone
+        proxy = settings.browser.proxy.get_secret_value()
+    return env, proxy
 
 
 async def seed_state(browser, profile: StoredBrowserSession | None) -> None:

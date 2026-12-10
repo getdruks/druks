@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from druks import ui
 from druks.accounts.enums import AccountKind
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
+from druks.browser.agent_browsers import AgentBrowser
 from druks.durable.engine import step_session
 from druks.durable.models import Run
 from druks.files.constants import MAX_UPLOAD_BYTES
@@ -784,6 +785,7 @@ async def _interrupt_turn(
             session, body=body, role=MessageRole.ASSISTANT, reply_to=newest
         )
     await session.commit()
+    await AgentBrowser.close_for_messages(conversation.id, messages)
     # Before the send: a refused send must not leave a stale stream.
     await reset_live_stream(conversation.id)
     if reply:
@@ -819,8 +821,9 @@ async def follow_turn(
         if status["messageId"] != message.id and status["status"] in BRIDGE_SETTLED_STATUSES:
             # The bridge never got the prompt: the turn's messages go back to pending,
             # and the delivery loop sends them again.
-            await conversation.end_turn(session, MessageState.PENDING)
+            messages = await conversation.end_turn(session, MessageState.PENDING)
             await session.commit()
+            await AgentBrowser.close_for_messages(conversation.id, messages)
             return
         if status["status"] in ("missing", "interrupted"):
             if status["status"] == "interrupted" and status["messageId"] == message.id:
@@ -832,8 +835,9 @@ async def follow_turn(
             return
         if status["messageId"] != message.id:
             # The bridge moved on to a newer message, which runs its own turn; end this one.
-            await conversation.end_turn(session, MessageState.INTERRUPTED)
+            messages = await conversation.end_turn(session, MessageState.INTERRUPTED)
             await session.commit()
+            await AgentBrowser.close_for_messages(conversation.id, messages)
             await reset_live_stream(conversation.id)
             return
         saved = await redis.get(position_key)
@@ -897,15 +901,16 @@ async def finish_turn(
             message.id,
             conversation.id,
         )
-        await conversation.end_turn(session, MessageState.CANCELLED)
+        messages = await conversation.end_turn(session, MessageState.CANCELLED)
         await session.commit()
+        await AgentBrowser.close_for_messages(conversation.id, messages)
         await get_client().delete(
             question_key(conversation.id, message.id), blocks_key(conversation.id, message.id)
         )
         await reset_live_stream(conversation.id)
         return
     state = MessageState(status["status"])
-    await conversation.end_turn(session, state)
+    messages = await conversation.end_turn(session, state)
     redis = get_client()
     saved = await redis.get(question_key(conversation.id, message.id))
     shown = await redis.get(blocks_key(conversation.id, message.id))
@@ -968,6 +973,7 @@ async def finish_turn(
         await bridge.host.save_files(session, [session_file], app="chat")
         await conversation.set_session_file(session, session_file)
     await session.commit()
+    await AgentBrowser.close_for_messages(conversation.id, messages)
     await redis.delete(
         question_key(conversation.id, message.id), blocks_key(conversation.id, message.id)
     )
@@ -1202,6 +1208,9 @@ async def cancel_turns(conversation_id: str) -> None:
                 )
                 .values(state=MessageState.CANCELLED)
             )
+        # On a second run the turn is cancelled already: the box's lease ends its browsers.
+        if message:
+            await AgentBrowser.close_for_messages(conversation_id, [message])
 
     await DBOS.run_step_async(
         StepOptions(name="chat.cancel_turns.cancel", retries_allowed=True, max_attempts=5),
