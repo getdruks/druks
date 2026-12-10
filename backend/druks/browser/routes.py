@@ -2,6 +2,7 @@ import logging
 from datetime import timedelta
 from typing import Annotated
 
+from dbos import DBOS
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, WebSocket
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
@@ -21,6 +22,7 @@ from druks.browser.constants import (
     MAX_PAYLOAD_BYTES,
     PAYLOAD_WARNING_BYTES,
     SIGNED_OUT_NOTIFICATION,
+    SIGNED_OUT_OWN_CARD_MESSAGE,
     SIGNED_OUT_OWN_MESSAGE,
     SIGNED_OUT_REASON,
     SIGNED_OUT_SHARED_MESSAGE,
@@ -29,11 +31,14 @@ from druks.browser.enums import BrowserSessionPayloadFormat
 from druks.browser.login import LoginWindow, is_same_origin
 from druks.browser.models import BrowserPermission, StoredBrowserSession
 from druks.browser.schemas import BrowserSessionResponse
+from druks.chat.constants import BROWSER_SIGNED_IN_MESSAGE
 from druks.chat.dependencies import current_conversation, require_regular_conversation
 from druks.chat.enums import MessageState
 from druks.chat.models import Conversation, Message
+from druks.chat.service import browser_card_lock, deliver, get_browser_card
 from druks.database import session_scope
 from druks.exceptions import ObjectNotFound, PermissionDenied
+from druks.locks import lock
 from druks.models import Base
 from druks.notifications.models import Notification
 from druks.notifications.outbox import notify_account
@@ -239,11 +244,34 @@ async def login_window_socket(websocket: WebSocket, profile_id: str) -> None:
 
 @router.post("/{profile_id}/login-window/save", status_code=204)
 async def save_login_window(
-    session: SessionDep, profile_id: str, account: Account = Depends(current_session_account)
+    session: SessionDep,
+    profile_id: str,
+    message_id: str | None = Body(None, alias="messageId", embed=True),
+    account: Account = Depends(current_session_account),
 ) -> None:
+    """Store the login of the window. ``messageId`` names the reply whose browser card
+    opened the window: when the reply is still the newest message of its chat, and its
+    card asks for the site of this profile, its agent goes on."""
     profile = await StoredBrowserSession.get_for_owner(session, profile_id, account)
     window = await LoginWindow.get_for_profile(profile.id)
     await window.save(profile)
+    if message_id:
+        try:
+            conversation, message = await get_browser_card(session, message_id, account)
+        except ObjectNotFound:
+            # The login is saved: a card that is not the person's own only gives no turn.
+            return
+        async with lock(browser_card_lock(conversation.id)):
+            serving = await StoredBrowserSession.lookup(
+                session, account_id=account.id, host=message.browser_host
+            )
+            is_newest = await conversation.get_newest_message_id(session) == message.id
+            if serving and serving.id == profile.id and is_newest:
+                await conversation.create_message(
+                    session, BROWSER_SIGNED_IN_MESSAGE.format(site=profile.site), is_internal=True
+                )
+                await session.commit()
+                await DBOS.start_workflow_async(deliver, conversation.id)
 
 
 @router.post("/{profile_id}/login-window/cancel", status_code=204)
@@ -302,17 +330,16 @@ async def browser_navigate(
     session: SessionDep,
     turn: TurnDep,
     url: Annotated[str, Body(embed=True, description="The page to open.")],
-    account: Account = Depends(current_account),
 ) -> dict:
     """Open a page in the browser's tab, signed in. Returns the tab and its URL. In a
     chat, the page opens with the login of the person who asks, and the turn keeps one
     browser for each site until it ends. The other browser tools act on the browser of
     the last page that this tool opened. When the person has not allowed you or has no
-    login, the answer has a link: give it to the person and end your turn."""
+    login, the answer says what to tell the person, and you end your turn."""
     if turn:
         conversation, message = turn
         browser = await AgentBrowser.navigate_in_turn(
-            session, account=account, conversation=conversation, message=message, url=url
+            session, conversation=conversation, message=message, url=url
         )
     else:
         browser = await AgentBrowser.get_for_key(request.state.pat.token_prefix)
@@ -330,8 +357,8 @@ async def browser_sign_in(
     session: SessionDep, turn: TurnDep, account: Account = Depends(current_account)
 ) -> dict:
     """Report that the site signed out the login of the browser that browser_navigate
-    opened last in this chat turn. The browser closes. The answer has a link: give it
-    to the person and end your turn."""
+    opened last in this chat turn. The browser closes. The answer says what to tell
+    the person, and you end your turn."""
     conversation, message = turn
     browser = await AgentBrowser.get_for_turn(conversation.id, message.id)
     profile = await session.get(
@@ -341,6 +368,8 @@ async def browser_sign_in(
     link = get_permission_link(profile.site, conversation.agent_id)
     if profile.account_id == account.id:
         await profile.mark_stale()
+        if conversation.has_cards:
+            return {"result": SIGNED_OUT_OWN_CARD_MESSAGE.format(site=profile.site)}
         return {"result": SIGNED_OUT_OWN_MESSAGE.format(site=profile.site, link=link)}
     # One notification for an owner a day, whichever of their profiles it names.
     if not await Notification.list_for_account(

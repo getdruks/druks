@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import RFB from '@novnc/novnc'
 import { useQuery } from '@tanstack/react-query'
+import { useSearch } from 'wouter'
 
 import { api } from '../api/client'
 import { Page } from '../components/Page'
@@ -28,6 +29,7 @@ export function LoginWindowPage({ id }: Props) {
   const [windowOpen, setWindowOpen] = useState(false)
   const [action, setAction] = useState<'save' | 'cancel' | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const messageId = new URLSearchParams(useSearch()).get('message')
   const profiles = useQuery({ queryKey: ['browserSessions'], queryFn: () => api.browserSessions() })
   const site = profiles.data?.find((profile) => profile.id === id)?.site
 
@@ -75,7 +77,7 @@ export function LoginWindowPage({ id }: Props) {
     setAction('save')
     setError(null)
     try {
-      await api.saveBrowserSessionLoginWindow(id)
+      await api.saveBrowserSessionLoginWindow(id, messageId)
       window.history.back()
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught))

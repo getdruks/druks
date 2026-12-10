@@ -86,6 +86,31 @@ describe('LoginWindowPage', () => {
     ).toBe(true)
   })
 
+  it('sends the reply of the browser card that opened it with Save', async () => {
+    window.history.pushState({}, '', '/browser-sessions/profile-1/login?message=reply-1')
+    const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(
+      async (url) => {
+        if (url === '/api/browser-sessions') {
+          return new Response(JSON.stringify([{ id: 'profile-1', site: 'acme.example' }]), {
+            status: 200,
+          })
+        }
+        return new Response(null, { status: 204 })
+      },
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    const back = vi.spyOn(window.history, 'back').mockImplementation(() => undefined)
+
+    renderPage()
+    await waitFor(() => expect(rfbState.instances).toHaveLength(1))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(back).toHaveBeenCalledOnce())
+    const save = fetchMock.mock.calls.find(([url]) => url.endsWith('/login-window/save'))
+    expect(save?.[1]?.body).toBe(JSON.stringify({ messageId: 'reply-1' }))
+    window.history.pushState({}, '', '/')
+  })
+
   it('cancels without writing browser state', async () => {
     const fetchMock = vi.fn(async (url: string) => {
       if (url.endsWith('/login-window')) {

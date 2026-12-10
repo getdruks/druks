@@ -20,10 +20,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks import ui
 from druks.accounts.enums import AccountKind
+from druks.accounts.models import Account
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.browser.agent_browsers import AgentBrowser
+from druks.browser.exceptions import BrowserLoginNotReadyError, BrowserNotAllowedError
 from druks.durable.engine import step_session
 from druks.durable.models import Run
+from druks.exceptions import ObjectNotFound
 from druks.files.constants import MAX_UPLOAD_BYTES
 from druks.files.datastructures import File
 from druks.files.storage import get_file_storage
@@ -60,6 +63,7 @@ from .bots.constants import ADMIN_PROMPT, ADMIN_TOOLS, THREAD_PROMPT, THREAD_TOO
 from .bridge import Bridge
 from .constants import (
     BRIDGE_SETTLED_STATUSES,
+    BROWSER_CARD_PAGE,
     CANCEL_TURNS_WORKFLOW,
     CANCELLED_MESSAGE,
     CHAT_KEY_NAME,
@@ -946,6 +950,13 @@ async def finish_turn(
         and reply.task_services
     ):
         reply.shown_page = f"{TOOLS_CARD_PAGE}/{reply.id}"
+    elif state == MessageState.REPLIED and conversation.has_cards and reply.browser_host:
+        # The card asks the person for what the agent's last page needs, as the login
+        # stands now: a browser_sign_in after the page can have signed it out.
+        try:
+            await AgentBrowser.get_login(session, conversation, reply.browser_host)
+        except (BrowserLoginNotReadyError, BrowserNotAllowedError):
+            reply.shown_page = f"{BROWSER_CARD_PAGE}/{reply.id}"
     if blocks and not is_stored:
         if reply.answer:
             reply.body += "\n\n"
@@ -1139,6 +1150,27 @@ async def report_outcome(session: AsyncSession, conversation_id: str, body: str)
     if not channel or channel.has_turns:
         return conversation.id
     return
+
+
+def browser_card_lock(conversation_id: str) -> str:
+    """The lock of the answers of the browser cards in a conversation: a click on a card,
+    and the save of a sign-in window that a card opened. Under it, a card gives the turn
+    back to the agent once."""
+    return f"chat:{conversation_id}:browser-card"
+
+
+async def get_browser_card(
+    session: AsyncSession, message_id: str, account: Account
+) -> tuple[Conversation, Message]:
+    """The reply that shows the browser card, with its conversation, which must be the
+    account's own."""
+    message = await session.get(Message, message_id)
+    conversation = None
+    if message and message.shown_page == f"{BROWSER_CARD_PAGE}/{message.id}":
+        conversation = await Conversation.get_for_account(session, message.conversation_id, account)
+    if not conversation:
+        raise ObjectNotFound("browser card", {"id": message_id})
+    return conversation, message
 
 
 async def write_model_message(session: AsyncSession, account_id: str) -> str | None:

@@ -13,9 +13,12 @@ PINCHTAB_PORT = 9867
 # the box, the bridge's token, and the tab. The tools refuse the key once the
 # record is gone.
 AGENT_BROWSER_KEY_PREFIX = "agent_browser:"
+# The tool that opens a page. In a chat, its last call in a reply decides the reply's
+# browser card.
+NAVIGATE_TOOL = "browser_navigate"
 # The tools an agent call's key allows: the browser routes' operation ids.
 BROWSER_TOOLS = (
-    "browser_navigate",
+    NAVIGATE_TOOL,
     "browser_evaluate",
     "browser_snapshot",
     "browser_text",
@@ -39,6 +42,17 @@ SIGNED_OUT_OWN_MESSAGE = (
     "The login for {site} is now marked signed out, and its browser is closed. Give the "
     "person this link to sign in again: {link}. Then end your turn. The person asks again "
     "after they sign in."
+)
+# What the agent does in a chat whose replies show the browser card, with the card's
+# button and what the person does with it.
+CARD_MESSAGE = (
+    "Druks shows the person a card under your reply, with {button}. Say in one line what you "
+    "need the login for. Then end your turn. Druks gives the turn back to you after the "
+    "person {action}."
+)
+SIGNED_OUT_OWN_CARD_MESSAGE = (
+    "The login for {site} is now marked signed out, and its browser is closed. "
+    + CARD_MESSAGE.format(button="Sign in", action="signs in")
 )
 SIGNED_OUT_SHARED_MESSAGE = (
     "The shared login for {site} is signed out, and its browser is closed. Its owner gets a "

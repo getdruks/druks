@@ -137,14 +137,32 @@ class AgentBrowser:
         raise exceptions.TurnBrowserMissingError
 
     @classmethod
+    async def get_login(
+        cls, session: AsyncSession, conversation: "Conversation", host: str
+    ) -> StoredBrowserSession:
+        """The Ready profile whose login the agent of the conversation uses for ``host``:
+        the person's own profile first, else the shared one. Raises when no login is
+        Ready, or when the person has not allowed the agent on it. In a chat with cards,
+        the answer names the card, elsewhere the link."""
+        profile = await StoredBrowserSession.lookup(
+            session, account_id=conversation.account_id, host=host
+        )
+        site = profile.site if profile else host.removeprefix("www.")
+        link = None if conversation.has_cards else get_permission_link(site, conversation.agent_id)
+        if not profile or profile.status != BrowserSessionStatus.READY.value:
+            raise exceptions.BrowserLoginNotReadyError(site, profile and profile.status, link)
+        if not await BrowserPermission.exists(
+            session,
+            account=conversation.account,
+            profile_id=profile.id,
+            agent_id=conversation.agent_id,
+        ):
+            raise exceptions.BrowserNotAllowedError(site, link)
+        return profile
+
+    @classmethod
     async def navigate_in_turn(
-        cls,
-        session: AsyncSession,
-        *,
-        account: Account,
-        conversation: "Conversation",
-        message: Message,
-        url: str,
+        cls, session: AsyncSession, *, conversation: "Conversation", message: Message, url: str
     ) -> "AgentBrowser":
         """The turn's browser for the page at ``url``, opened with the login of the
         person who asks when the turn has none for its site yet. Makes it the browser
@@ -154,18 +172,8 @@ class AgentBrowser:
             raise exceptions.BrowserAddressInvalidError(url)
         browser, site = await cls._find_in_turn(conversation.id, message.id, host)
         if not browser:
-            profile = await StoredBrowserSession.lookup(session, account_id=account.id, host=host)
-            site = profile.site if profile else host.removeprefix("www.")
-            link = get_permission_link(site, conversation.agent_id)
-            if not profile or profile.status != BrowserSessionStatus.READY.value:
-                raise exceptions.BrowserLoginNotReadyError(site, profile and profile.status, link)
-            if not await BrowserPermission.exists(
-                session,
-                account=account,
-                profile_id=profile.id,
-                agent_id=conversation.agent_id,
-            ):
-                raise exceptions.BrowserNotAllowedError(site, link)
+            profile = await cls.get_login(session, conversation, host)
+            site = profile.site
             browser = await cls._open_in_turn(session, conversation, message.id, profile)
         await get_client().set(
             f"{_turn_key(conversation.id, message.id)}:last", site, ex=SANDBOX_HOST_LEASE_SECONDS

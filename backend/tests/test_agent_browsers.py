@@ -8,18 +8,30 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from dbos import DBOS
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.agents.models import Agent
 from druks.browser import agent_browsers
 from druks.browser.agent_browsers import AgentBrowser
-from druks.browser.constants import BROWSER_TOOLS
+from druks.browser.constants import BROWSER_TOOLS, SIGNED_OUT_OWN_CARD_MESSAGE
 from druks.browser.enums import BrowserClient, BrowserSessionPayloadFormat, BrowserSessionStatus
-from druks.browser.exceptions import BrowserOutsideTurnError, BrowserScheduleError
+from druks.browser.exceptions import (
+    BrowserNotAllowedError,
+    BrowserOutsideTurnError,
+    BrowserScheduleError,
+)
+from druks.browser.login import LoginWindow
 from druks.browser.models import BrowserPermission, StoredBrowserSession
 from druks.browser.sessions import BrowserSession
-from druks.chat.constants import CONVERSATION_HEADER
+from druks.chat import service as chat_service
+from druks.chat.bridge import Bridge
+from druks.chat.constants import (
+    BROWSER_ALLOWED_MESSAGE,
+    BROWSER_SIGNED_IN_MESSAGE,
+    CONVERSATION_HEADER,
+)
 from druks.chat.enums import ConversationKind, MessageState
-from druks.chat.models import Conversation
+from druks.chat.models import Conversation, Message
 from druks.mcp.exceptions import MissingEndpointError
 from druks.notifications.models import Notification
 from druks.redis import get_client
@@ -27,7 +39,7 @@ from druks.schedules.constants import SCHEDULE_HEADER
 from druks.schedules.models import Schedule
 from druks.secrets.models import VaultSecret
 from druks.testing import configure_app_for_test, make_settings
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 
 
 class FakeListener:
@@ -371,13 +383,9 @@ async def test_a_chat_turn_opens_the_page_with_the_person_s_login(
     refused = await chat.post(
         "/api/browser/navigate", headers=turn.headers, json={"url": "https://atlas.example/feed"}
     )
-    link = (
-        "https://druks.example/settings/connections?tab=browser&site=atlas.example"
-        f"&agent={turn.conversation.agent_id}"
-    )
 
     assert refused.status_code == 403
-    assert link in refused.json()["detail"]
+    assert refused.json()["detail"] == BrowserNotAllowedError("atlas.example", None).args[0]
     assert not boxes.boxes
 
     assert (
@@ -529,8 +537,7 @@ async def test_a_signed_out_login_of_the_person_s_own_turns_stale(
     reported = await chat.post("/api/browser/sign-in", headers=turn.headers)
     after = await chat.get("/api/browser/text", headers=turn.headers)
 
-    assert reported.status_code == 200
-    assert "tab=browser&site=atlas.example" in reported.json()["result"]
+    assert reported.json() == {"result": SIGNED_OUT_OWN_CARD_MESSAGE.format(site="atlas.example")}
     await druks_db.refresh(profile)
     assert profile.status == BrowserSessionStatus.STALE
     assert boxes.released == ["box-1"]
@@ -683,3 +690,376 @@ async def test_a_turn_end_waits_for_a_browser_that_its_turn_is_recording(
 
     assert boxes.released == ["box-1"]
     assert not await records()
+
+
+async def test_a_chat_in_a_channel_gets_the_link(druks_db, account, turn, boxes, chat):
+    profile = await make_profile(druks_db, account)
+    turn.conversation.source = "whatsapp"
+    await druks_db.commit()
+    link = (
+        "https://druks.example/settings/connections?tab=browser&site=atlas.example"
+        f"&agent={turn.conversation.agent_id}"
+    )
+
+    refused = await chat.post(
+        "/api/browser/navigate", headers=turn.headers, json={"url": "https://atlas.example/"}
+    )
+    await allow(chat, profile, account.username, turn.conversation.agent_id)
+    await chat.post(
+        "/api/browser/navigate", headers=turn.headers, json={"url": "https://atlas.example/"}
+    )
+    reported = await chat.post("/api/browser/sign-in", headers=turn.headers)
+
+    assert refused.json()["detail"] == BrowserNotAllowedError("atlas.example", link).args[0]
+    assert link in reported.json()["result"]
+
+
+def navigate_calls(url: str, status: str = "failed") -> dict[str, dict]:
+    """A browser_navigate call of a reply, as the adapter of each harness reports it."""
+    return {
+        "claude": {
+            "toolCallId": "navigate",
+            "status": status,
+            "_meta": {"claudeCode": {"toolName": "mcp__druks__browser_navigate"}},
+            "rawInput": {"url": url},
+            "textOffset": 0,
+        },
+        "codex": {
+            "toolCallId": "navigate",
+            "status": status,
+            "_meta": {"is_mcp_tool_call": True},
+            "rawInput": {"server": "druks", "tool": "browser_navigate", "arguments": {"url": url}},
+            "textOffset": 0,
+        },
+        "opencode": {
+            "toolCallId": "navigate",
+            "status": status,
+            "title": "druks_browser_navigate",
+            "rawInput": {"url": url},
+            "textOffset": 0,
+        },
+    }
+
+
+async def finish(druks_db, monkeypatch, turn, calls, *, harness="claude", status="replied"):
+    """End the turn with a reply that made ``calls``, and return the reply."""
+    monkeypatch.setattr(Bridge, "reply", AsyncMock(return_value=("I need a login.", calls)))
+    await chat_service.finish_turn(
+        druks_db,
+        turn.conversation,
+        turn.message,
+        Bridge(None),
+        {
+            "status": status,
+            "harness": harness,
+            "archivePath": "",
+            "cost": 0,
+            "costBefore": 0,
+            "usage": {},
+        },
+    )
+    return await druks_db.scalar(select(Message).where(Message.reply_to == turn.message.id))
+
+
+async def read_card(chat, email, reply) -> dict:
+    page = await chat.get(f"/api/chat/pages/browser/{reply.id}", headers={"X-User": email})
+    assert page.status_code == 200, page.text
+    [card] = page.json()["blocks"]
+    return {
+        "text": card["description"],
+        "buttons": [control["label"] for control in card["controls"]],
+    }
+
+
+async def click(chat, email, reply):
+    return await chat.post(f"/api/chat/messages/{reply.id}/browser-card", headers={"X-User": email})
+
+
+@pytest.fixture
+def started(monkeypatch):
+    """The turns that Druks starts."""
+    start = AsyncMock()
+    monkeypatch.setattr(DBOS, "start_workflow_async", start)
+    return start
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex", "opencode"])
+async def test_a_reply_whose_agent_may_not_use_the_login_shows_the_card(
+    druks_db, account, turn, chat, monkeypatch, harness
+):
+    await make_profile(druks_db, account)
+
+    reply = await finish(
+        druks_db,
+        monkeypatch,
+        turn,
+        [navigate_calls("https://www.atlas.example/feed")[harness]],
+        harness=harness,
+    )
+
+    assert reply.shown_page == f"/chat/browser/{reply.id}"
+    assert await read_card(chat, account.username, reply) == {
+        "text": "Scout wants to use your login for atlas.example.",
+        "buttons": ["Not now", "Allow"],
+    }
+
+
+async def test_a_reply_with_no_login_for_the_site_asks_to_sign_in(
+    druks_db, account, turn, chat, monkeypatch
+):
+    reply = await finish(
+        druks_db, monkeypatch, turn, [navigate_calls("https://www.atlas.example/")["claude"]]
+    )
+
+    assert await read_card(chat, account.username, reply) == {
+        "text": "Scout wants to use your login for atlas.example.",
+        "buttons": ["Not now", "Sign in"],
+    }
+
+
+@pytest.mark.parametrize("case", ["allowed", "stopped", "channel", "schedule", "file"])
+async def test_a_reply_shows_no_card_when_the_person_has_nothing_to_answer(
+    druks_db, account, turn, chat, monkeypatch, case
+):
+    profile = await make_profile(druks_db, account)
+    url, status = "https://atlas.example/", "replied"
+    if case == "allowed":
+        await allow(chat, profile, account.username, turn.conversation.agent_id)
+    elif case == "stopped":
+        status = "cancelled"
+    elif case == "channel":
+        turn.conversation.source = "whatsapp"
+    elif case == "schedule":
+        turn.conversation.kind = ConversationKind.SCHEDULE
+    else:
+        url = "file://atlas.example/etc/passwd"
+    await druks_db.commit()
+
+    reply = await finish(
+        druks_db, monkeypatch, turn, [navigate_calls(url)["claude"]], status=status
+    )
+
+    assert not reply.shown_page
+
+
+async def test_set_up_druks_shows_its_tools_card_before_the_browser_card(
+    druks_db, account, monkeypatch
+):
+    onboarding = await Conversation.create_onboarding(druks_db, account_id=account.id)
+    message = await onboarding.create_message(druks_db, "Set up Software Factory")
+    assert await message.mark_delivered(druks_db)
+    await druks_db.commit()
+    connect = {
+        "toolCallId": "connect",
+        "_meta": {"claudeCode": {"toolName": "mcp__druks__chat_connect"}},
+        "rawInput": {"services": [{"slug": "github", "is_required": True, "purpose": "Code."}]},
+        "textOffset": 0,
+    }
+    turn = SimpleNamespace(conversation=onboarding, message=message)
+
+    reply = await finish(
+        druks_db,
+        monkeypatch,
+        turn,
+        [connect, navigate_calls("https://atlas.example/")["claude"]],
+    )
+
+    assert reply.shown_page == f"/chat/tools/{reply.id}"
+
+
+async def test_a_login_that_the_agent_reports_signed_out_asks_to_sign_in_again(
+    druks_db, account, turn, boxes, chat, monkeypatch
+):
+    profile = await make_profile(druks_db, account)
+    await allow(chat, profile, account.username, turn.conversation.agent_id)
+    await chat.post(
+        "/api/browser/navigate", headers=turn.headers, json={"url": "https://atlas.example/"}
+    )
+    await chat.post("/api/browser/sign-in", headers=turn.headers)
+    # The turn's end reads the login that the request of the agent marked.
+    await druks_db.refresh(profile)
+
+    reply = await finish(
+        druks_db,
+        monkeypatch,
+        turn,
+        [navigate_calls("https://atlas.example/", status="completed")["claude"]],
+    )
+
+    assert (await read_card(chat, account.username, reply))["buttons"] == ["Not now", "Sign in"]
+
+
+async def test_allow_lets_the_agent_go_on(druks_db, account, turn, chat, monkeypatch, started):
+    profile = await make_profile(druks_db, account)
+    reply = await finish(
+        druks_db, monkeypatch, turn, [navigate_calls("https://atlas.example/")["claude"]]
+    )
+
+    allowed = await click(chat, account.username, reply)
+    again = await click(chat, account.username, reply)
+
+    assert (allowed.status_code, allowed.json()) == (200, None)
+    assert again.status_code == 409
+    assert await BrowserPermission.exists(
+        druks_db, account=account, profile_id=profile.id, agent_id=turn.conversation.agent_id
+    )
+    newest = await druks_db.scalar(
+        select(Message)
+        .where(Message.conversation_id == turn.conversation.id)
+        .order_by(Message.created_at.desc(), Message.id.desc())
+    )
+    assert (newest.body, newest.is_internal) == (
+        BROWSER_ALLOWED_MESSAGE.format(site="atlas.example"),
+        True,
+    )
+    started.assert_awaited_once_with(chat_service.deliver, turn.conversation.id)
+    assert await read_card(chat, account.username, reply) == {
+        "text": "Scout can use your login for atlas.example.",
+        "buttons": [],
+    }
+
+
+async def test_sign_in_makes_the_person_s_profile_and_opens_its_window(
+    druks_db, account, turn, chat, monkeypatch, started
+):
+    owner = await Account.get_or_create(druks_db, "owner@example.com")
+    shared = await make_profile(druks_db, owner, is_shared=True)
+    await shared.mark_stale()
+    await druks_db.commit()
+    reply = await finish(
+        druks_db, monkeypatch, turn, [navigate_calls("https://atlas.example/")["claude"]]
+    )
+
+    first = await click(chat, account.username, reply)
+    second = await click(chat, account.username, reply)
+    await turn.conversation.create_message(druks_db, "Never mind")
+    await druks_db.commit()
+
+    own = await StoredBrowserSession.lookup(druks_db, account_id=account.id, host="atlas.example")
+    window = f"https://druks.example/browser-sessions/{own.id}/login?message={reply.id}"
+    assert first.json() == second.json() == {"url": window}
+    assert (own.account_id, own.is_shared, own.is_read_only) == (account.id, False, True)
+    assert await BrowserPermission.exists(
+        druks_db, account=account, profile_id=own.id, agent_id=turn.conversation.agent_id
+    )
+    started.assert_not_awaited()
+    assert (await read_card(chat, account.username, reply))["buttons"] == []
+
+
+async def test_sign_in_from_a_card_needs_the_address_of_druks(
+    druks_db, account, turn, chat, monkeypatch
+):
+    reply = await finish(
+        druks_db, monkeypatch, turn, [navigate_calls("https://atlas.example/")["claude"]]
+    )
+    monkeypatch.setattr(
+        "druks.chat.routes.get_settings", lambda: SimpleNamespace(urls=SimpleNamespace(endpoint=""))
+    )
+
+    refused = await click(chat, account.username, reply)
+
+    assert refused.status_code == 409
+    assert not await StoredBrowserSession.lookup(
+        druks_db, account_id=account.id, host="atlas.example"
+    )
+
+
+async def test_only_the_person_of_the_chat_answers_a_card_that_the_chat_shows(
+    druks_db, account, turn, chat, monkeypatch
+):
+    profile = await make_profile(druks_db, account)
+    reply = await finish(
+        druks_db, monkeypatch, turn, [navigate_calls("https://atlas.example/")["claude"]]
+    )
+
+    by_key = await chat.post(
+        f"/api/chat/messages/{reply.id}/browser-card",
+        headers={"Authorization": turn.headers["Authorization"]},
+    )
+    by_other = await click(chat, "other@example.com", reply)
+    on_a_message_with_no_card = await click(chat, account.username, turn.message)
+
+    assert (by_key.status_code, by_other.status_code) == (401, 404)
+    assert on_a_message_with_no_card.status_code == 404
+    assert not await BrowserPermission.exists(
+        druks_db, account=account, profile_id=profile.id, agent_id=turn.conversation.agent_id
+    )
+
+
+async def test_an_agent_that_turned_private_gets_no_login_from_its_card(
+    druks_db, account, turn, chat, monkeypatch
+):
+    profile = await make_profile(druks_db, account)
+    reply = await finish(
+        druks_db, monkeypatch, turn, [navigate_calls("https://atlas.example/")["claude"]]
+    )
+    other = await Account.get_or_create(druks_db, "other@example.com")
+    turn.conversation.agent.owner_id = other.id
+    await druks_db.commit()
+
+    clicked = await click(chat, account.username, reply)
+
+    assert clicked.status_code == 404
+    assert (await read_card(chat, account.username, reply))["buttons"] == []
+    assert not await BrowserPermission.exists(
+        druks_db, account=account, profile_id=profile.id, agent_id=turn.conversation.agent_id
+    )
+
+
+@pytest.fixture
+def saved_window(monkeypatch):
+    """A sign-in window whose save stores nothing, as no browser runs."""
+    monkeypatch.setattr(
+        LoginWindow, "get_for_profile", AsyncMock(return_value=SimpleNamespace(save=AsyncMock()))
+    )
+
+
+async def save(chat, email, profile, message_id):
+    return await chat.post(
+        f"/api/browser-sessions/{profile.id}/login-window/save",
+        headers={"X-User": email},
+        json={"messageId": message_id} if message_id else None,
+    )
+
+
+async def test_the_save_of_a_card_s_sign_in_lets_the_agent_go_on(
+    druks_db, account, turn, chat, monkeypatch, started, saved_window
+):
+    reply = await finish(
+        druks_db, monkeypatch, turn, [navigate_calls("https://atlas.example/")["claude"]]
+    )
+    await click(chat, account.username, reply)
+    own = await StoredBrowserSession.lookup(druks_db, account_id=account.id, host="atlas.example")
+
+    saved = await save(chat, account.username, own, reply.id)
+
+    assert saved.status_code == 204
+    started.assert_awaited_once_with(chat_service.deliver, turn.conversation.id)
+    newest = await druks_db.scalar(
+        select(Message.body)
+        .where(Message.conversation_id == turn.conversation.id)
+        .order_by(Message.created_at.desc(), Message.id.desc())
+    )
+    assert newest == BROWSER_SIGNED_IN_MESSAGE.format(site="atlas.example")
+
+
+async def test_a_save_lets_no_agent_go_on_for_another_site_or_a_later_message(
+    druks_db, account, turn, chat, monkeypatch, started, saved_window
+):
+    reply = await finish(
+        druks_db, monkeypatch, turn, [navigate_calls("https://atlas.example/")["claude"]]
+    )
+    await click(chat, account.username, reply)
+    own = await StoredBrowserSession.lookup(druks_db, account_id=account.id, host="atlas.example")
+    other_site = await make_profile(druks_db, account, "beacon.example")
+
+    answers = [
+        await save(chat, account.username, own, None),
+        await save(chat, account.username, other_site, reply.id),
+    ]
+    await turn.conversation.create_message(druks_db, "Never mind")
+    await druks_db.commit()
+    answers.append(await save(chat, account.username, own, reply.id))
+
+    assert [answer.status_code for answer in answers] == [204, 204, 204]
+    started.assert_not_awaited()

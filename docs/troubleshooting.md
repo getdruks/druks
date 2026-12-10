@@ -441,17 +441,42 @@ profile, or delete it to use the shared profile.
 
 ### An agent in a chat says it is not allowed yet
 
-The agent answers "You are not allowed yet to use the person's login for
-<site>" with a link. The person has not allowed this agent on the profile.
-The person opens the link, clicks **Allow**, and asks again in the chat. See
+The tool answers "You are not allowed yet to use the person's login for
+<site>". The person has not allowed this agent on the profile. In the web chat,
+the person clicks **Allow** on the card under the reply. In a channel, the
+person opens the link, clicks **Allow**, and asks again in the chat. See
 [Browser](chat.md#browser).
 
 ### An agent in a chat says that no login is ready
 
 The answer starts with "The person has no login for <site>", "Nobody has signed
 in to the browser profile for <site> yet", or "The login for <site> is signed
-out". The person opens the link and clicks **Sign in**. The entries above give
-each cause for a run.
+out". In the web chat, the person clicks **Sign in** on the card under the
+reply. In a channel, the person opens the link and clicks **Sign in**. The
+entries above give each cause for a run.
+
+### The browser card has no buttons
+
+A message came after the reply, so the card is answered. Ask the agent again.
+When the card says that the agent can use your login, the agent has it already.
+
+### "A later message answered this card. Ask the agent again."
+
+Someone clicked the card after a later message in the chat. Ask the agent
+again.
+
+### "Set urls.endpoint to the address of Druks in your browser, to sign in from a card"
+
+The installation has no `urls.endpoint`, so **Sign in** on a card cannot open
+the sign-in window. Set `urls.endpoint` (see
+[configuration](configuration.md)), or sign in at **Settings → Connections →
+Browser** and ask the agent again.
+
+### The agent did not go on after the sign-in
+
+The agent goes on only after a sign-in that its card opened, and only while the
+reply is the newest message of the chat. A sign-in from Settings, or a message
+before **Save**, starts no turn. Ask again in the chat.
 
 ### An agent gets "No turn runs in this conversation"
 

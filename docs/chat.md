@@ -996,14 +996,27 @@ browser uses a [browser profile](configuration.md#browser-profiles): the
 person's own profile for the site first, then the profile that someone shares
 with everyone.
 
-The first time an agent wants a login, the person allows it:
+The first time an agent wants a login, the person allows it. In the web chat,
+the agent's reply shows a card: "*Agent* wants to use your login for *site*."
+The card has two buttons:
 
-1. The agent answers with a link to **Settings → Connections → Browser**. The
-   page says which agent wants the login for which site.
-2. The person clicks **Allow**. When they have no login for the site that is
-   Ready, the button is **Sign in**: Druks makes their own profile if they have
-   none, opens the sign-in window, and allows the agent.
-3. The person asks again in the chat.
+- **Allow** and **Not now**, when the person has a login for the site that is
+  Ready. **Allow** allows the agent, and the agent goes on with the request.
+  The person does not write again.
+- **Sign in** and **Not now**, when no login for the site is Ready. **Sign in**
+  makes the person's own profile if they have none, allows the agent, and opens
+  the sign-in window. When the person clicks **Save** there, the agent goes on
+  with the request.
+
+**Not now** sends "Not now" as the person's next message. Druks stores nothing,
+and the agent can ask again the next time. A later message ends the buttons of
+the card. **Sign in** on a card needs `urls.endpoint`, the address of Druks in
+the person's browser.
+
+A chat in a channel, such as WhatsApp or Slack, shows no card. There the agent
+answers with a link to **Settings → Connections → Browser**, where the page says
+which agent wants the login for which site. The person clicks **Allow**, or
+**Sign in** when no login for the site is Ready, and then asks again in the chat.
 
 The permission is for one agent, one person and one profile. A chat with no
 saved agent has one permission for its Bot. A person who allowed an agent on a
@@ -1021,7 +1034,8 @@ GET, so a form on the site does nothing.
 
 When the agent finds that the site signed the login out, it calls
 `browser_sign_in`, and the browser closes. On the person's own profile, the
-profile becomes Stale, and the agent gives the link to sign in again. A shared
+profile becomes Stale. The reply then shows the card with **Sign in**, or in a
+channel the agent gives the link to sign in again. A shared
 profile does not change. Its owner gets a notification, at most one a day, and
 checks the login with **Reconnect**. The agent gives the person the link, where
 they can make a login of their own with **New profile**.

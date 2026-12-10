@@ -483,8 +483,12 @@ export const api = {
     deleteRequest(`/api/browser-sessions/${encodeURIComponent(id)}`),
   openBrowserSessionLoginWindow: (id: string) =>
     postNoContent(`/api/browser-sessions/${encodeURIComponent(id)}/login-window`, undefined),
-  saveBrowserSessionLoginWindow: (id: string) =>
-    postNoContent(`/api/browser-sessions/${encodeURIComponent(id)}/login-window/save`, undefined),
+  // messageId names the reply whose browser card opened the window: its agent goes on.
+  saveBrowserSessionLoginWindow: (id: string, messageId: string | null) =>
+    postNoContent(
+      `/api/browser-sessions/${encodeURIComponent(id)}/login-window/save`,
+      messageId ? { messageId } : undefined,
+    ),
   cancelBrowserSessionLoginWindow: (id: string) =>
     postNoContent(`/api/browser-sessions/${encodeURIComponent(id)}/login-window/cancel`, undefined),
   getAppSettings: () => getJSON<AppsSettingsResponse>('/api/settings/apps'),

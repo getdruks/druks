@@ -1,6 +1,6 @@
 from typing import ClassVar
 
-from druks.browser.constants import SESSION_SIGNED_OUT_SIGNAL
+from druks.browser.constants import CARD_MESSAGE, SESSION_SIGNED_OUT_SIGNAL
 from druks.browser.enums import BrowserSessionStatus
 from druks.durable.exceptions import FatalError
 from druks.exceptions import DruksError, ValidationError
@@ -158,30 +158,46 @@ class BrowserAddressInvalidError(ValidationError):
 
 
 class BrowserLoginNotReadyError(BrowserApiError):
+    """``link`` is where the person signs in. None means that the web chat shows the
+    person a card under the reply."""
+
     status_code = 409
 
-    def __init__(self, site: str, status: str | None, link: str) -> None:
+    def __init__(self, site: str, status: str | None, link: str | None) -> None:
+        self.site = site
         if status == BrowserSessionStatus.STALE:
             reason = f"The login for {site} is signed out."
         elif status:
             reason = f"Nobody has signed in to the browser profile for {site} yet."
         else:
             reason = f"The person has no login for {site}."
-        super().__init__(
-            f"{reason} Give the person this link to sign in: {link}. Then end your turn. "
-            "The person asks again after they sign in."
-        )
+        if link:
+            ending = (
+                f"Give the person this link to sign in: {link}. Then end your turn. The person "
+                "asks again after they sign in."
+            )
+        else:
+            ending = CARD_MESSAGE.format(button="Sign in", action="signs in")
+        super().__init__(f"{reason} {ending}")
 
 
 class BrowserNotAllowedError(BrowserApiError):
+    """``link`` is where the person allows the agent. None means that the web chat shows
+    the person a card under the reply."""
+
     status_code = 403
 
-    def __init__(self, site: str, link: str) -> None:
-        super().__init__(
-            f"You are not allowed yet to use the person's login for {site}. Give the person "
-            f"this link to allow it: {link}. Then end your turn. The person asks again "
-            "after they allow it."
-        )
+    def __init__(self, site: str, link: str | None) -> None:
+        self.site = site
+        reason = f"You are not allowed yet to use the person's login for {site}."
+        if link:
+            ending = (
+                f"Give the person this link to allow it: {link}. Then end your turn. The person "
+                "asks again after they allow it."
+            )
+        else:
+            ending = CARD_MESSAGE.format(button="Allow", action="allows it")
+        super().__init__(f"{reason} {ending}")
 
 
 class BrowserLoginWindowGoneError(BrowserApiError):
