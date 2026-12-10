@@ -33,7 +33,6 @@ from druks.chat.channels.calls.exceptions import CallsLinkError
 from druks.chat.channels.whatsapp.exceptions import WahaError, WhatsAppLinkError
 from druks.chat.dependencies import current_conversation
 from druks.chat.sockets import router as chat_sockets_router
-from druks.core.apis.exceptions import TwilioError
 from druks.core.templates import render_page
 from druks.database import (
     configure_session,
@@ -65,6 +64,7 @@ from druks.services.base import Service
 from druks.services.exceptions import OauthPageError, ServiceManagedError, ServiceNotConnectedError
 from druks.services.routes import oauth_router
 from druks.services.routes import router as service_identities_router
+from druks.services.twilio.exceptions import TwilioError
 from druks.settings import (
     Settings,
     configure_settings,

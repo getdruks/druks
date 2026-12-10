@@ -5,11 +5,11 @@ from fastapi import HTTPException, status
 from fastapi.responses import JSONResponse, Response
 
 from druks.apps.fetcher import evict_files, evict_repo
-from druks.core.services import Github
+from druks.services import tickets
 from druks.services.exceptions import ServiceNotConnectedError
 from druks.webhooks import Webhook, WebhookEvent, verify_hmac_sha256
 
-from . import tickets
+from .services import Github
 
 _REVIEW_ACTION = {"APPROVED": "approve", "CHANGES_REQUESTED": "request_changes"}
 

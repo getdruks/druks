@@ -8,9 +8,9 @@ from druks.chat.channels.base import Channel
 from druks.chat.enums import ConversationSource
 from druks.chat.models import Conversation, Message
 from druks.chat.service import deliver
-from druks.core.apis.github import GITHUB_AUTHORITY
-from druks.core.services import Github
 from druks.secrets.models import VaultSecret
+from druks.services.github import Github
+from druks.services.github.client import GITHUB_AUTHORITY
 
 from .constants import CONNECT_MESSAGE, THREAD_MESSAGES
 

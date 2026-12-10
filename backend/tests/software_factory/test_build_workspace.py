@@ -18,13 +18,13 @@ from druks.contrib.software_factory.constants import (
 from druks.contrib.software_factory.models import Project, ProjectRepo
 from druks.contrib.software_factory.services import GithubReviewer
 from druks.contrib.software_factory.workflows import BuildWorkspace, ReviewWorkspace
-from druks.core.services import Github, GithubApp
 from druks.mcp.helpers import get_bearer_token_env_var
 from druks.sandbox import SandboxSecret
 from druks.sandbox.host import Host
 from druks.sandbox.layout import get_related_root, get_repo_root
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
+from druks.services.github import Github, GithubApp
 from druks.settings import Urls
 from druks.workspaces import RepoWorkspace
 

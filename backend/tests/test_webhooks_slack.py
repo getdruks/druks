@@ -20,17 +20,6 @@ from druks.chat.enums import ConversationSource
 from druks.chat.forms import parse_fields
 from druks.chat.models import Conversation, Message
 from druks.chat.service import deliver
-from druks.core.apis.slack import SLACK_AUTHORITY, SlackClient
-from druks.core.webhooks.slack import (
-    CONNECT_IN_DRUKS_MESSAGE,
-    CONNECT_MESSAGE,
-    SlackInteractivity,
-    call_action,
-    explain_reason,
-    replace_buttons,
-    run_action,
-    verify_slack_signature,
-)
 from druks.db import db_session as ambient_db_session
 from druks.durable import Run
 from druks.locks import lock
@@ -45,6 +34,17 @@ from druks.notifications.exceptions import AnswerNotAllowedError, DeliveryError
 from druks.notifications.models import Notification
 from druks.notifications.services import create_park_notification, get_action_request
 from druks.secrets.models import Audience, VaultSecret
+from druks.services.slack.client import SLACK_AUTHORITY, SlackClient
+from druks.services.slack.webhooks import (
+    CONNECT_IN_DRUKS_MESSAGE,
+    CONNECT_MESSAGE,
+    SlackInteractivity,
+    call_action,
+    explain_reason,
+    replace_buttons,
+    run_action,
+    verify_slack_signature,
+)
 from druks.settings import configure_settings, get_settings
 from druks.teams.models import Team
 from druks.testing import (
@@ -148,7 +148,7 @@ async def slack_card(druks_db):
 def started(monkeypatch):
     """What the click handler starts and does not wait for."""
     started = AsyncMock()
-    monkeypatch.setattr("druks.core.webhooks.slack.DBOS.start_workflow_async", started)
+    monkeypatch.setattr("druks.services.slack.webhooks.DBOS.start_workflow_async", started)
     return started
 
 
@@ -178,7 +178,7 @@ def test_signature_verifier_against_a_known_answer(monkeypatch):
     timestamp = "1234567890"
     known = "v0=b14d6fbbfab2d9b2cb99c67b41b6289778e8bf6f4b534b69451b9e7ba1f878dd"
     monkeypatch.setattr(
-        "druks.core.webhooks.slack.time", SimpleNamespace(time=lambda: 1234567890.0)
+        "druks.services.slack.webhooks.time", SimpleNamespace(time=lambda: 1234567890.0)
     )
 
     verify_slack_signature(body, known, timestamp, "slack-test-signing-secret")
@@ -331,7 +331,7 @@ async def test_click_that_is_not_the_clickers_to_answer_explains_it_to_the_click
     tmp_path, druks_db, slack_card, started, monkeypatch
 ):
     monkeypatch.setattr(
-        "druks.core.webhooks.slack.respond_to_notification",
+        "druks.services.slack.webhooks.respond_to_notification",
         AsyncMock(side_effect=AnswerNotAllowedError("Only the person who started it answers.")),
     )
     body = _interactivity_body(encode_button("token", "approve"))
@@ -981,7 +981,7 @@ def called(monkeypatch):
         accounts.append(account_id)
         return await call_route(method, path, json=json, account_id=account_id)
 
-    monkeypatch.setattr("druks.core.webhooks.slack.call_route", call)
+    monkeypatch.setattr("druks.services.slack.webhooks.call_route", call)
     return accounts
 
 

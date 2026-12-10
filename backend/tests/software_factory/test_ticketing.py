@@ -19,18 +19,17 @@ from druks.contrib.software_factory.ticketing.enums import TicketStatus
 from druks.contrib.software_factory.ticketing.github import GitHub
 from druks.contrib.software_factory.ticketing.jira import Jira
 from druks.contrib.software_factory.ticketing.linear import Linear
-from druks.core import services
-from druks.core.apis.exceptions import (
-    GitHubAppNotInstalledError,
-    JiraAPIError,
-    LinearAPIError,
-    TicketNotMovableError,
-    UnknownTicketError,
-)
-from druks.core.apis.jira import JiraClient
-from druks.core.apis.linear import LinearClient
 from druks.secrets.models import VaultSecret
 from druks.services import ServiceConnectError
+from druks.services.exceptions import TicketNotMovableError, UnknownTicketError
+from druks.services.github import Github
+from druks.services.github.exceptions import GitHubAppNotInstalledError
+from druks.services.jira import Jira as JiraService
+from druks.services.jira.client import JiraClient
+from druks.services.jira.exceptions import JiraAPIError
+from druks.services.linear import Linear as LinearService
+from druks.services.linear.client import LinearClient
+from druks.services.linear.exceptions import LinearAPIError
 from githubkit.exception import GitHubException
 
 from software_factory.factories import make_test_work_item
@@ -208,8 +207,8 @@ async def test_linear_verify_stores_the_actor_and_workspace(monkeypatch):
 
     monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
 
-    facts = await services.Linear.verify(
-        services.Linear.settings_model(api_key="k", webhook_secret="s")
+    facts = await LinearService.verify(
+        LinearService.settings_model(api_key="k", webhook_secret="s")
     )
 
     assert facts == {"actor": "druks", "workspace": "Acme"}
@@ -226,9 +225,7 @@ async def test_linear_verify_rejects_a_bad_key_without_echoing(monkeypatch):
     monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
 
     with pytest.raises(ServiceConnectError) as raised:
-        await services.Linear.verify(
-            services.Linear.settings_model(api_key="bad", webhook_secret="s")
-        )
+        await LinearService.verify(LinearService.settings_model(api_key="bad", webhook_secret="s"))
 
     assert "boom-marker" not in str(raised.value)
     assert "bad" not in str(raised.value)
@@ -248,8 +245,8 @@ async def test_jira_verify_stores_the_display_name(monkeypatch):
 
     monkeypatch.setattr(httpx.AsyncClient, "request", fake_request)
 
-    facts = await services.Jira.verify(
-        services.Jira.settings_model(
+    facts = await JiraService.verify(
+        JiraService.settings_model(
             base_url="https://jira.test/", email="a@b.com", api_key="t", webhook_secret="s"
         )
     )
@@ -272,8 +269,8 @@ async def test_jira_verify_rejects_bad_credentials(monkeypatch):
     monkeypatch.setattr(httpx.AsyncClient, "request", fake_request)
 
     with pytest.raises(ServiceConnectError, match="did not accept"):
-        await services.Jira.verify(
-            services.Jira.settings_model(
+        await JiraService.verify(
+            JiraService.settings_model(
                 base_url="https://jira.test", email="a@b.com", api_key="bad", webhook_secret="s"
             )
         )
@@ -285,7 +282,7 @@ def test_jira_sends_a_service_account_login_as_a_bearer_token():
         secrets={"api_key": "jira-key"},
     )
 
-    assert services.Jira.Authentication.get_authorization(login) == "Bearer jira-key"
+    assert JiraService.Authentication.get_authorization(login) == "Bearer jira-key"
 
 
 async def test_tracker_check_accepts_trackerless_by_choice(monkeypatch):
@@ -1256,7 +1253,7 @@ def _github(monkeypatch, fake) -> GitHub:
     async def get_client(repo):
         return fake
 
-    monkeypatch.setattr(services.Github, "get_client", get_client)
+    monkeypatch.setattr(Github, "get_client", get_client)
     return GitHub(
         status_names={
             TicketStatus.TRIGGER: "ready-for-agent",

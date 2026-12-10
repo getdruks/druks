@@ -1,6 +1,6 @@
 import httpx
 
-from druks.core.apis.exceptions import TwilioError, TwilioNotFoundError
+from .exceptions import TwilioError, TwilioNotFoundError
 
 
 class TwilioClient:

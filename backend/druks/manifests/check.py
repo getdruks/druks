@@ -1433,9 +1433,9 @@ class Installation:
 
     def check_repositories(self, workflow, place, fields, sign_ins):
         """A run works in one repository, and its box already holds the token for it."""
-        # Local, as in the app loader: core.services imports FastAPI through accounts,
+        # Local, as in the app loader: the service imports FastAPI through accounts,
         # and the loader imports this module, so the loader stays importable headlessly.
-        from druks.core.services import Github  # noqa: PLC0415
+        from druks.services.github import Github  # noqa: PLC0415
 
         # An input named like a field is that field.
         repositories = [

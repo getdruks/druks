@@ -20,8 +20,6 @@ from druks.agents.models import Agent
 from druks.api import artifacts, runs, subjects
 from druks.apps import loader
 from druks.chat.models import Conversation
-from druks.core.apis.exceptions import GitHubAppNotInstalledError
-from druks.core.services import Github
 from druks.durable.models import Artifact, Run
 from druks.events.models import Event
 from druks.exceptions import ObjectNotFound
@@ -48,6 +46,8 @@ from druks.registry import (
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.services import Service, auth
+from druks.services.github import Github
+from druks.services.github.exceptions import GitHubAppNotInstalledError
 from druks.settings import Settings, configure_settings
 from druks.teams.models import Team
 from druks.testing import asgi_client, configure_app_for_test, make_settings, seed_call, seed_run
@@ -2649,7 +2649,7 @@ def github(monkeypatch):
         return {"full_name": repo.lower()}
 
     monkeypatch.setattr(Github, "get_client", get_client)
-    monkeypatch.setattr("druks.core.apis.github.get_public_repository", get_public_repository)
+    monkeypatch.setattr("druks.services.github.client.get_public_repository", get_public_repository)
     return read
 
 
@@ -2712,7 +2712,7 @@ async def test_with_no_github_app_druks_reads_a_repository_with_no_token(
             raise answer_repository(repo, 404)
         return {"full_name": repo}
 
-    monkeypatch.setattr("druks.core.apis.github.get_public_repository", get_public_repository)
+    monkeypatch.setattr("druks.services.github.client.get_public_repository", get_public_repository)
     await load_records(manifests, druks_db, "add_appless_repos", SITES)
 
     async with asgi_client(mount_app_files()) as client:

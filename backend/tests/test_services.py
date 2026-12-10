@@ -10,9 +10,6 @@ import httpx
 import pytest
 from conftest import connect_service
 from druks.accounts.models import Account
-from druks.core.apis.github import GitHubAppClient
-from druks.core.services import Github
-from druks.core.webhooks.github import GitHubEvents
 from druks.db import db_session
 from druks.redis import close_client
 from druks.registry import service_registry
@@ -23,6 +20,9 @@ from druks.secrets.exceptions import MissingSecretError
 from druks.secrets.models import VaultSecret
 from druks.services import Connection, Service, auth
 from druks.services.exceptions import ServiceNotConnectedError
+from druks.services.github import Github
+from druks.services.github.client import GitHubAppClient
+from druks.services.github.webhooks import GitHubEvents
 from druks.services.oauth import OauthClient
 from druks.settings import configure_settings
 from druks.testing import configure_app_for_test, make_settings

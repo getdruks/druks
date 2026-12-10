@@ -17,12 +17,12 @@ from druks.contrib.software_factory.contracts import (
 from druks.contrib.software_factory.enums import HumanFeedbackAction, Resolution, ReviewDecision
 from druks.contrib.software_factory.models import ProjectRepo, WorkItem
 from druks.contrib.software_factory.ticketing.enums import TicketStatus
-from druks.core.services import Github
 from druks.db import db_session
 from druks.mcp.inbound import get_druks_mcp_server
 from druks.sandbox import Sandbox, SandboxMcpServer, SandboxSecret
 from druks.sandbox.layout import get_related_root, get_work_root
 from druks.services.exceptions import ServiceNotConnectedError
+from druks.services.github import Github
 from druks.settings import get_settings
 from druks.skills.models import Skill
 from druks.workflows import FatalError, WaitTimeout, Workflow, step

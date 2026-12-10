@@ -2,7 +2,9 @@ from typing import Any
 
 import httpx
 
-from druks.core.apis.exceptions import JiraAPIError, TicketNotMovableError, UnknownTicketError
+from druks.services.exceptions import TicketNotMovableError, UnknownTicketError
+
+from .exceptions import JiraAPIError
 
 _DEFAULT_TIMEOUT = httpx.Timeout(30.0, connect=5.0, write=10.0, pool=5.0)
 _DEFAULT_LIMITS = httpx.Limits(max_connections=20, max_keepalive_connections=10)

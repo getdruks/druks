@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 import druks.contrib.software_factory.subscribers as subs
 from conftest import connect_service
 from druks.contrib.software_factory.models import Project, ProjectRepo
-from druks.core.webhooks.github import GitHubEvents
+from druks.services.github.webhooks import GitHubEvents
 from druks.testing import make_settings
 
 

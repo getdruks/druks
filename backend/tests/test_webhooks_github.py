@@ -2,8 +2,8 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from druks.core.webhooks import github as github_webhooks
-from druks.core.webhooks.github import GitHubEvents
+from druks.services.github import webhooks as github_webhooks
+from druks.services.github.webhooks import GitHubEvents
 from druks.testing import make_settings
 
 

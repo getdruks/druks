@@ -22,7 +22,6 @@ from .accounts.models import Account
 from .apps.loader import load_installed_apps
 from .chat.bridge import Bridge
 from .chat.channels.base import Channel
-from .core.services import Github
 from .database import create_async_engine_from_url, create_engine_from_url, session_scope
 from .harnesses.providers import get_providers
 from .harnesses.registry import get_harnesses
@@ -42,6 +41,7 @@ from .secrets.datastructures import Audience
 from .secrets.enums import SecretKind
 from .secrets.models import VaultSecret
 from .services import Service, ServiceNotConnectedError
+from .services.github import Github
 from .settings import Settings, configure_settings, load_settings
 from .skills.models import Skill
 from .user_settings.reads import list_live_choices

@@ -11,10 +11,10 @@ from druks.contrib.software_factory.policy import CONFIG_FOLDER
 from druks.contrib.software_factory.tasks import follow_blocker
 from druks.contrib.software_factory.ticketing.enums import TicketStatus
 from druks.contrib.software_factory.workflows import Build, Profile, PullRequestReview
-from druks.core.webhooks.tickets import TicketTransitioned
 from druks.db import atomic
 from druks.models import Base
 from druks.services.exceptions import ServiceNotConnectedError
+from druks.services.tickets import TicketTransitioned
 from druks.signals import subscribe
 from druks.workflows import WorkflowEvent
 

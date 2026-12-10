@@ -11,8 +11,6 @@ import pytest
 from conftest import MANAGER_KEY, bind_ambient_session, install_service
 from druks.accounts.models import Account
 from druks.chat.models import Conversation
-from druks.core.apis.slack import SLACK_BOT_SCOPES, SlackClient
-from druks.core.services import Slack
 from druks.db import db_session
 from druks.durable import Run
 from druks.models import Base
@@ -21,6 +19,8 @@ from druks.notifications.models import Notification
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.services import Service
+from druks.services.slack import Slack
+from druks.services.slack.client import SLACK_BOT_SCOPES, SlackClient
 from druks.settings import configure_settings
 from druks.testing import asgi_client, configure_app_for_test, make_settings, seed_dbos_status
 from druks_field_notes.workflows import Summarize

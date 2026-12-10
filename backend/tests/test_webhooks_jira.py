@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 from conftest import connect_service
-from druks.core.webhooks.jira import JiraEvents
+from druks.services.jira.webhooks import JiraEvents
 from druks.testing import make_settings
 from druks.webhooks.router import match_webhook
 from druks.webhooks.router import router as webhooks_router
@@ -41,7 +41,7 @@ def test_route_is_unchanged():
 
 def test_the_platform_owns_the_route():
     # Any app consumes Jira facts, so the handler cannot live in one of them.
-    assert match_webhook("jira/events/")[0].__module__ == "druks.core.webhooks.jira"
+    assert match_webhook("jira/events/")[0].__module__ == "druks.services.jira.webhooks"
 
 
 async def _connect_jira(*, base_url="https://jira.test/", webhook_secret="s3cret"):

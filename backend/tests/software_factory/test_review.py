@@ -17,13 +17,13 @@ from druks.contrib.software_factory.github import get_review_actor
 from druks.contrib.software_factory.models import Project, ProjectRepo
 from druks.contrib.software_factory.services import GithubReviewer
 from druks.contrib.software_factory.workflows import PullRequestReview
-from druks.core.apis.github import GITHUB_AUTHORITY
-from druks.core.services import Github
 from druks.harnesses.exceptions import HarnessRateLimitError
 from druks.prompts import render_prompt
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.services.exceptions import ServiceNotConnectedError
+from druks.services.github import Github
+from druks.services.github.client import GITHUB_AUTHORITY
 from druks.settings import configure_settings
 from druks.testing import configure_app_for_test, make_settings, seed_run
 from druks.workflows import Instruction, _bind_instance, current_workflow

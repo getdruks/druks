@@ -35,7 +35,6 @@ from druks.contrib.software_factory.app import SoftwareFactory
 from druks.contrib.software_factory.models import Project, ProjectRepo, Ticket
 from druks.contrib.software_factory.ticketing.base import Tracker
 from druks.contrib.software_factory.workflows import Build
-from druks.core.apis.exceptions import UnknownTicketError
 from druks.durable.models import Artifact, Run
 from druks.manifests.tables import change_file_tables
 from druks.mcp.exceptions import InvalidAgentToolError
@@ -45,6 +44,7 @@ from druks.schedules.models import Schedule
 from druks.schedules.service import call_tool, report_skip
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
+from druks.services.exceptions import UnknownTicketError
 from druks.settings import Urls
 from druks.teams.models import Team
 from druks.testing import asgi_client, configure_app_for_test, make_settings

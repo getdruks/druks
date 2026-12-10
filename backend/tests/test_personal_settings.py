@@ -10,13 +10,13 @@ from conftest import (
 )
 from druks.accounts.exceptions import AuthConfigurationError
 from druks.accounts.models import Account
-from druks.core.apis.slack import SlackClient
-from druks.core.services import Slack
 from druks.db import db_session
 from druks.harnesses.config import get_config
 from druks.harnesses.exceptions import HarnessNotConnectedError
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
+from druks.services.slack import Slack
+from druks.services.slack.client import SlackClient
 from druks.testing import make_settings
 from druks.user_settings.models import InstallationSettings, SettingsOverride
 from druks.workflows import _run_instance

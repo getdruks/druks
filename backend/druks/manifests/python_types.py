@@ -6,8 +6,8 @@ from typing import Annotated, Literal
 
 import pydantic
 
-from druks.core.services import Github
 from druks.core.utils.time import ensure_utc
+from druks.services.github import Github
 
 from . import constants, spec
 from .contracts import ManifestOutput

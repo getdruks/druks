@@ -1,12 +1,11 @@
 from fastapi import HTTPException, status
 from fastapi.responses import JSONResponse, Response
 
-from druks.core import services
-from druks.core.apis.linear import compute_delivery_key
-from druks.services import ServiceNotConnectedError
+from druks.services import ServiceNotConnectedError, tickets
 from druks.webhooks import Webhook, verify_hmac_sha256
 
-from . import tickets
+from . import services
+from .client import compute_delivery_key
 
 _CONTENT_FIELDS = frozenset({"title", "description", "labelIds", "projectId"})
 

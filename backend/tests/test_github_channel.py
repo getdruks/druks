@@ -11,12 +11,12 @@ from druks.accounts.models import Account
 from druks.chat.channels.github.channel import GitHubChannel
 from druks.chat.enums import ConversationSource, MessageRole
 from druks.chat.models import Conversation
-from druks.core.apis.github import GITHUB_AUTHORITY, GitHubAppClient, GitHubClient
-from druks.core.services import Github
-from druks.core.webhooks.github import GitHubEvents
 from druks.redis import close_client
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
+from druks.services.github import Github
+from druks.services.github.client import GITHUB_AUTHORITY, GitHubAppClient, GitHubClient
+from druks.services.github.webhooks import GitHubEvents
 from druks.testing import configure_app_for_test, make_settings
 from fastapi.testclient import TestClient
 from githubkit import GitHub

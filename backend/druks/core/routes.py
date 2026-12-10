@@ -6,11 +6,12 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from druks.accounts.dependencies import current_admin_account
-from druks.core.apis.github import GITHUB_API_URL
-from druks.core.apis.slack import SLACK_CREATE_APP_URL
-from druks.core.services import GithubApp, Slack
 from druks.core.templates import render_page
 from druks.registry import service_registry
+from druks.services.github import GithubApp
+from druks.services.github.client import GITHUB_API_URL
+from druks.services.slack import Slack
+from druks.services.slack.client import SLACK_CREATE_APP_URL
 from druks.settings import get_settings
 
 # Mounted by the loader under /api/core, like any app's routes.

@@ -15,7 +15,6 @@ from druks import ui
 from druks.accounts.models import Account
 from druks.chat.channels.slack import constants as slack
 from druks.chat.exceptions import FormError
-from druks.core.apis.slack import SlackClient
 from druks.files.constants import FILE_URL_PREFIX
 from druks.files.models import FileRecord
 from druks.files.storage import get_file_storage
@@ -26,6 +25,7 @@ from druks.notifications.exceptions import (
     DeliveryError,
 )
 from druks.registry import app_registry
+from druks.services.slack.client import SlackClient
 from druks.settings import get_settings
 from druks.ui.blocks import get_absolute_url, iter_parts
 

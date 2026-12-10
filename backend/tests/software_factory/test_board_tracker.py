@@ -8,7 +8,7 @@ from druks.contrib.software_factory.models import Project, ProjectRepo, Ticket, 
 from druks.contrib.software_factory.ticketing.druks import DruksTracker
 from druks.contrib.software_factory.ticketing.enums import TicketStatus
 from druks.contrib.software_factory.workflows import Build
-from druks.core.apis.exceptions import UnknownTicketError
+from druks.services.exceptions import UnknownTicketError
 
 from software_factory.factories import make_test_work_item, seed_build_run
 

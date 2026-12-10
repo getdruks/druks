@@ -5,13 +5,13 @@ from urllib.parse import parse_qsl, urlparse
 
 import httpx
 import pytest
-from druks.core.services import Github
 from druks.db import db_session
 from druks.redis import get_client
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
 from druks.services import OauthClient, OauthRefreshError
+from druks.services.github import Github
 from druks.services.oauth import complete_connect
 
 _PROVIDER = "acme"

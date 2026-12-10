@@ -7,9 +7,9 @@ from druks.apps.fetcher import fetch_file
 from druks.contrib.software_factory.models import Project, ProjectRepo
 from druks.contrib.software_factory.policy import RepoPolicy
 from druks.contrib.software_factory.workflows import Build
-from druks.core.apis.exceptions import GitHubAppNotInstalledError
 from druks.durable.engine import configure_engine
 from druks.prompts.resolver import _resolve_override
+from druks.services.github.exceptions import GitHubAppNotInstalledError
 from druks.testing import make_settings
 from pydantic import ValidationError
 
@@ -70,7 +70,7 @@ class TestFetchFile:
         async def _client(repo):
             return github
 
-        monkeypatch.setattr("druks.core.services.Github.get_client", _client)
+        monkeypatch.setattr("druks.services.github.Github.get_client", _client)
 
     async def test_404_is_cached_as_empty(self, monkeypatch, tmp_path):
         fetches = []
@@ -102,7 +102,7 @@ class TestFetchFile:
         async def _client(repo):
             raise GitHubAppNotInstalledError(repo, app="example-app")
 
-        monkeypatch.setattr("druks.core.services.Github.get_client", _client)
+        monkeypatch.setattr("druks.services.github.Github.get_client", _client)
 
         assert await fetch_file(repo="acme/.druks", path="prompts/x.md") is None
 

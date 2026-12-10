@@ -35,9 +35,6 @@ from druks.accounts.models import Account, PersonalAccessToken
 from druks.api import runs as runs_api
 from druks.api.dashboard import list_current_schedules
 from druks.apps import loader
-from druks.core.apis.exceptions import RepositoryNotFoundError
-from druks.core.apis.github import GitHubAppClient, GitHubClient
-from druks.core.services import Github
 from druks.database import configure_session, get_session, session_scope
 from druks.durable import AgentCall, Run, RunState, WorkflowError
 from druks.durable.constants import FILE_CHANGED_FAILURE
@@ -80,6 +77,9 @@ from druks.secrets.datastructures import Audience
 from druks.secrets.enums import IdentityStatus
 from druks.secrets.models import VaultSecret
 from druks.services import Connection, Service, auth
+from druks.services.github import Github
+from druks.services.github.client import GitHubAppClient, GitHubClient
+from druks.services.github.exceptions import RepositoryNotFoundError
 from druks.services.oauth import OauthClient
 from druks.settings import Settings, configure_settings, get_settings
 from druks.signals import publish
@@ -2444,7 +2444,7 @@ async def test_a_run_of_a_start_reads_a_repository_as_github_names_it(runtime, b
     async def get_public_repository(repo):
         return {"full_name": repo.lower()}
 
-    monkeypatch.setattr("druks.core.apis.github.get_public_repository", get_public_repository)
+    monkeypatch.setattr("druks.services.github.client.get_public_repository", get_public_repository)
     box.script = AsyncMock(return_value=subprocess.CompletedProcess([], 0, stdout="", stderr=""))
     api = FastAPI()
     loader.load(api)
@@ -2483,7 +2483,9 @@ async def test_a_run_pins_the_head_of_its_repository_once_and_each_box_clones_it
         # A push after the pin moves the head.
         return PINNED if len(reads) == 1 else "f" * 40
 
-    monkeypatch.setattr("druks.core.apis.github.get_public_head_commit", get_public_head_commit)
+    monkeypatch.setattr(
+        "druks.services.github.client.get_public_head_commit", get_public_head_commit
+    )
     box.script = AsyncMock(return_value=printing({}))
     box.run_agent = AsyncMock(
         return_value=make_agent_result({"summary": "small"}, agent="sum_sites.write")
@@ -2531,7 +2533,9 @@ async def github_app(runtime, monkeypatch):
     monkeypatch.setattr(GitHubAppClient, "get_installation", get_installation)
     monkeypatch.setattr(GitHubAppClient, "create_installation_token", create_installation_token)
     monkeypatch.setattr(GitHubClient, "get_head_commit", get_head_commit)
-    monkeypatch.setattr("druks.core.apis.github.get_public_head_commit", get_public_head_commit)
+    monkeypatch.setattr(
+        "druks.services.github.client.get_public_head_commit", get_public_head_commit
+    )
     async with session_scope(runtime.engine):
         await connect_service(
             "github", identity={"app_id": "1", "slug": "acme-druks"}, secrets={"private_key": "pem"}
@@ -2565,7 +2569,7 @@ async def test_a_run_on_a_repository_that_github_does_not_find_fails_at_once(
     runtime, box, monkeypatch
 ):
     head = AsyncMock(side_effect=answer_head("acme/gone", 404))
-    monkeypatch.setattr("druks.core.apis.github.get_public_head_commit", head)
+    monkeypatch.setattr("druks.services.github.client.get_public_head_commit", head)
 
     run_id = await get_workflow("read-a-repo").start({"repo": "acme/gone"}, subject=None)
 
@@ -2580,7 +2584,7 @@ async def test_a_run_on_a_repository_that_github_does_not_find_fails_at_once(
 
 async def test_a_run_on_an_empty_repository_fails_in_plain_words(runtime, box, monkeypatch):
     monkeypatch.setattr(
-        "druks.core.apis.github.get_public_head_commit",
+        "druks.services.github.client.get_public_head_commit",
         AsyncMock(side_effect=answer_head("acme/new", 409)),
     )
 
@@ -2605,7 +2609,7 @@ async def test_a_failure_of_github_that_stays_fails_the_run_and_names_github(
     runtime, box, monkeypatch, answer, said
 ):
     head = AsyncMock(side_effect=answer)
-    monkeypatch.setattr("druks.core.apis.github.get_public_head_commit", head)
+    monkeypatch.setattr("druks.services.github.client.get_public_head_commit", head)
 
     run_id = await get_workflow("read-a-repo").start({"repo": "acme/site"}, subject=None)
 
@@ -2622,7 +2626,7 @@ async def test_a_run_with_no_repository_value_reads_nothing_and_clones_nothing(
     runtime, box, monkeypatch
 ):
     head = AsyncMock(return_value=PINNED)
-    monkeypatch.setattr("druks.core.apis.github.get_public_head_commit", head)
+    monkeypatch.setattr("druks.services.github.client.get_public_head_commit", head)
     box.script = AsyncMock(return_value=printing({}))
 
     first = await get_workflow("read-a-repo").start({}, subject=None)
@@ -4375,7 +4379,9 @@ async def sites(runtime, monkeypatch):
             raise answer_head(repo, head)
         return head
 
-    monkeypatch.setattr("druks.core.apis.github.get_public_head_commit", get_public_head_commit)
+    monkeypatch.setattr(
+        "druks.services.github.client.get_public_head_commit", get_public_head_commit
+    )
     return SimpleNamespace(workflow=workflow, heads=heads, reads=reads)
 
 

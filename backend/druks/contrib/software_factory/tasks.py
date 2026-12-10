@@ -1,5 +1,5 @@
-from druks.core.apis.exceptions import GitHubRebaseError
-from druks.core.services import Github
+from druks.services.github import Github
+from druks.services.github.exceptions import GitHubRebaseError
 from druks.workflows import task
 
 from .models import WorkItem

@@ -2,7 +2,7 @@ from druks.contrib.software_factory.enums import Status
 from druks.contrib.software_factory.models import Ticket
 from druks.contrib.software_factory.ticketing.base import Tracker
 from druks.contrib.software_factory.ticketing.enums import TicketStatus
-from druks.core.apis.exceptions import UnknownTicketError
+from druks.services.exceptions import UnknownTicketError
 
 _BOARD = {
     TicketStatus.TRIGGER: Status.READY_FOR_AGENT,

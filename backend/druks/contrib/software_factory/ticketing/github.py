@@ -1,7 +1,8 @@
 from githubkit.exception import GitHubException
 
-from druks.core import services
-from druks.core.apis.exceptions import GitHubAppNotInstalledError, UnknownTicketError
+from druks.services.exceptions import UnknownTicketError
+from druks.services.github import Github
+from druks.services.github.exceptions import GitHubAppNotInstalledError
 
 from .base import Tracker
 from .enums import TicketStatus
@@ -13,11 +14,11 @@ class GitHub(Tracker):
     so adding the trigger label again is a new event."""
 
     known_exceptions = (GitHubException, GitHubAppNotInstalledError, UnknownTicketError)
-    authority = services.Github.Authentication.get_authority()
+    authority = Github.Authentication.get_authority()
 
     async def get_ticket(self, key: str) -> dict:
         repo, number = self._parse_key(key)
-        client = await services.Github.get_client(repo)
+        client = await Github.get_client(repo)
         issue = await client.get_issue(repo, number)
         return self._to_ticket(issue)
 
@@ -55,7 +56,7 @@ class GitHub(Tracker):
         if not name:
             raise ValueError(f"GitHub has no configured label for {status}")
         repo, number = self._parse_key(key)
-        client = await services.Github.get_client(repo)
+        client = await Github.get_client(repo)
         others = {label for label in self._status_names.values() if label != name}
         await client.replace_issue_labels(repo, number, add=name, remove=others)
         if status is TicketStatus.DONE:
@@ -64,7 +65,7 @@ class GitHub(Tracker):
 
     async def get_blocked_by(self, key: str) -> dict[str, bool]:
         repo, number = self._parse_key(key)
-        client = await services.Github.get_client(repo)
+        client = await Github.get_client(repo)
         issues = await client.list_blocked_by(repo, number)
         done_label = self._status_names.get(TicketStatus.DONE)
         # The done label's event starts the blocked tickets, and Druks adds the label
@@ -79,7 +80,7 @@ class GitHub(Tracker):
 
     async def get_blocking(self, key: str) -> list[dict]:
         repo, number = self._parse_key(key)
-        client = await services.Github.get_client(repo)
+        client = await Github.get_client(repo)
         return [self._to_ticket(issue) for issue in await client.list_blocking(repo, number)]
 
     @staticmethod
