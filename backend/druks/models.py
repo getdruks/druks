@@ -307,10 +307,11 @@ class StoredSubject(Model):
         # An empty list counts no runs, so only None means the class's own app.
         if workflows is None:  # ast-grep-ignore: rule-2
             workflows = cls._list_app_workflows()
-        kinds = [workflow.kind for workflow in workflows]
         # The durable layer keys subjects by string, so the open ids come back as
         # text and cast to this table's integer key.
-        open_ids = Run.open_subject_ids(cls.subject_type, kinds=kinds).subquery()
+        open_ids = Run.open_subject_ids(
+            cls.subject_type, workflows=[workflow.kind for workflow in workflows]
+        ).subquery()
         stmt = (
             select(cls)
             .where(cls.id.in_(select(cast(open_ids.c.subject_id, Integer))))

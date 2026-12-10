@@ -932,10 +932,10 @@ async def test_an_account_on_no_team_can_use_the_workflow_of_a_workflow_file(man
     outsider = await Account.get_or_create(druks_db, "op@example.com")
     await Team.create(druks_db, name="Notes", member_ids=[], apps=["field_notes"])
 
-    kinds = await outsider.list_workflow_names()
+    workflows = await outsider.list_workflow_names()
 
-    assert "osv-scan-dependencies" in kinds
-    assert not [kind for kind in kinds if kind.startswith("field_notes.")]
+    assert "osv-scan-dependencies" in workflows
+    assert not [kind for kind in workflows if kind.startswith("field_notes.")]
 
 
 async def test_an_account_that_is_no_admin_reads_a_run_of_a_workflow_file(
@@ -2098,7 +2098,7 @@ async def test_only_the_owner_finds_the_runs_of_a_row_with_a_sign_in_in_a_list(
 
     async def list_agent_runs(account):
         runs = await Run.list_for_agent(
-            druks_db, agent.id, account=account, kinds=["mail_lists.sort_mail"]
+            druks_db, agent.id, account=account, workflows=["mail_lists.sort_mail"]
         )
         return [run.id for run in runs]
 
@@ -3384,8 +3384,8 @@ async def test_the_newest_run_of_a_workflow_is_the_newest_that_the_caller_may_se
     shared = await seed_run(druks_db, kind="mail_latest.sort_mail", subject=row, account_id=bo.id)
     owned = await seed_run(druks_db, kind="mail_latest.sort_mail", subject=row, account_id=ana.id)
 
-    for_ana = await Run.get_latest_for_kinds(druks_db, ["mail_latest.sort_mail"], ana.id)
-    for_bo = await Run.get_latest_for_kinds(druks_db, ["mail_latest.sort_mail"], bo.id)
+    for_ana = await Run.get_latest_for_workflows(druks_db, ["mail_latest.sort_mail"], ana.id)
+    for_bo = await Run.get_latest_for_workflows(druks_db, ["mail_latest.sort_mail"], bo.id)
 
     assert for_ana["mail_latest.sort_mail"].id == owned.id
     assert for_bo["mail_latest.sort_mail"].id == shared.id

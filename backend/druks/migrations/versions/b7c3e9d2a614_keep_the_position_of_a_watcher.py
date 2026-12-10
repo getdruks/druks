@@ -18,7 +18,7 @@ depends_on: str | Sequence[str] | None = None
 
 def upgrade() -> None:
     op.create_table(
-        "watchers",
+        "watcher_positions",
         sa.Column("name", sa.String(), primary_key=True),
         sa.Column(
             "secret_id",
@@ -33,4 +33,4 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.drop_table("watchers")
+    op.drop_table("watcher_positions")

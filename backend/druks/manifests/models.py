@@ -14,8 +14,7 @@ class WatcherPosition(Base):
     is, and Druks only gives it back at the next tick. ``run_id`` names the run that wrote
     the position, so a run writes only over the position that it read."""
 
-    # No App file table takes a name with no underscore.
-    __tablename__ = "watchers"
+    __tablename__ = "watcher_positions"
 
     name: Mapped[str] = mapped_column(primary_key=True)
     secret_id: Mapped[str] = mapped_column(

@@ -2895,7 +2895,7 @@ async def test_starts_with_inputs_on_a_row_with_a_going_run_wait_in_their_order(
                 peer.subject_type,
                 str(peer.id),
                 summary=peer.get_summary(),
-                kinds=[workflow.kind],
+                workflows=[workflow.kind],
             )
         ).status
     assert [run.state for run in runs] == [RunState.PARKED, RunState.SCHEDULED, RunState.SCHEDULED]

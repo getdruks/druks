@@ -224,7 +224,7 @@ class Run(Base):
         subject_id: str,
         kind: str | None = None,
         *,
-        kinds: Sequence[str] | None = None,
+        workflows: Sequence[str] | None = None,
         include_calls: bool = False,
         is_active: bool = False,
         limit: int | None = None,
@@ -234,7 +234,7 @@ class Run(Base):
         # aggregated. The order is by start, not by last touch. Which run began most
         # recently never changes. updated_at moves and can lift an older run over a newer
         # one. created_at holds whole seconds. The uuid7 id settles runs that started
-        # within the same second. ``kind`` narrows to one workflow's runs, ``kinds``
+        # within the same second. ``kind`` narrows to one workflow's runs, ``workflows``
         # to the runs of those workflows, ``is_active`` to the runs that still work or
         # wait, and ``limit`` to the newest runs.
         statement = (
@@ -245,8 +245,8 @@ class Run(Base):
         if kind:
             statement = statement.where(cls.kind == kind)
         # ast-grep-ignore: rule-2 -- An empty list permits no workflow. None permits all.
-        if kinds is not None:
-            statement = statement.where(cls.kind.in_(kinds))
+        if workflows is not None:
+            statement = statement.where(cls.kind.in_(workflows))
         if is_active:
             statement = statement.where(cls.state.in_([state.value for state in ACTIVE_STATES]))
         if include_calls:
@@ -259,16 +259,18 @@ class Run(Base):
         session: AsyncSession,
         run_ids: Sequence[str],
         *,
-        kinds: Sequence[str],
+        workflows: Sequence[str],
         account_id: str | None,
     ) -> list["Run"]:
-        """The runs of ``kinds`` that the runs ``run_ids`` started and that ``account_id``
+        """The runs of ``workflows`` that the runs ``run_ids`` started and that ``account_id``
         can see, oldest first."""
         return list(
             await session.scalars(
                 select(cls)
                 .where(
-                    cls.caused_by.in_(run_ids), cls.kind.in_(kinds), cls.is_visible_to(account_id)
+                    cls.caused_by.in_(run_ids),
+                    cls.kind.in_(workflows),
+                    cls.is_visible_to(account_id),
                 )
                 .order_by(cls.created_at, cls.id)
             )
@@ -324,12 +326,12 @@ class Run(Base):
         agent_id: str,
         *,
         account: Account,
-        kinds: Sequence[str],
+        workflows: Sequence[str],
         limit: int | None = None,
         before: tuple[datetime, str] | None = None,
         waiting: bool = False,
     ) -> list["Run"]:
-        """Runs of the given kinds in the agent's conversations that ``account`` sees,
+        """Runs of the given workflows in the agent's conversations that ``account`` sees,
         newest first, with calls. ``before`` excludes that row and newer ones. ``waiting``
         keeps current runs that need the answer of ``account``. Without ``limit``, return
         every matching run."""
@@ -342,7 +344,7 @@ class Run(Base):
             .where(
                 Conversation.agent_id == agent_id,
                 Conversation.is_active,
-                cls.kind.in_(kinds),
+                cls.kind.in_(workflows),
                 cls.is_visible_to(account.id),
             )
             .order_by(cls.created_at.desc(), cls.id.desc())
@@ -352,7 +354,7 @@ class Run(Base):
             statement = statement.where(tuple_(cls.created_at, cls.id) < tuple_(*before))
         if waiting:
             current = cls.get_open_subjects(
-                kinds=kinds, include_subjectless=True, account_id=account.id
+                workflows=workflows, include_subjectless=True, account_id=account.id
             )
             current = current.with_only_columns(current.selected_columns.run_id).order_by(None)
             statement = statement.where(cls.id.in_(current), cls.needs_answer_from(account))
@@ -414,9 +416,9 @@ class Run(Base):
         session: AsyncSession,
         identities: list[tuple[str, str]],
         *,
-        kinds: Sequence[str],
+        workflows: Sequence[str],
     ) -> dict[tuple[str, str], "Run"]:
-        """The driving run of each subject among ``kinds``, keyed by its
+        """The driving run of each subject among ``workflows``, keyed by its
         ``(subject_type, subject_id)``: get_latest_for_subject for subjects of any type
         in one statement. Agent calls come with it. The status read needs the latest
         agent of every running row."""
@@ -437,7 +439,7 @@ class Run(Base):
                 .label("rank"),
             )
             .join_from(cls, workflow_status, workflow_status.c.workflow_uuid == cls.id)
-            .where(tuple_(subject_type, subject_id).in_(identities), cls.kind.in_(kinds))
+            .where(tuple_(subject_type, subject_id).in_(identities), cls.kind.in_(workflows))
             .subquery()
         )
         statement = (
@@ -450,10 +452,10 @@ class Run(Base):
         return {(found_type, found_id): run for found_type, found_id, run in rows}
 
     @classmethod
-    async def get_latest_for_kinds(
-        cls, session: AsyncSession, kinds: Sequence[str], account_id: str | None
+    async def get_latest_for_workflows(
+        cls, session: AsyncSession, workflows: Sequence[str], account_id: str | None
     ) -> dict[str, "Run"]:
-        """The newest run of each workflow of ``kinds`` that ``account_id`` may see, keyed
+        """The newest run of each workflow of ``workflows`` that ``account_id`` may see, keyed
         by its kind, in one statement. A workflow with no record has no subject, so its
         newest run speaks for it."""
         latest = (
@@ -463,7 +465,7 @@ class Run(Base):
                 .over(partition_by=cls.kind, order_by=(cls.created_at.desc(), cls.id.desc()))
                 .label("rank"),
             )
-            .where(cls.kind.in_(kinds), cls.is_visible_to(account_id))
+            .where(cls.kind.in_(workflows), cls.is_visible_to(account_id))
             .subquery()
         )
         statement = (
@@ -511,8 +513,8 @@ class Run(Base):
         ]
 
     @classmethod
-    def open_subject_ids(cls, subject_type: str, *, kinds: Sequence[str]) -> Select:
-        """The subjects of ``subject_type`` whose run that speaks among ``kinds`` has not
+    def open_subject_ids(cls, subject_type: str, *, workflows: Sequence[str]) -> Select:
+        """The subjects of ``subject_type`` whose run that speaks among ``workflows`` has not
         handed off, that run's most recent first — a subquery their own read composes."""
         state = state_expression(cls.id, cls.input_gate).label("state")
         subject_id = workflow_status.c.attributes["subject_id"].as_string().label("subject_id")
@@ -531,7 +533,7 @@ class Run(Base):
             .join_from(cls, workflow_status, workflow_status.c.workflow_uuid == cls.id)
             .where(
                 workflow_status.c.attributes["subject_type"].as_string() == subject_type,
-                cls.kind.in_(kinds),
+                cls.kind.in_(workflows),
             )
             .subquery()
         )
@@ -548,7 +550,7 @@ class Run(Base):
     def get_open_subjects(
         cls,
         *,
-        kinds: Sequence[str] | None = None,
+        workflows: Sequence[str] | None = None,
         states: Sequence[RunState] = OPEN_STATES,
         include_subjectless: bool = False,
         account_id: str | None,
@@ -588,8 +590,8 @@ class Run(Base):
             isouter=include_subjectless,
         )
         # ast-grep-ignore: rule-2 -- An empty list permits no workflow. None permits all.
-        if kinds is not None:
-            driving = driving.where(cls.kind.in_(kinds))
+        if workflows is not None:
+            driving = driving.where(cls.kind.in_(workflows))
         if not include_subjectless:
             driving = driving.where(subject_id.is_not(None))
         driving = driving.where(cls.is_visible_to(account_id)).subquery()
