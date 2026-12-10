@@ -1459,10 +1459,11 @@ access token cannot read calls. The Chat page does not show them.
 Turn on **MCP** for an app to open its public Bot to people who use their own
 assistant. They call the tools in the Bot's `user_tools` at the installation's
 `/mcp`, one address for all apps. Each app with MCP on has its own connection
-and bot account. A person is a conversation on that connection, not an account. Druks runs no agent turn on
-these conversations.
+and bot account. A person is a conversation on that connection, not an
+account. Druks runs no agent turn on these conversations.
 
-An admin can read what each person's runs cost at `GET /api/usage/people`.
+An admin can read what each person's runs cost at
+`GET /api/chat/services/mcp/costs`.
 The route returns one row per person and app:
 
 ```json
