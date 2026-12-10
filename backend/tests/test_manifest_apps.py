@@ -860,6 +860,36 @@ def test_a_service_file_is_a_service_with_a_secret_field_on_its_card(manifests, 
     ]
 
 
+MAILER = """
+apiVersion: druks/v1
+kind: App
+name: mailer
+workflows:
+  - name: send
+    runs:
+      onDemand: true
+    steps:
+      - {name: send, uses: say-hello-once}
+"""
+HELLO_STEP = """
+apiVersion: druks/v1
+kind: Step
+name: say-hello-once
+run: echo hello
+"""
+
+
+def test_a_change_to_a_step_file_changes_the_fingerprint_of_a_workflow_that_uses_it(manifests):
+    (manifests / "mailer.yaml").write_text(MAILER)
+    fingerprints = []
+    for step_file in (HELLO_STEP, HELLO_STEP, HELLO_STEP.replace("echo hello", "echo bye")):
+        (manifests / "say-hello-once.yaml").write_text(step_file)
+        loader.load_installed_apps()
+        fingerprints.append(get_app("mailer").workflows.get("mailer.send")._fingerprint)
+
+    assert fingerprints[0] == fingerprints[1] != fingerprints[2]
+
+
 def test_a_fact_of_a_service_file_is_a_text_field_on_its_card(manifests, declared_services):
     fact = "facts:\n  - name: domain\n    label: Sending domain\n"
     (manifests / "resend.yaml").write_text(SERVICE_FILE + fact)
@@ -1033,13 +1063,6 @@ def test_a_workflow_of_the_python_package_belongs_to_the_app_of_the_file(python_
     get_app("vendor_review").discover()
 
     assert get_workflow("vendor_review.compare").app == "vendor_review"
-
-
-def test_two_app_files_cannot_name_one_python_package(manifests, python_app):
-    (manifests / "peer-tracker.yaml").write_text(APP_FILE + "python: vendor_review_code\n")
-
-    with pytest.raises(ValueError, match="'vendor_review_code' already belongs to 'peer_tracker'"):
-        loader.load_installed_apps()
 
 
 @pytest.mark.parametrize(
@@ -2125,6 +2148,37 @@ async def test_a_list_gives_the_newest_rows_part_by_part_with_their_links_and_no
     assert (row["id"], rest.json()["next_cursor"]) == (first, None)
     assert row["fields"]["product"] == {"id": product, "key": "druks"}
     assert "profile" not in row["fields"]
+
+
+TWO_LINKS = """
+records:
+  - name: Person
+    fields:
+      - {name: login, type: slug, key: true}
+  - name: Ticket
+    fields:
+      - {name: title, type: text, key: true}
+      - {name: reporter, type: Person}
+      - {name: assignee, type: Person}
+"""
+
+
+async def test_a_list_gives_the_key_of_each_of_two_links_to_one_record(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "two_links", TWO_LINKS)
+    ana = await add_row(druks_db, records.Person, {"login": "ana"})
+    bo = await add_row(druks_db, records.Person, {"login": "bo"})
+    await add_row(druks_db, records.Ticket, {"title": "Fix", "reporter": ana, "assignee": bo})
+
+    async with asgi_client(mount_app_files()) as client:
+        page = await client.get("/api/two_links/actions/records/ticket")
+
+    [row] = page.json()["rows"]
+    assert (row["fields"]["reporter"], row["fields"]["assignee"]) == (
+        {"id": ana, "key": "ana"},
+        {"id": bo, "key": "bo"},
+    )
 
 
 async def test_a_list_gives_the_rows_of_a_key_or_whose_key_holds_a_text(

@@ -1739,10 +1739,9 @@ class Workflow:
             # Newest first: the waiting run ends before the cancel of the going run frees
             # the line for it.
             for run in await Run.list_for_subject(
-                session, subject.subject_type, str(subject.id), kind=cls.kind
+                session, subject.subject_type, str(subject.id), kind=cls.kind, is_active=True
             ):
-                if run.is_active:
-                    await run.cancel(failure=failure)
+                await run.cancel(failure=failure)
 
     @classmethod
     async def answer(
@@ -1935,7 +1934,7 @@ class Workflow:
                 # In a workflow body, DBOS records the start as a child of the workflow. A
                 # replay then finds the run. It does not start the run again.
                 enqueue_options = nullcontext()
-                if cls._runs_wait_in_line:
+                if "queue_partition_key" in options:
                     enqueue_options = SetEnqueueOptions(
                         queue_partition_key=options["queue_partition_key"]
                     )

@@ -38,15 +38,20 @@ First the check decides what one file can decide by itself:
 
 - `apiVersion` is `druks/v1`, and `kind` is `App`, `Workflow`, `Step`,
   `Service` or `Watcher`.
-- Keys are camelCase. The check refuses a key that the format does not have,
-  and a key that one part of the file has twice.
+- A file is UTF-8 text. Keys are camelCase. The check refuses a key that the
+  format does not have, and a key that one part of the file has twice.
 - The check converts no value. It refuses `key: "yes"`, because `key` takes
   `true` or `false`.
 - A type is `text`, `markdown`, `number`, `boolean`, `time`, `slug`,
   `repository` or a name. A field of a record has a `type` or `choices`. A
-  field with `choices` and no `type` holds text.
-- No field of a record is named `status`. A record has at most one
-  `repository` field. A field of a record has no `optional`.
+  field with `choices` and no `type` holds text. Each choice is a text, so a
+  `number`, a `boolean` and a `time` have no `choices`.
+- No field of a record is named `id`, `key`, `status`, `created_at` or
+  `updated_at`, because Druks keeps these names for its own values of a
+  record. No field is named `started_at`, `since` or `answers`, because Druks
+  gives each run a value of that name, and no input and no output can then
+  fill the field. A record has at most one `repository` field. A field of a
+  record has no `optional`.
 - A workflow has at most one repository: the `repository` field of its
   record, and each input typed `repository`. An input named like the field is
   that field. A run works in one repository, so give each other value the type
@@ -62,7 +67,9 @@ First the check decides what one file can decide by itself:
 - The `name` of a record is letters, digits and underscores, and it starts
   with a letter, such as `PeerRepo`. A record does not take the name of a
   type, such as `text`.
-- `maxLength` is 1 or more, and `maxItems` is 0 or more.
+- `maxLength` is 1 or more, and `maxItems` is 0 or more. Neither is above
+  2,147,483,647. `minimum` and `maximum` are numbers, and never `.nan` or
+  `.inf`.
 - A name is in its list once. No two fields of a record have one name, and no
   two inputs, no two outputs and no two `fields` of an input or an output.
 - A step has exactly one of `run`, `instruction`, `ask` and `uses`, or none
@@ -82,11 +89,14 @@ First the check decides what one file can decide by itself:
   words with hyphens between them, such as `wrangler-deploy-repo`. The `name`
   of a Service file is a slug, such as `resend`. The `name` of an App file is
   a slug too, such as `peer_tracker`.
+- The `host` of a Service file is the name of one host with no scheme, no
+  port and no path, such as `api.resend.com`.
 - A Service file has at least one secret. The `name` of a secret is a slug,
   such as `api_key`, and is in the file once. The check refuses a name that a
   pydantic model cannot take as a field, such as `model_dump`.
-- The `name` of an instruction, of a workflow of an App file, of a field of a
-  record, of an input and of an output is a slug, such as `compare_peer`.
+- The `name` of an instruction, of a workflow of an App file, of a step, of a
+  field of a record, of an input and of an output is a slug, such as
+  `compare_peer`. A run keeps its checkpoints by the name of each step.
 
 When each file has the right shape, the check resolves the names. A name that
 points to nothing is a refusal. The services that a name can point to are the
@@ -94,6 +104,15 @@ services of the apps that the installation enables and the Service files.
 
 - A name is taken once in an installation, by one App, Workflow, Step, Service
   or Watcher. A Service file cannot take the slug of a service of Druks.
+- The actions of an App file are `add_`, `edit_`, `remove_` and `list_` with
+  the name of each record, and `start_` with the name of each workflow. None
+  of them starts with the name of the app and an underscore, so an app with a
+  workflow is not named `start`.
+- A record makes the table `<app>_<record>`. The check refuses a table that
+  Druks or a Python app has. It also refuses a table and a field whose name
+  is above 63 characters, because Postgres cuts a longer name.
+- No two `many` fields of one record list the same record. A listed row names
+  only the row that lists it, so the two fields would hold the same rows.
 - A type that is a name is a record of the app or a service. A field typed
   with a service holds one sign-in, so only a service that people sign in to
   can type a field. A Service file cannot. See
@@ -122,7 +141,8 @@ services of the apps that the installation enables and the Service files.
   with a host and a pasted secret, such as a Service file.
 - The `emits.name` of a Watcher is no event that a webhook of Druks publishes,
   and no event of another Watcher file. Each name in `emits.fields` is a slug,
-  and none is `sign_in`.
+  and none is `sign_in`. The check refuses a name that a pydantic model cannot
+  take as a field, such as `model_dump`.
 - Only a workflow on a record whose key is typed with the watched service takes
   the event of a Watcher on a service that people sign in to. The check refuses
   `saves` on that event, and `onEvent` on it in a workflow with another record,
@@ -143,7 +163,9 @@ services of the apps that the installation enables and the Service files.
   earlier step, `started_at` or `since`. After an `ask` step it can also be
   `answers`. The `value` of an output of an instruction can also read each
   output that its agent answers. Each `record.<name>` is a field of the record. The check also
-  refuses a template that does not parse. The prompt of an instruction can
+  refuses a template that does not parse, that names a filter or a test that
+  does not exist, or that reads another template with `include`, `import` or
+  `extends`. The prompt of an instruction can
   read a value that only some of the steps that use it have. The check refuses
   only a name that no such step gives, and a step that does not have the value
   reads it as empty.
@@ -157,12 +179,15 @@ services of the apps that the installation enables and the Service files.
   typed output that a step, its instruction, its Step file or its Workflow
   file gives. An output is typed when it has a `type`, `choices`, `fields` or a
   `value`.
+- An output with a `type`, `choices` or `fields` that has the name of a field
+  of the record has the `type` and the `many` of the field, because a run
+  writes the output to the field.
 - An output of an instruction with only a name gets one type from all the
   workflows that use the instruction. The check refuses the output when two
   of them give it another `type`, `choices`, `many`, limit or `fields`. Give
   such an output a `type`.
 - `onSchedule` is a cron of five fields, or the name of a `time` field of the
-  record. On a Watcher and in a Workflow file it is a cron of five fields.
+  record with no `many`. On a Watcher and in a Workflow file it is a cron of five fields.
 - `skipUnchanged` needs a cron in `onSchedule`, and a record with a field that
   tells whether a row changed: a `repository` field with no `many`.
 - Two workflows that run `onRecordAdd` on one record give an input of one name
@@ -392,10 +417,11 @@ App file. The app has the `name`, the `icon` and the `description` of the file.
 A Step file runs only through a `uses` step. A Watcher file runs on its cron; see
 [A Watcher file](#a-watcher-file).
 
-Each run keeps a fingerprint of its workflow, as the file declared it when the
-run started. When Druks starts, it cancels each live run whose workflow changed
-or went away, before the run can go on. The failure of the run says that the file
-changed. A change to a Step file alone changes no fingerprint.
+Each run keeps a fingerprint of its workflow and of each Step file that the
+workflow uses, as the files declared them when the run started. When Druks
+starts, it cancels each live run whose workflow or Step file changed or went
+away, before the run can go on. The failure of the run says that the file
+changed. A change to a record alone changes no fingerprint.
 
 A Workflow file belongs to the installation, not to an app. Druks makes its
 workflow with the kind of the file name, such as `osv-scan-dependencies`, and
@@ -1297,7 +1323,8 @@ records:
 workflows:
   - name: list_labels
     record: Mailbox
-    runs: {onDemand: true}
+    runs:
+      onDemand: true
     steps:
       - name: fetch
         run: 'curl -s -H "Authorization: Bearer $GMAIL" https://gmail.googleapis.com/gmail/v1/users/me/labels'
@@ -1356,7 +1383,8 @@ records:
 workflows:
   - name: sum_up
     record: Site
-    runs: {onDemand: true}
+    runs:
+      onDemand: true
     steps:
       - {name: count, run: 'echo "{\"lines\": $(git rev-list --count HEAD)}"', outputs: [{name: lines, type: number}]}
       - {name: write, instruction: write}

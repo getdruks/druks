@@ -335,8 +335,8 @@ async def test_a_forwarded_event_reaches_the_factory(
 ):
     published = []
 
-    async def capture(event_type, **kwargs):
-        published.append((event_type, kwargs["payload"]["identifier"]))
+    async def capture(event_type, **fields):
+        published.append((event_type, fields["identifier"]))
 
     monkeypatch.setattr("druks.signals.publish", capture)
     body = _ready_for_agent()

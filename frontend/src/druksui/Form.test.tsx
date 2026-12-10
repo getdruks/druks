@@ -1320,7 +1320,7 @@ describe('a secret field', () => {
         { loc: ['body', 'token'], msg: 'Value error, sk-live-abc123 is not a valid token' },
       ]),
     )
-    renderBlocks([form([SECRET], action({ refresh: 'none' }))])
+    renderBlocks([form([BODY, SECRET], action({ refresh: 'none' }))])
     fireEvent.change(screen.getByLabelText(/Access token/), { target: { value: 'sk-live-abc123' } })
 
     fireEvent.click(screen.getByText('Save'))

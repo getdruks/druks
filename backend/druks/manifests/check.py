@@ -18,7 +18,7 @@ from jinja2 import meta, nodes
 
 from druks import registry
 from druks.apps.base import RESERVED_NAMES, RESERVED_SEGMENTS
-from druks.models import snake_name
+from druks.models import Base, snake_name
 from druks.secrets.enums import SecretKind
 from druks.webhooks import WebhookEvent
 
@@ -49,6 +49,9 @@ class UniqueKeyLoader(yaml.SafeLoader):
             keys.append(key)
         return super().construct_mapping(node, deep)
 
+
+# Postgres cuts a longer name of a table or a column, and says nothing.
+LONGEST_NAME = 63
 
 # What a prompt and a value read. Druks gives nothing else.
 ROOTS = {"record", "workflow", "workspace"}
@@ -150,12 +153,20 @@ def check_template(text, key, records, uses):
     environment = jinja2.Environment()
     try:
         template = environment.parse(text)
+        # Jinja finds a filter or a test that does not exist only here.
+        undeclared = meta.find_undeclared_variables(template)
     except jinja2.TemplateSyntaxError as error:
         reason = error.message.rstrip(".")
         yield key, f"Line {error.lineno} is not a template: {reason}. Correct it."
         return
+    for other in template.find_all((nodes.Include, nodes.Import, nodes.FromImport, nodes.Extends)):
+        yield (
+            key,
+            f"Line {other.lineno} reads another template. A prompt or a value reads only "
+            "record, workflow and workspace. Remove the line.",
+        )
     # A name that the template sets itself, such as the name of a loop, is declared.
-    for name in sorted(meta.find_undeclared_variables(template) - ROOTS - set(environment.globals)):
+    for name in sorted(undeclared - ROOTS - set(environment.globals)):
         yield (
             key,
             f"'{name}' names nothing. A prompt or a value reads only record, workflow and "
@@ -274,6 +285,19 @@ class Installation:
         self.app_names = sorted(
             manifest.name for manifest in manifests.values() if manifest.kind == "App"
         )
+        # The first App file of each package.
+        self.package_holders = {}
+        for path, manifest in manifests.items():
+            if manifest.kind == "App" and manifest.python:
+                self.package_holders.setdefault(manifest.python, path)
+        # The tables of Druks and of the Python apps. The loader keeps the classes of an
+        # App file in the module ``<package>.manifest``, and a check after a load does
+        # not count their tables.
+        self.python_tables = set(Base.metadata.tables) - {
+            mapper.local_table.name
+            for mapper in Base.registry.mappers
+            if mapper.class_.__module__.endswith(".manifest")
+        }
         # The apps of Python. The loader files the app of an App file in the same
         # registry, and a check after a load does not count it.
         python_apps = [app for app in registry.app_registry.all() if not app.has_app_file]
@@ -468,7 +492,8 @@ class Installation:
                     "its runs. Name such a key, or a secret field of a service, such as "
                     "cloudflare.api_token.",
                 )
-            elif not self.sign_in_services[sign_ins[secret]]:
+            # A key typed with a service that does not exist takes its own refusal.
+            elif self.sign_in_services.get(sign_ins[secret]) == "":
                 yield (
                     key,
                     f"'{secret}' holds a sign-in to '{sign_ins[secret]}', and that service "
@@ -627,7 +652,7 @@ class Installation:
                 if field.many and field.type in records and field.type != record.name:
                     listers.setdefault(field.type, []).append(record.name)
         yield from self.check_app_name(app)
-        yield from self.check_package(app)
+        yield from self.check_package(path, app)
         for number, record in enumerate(app.records):
             yield from self.check_record_name(path, app, number, record)
             for index, field in enumerate(record.fields):
@@ -686,10 +711,32 @@ class Installation:
                 f"An installed Python app has the name '{app.name}'. An App file cannot "
                 "take it. Give the app of the file another name.",
             )
+        actions = [
+            *(
+                f"{action}_{snake_name(record.name)}"
+                for record in app.records
+                for action in ("add", "edit", "remove", "list")
+            ),
+            *(f"start_{workflow.name}" for workflow in app.workflows),
+        ]
+        doubled = next((name for name in actions if name.startswith(f"{app.name}_")), None)
+        if doubled:
+            yield (
+                "name",
+                f"The action '{doubled}' of the app starts with the name of the app, "
+                f"'{app.name}'. Druks puts the name of the app before each action, so it "
+                "cannot tell the two apart. Give the app another name.",
+            )
 
-    def check_package(self, app):
+    def check_package(self, path, app):
         """Check the package that ``python`` names. An App file makes the tables and the
         services of its app, so the package holds none."""
+        if app.python and self.package_holders[app.python] != path:
+            yield (
+                "python",
+                f"The package '{app.python}' is the package of {self.package_holders[app.python]}. "
+                "A package belongs to one app. Name another package, or remove 'python'.",
+            )
         if app.python:
             # Python finds a top-level package and lists its modules without importing
             # it, so the check runs no code of the app.
@@ -756,6 +803,21 @@ class Installation:
                     f"'{other}_' belongs to the App file '{other}'. "
                     "Give this record another name.",
                 )
+        if table in self.python_tables:
+            yield (
+                key,
+                f"The record '{record.name}' makes the table '{table}', and Druks or a "
+                "Python app has a table with that name. Give this record another name.",
+            )
+        # A row of a listed record names the row that lists it in ``_<record>_id``.
+        for name in (table, f"_{subject_type}_id"):
+            if len(name) > LONGEST_NAME:
+                yield (
+                    key,
+                    f"The record '{record.name}' makes the name '{name}' in the database, "
+                    f"and Postgres keeps only {LONGEST_NAME} characters of a name. Give "
+                    "the record a shorter name.",
+                )
         if subject_type in RESERVED_SEGMENTS:
             yield (
                 key,
@@ -780,6 +842,22 @@ class Installation:
     def check_field(self, record, field, key, records):
         """Check one field of ``record``: its type, its sign-in, its key and its list."""
         yield from self.check_type(field, key, records)
+        if len(field.name) > LONGEST_NAME:
+            yield (
+                f"{key}.name",
+                f"The field '{field.name}' makes a column of that name, and Postgres keeps "
+                f"only {LONGEST_NAME} characters of a name. Give the field a shorter name.",
+            )
+        if field.many and field.type in records:
+            first = next(each for each in record.fields if each.many and each.type == field.type)
+            if first is not field:
+                yield (
+                    key,
+                    f"The fields '{first.name}' and '{field.name}' both list the record "
+                    f"'{field.type}'. A listed row names only the row that lists it, so "
+                    "the two fields would hold the same rows. Keep one of the two, or "
+                    "list another record.",
+                )
         if field.many and field.type in records and schemas.holds_a_sign_in(record, records):
             yield (
                 key,
@@ -1438,6 +1516,12 @@ class Installation:
                 f"'{schedule}' is neither a cron nor a 'time' field of the record. Use a "
                 "cron of five fields, such as '0 9 * * *', or the name of a 'time' field.",
             )
+        elif schedule in fields and fields[schedule].many:
+            yield (
+                f"{place}runs.onSchedule",
+                f"The field '{schedule}' holds more than one time, and a run starts at "
+                "one time. Remove 'many' from the field, or name another 'time' field.",
+            )
         elif schedule and is_cron(schedule) and not comes_due(schedule):
             yield (
                 f"{place}runs.onSchedule",
@@ -1471,6 +1555,7 @@ class Installation:
         """Check what the workflow needs before it starts, and each step against the
         values that it can read. ``givers`` give the type of a value with only a name."""
         named = {instruction.name for instruction in instructions}
+        fields = {field.name: field for field in record.fields} if record else {}
         reads = self.list_values(workflow, instructions)
         values = reads[0]
         for name in workflow.needs:
@@ -1505,6 +1590,20 @@ class Installation:
                 yield from self.check_script(step.run, step.shell, f"{key}.run")
             for answer in self.list_answers(step, instructions):
                 yield from self.check_sign_in_answer(answer, key, sign_ins)
+                field = fields.get(answer.name)
+                # An output with only a name or only a 'value' takes the type of the field.
+                if (
+                    field
+                    and (answer.type or answer.choices or answer.fields)
+                    and (answer.type or "text", answer.many) != (field.type or "text", field.many)
+                ):
+                    yield (
+                        key,
+                        f"The output '{answer.name}' has the name of a field of the record, "
+                        "and its 'type' or its 'many' is not that of the field. A run "
+                        "writes the output to the field. Remove the 'type' of the output, "
+                        "or give the output another name.",
+                    )
             for index, output in enumerate(step.outputs):
                 if step.instruction and not output.value:
                     yield (
@@ -1727,6 +1826,13 @@ def check_manifests(
             )
         except OSError as error:
             refusals.append(f"{path}: {error.strerror}")
+        except UnicodeDecodeError:
+            refusals.append(f"{path}: The file is not UTF-8 text. Save it as UTF-8.")
+        except RecursionError:
+            refusals.append(
+                f"{path}: The file holds too many values inside each other. Write it with "
+                "fewer levels."
+            )
         except yaml.YAMLError as error:
             refusals.append(f"{path}: {' '.join(str(error).split())}")
         except pydantic.ValidationError as error:
@@ -1734,7 +1840,13 @@ def check_manifests(
                 # The first place of a refusal inside a file is its kind, which is
                 # not a key of the file.
                 key = ".".join(str(place) for place in refusal["loc"][1:])
-                refusals.append(": ".join(filter(None, [str(path), key, refusal["msg"]])))
+                reason = refusal["msg"]
+                if refusal["type"] == "extra_forbidden":
+                    reason = (
+                        f"The format has no key '{refusal['loc'][-1]}' here. Remove the "
+                        "key, or correct its name."
+                    )
+                refusals.append(": ".join(filter(None, [str(path), key, reason])))
     if not refusals:
         refusals = Installation(manifests, lint=lint).list_refusals()
     if refusals:
