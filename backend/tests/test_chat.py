@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import inspect
 import json
 import re
 from contextlib import asynccontextmanager
@@ -689,6 +690,90 @@ async def _follow_interrupted(druks_db, conversation, monkeypatch, *, error, **s
     await service.follow_turn(druks_db, conversation, message, Bridge(None))
     await druks_db.refresh(message)
     return send_reply, message
+
+
+@pytest.fixture
+def closed_turns(monkeypatch):
+    """The turns whose browsers a turn end closes: the state that each message of the
+    turn has in the database when it closes them."""
+    closed = []
+
+    async def close_for_messages(conversation_id, messages):
+        # A session of its own sees only what the turn end committed.
+        async with session_scope() as session:
+            closed.append([(await session.get(Message, message.id)).state for message in messages])
+
+    monkeypatch.setattr(service.AgentBrowser, "close_for_messages", close_for_messages)
+    return closed
+
+
+REPLIED_STATUS = {
+    "status": "replied",
+    "archivePath": "",
+    "harness": "claude",
+    "cost": 0,
+    "costBefore": 0,
+    "usage": {},
+}
+
+
+async def test_an_interrupted_turn_closes_its_browsers(
+    druks_db, slack_conversation, monkeypatch, closed_turns
+):
+    await _follow_interrupted(druks_db, slack_conversation, monkeypatch, error="")
+
+    assert closed_turns == [[MessageState.INTERRUPTED]]
+
+
+async def test_a_turn_that_the_bridge_never_got_closes_its_browsers(
+    druks_db, conversation, monkeypatch, closed_turns
+):
+    await _follow_interrupted(
+        druks_db, conversation, monkeypatch, error="", status="replied", messageId="other"
+    )
+
+    assert closed_turns == [[MessageState.PENDING]]
+
+
+async def test_a_turn_that_the_bridge_moved_on_from_closes_its_browsers(
+    druks_db, conversation, monkeypatch, closed_turns
+):
+    await _follow_interrupted(
+        druks_db, conversation, monkeypatch, error="", status="running", messageId="other"
+    )
+
+    assert closed_turns == [[MessageState.INTERRUPTED]]
+
+
+@pytest.mark.parametrize("is_deleted", [False, True])
+async def test_a_finished_turn_closes_its_browsers(
+    druks_db, conversation, monkeypatch, closed_turns, is_deleted
+):
+    monkeypatch.setattr(Bridge, "reply", AsyncMock(return_value=("Done.", [])))
+    message = await conversation.get_unanswered_message(druks_db)
+    assert await message.mark_delivered(druks_db)
+    if is_deleted:
+        await conversation.delete()
+    await druks_db.commit()
+
+    await service.finish_turn(druks_db, conversation, message, Bridge(None), REPLIED_STATUS)
+
+    final = MessageState.CANCELLED if is_deleted else MessageState.REPLIED
+    assert closed_turns == [[final]]
+
+
+@pytest.mark.usefixtures("direct_steps")
+async def test_a_stopped_turn_closes_its_browsers(
+    druks_db, conversation, monkeypatch, closed_turns
+):
+    monkeypatch.setattr(service, "cancel_turn", AsyncMock())
+    message = await conversation.get_unanswered_message(druks_db)
+    assert await message.mark_delivered(druks_db)
+    await druks_db.commit()
+
+    await inspect.unwrap(service.cancel_turns)(conversation.id)
+
+    assert closed_turns == [[MessageState.CANCELLED]]
 
 
 async def test_an_interrupted_channel_turn_tells_the_person(

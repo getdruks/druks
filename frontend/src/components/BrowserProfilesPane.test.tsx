@@ -16,6 +16,7 @@ function profile(overrides: Partial<BrowserSession> = {}): BrowserSession {
     isShared: false,
     isReadOnly: true,
     apps: [],
+    agents: [],
     payloadFormat: 'storage_state',
     createdAt: new Date().toISOString(),
     lastRefreshedAt: new Date(Date.now() - 5 * 60 * 1000).toISOString(),
@@ -68,6 +69,18 @@ function stubFetch(initial: BrowserSession[]) {
 function sentBody(fetchMock: ReturnType<typeof stubFetch>, url: string, method: string) {
   const call = fetchMock.mock.calls.find(([called, init]) => called === url && init?.method === method)
   return JSON.parse(String(call![1]!.body))
+}
+
+function openRequest(query: string) {
+  window.history.replaceState(null, '', `/settings/connections?tab=browser&${query}`)
+}
+
+function stubRequest(found: BrowserSession | null) {
+  vi.spyOn(api, 'agent').mockResolvedValue({ id: 'agent-1', name: 'Scout' } as Awaited<
+    ReturnType<typeof api.agent>
+  >)
+  vi.spyOn(api, 'lookupBrowserSession').mockResolvedValue(found)
+  return vi.spyOn(api, 'allowBrowserAgent').mockResolvedValue(undefined)
 }
 
 function renderPane() {
@@ -207,5 +220,107 @@ describe('BrowserProfilesPane', () => {
         ([url, init]) => url === '/api/browser-sessions/profile-1' && init?.method === 'DELETE',
       ),
     ).toBe(true)
+  })
+
+  it('lists the agents you allowed on each profile and removes one', async () => {
+    const permission = { id: 'permission-1', agentId: 'agent-1', agentName: 'Scout' }
+    stubFetch([
+      profile({ agents: [permission] }),
+      profile({
+        id: 'profile-2',
+        site: 'linkedin.com',
+        isOwn: false,
+        isShared: true,
+        owner: 'member@example.com',
+        agents: [{ id: 'permission-2', agentId: null, agentName: null }],
+      }),
+    ])
+    const remove = vi.spyOn(api, 'removeBrowserAgent').mockResolvedValue(undefined)
+    renderPane()
+
+    const own = await screen.findByRole('list', { name: 'Agents allowed on acme.example' })
+    expect(own.textContent).toContain('Scout')
+    expect(screen.getByRole('list', { name: 'Agents allowed on linkedin.com' }).textContent).toContain(
+      'Druks',
+    )
+    fireEvent.click(screen.getAllByRole('button', { name: 'Remove' })[0]!)
+
+    await waitFor(() => expect(remove).toHaveBeenCalledWith('profile-1', 'permission-1'))
+  })
+
+  it('allows the agent of a link on a ready login', async () => {
+    stubFetch([])
+    const allow = stubRequest(profile({ isOwn: false, isShared: true, owner: 'member@example.com' }))
+    openRequest('site=acme.example&agent=agent-1')
+    renderPane()
+
+    const request = await screen.findByRole('region', { name: 'Login request' })
+    expect(request.textContent).toContain('Scout wants to use your login for acme.example.')
+    fireEvent.click(await screen.findByRole('button', { name: 'Allow' }))
+
+    expect(await screen.findByText('Allowed. Ask again in the chat.')).toBeTruthy()
+    expect(allow).toHaveBeenCalledWith('profile-1', 'agent-1')
+  })
+
+  it('signs in to your own login that is not ready, then lets the agent use it', async () => {
+    stubFetch([])
+    // The agent found this login signed out, so it holds the permission already.
+    const allow = stubRequest(
+      profile({
+        status: 'stale',
+        agents: [{ id: 'permission-1', agentId: 'agent-1', agentName: 'Scout' }],
+      }),
+    )
+    openRequest('site=acme.example&agent=agent-1')
+    renderPane()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign in' }))
+
+    await waitFor(() => expect(window.location.pathname).toBe('/browser-sessions/profile-1/login'))
+    expect(allow).toHaveBeenCalledWith('profile-1', 'agent-1')
+  })
+
+  it('makes a login of your own when the site has none ready for you', async () => {
+    const fetchMock = stubFetch([])
+    const allow = stubRequest(
+      profile({ status: 'stale', isOwn: false, isShared: true, owner: 'member@example.com' }),
+    )
+    openRequest('site=acme.example')
+    renderPane()
+
+    const request = await screen.findByRole('region', { name: 'Login request' })
+    expect(request.textContent).toContain('Druks wants to use your login for acme.example.')
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+
+    await waitFor(() => expect(window.location.pathname).toBe('/browser-sessions/profile-new/login'))
+    expect(sentBody(fetchMock, '/api/browser-sessions', 'POST')).toEqual({
+      site: 'acme.example',
+      isShared: false,
+      isReadOnly: true,
+    })
+    expect(allow).toHaveBeenCalledWith('profile-new', null)
+  })
+
+  it('shows no button when the agent may use the login already', async () => {
+    stubFetch([])
+    stubRequest(profile({ agents: [{ id: 'permission-1', agentId: 'agent-1', agentName: 'Scout' }] }))
+    openRequest('site=acme.example&agent=agent-1')
+    renderPane()
+
+    expect(await screen.findByText('Scout can use this login already.')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull()
+  })
+
+  it('refuses a link that names an agent you cannot use', async () => {
+    stubFetch([])
+    stubRequest(profile())
+    vi.spyOn(api, 'agent').mockRejectedValue(new Error('Not found'))
+    openRequest('site=acme.example&agent=agent-9')
+    renderPane()
+
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      'This link names an agent that you cannot use.',
+    )
+    expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull()
   })
 })

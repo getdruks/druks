@@ -1349,7 +1349,11 @@ A profile has one of three states:
 - **Needs login.** Nobody has signed in yet.
 - **Ready.** A run can borrow the login.
 - **Stale.** A run found that the site signed the login out. Druks marks the
-  profile that the run used. Sign in again with **Reconnect**.
+  profile that the run used. An agent in a chat also marks the person's own
+  profile. Sign in again with **Reconnect**.
+
+An agent in a chat uses a profile after the person allows it. Each profile lists
+the agents that you allowed. See [Browser](chat.md#browser).
 
 **Delete** removes the stored login and closes an open sign-in window. Druks
 keeps the row with a deleted mark. You can make a new profile for the same site.

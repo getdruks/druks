@@ -32,3 +32,21 @@ SCREEN_CHUNK_BYTES = 64 * 1024
 
 # The fatal a bounced borrow announces; a subscriber marks the profile it used stale.
 SESSION_SIGNED_OUT_SIGNAL = "browser.session_signed_out"
+
+# A Chat turn's answers of browser_sign_in, and the notification to the owner of a
+# shared profile that an agent found signed out.
+SIGNED_OUT_OWN_MESSAGE = (
+    "The login for {site} is now marked signed out, and its browser is closed. Give the "
+    "person this link to sign in again: {link}. Then end your turn. The person asks again "
+    "after they sign in."
+)
+SIGNED_OUT_SHARED_MESSAGE = (
+    "The shared login for {site} is signed out, and its browser is closed. Its owner gets a "
+    "notification. Give the person this link, where they can make a login of their own with "
+    "New profile: {link}. Then end your turn. The person asks again after they sign in."
+)
+SIGNED_OUT_REASON = "browser.shared_login_signed_out"
+SIGNED_OUT_NOTIFICATION = (
+    "An agent of another person found your shared login for {site} signed out. Check it with "
+    "Reconnect in Settings → Connections → Browser."
+)
