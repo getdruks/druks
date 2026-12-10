@@ -134,11 +134,10 @@ export function SettingsPages({
   const sections = SECTIONS.filter((entry) =>
     isAdmin || !['instructions', 'skills', 'teams'].includes(entry.id),
   )
-  const connectionTabs = CONNECTION_TABS.filter((tab) => isAdmin || tab.id !== 'browser')
   const searchParams = new URLSearchParams(useSearch())
   const fieldTarget = searchParams.get('field')
   const connectionsTab =
-    connectionTabs.find((tab) => tab.id === searchParams.get('tab'))?.id ?? 'services'
+    CONNECTION_TABS.find((tab) => tab.id === searchParams.get('tab'))?.id ?? 'services'
   const content = useRef<HTMLElement>(null)
   const [addingProvider, setAddingProvider] = useState(false)
   const section = appName ? `apps/${appName}` : location.slice('/settings/'.length) || 'providers'
@@ -495,11 +494,11 @@ export function SettingsPages({
   const searchResults = sections.map((entry) => ({
     label: entry.label, owner: entry.group, kind: 'Section', terms: '',
     path: `/settings/${entry.id}`,
-  })).concat(isAdmin ? [{
+  })).concat([{
     label: 'Browser profiles', owner: 'Connections', kind: 'Section',
     terms: 'browser sessions sign-ins saved logins',
     path: '/settings/connections?tab=browser',
-  }] : [], Object.values(SETTINGS_FIELDS).filter((field) =>
+  }], Object.values(SETTINGS_FIELDS).filter((field) =>
     sections.some((entry) => entry.id === field.section),
   ).map((field) => ({
     label: field.label, owner: sections.find((entry) => entry.id === field.section)!.label,
@@ -854,7 +853,7 @@ export function SettingsPages({
               {page === 'connections' && (
                 <>
                   <nav className="settings-tabs druks-tabs" aria-label="Connections">
-                    {connectionTabs.map((tab) => (
+                    {CONNECTION_TABS.map((tab) => (
                       <Link
                         key={tab.id}
                         href={`/settings/connections?tab=${tab.id}`}
@@ -871,11 +870,9 @@ export function SettingsPages({
                   <div hidden={connectionsTab !== 'accounts'}>
                     <ConnectionsPane />
                   </div>
-                  {isAdmin && (
-                    <div hidden={connectionsTab !== 'browser'}>
-                      <BrowserProfilesPane />
-                    </div>
-                  )}
+                  <div hidden={connectionsTab !== 'browser'}>
+                    <BrowserProfilesPane />
+                  </div>
                   <div hidden={connectionsTab !== 'revoked'}>
                     <ConnectionsPane revokedOnly />
                   </div>

@@ -414,9 +414,9 @@ run gets.
 
 ### "No browser profile for '<site>' is ready"
 
-The account of the run has no profile for the site, and nobody shares one. An
-admin signs in at **Settings → Connections → Browser**. Anyone else asks the owner
-of a profile to turn Everyone on.
+The account of the run has no profile for the site, and nobody shares one. Sign
+in at **Settings → Connections → Browser**, or ask the owner of a profile to turn
+Everyone on.
 
 ### "Nobody has signed in to the browser profile for '<site>' yet"
 
@@ -428,6 +428,32 @@ on the profile.
 The account of the run has its own profile for the site. An own profile wins in
 every state, so the run does not use the shared one. Click **Reconnect** on your
 profile, or delete it to use the shared profile.
+
+### "the browser container can reach private addresses"
+
+The browser did not open, because the rules that keep a browser to public
+addresses are missing. One of these is the cause:
+
+- The `browser-firewall` service is not running. Check it with
+  `docker compose ps browser-firewall` and read its log.
+- The compose file is older than the Druks image. Run `install.sh` again. It
+  fetches the current `compose.yaml` and starts the service.
+- Drukbox runs on another server, and that server runs no `browser-firewall`.
+  The service must run where the Docker daemon runs.
+
+When something flushes the nftables tables, for example
+`systemctl restart nftables`, launches stop for up to a minute. The service then
+writes its table again.
+
+"a host with public egress needs DOCKER_PUBLIC_EGRESS_NETWORK" has the same
+cause: Drukbox runs without the `druks-browser` network setting of the current
+compose file.
+
+### A site on a private address does not open
+
+A browser reaches public addresses only, so an intranet page or another private
+address does not open. [Browser profiles](configuration.md#browser-profiles)
+describes the one exception, an egress proxy.
 
 ### A form on the site does nothing
 
@@ -445,7 +471,7 @@ runs of each person use it.
 ### Each profile shows Needs login after an upgrade
 
 The upgrade to profiles that belong to one person deleted each stored login.
-Each person signs in again. An admin signs in and turns Everyone on to share a
+Each person signs in again. The owner of a profile turns Everyone on to share a
 login with the team.
 
 ## Create a useful incident report

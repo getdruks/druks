@@ -16,7 +16,7 @@ FROM python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f44
 # Dependabot advances its digest so rebuilds pick up the matching security set.
 # hadolint ignore=DL3008
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends git ca-certificates tini \
+    && apt-get install -y --no-install-recommends git ca-certificates tini nftables \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=docker.io/astral/uv:0.10.9@sha256:10902f58a1606787602f303954cea099626a4adb02acbac4c69920fe9d278f82 /uv /uvx /usr/local/bin/

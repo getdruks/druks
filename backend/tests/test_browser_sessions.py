@@ -194,28 +194,21 @@ async def test_another_persons_profile_is_hidden_when_private_and_refused_when_s
     assert login_window.opened == []
 
 
-async def test_a_member_owner_turns_switches_and_deletes_but_cannot_sign_in(
+async def test_a_member_makes_a_profile_signs_in_and_turns_its_switches(
     people, member, login_window
 ):
-    """Until browser containers block private addresses, only an admin makes a
-    profile or opens the sign-in window."""
-    profile = await make_profile(member, "linkedin.com")
-    base = f"/api/browser-sessions/{profile.id}"
+    created = people.post(
+        "/api/browser-sessions", json={"site": "linkedin.com"}, headers=as_person(member)
+    )
+    assert created.status_code == 201
+    base = f"/api/browser-sessions/{created.json()['id']}"
 
-    refused = [
-        people.post("/api/browser-sessions", json={"site": "x.com"}, headers=as_person(member)),
-        people.put(
-            f"{base}/state?payloadFormat=storage_state", content=b"x", headers=as_person(member)
-        ),
-        people.post(f"{base}/login-window", headers=as_person(member)),
-    ]
-    assert [answer.status_code for answer in refused] == [403, 403, 403]
-    with (
-        pytest.raises(WebSocketDisconnect) as closed,
-        people.websocket_connect(f"{base}/login-window/ws", headers=as_person(member)),
-    ):
-        pass
-    assert closed.value.code == 1008
+    imported = people.put(
+        f"{base}/state?payloadFormat=storage_state", content=b"{}", headers=as_person(member)
+    )
+    assert imported.status_code == 204
+    assert people.post(f"{base}/login-window", headers=as_person(member)).status_code == 204
+    assert login_window.opened == [created.json()["id"]]
 
     switched = people.patch(
         base, json={"isShared": True, "isReadOnly": False}, headers=as_person(member)
@@ -224,7 +217,7 @@ async def test_a_member_owner_turns_switches_and_deletes_but_cannot_sign_in(
     assert switched.json()["isShared"] is True
     assert switched.json()["isReadOnly"] is False
     assert people.delete(base, headers=as_person(member)).status_code == 204
-    await db_session().refresh(profile)
+    profile = await db_session().get(StoredBrowserSession, created.json()["id"])
     assert profile.deleted_at
 
 

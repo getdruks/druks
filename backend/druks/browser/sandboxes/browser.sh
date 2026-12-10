@@ -41,9 +41,10 @@ install -m 0755 /tmp/pinchtab /usr/local/bin/pinchtab
 rm -f /tmp/pinchtab /tmp/pinchtab-checksums.txt
 
 # The browser runs unsandboxed, so Chrome shows the operator a "stability and
-# security will suffer" banner. This policy turns off only that warning.
+# security will suffer" banner. This policy turns off only that warning, and
+# keeps a page off the container's own files.
 install -d -m 0755 /etc/opt/chrome/policies/managed
-echo '{"CommandLineFlagSecurityWarningsEnabled": false}' \
+echo '{"CommandLineFlagSecurityWarningsEnabled": false, "URLBlocklist": ["file://*"]}' \
     > /etc/opt/chrome/policies/managed/druks.json
 
 id druks >/dev/null 2>&1 || useradd --create-home --shell /bin/bash druks
