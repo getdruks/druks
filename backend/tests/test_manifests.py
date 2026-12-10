@@ -13,7 +13,7 @@ from druks.durable import FatalError
 from druks.manifests.check import check_manifests
 from druks.manifests.exceptions import ManifestError
 from druks.manifests.steps import NoBox
-from druks.prompts.resolver import get_text_template
+from druks.prompts.resolver import get_template_from_text
 from druks.services import Service, auth
 from pydantic import BaseModel, SecretStr
 
@@ -2405,6 +2405,6 @@ def test_the_step_needs_a_configured_install(tmp_path, monkeypatch):
 
 
 def test_a_prompt_with_no_box_prints_each_read_of_the_workspace():
-    template = get_text_template("Open {{ workspace.repo_path }} in {{ workspace }}.")
+    template = get_template_from_text("Open {{ workspace.repo_path }} in {{ workspace }}.")
 
     assert template.render(workspace=NoBox()) == "Open <workspace.repo_path> in <workspace>."

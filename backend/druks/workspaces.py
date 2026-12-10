@@ -103,15 +103,7 @@ class Workspace:
 
     @classmethod
     async def get_secret_refs(cls, subject) -> list[SecretRef]:
-        return [
-            SecretRef(
-                name=secret.name,
-                secret_id=secret.secret_id,
-                resources=list(secret.resources),
-                host=secret.host,
-            )
-            for secret in await cls.get_secrets(subject)
-        ]
+        return [SecretRef.from_secret(secret) for secret in await cls.get_secrets(subject)]
 
     async def exec(
         self, command: list[str], *, timeout: float, stdin: str = ""

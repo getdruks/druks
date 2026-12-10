@@ -1,6 +1,6 @@
 import pytest
 from druks.prompts import render_prompt
-from druks.prompts.resolver import get_text_template
+from druks.prompts.resolver import get_template_from_text
 from jinja2.exceptions import SecurityError
 
 
@@ -34,11 +34,11 @@ async def test_override_cannot_mutate_context(monkeypatch):
 async def test_a_typed_value_of_a_manifest_file_stays_in_the_sandbox(value):
     # The mode that keeps the type of an expression gives up no rule of the sandbox.
     with pytest.raises(SecurityError):
-        await get_text_template(value, is_typed=True).render_async(items=[])
+        await get_template_from_text(value, is_typed=True).render_async(items=[])
 
 
 async def test_a_text_of_a_manifest_file_reads_a_null_as_empty_and_shows_0_and_false():
-    template = get_text_template(
+    template = get_template_from_text(
         "{{ note }}|{{ count }}|{{ is_open }}|{% if note %}set{% else %}unset{% endif %}"
     )
 
