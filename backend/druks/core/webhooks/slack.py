@@ -312,7 +312,7 @@ class SlackInteractivity(SlackWebhook):
         """Back or Next of an ``ask`` step: keep what the person typed, and show ``question``
         in the same message. The run gets the answers at Continue."""
         notification = await save_answers(
-            db_session(), token, user_id=user, account_id=account_id, values=values
+            db_session(), token, question, user_id=user, account_id=account_id, values=values
         )
         await DBOS.start_workflow_async(
             replace_buttons,

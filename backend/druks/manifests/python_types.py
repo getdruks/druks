@@ -96,7 +96,8 @@ def value_type(entry: schemas.Entry, records: dict[str, schemas.Record]):
             # ast-grep-ignore: rule-2
             le=None if entry.maximum is None else math.floor(entry.maximum),
         )
-        limits = pydantic.Field(ge=entry.minimum, le=entry.maximum)
+        # A column of numbers holds no Infinity and no NaN that Druks can read back.
+        limits = pydantic.Field(ge=entry.minimum, le=entry.maximum, allow_inf_nan=False)
         python_type = Annotated[int, whole_limits] | Annotated[float, limits]
     elif entry.type == "boolean":
         python_type = bool

@@ -580,9 +580,10 @@ function problems(
   let redactForm = false
   for (const one of error.detail as { loc?: unknown[]; msg?: string }[]) {
     const loc = one.loc ?? []
-    // A value inside the rows of a field names the field, then the row when the
-    // field holds many rows, then the column.
-    const at = loc.findIndex((part) => shown.some((each) => each.name === part))
+    // The first part is where the request held the value, such as body, and a
+    // field can have that name. A value inside the rows of a field names the
+    // field, then the row when the field holds many rows, then the column.
+    const at = loc.findIndex((part, index) => index > 0 && shown.some((each) => each.name === part))
     const owner = shown.find((each) => each.name === loc[at])
     const inside = owner ? loc.slice(at + 1) : []
     const row = typeof inside[0] === 'number' ? inside.shift() : null

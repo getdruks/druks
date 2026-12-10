@@ -62,6 +62,14 @@ class Times(TypeDecorator):
         return value and [datetime.fromisoformat(time) for time in value]
 
 
+def get_fingerprint(parts: list[schemas.Part]) -> str:
+    """The fingerprint of a workflow: of ``parts``, the workflow and each Step file that
+    it uses, which together decide the checkpoints of a run. It leaves out each key
+    that has its default, so a new key of the format changes no fingerprint."""
+    declared = "".join(part.model_dump_json(exclude_defaults=True) for part in parts)
+    return hashlib.sha256(declared.encode()).hexdigest()
+
+
 def declare_app(
     manifest: schemas.App,
     step_files: dict[str, schemas.Step],
@@ -197,7 +205,7 @@ def declare_watcher(manifest: schemas.Watcher) -> None:
             "watcher": manifest,
             "every": manifest.runs.on_schedule,
             "_tells_a_failure_once": True,
-            "_fingerprint": hashlib.sha256(manifest.model_dump_json().encode()).hexdigest(),
+            "_fingerprint": get_fingerprint([manifest]),
         },
     )
     # A script prints the values of the fields, so they have no type.
@@ -477,7 +485,12 @@ def declare_workflow(
                 f"{workflow.name}_input", inputs, python_types.ManifestInput
             ),
             "_runs_wait_in_line": bool(workflow.record),
-            "_fingerprint": hashlib.sha256(workflow.model_dump_json().encode()).hexdigest(),
+            "_fingerprint": get_fingerprint(
+                [
+                    workflow,
+                    *(step_files[step.uses] for step in workflow.steps if step.uses in step_files),
+                ]
+            ),
             "every": every,
         },
     )

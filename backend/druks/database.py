@@ -93,7 +93,12 @@ def get_app_metadata(app: "type[App]") -> MetaData:
     # the apps 'x' and 'x_more' can both name a table 'x_more_note'.
     owned = []
     for mapper in Base.registry.mappers:
-        if f"{mapper.class_.__module__}.".startswith(f"{app.package}."):
+        # A class that a new load replaced keeps its mapper until Python collects it,
+        # and the metadata holds its table no more.
+        if (
+            f"{mapper.class_.__module__}.".startswith(f"{app.package}.")
+            and Base.metadata.tables.get(mapper.local_table.key) is mapper.local_table
+        ):
             for table in [mapper.local_table, *(link.secondary for link in mapper.relationships)]:
                 # A relationship without a secondary gives None, and a table has no
                 # truth value.

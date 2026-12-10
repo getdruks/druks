@@ -7,6 +7,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastmcp.utilities.lifespan import combine_lifespans
+from sqlalchemy import text
 from starlette.datastructures import MutableHeaders
 from starlette.routing import Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -121,18 +122,24 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # DBOS runs embedded here. This process serves HTTP and also executes
         # durable workflows. Tests pre-populate app.state.engine and never reach
         # here. They drive DBOS through their own fixtures.
+        # DBOS.launch() recovers each live run at once, so a run of a file that changed
+        # is cancelled before it. The client cancels with no launch, and DBOS recovers
+        # and dequeues no cancelled run. The first launch makes the tables of DBOS, so a
+        # new database has none, and no run. Each read ends before the launch, which
+        # can change those tables.
         async with session_scope(app.state.engine) as session:
-            # DBOS.launch() recovers each live run at once, so a run of a file that changed
-            # is cancelled before it. The client cancels with no launch, and DBOS recovers
-            # and dequeues no cancelled run.
-            changed = await Run.list_changed(session)
-            for run in changed:
-                await get_dbos_client().cancel_workflow_async(run.id)
-            init_dbos()
-            await launch()
-            # Run.cancel() needs the launched DBOS. Its DBOS cancel finds the run cancelled
-            # already, and the rest records the failure and tells the person.
-            for run in changed:
+            changed = []
+            if await session.scalar(text("SELECT to_regclass('dbos.workflow_status')")):
+                changed = [run.id for run in await Run.list_changed(session)]
+        for run_id in changed:
+            await get_dbos_client().cancel_workflow_async(run_id)
+        init_dbos()
+        await launch()
+        # Run.cancel() needs the launched DBOS. Its DBOS cancel finds the run cancelled
+        # already, and the rest records the failure and tells the person.
+        async with session_scope(app.state.engine) as session:
+            for run_id in changed:
+                run = await session.get_one(Run, run_id)
                 await run.cancel(failure=FILE_CHANGED_FAILURE)
         # Each app converges its own runtime state (e.g. schedules) here, after
         # DBOS is live. Druks logs a failing hook and goes on. One app cannot stop the

@@ -2,6 +2,7 @@
 Watcher. A model decides only what one file can decide by itself. It does not resolve
 a name that points to another part."""
 
+import math
 import re
 from typing import Annotated, Literal
 
@@ -40,6 +41,32 @@ def at_least(least: int) -> AfterValidator:
     return AfterValidator(check)
 
 
+# A length or a count that Postgres and Python both hold.
+LARGEST_LIMIT = 2**31 - 1
+
+
+def refuse_a_limit_above_the_largest(limit: int) -> int:
+    if limit > LARGEST_LIMIT:
+        raise PydanticCustomError(
+            "limit",
+            "The limit {limit} is above {largest}, the largest limit that Druks takes. "
+            "Give a smaller limit, or remove the limit.",
+            {"limit": limit, "largest": LARGEST_LIMIT},
+        )
+    return limit
+
+
+def refuse_a_limit_that_is_no_number(limit: float) -> float:
+    if limit != limit or abs(limit) == math.inf:
+        raise PydanticCustomError(
+            "limit",
+            "The limit {limit} is no number that a value can reach. Give a number such as "
+            "0 or 1.5, or remove the limit.",
+            {"limit": str(limit)},
+        )
+    return limit
+
+
 def refuse_a_name_twice(parts: list) -> list:
     names = [part.name for part in parts]
     for name in names:
@@ -60,6 +87,8 @@ def make_label(name: str) -> str:
 
 
 TYPES = ("text", "markdown", "number", "boolean", "time", "slug", "repository")
+# The types whose value is no text, so no choice can be one of their values.
+TYPES_WITH_NO_TEXT = ("number", "boolean", "time")
 # What Druks gives each run under ``workflow``, beside its inputs and its outputs.
 FACTS = {"started_at", "since"}
 # A type can name a record, so the two names have one pattern.
@@ -145,10 +174,14 @@ class Entry(Part):
     many: bool = False
     choices: list[str] = []
     # A text with no character is no value, and a list with no item is a value.
-    max_length: Annotated[int, at_least(1)] | None = None
-    max_items: Annotated[int, at_least(0)] | None = None
-    minimum: int | float | None = None
-    maximum: int | float | None = None
+    max_length: (
+        Annotated[int, at_least(1), AfterValidator(refuse_a_limit_above_the_largest)] | None
+    ) = None
+    max_items: (
+        Annotated[int, at_least(0), AfterValidator(refuse_a_limit_above_the_largest)] | None
+    ) = None
+    minimum: Annotated[int | float, AfterValidator(refuse_a_limit_that_is_no_number)] | None = None
+    maximum: Annotated[int | float, AfterValidator(refuse_a_limit_that_is_no_number)] | None = None
 
     @property
     def is_typed(self) -> bool:
@@ -160,9 +193,20 @@ class Entry(Part):
         return self.label or make_label(self.name)
 
     @model_validator(mode="after")
+    def refuse_choices_of_a_type_with_no_text(self) -> "Entry":
+        if self.choices and self.type in TYPES_WITH_NO_TEXT:
+            raise PydanticCustomError(
+                "choices_with_no_text",
+                "'{name}' has 'choices' and the type '{type}'. Each choice is a text, and "
+                "a value of that type is none. Remove 'choices', or remove 'type'.",
+                {"name": self.name, "type": self.type},
+            )
+        return self
+
+    @model_validator(mode="after")
     def refuse_a_limit_that_nothing_reads(self) -> "Entry":
-        is_number = self.type == "number" and not self.choices
-        holds_text = bool(self.type) and self.type not in ("number", "boolean", "time")
+        is_number = self.type == "number"
+        holds_text = bool(self.type) and self.type not in TYPES_WITH_NO_TEXT
         limits = [
             ("minimum", self.minimum, is_number, "a value of the type 'number'"),
             ("maximum", self.maximum, is_number, "a value of the type 'number'"),
@@ -238,6 +282,16 @@ class Field(Entry):
                 "A field cannot take the name '{name}'. Druks keeps the names id, key, "
                 "status, created_at and updated_at for its own values of a record. Give "
                 "the field another name.",
+                {"name": name},
+            )
+        # A field takes its value from an input or an output of its name, and none
+        # takes one of these names.
+        if name in FACTS | {"answers"}:
+            raise PydanticCustomError(
+                "reserved_name",
+                "A field cannot take the name '{name}'. Druks gives each run the value "
+                "workflow.{name}, so no input and no output can fill the field. Give the "
+                "field another name.",
                 {"name": name},
             )
         return name
@@ -348,7 +402,9 @@ class Instruction(Part):
 
 
 class WorkflowStep(Part):
-    name: str
+    # A run keeps the checkpoints ``step.<name>``, ``step.<name>.read`` and
+    # ``step.<name>.write``, so a name with a dot could be the checkpoint of another step.
+    name: Slug
     run: str | None = None
     shell: Shell | None = None
     instruction: str | None = None
@@ -698,6 +754,20 @@ class Step(Manifest):
         return self
 
 
+def refuse_an_attribute_of_a_model(name: str) -> str:
+    # A field named like an attribute of a model hides that attribute.
+    if name.startswith("model_") or hasattr(BaseModel, name):
+        raise PydanticCustomError(
+            "model_field_name",
+            "A pydantic model cannot take '{name}' as a field. Give it another name.",
+            {"name": name},
+        )
+    return name
+
+
+HOST = r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+"
+
+
 class CardField(Part):
     name: Slug
     label: str | None = None
@@ -706,22 +776,23 @@ class CardField(Part):
     @field_validator("name")
     @classmethod
     def refuse_a_name_of_a_model(cls, name: str) -> str:
-        # Each secret and each fact is one field of the Settings model of the service,
-        # and a field named like an attribute of a model hides that attribute.
-        if name.startswith("model_") or hasattr(BaseModel, name):
-            raise PydanticCustomError(
-                "card_field_name",
-                "A pydantic model cannot take '{name}' as a field. Give it another name.",
-                {"name": name},
-            )
-        return name
+        # Each secret and each fact is one field of the Settings model of the service.
+        return refuse_an_attribute_of_a_model(name)
 
 
 class Service(Manifest):
     kind: Literal["Service"]
     name: Slug
     description: str | None = None
-    host: str
+    # The secrets proxy puts a secret only in a request to this host.
+    host: Annotated[
+        str,
+        named(
+            HOST,
+            "is not a host. Give the name of the host with no scheme, no port and no "
+            "path, such as api.resend.com.",
+        ),
+    ]
     secrets: Annotated[list[CardField], AfterValidator(refuse_a_name_twice)]
     # The fields of the card that are not secrets, such as the id of an account.
     facts: Annotated[list[CardField], AfterValidator(refuse_a_name_twice)] = []
@@ -760,7 +831,8 @@ class Emits(Part):
                 "A field of an event cannot take the name 'sign_in'. Druks gives the event "
                 "of a sign-in that name. Give the field another name.",
             )
-        return fields
+        # Each field of the event is one field of its model.
+        return [refuse_an_attribute_of_a_model(name) for name in fields]
 
 
 class Watcher(Manifest):
