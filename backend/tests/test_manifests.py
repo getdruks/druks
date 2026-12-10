@@ -295,7 +295,52 @@ def fields(manifest):
             "peer-tracker.yaml",
             lambda manifest: fields(manifest)[1].update(optional=True),
             "records.0.fields.1.optional",
-            "Extra inputs",
+            "The format has no key 'optional' here. Remove the key, or correct its name.",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: fields(manifest)[3].update(name="since"),
+            "records.0.fields.3.name",
+            "A field cannot take the name 'since'. Druks gives each run the value "
+            "workflow.since, so no input and no output can fill the field.",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: step(manifest, "tabulate").update(name="tabulate.write"),
+            "workflows.0.steps.1.name",
+            "'tabulate.write' is not a slug",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: fields(manifest)[3].update(type="number", choices=["low"]),
+            "records.0.fields.3",
+            "'notes' has 'choices' and the type 'number'. Each choice is a text",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: fields(manifest)[3].update(maxLength=2**31),
+            "records.0.fields.3.maxLength",
+            "The limit 2147483648 is above 2147483647, the largest limit that Druks takes.",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: manifest["workflows"][0]["inputs"].append(
+                {"name": "depth", "type": "number", "minimum": float("nan")}
+            ),
+            "workflows.0.inputs.1.minimum",
+            "The limit nan is no number that a value can reach.",
+        ),
+        (
+            "resend.yaml",
+            lambda manifest: manifest.update(host="https://api.resend.com"),
+            "host",
+            "'https://api.resend.com' is not a host",
+        ),
+        (
+            "gmail-watch-inbox.yaml",
+            lambda manifest: manifest["emits"].update(fields=["model_dump"]),
+            "emits.fields",
+            "A pydantic model cannot take 'model_dump' as a field.",
         ),
         (
             "peer-tracker.yaml",
@@ -531,7 +576,7 @@ def use_a_missing_step_file(manifest):
 def answer_and_count(manifest, counted):
     """The instruction answers ``notes``, and Druks fills ``size`` from ``counted``."""
     manifest["instructions"][0]["outputs"] = [
-        {"name": "notes", "type": "text", "many": True},
+        {"name": "notes", "type": "text"},
         {"name": "size", "type": "number", "value": f"{{{{ workflow.{counted} | length }}}}"},
     ]
 
@@ -718,6 +763,21 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
             lambda manifest: manifest["instructions"][0].update(prompt="Use {{ record.profile."),
             "instructions.0.prompt",
             "Line 1 is not a template: ",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: manifest["instructions"][0].update(
+                prompt="{{ record.repo | nosuch }}"
+            ),
+            "instructions.0.prompt",
+            "Line 1 is not a template: No filter named 'nosuch'. Correct it.",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: manifest["instructions"][0].update(prompt='{% include "other.md" %}'),
+            "instructions.0.prompt",
+            "Line 1 reads another template. A prompt or a value reads only record, workflow "
+            "and workspace. Remove the line.",
         ),
         (
             "peer-tracker.yaml",
@@ -1624,6 +1684,19 @@ def list_records_in_a_circle(manifest):
         )
 
 
+def list_features_in_two_fields(manifest):
+    list_features(manifest, key=True)
+    fields(manifest).append({"name": "extras", "type": "Feature", "many": True})
+
+
+def name_the_app_team(manifest):
+    manifest.update(name="team")
+    add_a_record(manifest, "Members")
+
+
+LONG_RECORD = "R" + "x" * 50
+
+
 def rank_two_records_with_one_instruction(manifest):
     """Peer holds its rank as a number, and Product holds it as a text."""
     fields(manifest).append({"name": "rank", "type": "number"})
@@ -1739,6 +1812,32 @@ def rank_two_records_with_one_instruction(manifest):
             "to a row of its own record. List another record.",
         ),
         (
+            list_features_in_two_fields,
+            "records.0.fields.6",
+            "The fields 'features' and 'extras' both list the record 'Feature'. A listed row "
+            "names only the row that lists it, so the two fields would hold the same rows. "
+            "Keep one of the two, or list another record.",
+        ),
+        (
+            lambda manifest: fields(manifest).append({"name": "n" * 64, "type": "text"}),
+            "records.0.fields.5.name",
+            f"The field '{'n' * 64}' makes a column of that name, and Postgres keeps only 63 "
+            "characters of a name. Give the field a shorter name.",
+        ),
+        (
+            lambda manifest: add_a_record(manifest, LONG_RECORD),
+            "records.2.name",
+            f"The record '{LONG_RECORD}' makes the name 'peer_tracker_{LONG_RECORD.lower()}' in "
+            "the database, and Postgres keeps only 63 characters of a name. Give the record a "
+            "shorter name.",
+        ),
+        (
+            name_the_app_team,
+            "records.2.name",
+            "The record 'Members' makes the table 'team_members', and Druks or a Python app "
+            "has a table with that name. Give this record another name.",
+        ),
+        (
             lambda manifest: manifest["records"][0].update(columns=["repo", "owner"]),
             "records.0.columns",
             "The column 'owner' of 'Peer' is no field of the record. Name a field of the "
@@ -1806,6 +1905,28 @@ def inputs(manifest):
             "workflows.0.inputs.0",
             "The input 'brief' has only a name, and the workflow has no field of a record "
             "with that name. Give the input a 'type'.",
+        ),
+        (
+            lambda manifest: manifest.update(name="start"),
+            "name",
+            "The action 'start_compare_peer' of the app starts with the name of the app, "
+            "'start'. Druks puts the name of the app before each action, so it cannot tell "
+            "the two apart. Give the app another name.",
+        ),
+        (
+            lambda manifest: fields(manifest)[4].update(many=True),
+            "workflows.1.runs.onSchedule",
+            "The field 'due' holds more than one time, and a run starts at one time. Remove "
+            "'many' from the field, or name another 'time' field.",
+        ),
+        (
+            lambda manifest: step(manifest, "tabulate").update(
+                outputs=[{"name": "notes", "type": "number"}]
+            ),
+            "workflows.0.steps.1",
+            "The output 'notes' has the name of a field of the record, and its 'type' or its "
+            "'many' is not that of the field. A run writes the output to the field. Remove "
+            "the 'type' of the output, or give the output another name.",
         ),
         (
             lambda manifest: inputs(manifest).append({"name": "due", "type": "text"}),
@@ -1980,6 +2101,47 @@ def test_the_check_refuses_an_installation_folder_that_does_not_exist(tmp_path):
         )
 
     assert str(refused.value) == f"{tmp_path / 'manifests'}: The folder does not exist."
+
+
+def test_the_check_refuses_a_package_that_two_app_files_name(tmp_path):
+    files = ("peer-tracker.yaml", "mailbox.yaml")
+    paths = [
+        write_manifest(
+            tmp_path,
+            name,
+            (lambda manifest: manifest.update(python="json")) if name in files else None,
+        )
+        for name in EXAMPLES
+    ]
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests(paths)
+
+    assert str(refused.value) == (
+        f"{tmp_path / 'mailbox.yaml'}: python: The package 'json' is the package of "
+        f"{tmp_path / 'peer-tracker.yaml'}. A package belongs to one app. Name another "
+        "package, or remove 'python'."
+    )
+
+
+@pytest.mark.parametrize(
+    ("content", "reason"),
+    [
+        (b"\xff", "The file is not UTF-8 text. Save it as UTF-8."),
+        (
+            b"[" * 5000,
+            "The file holds too many values inside each other. Write it with fewer levels.",
+        ),
+    ],
+)
+def test_the_check_refuses_a_file_that_it_cannot_read(tmp_path, content, reason):
+    path = tmp_path / "broken.yaml"
+    path.write_bytes(content)
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests([path])
+
+    assert str(refused.value) == f"{path}: {reason}"
 
 
 def test_the_check_refuses_a_key_that_a_file_has_twice(tmp_path):

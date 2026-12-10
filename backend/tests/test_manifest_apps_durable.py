@@ -2268,6 +2268,13 @@ async def test_a_start_with_no_body_runs_as_the_caller_with_the_defaults_and_a_s
         while not started and asyncio.get_event_loop().time() < deadline:
             await asyncio.sleep(0.1)
         second = await client.post(path, headers={"Authorization": f"Bearer {token}"})
+        # An input that the call leaves empty is no input, so this start joins the run
+        # that waits.
+        joined = await client.post(
+            path,
+            json={"count": None, "repo": None},
+            headers={"Authorization": f"Bearer {token}"},
+        )
 
     async with get_session(runtime.engine) as session:
         run = await session.get(Run, first.json())
@@ -2275,6 +2282,7 @@ async def test_a_start_with_no_body_runs_as_the_caller_with_the_defaults_and_a_s
         await research.cancel(await session.get(research.subject, peer_id))
     assert (first.status_code, second.status_code) == (202, 202)
     assert waiting.state == RunState.SCHEDULED
+    assert joined.json() == second.json()
     assert run.account_id == caller.id
     # ``stars`` and ``repo`` are named like fields: the start requires neither, and the
     # field holds the value, not the default.
@@ -2920,23 +2928,22 @@ async def test_a_remove_cancels_the_going_run_and_the_waiting_run_of_the_row(run
     assert [run.state for run in runs] == [RunState.CANCELLED] * 2
 
 
-async def test_a_start_in_a_workflow_body_waits_and_replaces_the_waiting_run(runtime, box):
+async def test_a_start_with_inputs_in_a_workflow_body_waits_behind_the_waiting_run(runtime, box):
     workflow = get_workflow("run_peers.ask_peer")
     peer, going_id = await ask_peer(runtime, box, "getdruks/body", questions=["Which plan?"])
     await wait_for_the_ask(runtime.engine, going_id)
-    replaced_id = await workflow.start({"questions": ["Which tier?"]}, subject=peer)
+    await workflow.start({"questions": ["Which tier?"]}, subject=peer)
 
     starter_id = await runtime.ask_again.start(subject=peer, questions=["Which price?"])
 
     await wait_for_the_end(runtime.engine, starter_id)
-    await wait_for_the_end(runtime.engine, replaced_id)
     async with get_session(runtime.engine) as session:
         runs = await Run.list_for_subject(
             session, peer.subject_type, str(peer.id), kind=workflow.kind
         )
     assert [run.state for run in runs] == [
         RunState.SCHEDULED,
-        RunState.CANCELLED,
+        RunState.SCHEDULED,
         RunState.PARKED,
     ]
     await workflow.cancel(peer)
@@ -4622,9 +4629,15 @@ async def inboxes(runtime, box, monkeypatch):
 
 async def tick_runs(runtime, kind) -> list[Run]:
     """Fire one tick of the watcher ``kind``, and give each run that it started, once it
-    ended."""
-    result = await tick(kind)
-    return [await wait_for_the_end(runtime.engine, each["run"]) for each in result["started"]]
+    ended. A watcher writes no tick event, and DBOS records each start as a child of the
+    tick."""
+    tick_id = await trigger_schedule(kind)
+    await (await DBOS.retrieve_workflow_async(tick_id)).get_result()
+    return [
+        await wait_for_the_end(runtime.engine, step["child_workflow_id"])
+        for step in await DBOS.list_workflow_steps_async(tick_id, load_output=False)
+        if step["child_workflow_id"]
+    ]
 
 
 async def get_position(runtime, secret_id, name=WATCH) -> WatcherPosition | None:

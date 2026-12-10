@@ -527,12 +527,13 @@ def declare_list(
         next_cursor = rows[query.limit - 1]["id"] if len(rows) > query.limit else None
         rows = rows[: query.limit]
         owner_links = {name: f"_{models.snake_name(name)}_id" for name in owners}
+        # Two links can name one record, so the ids of each record are read together.
+        row_ids = {name: [row[column] for row in rows] for name, column in owner_links.items()}
+        for link in links:
+            row_ids[link.type] = row_ids.get(link.type, []) + [row[link.name] for row in rows]
         keys = {
             name: await read_keys(session, module, records, name, ids)
-            for name, ids in [
-                *[(link.type, [row[link.name] for row in rows]) for link in links],
-                *[(name, [row[column] for row in rows]) for name, column in owner_links.items()],
-            ]
+            for name, ids in row_ids.items()
         }
         own_keys = {row["id"]: key and str(row[key.name]) for row in rows}
         if holds_a_sign_in:
@@ -652,7 +653,11 @@ def declare_start(
                     f"{' or in the row' if record else ''}, then start the workflow again."
                 )
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, reason) from error
-        checked = await check_repositories(values.model_dump(), declarations)
+        # A start whose inputs are all empty gives no input, so it joins the run that waits.
+        # A value of 0 or false is an input.
+        # ast-grep-ignore: rule-2
+        filled = {name: value for name, value in values.model_dump().items() if value is not None}
+        checked = await check_repositories(filled, declarations)
         given = await check_sign_ins(checked, declarations)
         return await started.start(given, subject=row)
 
