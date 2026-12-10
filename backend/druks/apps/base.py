@@ -806,7 +806,7 @@ class App:
             )
 
         async def subject_response(
-            session: AsyncSession, subject_id: str, account_id: str, kinds: list[str]
+            session: AsyncSession, subject_id: str, account_id: str, workflows: list[str]
         ) -> SubjectResponse | None:
             subject = await subject_class.get_or_none(id=subject_id)
             # A row of another account answers as a row that does not exist. A SQL
@@ -818,7 +818,7 @@ class App:
                     subject_type,
                     subject_id,
                     summary=subject.get_summary(),
-                    kinds=kinds,
+                    workflows=workflows,
                 )
 
         @router.get("", response_model=SubjectList, response_model_by_alias=True)
@@ -847,11 +847,11 @@ class App:
             subject_id: str, engine: EngineDep, account: Account = Depends(current_account)
         ) -> StreamingResponse:
             # The generator polls after the request context ends. Read the caller's apps here.
-            kinds = await account.list_workflow_names()
+            workflows = await account.list_workflow_names()
 
             async def snapshot() -> SubjectResponse | None:
                 async with session_scope(engine) as session:
-                    return await subject_response(session, subject_id, account.id, kinds)
+                    return await subject_response(session, subject_id, account.id, workflows)
 
             return EventStream(stream(snapshot))
 

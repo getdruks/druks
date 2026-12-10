@@ -1246,7 +1246,7 @@ async def test_an_ask_to_an_agent_starts_a_run_as_the_asker_who_can_use_the_app(
             session,
             agent.id,
             account=await session.get(Account, asker_id),
-            kinds=[runtime.RecordFeedback.kind],
+            workflows=[runtime.RecordFeedback.kind],
             limit=20,
         )
     assert [(run.id, run.account_id) for run in runs] == [(workflow_id, asker_id)]
