@@ -3,6 +3,7 @@ from importlib.metadata import EntryPoint, EntryPoints, entry_points
 
 import pytest
 from conftest import bind_ambient_session
+from druks import cli
 from druks.apps import loader
 from druks.apps.exceptions import AppNotFound
 from druks.registry import iter_apps, service_registry
@@ -128,6 +129,25 @@ def test_druks_toml_adds_a_service_of_druks_that_no_app_uses(
     loader.load_installed_apps()
 
     assert "stripe" in service_registry
+
+
+def test_the_manifest_check_knows_a_service_of_druks_that_druks_toml_adds(
+    declared_services, configuration, monkeypatch, registered_apps, tmp_path, capsys
+):
+    configuration.write_text("[services.stripe]\nenabled = true\n")
+    service_registry._items.pop("stripe", None)
+    for module in ("druks.services.stripe", "druks.services.stripe.services"):
+        monkeypatch.delitem(sys.modules, module, raising=False)
+    step_file = tmp_path / "list-stripe-charges.yaml"
+    step_file.write_text(
+        "{apiVersion: druks/v1, kind: Step, name: list-stripe-charges, "
+        'secrets: [stripe.secret_key], run: "true"}'
+    )
+    monkeypatch.setattr(sys, "argv", ["druks", "check", "manifest", "--no-lint", str(step_file)])
+
+    cli.main()
+
+    assert capsys.readouterr().out == f"{step_file}: ok\n"
 
 
 @pytest.mark.parametrize(

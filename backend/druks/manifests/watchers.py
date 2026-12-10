@@ -124,13 +124,21 @@ def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Ca
     async def run(self: Workflow, position: Any) -> dict:
         """Run the script with ``position`` and the secrets of the subject of the run,
         and return its answer. A sign-in is the variable of the slug of its service in
-        upper case, with a token that lasts the time limit. The secrets stay in this
-        step."""
+        upper case, with a token for the ``access`` of the file that lasts the time limit.
+        The secrets stay in this step."""
         try:
             async with step_session():
                 subject = await get_subject(self)
                 if is_sign_in:
-                    token = await subject.get_access_token(min_ttl_seconds=constants.TIME_LIMIT)
+                    scopes = service.Authentication.get_client().access
+                    token = await subject.get_access_token(
+                        tuple(
+                            scopes[entry.partition(".")[2]]
+                            for entry in manifest.access
+                            if "." in entry
+                        ),
+                        min_ttl_seconds=constants.TIME_LIMIT,
+                    )
                     secrets = {service.slug.upper(): token}
                 else:
                     secrets = await subject.get_secrets()

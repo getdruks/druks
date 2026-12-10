@@ -2092,6 +2092,14 @@ async def test_only_the_operator_reaches_the_connected_mcp_servers_and_holds_the
             "connected": True,
             "profile": {"login": "octocat"},
         },
+        {
+            "name": "slack",
+            "title": "Slack",
+            "host": "slack.com",
+            "credential": Credential.SERVICE_CONNECTION,
+            "connected": False,
+            "profile": {},
+        },
     ]
     if kind == AccountKind.BOT:
         sign_ins = []

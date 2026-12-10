@@ -2559,17 +2559,18 @@ account's facts (email, username, name). Druks calls it once at consent and
 shows the facts as the connection label in Settings. `identity_scopes` are the
 scopes that this call requires. Druks adds them to the consent request.
 
+`access` gives a name to each scope that a manifest file can ask for, such as
+`access={"read": "https://www.googleapis.com/auth/gmail.readonly"}`. A step
+of an App file writes the name after the slug, such as `gmail.read`, and its
+box gets a token for only that scope. A service with no `access` is written
+alone, such as `github`.
+See [The access of a step](manifest-files.md#the-access-of-a-step).
+
 People sign in through the client when it declares `identity_key`, the
 identity fact that names the provider account: `"sub"` for Google, `"subject"`
 for GitHub. A fresh sign-in that matches a connection for the same
 owner updates that row and does not create a second one. A revoked row that
 matches becomes live again and keeps its id.
-
-`app_file_scopes` are the scopes that a field or an input of an App file typed
-with the service needs, such as
-`("https://www.googleapis.com/auth/gmail.modify",)`. Druks adds them to the
-consent request of each App file with such a field or input. See
-[A row that holds a sign-in](manifest-files.md#a-row-that-holds-a-sign-in).
 
 Without `identity_key`, an `oauth`
 app only installs. The card then offers no sign-in. `identity_key` needs

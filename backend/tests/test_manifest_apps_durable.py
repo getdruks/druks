@@ -65,6 +65,7 @@ from druks.notifications.services import get_rendered_ask, validate_in_app_answe
 from druks.registry import (
     app_registry,
     event_registry,
+    get_app,
     get_instruction,
     get_workflow,
     service_registry,
@@ -403,11 +404,11 @@ workflows:
   - name: fetch_mail
     record: Mailbox
     steps:
-      - {name: fetch, run: "true", secrets: [account]}
+      - {name: fetch, run: "true", access: [mailhost.read]}
   - name: sum_up_mail
     record: Mailbox
     steps:
-      - {name: sum_up, instruction: sum_up, secrets: [account]}
+      - {name: sum_up, instruction: sum_up, access: [mailhost.read]}
   - name: label_mail
     record: Mailbox
     steps:
@@ -419,7 +420,7 @@ kind: Step
 name: label-my-mail
 inputs:
   - {name: account, type: mailhost}
-secrets: [account]
+access: [mailhost.labels]
 run: "true"
 """
 USES_WORKFLOW_FILE = """
@@ -895,6 +896,7 @@ apiVersion: druks/v1
 kind: Watcher
 name: mailhost-watch-inbox
 watches: mailhost
+access: [mailhost.read]
 runs:
   onSchedule: "0 0 1 1 *"
 emits:
@@ -918,7 +920,7 @@ workflows:
       - {name: sender, type: text, optional: true}
       - {name: name, type: text, optional: true}
     steps:
-      - {name: triage, run: triage, secrets: [account]}
+      - {name: triage, run: triage, access: [mailhost.read]}
 """
 BOUNCE_WATCHER_FILE = """
 apiVersion: druks/v1
@@ -1103,7 +1105,7 @@ async def runtime(tmp_path_factory):
                 token_endpoint="https://login.mailhost.example/token",
                 identity_endpoint="https://login.mailhost.example/me",
                 identity_key="email",
-                app_file_scopes=("mail.read",),
+                access={"read": "mail.read", "labels": "mail.labels"},
             )
 
     configure_settings(Settings(database_url=URL, data_dir=data_dir))  # pyright: ignore[reportCallIssue]
@@ -4499,10 +4501,10 @@ async def read_mail(runtime, box, name, username, scopes=("mail.read",)):
 
 
 async def get_sign_in_refs(engine, run_id):
-    """The vault row and the host of each sign-in that a box of the run held."""
+    """The vault row, the host and the scopes of each sign-in that a box of the run held."""
     async with get_session(engine) as session:
         refs = await session.execute(
-            select(SecretRef.secret_id, SecretRef.host)
+            select(SecretRef.secret_id, SecretRef.host, SecretRef.resources)
             .join(SandboxIdentity)
             .where(SandboxIdentity.run_id == run_id, SecretRef.name == "mailhost")
         )
@@ -4519,16 +4521,28 @@ async def test_a_run_step_gives_its_box_the_sign_in_of_the_row_under_the_slug(ru
     entry = secrets["mailhost"]
     assert (entry.auth_variable, entry.host) == ("MAILHOST", "api.mailhost.example")
     assert "refresh-ana-mail@example.com" not in repr(secrets)
-    assert await get_sign_in_refs(runtime.engine, run_id) == [(sign_in, "api.mailhost.example")]
+    assert await get_sign_in_refs(runtime.engine, run_id) == [
+        (sign_in, "api.mailhost.example", ["mail.read"])
+    ]
 
 
 async def test_a_uses_step_gives_the_box_of_its_step_file_the_sign_in_of_the_row(runtime, box):
-    _, sign_in, run_id = await read_mail(runtime, box, "label_mail", "cy-mail@example.com")
+    _, sign_in, run_id = await read_mail(
+        runtime, box, "label_mail", "cy-mail@example.com", scopes=("mail.labels",)
+    )
 
     run = await wait_for_the_end(runtime.engine, run_id)
 
     assert (run.state, run.failure) == (RunState.FINISHED, None)
-    assert await get_sign_in_refs(runtime.engine, run_id) == [(sign_in, "api.mailhost.example")]
+    assert await get_sign_in_refs(runtime.engine, run_id) == [
+        (sign_in, "api.mailhost.example", ["mail.labels"])
+    ]
+
+
+def test_an_app_file_asks_for_the_scopes_of_its_steps_and_of_the_watcher_that_it_takes(runtime):
+    assert get_app("read_mail").mailhost.scopes == ("mail.labels", "mail.read")
+    assert get_app("triage_mail").mailhost.scopes == ("mail.read",)
+    assert set(service_registry.get("mailhost").scopes()) == {"mail.labels", "mail.read"}
 
 
 async def revoke(engine, sign_in):
@@ -4573,7 +4587,7 @@ async def test_the_sign_in_of_another_account_fails_the_step_before_its_box_star
     assert box.log == []
 
 
-async def test_a_sign_in_without_the_scopes_of_the_field_fails_the_step(runtime, box):
+async def test_a_sign_in_without_the_scopes_of_the_step_fails_the_step(runtime, box):
     _, _, run_id = await read_mail(runtime, box, "fetch_mail", "gus-mail@example.com", scopes=())
 
     run = await wait_for_the_end(runtime.engine, run_id)
@@ -4581,8 +4595,8 @@ async def test_a_sign_in_without_the_scopes_of_the_field_fails_the_step(runtime,
     assert (run.state, run.failure) == (
         RunState.FAILED,
         "The step 'fetch' of the workflow 'read_mail.fetch_mail' did not run. The sign-in to "
-        "mailhost of this row does not grant mail.read. Connect it again in Settings, then "
-        "start the workflow again.",
+        "mailhost of this row does not grant mailhost.read. Connect it again in Settings, "
+        "then start the workflow again.",
     )
     assert box.log == []
 
@@ -4672,7 +4686,7 @@ async def test_a_tick_polls_each_sign_in_that_lists_the_app_as_its_owner_and_kee
     runtime, inboxes
 ):
     ana, ana_sign_in = await let_triage(runtime, "ana-watch@example.com")
-    ben, ben_sign_in = await sign_in_to(runtime, "mailhost", "ben-watch@example.com")
+    ben, ben_sign_in = await sign_in_to(runtime, "mailhost", "ben-watch@example.com", ["mail.read"])
     watching(
         runtime,
         "mailhost",
@@ -4728,7 +4742,7 @@ async def test_each_item_starts_the_workflow_on_its_sign_in_in_order_with_the_si
         # Only the person who signed in sees a run on the sign-in.
         assert [run.is_hidden_from(ana.id) for run in runs] == [owner is not ana] * 2
         refs = await get_sign_in_refs(runtime.engine, runs[0].id)
-        assert refs == [(sign_in, "api.mailhost.example")]
+        assert refs == [(sign_in, "api.mailhost.example", ["mail.read"])]
     read = {ana_sign_in: [], ben_sign_in: []}
     for each in list_stdins(box, "triage"):
         read[each["workflow"]["account"]].append(

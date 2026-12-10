@@ -32,9 +32,9 @@ def load_installed_apps(checked: "dict[Path, Manifest] | None" = None) -> None:
     Workflow file and the workflow of each Watcher file in the registries of the
     installation, and register the service of each Service file. ``checked`` holds the
     files as ``check_manifests`` read them, for a caller that ran the check itself.
-    Check that each secret file of an app names a Secret setting of it. Import each
-    service of ``druks.services`` that druks.toml names, so that its card registers
-    with no app. A process calls this once where it starts."""
+    Check that each secret file of an app names a Secret setting of it. Register each
+    service of ``druks.services`` that druks.toml names. A process calls this once
+    where it starts."""
     # A model can name a model of another package: Account.teams names Team. The
     # name resolves only when that package is loaded, so a process loads it here.
     import druks.teams.models  # noqa: F401
@@ -49,10 +49,9 @@ def load_installed_apps(checked: "dict[Path, Manifest] | None" = None) -> None:
     registry.workflow_registry.clear()
     registry.instruction_registry.clear()
     register_enabled_apps(disabled)
-    for slug, table in settings.services.items():
-        package = f"druks.services.{slug}"
-        if table.get("enabled", True) and importlib.util.find_spec(package):
-            importlib.import_module(package)
+    register_enabled_services(
+        {slug for slug, table in settings.services.items() if table.get("enabled", True)}
+    )
     manifests = checked or {}
     if not checked and any(settings.manifests_dir.glob("*.yaml")):
         discover_apps()
@@ -72,9 +71,10 @@ def load_installed_apps(checked: "dict[Path, Manifest] | None" = None) -> None:
     workflow_files = {
         manifest.name: manifest for manifest in manifests.values() if manifest.kind == "Workflow"
     }
+    watchers = [manifest for manifest in manifests.values() if manifest.kind == "Watcher"]
     for name, path in files.items():
         if name not in disabled:
-            manifest_loader.declare_app(manifests[path], step_files, workflow_files)
+            manifest_loader.declare_app(manifests[path], step_files, workflow_files, watchers)
     for manifest in manifests.values():
         if manifest.kind == "Workflow":
             manifest_loader.declare_workflow_file(manifest, step_files, workflow_files)
@@ -82,7 +82,6 @@ def load_installed_apps(checked: "dict[Path, Manifest] | None" = None) -> None:
             manifest_loader.declare_service(manifest)
         elif manifest.kind == "Step" and manifest.prompt:
             manifest_loader.declare_step_file(manifest)
-    watchers = [manifest for manifest in manifests.values() if manifest.kind == "Watcher"]
     if watchers:
         # A watcher runs only when something takes its event. A Python subscriber, also
         # one in the package of an App file, connects when Python imports its module.
@@ -114,6 +113,16 @@ def register_enabled_apps(disabled: set[str]) -> None:
                 f"{app.name!r} — the entry-point name must match App.name"
             )
         registry.app_registry.register(app)
+
+
+def register_enabled_services(enabled: set[str]) -> None:
+    """Import each service of ``druks.services`` that is in ``enabled``, the services that
+    druks.toml names and leaves on, so that its card registers with no app. The start and
+    ``druks check manifest`` both call this, so that the two know the same services."""
+    for slug in enabled:
+        package = f"druks.services.{slug}"
+        if importlib.util.find_spec(package):
+            importlib.import_module(package)
 
 
 def discover_apps() -> None:

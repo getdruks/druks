@@ -327,9 +327,9 @@ starts:
   again in Settings. A new consent of the same sign-in keeps the row.
 - "… belongs to another person. …" The run is not the run of the person who
   signed in. Start the workflow as that person.
-- "… does not grant …" The sign-in is older than the scopes that the App file
-  asks for. Connect it again in Settings, so that the consent screen asks for
-  them.
+- "… does not grant …" The sign-in is older than the access that the step
+  names. Connect it again in Settings, so that the consent screen asks for
+  it.
 
 See [The sign-in in a box](manifest-files.md#the-sign-in-in-a-box).
 

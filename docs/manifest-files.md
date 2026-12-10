@@ -25,6 +25,12 @@ A file that you give replaces the file of the folder with the same file name.
 druks check manifest site-builder.yaml --installation manifests/
 ```
 
+A file can name a service of each enabled Python app, and each service of
+Druks that `druks.toml` turns on, such as `gmail`. The check reads the same
+`druks.toml` as the start: the file in the current folder, or the file that
+`DRUKS_CONFIG` names. See
+[Services of Druks](configuration.md#services-of-druks).
+
 When the check refuses nothing, the command prints `ok` for each file.
 Otherwise it prints every refusal of every file and exits non-zero. A refusal
 names the file, the key when the refusal has one, and the reason:
@@ -152,9 +158,14 @@ services of the apps that the installation enables and the Service files.
   with a service, when no event is the event of a watcher on that service. See
   [A workflow on a sign-in](#a-workflow-on-a-sign-in).
 - A secret with a dot, such as `cloudflare.api_token`, is a secret field of
-  that service. A secret with no dot, such as `account`, is a field of the
-  record that is typed with a service. In a Step file, and in a workflow with
-  no record, it is such an input.
+  that service. `access_token` is the token of the app that the service
+  installed, such as `slack.access_token`. The check refuses a secret with no
+  dot.
+- Each entry in the `access` of a step or of a Step file is a service that
+  people sign in to, a dot, and a name that the service gives, such as
+  `gmail.read`. A service that gives no names is written alone, such as
+  `github`. The `access` of a Watcher file takes the same entries, only of the
+  service that it watches, and only when people sign in to that service.
 - `needs` and `ask` name an input, a field of the record, an output of an
   earlier step, `started_at` or `since`. `needs` on a workflow names no
   output. A name can go through a field that is typed with a record:
@@ -294,15 +305,13 @@ services of the apps that the installation enables and the Service files.
 - No output is typed with a service, and no output of a step has the name of
   a key that is a sign-in. An input typed with a service has no `default` and
   no `many`. Only the person who signed in names a sign-in.
-- A name with no dot in the `secrets` of a step names the key of the record
-  of the workflow, typed with a service that declares a `host`, or the input
-  typed with such a service of a
-  [workflow on a sign-in](#a-workflow-on-a-sign-in). A Step file
-  names its input typed with such a service, and a workflow uses the Step
-  file only when the key of its record, or its own input, has that name and
-  that type. Each other
-  workflow with no record, also a Workflow file, gives no sign-in to a box. A
-  workflow that works in a repository gives no sign-in to `github`. See
+- A service in the `access` of a step declares a `host`, and the key of the
+  record of the workflow is typed with it, or the input of a
+  [workflow on a sign-in](#a-workflow-on-a-sign-in) is. A Step file has an
+  input typed with the service, and a workflow uses the Step file only when
+  the key of its record, or its own input, has that name and that type. Each
+  other workflow with no record, also a Workflow file, gives no sign-in to a
+  box. A workflow that works in a repository gives no sign-in to `github`. See
   [The sign-in in a box](#the-sign-in-in-a-box).
 - A field, an input or an output that links to one row of a record holds the
   key of that row. The check refuses it when the record has no `key` field.
@@ -568,9 +577,30 @@ card as a variable, such as `CLOUDFLARE_ACCOUNT_ID`. A script that needs another
 name copies the variable: `STRIPE_API_KEY=$STRIPE_SECRET_KEY stripe ...`. If
 the card does not hold the secret, the step fails before its box starts, and
 the failure names the service. The check refuses a secret of a service with no
-host, and of a service whose key issues tokens. A name with no dot, such as
-`account`, gives the box the sign-in that the key of the row holds: see
-[The sign-in in a box](#the-sign-in-in-a-box).
+host, and of a service whose key issues tokens.
+
+`slack.access_token` is the token of the app that Druks installed in Slack,
+which is no field of its card. The box holds a placeholder in
+`SLACK_ACCESS_TOKEN`, and the secrets proxy puts in the token only on requests
+to `slack.com`:
+
+```yaml
+- name: post
+  run: |
+    curl -s https://slack.com/api/chat.postMessage \
+      -H "Authorization: Bearer $SLACK_ACCESS_TOKEN" \
+      -d channel=C0123456789 -d text="The site is down."
+  secrets: [slack.access_token]
+```
+
+The step posts as the Druks bot, so add the bot to the channel first. The
+token permits all that the bot can do in Slack, such as to read the messages
+of each channel that the bot is in. If Slack has no installed app, the step
+fails before its box starts. Each service that installs an app and declares a
+`host` gives its token this way.
+
+A step with `access` gives its box the sign-in of a person to each service
+that it names: see [The sign-in in a box](#the-sign-in-in-a-box).
 
 A step with `needs` runs only when each value that it names has a value. Druks
 reads each name as a value of the workflow, or else as a field of the record, also
@@ -1100,7 +1130,8 @@ then does not start, and the error names the file and the record.
 
 Druks first runs the check of `druks check manifest` on the folder, as one
 installation and without the lint. The check knows the services and the events
-of each enabled Python app. When the check refuses a file, Druks does not
+of each enabled Python app and of each service of Druks that `druks.toml` turns
+on. When the check refuses a file, Druks does not
 start, and the error holds every refusal with its file. Correct the file or
 remove it.
 
@@ -1314,13 +1345,15 @@ the owner write the row. A tick of a cron starts each row as its owner. When
 Druks refuses the owner, because no team of the owner lists the app, the row
 gets no run and one feed line `workflow.not_started` with the reason.
 
-The App file asks for the scopes that the service names for such a field or
-input: `app_file_scopes` of its sign-in client. A sign-in that Druks connected before
-the file asks for them does not have them. Connect it again in Settings.
+The App file asks for the access that its steps name for the sign-in, as
+[The access of a step](#the-access-of-a-step) says. A sign-in that Druks
+connected before the file asks for it does not have it. Connect it again in
+Settings.
 
 #### The sign-in in a box
 
-A step gives its box the sign-in of the row when its `secrets` name the key:
+A step gives its box the sign-in of the row when its `access` names the
+service of the key:
 
 ```yaml
 records:
@@ -1335,30 +1368,33 @@ workflows:
     steps:
       - name: fetch
         run: 'curl -s -H "Authorization: Bearer $GMAIL" https://gmail.googleapis.com/gmail/v1/users/me/labels'
-        secrets: [account]
+        access: [gmail.read]
 ```
 
 The box holds a placeholder in `GMAIL`, the slug of the service in upper
 case, as a chat sandbox holds a sign-in. The secrets proxy puts in a fresh
 access token of the sign-in only on requests to the `host` of the service.
 The box never holds the refresh token. A `run` step, an `instruction` step
-and a Step file each get the sign-in this way. A Step file names its input,
-such as `secrets: [account]` with the input `{name: account, type: gmail}`,
-and the key of the row gives it. A
-[workflow on a sign-in](#a-workflow-on-a-sign-in) names its own input the same
-way.
+and a Step file each get the sign-in this way. A Step file has an input typed
+with the service, such as `{name: account, type: gmail}`, and the key of the
+row gives it. A [workflow on a sign-in](#a-workflow-on-a-sign-in) gives the
+sign-in of its own input the same way.
 
 Only a service that declares a `host` gives a sign-in to a box. Of the
-services that Druks ships, `github` does. Its host is `github.com`, so the box
-holds the sign-in in `GH_TOKEN`, and git and `gh` use it, as for
-[an entry for `github.com`](writing-an-app.md#customize-the-workspace). Linear, Jira and Slack
-declare no `host`, so the check refuses a sign-in to them in `secrets`. A
+services that Druks ships, `github`, `gmail` and `slack` do. The host of
+`github` is `github.com`, so the box holds the sign-in in `GH_TOKEN`, and git
+and `gh` use it, as for
+[an entry for `github.com`](writing-an-app.md#customize-the-workspace). The
+host of `gmail` is `gmail.googleapis.com`, and the box holds the sign-in in
+`GMAIL`. The host of `slack` is `slack.com`, and the box holds the sign-in in
+`SLACK`. Linear and Jira
+declare no `host`, so the check refuses them in `access`. A
 service of your app that declares a `host` and a sign-in works the same way.
 
 Before the box of each step starts, Druks reads the sign-in again. The step
 fails the workflow, with no box and no other sign-in, when the sign-in is
-revoked, belongs to another person, or does not grant a scope that the App file
-asks for.
+revoked, belongs to another person, or does not grant what the step names in
+`access`.
 [A step fails at its sign-in](troubleshooting.md#a-step-fails-at-its-sign-in)
 lists each message and what to do.
 
@@ -1367,12 +1403,48 @@ sign-in revoked after its step read it and before the box asks for the token
 gets no token: the box finds no value, and the secrets list of the workflow names the
 reason.
 
-The token reaches the service with the whole grant of the sign-in. That grant
-is every scope that the apps of the installation ask for the service, not only
-the scopes of the field. An agent that reads the mail of a person can read
-text that tells it what to do. The host of the service and the grant of the
-sign-in are the only limits on what it does with the token, so give a sign-in
-only to a step that needs it. The secrets list of a run (`GET
+#### The access of a step
+
+A step names in `access` each service whose sign-in its box gets, with what
+the token can do there. Write the service, a dot, and a name that the service
+gives, as a secret is a service, a dot, and a field:
+
+```yaml
+steps:
+  - name: fetch
+    run: ...
+    access: [gmail.read]
+  - name: draft
+    run: ...
+    access: [gmail.read, gmail.compose]
+    secrets: [slack.access_token]
+```
+
+Gmail gives three names:
+
+- `gmail.read` reads the mail and the settings of the mailbox.
+- `gmail.compose` makes a draft and sends mail.
+- `gmail.modify` reads, labels, makes a draft and sends. It does not delete
+  mail for good.
+
+Gmail has no name that makes a draft and does not send. The check refuses each
+other name, also a scope as Google writes it, and lists the names of the
+service. It refuses `gmail` alone, because that token would permit each thing
+that the sign-in grants. A service that gives no names is written alone:
+`access: [github]`.
+
+The App file asks for what each of its steps names, also in a Step file that a
+step uses, and for the `access` of each [Watcher file](#a-watcher-file) whose
+event one of its workflows takes. The consent screen of the service shows it
+all. The box of a step gets a token for only the access of that step: the box
+of `fetch` reads mail and makes no draft. When the service does not give such a
+token, the box gets no token. A sign-in whose token does not expire, such as a
+sign-in to Slack, has one token, and the box gets that token.
+
+An agent that reads the mail of a person can read text that tells it what to
+do. The host of the service and the access of the step are the only limits on
+what it does with the token, so give a sign-in only to a step that needs it,
+with only the access that the step needs. The secrets list of a run (`GET
 /api/runs/<run>/secrets`) names the vault row that each box got, never a
 value, and only the owner of the row reads it. Druks does not remove a token
 from the output of a script, so a script must not print the request headers
@@ -1887,6 +1959,7 @@ apiVersion: druks/v1
 kind: Watcher
 name: gmail-watch-inbox
 watches: gmail
+access: [gmail.read]
 runs:
   onSchedule: "*/5 * * * *"
 emits:
@@ -1940,8 +2013,11 @@ The script runs on the app server as a process of its own, with no box and no
 secrets proxy, as the user that runs Druks. It starts in a new, empty folder.
 Its variables are only `PATH` and the secrets of the polled vault row: a
 sign-in is one variable, the slug of the service in upper case (`GMAIL`), with
-a token that lasts at least the time limit, and a card is each secret field and
-each fact as `<SLUG>_<FIELD>`, such as `RESEND_API_KEY`. The values are the real
+a token that lasts at least the time limit. The token is for the `access` of
+the file, written as the `access` of a step and only of the service that the
+file watches. The app that takes the event asks for it, as
+[The access of a step](#the-access-of-a-step) says. A card is each secret
+field and each fact as `<SLUG>_<FIELD>`, such as `RESEND_API_KEY`. The values are the real
 ones. Write the script with bash and the standard library of Python. An operator
 installs a Watcher file and trusts it as a Python app: it can read what the
 user of Druks can read.
@@ -1986,14 +2062,14 @@ workflows:
     steps:
       - name: fetch
         run: 'curl -s -H "Authorization: Bearer $GMAIL" https://gmail.googleapis.com/gmail/v1/users/me/labels'
-        secrets: [account]
+        access: [gmail.read]
 ```
 
 The input typed with the service takes the sign-in of the event, and each other
 input takes the field of the event with its name. The run belongs to the person
 who signed in, and only that person sees it. Each run waits for the run before
 it on the same sign-in, so the items of one sign-in run in their order. A step
-gives its box the sign-in when its `secrets` name the input, as
+gives its box the sign-in when its `access` names the service of the input, as
 [The sign-in in a box](#the-sign-in-in-a-box) says.
 
 A sign-in is one thing, and each app uses it: no app keeps a record of it. The

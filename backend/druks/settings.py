@@ -507,6 +507,13 @@ def list_disabled_apps() -> set[str]:
     return {name for name, table in tables.items() if not table.get("enabled", True)}
 
 
+def list_enabled_services() -> set[str]:
+    """The services that druks.toml names and leaves on. It reads only druks.toml, so
+    it answers where no installation is configured."""
+    tables = _TomlSource(Settings, toml_file=find_config())().get("services", {})
+    return {slug for slug, table in tables.items() if table.get("enabled", True)}
+
+
 _settings: Settings | None = None
 
 

@@ -25,6 +25,7 @@ from druks.events.models import Event
 from druks.exceptions import ObjectNotFound
 from druks.manifests.check import check_manifests
 from druks.manifests.exceptions import ManifestError, TableChangeError, TableMismatchError
+from druks.manifests.steps import get_box_secrets
 from druks.manifests.tables import change_file_tables, check_file_tables, list_table_changes
 from druks.mcp.gateway import routes as gateway
 from druks.models import Base
@@ -43,9 +44,11 @@ from druks.registry import (
     service_registry,
     webhook_registry,
 )
+from druks.sandbox.datastructures import SandboxSecret
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.services import Service, auth
+from druks.services.exceptions import ServiceNotConnectedError
 from druks.services.github import Github
 from druks.services.github.exceptions import GitHubAppNotInstalledError
 from druks.settings import Settings, configure_settings
@@ -68,7 +71,6 @@ def declare_gmail():
                 token_endpoint="https://oauth2.googleapis.com/token",
                 identity_endpoint="https://openidconnect.googleapis.com/v1/userinfo",
                 identity_key="sub",
-                app_file_scopes=("https://www.googleapis.com/auth/gmail.modify",),
             )
 
 
@@ -1414,7 +1416,7 @@ async def call_as(account):
         current_account_id.reset(token)
 
 
-async def test_a_record_whose_key_is_a_sign_in_has_each_action_and_asks_for_its_scopes(
+async def test_a_record_whose_key_is_a_sign_in_has_each_action(
     manifests, declared_services, druks_db
 ):
     await load_records(manifests, druks_db, "mail_actions", MAILBOXES)
@@ -1426,7 +1428,6 @@ async def test_a_record_whose_key_is_a_sign_in_has_each_action_and_asks_for_its_
         "remove_mailbox",
         "start_sort_mail",
     ]
-    assert "https://www.googleapis.com/auth/gmail.modify" in service_registry.get("gmail").scopes()
 
 
 async def test_an_add_keeps_the_sign_in_of_the_caller_and_shows_its_email(
@@ -1492,6 +1493,52 @@ async def test_only_the_person_who_signed_in_sees_and_changes_a_row_with_a_sign_
     assert [each.json()["detail"] for each in (edit, start, remove)] == [refused] * 3
     assert [row["summary"]["key"] for row in own_board.json()["rows"]] == ["Ana@Example.com"]
     assert own_edit.status_code == 200
+
+
+async def test_a_box_gets_the_token_of_the_app_that_a_service_installed(
+    declared_services, druks_db
+):
+    class Pager(Service):
+        host = "api.pager.example"
+
+        class Authentication(auth.Authentication):
+            oauth = auth.Oauth(
+                authorization_endpoint="https://pager.example/oauth/authorize",
+                token_endpoint="https://pager.example/oauth/token",
+            )
+
+    grant = await VaultSecret.connect(
+        druks_db,
+        Audience.service("pager"),
+        account_id=None,
+        refresh_token="",
+        scopes=[],
+        secrets={"access_token": "token"},
+    )
+
+    step = SimpleNamespace(secrets=["pager.access_token"], access={})
+
+    secrets = await get_box_secrets(step, {}, {})
+
+    assert secrets == (
+        SandboxSecret(name="pager_access_token", secret_id=grant.id, host="api.pager.example"),
+    )
+
+
+async def test_a_box_gets_no_token_of_a_service_with_no_installed_app(declared_services, druks_db):
+    class Pager(Service):
+        host = "api.pager.example"
+
+        class Authentication(auth.Authentication):
+            oauth = auth.Oauth(
+                authorization_endpoint="https://pager.example/oauth/authorize",
+                token_endpoint="https://pager.example/oauth/token",
+            )
+
+    step = SimpleNamespace(secrets=["pager.access_token"], access={})
+
+    with pytest.raises(ServiceNotConnectedError, match="pager is not connected"):
+        await get_box_secrets(step, {}, {})
 
 
 async def test_a_start_keeps_the_sign_in_of_the_caller_that_an_input_names(
@@ -1922,7 +1969,7 @@ workflows:
 """
 
 
-async def test_an_input_typed_with_a_service_asks_its_scopes_and_takes_a_select_of_sign_ins(
+async def test_an_input_typed_with_a_service_takes_a_select_of_sign_ins(
     manifests, declared_services, druks_db
 ):
     await load_records(manifests, druks_db, "input_sign_in", INPUT_SIGN_IN)
@@ -1932,9 +1979,6 @@ async def test_an_input_typed_with_a_service_asks_its_scopes_and_takes_a_select_
     async with call_as(ana) as client:
         page = (await client.get("/api/input_sign_in/pages")).json()
 
-    assert get_app("input_sign_in").gmail.scopes == (
-        "https://www.googleapis.com/auth/gmail.modify",
-    )
     mailbox = read_form(page, "memo")["fields"][1]
     assert (mailbox["name"], mailbox["isRequired"]) == ("mailbox", False)
     assert [option["value"] for option in mailbox["options"]] == ["ana@example.com"]

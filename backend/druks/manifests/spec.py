@@ -401,6 +401,9 @@ class WorkflowStep(Part):
     instruction: str | None = None
     ask: list[str] = []
     uses: str | None = None
+    # Each service whose sign-in the box gets, with a dot and a name of what its token
+    # can do when the service gives such names: ``gmail.read``, or ``github``.
+    access: list[str] = []
     secrets: list[str] = []
     needs: list[str] = []
     outputs: Outputs = []
@@ -451,6 +454,12 @@ class WorkflowStep(Part):
                 "secrets_without_box",
                 "The step has 'secrets' and no box of its own. Only a step with 'run' or "
                 "'instruction' takes 'secrets'. Remove 'secrets'.",
+            )
+        if self.access and not (self.run or self.instruction):
+            raise PydanticCustomError(
+                "access_without_box",
+                "The step has 'access' and no box of its own. Only a step with 'run' or "
+                "'instruction' takes 'access'. Remove 'access'.",
             )
         return self
 
@@ -724,6 +733,9 @@ class Step(Manifest):
     description: str | None = None
     inputs: Inputs = []
     outputs: Outputs = []
+    # Each service whose sign-in the box gets, with a dot and a name of what its token
+    # can do when the service gives such names: ``gmail.read``, or ``github``.
+    access: list[str] = []
     secrets: list[str] = []
     run: str | None = None
     shell: Shell | None = None
@@ -828,6 +840,8 @@ class Watcher(Manifest):
     name: PoolName
     description: str | None = None
     watches: str
+    # What the token of the polled sign-in can do, as the ``access`` of a step.
+    access: list[str] = []
     runs: WatcherRuns
     emits: Emits
     run: str

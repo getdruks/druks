@@ -122,7 +122,7 @@ workflows:
     steps:
       - name: sort
         run: "true"
-        secrets: [account]
+        access: [gmail.read]
 """,
     "wrangler-deploy-repo.yaml": """
 apiVersion: druks/v1
@@ -152,6 +152,7 @@ apiVersion: druks/v1
 kind: Watcher
 name: gmail-watch-inbox
 watches: gmail
+access: [gmail.read]
 runs:
   onSchedule: "*/5 * * * *"
 emits:
@@ -214,6 +215,11 @@ def services(declared_services):
                 token_endpoint="https://oauth2.googleapis.com/token",
                 identity_endpoint="https://openidconnect.googleapis.com/v1/userinfo",
                 identity_key="email",
+                access={
+                    "read": "https://www.googleapis.com/auth/gmail.readonly",
+                    "compose": "https://www.googleapis.com/auth/gmail.compose",
+                    "modify": "https://www.googleapis.com/auth/gmail.modify",
+                },
             )
 
 
@@ -466,6 +472,18 @@ def fields(manifest):
             "The step has 'secrets' and no box of its own",
         ),
         (
+            "peer-tracker.yaml",
+            lambda manifest: step(manifest, "publish").update(access=["gmail.read"]),
+            "workflows.0.steps.3",
+            "The step has 'access' and no box of its own",
+        ),
+        (
+            "gmail-watch-inbox.yaml",
+            lambda manifest: manifest.update(watches="cloudflare", access=["cloudflare.read"]),
+            "access",
+            "People do not sign in to 'cloudflare', and only a sign-in has 'access'",
+        ),
+        (
             "resend.yaml",
             lambda manifest: manifest.update(facts=[{"name": "api_key"}]),
             "",
@@ -700,7 +718,72 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
             "peer-tracker.yaml",
             lambda manifest: step(manifest, "tabulate").update(secrets=["profile"]),
             "workflows.0.steps.1.secrets",
-            "'profile' names no sign-in that a box can get",
+            "'profile' has no dot. A secret is a secret field of a service, such as "
+            "cloudflare.api_token. To give the box a sign-in, name its service in 'access', "
+            "such as gmail.",
+        ),
+        (
+            "mailbox.yaml",
+            lambda manifest: step(manifest, "sort").update(access=["gmial.read"]),
+            "workflows.0.steps.0.access",
+            "'gmial.read' names the service 'gmial', and no such service exists. Name a "
+            "service that people sign in to.",
+        ),
+        (
+            "mailbox.yaml",
+            lambda manifest: step(manifest, "sort").update(access=["cloudflare"]),
+            "workflows.0.steps.0.access",
+            "People do not sign in to 'cloudflare'. 'access' names a service that people sign "
+            "in to. Name a secret field of 'cloudflare' in 'secrets'.",
+        ),
+        (
+            "mailbox.yaml",
+            lambda manifest: step(manifest, "sort").update(access=["gmail.raed"]),
+            "workflows.0.steps.0.access",
+            "The service 'gmail' has no access named 'raed'. Its names are: compose, modify, read.",
+        ),
+        (
+            "mailbox.yaml",
+            lambda manifest: step(manifest, "sort").update(
+                access=["gmail.https://www.googleapis.com/auth/gmail.readonly"]
+            ),
+            "workflows.0.steps.0.access",
+            "The service 'gmail' has no access named "
+            "'https://www.googleapis.com/auth/gmail.readonly'. Its names are: compose, modify, "
+            "read.",
+        ),
+        (
+            "mailbox.yaml",
+            lambda manifest: step(manifest, "sort").update(access=["gmail"]),
+            "workflows.0.steps.0.access",
+            "'gmail' alone names no access, so the token would permit each thing that "
+            "the sign-in grants. Write a dot and a name after it. Its names are: compose, "
+            "modify, read.",
+        ),
+        (
+            "mailbox.yaml",
+            lambda manifest: (
+                fields(manifest)[0].update(type="github"),
+                step(manifest, "sort").update(access=["github.repo"]),
+            ),
+            "workflows.0.steps.0.access",
+            "The service 'github' has no access named 'repo'. It gives no names. Write only "
+            "'github'.",
+        ),
+        (
+            "gmail-watch-inbox.yaml",
+            lambda manifest: manifest.update(access=[]),
+            "access",
+            "'gmail' alone names no access, so the token would permit each thing that the "
+            "sign-in grants. Write a dot and a name after it. Its names are: compose, modify, "
+            "read.",
+        ),
+        (
+            "gmail-watch-inbox.yaml",
+            lambda manifest: manifest.update(access=["gmail.read", "github"]),
+            "access",
+            "'github' names the service 'github', and the file watches 'gmail'. The script "
+            "gets only the sign-in that the file polls. Name 'gmail', or remove the entry.",
         ),
         (
             "peer-tracker.yaml",
@@ -930,7 +1013,6 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
             "mailbox.yaml",
             lambda manifest: (
                 manifest["records"][0]["fields"][0].update(name="repo"),
-                manifest["workflows"][0]["steps"][0].update(secrets=["repo"]),
                 manifest["workflows"][0]["runs"].update(onEvent={"repo.pushed": {}}),
             ),
             "workflows.0.runs.onEvent",
@@ -1011,18 +1093,19 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
             "osv-scan-dependencies.yaml",
             lambda manifest: (
                 manifest.update(inputs=[{"name": "me", "type": "gmail", "optional": True}]),
-                manifest["steps"][0].update(secrets=["me"]),
+                manifest["steps"][0].update(access=["gmail.read"]),
             ),
-            "steps.0.secrets",
-            "'me' names no sign-in that a box can get.",
+            "steps.0.access",
+            "Nothing gives the box a sign-in to 'gmail'.",
         ),
         (
             "mailbox.yaml",
             lambda manifest: (
                 fields(manifest)[0].update(type="github"),
                 fields(manifest).append({"name": "site", "type": "repository"}),
+                step(manifest, "sort").update(access=["github"]),
             ),
-            "workflows.0.steps.0.secrets",
+            "workflows.0.steps.0.access",
             "The workflow 'sort_mail' works in the field 'site', and its step 'sort' gives its "
             "box the sign-in to github.",
         ),
@@ -1073,6 +1156,25 @@ def test_the_check_refuses_a_name_that_nothing_gives(tmp_path, name, change, key
     assert len(str(refused.value).splitlines()) == 1
 
 
+def test_the_check_lets_a_box_hold_the_token_of_the_app_that_a_service_installed(tmp_path):
+    class Pager(Service):
+        host = "api.pager.example"
+
+        class Authentication(auth.Authentication):
+            oauth = auth.Oauth(
+                authorization_endpoint="https://pager.example/oauth/authorize",
+                token_endpoint="https://pager.example/oauth/token",
+            )
+
+    paths = write_installation(
+        tmp_path,
+        "wrangler-deploy-repo.yaml",
+        lambda manifest: manifest.update(secrets=["pager.access_token"]),
+    )
+
+    check_manifests(paths)
+
+
 def test_the_check_refuses_a_sign_in_in_a_box_of_a_service_that_declares_no_host(tmp_path):
     class Outlook(Service):
         class Authentication(auth.Authentication):
@@ -1083,17 +1185,19 @@ def test_the_check_refuses_a_sign_in_in_a_box_of_a_service_that_declares_no_host
                 identity_key="email",
             )
 
-    paths = write_installation(
-        tmp_path, "mailbox.yaml", lambda manifest: fields(manifest)[0].update(type="outlook")
-    )
+    def sign_in_to_outlook(manifest):
+        fields(manifest)[0].update(type="outlook")
+        step(manifest, "sort").update(access=["outlook"])
+
+    paths = write_installation(tmp_path, "mailbox.yaml", sign_in_to_outlook)
 
     with pytest.raises(ManifestError) as refused:
         check_manifests(paths)
 
     assert str(refused.value) == (
-        f"{tmp_path / 'mailbox.yaml'}: workflows.0.steps.0.secrets: 'account' holds a "
-        "sign-in to 'outlook', and that service declares no host. A box sends a sign-in only "
-        "to the host of its service. Name a sign-in of a service that declares a host."
+        f"{tmp_path / 'mailbox.yaml'}: workflows.0.steps.0.access: The service "
+        "'outlook' declares no host. A box sends a sign-in only to the host of its service. "
+        "Name a service that declares a host."
     )
 
 
@@ -1103,7 +1207,7 @@ kind: Step
 name: label-my-mail
 inputs:
   - {name: account, type: gmail}
-secrets: [account]
+access: [gmail.read]
 run: "true"
 """
 
@@ -1635,7 +1739,7 @@ def take_mail(manifest, **parts):
             "name": "read_mail",
             "inputs": [{"name": "account", "type": "gmail"}],
             "runs": {"onEvent": {"gmail.email_received": {}}},
-            "steps": [{"name": "read", "run": "true", "secrets": ["account"]}],
+            "steps": [{"name": "read", "run": "true", "access": ["gmail.read"]}],
         }
         | parts
     )
@@ -2134,7 +2238,7 @@ def test_a_given_file_replaces_the_installed_file_with_its_file_name(tmp_path):
     installation = tmp_path / "manifests"
     installation.mkdir()
     write_installation(
-        installation, "wrangler-deploy-repo.yaml", lambda manifest: manifest.update(secrets=["x"])
+        installation, "wrangler-deploy-repo.yaml", lambda manifest: manifest.update(secrets=["x.y"])
     )
     (tmp_path / "new").mkdir()
 
