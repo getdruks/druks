@@ -565,7 +565,8 @@ async def test_github_prepares_a_box_with_the_bot_and_the_github_user(
         AsyncMock(return_value=("app[bot]", "1+app[bot]@users.noreply.github.com")),
     )
     sign_in = SimpleNamespace(
-        identity={"authority": "https://github.com", "subject": "42", "login": "octocat"}
+        id="sign-in-1",
+        identity={"authority": "https://github.com", "subject": "42", "login": "octocat"},
     )
 
     await Github.prepare_sandbox(
@@ -606,7 +607,7 @@ async def test_a_failed_bot_lookup_leaves_the_box_without_an_author(
 ):
     monkeypatch.setattr(Github, "get_bot_git_author", AsyncMock(side_effect=error))
     host = SimpleNamespace(id="sandbox-1", exec=AsyncMock())
-    sign_in = SimpleNamespace(identity={"subject": "42", "login": "octocat"})
+    sign_in = SimpleNamespace(id="sign-in-1", identity={"subject": "42", "login": "octocat"})
 
     await Github.prepare_sandbox(host, Connection(Github, sign_in))  # type: ignore[arg-type]
 

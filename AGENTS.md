@@ -50,6 +50,9 @@ For app-surface changes, inspect the proof app at
   capability, widen the primitive that owns it. Add a keyword argument or a
   method to the class that holds the data. Do not add a namespace, facade,
   context object, or one-use helper module.
+- When the platform already has the object, use it. Do not wrap it in a new class
+  or copy it into an app. A sign-in is a `Connection`: a run can be about it, and
+  no app keeps a record of it.
 - Do not import an app from an author-surface module. Import only
   `druks.accounts`, `druks.workflows`, `druks.workspaces`, `druks.events`,
   `druks.signals`, `druks.db`, `druks.schemas`, `druks.prompts`, `druks.durable`,

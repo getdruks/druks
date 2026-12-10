@@ -1,4 +1,4 @@
-from druks.workflows import InstructionOutput
+from druks.schemas import InstructionOutput
 
 
 class GistOutput(InstructionOutput):

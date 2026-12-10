@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
     from fastapi import FastAPI
 
-    from druks.manifests.schemas import Manifest
+    from druks.manifests.spec import Manifest
 
 _GROUP = "druks.apps"
 

@@ -855,7 +855,7 @@ class PullRequestReview(Workflow):
         )
         # The reviewer writes on GitHub. The requester goes by their GitHub login there.
         sign_ins = await Github.list_for_account(self.account.id)
-        requested_by = sign_ins[0].identity["login"] if sign_ins else self.account.username
+        requested_by = sign_ins[0].row.identity["login"] if sign_ins else self.account.username
         return {
             "siblings": await project_repo.get_siblings(),
             "review_mode": (await get_review_actor()).mode,

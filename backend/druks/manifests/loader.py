@@ -5,64 +5,31 @@ import hashlib
 import importlib.util
 import logging
 import sys
-from datetime import UTC, datetime
-from decimal import Decimal
+from datetime import datetime
 from importlib.machinery import ModuleSpec
 
 import pydantic
 from blinker import signal
-from sqlalchemy import ForeignKey, Numeric, UniqueConstraint, select
+from sqlalchemy import ForeignKey, UniqueConstraint, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, column_property, mapped_column, relationship
-from sqlalchemy.types import TypeDecorator
 
 from druks import models, registry
 from druks.apps import App
-from druks.core.utils.time import ensure_utc
 from druks.secrets.models import VaultSecret
 from druks.services import Connection, Service
 from druks.workflows import Instruction, Workflow
 
-from . import actions, pages, python_types, schemas, steps, watchers
+from . import actions, constants, pages, python_types, schemas, spec, steps, watchers
 from .check import is_cron
+from .contracts import ManifestOutput
+from .datastructures import WatchedCard
+from .models import Number, Times
 
 logger = logging.getLogger(__name__)
 
-# The prompt of an instruction with skills and no prompt.
-SKILLS_PROMPT = "Follow the skills {skills}. Give the answer that the schema asks for."
 
-
-class Number(TypeDecorator):
-    """The column of a ``number`` field. It gives a whole number as an int and each
-    other number as a float, so 12 stays 12 and 1.5 stays 1.5."""
-
-    impl = Numeric
-    cache_ok = True
-
-    def process_result_value(self, value: Decimal | None, dialect: object) -> int | float | None:
-        # Zero is a number of the column, so only None means that it is empty.
-        # ast-grep-ignore: rule-2
-        if value is None:
-            return value
-        return int(value) if value == value.to_integral_value() else float(value)
-
-
-class Times(TypeDecorator):
-    """The column of a ``many`` field of the type ``time``. Postgres keeps the list as
-    JSON, which holds each time as its text in UTC, and Python reads each text back as a
-    time. So the list that Druks writes equals the list that it reads."""
-
-    impl = JSONB
-    cache_ok = True
-
-    def process_bind_param(self, value: list[datetime] | None, dialect: object) -> list | None:
-        return value and [ensure_utc(time).astimezone(UTC).isoformat() for time in value]
-
-    def process_result_value(self, value: list[str] | None, dialect: object) -> list | None:
-        return value and [datetime.fromisoformat(time) for time in value]
-
-
-def get_fingerprint(parts: list[schemas.Part]) -> str:
+def get_fingerprint(parts: list[spec.Part]) -> str:
     """The fingerprint of a workflow: of ``parts``, the workflow and each Step file that
     it uses, which together decide the checkpoints of a run. It leaves out each key
     that has its default, so a new key of the format changes no fingerprint."""
@@ -71,9 +38,9 @@ def get_fingerprint(parts: list[schemas.Part]) -> str:
 
 
 def declare_app(
-    manifest: schemas.App,
-    step_files: dict[str, schemas.Step],
-    workflow_files: dict[str, schemas.Workflow],
+    manifest: spec.App,
+    step_files: dict[str, spec.Step],
+    workflow_files: dict[str, spec.Workflow],
 ) -> None:
     """Make the App class of an App file and register it, with its instructions, its
     tables and its workflows. ``step_files`` and ``workflow_files`` hold the Step files
@@ -139,9 +106,9 @@ def declare_app(
 
 
 def declare_workflow_file(
-    manifest: schemas.Workflow,
-    step_files: dict[str, schemas.Step],
-    workflow_files: dict[str, schemas.Workflow],
+    manifest: spec.Workflow,
+    step_files: dict[str, spec.Step],
+    workflow_files: dict[str, spec.Workflow],
 ) -> None:
     """Make the workflow and the instructions of a Workflow file, and file them in the
     registries of the installation. They belong to no app."""
@@ -165,7 +132,7 @@ def declare_workflow_file(
     )
 
 
-def declare_step_file(manifest: schemas.Step) -> None:
+def declare_step_file(manifest: spec.Step) -> None:
     """Make the instruction of a Step file with a ``prompt``, and file it in the registry
     of the installation under the name of the file. It belongs to no app."""
     [instruction] = declare_instructions(
@@ -174,7 +141,7 @@ def declare_step_file(manifest: schemas.Step) -> None:
     instruction.register(registry.instruction_registry, manifest.name)
 
 
-def declare_watcher(manifest: schemas.Watcher) -> None:
+def declare_watcher(manifest: spec.Watcher) -> None:
     """Make the ``Workflow`` class of a Watcher file, as ``watchers.declare_body`` says,
     when something takes its event: a ``saves``, an ``onEvent`` or a Python subscriber.
     Else log one line and make nothing. Like the workflow of a Workflow file, it belongs to
@@ -201,7 +168,7 @@ def declare_watcher(manifest: schemas.Watcher) -> None:
             **watchers.declare_body(manifest, service),
             "app": "",
             "kind": manifest.name,
-            "subject": watchers.WatchedSignIn if is_sign_in else watchers.WatchedCard,
+            "subject": Connection if is_sign_in else WatchedCard,
             "watcher": manifest,
             "every": manifest.runs.on_schedule,
             "_tells_a_failure_once": True,
@@ -214,7 +181,7 @@ def declare_watcher(manifest: schemas.Watcher) -> None:
     )
 
 
-def declare_service(manifest: schemas.Service) -> None:
+def declare_service(manifest: spec.Service) -> None:
     """Make the Service class of a Service file. Its card has one secret field for each
     secret of the file, and one text field for each fact. The class is in the module
     ``druks_manifest_<name>``, which is only a name, so the check tells it from a service
@@ -244,7 +211,7 @@ def declare_service(manifest: schemas.Service) -> None:
     )
 
 
-def declare_records(app: type[App], manifest: schemas.App) -> None:
+def declare_records(app: type[App], manifest: spec.App) -> None:
     """Make one table class for each record of an App file, in the module
     ``<package>.manifest``, which is only in memory. A record that a workflow of the
     file works on is a ``StoredSubject``, and each other record is a ``Model``. Each
@@ -356,12 +323,12 @@ def declare_records(app: type[App], manifest: schemas.App) -> None:
 
 
 def declare_instructions(
-    instructions: list[schemas.Instruction] | list[schemas.Step],
+    instructions: list[spec.Instruction] | list[spec.Step],
     *,
-    workflows: list[schemas.AppWorkflow] | list[schemas.Workflow],
-    records: dict[str, schemas.Record],
-    step_files: dict[str, schemas.Step],
-    workflow_files: dict[str, schemas.Workflow],
+    workflows: list[spec.AppWorkflow] | list[spec.Workflow],
+    records: dict[str, spec.Record],
+    step_files: dict[str, spec.Step],
+    workflow_files: dict[str, spec.Workflow],
 ) -> dict[str, Instruction]:
     """Make one ``Instruction`` for each instruction of a manifest file, and for a Step
     file with a ``prompt``, by its name. Its contract has one field for each output
@@ -377,21 +344,19 @@ def declare_instructions(
         for output in instruction.outputs:
             if output.value:
                 continue
-            declaration = schemas.list_declarations(
+            declaration = spec.list_declarations(
                 output, instruction, workflows, records, named, step_files, workflow_files
             )[0]
             python_type = python_types.value_type(declaration, records)
             answers[output.name] = (python_type | None if output.optional else python_type, ...)
             if declaration.type == "markdown" and not declaration.many:
                 document = (output.name, output.label or output.name)
-        contract = python_types.create_model(
-            f"{instruction.name}_output", answers, python_types.ManifestOutput
-        )
+        contract = python_types.create_model(f"{instruction.name}_output", answers, ManifestOutput)
         contract.document = document
         declarations[instruction.name] = Instruction(
             contract=contract,
             prompt_text=instruction.prompt
-            or SKILLS_PROMPT.format(skills=", ".join(instruction.skills)),
+            or constants.SKILLS_PROMPT.format(skills=", ".join(instruction.skills)),
             include_plugins=False,
             include_mcp=False,
             skills=tuple(instruction.skills),
@@ -402,20 +367,32 @@ def declare_instructions(
 
 def declare_workflows(
     app: type[App],
-    manifest: schemas.App,
-    step_files: dict[str, schemas.Step],
-    workflow_files: dict[str, schemas.Workflow],
+    manifest: spec.App,
+    step_files: dict[str, spec.Step],
+    workflow_files: dict[str, spec.Workflow],
 ) -> None:
     """Make one ``Workflow`` class for each workflow of an App file. The module of the
     class is ``<package>.manifest``, so the class finds its app. The subject of a
-    workflow is the class of its record."""
+    workflow is the class of its record. A workflow with no record that takes the event
+    of a watcher on a sign-in runs on that sign-in, a ``Connection``."""
     module = f"{app.package}.manifest"
     records = {record.name: record for record in manifest.records}
     instructions = {instruction.name: instruction for instruction in manifest.instructions}
+    sign_in_services = {
+        service.slug
+        for service in registry.service_registry.declared()
+        if service.Authentication.has_sign_in()
+    }
     for workflow in manifest.workflows:
         attributes = {"__module__": module}
         if workflow.record:
             attributes["subject"] = getattr(sys.modules[module], workflow.record)
+        elif workflow.runs.on_event and any(
+            entry.type in sign_in_services for entry in workflow.inputs
+        ):
+            # The check lets such a workflow take only the event of a watcher on the
+            # sign-in that the input holds.
+            attributes["subject"] = Connection
         declare_workflow(
             workflow,
             records=records,
@@ -428,13 +405,13 @@ def declare_workflows(
 
 
 def declare_workflow(
-    workflow: schemas.AppWorkflow | schemas.Workflow,
+    workflow: spec.AppWorkflow | spec.Workflow,
     *,
-    records: dict[str, schemas.Record],
-    workflows: list[schemas.AppWorkflow],
-    instructions: dict[str, schemas.Instruction],
-    step_files: dict[str, schemas.Step],
-    workflow_files: dict[str, schemas.Workflow],
+    records: dict[str, spec.Record],
+    workflows: list[spec.AppWorkflow],
+    instructions: dict[str, spec.Instruction],
+    step_files: dict[str, spec.Step],
+    workflow_files: dict[str, spec.Workflow],
     attributes: dict,
 ) -> None:
     """Make the ``Workflow`` class of one workflow of a manifest file, with
@@ -454,7 +431,7 @@ def declare_workflow(
     field_names = {field.name for field in fields}
     inputs = {}
     for entry in workflow.inputs:
-        python_type = python_types.value_type(schemas.find_declaration(entry, fields), records)
+        python_type = python_types.value_type(spec.find_declaration(entry, fields), records)
         if entry.optional or entry.name in field_names:
             inputs[entry.name] = (python_type | None, None)
         else:
@@ -474,7 +451,7 @@ def declare_workflow(
                 instructions=instructions,
                 step_files=step_files,
                 workflow_files=workflow_files,
-                givers=schemas.list_typed_values(
+                givers=spec.list_typed_values(
                     workflow, records, instructions, step_files, workflow_files
                 ),
             ),
@@ -482,10 +459,10 @@ def declare_workflow(
             "manifest": workflow,
             "records": records,
             "_run_input_model": python_types.create_model(
-                f"{workflow.name}_input", inputs, python_types.ManifestInput
+                f"{workflow.name}_input", inputs, schemas.ManifestInput
             ),
-            "_runs_wait_in_line": bool(workflow.record),
-            "_max_depth": steps.MAX_HOPS,
+            "_runs_wait_in_line": "subject" in attributes,
+            "_max_depth": constants.MAX_HOPS,
             "_fingerprint": get_fingerprint(
                 [
                     workflow,

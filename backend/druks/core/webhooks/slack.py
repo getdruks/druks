@@ -39,8 +39,9 @@ from druks.notifications.exceptions import (
 )
 from druks.notifications.models import Notification
 from druks.notifications.services import (
+    check_answerer,
     get_action_request,
-    keep_answers,
+    get_open_notification,
     respond_to_notification,
 )
 from druks.secrets.models import VaultSecret
@@ -310,10 +311,21 @@ class SlackInteractivity(SlackWebhook):
         message_ts: str,
     ) -> Response:
         """Back or Next of an ``ask`` step: keep what the person typed, and show ``question``
-        in the same message. The run gets the answers at Continue."""
-        notification = await keep_answers(
-            db_session(), token, question, user_id=user, account_id=account_id, values=values
-        )
+        in the same message. The run gets the answers at Continue. Raises as an answer
+        does, and when the message has no such question."""
+        session = db_session()
+        notification, conversation, run = await get_open_notification(session, token, user_id=user)
+        # Only the questions of a run show one at a time.
+        if not run or question not in [field["name"] for field in notification.fields or []]:
+            raise InvalidChoiceError(
+                f"This message has no question {question!r}. Click a button of the message "
+                "that shows the question now."
+            )
+        # The person of the chat answers its run as the chat's account.
+        await check_answerer(session, run, conversation.account_id if conversation else account_id)
+        await notification.keep_answers(values)
+        # The edit of the message reads the answers in a session of its own.
+        await session.commit()
         await DBOS.start_workflow_async(
             replace_buttons,
             notification.id,

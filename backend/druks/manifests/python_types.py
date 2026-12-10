@@ -2,49 +2,19 @@
 
 import math
 from datetime import datetime
-from typing import Annotated, ClassVar, Literal
+from typing import Annotated, Literal
 
 import pydantic
 
 from druks.core.services import Github
 from druks.core.utils.time import ensure_utc
-from druks.workflows import InstructionOutput
 
-from . import schemas
+from . import constants, spec
+from .contracts import ManifestOutput
 
-# The length of a value of each type that gives no ``maxLength``.
-MAX_LENGTHS = {"markdown": 64_000, "text": 2_000, "repository": 140}
 # How a value of each type tells that nothing changed since the version that a run of it
 # saved when it finished. A repository changed when its head is another commit.
 IS_UNCHANGED = {"repository": Github.is_head}
-
-
-class ManifestInput(pydantic.BaseModel):
-    """The input of a workflow of a manifest file."""
-
-    model_config = pydantic.ConfigDict(serialize_by_alias=True)
-
-
-class ManifestOutput(InstructionOutput):
-    """The answer of an instruction of a manifest file, or a part of it."""
-
-    model_config = pydantic.ConfigDict(serialize_by_alias=True)
-    # The name and the title of the ``markdown`` output of an instruction, which Druks
-    # keeps as the document of each call.
-    document: ClassVar[tuple[str, str] | None] = None
-
-    def to_result(self) -> dict:
-        # DBOS keeps a step result with pickle, and pickle cannot find a class that
-        # the loader makes. The result is thus plain JSON.
-        return self.model_dump(mode="json")
-
-    def to_artifact(self) -> dict[str, str]:
-        if self.document:
-            name, title = self.document
-            content = self.model_dump()[name]
-            if content:
-                return {"kind": "markdown", "title": title, "content": content}
-        return {}
 
 
 def create_model(
@@ -64,7 +34,7 @@ def create_model(
     )
 
 
-def value_type(entry: schemas.Entry, records: dict[str, schemas.Record]):
+def value_type(entry: spec.Entry, records: dict[str, spec.Record]):
     """The type of a value of a field, an input or an output, with its choices and
     its limits. A ``many`` entry typed with a record holds rows of it, and each other
     entry typed with a record holds the key of one row."""
@@ -105,13 +75,13 @@ def value_type(entry: schemas.Entry, records: dict[str, schemas.Record]):
         # A time with no offset is UTC, so it equals the time that a row holds.
         python_type = Annotated[datetime, pydantic.AfterValidator(ensure_utc)]
     else:
-        max_length = entry.max_length or MAX_LENGTHS.get(entry.type)
+        max_length = entry.max_length or constants.MAX_LENGTHS.get(entry.type)
         python_type = Annotated[str, pydantic.Field(max_length=max_length)]
         if entry.type == "repository":
             python_type = Annotated[
                 python_type,
-                schemas.named(
-                    schemas.REPOSITORY,
+                spec.named(
+                    constants.REPOSITORY,
                     "is no repository. Give it as 'owner/name', such as 'acme/site'.",
                 ),
             ]

@@ -12,19 +12,17 @@ import os
 import signal
 import tempfile
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
-from typing import Any, Self
+from typing import Any
 
 from blinker import signal as event_signal
 from pydantic import ConfigDict, ValidationError, create_model
 from pydantic_core import to_json
-from sqlalchemy import select, update
+from sqlalchemy import update
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks import registry, signals
 from druks.durable import FatalError
-from druks.durable.engine import bound_session, step_session
+from druks.durable.engine import step_session
 from druks.exceptions import PermissionDenied
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
@@ -34,51 +32,13 @@ from druks.services.exceptions import (
     ServiceDisabledError,
     ServiceNotConnectedError,
 )
-from druks.workflows import Subject, Workflow, step
+from druks.workflows import Workflow, step
 
-from . import schemas, steps
+from . import constants, spec, steps
+from .datastructures import WatchedCard
 from .models import WatcherPosition
 
 logger = logging.getLogger(__name__)
-
-# How long the script of a watcher runs before Druks stops it, in seconds.
-TIME_LIMIT = 60
-# How much a script can print on stdout, in bytes.
-MAX_STDOUT = 1024 * 1024
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class WatchedSignIn(Subject):
-    """A sign-in that a watcher polls. Its id is the id of its vault row, and it shows
-    itself by the login of the sign-in. It has the owner ``owner_id``, the account that
-    signed in, so only that account sees a run on it (``Run.is_hidden_from``)."""
-
-    owner_id: str
-    login: str
-
-    def __str__(self) -> str:
-        return self.login
-
-    @classmethod
-    async def get_or_none(cls, id: str) -> Self | None:
-        async with bound_session() as session:
-            row = await session.get(VaultSecret, id)
-        service = (
-            registry.service_registry.get(row.audience.removeprefix("service:")) if row else None
-        )
-        return cls.from_row(service, row) if service and row.account_id else None
-
-    @classmethod
-    def from_row(cls, service: type[Service], row: VaultSecret) -> Self:
-        return cls(
-            id=row.id, owner_id=row.account_id, login=Connection(service, row).login or row.id
-        )
-
-
-class WatchedCard(Subject):
-    """The card of a service that people do not sign in to, which a watcher polls. Its
-    id is the slug of the service, because a service with no card yet has no vault row,
-    and its run must still start and fail."""
 
 
 def is_taken(name: str) -> bool:
@@ -87,48 +47,73 @@ def is_taken(name: str) -> bool:
     return any(event_signal(name).receivers_for(name))
 
 
-def declare_body(manifest: schemas.Watcher, service: type[Service]) -> dict[str, Callable]:
+def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Callable]:
     """The ``dispatch``, the body and the ``@step`` methods of the ``Workflow`` class of
     the Watcher file ``manifest``, which polls ``service``."""
     is_sign_in = service.Authentication.has_sign_in()
     failure = f"The watcher '{manifest.name}'"
 
     async def tick(self: Workflow) -> list[dict]:
-        """The sign-ins that the watcher polls, each as the fields of its
-        ``WatchedSignIn``. It starts nothing: ``dispatch`` starts each run in its body."""
+        """The sign-ins that the watcher polls, in the order of their creation, each with
+        its id, how it shows itself and its account. The watcher polls a live sign-in
+        that lists an app with a workflow that takes the event. It starts nothing:
+        ``dispatch`` starts each run in its body."""
+        takers = set()
+        for listener in registry.iter_workflows():
+            workflow = vars(listener).get("manifest")
+            is_taker = workflow and manifest.emits.name in workflow.runs.on_event
+            if is_taker and listener.subject is Connection:
+                takers.add(listener.app)
         async with step_session() as session:
-            return [
-                asdict(WatchedSignIn.from_row(service, row))
-                for row in await list_polled(session, manifest, service)
-            ]
+            rows = await VaultSecret.list_connections(session, Audience.service(service.slug))
+        return [
+            {"id": row.id, "key": str(Connection(service, row)), "account": row.account_id}
+            for row in rows
+            # The grant of the service itself belongs to nobody.
+            if row.account_id and takers & set(row.apps)
+        ]
 
     async def dispatch(cls: type[Workflow]) -> None:
         """Start one run for each sign-in that the watcher polls, as its owner, or one run
         on the card as the default account. DBOS records each start as a child of the
         tick, so a replay of the tick starts nothing again."""
-        subjects = [WatchedCard(id=service.slug)]
+        polled = [{"id": service.slug, "key": service.slug, "account": None}]
         if is_sign_in:
             # A tick has no run, so the step runs on a bare instance, which holds nothing.
             polled = await getattr(cls(), "watcher.tick")()
-            subjects = [WatchedSignIn(**sign_in) for sign_in in polled]
-        for subject in subjects:
+        for subject in polled:
             # One refused account does not stop the other starts.
             try:
-                await cls.start(subject=subject, account_id=subject.owner_id)
+                await cls._start(
+                    {},
+                    subject={"type": cls.subject.subject_type, "id": subject["id"]},
+                    subject_key=subject["key"],
+                    account_id=subject["account"],
+                )
             except PermissionDenied as error:
                 logger.info("The tick of %s did not start a run: %s", cls.kind, error)
+
+    async def get_subject(self: Workflow) -> Connection | WatchedCard:
+        """The subject of the run. ``FatalError`` when druks.toml turns its service off,
+        or when its sign-in is gone."""
+        if not registry.service_registry.get(manifest.watches):
+            raise FatalError(f"{failure} did not run: {ServiceDisabledError(manifest.watches)}")
+        subject = await self.subject
+        if not subject:
+            raise FatalError(
+                f"{failure} did not run: its sign-in is gone. Sign in to {manifest.watches} again."
+            )
+        return subject
 
     async def read(self: Workflow) -> dict:
         """The vault row of the run, its position, and the run that wrote it. No row of
         the watcher means the position null, and no run."""
-        if is_sign_in:
-            secret_id = self._subject["id"]
-        else:
+        async with step_session() as session:
+            subject = await get_subject(self)
             try:
-                secret_id = (await get_service(manifest).get()).id
+                secret_id = subject.id if is_sign_in else (await subject.service.get()).id
             except ServiceNotConnectedError as error:
                 raise FatalError(f"{failure} did not run: {error}") from error
-        async with step_session() as session:
             saved = await session.get(WatcherPosition, (manifest.name, secret_id))
         return {
             "secret_id": secret_id,
@@ -136,15 +121,22 @@ def declare_body(manifest: schemas.Watcher, service: type[Service]) -> dict[str,
             "run_id": saved.run_id if saved else None,
         }
 
-    async def run(self: Workflow, secret_id: str, position: Any) -> dict:
-        """Run the script with ``position`` and the secrets of the vault row
-        ``secret_id``, and return its answer. The secrets stay in this step."""
+    async def run(self: Workflow, position: Any) -> dict:
+        """Run the script with ``position`` and the secrets of the subject of the run,
+        and return its answer. A sign-in is the variable of the slug of its service in
+        upper case, with a token that lasts the time limit. The secrets stay in this
+        step."""
         try:
-            async with step_session() as session:
-                secrets = await get_secrets(session, manifest, secret_id, is_sign_in=is_sign_in)
+            async with step_session():
+                subject = await get_subject(self)
+                if is_sign_in:
+                    token = await subject.get_access_token(min_ttl_seconds=constants.TIME_LIMIT)
+                    secrets = {service.slug.upper(): token}
+                else:
+                    secrets = await subject.get_secrets()
         except (ServiceNotConnectedError, OauthRefreshError) as error:
             raise FatalError(f"{failure} did not run: {error}") from error
-        command = [steps.COMMANDS[manifest.shell or "bash"], "-c", manifest.run]
+        command = [constants.COMMANDS[manifest.shell or "bash"], "-c", manifest.run]
         stdout = await run_script(
             command,
             to_json({"position": position}),
@@ -187,7 +179,7 @@ def declare_body(manifest: schemas.Watcher, service: type[Service]) -> dict[str,
         run, and a replay starts none again. A subscriber that fails then fails the run
         with the position moved, and a retry of the run publishes the events again."""
         read = await getattr(self, "watcher.read")()
-        answer = await getattr(self, "watcher.run")(read["secret_id"], read["position"])
+        answer = await getattr(self, "watcher.run")(read["position"])
         if not await getattr(self, "watcher.save")(read, answer):
             logger.info(
                 "%s: another run wrote the position of %s since this run read it, so "
@@ -212,57 +204,6 @@ def declare_body(manifest: schemas.Watcher, service: type[Service]) -> dict[str,
         "dispatch": classmethod(dispatch),
         "run_multistep": run_multistep,
     }
-
-
-def get_service(manifest: schemas.Watcher) -> type[Service]:
-    """The service that ``manifest`` watches. ``ServiceDisabledError`` when druks.toml
-    turns it off."""
-    service = registry.service_registry.get(manifest.watches)
-    if not service:
-        raise ServiceDisabledError(manifest.watches)
-    return service
-
-
-async def list_polled(
-    session: AsyncSession, manifest: schemas.Watcher, service: type[Service]
-) -> list[VaultSecret]:
-    """The live sign-ins of ``service`` that the watcher ``manifest`` polls, in the order
-    of their creation: each one that a row holds as the key of a record whose workflow
-    takes the event in ``onEvent``."""
-    rows = [
-        row
-        for row in await VaultSecret.list_connections(session, Audience.service(service.slug))
-        # The grant of the service itself belongs to nobody.
-        if row.account_id
-    ]
-    held = set()
-    for listener in registry.iter_workflows():
-        workflow = vars(listener).get("manifest")
-        if workflow and workflow.record and manifest.emits.name in workflow.runs.on_event:
-            key = next(field for field in listener.records[workflow.record].fields if field.key)
-            if key.type == service.slug:
-                held |= set(await session.scalars(select(listener.subject.__table__.c[key.name])))
-    return [row for row in rows if row.id in held]
-
-
-async def get_secrets(
-    session: AsyncSession, manifest: schemas.Watcher, secret_id: str, *, is_sign_in: bool
-) -> dict:
-    """The variables of the secrets of the vault row ``secret_id``. A sign-in is the slug
-    of the service in upper case, with a token that lasts the time limit. A card is each
-    secret field and each fact as ``<SLUG>_<FIELD>``, as a step gets them."""
-    service = get_service(manifest)
-    if is_sign_in:
-        row = await session.get(VaultSecret, secret_id)
-        token = await Connection(service, row).get_access_token(min_ttl_seconds=TIME_LIMIT)
-        return {service.slug.upper(): token}
-    card = await service.get()
-    values = {}
-    for field in vars(service.fields).values():
-        value = (card.secrets if field.is_secret else card.identity).get(field.name)
-        if value:
-            values[field.secret_name.upper()] = value
-    return values
 
 
 async def run_script(
@@ -294,22 +235,22 @@ async def run_script(
             stdout = b""
             while chunk := await process.stdout.read(64 * 1024):
                 stdout += chunk
-                if len(stdout) > MAX_STDOUT:
+                if len(stdout) > constants.MAX_STDOUT:
                     raise FatalError(
-                        f"{failure} printed more than {MAX_STDOUT} bytes. Print one JSON "
+                        f"{failure} printed more than {constants.MAX_STDOUT} bytes. Print one JSON "
                         "object with the keys position and events, and fewer items."
                     )
             return stdout
 
         try:
-            async with asyncio.timeout(TIME_LIMIT):
+            async with asyncio.timeout(constants.TIME_LIMIT):
                 _, stdout, stderr = await asyncio.gather(
                     feed(), read_stdout(), process.stderr.read()
                 )
                 code = await process.wait()
         except TimeoutError as error:
             raise FatalError(
-                f"{failure} ran longer than {TIME_LIMIT} seconds, so Druks stopped it."
+                f"{failure} ran longer than {constants.TIME_LIMIT} seconds, so Druks stopped it."
             ) from error
         finally:
             # ast-grep-ignore: rule-2 -- None means that the process still runs.
@@ -318,7 +259,7 @@ async def run_script(
                     os.killpg(process.pid, signal.SIGKILL)
                 await process.wait()
     if code:
-        end = stderr.decode(errors="replace")[-steps.STDERR_END :]
+        end = stderr.decode(errors="replace")[-constants.STDERR_END :]
         raise FatalError(
             f"{failure} exited with the code {code}."
             + (f" The end of its stderr:\n{end}" if end else "")
@@ -326,7 +267,7 @@ async def run_script(
     return stdout
 
 
-def read_answer(stdout: bytes, manifest: schemas.Watcher, *, failure: str) -> dict:
+def read_answer(stdout: bytes, manifest: spec.Watcher, *, failure: str) -> dict:
     """The answer of the script of ``manifest``: one JSON object with the keys
     ``position`` and ``events``, where each event is an object of fields that ``emits``
     names. Raise ``FatalError`` that starts with ``failure`` and gives the reasons."""

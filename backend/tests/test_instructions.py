@@ -45,6 +45,7 @@ from druks.sandbox.datastructures import McpServer, SandboxSecret
 from druks.sandbox.exceptions import SandboxDownloadError
 from druks.sandbox.host import Host
 from druks.sandbox.models import SandboxIdentity, SecretRef
+from druks.schemas import InstructionOutput
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
@@ -60,11 +61,11 @@ from pydantic import BaseModel, SecretStr
 from sqlalchemy import select
 
 
-class DummyOutput(workflows.InstructionOutput):
+class DummyOutput(InstructionOutput):
     ok: bool
 
 
-class FileOutput(workflows.InstructionOutput):
+class FileOutput(InstructionOutput):
     image: File
 
 

@@ -62,6 +62,7 @@ from druks.schedules.exceptions import ScheduleSkipped
 from druks.schedules.models import Schedule
 from druks.schedules.routes import router as schedules_router
 from druks.schedules.service import apply_schedule, run_schedule
+from druks.schemas import InstructionOutput
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import IdentityStatus, SecretKind
 from druks.secrets.models import VaultSecret
@@ -75,7 +76,6 @@ from druks.workflows import (
     GATE_TTL_SECONDS,
     Gate,
     Instruction,
-    InstructionOutput,
     OperatorReply,
     Subject,
     Workflow,

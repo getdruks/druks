@@ -414,6 +414,12 @@ export const api = {
   disconnectService: (slug: string) =>
     deleteRequest(`/api/services/${encodeURIComponent(slug)}`),
   listConnections: () => getJSON<Connection[]>('/api/oauth/connections'),
+  setConnectionApps: (connectionId: string, apps: string[]) =>
+    postJSON<Connection>(
+      `/api/oauth/connections/${encodeURIComponent(connectionId)}/apps`,
+      { apps },
+      'PUT',
+    ),
   disconnectConnection: (connectionId: string) =>
     deleteRequest(`/api/oauth/connections/${encodeURIComponent(connectionId)}`),
   // The automations that tagged the Slack bot in a room.

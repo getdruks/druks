@@ -143,6 +143,7 @@ from druks.sandbox.exceptions import HostGone
 from druks.sandbox.models import SandboxIdentity, SecretRef
 from druks.sandbox.rigs import AgentRig
 from druks.sandbox.templates import get_template_id
+from druks.schemas import InstructionOutput
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
 from druks.services.exceptions import ServiceNotConnectedError
@@ -168,7 +169,6 @@ __all__ = [
     "Gate",
     "GateTimeout",
     "Instruction",
-    "InstructionOutput",
     "Journal",
     "OperatorReply",
     "RunResponse",
@@ -2156,38 +2156,6 @@ def _register_entry(cls: type[Workflow]) -> None:
     if cls.every:
         fire = _dispatch_instance if getattr(cls, "dispatch", None) else _run_scheduled_instance
         register_schedule(cls, partial(fire, cls))
-
-
-class InstructionOutput(BaseModel):
-    """Base for an instruction's structured output contract: the model that an
-    ``Instruction`` declares as its ``contract``. On a Codex model, the harness sends the
-    schema of the model to OpenAI's strict structured-output validator. That validator
-    requires every object node to set ``additionalProperties: false``. It also requires
-    each node to list every property in ``required``.
-
-    ``extra="forbid"`` gives the first. A model that declares every field without a
-    default gives the second. Its optional fields are then required but nullable, as
-    ``X | None``. A field with a default fails with a 400 at runtime."""
-
-    model_config = pydantic.ConfigDict(extra="forbid")
-
-    def to_result(self):
-        """What the caller receives from an agent call: by default, the validated output
-        itself. Override it to map the strict output to a looser domain type. That type
-        keeps the output contract out of durable records. The call applies it. No caller
-        calls it."""
-        return self
-
-    def to_artifact(self) -> dict[str, str]:
-        """The output of the call that Druks shows, as ``{kind, title, content}``. Druks
-        saves it after the call. It is empty unless the contract makes a document to
-        review."""
-        return {}
-
-    def to_event(self) -> dict[str, str]:
-        """Return a topic and an optional summary to record with the saved artifact. An
-        empty dict records nothing."""
-        return {}
 
 
 @dataclass(frozen=True)

@@ -330,8 +330,8 @@ class Github(GithubApp):
     def get_user_git_author(connection: Connection) -> tuple[str, str]:
         """Name and email that credit the GitHub user of a sign-in. GitHub links the
         ``<id>+<login>@users.noreply.github.com`` address to that user."""
-        login = connection.identity["login"]
-        return login, f"{connection.identity['subject']}+{login}@users.noreply.github.com"
+        login = connection.row.identity["login"]
+        return login, f"{connection.row.identity['subject']}+{login}@users.noreply.github.com"
 
     # What the created App is: the single operator identity documented in
     # docs/configuration.md — keep the two in step.

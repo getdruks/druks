@@ -18,10 +18,11 @@ from druks.db import db_session
 from druks.durable import Run
 from druks.exceptions import ObjectNotFound
 
-from . import actions, python_types, schemas
+from . import actions, python_types, spec
+from .datastructures import BodyEntry
 
 
-async def get_home_page(app: type[App], manifest: schemas.App) -> ui.Page:
+async def get_home_page(app: type[App], manifest: spec.App) -> ui.Page:
     """The home page of the App file of ``app``. It has one live table for each record
     that a workflow of the file works on, in the order of the file, and under it the
     form that adds a row, as ``get_add_blocks`` says. The ``columns`` of the record give
@@ -35,7 +36,7 @@ async def get_home_page(app: type[App], manifest: schemas.App) -> ui.Page:
         if record.name not in subjects:
             continue
         model = getattr(module, record.name)
-        label = schemas.make_label(record.name)
+        label = spec.make_label(record.name)
         columns = list_columns(record, subjects)
         rows = await model.list_for_account(account_id)
         blocks = [await get_table(module, record, records, subjects, columns, rows)]
@@ -116,7 +117,7 @@ async def get_workflow_cards(module, workflows: dict, records: dict) -> tuple[li
     cards = []
     signs_in = {}
     for kind, workflow in workflows.items():
-        name = schemas.make_label(workflow.name)
+        name = spec.make_label(workflow.name)
         run = latest.get(kind)
         if run:
             facts = [
@@ -149,7 +150,7 @@ async def get_workflow_cards(module, workflows: dict, records: dict) -> tuple[li
 
 
 async def get_add_blocks(
-    app: type[App], module, record: schemas.Record, manifest: schemas.App, records: dict
+    app: type[App], module, record: spec.Record, manifest: spec.App, records: dict
 ) -> list:
     """The form that adds a row of ``record``, with a field for each value of the body
     of its add, as ``get_form_field`` says, and under it a link that connects a sign-in
@@ -167,7 +168,7 @@ async def get_add_blocks(
         for entry in entries
         if entry.declaration.type in services
     }
-    label = schemas.make_label(record.name)
+    label = spec.make_label(record.name)
     form = ui.Form(
         title=f"Add {label}",
         fields=[await get_form_field(module, entry, records, services) for entry in entries],
@@ -180,9 +181,7 @@ async def get_add_blocks(
     return [form, *links]
 
 
-async def get_form_field(
-    module, entry: actions.BodyEntry, records: dict, services: dict
-) -> ui.Field:
+async def get_form_field(module, entry: BodyEntry, records: dict, services: dict) -> ui.Field:
     """The field of a form for ``entry``, a value of the body of an add, an edit or a
     start, which starts with the ``default`` of the entry. A link to a row is a select of
     the keys of the rows of its record, a sign-in is a select of the sign-ins of the
@@ -235,7 +234,7 @@ async def get_form_field(
 
 
 async def get_rows_field(
-    module, entry: actions.BodyEntry, records: dict, services: dict, shared: dict
+    module, entry: BodyEntry, records: dict, services: dict, shared: dict
 ) -> ui.RowsField:
     """A table of rows for ``entry``, a value with ``fields``, with a column for each of
     its fields, made as ``get_form_field`` makes a field, which starts empty. A value
@@ -245,9 +244,7 @@ async def get_rows_field(
     columns = [
         await get_form_field(
             module,
-            actions.BodyEntry(
-                field.name, field, field.get_label(), field.help, field.is_required, None
-            ),
+            BodyEntry(field.name, field, field.get_label(), field.help, field.is_required, None),
             records,
             services,
         )
@@ -263,7 +260,7 @@ async def get_rows_field(
     )
 
 
-def holds_rows_in_a_row(entries: list[actions.BodyEntry]) -> bool:
+def holds_rows_in_a_row(entries: list[BodyEntry]) -> bool:
     """Whether a value of ``entries`` holds a field with ``fields`` of its own. A form
     cannot give rows inside a row."""
     return any(field.fields for entry in entries for field in entry.declaration.fields)
@@ -287,7 +284,7 @@ async def get_sign_in_field(service, shared: dict, value: str) -> ui.SelectField
     return ui.SelectField(**shared, options=options, value=value)
 
 
-def list_columns(record: schemas.Record, subjects: set) -> list[str]:
+def list_columns(record: spec.Record, subjects: set) -> list[str]:
     """The columns of the list of ``record``, by name: its ``columns``, or else its key,
     each other field that a list cell can show, in the order of the file, and
     ``status``. A markdown field has no cell, because a list cell holds one line. A
@@ -310,7 +307,7 @@ def list_columns(record: schemas.Record, subjects: set) -> list[str]:
 
 async def get_table(
     module,
-    record: schemas.Record,
+    record: spec.Record,
     records: dict,
     subjects: set,
     columns: list[str],
@@ -322,7 +319,7 @@ async def get_table(
     model = getattr(module, record.name)
     fields = {field.name: field for field in record.fields}
     lookups = await get_lookups(module, record, records, subjects, columns, rows)
-    label = schemas.make_label(record.name)
+    label = spec.make_label(record.name)
     titles = {"status": "Status", "key": label}
     return ui.Table(
         title=title,
@@ -339,7 +336,7 @@ async def get_table(
 
 
 async def get_lookups(
-    module, record: schemas.Record, records: dict, subjects: set, columns: list[str], rows: list
+    module, record: spec.Record, records: dict, subjects: set, columns: list[str], rows: list
 ) -> dict[str, dict]:
     """For each column of ``rows`` that is typed with a record, what each of its cells
     shows, by the id of a row. A link holds the id of the linked row, so its cells show
@@ -375,7 +372,7 @@ async def get_lookups(
 
 def get_cells(
     model,
-    record: schemas.Record,
+    record: spec.Record,
     records: dict,
     subjects: set,
     columns: list[str],
@@ -428,7 +425,7 @@ def get_link_cell(lookup: dict, row_id: int | None) -> ui.TextValue:
     return ui.TextValue(key, link=ui.Link(subject=linked))
 
 
-def get_value_cell(field: schemas.Field, value):
+def get_value_cell(field: spec.Field, value):
     """The cell of a field that holds its own value."""
     # False and 0 are values.
     # ast-grep-ignore: rule-2
@@ -452,7 +449,7 @@ def read_value(model, name: str, row):
     return getattr(row, inspect(model).get_property_by_column(model.__table__.c[name]).key)
 
 
-def discover(app: type[App], manifest: schemas.App) -> list[ModuleType]:
+def discover(app: type[App], manifest: spec.App) -> list[ModuleType]:
     """Import the modules of the package of ``app``, as ``App.discover`` does, then
     declare the page of a row, as ``get_record_page`` says, for each record that a
     workflow of the file works on. A page of the package that names the record as its
@@ -475,14 +472,14 @@ def discover(app: type[App], manifest: schemas.App) -> list[ModuleType]:
         read_row.__module__ = app.package
         ui.page(
             f"/{model.subject_type}/{{row_id}}",
-            label=schemas.make_label(record.name),
+            label=spec.make_label(record.name),
             subject=model,
         )(read_row)
     return modules
 
 
 async def get_record_page(
-    app: type[App], manifest: schemas.App, record: schemas.Record, row_id: int
+    app: type[App], manifest: spec.App, record: spec.Record, row_id: int
 ) -> ui.Page:
     """The page of the row ``row_id`` of ``record``, for the caller. A row with a sign-in
     of another person is a row that does not exist. One section follows the row: where
@@ -499,7 +496,7 @@ async def get_record_page(
         raise ObjectNotFound(record.name, {"id": row_id})
     records = {each.name: each for each in manifest.records}
     subjects = {workflow.record for workflow in manifest.workflows}
-    label = schemas.make_label(record.name)
+    label = spec.make_label(record.name)
     subject = ui.Follows(subject_type=model.subject_type, subject_id=str(row.id))
     shown = [
         field.name
@@ -537,7 +534,7 @@ async def get_record_page(
 
 
 async def get_listed_table(
-    module, record: schemas.Record, field: schemas.Field, records: dict, subjects: set, row
+    module, record: spec.Record, field: spec.Field, records: dict, subjects: set, row
 ) -> ui.Table:
     """The table of the rows that the ``many`` field ``field`` of ``row`` lists, by id,
     in the columns of their record. The check refuses a field typed with a record whose
@@ -557,7 +554,7 @@ async def get_listed_table(
     )
 
 
-async def get_runs_table(app: type[App], manifest: schemas.App, model, row) -> ui.Table:
+async def get_runs_table(app: type[App], manifest: spec.App, model, row) -> ui.Table:
     """The latest ten runs of the workflows of the file on ``row``, newest first. Each
     opens its own page, which shows the whole run."""
     workflows = {f"{app.name}.{workflow.name}": workflow for workflow in manifest.workflows}
@@ -571,7 +568,7 @@ async def get_runs_table(app: type[App], manifest: schemas.App, model, row) -> u
             ui.TableRow(
                 [
                     ui.TextValue(
-                        schemas.make_label(workflows[run.kind].name),
+                        spec.make_label(workflows[run.kind].name),
                         link=ui.Link(url=f"/runs/{run.id}"),
                     ),
                     ui.TextValue(run.state),
@@ -584,9 +581,7 @@ async def get_runs_table(app: type[App], manifest: schemas.App, model, row) -> u
     )
 
 
-async def get_edit_blocks(
-    module, record: schemas.Record, records: dict, lookups: dict, row
-) -> list:
+async def get_edit_blocks(module, record: spec.Record, records: dict, lookups: dict, row) -> list:
     """The form that edits ``row``, with a field for each value of the body of the edit
     that starts with the value of the row, as ``get_form_field`` says. A link starts
     with the key of the linked row, found in ``lookups`` by its id, and a sign-in with
@@ -606,7 +601,7 @@ async def get_edit_blocks(
             value = lookups[entry.name][value][0] if value in lookups[entry.name] else ""
         starting = dataclasses.replace(entry, default=pydantic_core.to_jsonable_python(value))
         fields.append(await get_form_field(module, starting, records, services))
-    label = schemas.make_label(record.name)
+    label = spec.make_label(record.name)
     return [
         ui.Form(
             title=f"Edit {label}",
@@ -621,7 +616,7 @@ async def get_edit_blocks(
 
 
 async def get_start_blocks(
-    app: type[App], module, record: schemas.Record, manifest: schemas.App, records: dict, row
+    app: type[App], module, record: spec.Record, manifest: spec.App, records: dict, row
 ) -> list:
     """A form for each workflow of ``record`` that runs ``onDemand``, which starts it on
     ``row``, with a field for each input, as ``get_form_field`` says, and a link that
@@ -647,7 +642,7 @@ async def get_start_blocks(
             if entry.declaration.type in services:
                 signs_in[entry.declaration.type] = services[entry.declaration.type]
             fields.append(await get_form_field(module, entry, records, services))
-        name = schemas.make_label(workflow.name)
+        name = spec.make_label(workflow.name)
         blocks.append(
             ui.Form(
                 title=name,

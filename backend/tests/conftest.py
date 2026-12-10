@@ -32,6 +32,7 @@ from druks.registry import (
     workflow_registry,
 )
 from druks.sandbox.datastructures import AgentResult
+from druks.schemas import InstructionOutput
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
@@ -84,7 +85,7 @@ _MANAGER_JWKS = {
 }
 
 
-class ConfigOutput(workflows.InstructionOutput):
+class ConfigOutput(InstructionOutput):
     ok: bool
 
 
