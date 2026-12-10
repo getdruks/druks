@@ -1,6 +1,7 @@
 import logging
 import time
 from collections.abc import Sequence
+from contextlib import suppress
 
 from pydantic import BaseModel, Field
 
@@ -19,6 +20,7 @@ from druks.contrib.software_factory.models import ProjectRepo, WorkItem
 from druks.contrib.software_factory.ticketing.enums import TicketStatus
 from druks.core.services import Github
 from druks.db import db_session
+from druks.exceptions import NoMachineFitsError
 from druks.mcp.inbound import get_druks_mcp_server
 from druks.sandbox import Sandbox, SandboxMcpServer, SandboxSecret
 from druks.sandbox.layout import get_related_root, get_work_root
@@ -771,7 +773,9 @@ class Profile(Workflow):
             sandbox = {"setup": rig.setup, "script": script, "env": dict(rig.env)}
             if rig.size:
                 sandbox |= {"cpu": rig.size.cpu, "memory_gb": rig.size.memory_gb}
-            await Sandbox(**sandbox).build(label=f"{repo}:{rig.setup}")
+            # The doctor names a rig that no machine fits, and the rig tool refuses it.
+            with suppress(NoMachineFitsError):
+                await Sandbox(**sandbox).build(label=f"{repo}:{rig.setup}", box=f"{self.app}.rig")
             effective["rig"] = sandbox
         await project_repo.set_profile(baseline=baseline, effective=effective)
 

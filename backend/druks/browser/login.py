@@ -41,7 +41,9 @@ class LoginWindow:
         settings = get_settings()
         try:
             # A web request is not a run, so it does not wait for a template build.
-            template = await get_template_id(BrowserSession.sandbox, wait=False)
+            template = await get_template_id(
+                BrowserSession.sandbox, provider=BrowserSession.sandbox.provider, wait=False
+            )
             browser = await sandbox_client.provision(
                 machine=Machine(provider=BrowserSession.sandbox.provider), template=template
             )

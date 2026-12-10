@@ -203,7 +203,7 @@ class BrowserSession:
             if settings.browser.proxy_scope == "all":
                 env["TZ"] = settings.browser.timezone
                 env["DRUKS_BROWSER_PROXY"] = settings.browser.proxy.get_secret_value()
-            template = await get_template_id(self.sandbox)
+            template = await get_template_id(self.sandbox, provider=self.sandbox.provider)
             async with sandbox_client.ephemeral(
                 machine=Machine(provider=self.sandbox.provider), template=template
             ) as browser:

@@ -11,7 +11,7 @@ from druks.contrib.software_factory.policy import RepoPolicy, Rig, Size, Verific
 from druks.contrib.software_factory.workflows import BuildWorkspace, Profile
 from druks.db import db_session
 from druks.durable.engine import configure_engine
-from druks.sandbox import Sandbox
+from druks.sandbox import Sandbox, datastructures
 from druks.services.exceptions import ServiceNotConnectedError
 from druks.skills.datastructures import InstalledSkill
 from druks.skills.models import SkillCollection
@@ -268,8 +268,8 @@ async def test_a_profile_builds_the_image_of_the_rig(druks_db, monkeypatch, has_
     async def _fetch_file(*, repo: str, path: str):
         return scripts.get(path)
 
-    async def _build(sandbox, *, label: str):
-        built.append((sandbox.script, label))
+    async def _build(sandbox, *, label: str, box: str):
+        built.append((sandbox.script, label, box))
         return SimpleNamespace(id="template-1")
 
     monkeypatch.setattr(RepoPolicy, "resolve", staticmethod(_policy))
@@ -279,7 +279,9 @@ async def test_a_profile_builds_the_image_of_the_rig(druks_db, monkeypatch, has_
     if has_setup_script:
         await Profile().run(repo_id=repo.id, refresh_only=True)
         await db_session().refresh(repo)
-        assert built == [("apt-get install -y redis", f"acme/widget:{folder}/setup.sh")]
+        assert built == [
+            ("apt-get install -y redis", f"acme/widget:{folder}/setup.sh", "software_factory.rig")
+        ]
         assert await BuildWorkspace.get_rig(SimpleNamespace(repo=repo.full_name)) == Sandbox(
             setup=f"{folder}/setup.sh",
             script="apt-get install -y redis",
@@ -290,6 +292,34 @@ async def test_a_profile_builds_the_image_of_the_rig(druks_db, monkeypatch, has_
         with pytest.raises(AppConfigError, match="setup.sh"):
             await Profile().run(repo_id=repo.id, refresh_only=True)
         assert not built
+
+
+async def test_a_rig_that_no_machine_fits_does_not_fail_the_profile(
+    druks_db, monkeypatch, tmp_path
+):
+    repo = await _seed_repo()
+    baseline = _profiled()["baseline"]
+    await repo.set_profile(baseline=baseline, effective=baseline)
+    settings = make_settings(
+        tmp_path, sandbox={"machines": {"standard": {"provider": "exe"}}, "machine": "standard"}
+    )
+
+    async def _policy(repo):
+        return RepoPolicy(
+            rig=Rig(setup=".druks/software_factory/setup.sh", size=Size(cpu=8, memory_gb=16))
+        )
+
+    async def _fetch_file(*, repo: str, path: str):
+        return "apt-get install -y redis"
+
+    monkeypatch.setattr(RepoPolicy, "resolve", staticmethod(_policy))
+    monkeypatch.setattr(workflows, "fetch_file", _fetch_file)
+    monkeypatch.setattr(datastructures, "get_settings", lambda: settings)
+
+    await Profile().run(repo_id=repo.id, refresh_only=True)
+
+    await db_session().refresh(repo)
+    assert repo.effective_profile["rig"]["cpu"] == 8
 
 
 async def test_the_doctor_names_each_repo_whose_rig_no_machine_fits(

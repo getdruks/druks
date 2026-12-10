@@ -338,7 +338,7 @@ async def test_the_chat_box_runs_on_its_machine(druks_db, conversation, monkeypa
         sandbox={
             "machines": {
                 "standard": {"provider": "exe"},
-                "big": {"provider": "exe", "cpu": 8, "memory_gb": 16},
+                "big": {"provider": "docker", "cpu": 8, "memory_gb": 16},
             },
             "machine": "standard",
             "pins": {"chat": "big"},
@@ -346,8 +346,16 @@ async def test_the_chat_box_runs_on_its_machine(druks_db, conversation, monkeypa
     )
     monkeypatch.setattr(service, "get_settings", lambda: settings)
     provision = AsyncMock(return_value=SimpleNamespace(id="sandbox-1", aclose=AsyncMock()))
+    sandboxes = []
+
+    async def get_template_id(sandbox, *, provider):
+        # A template build can take minutes, so the session holds no connection.
+        assert not druks_db.in_transaction()
+        sandboxes.append((sandbox, provider))
+        return "chat-template"
+
     monkeypatch.setattr(service, "sandbox_client", SimpleNamespace(provision=provision))
-    monkeypatch.setattr(service, "get_template_id", AsyncMock(return_value="chat-template"))
+    monkeypatch.setattr(service, "get_template_id", get_template_id)
     monkeypatch.setattr(Bridge, "start", AsyncMock())
 
     await service.get_sandbox(
@@ -360,6 +368,7 @@ async def test_the_chat_box_runs_on_its_machine(druks_db, conversation, monkeypa
     )
 
     assert provision.await_args.kwargs["machine"] == settings.sandbox.machines["big"]
+    assert sandboxes == [(Bridge.sandbox, "docker")]
 
 
 async def test_conversations_share_the_account_sandbox_until_its_secrets_change(

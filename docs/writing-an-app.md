@@ -246,9 +246,10 @@ template. App authors do not name provider images.
 A script that is not a file beside a module, such as one that a repository
 holds, goes in `script`: `Sandbox(setup=".druks/night_watch/setup.sh",
 script=text)`. `setup` then names where the script came from.
-`await sandbox.build(label=...)` returns the template. The run waits in the
-sandbox-building phase while Drukbox builds it. A build that fails raises
-`TemplateUnavailable`.
+`await sandbox.build(label=..., box="night_watch.rig")` returns the template on
+the provider of that box's [machine](configuration.md#machines). The run waits in
+the sandbox-building phase while Drukbox builds it. A build that fails raises
+`TemplateUnavailable`. A size that no machine fits raises `NoMachineFitsError`.
 
 `env` sets variables when the box boots, as in `Sandbox(setup="sandboxes/build.sh",
 env={"NODE_ENV": "test"})`. Its values are not secrets. The agent's box has the same size
@@ -3133,7 +3134,7 @@ Import from concern namespaces, not from `druks.durable` or internal modules:
 | `druks.workspaces` | `Workspace`, `RepoWorkspace` |
 | `druks.db` | `Model`, `StoredSubject`, `atomic`, `db_session` |
 | `druks.db.fields` | `EncryptedJsonField`, `EncryptedTextField`, `Secret`, `SecretsMapping` |
-| `druks.exceptions` | `DruksError`, `ObjectNotFound` |
+| `druks.exceptions` | `DruksError`, `NoMachineFitsError`, `ObjectNotFound` |
 | `druks.schemas` | `Schema` |
 | `druks.ui` | `Action`, `Block`, `Callout`, `Card`, `Cards`, `Chart`, `ChartSeries`, `CheckboxField`, `Columns`, `ControlsValue`, `Divider`, `EmptyState`, `Fact`, `Facts`, `Field`, `FileSummary`, `Files`, `Follows`, `Form`, `GateControls`, `Image`, `ImageGallery`, `Link`, `List`, `Markdown`, `Metric`, `Metrics`, `MultiSelectField`, `MultiUploadField`, `NumberField`, `NumberValue`, `Option`, `Page`, `Progress`, `ProgressStep`, `Quote`, `RadioField`, `Section`, `SecretField`, `SelectField`, `Stack`, `StatusValue`, `SubjectStatus`, `Table`, `TableColumn`, `TableRow`, `Text`, `TextAreaField`, `TextField`, `TextValue`, `TimeValue`, `Timeline`, `TimelineItem`, `UploadField`, `Value`, `page` |
 | `druks.signals` | `subscribe` |

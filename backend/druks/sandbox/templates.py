@@ -7,6 +7,7 @@ from drukbox_sdk import SandboxTemplate
 from druks.durable.activity import set_run_phase
 from druks.exceptions import ObjectNotFound
 from druks.registry import iter_apps
+from druks.settings import get_settings
 
 from .client import sandbox_client
 from .datastructures import Sandbox
@@ -28,77 +29,92 @@ def get_declared_sandboxes(*, extra: tuple[Sandbox, ...] = ()) -> dict[str, Sand
 async def prepare_sandbox_templates(
     *, extra: tuple[Sandbox, ...] = (), labels: Sequence[str] = ()
 ) -> None:
-    """Build the declared templates that ``labels`` names, or all of them."""
+    """Build the declared templates that ``labels`` names, or all of them. Each builds on
+    every provider of the installation's machines, or on the sandbox's own provider."""
     declared = {
         f"{sandbox.module}:{sandbox.setup}": sandbox
         for sandbox in get_declared_sandboxes(extra=extra).values()
     }
     if unknown := set(labels) - declared.keys():
         raise ObjectNotFound("sandbox", {"label": ", ".join(sorted(unknown))})
+    machines = get_settings().sandbox.machines.values()
+    # With no machines, Druks names no provider, and Drukbox builds on its default one.
+    providers = list(dict.fromkeys(machine.provider for machine in machines)) or [""]
     for label in labels or declared:
         sandbox = declared[label]
-        template = await sandbox_client.create_template(
-            setup_script=sandbox.read_setup_script().decode("utf-8"),
-            provider=sandbox.provider,
-            base_image=sandbox.get_base_image() or None,
-            label=label,
-        )
-        if template.status == "available":
-            print(f"{label}: already built")
-            continue
-        print(f"{label}: building on {template.base_image}")
-        started = time.monotonic()
-        template = await wait_for_build(sandbox, template)
-        if template.status != "available":
-            raise TemplateUnavailable(
-                f"sandbox template {label} failed to build: {template.last_error}"
+        for provider in [sandbox.provider] if sandbox.provider else providers:
+            template = await sandbox_client.create_template(
+                setup_script=sandbox.read_setup_script().decode("utf-8"),
+                provider=provider,
+                base_image=sandbox.get_base_image(provider) or None,
+                label=label,
             )
-        print(f"{label}: available after {time.monotonic() - started:.0f}s")
+            name = f"{label} on {template.provider}"
+            if template.status == "available":
+                print(f"{name}: already built")
+                continue
+            print(f"{name}: building on {template.base_image}")
+            started = time.monotonic()
+            template = await wait_for_build(sandbox, template, provider=provider)
+            if template.status != "available":
+                raise TemplateUnavailable(
+                    f"sandbox template {name} failed to build: {template.last_error}"
+                )
+            print(f"{name}: available after {time.monotonic() - started:.0f}s")
 
 
-async def wait_for_build(sandbox: Sandbox, template: SandboxTemplate) -> SandboxTemplate:
-    base_image = sandbox.get_base_image()
+async def wait_for_build(
+    sandbox: Sandbox, template: SandboxTemplate, *, provider: str
+) -> SandboxTemplate:
+    base_image = sandbox.get_base_image(provider)
     while template.status == "building":
         await asyncio.sleep(_TEMPLATE_POLL_SECONDS)
         template = await sandbox_client.get_template(
-            provider=sandbox.provider,
+            provider=provider,
             base_image=base_image,
             setup_script_hash=sandbox.setup_script_hash,
         )
     return template
 
 
-async def build_template(sandbox: Sandbox, *, label: str) -> SandboxTemplate:
-    """The available template of the sandbox's script, built now when drukbox has none."""
+async def build_template(sandbox: Sandbox, *, label: str, provider: str) -> SandboxTemplate:
+    """The available template of the sandbox's script on the provider, built now when
+    drukbox has none."""
     template = await sandbox_client.create_template(
         setup_script=sandbox.read_setup_script().decode("utf-8"),
-        provider=sandbox.provider,
-        base_image=sandbox.get_base_image() or None,
+        provider=provider,
+        base_image=sandbox.get_base_image(provider) or None,
         label=label,
     )
     if template.status == "building":
         await set_run_phase("sandbox_building")
-        template = await wait_for_build(sandbox, template)
+        template = await wait_for_build(sandbox, template, provider=provider)
     if template.status == "available":
         return template
     raise TemplateUnavailable(f"sandbox template {label} failed to build: {template.last_error}")
 
 
-async def get_template_id(sandbox: Sandbox, *, wait: bool = True) -> str:
+async def get_template_id(sandbox: Sandbox, *, provider: str, wait: bool = True) -> str:
+    """The id of the sandbox's available template on the provider of the box's machine.
+    A box that waits gets a template that does not exist yet built on first use."""
     setup_script_hash = sandbox.setup_script_hash
-    base_image = sandbox.get_base_image()
     try:
         template = await sandbox_client.get_template(
-            provider=sandbox.provider, base_image=base_image, setup_script_hash=setup_script_hash
+            provider=provider,
+            base_image=sandbox.get_base_image(provider),
+            setup_script_hash=setup_script_hash,
         )
     except TemplateNotFound as error:
+        if wait:
+            label = f"{sandbox.module}:{sandbox.setup}"
+            return (await build_template(sandbox, label=label, provider=provider)).id
         raise TemplateUnavailable(
             f"sandbox template {setup_script_hash} is missing. Run `druks sandboxes build`."
         ) from error
 
     if template.status == "building" and wait:
         await set_run_phase("sandbox_building")
-        template = await wait_for_build(sandbox, template)
+        template = await wait_for_build(sandbox, template, provider=provider)
 
     if template.status == "available":
         return template.id

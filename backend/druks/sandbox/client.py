@@ -196,10 +196,14 @@ class Client:
         try:
             return await api.create_template(
                 setup_script=setup_script,
-                provider=provider or get_settings().sandbox.default_machine.provider or None,
+                provider=provider or None,
                 base_image=base_image,
                 label=label,
             )
+        except (SandboxProvisioningError, SandboxUnavailableError) as error:
+            raise HarnessSandboxProvisioningError(
+                f"sandbox template build failed to start: {error}"
+            ) from error
         finally:
             await api.aclose()
 
@@ -217,6 +221,10 @@ class Client:
                     and (not base_image or template.base_image == base_image)
                 ):
                     return template
+        except (SandboxProvisioningError, SandboxUnavailableError) as error:
+            raise HarnessSandboxProvisioningError(
+                f"sandbox template lookup failed: {error}"
+            ) from error
         finally:
             await api.aclose()
         raise TemplateNotFound(f"sandbox template {setup_script_hash} does not exist")

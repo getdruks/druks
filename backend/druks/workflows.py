@@ -1382,7 +1382,12 @@ class Workflow:
                 # The box of a crashed attempt still exists. Its identity finds it again.
                 vm = sandbox_client.resume(host_id=identity.host_id)
             else:
-                template = await get_template_id(self.sandbox)
+                machine = get_settings().sandbox.get_machine(
+                    "agent", provider=self.sandbox.provider
+                )
+                # A template build can take minutes. The session holds no connection meanwhile.
+                await session.commit()
+                template = await get_template_id(self.sandbox, provider=machine.provider)
                 await set_run_phase("provisioning_vm")
                 # A box that fetches gets its own identity. The key names that identity. A
                 # replay then finds the box through the identity.
@@ -1399,9 +1404,7 @@ class Workflow:
                     )
                     key = identity.id
                 vm = sandbox_client.ephemeral(
-                    machine=get_settings().sandbox.get_machine(
-                        "agent", provider=self.sandbox.provider
-                    ),
+                    machine=machine,
                     idempotency_key=provisioning_key(self._workflow_id, step, key),
                     secrets={**secrets, **entries},
                     template=template,
@@ -1469,7 +1472,13 @@ class Workflow:
                     # Drukbox binds entries at creation.
                     await self._reap_run()
                 if not self._host:
-                    template = await get_template_id(self.sandbox)
+                    machine = get_settings().sandbox.get_machine(
+                        "agent", provider=self.sandbox.provider
+                    )
+                    # A template build can take minutes. The session holds no connection
+                    # meanwhile.
+                    await session.commit()
+                    template = await get_template_id(self.sandbox, provider=machine.provider)
                     await set_run_phase("provisioning_vm")
                     # The key names the pasted key that the VM holds. A replay then finds
                     # its VM. A box that fetches gets its own identity. The key names that
@@ -1489,9 +1498,7 @@ class Workflow:
                         key = identity.id
                     await session.commit()
                     self._host = await sandbox_client.provision(
-                        machine=get_settings().sandbox.get_machine(
-                            "agent", provider=self.sandbox.provider
-                        ),
+                        machine=machine,
                         idempotency_key=provisioning_key(self._workflow_id, "workflow", key),
                         secrets={**config.secrets, **entries},
                         template=template,
