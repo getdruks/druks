@@ -1,4 +1,4 @@
-"""An app holds at most one live MCP link.
+"""An app holds at most one live MCP connection.
 
 Revision ID: 8d42f6a0c913
 Revises: 2ea19a205700

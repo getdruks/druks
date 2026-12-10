@@ -43,8 +43,8 @@ async def link_app(session: SessionDep, app: Annotated[str, Body(embed=True)]) -
 
 @router.delete("/links/{link_id}", status_code=204, dependencies=[Depends(current_admin_account)])
 async def remove_link(session: SessionDep, link_id: str) -> None:
-    """Revoke the link. Its conversations stay."""
+    """Revoke the app's MCP connection. Its conversations stay."""
     if connection := await Mcp.get_connection(session, link_id):
         await connection.revoke("user")
         return
-    raise HTTPException(404, "The MCP link does not exist. Select a link of the app.")
+    raise HTTPException(404, "The MCP connection does not exist. Select the app's connection.")

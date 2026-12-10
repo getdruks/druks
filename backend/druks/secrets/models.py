@@ -55,7 +55,7 @@ class VaultSecret(Base, Uuid7Pk):
             unique=True,
             postgresql_where=text("kind = 'oauth' AND account_id IS NULL AND revoked_at IS NULL"),
         ),
-        # An app holds at most one live MCP link.
+        # An app holds at most one live MCP connection.
         Index(
             "ix_vault_one_mcp_link",
             text("(identity ->> 'app')"),
