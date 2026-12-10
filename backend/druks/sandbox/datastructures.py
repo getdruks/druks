@@ -125,6 +125,7 @@ class HarnessRunResult:
     stderr: bytes
     unasked_hooks: tuple[str, ...] = ()
     timed_out: bool = False
+    cancelled: bool = False
 
 
 @dataclass(frozen=True)

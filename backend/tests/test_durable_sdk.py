@@ -958,6 +958,36 @@ async def _fake_template(*_args, **_kwargs):
     return SimpleNamespace(render_async=render_async)
 
 
+@pytest.mark.parametrize("flow", ["AgentFlow", "AgentBodyFlow"])
+async def test_a_cancel_stops_the_agent_call_that_is_running(runtime, monkeypatch, flow):
+    """A cancel reaches the wait of the agent call: in a ``run()`` body, which is one
+    step, and in a ``run_multistep()`` body, where the call is a step of its own."""
+
+    @contextlib.asynccontextmanager
+    async def _fake_ephemeral(self, **_kwargs):
+        async def _run_agent(_harness, _manifest, **_kwargs):
+            SINK.append("agent:started")
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                SINK.append("agent:stopped")
+                raise
+
+        yield SimpleNamespace(run_agent=_run_agent, id="host-test")
+
+    monkeypatch.setattr("druks.sandbox.client.Client.ephemeral", _fake_ephemeral)
+    monkeypatch.setattr("druks.workflows.get_template", _fake_template)
+    SINK.clear()
+
+    workflow_id = await getattr(runtime, flow).start(subject=None, repo="owner/app")
+    async with asyncio.timeout(15):
+        while "agent:started" not in SINK:
+            await asyncio.sleep(0.1)
+        await DBOS.cancel_workflow_async(workflow_id)
+        while "agent:stopped" not in SINK:
+            await asyncio.sleep(0.1)
+
+
 async def test_an_agent_call_is_recorded_on_its_run_with_its_accounts_subscription(
     runtime, monkeypatch
 ):

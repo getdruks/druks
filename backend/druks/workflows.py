@@ -112,7 +112,7 @@ from druks.exceptions import ObjectNotFound, PermissionDenied
 from druks.files.datastructures import File
 from druks.files.exceptions import FileUnavailableError
 from druks.files.models import FileRecord
-from druks.harnesses.artifacts import normalize_token_usage
+from druks.harnesses.artifacts import normalize_token_usage, read_cost
 from druks.harnesses.config import AgentConfig, get_config
 from druks.harnesses.constants import RETRY_PROMPT
 from druks.harnesses.exceptions import (
@@ -2055,7 +2055,9 @@ def _make_step(kind: str, name: str, method: Callable, retries: int) -> Callable
             finally:
                 _in_step.reset(token)
 
-        options = StepOptions(name=f"{kind}.{name}")
+        # A cancel of the run stops the step while it runs. An agent call in the step
+        # then stops its agent.
+        options = StepOptions(name=f"{kind}.{name}", preemptible=True)
         if retries > 0:
             options["retries_allowed"] = True
             options["max_attempts"] = retries + 1
@@ -2395,7 +2397,10 @@ class Instruction:
         while True:
             try:
                 result = await DBOS.run_step_async(
-                    StepOptions(name=checkpoint), _invoke, last_failure
+                    # A cancel of the run stops the call while its agent runs.
+                    StepOptions(name=checkpoint, preemptible=True),
+                    _invoke,
+                    last_failure,
                 )
             except HarnessError as error:
                 last_failure = str(error)
@@ -2803,7 +2808,15 @@ class Instruction:
                 try:
                     result = await attempt
                 except BaseException as error:
-                    await AgentCall.fail(engine, call_id=call_id, error=error)
+                    # The host writes the cost of an agent that it stopped for a cancel.
+                    cost_usd, cost_metadata = read_cost(artifact_dir / call_id)
+                    await AgentCall.fail(
+                        engine,
+                        call_id=call_id,
+                        error=error,
+                        cost_usd=cost_usd,
+                        cost_metadata=cost_metadata,
+                    )
                     raise
                 if usage := normalize_token_usage(result.cost_metadata):
                     span.set_attributes(
@@ -2832,7 +2845,13 @@ class Instruction:
                     event, artifact = self._get_event_and_artifact(contract, output)
                     await AgentCall.finish(engine, call_id=call_id, result=result)
                 except BaseException as error:
-                    await AgentCall.fail(engine, call_id=call_id, error=error)
+                    await AgentCall.fail(
+                        engine,
+                        call_id=call_id,
+                        error=error,
+                        cost_usd=result.cost_usd,
+                        cost_metadata=result.cost_metadata,
+                    )
                     raise
 
         if artifact:
