@@ -17,8 +17,8 @@ class McpChannel(Channel):
 
     @classmethod
     async def list_costs(cls, session: AsyncSession) -> list[Row]:
-        """What the runs of each person cost on each app's links, for all time. A person who
-        started no run has no row."""
+        """What the runs of each person cost on each app's MCP connections, for all time. A
+        person who started no run has no row."""
         app = VaultSecret.identity["app"].astext
         # Druks sums exact decimals. A sum of floats depends on the order of the rows, so two
         # reads of the same calls could round to different totals.

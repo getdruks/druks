@@ -1068,7 +1068,7 @@ export interface WorkflowSettings {
   fields: WorkflowSettingField[]
 }
 
-export interface McpLink {
+export interface McpConnection {
   id: string
   app: string
 }

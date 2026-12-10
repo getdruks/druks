@@ -88,7 +88,7 @@ class Mcp(Service):
         except IntegrityError as error:
             # Another turn-on linked the app first. The index keeps its connection, and this
             # turn-on answers with it.
-            if error.orig.diag.constraint_name != "ix_vault_one_mcp_link":
+            if error.orig.diag.constraint_name != "ix_vault_one_mcp_connection":
                 raise
             if connection := await cls.get_for_app(session, app.name):
                 return connection

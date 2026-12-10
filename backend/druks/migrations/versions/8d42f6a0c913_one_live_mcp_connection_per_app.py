@@ -17,7 +17,7 @@ depends_on: str | Sequence[str] | None = None
 
 def upgrade() -> None:
     op.create_index(
-        "ix_vault_one_mcp_link",
+        "ix_vault_one_mcp_connection",
         "vault",
         [sa.text("(identity ->> 'app')")],
         unique=True,
@@ -28,4 +28,4 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.drop_index("ix_vault_one_mcp_link", table_name="vault")
+    op.drop_index("ix_vault_one_mcp_connection", table_name="vault")
