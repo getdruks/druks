@@ -152,11 +152,11 @@ class Notification(Base, Uuid7Pk):
         *,
         reason: str = "",
         since: datetime | None = None,
-        kinds: Sequence[str] | None = None,
+        workflows: Sequence[str] | None = None,
         limit: int = 50,
     ) -> list["Notification"]:
         """The notifications sent to ``account_id``, newest first: all of them, or those
-        with ``reason`` that Druks made at or after ``since``. With ``kinds``, a
+        with ``reason`` that Druks made at or after ``since``. With ``workflows``, a
         notification about a run counts only when the run is of those workflows. The list
         holds no status of a run, because the run edits it in place."""
         statement = select(cls).where(
@@ -166,12 +166,12 @@ class Notification(Base, Uuid7Pk):
             statement = statement.where(cls.reason == reason)
         if since:
             statement = statement.where(cls.created_at >= since)
-        if kinds is not None:  # ast-grep-ignore: rule-2
+        if workflows is not None:  # ast-grep-ignore: rule-2
             # druks.durable loads the chat models, which import this module.
             from druks.durable.models import Run  # noqa: PLC0415
 
             statement = statement.outerjoin(Run, Run.id == cls.run_id).where(
-                or_(cls.run_id.is_(None), Run.kind.in_(kinds))
+                or_(cls.run_id.is_(None), Run.kind.in_(workflows))
             )
         # uuid7 ids are time-ordered. Of two rows with the same created_at, the newer comes
         # first.

@@ -43,14 +43,13 @@ async def get_home_page(app: type[App], manifest: schemas.App) -> ui.Page:
         sections.append(
             ui.Section(name=model.subject_type, title=label, follows=model, blocks=blocks)
         )
-    workflows = [
-        workflow
+    workflows = {
+        f"{app.name}.{workflow.name}": workflow
         for workflow in manifest.workflows
         if not workflow.record and workflow.runs.on_demand
-    ]
+    }
     if workflows:
-        kinds = [f"{app.name}.{workflow.name}" for workflow in workflows]
-        cards, signs_in = await get_workflow_cards(module, workflows, kinds, records)
+        cards, signs_in = await get_workflow_cards(module, workflows, records)
         links = [
             ui.Link(
                 f"Connect a {service.title} sign-in", url=getattr(app, service.slug).connect_url
@@ -78,7 +77,7 @@ def get_workflow_routes() -> APIRouter:
         """Each Workflow file that runs ``onDemand``, with its newest run and a form that
         starts it, as ``get_workflow_cards`` says."""
         cards, signs_in = await get_workflow_cards(
-            None, [manifest for _, manifest in files], [started.kind for started, _ in files], {}
+            None, {started.kind: manifest for started, manifest in files}, {}
         )
         # No app holds this page, so each sign-in link names its way back here.
         links = [
@@ -101,11 +100,9 @@ def get_workflow_routes() -> APIRouter:
     return router
 
 
-async def get_workflow_cards(
-    module, workflows: list, kinds: list[str], records: dict
-) -> tuple[list[ui.Card], list]:
+async def get_workflow_cards(module, workflows: dict, records: dict) -> tuple[list[ui.Card], list]:
     """A card for each of ``workflows``, a workflow with no record that runs
-    ``onDemand``, whose runs have the kind of the same place in ``kinds``. A card has the
+    ``onDemand``, by the kind of its runs. A card has the
     ``description`` of a Workflow file, the newest run of the workflow that the caller
     may see, and a form that starts it, with a field for each input, as
     ``get_form_field`` says. Its button is the ``label`` of the workflow. A form cannot
@@ -113,10 +110,12 @@ async def get_workflow_cards(
     Also gives each service that the forms ask for a sign-in of, so the page can link
     to the sign-in. ``module`` holds the tables of the records of an App file."""
     services = {service.slug: service for service in registry.service_registry.declared()}
-    latest = await Run.get_latest_for_kinds(db_session(), kinds, current_account_id.get())
+    latest = await Run.get_latest_for_workflows(
+        db_session(), list(workflows), current_account_id.get()
+    )
     cards = []
     signs_in = {}
-    for workflow, kind in zip(workflows, kinds, strict=True):
+    for kind, workflow in workflows.items():
         name = schemas.make_label(workflow.name)
         run = latest.get(kind)
         if run:
@@ -563,7 +562,7 @@ async def get_runs_table(app: type[App], manifest: schemas.App, model, row) -> u
     opens its own page, which shows the whole run."""
     workflows = {f"{app.name}.{workflow.name}": workflow for workflow in manifest.workflows}
     runs = await Run.list_for_subject(
-        db_session(), model.subject_type, str(row.id), kinds=list(workflows), limit=10
+        db_session(), model.subject_type, str(row.id), workflows=list(workflows), limit=10
     )
     return ui.Table(
         title="Runs",

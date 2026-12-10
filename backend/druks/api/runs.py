@@ -52,7 +52,7 @@ async def get_run(
         subject=await run.get_subject(),
         run=await get_run_response(run),
         started=await Run.list_started_by(
-            session, [run.id], kinds=await account.list_workflow_names(), account_id=account.id
+            session, [run.id], workflows=await account.list_workflow_names(), account_id=account.id
         ),
     )
 

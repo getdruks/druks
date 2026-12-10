@@ -22,7 +22,9 @@ from druks.models import Base, snake_name
 from druks.secrets.enums import SecretKind
 from druks.webhooks import WebhookEvent
 
-from . import schemas
+# The check refuses a record that makes a table of Druks, and the table of this package
+# is one of them only when its model is loaded.
+from . import models, schemas  # noqa: F401
 from .exceptions import ManifestError
 
 MANIFEST = pydantic.TypeAdapter(

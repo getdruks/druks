@@ -54,7 +54,7 @@ async def get_overview(
     }
     current_runs = (
         Run.get_open_subjects(
-            kinds=list(owners),
+            workflows=list(owners),
             states=(RunState.PARKED, RunState.RUNNING, RunState.FAILED, RunState.ORPHANED),
             include_subjectless=True,
             account_id=account.id,

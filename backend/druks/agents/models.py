@@ -509,10 +509,10 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         session: AsyncSession,
         agent_ids: Sequence[str],
         *,
-        kinds: Sequence[str],
+        workflows: Sequence[str],
         since: datetime,
     ) -> dict[str, float]:
-        """Each agent's chat and run cost since ``since``. Runs must match ``kinds``."""
+        """Each agent's chat and run cost since ``since``. Runs must match ``workflows``."""
         runs = (
             select(Conversation.agent_id, func.coalesce(func.sum(AgentCall.cost_usd), 0.0))
             .join(Run, Run.id == AgentCall.run_id)
@@ -520,7 +520,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             .where(
                 Conversation.agent_id.in_(agent_ids),
                 Conversation.is_active,
-                Run.kind.in_(kinds),
+                Run.kind.in_(workflows),
                 Run.created_at >= since,
             )
             .group_by(Conversation.agent_id)
@@ -547,7 +547,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         session: AsyncSession,
         agent_ids: Sequence[str],
         *,
-        kinds: Sequence[str],
+        workflows: Sequence[str],
         since: datetime,
     ) -> dict[str, dict]:
         """Counts and the last ask since ``since``, without conversation content. A person asks
@@ -558,7 +558,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             .where(
                 Conversation.agent_id.in_(agent_ids),
                 Conversation.is_active,
-                Run.kind.in_(kinds),
+                Run.kind.in_(workflows),
                 Run.created_at >= since,
             )
         )
@@ -574,7 +574,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             )
         )
         asks = messages.union_all(runs).subquery()
-        costs = await cls.list_costs(session, agent_ids, kinds=kinds, since=since)
+        costs = await cls.list_costs(session, agent_ids, workflows=workflows, since=since)
         activity = {
             agent_id: {"runs": 0, "people": 0, "last_ask_at": None, "cost_usd": costs[agent_id]}
             for agent_id in agent_ids

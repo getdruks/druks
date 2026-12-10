@@ -1040,18 +1040,18 @@ async def check_step(
     ``username``, and return what ``try_step`` gives. The process has loaded the
     installation with these files. ``StepCheckError`` when the files have no such step,
     when the step is an ``ask`` step, or when the install has no such person."""
-    kinds = {}
+    workflows = {}
     for manifest in manifests.values():
         if manifest.kind == "App":
-            kinds |= {
+            workflows |= {
                 workflow.name: (f"{manifest.name}.{workflow.name}", workflow)
                 for workflow in manifest.workflows
             }
         elif manifest.kind == "Workflow":
-            kinds[manifest.name] = (manifest.name, manifest)
+            workflows[manifest.name] = (manifest.name, manifest)
     names = [
         f"{workflow_name}.{workflow_step.name}"
-        for workflow_name, (_, workflow) in kinds.items()
+        for workflow_name, (_, workflow) in workflows.items()
         for workflow_step in workflow.steps
     ]
     if name not in names:
@@ -1060,7 +1060,7 @@ async def check_step(
             f"{', '.join(names) or 'none'}."
         )
     workflow_name, _, step_name = name.partition(".")
-    kind, workflow = kinds[workflow_name]
+    kind, workflow = workflows[workflow_name]
     if next(entry for entry in workflow.steps if entry.name == step_name).ask:
         raise StepCheckError(
             f"The step '{name}' asks a person, and nobody answers it at a command line. "

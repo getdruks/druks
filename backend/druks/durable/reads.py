@@ -107,7 +107,7 @@ async def get_statuses_for_subjects(
     """The status of each ``(subject_type, subject_id)`` from the runs of
     ``workflows``, keyed by it — one driving-run read for subjects of any type."""
     driving_runs = await Run.get_latest_for_subjects(
-        session, identities, kinds=[workflow.kind for workflow in workflows]
+        session, identities, workflows=[workflow.kind for workflow in workflows]
     )
     return {identity: await _status(driving_runs.get(identity)) for identity in identities}
 
@@ -118,13 +118,13 @@ async def get_subject_response(
     subject_id: str,
     *,
     summary: SubjectSummary,
-    kinds: Sequence[str],
+    workflows: Sequence[str],
 ) -> SubjectResponse:
     runs = await Run.list_for_subject(
-        session, subject_type, subject_id, kinds=kinds, include_calls=True
+        session, subject_type, subject_id, workflows=workflows, include_calls=True
     )
     driving_runs = await Run.get_latest_for_subjects(
-        session, [(subject_type, subject_id)], kinds=kinds
+        session, [(subject_type, subject_id)], workflows=workflows
     )
     return SubjectResponse(
         summary=summary,

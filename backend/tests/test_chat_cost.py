@@ -83,7 +83,7 @@ async def test_turns_keep_their_cost_and_increase_the_agents_weekly_cost(druks_d
             bridge.request = AsyncMock(side_effect=[{"events": []}])
             await service.finish_turn(druks_db, conversation, message, bridge, status)
         assert await Agent.list_costs(
-            druks_db, [agent_id], kinds=[Summarize.kind], since=since
+            druks_db, [agent_id], workflows=[Summarize.kind], since=since
         ) == {agent_id: pytest.approx(2.0 + amount)}
         if amount == 0.2:
             message = await conversation.create_message(druks_db, "Continue")
@@ -95,7 +95,7 @@ async def test_turns_keep_their_cost_and_increase_the_agents_weekly_cost(druks_d
     )
     assert [prompt.cost_usd for prompt in prompts] == pytest.approx([0.2, 0.5])
     prompts[0].created_at = since - timedelta(seconds=1)
-    assert await Agent.list_costs(druks_db, [agent_id], kinds=[], since=since) == {
+    assert await Agent.list_costs(druks_db, [agent_id], workflows=[], since=since) == {
         agent_id: pytest.approx(0.5)
     }
 

@@ -39,7 +39,7 @@ async def list_notifications(
     limit: int = Query(50, ge=1, le=500),
 ) -> list[Notification]:
     return await Notification.list_for_account(
-        session, account.id, kinds=await account.list_workflow_names(), limit=limit
+        session, account.id, workflows=await account.list_workflow_names(), limit=limit
     )
 
 
