@@ -1269,7 +1269,7 @@ Druks provisions a VM.
 | `sandbox.service_url` | Drukbox API base URL. An empty value disables sandbox-backed execution |
 | `sandbox.service_token` | Drukbox API token. A [secret](#secrets) |
 | `sandbox.timeout` | Control-plane request timeout. The default is 180 seconds |
-| `sandbox.image` | Optional provider image override |
+| `sandbox.image` | Optional image override. It applies only on the provider of the default [machine](#machines) |
 | `sandbox.registry_host`, `sandbox.registry_username`, `sandbox.registry_password` | Access to private sandbox images on one registry host, for example `ghcr.io`. Set the three together. The password is the secret [`REGISTRY_PASSWORD`](#secrets-of-an-installation). See [Drukbox](https://github.com/getdruks/drukbox/blob/main/docs/deploy.md#private-image-registry) |
 | `sandbox.template_repository` | The repository path on that host where Drukbox publishes sandbox templates. The exe provider requires it |
 | `[sandbox.host_limits]` | Hosts per provider, one `<provider> = <count>` line each, for example `exe = 28`. A provider not named has no limit. At the limit Drukbox refuses a create. The run then waits for a slot in the phase `queued_for_vm`, up to one host lease |
@@ -1350,11 +1350,17 @@ machines. The agent call goes on without the rig, and `druks doctor` names the
 repository. Drukbox refuses a size that the provider cannot honor, such as `cpu` on Hetzner,
 when it creates the first box.
 
-Druks builds each sandbox template on the provider of the default machine. It
-does not reuse a template built on another provider, so run
-`druks sandboxes build` after that provider changes. Until Druks builds templates
-for each provider, a box with a template (an agent's box, Chat's box, or a rig)
-whose machine is on another provider than the default machine has no template.
+A template boots only on the provider that built it. Machines on one provider
+share its template. `druks sandboxes build` builds each declared sandbox on each
+provider of `[sandbox.machines]`, and a sandbox that names its provider only on
+that provider. `sandbox.image` is the base image on the provider of the default
+machine. On another provider, a template builds on that provider's default
+image. A box whose provider has no template yet, for example after a pin moves
+it to a machine on a new provider, builds the template when it first starts.
+A run shows the phase `sandbox_building` while the build runs. Chat shows no
+phase, and its first answer waits for the build. On a provider that builds on a
+server of its own, such as Hetzner, a build takes minutes. To build before the
+first box starts, run `druks sandboxes build` after you add a provider.
 
 With no machines declared, Druks sends no provider, and Drukbox uses its default
 provider. A rig then gets its own `size`. Druks also does not check which

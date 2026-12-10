@@ -257,7 +257,10 @@ async def get_sandbox(
             session, account_id=account_id, run_id=None, scoped_to=scoped_to
         ):
             await sandbox_client.release(host_id=previous.host_id)
-        template = await get_template_id(Bridge.sandbox)
+        machine = get_settings().sandbox.get_machine("chat")
+        # A template build can take minutes. The session holds no connection meanwhile.
+        await session.commit()
+        template = await get_template_id(Bridge.sandbox, provider=machine.provider)
         identity, entries = await SandboxIdentity.create(
             session,
             account_id=account_id,
@@ -267,7 +270,7 @@ async def get_sandbox(
             secrets_hash=config.secrets_hash,
         )
         host = await sandbox_client.provision(
-            machine=get_settings().sandbox.get_machine("chat"),
+            machine=machine,
             idempotency_key=f"chat:{account_id}:{identity.id}",
             secrets={**config.secrets, **entries},
             template=template,

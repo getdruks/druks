@@ -95,21 +95,28 @@ class Sandbox:
         # script holds the toolchain, so a change to the toolchain builds a new template.
         return hashlib.sha256(self.read_setup_script()).hexdigest()
 
-    def get_base_image(self) -> str:
-        # The installation image belongs to the default machine's provider. A sandbox
-        # that names its provider builds on that provider's default image.
-        if self.provider:
+    def get_base_image(self, provider: str) -> str:
+        # The installation image belongs to the default machine's provider. A template on
+        # another provider, or of a sandbox that names its provider, builds on that
+        # provider's default image.
+        sandbox = get_settings().sandbox
+        if self.provider or provider != sandbox.default_machine.provider:
             return ""
-        return get_settings().sandbox.image
+        return sandbox.image
 
-    async def build(self, *, label: str) -> "SandboxTemplate":
-        """The available template of this sandbox. The same script builds once, because
-        Drukbox keys a template by its script. A build that fails raises
-        ``TemplateUnavailable``."""
+    async def build(self, *, label: str, box: str) -> "SandboxTemplate":
+        """The available template of this sandbox on the provider of the box's machine,
+        such as ``<app>.rig``. The same script builds once on each provider, because
+        Drukbox keys a template by its script and its provider. A build that fails raises
+        ``TemplateUnavailable``. Raises ``NoMachineFitsError`` when no machine fits the
+        sandbox's size."""
         # The templates module imports this one.
         from .templates import build_template  # noqa: PLC0415
 
-        return await build_template(self, label=label)
+        machine = get_settings().sandbox.get_machine(
+            box, provider=self.provider, cpu=self.cpu, memory_gb=self.memory_gb
+        )
+        return await build_template(self, label=label, provider=machine.provider)
 
 
 @dataclass(frozen=True)

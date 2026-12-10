@@ -10,7 +10,7 @@ from druks import workflows
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.harnesses.exceptions import HarnessSandboxProvisioningError
 from druks.redis import get_client
-from druks.sandbox import Sandbox, rigs
+from druks.sandbox import Sandbox, datastructures, rigs, templates
 from druks.sandbox.constants import RIG_TOOLS
 from druks.sandbox.exceptions import HostGone, RigBindError
 from druks.sandbox.rigs import AgentRig
@@ -48,9 +48,10 @@ def drukbox(druks_db, tmp_path, monkeypatch):
         tmp_path, urls={"webhook_host": "druks.example", "mcp_url": "http://100.64.0.5/mcp"}
     )
     monkeypatch.setattr("druks.mcp.inbound.get_settings", lambda: settings)
-    calls = SimpleNamespace(provisioned=[], bound=[], released=[], renewed=[], gone=set())
+    calls = SimpleNamespace(built=[], provisioned=[], bound=[], released=[], renewed=[], gone=set())
 
-    async def build(sandbox, *, label):
+    async def build_template(sandbox, *, label, provider):
+        calls.built.append(provider)
         return SimpleNamespace(id="template-1")
 
     async def provision(**kwargs):
@@ -74,7 +75,7 @@ def drukbox(druks_db, tmp_path, monkeypatch):
     async def bind(self, box, rig):
         calls.bound.append((box.id, rig.id))
 
-    monkeypatch.setattr(Sandbox, "build", build)
+    monkeypatch.setattr(templates, "build_template", build_template)
     monkeypatch.setattr(rigs.sandbox_client, "provision", provision)
     monkeypatch.setattr(rigs.sandbox_client, "attach", attach)
     monkeypatch.setattr(rigs.sandbox_client, "set_expiry", set_expiry)
@@ -186,12 +187,15 @@ async def test_the_rig_runs_on_its_machine(
         tmp_path, sandbox={"machines": MACHINES, "machine": "standard", "pins": pins}
     )
     monkeypatch.setattr(rigs, "get_settings", lambda: settings)
+    monkeypatch.setattr(datastructures, "get_settings", lambda: settings)
     async with lend(account, sandbox=sandbox) as (_, secret, rig):
         await rig.save("box-1")
         await wire.post("/api/rig/provision", headers=await bearer_of(druks_db, secret))
 
     [made] = drukbox.provisioned
     assert made["machine"] == machine
+    # The rig's template comes from the provider of the rig's machine.
+    assert drukbox.built == [machine.provider]
 
 
 async def test_a_rig_that_no_machine_fits_fails_only_the_rig_tool(
@@ -199,6 +203,7 @@ async def test_a_rig_that_no_machine_fits_fails_only_the_rig_tool(
 ):
     settings = make_settings(tmp_path, sandbox={"machines": MACHINES, "machine": "standard"})
     monkeypatch.setattr(rigs, "get_settings", lambda: settings)
+    monkeypatch.setattr(datastructures, "get_settings", lambda: settings)
     too_big = replace(SANDBOX, cpu=32, memory_gb=64)
 
     # A call that cannot use the rig never asks for its machine.
@@ -218,6 +223,7 @@ async def test_a_rig_that_no_machine_fits_fails_only_the_rig_tool(
         ),
         "retryable": False,
     }
+    assert not drukbox.built
     assert not drukbox.provisioned
 
 

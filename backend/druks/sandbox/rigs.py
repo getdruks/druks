@@ -1,5 +1,5 @@
 import json
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -10,6 +10,7 @@ from drukbox_sdk.exceptions import SandboxNotFoundError
 
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.database import session_scope
+from druks.exceptions import NoMachineFitsError
 from druks.locks import lock
 from druks.mcp.constants import RIG_SERVER_NAME
 from druks.mcp.helpers import get_bearer_token_env_var
@@ -89,7 +90,9 @@ class AgentRig:
             box=box,
         )
         if is_allowed:
-            rig.template = (await sandbox.build(label=sandbox.setup)).id
+            # The rig tool tells the agent when no machine fits the rig.
+            with suppress(NoMachineFitsError):
+                rig.template = (await sandbox.build(label=sandbox.setup, box=box)).id
             # A warm box that an earlier call bound can still reach the run's rig without the
             # tool. The rig thus lives on for this call.
             await rig._renew()
