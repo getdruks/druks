@@ -44,9 +44,7 @@ async def mcp_run(druks_db, mcp_conversation):
     return run
 
 
-async def test_people_usage_totals_each_person_and_app(
-    druks_db, druks_client, mcp_conversation, mcp_run
-):
+async def test_costs_totals_each_person_and_app(druks_db, druks_client, mcp_conversation, mcp_run):
     for cost in (0.1, 0.2):
         call = await seed_call(druks_db, mcp_run, "summarize")
         call.cost_usd = cost
@@ -84,7 +82,7 @@ async def test_people_usage_totals_each_person_and_app(
             call.cost_usd = cost
     await druks_db.flush()
 
-    response = await druks_client.get("/api/usage/people")
+    response = await druks_client.get("/api/chat/services/mcp/costs")
 
     assert response.status_code == 200
     assert response.json() == [
@@ -94,11 +92,11 @@ async def test_people_usage_totals_each_person_and_app(
     ]
 
 
-async def test_people_usage_increases_after_another_call(druks_db, druks_client, mcp_run):
+async def test_costs_increase_after_another_call(druks_db, druks_client, mcp_run):
     call = await seed_call(druks_db, mcp_run, "summarize")
     call.cost_usd = 1.24
     await druks_db.flush()
-    before = await druks_client.get("/api/usage/people")
+    before = await druks_client.get("/api/chat/services/mcp/costs")
     assert before.status_code == 200
     assert before.json() == [{"app": "field_notes", "userId": "person-123", "costUsd": "1.2400"}]
 
@@ -106,8 +104,8 @@ async def test_people_usage_increases_after_another_call(druks_db, druks_client,
     call.cost_usd = 0.5
     await druks_db.flush()
 
-    after = await druks_client.get("/api/usage/people")
-    again = await druks_client.get("/api/usage/people")
+    after = await druks_client.get("/api/chat/services/mcp/costs")
+    again = await druks_client.get("/api/chat/services/mcp/costs")
 
     assert after.status_code == again.status_code == 200
     assert (
@@ -121,21 +119,19 @@ async def test_people_usage_increases_after_another_call(druks_db, druks_client,
     ("costs", "total"),
     [((), "0.0000"), ((None,), "0.0000"), ((1.24, None), "1.2400")],
 )
-async def test_people_usage_counts_missing_costs_as_zero(
-    druks_db, druks_client, mcp_run, costs, total
-):
+async def test_costs_counts_missing_costs_as_zero(druks_db, druks_client, mcp_run, costs, total):
     for cost in costs:
         call = await seed_call(druks_db, mcp_run, "summarize")
         call.cost_usd = cost
     await druks_db.flush()
 
-    response = await druks_client.get("/api/usage/people")
+    response = await druks_client.get("/api/chat/services/mcp/costs")
 
     assert response.status_code == 200
     assert response.json() == [{"app": "field_notes", "userId": "person-123", "costUsd": total}]
 
 
-async def test_people_usage_excludes_phone_conversations(
+async def test_costs_excludes_phone_conversations(
     druks_db, druks_client, mcp_conversation, mcp_run
 ):
     mcp_conversation.source = ConversationSource.CALL
@@ -144,26 +140,26 @@ async def test_people_usage_excludes_phone_conversations(
     call.cost_usd = 5.0
     await druks_db.flush()
 
-    response = await druks_client.get("/api/usage/people")
+    response = await druks_client.get("/api/chat/services/mcp/costs")
 
     assert response.status_code == 200
     assert response.json() == []
 
 
-async def test_people_usage_omits_people_without_runs(druks_client, mcp_conversation):
-    response = await druks_client.get("/api/usage/people")
+async def test_costs_omits_people_without_runs(druks_client, mcp_conversation):
+    response = await druks_client.get("/api/chat/services/mcp/costs")
 
     assert response.status_code == 200
     assert response.json() == []
 
 
-async def test_member_cannot_read_people_usage(druks_db, druks_client):
+async def test_member_cannot_read_costs(druks_db, druks_client):
     admin = await Account.get_or_create(druks_db, "admin@example.com")
     admin.role = Role.ADMIN
     member = await Account.get_or_create(druks_db, "op@example.com")
     member.role = Role.MEMBER
     await druks_db.flush()
 
-    response = await druks_client.get("/api/usage/people")
+    response = await druks_client.get("/api/chat/services/mcp/costs")
 
     assert response.status_code == 403

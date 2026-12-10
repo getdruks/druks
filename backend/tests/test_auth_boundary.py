@@ -85,7 +85,6 @@ SESSION_ONLY_API_ROUTES = {
 
 # Shared settings and connections admit an admin from the browser only.
 ADMIN_API_ROUTES = {
-    ("GET", "/api/usage/people"),
     ("GET", "/api/agents/channels"),
     ("GET", "/api/teams"),
     ("POST", "/api/teams"),
@@ -101,6 +100,7 @@ ADMIN_API_ROUTES = {
     ("DELETE", "/api/chat/services/twilio/numbers/{number_id}"),
     ("POST", "/api/chat/services/mcp/connections"),
     ("DELETE", "/api/chat/services/mcp/connections/{connection_id}"),
+    ("GET", "/api/chat/services/mcp/costs"),
     ("GET", "/api/chat/services/slack/automations"),
     ("POST", "/api/chat/services/slack/automations/{automation_id}/accept"),
     ("DELETE", "/api/chat/services/slack/automations/{automation_id}"),

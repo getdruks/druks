@@ -42,6 +42,11 @@ class Mcp(Service):
             return connection
 
     @classmethod
+    async def is_connected(cls) -> bool:
+        """Mcp has nothing to set up, so its channel is always on offer."""
+        return True
+
+    @classmethod
     async def link(cls, session: AsyncSession, app: type[App]) -> VaultSecret:
         """The app's live MCP connection. When the app has none, Druks creates it with a new bot
         account."""
