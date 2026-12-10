@@ -722,7 +722,7 @@ rig:
 | `setup` | Required. A script that installs what the repository's commands need, such as a database server or a toolchain. Druks builds an image from it. |
 | `start` | A script that the build agent runs on the rig before the commands. It starts the services that the commands need to find running. It also syncs the dependencies. The agent runs it each time that it asks for the rig. Make the script safe to run more than once. |
 | `env` | Variables that Druks sets when the rig boots. Druks reads them from the repository. Do not put a secret here. |
-| `size` | The `cpu` count and the `memory_gb` that the rig needs. The rig runs on the first [machine](#machines) that fits this size, unless a pin names its machine. With no machines declared, Drukbox gets this size. Without it, the rig runs on the default machine. |
+| `size` | The `cpu` count and the `memory_gb` that the rig needs. The rig runs on the first [machine](#machines) that fits this size, unless a pin or the operator's choice names its machine. With no machines declared, Drukbox gets this size. Without it, the rig runs on the default machine. |
 
 Druks creates the rig when the build agent asks for it. A run has one rig at
 most. The rig holds no credentials. The agent copies its work to the rig and
@@ -1339,7 +1339,8 @@ Druks takes the machine of a box from the first rule that applies:
 1. A provider that the box's sandbox names, such as the browser's `docker`. The
    box then runs on that provider, because its template comes from there.
 2. A pin of the box.
-3. For an agent's box or Chat's box, the machine that an admin picks.
+3. The machine that a person picks. An admin picks it for an agent's box or Chat's
+   box. For the rig of a repository, pick it in **Software Factory → Projects**.
 4. For a rig, the first machine in file order that fits the rig's `size`. List
    the cheaper machines first.
 5. The default machine.
@@ -1349,8 +1350,16 @@ machine** is the machine of every workflow's agent box. **Chat box machine** is 
 machine of Chat's box. A pick applies to the next box that Druks starts. A live chat
 box keeps its machine until Druks replaces the box. A pinned box shows its machine as
 **Managed by configuration**, and Druks refuses a change. With no machines declared,
-neither field shows. When `druks.toml` no longer declares the picked machine, the
-next rule applies.
+neither field shows.
+
+**Software Factory → Projects** shows the rig of each repository: its setup
+script, its size, and its machine. **Automatic** leaves the machine to the next
+rules. A choice applies to the next rig that Druks creates. A pinned rig shows its
+machine as **Managed by configuration**, and Druks refuses a change. With no
+machines declared, the page shows no machine.
+
+When `druks.toml` no longer declares a picked machine, the next rule applies.
+Druks keeps the pick. It applies again if the machine comes back.
 
 The box of an agent and the box of Chat take no size, so they skip the fourth
 rule. Druks does not start when a pin names a box that the installation does
@@ -1366,9 +1375,9 @@ share its template. `druks sandboxes build` builds each declared sandbox on each
 provider of `[sandbox.machines]`, and a sandbox that names its provider only on
 that provider. `sandbox.image` is the base image on the provider of the default
 machine. On another provider, a template builds on that provider's default
-image. A box whose provider has no template yet, for example after a pin or an
-admin's pick moves it to a machine on a new provider, builds the template when it
-first starts.
+image. A box whose provider has no template yet, for example after a pin or a
+pick moves it to a machine on a new provider, builds the template when it first
+starts.
 A run shows the phase `sandbox_building` while the build runs. Chat shows no
 phase, and its first answer waits for the build. On a provider that builds on a
 server of its own, such as Hetzner, a build takes minutes. To build before the

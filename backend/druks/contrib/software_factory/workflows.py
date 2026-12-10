@@ -39,6 +39,7 @@ from .constants import (
     CI_TTL_SECONDS,
     GITHUB_MCP_NAME,
     GITHUB_MCP_URL,
+    RIG_BOX,
     TICKET_TOOLS,
 )
 from .datastructures import PullRequest
@@ -72,7 +73,7 @@ class BuildWorkspace(RepoWorkspace):
     async def get_rig(cls, subject) -> Sandbox | None:
         project_repo = await ProjectRepo.get_for_repo(subject.repo, raise_on_missing=True)
         if rig := project_repo.effective_profile.get("rig"):
-            return Sandbox(**rig)
+            return Sandbox(**rig, machine=project_repo.rig_machine)
         return None
 
     @classmethod
@@ -775,7 +776,9 @@ class Profile(Workflow):
                 sandbox |= {"cpu": rig.size.cpu, "memory_gb": rig.size.memory_gb}
             # The doctor names a rig that no machine fits, and the rig tool refuses it.
             with suppress(NoMachineFitsError):
-                await Sandbox(**sandbox).build(label=f"{repo}:{rig.setup}", box=f"{self.app}.rig")
+                await Sandbox(**sandbox, machine=project_repo.rig_machine).build(
+                    label=f"{repo}:{rig.setup}", box=RIG_BOX
+                )
             effective["rig"] = sandbox
         await project_repo.set_profile(baseline=baseline, effective=effective)
 

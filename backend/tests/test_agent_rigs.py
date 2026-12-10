@@ -177,8 +177,32 @@ async def test_the_tool_makes_one_rig_for_the_run_and_binds_the_call_s_box(
             {"software_factory.rig": "hetzner-big"},
             Machine(provider="docker", cpu=4, memory_gb=8),
         ),
+        (
+            replace(SANDBOX, machine="hetzner-big"),
+            {},
+            Machine(provider="hetzner", instance_type="cx53", cpu=16, memory_gb=32),
+        ),
+        (
+            replace(SANDBOX, cpu=32, memory_gb=64, machine="hetzner-big"),
+            {},
+            Machine(provider="hetzner", instance_type="cx53", cpu=16, memory_gb=32),
+        ),
+        (
+            replace(SANDBOX, machine="standard"),
+            {"software_factory.rig": "hetzner-big"},
+            Machine(provider="hetzner", instance_type="cx53", cpu=16, memory_gb=32),
+        ),
+        (replace(SANDBOX, machine="gone"), {}, Machine(provider="exe", cpu=8, memory_gb=16)),
     ],
-    ids=["first_that_fits", "pinned", "sandbox_provider_wins"],
+    ids=[
+        "first_that_fits",
+        "pinned",
+        "sandbox_provider_wins",
+        "choice_wins_over_the_first_that_fits",
+        "choice_answers_when_no_machine_fits",
+        "pin_wins_over_the_choice",
+        "unknown_choice_falls_through",
+    ],
 )
 async def test_the_rig_runs_on_its_machine(
     druks_db, drukbox, account, wire, tmp_path, monkeypatch, sandbox, pins, machine
@@ -193,7 +217,7 @@ async def test_the_rig_runs_on_its_machine(
         await wire.post("/api/rig/provision", headers=await bearer_of(druks_db, secret))
 
     [made] = drukbox.provisioned
-    assert made["machine"] == machine
+    assert (made["machine"], made["template"]) == (machine, "template-1")
     # The rig's template comes from the provider of the rig's machine.
     assert drukbox.built == [machine.provider]
 

@@ -50,6 +50,10 @@ class Sandbox:
     # because the box of an agent has the same size for every workflow.
     cpu: int | None = None
     memory_gb: int | None = None
+    # The name of the machine that the operator chose for a rig. It wins over the size, and a
+    # pin on the rig's box wins over it. A name that no machine has does not count. A
+    # workflow's own sandbox takes no machine, for the same reason that it takes no size.
+    machine: str = ""
     # Whether the agent toolchain runs before the setup. None lets Druks decide: a
     # workflow's box and chat's box get it, and a rig runs only its own setup.
     toolchain: bool | None = None
@@ -114,7 +118,11 @@ class Sandbox:
         from .templates import build_template  # noqa: PLC0415
 
         machine = get_settings().sandbox.get_machine(
-            box, provider=self.provider, cpu=self.cpu, memory_gb=self.memory_gb
+            box,
+            provider=self.provider,
+            cpu=self.cpu,
+            memory_gb=self.memory_gb,
+            choice=self.machine,
         )
         return await build_template(self, label=label, provider=machine.provider)
 

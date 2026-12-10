@@ -1108,11 +1108,11 @@ class Workflow:
                 f"{cls.__name__}.sandbox is None. Every agent runs in a sandbox, and the "
                 "default one holds the agent toolchain alone. Remove sandbox = None."
             )
-        if cls.sandbox.cpu or cls.sandbox.memory_gb:
+        if cls.sandbox.cpu or cls.sandbox.memory_gb or cls.sandbox.machine:
             raise WorkflowError(
-                f"{cls.__name__}.sandbox sets cpu or memory_gb. The box of an agent has the "
-                "same size for every workflow. Remove the size, or give it to the rig that "
-                "the workspace's get_rig() returns."
+                f"{cls.__name__}.sandbox sets cpu, memory_gb or machine. The box of an agent "
+                "runs on the same machine for every workflow. Remove them, or give them to the "
+                "rig that the workspace's get_rig() returns."
             )
         if sandbox := cls.__dict__.get("sandbox"):
             # None and False differ: None lets Druks decide, and False refuses the toolchain.
