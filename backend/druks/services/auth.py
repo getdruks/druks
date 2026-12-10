@@ -72,9 +72,9 @@ class Client(Way):
     # "subject" for GitHub. When set, people sign in through the client, and a fresh
     # sign-in that matches an existing connection for the same owner updates that row.
     identity_key: str = ""
-    # The scopes that an App file asks for when a field or an input holds a sign-in to
-    # this service. A Python app names its own with ``with_scopes``.
-    app_file_scopes: tuple[str, ...] = ()
+    # The names that a manifest file writes in ``access`` for a sign-in to this service,
+    # each with the scope of the provider that it asks for.
+    access: dict[str, str] = field(default_factory=dict)
 
     @property
     def fields(self) -> dict[str, tuple[Any, FieldInfo]]:

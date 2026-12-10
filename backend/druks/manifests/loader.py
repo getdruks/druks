@@ -5,6 +5,7 @@ import hashlib
 import importlib.util
 import logging
 import sys
+from collections import defaultdict
 from datetime import datetime
 from importlib.machinery import ModuleSpec
 
@@ -37,14 +38,45 @@ def get_fingerprint(parts: list[spec.Part]) -> str:
     return hashlib.sha256(declared.encode()).hexdigest()
 
 
+def list_scopes(
+    manifest: spec.App, step_files: dict[str, spec.Step], watcher_files: list[spec.Watcher]
+) -> dict[str, set[str]]:
+    """The scopes that an App file asks for at each service: what the ``access`` names
+    of each step, also in the Step file that a step uses, and of each Watcher file whose
+    event a workflow of the file takes. A file writes the names of the service, and this
+    gives the scopes of the provider."""
+    scopes = {
+        service.slug: service.Authentication.get_client().access
+        for service in registry.service_registry.declared()
+        if service.Authentication.has_sign_in()
+    }
+    watchers_by_event = {watcher.emits.name: watcher for watcher in watcher_files}
+    asked = defaultdict(set)
+    for workflow in manifest.workflows:
+        holders = [step_files.get(step.uses, step) for step in workflow.steps] + [
+            watchers_by_event[event]
+            for event in workflow.runs.on_event
+            if event in watchers_by_event
+        ]
+        for holder in holders:
+            for entry in holder.access:
+                slug, _, name = entry.partition(".")
+                if name:
+                    asked[slug].add(scopes[slug][name])
+    return asked
+
+
 def declare_app(
     manifest: spec.App,
     step_files: dict[str, spec.Step],
     workflow_files: dict[str, spec.Workflow],
+    watcher_files: list[spec.Watcher],
 ) -> None:
     """Make the App class of an App file and register it, with its instructions, its
     tables and its workflows. ``step_files`` and ``workflow_files`` hold the Step files
     and the Workflow files of the installation by name, which a ``uses`` step can name.
+    ``watcher_files`` holds the Watcher files of the installation. The app asks for the
+    scopes that ``list_scopes`` gives, at each service that types a field or an input.
     The package of the app is the package that ``python`` names, and
     ``App.discover()`` loads its modules. The class keeps the file as ``manifest``. Its
     home page is ``pages.get_home_page``, unless the package declares a page at ``/``, and
@@ -60,14 +92,13 @@ def declare_app(
             ModuleSpec(package, None, is_package=True)
         )
     described = manifest.model_dump(include={"name", "icon", "description"}, exclude_none=True)
-    # A field or an input typed with a service asks for the scopes that the service
-    # names for it.
     typed = [
         *(field.type for record in manifest.records for field in record.fields),
         *(entry.type for workflow in manifest.workflows for entry in workflow.inputs),
     ]
+    asked = list_scopes(manifest, step_files, watcher_files)
     scoped = {
-        service.slug: service.with_scopes(*service.Authentication.get_client().app_file_scopes)
+        service.slug: service.with_scopes(*sorted(asked[service.slug]))
         for service in registry.service_registry.declared()
         if service.slug in typed
     }

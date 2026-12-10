@@ -197,7 +197,7 @@ def main() -> None:
         import json
         from pathlib import Path
 
-        from .apps.loader import discover_apps, load_installed_apps, register_enabled_apps
+        from .apps import loader
         from .manifests.check import check_manifests
         from .manifests.exceptions import ManifestError
 
@@ -219,10 +219,11 @@ def main() -> None:
             if settings.manifests_dir.is_dir():
                 installation = settings.manifests_dir
         paths = [Path(file) for file in args.files]
-        # A file names the services and the events of the apps that the installation
-        # enables, as the start reads them.
-        register_enabled_apps(druks.settings.list_disabled_apps())
-        discover_apps()
+        # A file names the services and the events of the apps and the services that the
+        # installation enables, as the start reads them.
+        loader.register_enabled_apps(druks.settings.list_disabled_apps())
+        loader.register_enabled_services(druks.settings.list_enabled_services())
+        loader.discover_apps()
         try:
             manifests = check_manifests(paths, installation=installation, lint=not args.no_lint)
         except ManifestError as error:
@@ -235,7 +236,7 @@ def main() -> None:
 
         try:
             sample = json.loads(Path(args.input).read_text()) if args.input else {}
-            load_installed_apps(checked=manifests)
+            loader.load_installed_apps(checked=manifests)
             tried = asyncio.run(
                 check_step(
                     {path: manifests[path] for path in paths}, args.step, sample, args.account

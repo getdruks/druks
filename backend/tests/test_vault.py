@@ -206,9 +206,9 @@ async def test_a_service_grant_issues_through_the_services_client(druks_db, monk
     expiry = datetime.now(UTC) + timedelta(hours=1)
 
     class Client:
-        async def get_access_token(self, session, *, connection):
+        async def get_access_token(self, session, *, connection, scopes):
             assert connection is row
-            return "tok", expiry
+            return f"tok for {scopes}", expiry
 
     class Acme:
         @staticmethod
@@ -217,7 +217,9 @@ async def test_a_service_grant_issues_through_the_services_client(druks_db, monk
 
     monkeypatch.setattr(service_registry, "get", lambda slug: Acme if slug == "acme" else None)
 
-    assert await row.issue_token(()) == ("tok", expiry)
+    assert await row.issue_token(()) == ("tok for ()", expiry)
+    # The entry of a box names the scopes of its token.
+    assert await row.issue_token(("mail.read",)) == ("tok for ('mail.read',)", expiry)
 
 
 async def test_an_mcp_grant_issues_through_the_servers_client(druks_db, monkeypatch):

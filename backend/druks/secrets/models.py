@@ -627,7 +627,8 @@ class VaultSecret(Base, Uuid7Pk):
                     self.session, self.audience_name, self.account_id
                 )
             client = await service_registry.get(self.audience_name).get_oauth_client()
-            return await client.get_access_token(self.session, connection=self)
+            # The entry of a sign-in names the scopes of its token, or none for the grant.
+            return await client.get_access_token(self.session, connection=self, scopes=resources)
         from druks.harnesses.providers import get_provider
 
         token = await get_provider(self.audience_name).issue_token(

@@ -175,10 +175,11 @@ class McpServer:
 @dataclass(frozen=True)
 class SandboxSecret:
     """A secret that a workspace's box holds as a placeholder. ``secret_id`` names the vault
-    row that the issuer answers from. ``resources`` names what its one token covers. A
-    ``host`` makes it a custom entry: the proxy swaps the placeholder in the request header
-    at that host. The box reads the placeholder from ``name.upper()``. Drukbox knows
-    ``github.com``, which is its GitHub service."""
+    row that the issuer answers from. ``resources`` names what its one token covers: the
+    repositories of an App key, or the scopes of a sign-in. A ``host`` makes it a custom
+    entry: the proxy swaps the placeholder in the request header at that host. The box
+    reads the placeholder from ``name.upper()``. Drukbox knows ``github.com``, which is its
+    GitHub service."""
 
     name: str
     secret_id: str

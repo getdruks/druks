@@ -13,6 +13,8 @@ from .client import SLACK_AUTHORITY, SLACK_BOT_SCOPES, SlackClient
 class Slack(Service):
     description = "The Slack app that Druks answers as, in one workspace."
     required = False
+    # Each method of the Web API is at this host.
+    host = "slack.com"
 
     class Settings(BaseModel):
         signing_secret: SecretStr = Field(title="Signing secret")

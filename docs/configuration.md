@@ -215,6 +215,11 @@ A table that holds only `enabled` does not make the service managed. You connect
 the service on the Services page. A service that is not in the installation has
 no card and no line in `druks doctor`, and Druks does not import its package.
 
+A person signs in to Gmail with a mailbox. A sandbox of that person, and a step
+of an App file that names the sign-in, sends the sign-in only to
+`gmail.googleapis.com`. A step of an App file names what its token can do. See
+[The access of a step](manifest-files.md#the-access-of-a-step).
+
 Cloudflare needs a library that Druks does not install by default. Install Druks
 with the extra `druks[cloudflare]` to turn Cloudflare on. An app that uses
 Cloudflare requires the extra itself.

@@ -3,10 +3,10 @@ from typing import Any
 from druks.services import Service, auth
 from druks.settings import load_settings
 
-# Host verbs (draft, send, archive) fit under modify; the sandbox narrows to
-# readonly. Both ride the consent so a narrowed token ask validates as a
-# subset of the grant — Google nests readonly under modify, but the platform
-# checks scope strings, not Google semantics.
+# The verbs of a Python app on the app server (draft, send, archive) fit under
+# modify, and the app narrows the token of its sandbox to readonly. Both ride the
+# consent so a narrowed token ask validates as a subset of the grant — Google nests
+# readonly under modify, but the platform checks scope strings, not Google semantics.
 GMAIL_MODIFY_SCOPE = "https://www.googleapis.com/auth/gmail.modify"
 GMAIL_READONLY_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
 
@@ -26,6 +26,7 @@ class Gmail(Service):
         "are restricted, so anyone else gets 403 access_denied. Signing a "
         "mailbox in then opens Google."
     )
+    host = "gmail.googleapis.com"
 
     class Authentication(auth.Authentication):
         sign_in = auth.SignIn(
@@ -39,6 +40,13 @@ class Gmail(Service):
             # The stable subject id keys a re-sign-in to its existing connection, so a
             # mailbox keeps its row across a revoke and reconnect.
             identity_key="sub",
+            # Google has no scope that makes a draft and does not send: compose and
+            # modify both send.
+            access={
+                "read": GMAIL_READONLY_SCOPE,
+                "compose": "https://www.googleapis.com/auth/gmail.compose",
+                "modify": GMAIL_MODIFY_SCOPE,
+            },
         )
 
     @classmethod

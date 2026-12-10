@@ -202,6 +202,8 @@ class Installation:
         # after the load does not count it as a service of Python.
         self.python_services = {
             service.slug: {name for name, field in vars(service.fields).items() if field.is_secret}
+            # The app that a service installed has a token, which is no field of the card.
+            | ({"access_token"} if service.Authentication.oauth else set())
             for service in registry.service_registry.declared()
             if not service.__module__.startswith("druks_manifest_")
         }
@@ -215,6 +217,12 @@ class Installation:
         # the host of its service, so each one maps to that host.
         self.sign_in_services = {
             service.slug: service.host
+            for service in registry.service_registry.declared()
+            if service.Authentication.has_sign_in()
+        }
+        # The names that each service gives to what the token of a sign-in can do.
+        self.access_names = {
+            service.slug: set(service.Authentication.get_client().access)
             for service in registry.service_registry.declared()
             if service.Authentication.has_sign_in()
         }
@@ -454,31 +462,72 @@ class Installation:
                 "signed in names a sign-in. Give the output another name and another type.",
             )
 
-    def check_secret(self, secret, key, sign_ins):
-        """``sign_ins`` gives the service of each name with no dot that can give a sign-in
-        to a box: the key of the record, the input of a workflow on a sign-in, or an input
-        of a Step file."""
+    def check_access(self, access, key, sign_ins):
+        """Each entry of ``access`` is a service, or a service and one of its names with
+        a dot between them. ``sign_ins`` gives the service of each value that can give a
+        sign-in to a box, by its name: the key of the record, the input of a workflow on
+        a sign-in, or an input of a Step file."""
+        for entry in access:
+            slug, _, name = entry.partition(".")
+            if slug not in self.secret_fields:
+                yield (
+                    key,
+                    f"'{entry}' names the service '{slug}', and no such service exists. "
+                    "Name a service that people sign in to.",
+                )
+            elif slug not in self.sign_in_services:
+                yield (
+                    key,
+                    f"People do not sign in to '{slug}'. 'access' names a service that "
+                    f"people sign in to. Name a secret field of '{slug}' in 'secrets'.",
+                )
+            elif slug not in sign_ins.values():
+                yield (
+                    key,
+                    f"Nothing gives the box a sign-in to '{slug}'. A box gets the sign-in "
+                    "that the key of the record holds when the key is typed with the "
+                    "service, the input typed with the service of a workflow that takes "
+                    "the event of a watcher on a sign-in, or such an input of a Step file. "
+                    "Each other workflow with no record gets no sign-in, because each "
+                    "person who can use it sees its runs. Add such a key or such an input, "
+                    f"or remove '{entry}'.",
+                )
+            elif not self.sign_in_services[slug]:
+                yield (
+                    key,
+                    f"The service '{slug}' declares no host. A box sends a sign-in only to "
+                    "the host of its service. Name a service that declares a host.",
+                )
+            else:
+                yield from self.check_access_name(slug, name, key)
+
+    def check_access_name(self, slug, name, key):
+        """``name`` is what an entry of ``access`` writes after the service ``slug``, or
+        empty for the service alone. A service that gives names takes one of them."""
+        known = self.access_names[slug]
+        listed = f"Its names are: {', '.join(sorted(known))}."
+        if name and name not in known:
+            yield (
+                key,
+                f"The service '{slug}' has no access named '{name}'. "
+                + (listed if known else f"It gives no names. Write only '{slug}'."),
+            )
+        elif known and not name:
+            yield (
+                key,
+                f"'{slug}' alone names no access, so the token would permit each thing "
+                f"that the sign-in grants. Write a dot and a name after it. {listed}",
+            )
+
+    def check_secret(self, secret, key):
         slug, _, field = secret.partition(".")
         if not field:
-            if secret not in sign_ins:
-                yield (
-                    key,
-                    f"'{secret}' names no sign-in that a box can get. A name with no dot "
-                    "names the key of the record when the key is typed with a service, the "
-                    "input typed with a service of a workflow that takes the event of a "
-                    "watcher on a sign-in, or such an input of a Step file. Each other "
-                    "workflow with no record gets no sign-in, because each person who can "
-                    "use it sees its runs. Name such a key or such an input, or a secret "
-                    "field of a service, such as cloudflare.api_token.",
-                )
-            # A key typed with a service that does not exist takes its own refusal.
-            elif self.sign_in_services.get(sign_ins[secret]) == "":
-                yield (
-                    key,
-                    f"'{secret}' holds a sign-in to '{sign_ins[secret]}', and that service "
-                    "declares no host. A box sends a sign-in only to the host of its "
-                    "service. Name a sign-in of a service that declares a host.",
-                )
+            yield (
+                key,
+                f"'{secret}' has no dot. A secret is a secret field of a service, such as "
+                "cloudflare.api_token. To give the box a sign-in, name its service in "
+                "'access', such as gmail.",
+            )
         elif slug not in self.secret_fields:
             yield (
                 key,
@@ -495,8 +544,8 @@ class Installation:
             yield (
                 key,
                 f"Druks gives no secret of the service '{slug}' to a box. A box holds a "
-                "secret only of a service with a host and a pasted key. Name such a "
-                "service.",
+                "secret only of a service that declares a host and has no key that issues "
+                "tokens. Name such a service.",
             )
 
     def check_columns(self, record, key, subjects):
@@ -1457,9 +1506,9 @@ class Installation:
         if repositories and Github.slug in sign_ins.values():
             for number, step in enumerate(workflow.steps):
                 holder = self.steps.get(step.uses, step)
-                if any("." not in secret for secret in holder.secrets):
+                if Github.slug in holder.access:
                     yield (
-                        f"{place}steps.{number}.secrets",
+                        f"{place}steps.{number}.access",
                         f"The workflow '{workflow.name}' works in {repositories[0]}, and its "
                         f"step '{step.name}' gives its box the sign-in to {Github.slug}. The "
                         f"box of the run holds the token of the GitHub App as {Github.slug} "
@@ -1615,7 +1664,8 @@ class Installation:
                         "text as a question. Name a value of one of these types.",
                     )
             for secret in step.secrets:
-                yield from self.check_secret(secret, f"{key}.secrets", sign_ins)
+                yield from self.check_secret(secret, f"{key}.secrets")
+            yield from self.check_access(step.access, f"{key}.access", sign_ins)
             if step.run:
                 yield from self.check_script(step.run, step.shell, f"{key}.run")
             for answer in self.list_answers(step, instructions):
@@ -1662,17 +1712,15 @@ class Installation:
         step_file = self.steps.get(step.uses)
         used = step_file or self.workflows.get(step.uses)
         if step_file:
-            types = {entry.name: entry.type for entry in step_file.inputs}
-            for secret in step_file.secrets:
-                if (
-                    types.get(secret) in self.sign_in_services
-                    and sign_ins.get(secret) != types[secret]
-                ):
+            for entry in step_file.inputs:
+                # The check of the Step file refuses an ``access`` with no such input.
+                asked = {each.partition(".")[0] for each in step_file.access}
+                if entry.type in asked and sign_ins.get(entry.name) != entry.type:
                     yield (
                         f"{key}.uses",
                         f"The Step file '{step.uses}' gives its box the sign-in "
-                        f"'{secret}', and the key of the record is no '{types[secret]}' "
-                        f"named '{secret}'. A Step file gets only the sign-in that the "
+                        f"'{entry.name}', and the key of the record is no '{entry.type}' "
+                        f"named '{entry.name}'. A Step file gets only the sign-in that the "
                         "key of the row holds. Use it in a workflow whose record has "
                         "that key.",
                     )
@@ -1772,7 +1820,8 @@ class Installation:
             entry.name: entry.type for entry in step.inputs if entry.type in self.sign_in_services
         }
         for secret in step.secrets:
-            yield from self.check_secret(secret, "secrets", sign_ins)
+            yield from self.check_secret(secret, "secrets")
+        yield from self.check_access(step.access, "access", sign_ins)
         if step.prompt:
             yield from check_template(step.prompt, "prompt", {}, [(None, values)])
             yield from self.check_documents(step, "outputs", [])
@@ -1802,6 +1851,25 @@ class Installation:
                 f"People do not sign in to '{watcher.watches}', and it has no host with a "
                 "pasted secret, so a script cannot reach it. Watch a service that people sign "
                 "in to, or a service with a host and a pasted secret, such as a Service file.",
+            )
+        elif watcher.watches in self.sign_in_services:
+            # A file with no ``access`` asks as one that names only the service.
+            for entry in watcher.access or [watcher.watches]:
+                slug, _, name = entry.partition(".")
+                if slug != watcher.watches:
+                    yield (
+                        "access",
+                        f"'{entry}' names the service '{slug}', and the file watches "
+                        f"'{watcher.watches}'. The script gets only the sign-in that the "
+                        f"file polls. Name '{watcher.watches}', or remove the entry.",
+                    )
+                else:
+                    yield from self.check_access_name(slug, name, "access")
+        elif watcher.access:
+            yield (
+                "access",
+                f"People do not sign in to '{watcher.watches}', and only a sign-in has "
+                "'access'. Remove 'access'.",
             )
         name = watcher.emits.name
         if name in self.webhook_events:

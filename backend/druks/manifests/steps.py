@@ -50,7 +50,7 @@ from druks.sandbox import repo as checkout
 from druks.sandbox.datastructures import SandboxSecret
 from druks.sandbox.exceptions import CommitNotFoundError
 from druks.services.base import Connection, ServiceField
-from druks.services.exceptions import ServiceDisabledError
+from druks.services.exceptions import ServiceDisabledError, ServiceNotConnectedError
 from druks.services.github import Github
 from druks.services.github.exceptions import GitHubUnavailableError, RepositoryNotFoundError
 from druks.workflows import AskReply, Workflow, step
@@ -657,8 +657,9 @@ def declare_step(
     )
     column_names = {field.name for field in columns}
     link_names = {field.name for field in columns if field.type in records}
-    # The check lets a name with no dot name only a value that holds a sign-in.
-    sign_ins = {name: holders[name] for name in holder.secrets if "." not in name}
+    # The check lets ``access`` name only a service whose sign-in one value holds.
+    asked = {entry.partition(".")[0] for entry in holder.access}
+    sign_ins = {name: slug for name, slug in holders.items() if slug in asked}
     lists = {
         field.name: field
         for field in (record.fields if record else [])
@@ -723,10 +724,17 @@ def declare_step(
                             f"{failure} belongs to another person. Only the person who "
                             "signed in runs a workflow with their sign-in."
                         )
-                    if missing := sorted(set(handle.scopes) - set(connection.scopes or [])):
+                    scopes = handle.service.Authentication.get_client().access
+                    missing = sorted(
+                        entry
+                        for entry in holder.access
+                        if entry.startswith(f"{slug}.")
+                        and scopes[entry.partition(".")[2]] not in (connection.scopes or [])
+                    )
+                    if missing:
                         raise FatalError(
-                            f"{failure} does not grant {', '.join(missing)}. Connect it "
-                            "again in Settings, then start the workflow again."
+                            f"{failure} does not grant {', '.join(missing)}. Connect "
+                            "it again in Settings, then start the workflow again."
                         )
         return given
 
@@ -820,7 +828,7 @@ def declare_step(
             completed = await self.exec(
                 command,
                 stdin=to_json(given).decode(),
-                secrets=get_box_secrets(holder.secrets, sign_ins, given),
+                secrets=await get_box_secrets(holder, sign_ins, given),
             )
             stderr = completed.stderr[-constants.STDERR_END :]
             stderr_end = f" The end of its stderr:\n{stderr}" if stderr else ""
@@ -890,7 +898,7 @@ def declare_step(
             # ``@step`` does not wait for quota.
             agent_answer = await get_agent(self)(
                 step=workflow_step.name,
-                secrets=get_box_secrets(holder.secrets, sign_ins, given),
+                secrets=await get_box_secrets(holder, sign_ins, given),
                 **given,
             )
             return await getattr(self, f"{attribute}.write")(given, agent_answer)
@@ -1050,28 +1058,54 @@ async def check_step(
         druks.workflows.current_workflow.reset(token)
 
 
-def get_box_secrets(
-    names: list[str], sign_ins: dict[str, str], given: dict
+async def get_box_secrets(
+    holder: spec.WorkflowStep | spec.Step, sign_ins: dict[str, str], given: dict
 ) -> tuple[ServiceField | SandboxSecret, ...]:
-    """What the box of a step gets for each name of its ``secrets``, from ``given``,
-    what the step read. A name such as ``cloudflare.api_token`` is that field of the card
-    of the service. A name with no dot is a value that holds a sign-in, and ``sign_ins``
-    gives its service: the box gets that sign-in under the slug of the service, as chat
-    gives a sign-in. ``ServiceDisabledError`` when druks.toml turns the service off."""
+    """What the box of a step gets from ``given``, what the step read: each name of the
+    ``secrets`` of ``holder``, and the sign-in to each service of its ``access``. A name
+    such as ``cloudflare.api_token`` is that field of the card of the service.
+    ``slack.access_token`` is the token of the app that the service installed.
+    ``sign_ins`` gives the service of each value that holds a sign-in: the box gets that
+    sign-in under the slug of the service, as chat gives a sign-in, with a token for the
+    scopes that ``access`` names. ``ServiceDisabledError`` when druks.toml turns the
+    service off, and ``ServiceNotConnectedError`` when the service has no installed app."""
     secrets = []
-    for name in names:
+    for name in holder.secrets:
         slug, _, field = name.partition(".")
-        slug = slug if field else sign_ins[name]
         service = registry.service_registry.get(slug)
         if not service:
             raise ServiceDisabledError(slug)
-        if field:
+        if field in vars(service.fields):
             secrets.append(getattr(service.fields, field))
         else:
-            # A Step file and a workflow on a sign-in read no record, and their input of
-            # that name holds the sign-in.
-            values = given["record"] or given["workflow"]
-            secrets.append(SandboxSecret(name=slug, secret_id=values[name], host=service.host))
+            # The check lets a name that is no field of the card name only this token.
+            async with step_session():
+                grant = await service.get_grant()
+            if not grant:
+                raise ServiceNotConnectedError(slug)
+            secrets.append(
+                SandboxSecret(name=f"{slug}_{field}", secret_id=grant.id, host=service.host)
+            )
+    for name, slug in sign_ins.items():
+        service = registry.service_registry.get(slug)
+        if not service:
+            raise ServiceDisabledError(slug)
+        # A Step file and a workflow on a sign-in read no record, and their input holds
+        # the sign-in.
+        values = given["record"] or given["workflow"]
+        scopes = service.Authentication.get_client().access
+        secrets.append(
+            SandboxSecret(
+                name=slug,
+                secret_id=values[name],
+                resources=tuple(
+                    scopes[entry.partition(".")[2]]
+                    for entry in holder.access
+                    if entry.startswith(f"{slug}.")
+                ),
+                host=service.host,
+            )
+        )
     return tuple(secrets)
 
 
