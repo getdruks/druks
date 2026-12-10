@@ -70,7 +70,9 @@ STDERR_END = 2_000
 # output and an output with ``fields`` do. An output of each other type is a text, and its
 # ``value`` gives the text of the template.
 TYPED = {"number", "boolean", "time"}
-# How many runs can be above a run of a file on its chain of causes.
+# How many runs can be above a run of a file on the chain of runs that started it. The
+# check refuses each circle of the files, so only a long chain, or the Python code of an
+# app, reaches the limit.
 MAX_HOPS = 10
 TIMER_WORKFLOW = "druks.manifest_timer"
 
@@ -267,15 +269,6 @@ def declare_steps(
         starts = []
         async with step_session() as session:
             run = await session.get(Run, self.workflow_id)
-            # The check refuses each circle of the files, so only a long chain, or the
-            # Python code of an app, reaches the limit.
-            hops = await run.get_hops()
-            if hops > MAX_HOPS:
-                raise FatalError(
-                    f"The workflow '{self.kind}' did not start, because a chain of {hops} runs "
-                    f"started it, and the limit is {MAX_HOPS}. Start the workflow by hand, or "
-                    "make the chain of 'onWorkflowFinished' and 'onRecordChange' shorter."
-                )
             started_at = (await run.get_first_started_at()).astimezone(zone)
             values |= {"started_at": started_at.isoformat(), "since": None}
             if record:
@@ -1229,7 +1222,7 @@ async def check_listed(
 async def start_listed(listed: list[dict]) -> list[dict]:
     """Start a run for each start of ``listed`` that holds no ``reason``. Give each start
     with the id of its run as ``run``, or with why it did not start as ``reason``: what
-    it held, or why Druks refused the account.
+    it held, why Druks refused the account, or that the chain of runs is too long.
 
     Call it in a workflow body, or in the session of a delivery, and never in a
     ``@step``. In a body, DBOS records each start as a child of the run, so a replay
@@ -1252,7 +1245,7 @@ async def start_listed(listed: list[dict]) -> list[dict]:
                 subject_key=entry["key"],
                 account_id=entry["account"],
             )
-        except PermissionDenied as error:
+        except (PermissionDenied, FatalError) as error:
             entries.append(entry | {"reason": str(error)})
         else:
             entries.append(entry | {"run": run_id})

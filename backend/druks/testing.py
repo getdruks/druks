@@ -467,7 +467,7 @@ async def seed_run(
     if subject:
         identity = {**subject.identity, "key": subject.key}
     await seed_dbos_status(session, run.id, state, subject=identity)
-    await session.refresh(run, ["state", "updated_at", "subject_key", "retry_from", "caused_by"])
+    await session.refresh(run, ["state", "updated_at", "subject_key", "retry_from"])
     return run
 
 

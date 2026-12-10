@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { useEffect } from 'react'
-import { Link, useLocation } from 'wouter'
+import { useLocation } from 'wouter'
 
 import { api, ApiError } from '../api/client'
 import { getAppUI } from '../apps/registry'
@@ -8,7 +8,6 @@ import { Page } from '../components/Page'
 import { queryGate } from '../components/QueryGate'
 import { isActiveRun } from '../lib/states'
 import { RunBlock } from '../components/RunBlock'
-import { StatusGlyph } from '../components/StatusGlyph'
 
 // A run opens on its work item's page when its app has one; any other run renders here.
 export function RunPage({ id }: { id: string }) {
@@ -44,18 +43,6 @@ export function RunPage({ id }: { id: string }) {
         selected={false}
         onRetried={(runId) => navigate(`/runs/${runId}`)}
       />
-      {data!.started.length > 0 && (
-        <div className="subject-run mono" role="group" aria-label="Runs that this run started">
-          {data!.started.map((started) => (
-            <div key={started.id} className="subject-run-head">
-              <StatusGlyph state={started.state} />
-              <span className="dim">started</span>
-              <Link href={`/runs/${started.id}`}>{started.label}</Link>
-              <span className="dim">{started.state}</span>
-            </div>
-          ))}
-        </div>
-      )}
     </Page>
   )
 }
