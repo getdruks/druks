@@ -485,6 +485,7 @@ def declare_workflow(
                 f"{workflow.name}_input", inputs, python_types.ManifestInput
             ),
             "_runs_wait_in_line": bool(workflow.record),
+            "_max_depth": steps.MAX_HOPS,
             "_fingerprint": get_fingerprint(
                 [
                     workflow,

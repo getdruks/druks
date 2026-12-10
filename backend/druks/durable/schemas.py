@@ -99,7 +99,6 @@ class RunResponse(Schema):
     kind: str
     label: DisplayLabel = Field(validation_alias="kind")
     retry_from: str | None = None
-    caused_by: str | None = None
     state: RunState
     failure: str | None = Field(default=None, validation_alias="failure_message")
     gate: str | None = Field(default=None, validation_alias="input_gate")
@@ -110,15 +109,6 @@ class RunResponse(Schema):
     updated_at: datetime
     account_username: str = Field(validation_alias=AliasPath("account", "username"))
     agent_calls: list[AgentCallResponse] = Field(default_factory=list)
-
-
-class StartedRun(Schema):
-    # A run that another run started, as the page of that run links it.
-    model_config = ConfigDict(from_attributes=True)
-
-    id: str
-    label: DisplayLabel = Field(validation_alias="kind")
-    state: RunState
 
 
 class ActiveRunResponse(Schema):

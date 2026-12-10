@@ -22,7 +22,6 @@ from druks.apps import loader
 from druks.chat.models import Conversation
 from druks.core.apis.exceptions import GitHubAppNotInstalledError
 from druks.core.services import Github
-from druks.durable.dbos_state import workflow_status
 from druks.durable.models import Artifact, Run
 from druks.events.models import Event
 from druks.exceptions import ObjectNotFound
@@ -956,12 +955,6 @@ async def test_an_account_that_is_no_admin_reads_a_run_of_a_workflow_file(
         event={},
     )
     artifact = await Artifact.get_for_call(druks_db, call.id)
-    started = await seed_run(druks_db, kind="osv-scan-dependencies")
-    await druks_db.execute(
-        update(workflow_status)
-        .where(workflow_status.c.workflow_uuid == started.id)
-        .values(attributes={"caused_by": run.id})
-    )
     # configure_app_for_test sends each request as op@example.com, who is no admin.
     client = TestClient(configure_app_for_test(settings=make_settings(tmp_path)))
 
@@ -973,9 +966,6 @@ async def test_an_account_that_is_no_admin_reads_a_run_of_a_workflow_file(
     ]
 
     assert [response.status_code for response in requests] == [200] * 4
-    assert requests[0].json()["started"] == [
-        {"id": started.id, "label": "Osv scan dependencies", "state": "running"}
-    ]
     assert (await get_run_card(run)).title == "Osv scan dependencies"
 
 

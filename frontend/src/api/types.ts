@@ -193,8 +193,6 @@ export interface RunSummary {
   label: string
   // The run that this one retries. Null for a first run.
   retryFrom: string | null
-  // The run that started this one. Null for a run that no run started.
-  causedBy: string | null
   state: RunState
   failure?: string | null
   gate: string | null
@@ -233,12 +231,9 @@ export interface AgentAsk {
 }
 
 // One run with its app and its subject. ``subject`` is null for a run about no subject.
-// ``started`` holds the runs that this run started and that the reader can see, oldest
-// first.
 export interface RunDetail {
   subject: { type: string; id: string } | null
   run: RunSummary
-  started: { id: string; label: string; state: RunState }[]
 }
 
 // One row of the active board. It holds the subject summary and the lifecycle status.
