@@ -128,6 +128,62 @@ class AgentBrowserGoneError(BrowserApiError):
         super().__init__("This key drives no browser.")
 
 
+class TurnBrowserMissingError(BrowserApiError):
+    status_code = 409
+
+    def __init__(self) -> None:
+        super().__init__("This turn has no browser. Open a page with browser_navigate first.")
+
+
+class BrowserOutsideTurnError(BrowserApiError):
+    status_code = 409
+
+    def __init__(self) -> None:
+        super().__init__(
+            "No turn runs in this conversation. The browser tools work only during a turn "
+            "in a chat."
+        )
+
+
+class BrowserScheduleError(BrowserApiError):
+    status_code = 409
+
+    def __init__(self) -> None:
+        super().__init__("A schedule gets no browser. Use the browser tools in a chat turn.")
+
+
+class BrowserAddressInvalidError(ValidationError):
+    def __init__(self, url: str) -> None:
+        super().__init__(f"{url!r} is not a page. Give an http or https address with a host.")
+
+
+class BrowserLoginNotReadyError(BrowserApiError):
+    status_code = 409
+
+    def __init__(self, site: str, status: str | None, link: str) -> None:
+        if status == BrowserSessionStatus.STALE:
+            reason = f"The login for {site} is signed out."
+        elif status:
+            reason = f"Nobody has signed in to the browser profile for {site} yet."
+        else:
+            reason = f"The person has no login for {site}."
+        super().__init__(
+            f"{reason} Give the person this link to sign in: {link}. Then end your turn. "
+            "The person asks again after they sign in."
+        )
+
+
+class BrowserNotAllowedError(BrowserApiError):
+    status_code = 403
+
+    def __init__(self, site: str, link: str) -> None:
+        super().__init__(
+            f"You are not allowed yet to use the person's login for {site}. Give the person "
+            f"this link to allow it: {link}. Then end your turn. The person asks again "
+            "after they allow it."
+        )
+
+
 class BrowserLoginWindowGoneError(BrowserApiError):
     status_code = 410
 

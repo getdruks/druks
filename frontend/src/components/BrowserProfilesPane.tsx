@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useLocation } from 'wouter'
+import { useLocation, useSearch } from 'wouter'
 
 import { api } from '../api/client'
 import type { BrowserSession, BrowserSessionStatus, BrowserSessionSwitches } from '../api/types'
@@ -24,9 +24,17 @@ const LOGIN_ACTION_LABELS: Record<Exclude<BrowserSessionStatus, 'anonymous'>, st
 
 const FIRST_SWITCHES: BrowserSessionSwitches = { isShared: false, isReadOnly: true }
 
+// The name that the chat shows for the Bot of a conversation with no saved agent.
+const BOT_NAME = 'Druks'
+
+type Change = (write: () => Promise<unknown>) => Promise<void>
+
 export function BrowserProfilesPane() {
   const queryClient = useQueryClient()
   const [, navigate] = useLocation()
+  // An agent's link in a chat names the site and the agent that asks for its login.
+  const params = new URLSearchParams(useSearch())
+  const requestSite = params.get('site')
   const query = useQuery({
     queryKey: ['browserSessions'],
     queryFn: () => api.browserSessions(),
@@ -98,6 +106,15 @@ export function BrowserProfilesPane() {
         </div>
       )}
 
+      {requestSite && (
+        <AccessRequest
+          site={requestSite}
+          agentId={params.get('agent')}
+          busy={busy}
+          change={change}
+        />
+      )}
+
       {draft && (
         <section className="druks-panel mcp-custom-body" aria-label="New profile">
           <Field label="Site">
@@ -153,6 +170,7 @@ export function BrowserProfilesPane() {
                   }
                   disabled={busy}
                 />
+                <AllowedAgents profile={profile} busy={busy} change={change} />
                 <dl className="browser-session-times">
                   <div>
                     <dt>Last refreshed</dt>
@@ -196,6 +214,7 @@ export function BrowserProfilesPane() {
               <div className="druks-panel browser-session-row" key={profile.id}>
                 <ProfileIdentity entry={profile} />
                 <SessionStatus status={profile.status} />
+                <AllowedAgents profile={profile} busy={busy} change={change} />
               </div>
             ))}
           </div>
@@ -228,6 +247,119 @@ export function BrowserProfilesPane() {
           </div>
         </section>
       )}
+    </div>
+  )
+}
+
+/** The request of an agent's link: the button follows the profile that serves the
+ * site for the person. */
+function AccessRequest({
+  site,
+  agentId,
+  busy,
+  change,
+}: {
+  site: string
+  agentId: string | null
+  busy: boolean
+  change: Change
+}) {
+  const [, navigate] = useLocation()
+  const [isDone, setDone] = useState(false)
+  const agent = useQuery({
+    queryKey: ['agent', agentId],
+    queryFn: () => api.agent(agentId!),
+    enabled: Boolean(agentId),
+  })
+  const lookup = useQuery({
+    queryKey: ['browserSessions', 'lookup', site],
+    queryFn: () => api.lookupBrowserSession(site),
+  })
+
+  if (agent.isError) {
+    return (
+      <div className="mcp-error" role="alert">
+        This link names an agent that you cannot use.
+      </div>
+    )
+  }
+  const name = agentId ? agent.data?.name : BOT_NAME
+  if (!name || !lookup.isSuccess) return <p role="status">Loading the request…</p>
+  const profile = lookup.data
+
+  function allow() {
+    void change(async () => {
+      await api.allowBrowserAgent(profile!.id!, agentId)
+      setDone(true)
+    })
+  }
+
+  function signIn() {
+    void change(async () => {
+      const own = profile?.isOwn ? profile : await api.createBrowserSession(site, FIRST_SWITCHES)
+      await api.allowBrowserAgent(own.id!, agentId)
+      navigate(`/browser-sessions/${encodeURIComponent(own.id!)}/login`)
+    })
+  }
+
+  let action
+  if (isDone) {
+    action = <p role="status">Allowed. Ask again in the chat.</p>
+  } else if (
+    profile?.status === 'ready' &&
+    profile.agents.some((permission) => permission.agentId === agentId)
+  ) {
+    action = <p>{name} can use this login already.</p>
+  } else if (profile?.status === 'ready') {
+    action = (
+      <Button variant="primary" onClick={allow} disabled={busy}>
+        Allow
+      </Button>
+    )
+  } else {
+    action = (
+      <Button variant="primary" onClick={signIn} disabled={busy}>
+        Sign in
+      </Button>
+    )
+  }
+  return (
+    <section className="druks-panel browser-session-request" aria-label="Login request">
+      <p>
+        <strong>{name}</strong> wants to use your login for <strong>{site}</strong>.
+      </p>
+      <div className="browser-session-actions">{action}</div>
+    </section>
+  )
+}
+
+function AllowedAgents({
+  profile,
+  busy,
+  change,
+}: {
+  profile: BrowserSession
+  busy: boolean
+  change: Change
+}) {
+  if (!profile.agents.length) return null
+  return (
+    <div className="browser-session-agents">
+      <span className="browser-session-agents-label">Allowed agents</span>
+      <ul aria-label={`Agents allowed on ${profile.site}`}>
+        {profile.agents.map((permission) => (
+          <li key={permission.id}>
+            {permission.agentName ?? BOT_NAME}
+            <button
+              className="druks-button druks-button--quiet druks-button--compact"
+              onClick={() => void change(() => api.removeBrowserAgent(profile.id!, permission.id))}
+              disabled={busy}
+            >
+              Remove
+            </button>
+          </li>
+        ))}
+      </ul>
     </div>
   )
 }

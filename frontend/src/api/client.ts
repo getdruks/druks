@@ -465,6 +465,14 @@ export const api = {
       `/api/chat/services/twilio/numbers/${encodeURIComponent(numberId)}/calls/${encodeURIComponent(callId)}`,
     ),
   browserSessions: () => getJSON<BrowserSession[]>('/api/browser-sessions'),
+  lookupBrowserSession: (host: string) =>
+    getJSON<BrowserSession | null>(`/api/browser-sessions/lookup?host=${encodeURIComponent(host)}`),
+  allowBrowserAgent: (id: string, agentId: string | null) =>
+    postNoContent(`/api/browser-sessions/${encodeURIComponent(id)}/permissions`, { agentId }),
+  removeBrowserAgent: (id: string, permissionId: string) =>
+    deleteRequest(
+      `/api/browser-sessions/${encodeURIComponent(id)}/permissions/${encodeURIComponent(permissionId)}`,
+    ),
   createBrowserSession: (site: string, switches: BrowserSessionSwitches) =>
     postJSON<BrowserSession>('/api/browser-sessions', { site, ...switches }),
   updateBrowserSession: (id: string, switches: BrowserSessionSwitches) =>

@@ -2,13 +2,15 @@ import re
 from contextlib import asynccontextmanager
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, ForeignKey, Index, String, func, or_, select, text
+from sqlalchemy import CheckConstraint, ForeignKey, Index, String, delete, func, or_, select, text
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, defer, mapped_column
 from sqlalchemy_encrypted_field import EncryptedBytesField, SecretBytes
 
 from druks.accounts.models import Account
+from druks.agents.models import Agent
 from druks.browser.constants import SITE_MAX_LENGTH
 from druks.browser.enums import BrowserSessionPayloadFormat, BrowserSessionStatus
 from druks.browser.exceptions import (
@@ -16,7 +18,7 @@ from druks.browser.exceptions import (
     BrowserProfileSharedError,
     BrowserSiteInvalidError,
 )
-from druks.core.models import SoftDelete, Uuid7Pk
+from druks.core.models import SoftDelete, Uuid7Pk, uuid7_str
 from druks.exceptions import ObjectNotFound, PermissionDenied
 from druks.models import Base
 
@@ -164,11 +166,11 @@ class StoredBrowserSession(Base, Uuid7Pk, SoftDelete):
         )
 
     @classmethod
-    async def get_for_owner(
+    async def get_for_account(
         cls, session: AsyncSession, profile_id: str, account: Account
     ) -> "StoredBrowserSession":
-        """The account's own profile. Another person's private profile does not
-        exist for the account; another person's shared one is refused."""
+        """The account's own profile or a shared one. Another person's private
+        profile does not exist for the account."""
         profile = await session.scalar(
             select(cls)
             .options(defer(cls.payload))
@@ -180,6 +182,15 @@ class StoredBrowserSession(Base, Uuid7Pk, SoftDelete):
         )
         if not profile:
             raise ObjectNotFound("browser profile", {"id": profile_id})
+        return profile
+
+    @classmethod
+    async def get_for_owner(
+        cls, session: AsyncSession, profile_id: str, account: Account
+    ) -> "StoredBrowserSession":
+        """The account's own profile. Another person's private profile does not
+        exist for the account; another person's shared one is refused."""
+        profile = await cls.get_for_account(session, profile_id, account)
         if profile.account_id != account.id:
             raise PermissionDenied(
                 f"Only the owner of the browser profile for {profile.site!r} can change it."
@@ -216,3 +227,89 @@ class StoredBrowserSession(Base, Uuid7Pk, SoftDelete):
         self.deleted_at = Base.utc_now()
         self.payload = b""  # type: ignore[assignment] — the column takes plaintext in, hands SecretBytes back
         await self.session.flush()
+
+
+class BrowserPermission(Base, Uuid7Pk):
+    """A person's leave for an agent to use one browser profile in their chats. A
+    conversation with no saved agent has no agent: its Bot answers it."""
+
+    __tablename__ = "browser_permissions"
+    __table_args__ = (
+        Index(
+            "browser_permissions_key",
+            "account_id",
+            "profile_id",
+            "agent_id",
+            unique=True,
+            postgresql_nulls_not_distinct=True,
+        ),
+    )
+
+    account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"))
+    profile_id: Mapped[str] = mapped_column(ForeignKey("browser_sessions.id", ondelete="CASCADE"))
+    # An agent is soft-deleted, so its permission stays. The delete ends its chats, and
+    # no list shows the permission.
+    agent_id: Mapped[str | None] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"))
+    created_at: Mapped[datetime] = mapped_column(default=Base.utc_now)
+
+    @classmethod
+    async def allow(
+        cls, session: AsyncSession, *, account: Account, profile_id: str, agent_id: str | None
+    ) -> None:
+        """Allow the agent on the profile for the account. A second call changes nothing."""
+        await session.execute(
+            insert(cls)
+            .values(id=uuid7_str(), account_id=account.id, profile_id=profile_id, agent_id=agent_id)
+            .on_conflict_do_nothing()
+        )
+
+    @classmethod
+    async def exists(
+        cls, session: AsyncSession, *, account: Account, profile_id: str, agent_id: str | None
+    ) -> bool:
+        return bool(
+            await session.scalar(
+                select(cls.id).where(
+                    cls.account_id == account.id,
+                    cls.profile_id == profile_id,
+                    cls.agent_id.is_not_distinct_from(agent_id),
+                )
+            )
+        )
+
+    @classmethod
+    async def list_for_account(
+        cls, session: AsyncSession, account: Account
+    ) -> list[tuple["BrowserPermission", str | None]]:
+        """The account's permissions, each with the name of its agent, or None for
+        the Bot. A permission of a deleted agent is in no list."""
+        return list(
+            (
+                await session.execute(
+                    select(cls, Agent.name)
+                    .outerjoin(Agent, cls.agent_id == Agent.id)
+                    .where(
+                        cls.account_id == account.id,
+                        or_(cls.agent_id.is_(None), Agent.is_active),
+                    )
+                    .order_by(cls.created_at)
+                )
+            ).all()
+        )
+
+    @classmethod
+    async def remove(
+        cls, session: AsyncSession, *, account: Account, profile_id: str, permission_id: str
+    ) -> None:
+        """Remove a permission of the account. Another person's permission does not exist."""
+        removed = await session.scalar(
+            delete(cls)
+            .where(
+                cls.id == permission_id,
+                cls.profile_id == profile_id,
+                cls.account_id == account.id,
+            )
+            .returning(cls.id)
+        )
+        if not removed:
+            raise ObjectNotFound("browser permission", {"id": permission_id})

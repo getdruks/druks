@@ -971,10 +971,20 @@ export interface BrowserSession {
   isReadOnly: boolean
   /** The names of the apps that state this site. */
   apps: string[]
+  /** The agents that the caller allowed on this profile. */
+  agents: BrowserPermission[]
   payloadFormat: BrowserSessionPayloadFormat | null
   createdAt: string | null
   lastRefreshedAt: string | null
   lastUsedAt: string | null
+}
+
+/** An agent that the caller allowed on a browser profile. No agent is the Bot of a
+ * chat with no saved agent. */
+export interface BrowserPermission {
+  id: string
+  agentId: string | null
+  agentName: string | null
 }
 
 export interface BrowserSessionSwitches {
