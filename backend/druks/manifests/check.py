@@ -594,7 +594,7 @@ class Installation:
                 yield (
                     key,
                     f"'{name}' names no event. Name an event that a webhook of Druks "
-                    "publishes, such as repo.pushed, or the event of a Watcher file.",
+                    "publishes, such as github.repo_pushed, or the event of a Watcher file.",
                 )
                 continue
             for field, value in filters.items():

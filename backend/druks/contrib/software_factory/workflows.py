@@ -576,7 +576,7 @@ class Build(Workflow):
         return False
 
     async def _approved_work(self) -> bool:
-        # GitHub announces the merge. The pr.closed reaction stores the result.
+        # GitHub announces the merge. The github.pr_closed reaction stores the result.
         if self._policy.on_approval == "merge":
             if await self._wait_for_blocker_merge():
                 return await self._triage()

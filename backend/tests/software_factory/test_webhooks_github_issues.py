@@ -62,7 +62,7 @@ async def test_a_persons_label_publishes_the_label_and_who_put_it(druks_db, tmp_
 
     assert published == [
         (
-            "issue.labeled",
+            "github.issue_labeled",
             {
                 "repo": "acme/widget",
                 "number": 7,
@@ -100,7 +100,7 @@ async def test_the_apps_own_label_publishes(druks_db, tmp_path, monkeypatch):
     payload = _labeled(sender_type="Bot", sender_login="druks-operator[bot]")
     await _events(tmp_path, payload=payload).on_issues_labeled()
 
-    assert [event for event, _ in published] == ["issue.labeled"]
+    assert [event for event, _ in published] == ["github.issue_labeled"]
 
 
 async def test_the_trigger_label_dispatches_a_build_for_the_issue(druks_db, monkeypatch):

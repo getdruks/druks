@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 
-import druks.contrib.software_factory.subscribers  # noqa: F401 — registers the repo.pushed subscriber
+import druks.contrib.software_factory.subscribers  # noqa: F401 — registers the github.repo_pushed subscriber
 import pytest
 from druks.apps.fetcher import fetch_file
 from druks.contrib.software_factory.models import Project, ProjectRepo

@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 
 class ReviewWork(workflows.Gate):
     """The verdict on the built work: approve/request_changes (PR review webhook),
-    revise_contract (UI), or merged (pr.closed webhook)."""
+    revise_contract (UI), or merged (github.pr_closed webhook)."""
 
     name = "review_work"
     action: Literal["approve", "request_changes", "revise_contract", "merged"]

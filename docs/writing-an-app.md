@@ -1964,14 +1964,14 @@ the claim, so that the provider can retry.
 
 ### GitHub facts
 
-The operator App's webhook publishes `pr.opened`, `pr.synchronized`,
-`pr.edited`, and `pr.ready_for_review`, the App's own pull requests included.
+The operator App's webhook publishes `github.pr_opened`, `github.pr_synchronized`,
+`github.pr_edited`, and `github.pr_ready_for_review`, the App's own pull requests included.
 Each carries `repo`, `pr_number`, `branch`, `is_fork`, `base_branch`,
 `head_sha`, `title`, `body`, `draft`, `author`, and `author_can_write`. A fork
 can use any branch name. A subscriber that matches on `branch` then filters with
 `is_fork=False`.
 
-A comment on a pull request or on a line of its diff publishes `pr.commented`
+A comment on a pull request or on a line of its diff publishes `github.pr_commented`
 with `repo`, `pr_number`, `comment_id`, `body`, `author`, `author_is_bot`,
 `author_can_write`, `actor_id`, and `review_thread_id`. `review_thread_id` is the review comment that GitHub puts
 replies under. It is `null` for a comment outside a review thread.
@@ -1981,11 +1981,17 @@ A comment on an issue publishes `ticket.commented` instead, one of the
 Filter with `author_is_bot=False` to get people only. The GitHub chat
 channel answers both.
 
-A completed check suite publishes `commit.check_suite_completed`. A commit
-status publishes `commit.status_updated`. Each carries `repo`, `head_sha`, and
+A completed check suite publishes `github.check_suite_completed`. A commit
+status publishes `github.commit_status_updated`. Each carries `repo`, `head_sha`, and
 `branches`, the branches that commit heads. The status fact
 also carries `state` and `is_pending`, which is true while that state is
 `pending`. A commit on a fork or a tag heads no branch.
+
+A completed check run publishes `github.check_run_completed`, the check runs
+of the App included. It carries `repo`, `head_sha`, `branches`, `check_name`,
+and `conclusion`, as GitHub gives it: `success`, `failure`, `neutral`,
+`cancelled`, `timed_out`, `action_required`, `skipped`, or `stale`. One check
+suite holds one or more check runs.
 
 `post_check_run` creates the named check run on the head commit, or updates the
 one that the App already posted there. An annotation is GitHub's shape. The App
@@ -1996,7 +2002,7 @@ from druks.services.github import Github
 from druks.signals import subscribe
 
 
-@subscribe("pr.synchronized")
+@subscribe("github.pr_synchronized")
 async def check_the_head(*, repo: str, head_sha: str, **_: object) -> None:
     findings = await lint(repo, head_sha)
     github = await Github.get_client(repo)
@@ -2038,6 +2044,26 @@ async def deploy(environment: str) -> dict:
     )
     return await github.get_workflow_run("acme/portal", run_id)
 ```
+
+### Stripe facts
+
+The webhook of Stripe publishes four events. See
+[Stripe](configuration.md#stripe) for the endpoint.
+
+A payment that succeeds publishes `stripe.payment_succeeded`. A payment that
+fails publishes `stripe.payment_failed`. Each carries `event_id`, `payment_id`,
+`amount`, `currency`, `customer_id`, and `is_live`. `amount` is in the smallest
+unit of the currency, as Stripe gives it: cents for `usd`. `customer_id` is
+`null` for a payment with no customer. `is_live` is false for an event of test
+mode. The failed payment also carries `failure_code` and `failure_message`.
+Each is `null` when Stripe gives no error.
+
+A new dispute publishes `stripe.dispute_created`. A dispute that Stripe closes
+publishes `stripe.dispute_closed`. Each carries `event_id`, `dispute_id`,
+`charge_id`, `payment_id`, `amount`, `currency`, `reason`, `status`, and
+`is_live`. `payment_id` is `null` for a charge with no payment. The new
+dispute also carries `evidence_due_at`, the time until which Stripe takes
+evidence, or `null`.
 
 ### Tracker events
 
@@ -2087,7 +2113,7 @@ no project or labels, so `ticket.commented` from Linear carries `None` for both.
 A Linear comment on a project or a document publishes nothing.
 
 On GitHub, `project_name` is the repository. A GitHub `ticket.commented` gives
-`author`, `author_is_bot`, and `author_can_write`, as `pr.commented` has them.
+`author`, `author_is_bot`, and `author_can_write`, as `github.pr_commented` has them.
 Jira and Software Factory's own board publish `ticket.transitioned` too.
 
 ## Models and migrations

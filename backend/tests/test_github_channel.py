@@ -155,7 +155,7 @@ async def test_the_webhook_publishes_each_comment_once(card, github, tmp_path, m
     await receive(tmp_path, comment_event(comment_id=50, association="NONE"), inline=True)
     await receive(tmp_path, comment_event(comment_id=51, in_reply_to_id=50), inline=True)
 
-    assert [name for name, _ in published] == ["ticket.commented"] + ["pr.commented"] * 3
+    assert [name for name, _ in published] == ["ticket.commented"] + ["github.pr_commented"] * 3
     assert [
         (
             facts["repo"],

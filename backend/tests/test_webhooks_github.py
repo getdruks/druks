@@ -140,7 +140,7 @@ async def test_a_pull_request_comment_publishes_pr_commented(tmp_path, monkeypat
 
     assert published == [
         (
-            "pr.commented",
+            "github.pr_commented",
             {
                 "repo": "acme/widget",
                 "pr_number": 7,
@@ -164,10 +164,10 @@ async def test_an_apps_comment_says_its_author_is_a_bot(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     ("action", "handler", "fact"),
     [
-        ("opened", "on_pull_request_opened", "pr.opened"),
-        ("synchronize", "on_pull_request_synchronize", "pr.synchronized"),
-        ("edited", "on_pull_request_edited", "pr.edited"),
-        ("ready_for_review", "on_pull_request_ready_for_review", "pr.ready_for_review"),
+        ("opened", "on_pull_request_opened", "github.pr_opened"),
+        ("synchronize", "on_pull_request_synchronize", "github.pr_synchronized"),
+        ("edited", "on_pull_request_edited", "github.pr_edited"),
+        ("ready_for_review", "on_pull_request_ready_for_review", "github.pr_ready_for_review"),
     ],
 )
 async def test_a_pull_request_action_publishes_its_fact(
@@ -229,7 +229,7 @@ async def test_a_review_says_whether_it_is_of_the_latest_commit(
     await _events(tmp_path, payload=payload).on_pull_request_review_submitted()
 
     [(event_type, published_event)] = published
-    assert event_type == "pr.review_submitted"
+    assert event_type == "github.pr_review_submitted"
     assert published_event["is_latest_commit"] is is_latest_commit
 
 
@@ -279,12 +279,41 @@ async def test_a_completed_check_suite_names_its_commit_and_branch(tmp_path, mon
     await _events(tmp_path, payload=payload).on_check_suite_completed()
 
     [(event_type, published_event)] = published
-    assert event_type == "commit.check_suite_completed"
+    assert event_type == "github.check_suite_completed"
     assert published_event == {
         "repo": "acme/widget",
         "head_sha": "0f3a2c1d",
         "branches": ["agent/eng-1"],
     }
+
+
+async def test_a_completed_check_run_names_its_check_and_its_conclusion(tmp_path, monkeypatch):
+    published = _capture(monkeypatch)
+    payload = {
+        "action": "completed",
+        "repository": {"full_name": "acme/widget"},
+        "check_run": {
+            "name": "backend",
+            "head_sha": "0f3a2c1d",
+            "conclusion": "failure",
+            "check_suite": {"head_branch": "agent/eng-1"},
+        },
+    }
+
+    await _events(tmp_path, payload=payload).on_check_run_completed()
+
+    assert published == [
+        (
+            "github.check_run_completed",
+            {
+                "repo": "acme/widget",
+                "head_sha": "0f3a2c1d",
+                "branches": ["agent/eng-1"],
+                "check_name": "backend",
+                "conclusion": "failure",
+            },
+        )
+    ]
 
 
 @pytest.mark.parametrize(("state", "is_pending"), [("failure", False), ("pending", True)])
@@ -302,7 +331,7 @@ async def test_a_status_names_its_state_and_the_branches_its_commit_heads(
     await _events(tmp_path, payload=payload).on_status()
 
     [(event_type, published_event)] = published
-    assert event_type == "commit.status_updated"
+    assert event_type == "github.commit_status_updated"
     assert published_event == {
         "repo": "acme/widget",
         "head_sha": "0f3a2c1d",

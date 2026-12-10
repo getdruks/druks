@@ -16,6 +16,14 @@ class Stripe(Service):
             title="Secret key",
             description="A Stripe secret key for the account that should receive the payment.",
         )
+        webhook_secret: SecretStr = Field(
+            default=SecretStr(""),
+            title="Webhook signing secret",
+            description=(
+                "The signing secret of the Stripe endpoint that sends events to "
+                "/_external/stripe/events/ of Druks. Leave it empty when Stripe sends none."
+            ),
+        )
 
     @classmethod
     async def verify(cls, settings: Settings) -> dict[str, str]:
