@@ -32,19 +32,19 @@ export function McpLinkPane({ app }: { app: AppSettings }) {
   return (
     <div className="set-pane mcp-pane svc-pane">
       <header className="mcp-pane-head">
-        <h2 className="mcp-pane-title">MCP link</h2>
-        <p className="mcp-pane-sub">People use the Bot’s tools from their own assistant through this link.</p>
+        <h2 className="mcp-pane-title">MCP</h2>
+        <p className="mcp-pane-sub">People add this Druks’s /mcp address to their own assistant and call the Bot’s tools there.</p>
       </header>
-      {links.isPending && <p role="status">Loading MCP link…</p>}
+      {links.isPending && <p role="status">Loading MCP…</p>}
       {links.isError && (
         <p className="mcp-error" role="alert">
-          Cannot load the MCP link.{' '}
+          Cannot load MCP.{' '}
           <button type="button" className="druks-button" onClick={() => void links.refetch()}>Try again</button>
         </p>
       )}
       {error && <p className="mcp-error" role="alert">{error}</p>}
       <Switch
-        label="MCP link"
+        label="Open to people"
         on={Boolean(connection)}
         disabled={isBusy || links.isPending || links.isError}
         onClick={() => void changeLink()}

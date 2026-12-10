@@ -275,7 +275,7 @@ export function SettingsPages({
   const dirty = dirtyPages.includes(section)
   const app = appName ? apps.find((entry) => entry.name === appName) : undefined
   const hasInstructions = Boolean(app?.instructions.some((agent) => agent.name !== app.bot))
-  // Only a public Bot takes calls and has an MCP link.
+  // Only a public Bot takes calls and opens to people on MCP.
   const channels = (appsQuery.data?.channels ?? []).filter(
     (channel) => !['call', 'mcp'].includes(channel) || app?.botAccess === 'public',
   )
