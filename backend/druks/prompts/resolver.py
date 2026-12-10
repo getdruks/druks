@@ -90,7 +90,7 @@ async def get_template(name: str, *, repo: str | None) -> Template:
     return _environment().get_template(name)
 
 
-def get_text_template(text: str, *, is_typed: bool = False) -> Template:
+def get_template_from_text(text: str, *, is_typed: bool = False) -> Template:
     """The template of a prompt or a value that a manifest file writes in place. A value
     that the call does not give reads as empty, and so does a null, because the steps that
     share one prompt give different values. With ``is_typed``, the template of one

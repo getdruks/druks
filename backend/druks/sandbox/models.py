@@ -24,6 +24,8 @@ from .exceptions import IdentityDenied
 if TYPE_CHECKING:
     from druks.durable.models import Run
 
+    from .datastructures import SandboxSecret
+
 # The lifetime the exchange gives an answer without expires_at. A
 # subscription answer always carries one. Nothing polls on it.
 _ISSUER_REFRESH = "1h"
@@ -57,6 +59,15 @@ class SecretRef(Base):
 
     identity: Mapped["SandboxIdentity"] = relationship(back_populates="secret_refs", lazy="raise")
     secret: Mapped[VaultSecret] = relationship(lazy="selectin")
+
+    @classmethod
+    def from_secret(cls, secret: "SandboxSecret") -> "SecretRef":
+        return cls(
+            name=secret.name,
+            secret_id=secret.secret_id,
+            resources=list(secret.resources),
+            host=secret.host,
+        )
 
     @property
     def key(self) -> tuple[str, str, tuple[str, ...], str]:

@@ -344,6 +344,44 @@ async def validate_in_app_answer(
     }
 
 
+async def get_open_notification(
+    session: AsyncSession, token: str, *, user_id: str | None
+) -> tuple[Notification, Conversation | None, Run | None]:
+    """The notification of ``token``, with its conversation and its run, for a click by
+    ``user_id`` or for a link, which names nobody. Raises when no notification has the
+    token, when the agent of its chat was deleted, when the notification is closed, when
+    the round of its run ended, or when the click is not from the person of its chat."""
+    notification = await Notification.get_for_token(session, token)
+    if not notification:
+        raise UnknownTokenError()
+    conversation = None
+    if notification.conversation_id:
+        conversation = await Conversation.get_locked(session, notification.conversation_id)
+        if not conversation.is_active:
+            raise AnswerNotAllowedError(
+                "This agent was deleted. Start a new chat with another agent."
+            )
+    if notification.is_acknowledged:
+        raise AlreadyAcknowledgedError()
+    run = None
+    if notification.run_id:
+        # The notification keeps the round that Druks sent it for. The answer must be for
+        # the live round of the run. The read thus gets the run from the database, not from
+        # the identity map.
+        run = await session.get(Run, notification.run_id, populate_existing=True)
+        if (
+            run.state != RunState.PARKED.value
+            or run.input_requested_at != notification.run_parked_at
+        ):
+            raise StaleRoundError()
+    # A link names nobody. It thus answers no chat.
+    if conversation and (not user_id or user_id != conversation.user_id):
+        raise AnswerNotAllowedError(
+            "Only the person of this conversation can answer it. Ask that person to answer it."
+        )
+    return notification, conversation, run
+
+
 async def respond_to_notification(
     session: AsyncSession,
     token: str,
@@ -365,29 +403,9 @@ async def respond_to_notification(
     comes from a channel that shows a run's inputs. The answers and the note are then
     those of the inputs that the notification holds. When it holds a note input, a
     control that needs a note takes no empty note."""
-    notification = await Notification.get_for_token(session, token)
-    if not notification:
-        raise UnknownTokenError()
-    conversation = None
-    if notification.conversation_id:
-        conversation = await Conversation.get_locked(session, notification.conversation_id)
-        if not conversation.is_active:
-            raise AnswerNotAllowedError(
-                "This agent was deleted. Start a new chat with another agent."
-            )
-    if notification.is_acknowledged:
-        raise AlreadyAcknowledgedError()
-    run, ask = None, {}
-    if notification.run_id:
-        # The notification keeps the round that Druks sent it for. The answer must be for
-        # the live round of the run. The read thus gets the run from the database, not from
-        # the identity map.
-        run = await session.get(Run, notification.run_id, populate_existing=True)
-        if (
-            run.state != RunState.PARKED.value
-            or run.input_requested_at != notification.run_parked_at
-        ):
-            raise StaleRoundError()
+    notification, conversation, run = await get_open_notification(session, token, user_id=user_id)
+    ask = {}
+    if run:
         ask = await run.get_ask()
         if ask.get("presentation") != "in_app":
             # A person answers an external gate on its source (a PR review, a ticket
@@ -395,7 +413,7 @@ async def respond_to_notification(
             # ask that does not declare in_app takes no answer here either. get_ask
             # dispatches on the same declared key.
             raise InvalidChoiceError("This notification is informational. Answer it on its source.")
-    elif not notification.conversation_id or not (notification.actions or notification.fields):
+    elif not conversation or not (notification.actions or notification.fields):
         # Without a run, only the question of a chat's agent takes an answer.
         raise InvalidChoiceError(
             "This notification takes no answer. Answer only a notification that offers a "
@@ -403,11 +421,6 @@ async def respond_to_notification(
         )
     control = choice["control"]
     if conversation:
-        # A link names nobody. It thus answers no chat.
-        if not user_id or user_id != conversation.user_id:
-            raise AnswerNotAllowedError(
-                "Only the person of this conversation can answer it. Ask that person to answer it."
-            )
         # Druks checks the answers before the claim. A wrong answer thus leaves the form open.
         if not run and notification.fields:
             answer = get_answer(notification.fields, values or {})
@@ -464,42 +477,28 @@ async def respond_to_notification(
     return notification
 
 
-async def save_answers(
+async def keep_answers(
     session: AsyncSession,
     token: str,
-    shown: str,
+    question: str,
     *,
     user_id: str,
     account_id: str | None,
     values: dict,
 ) -> Notification:
     """Keep ``values``, the answers in the inputs of a click by ``user_id``, whose account
-    is ``account_id``, on Back or Next in the message of an ``ask`` step. ``shown`` is the
-    name of the question field that the click shows next. Raises when the question is
-    closed or the round ended, when the message has no such question, or when the clicker
-    may not answer, as for an answer."""
-    notification = await Notification.get_for_token(session, token)
-    if not notification:
-        raise UnknownTokenError()
-    if notification.is_acknowledged:
-        raise AlreadyAcknowledgedError()
+    is ``account_id``, on Back or Next in the message of an ``ask`` step. ``question`` is
+    the name of the question field that the click shows next. Raises as an answer does, and
+    when the message has no such question."""
+    notification, conversation, run = await get_open_notification(session, token, user_id=user_id)
     # Only the questions of a run show one at a time.
-    names = [field["name"] for field in notification.fields or []]
-    if not notification.run_id or shown not in names:
+    if not run or question not in [field["name"] for field in notification.fields or []]:
         raise InvalidChoiceError(
-            f"This question offers no choice {shown!r}. Answer with a choice that it offers."
+            f"This message has no question {question!r}. Click a button of the message "
+            "that shows the question now."
         )
-    run = await session.get(Run, notification.run_id, populate_existing=True)
-    if run.state != RunState.PARKED.value or run.input_requested_at != notification.run_parked_at:
-        raise StaleRoundError()
-    if notification.conversation_id:
-        conversation = await session.get(Conversation, notification.conversation_id)
-        if user_id != conversation.user_id:
-            raise AnswerNotAllowedError(
-                "Only the person of this conversation can answer it. Ask that person to answer it."
-            )
-        account_id = conversation.account_id
-    await check_answerer(session, run, account_id)
+    # The person of the chat answers its run as the chat's account.
+    await check_answerer(session, run, conversation.account_id if conversation else account_id)
     await notification.keep_answers(values)
     # The edit of the message reads the answers in a session of its own.
     await session.commit()

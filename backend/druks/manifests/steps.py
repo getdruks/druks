@@ -47,7 +47,7 @@ from druks.durable import FatalError, Run, RunState
 from druks.durable.engine import bound_session, step_session
 from druks.events.models import Event
 from druks.exceptions import PermissionDenied
-from druks.prompts.resolver import get_text_template
+from druks.prompts.resolver import get_template_from_text
 from druks.sandbox import repo as checkout
 from druks.sandbox.datastructures import SandboxSecret
 from druks.sandbox.exceptions import CommitNotFoundError
@@ -762,7 +762,7 @@ def declare_step(
         for name, (text, is_typed) in templates.items():
             # The environment of the templates holds the apps of the installation, so
             # the step makes the template when it runs, after every app is loaded.
-            template = get_text_template(text, is_typed=is_typed)
+            template = get_template_from_text(text, is_typed=is_typed)
             try:
                 value = await template.render_async(**given)
             except jinja2.TemplateError as error:

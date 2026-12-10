@@ -126,7 +126,7 @@ from druks.notifications.constants import RUN_FAILED_MESSAGE, STATUS_REASON
 from druks.notifications.models import Notification
 from druks.notifications.outbox import queue_status_send, send_notification
 from druks.notifications.services import create_park_notification, get_run_card
-from druks.prompts.resolver import get_template, get_text_template, render_prompt
+from druks.prompts.resolver import get_template, get_template_from_text, render_prompt
 from druks.registry import (
     Registry,
     get_app,
@@ -1107,7 +1107,7 @@ def _check_secrets(secrets: "tuple[ServiceField | SandboxSecret, ...]") -> None:
             )
 
 
-async def _get_card_entries(
+async def _get_secret_refs(
     secrets: "tuple[ServiceField | SandboxSecret, ...]",
 ) -> tuple[list[SecretRef], dict[str, str]]:
     """What a box gets for the secrets of one call: the entry of each secret, and each
@@ -1120,14 +1120,7 @@ async def _get_card_entries(
     # A box holds one entry under a name, so a secret that is named twice is one entry.
     for secret in dict.fromkeys(secrets):
         if type(secret) is SandboxSecret:
-            refs.append(
-                SecretRef(
-                    name=secret.name,
-                    secret_id=secret.secret_id,
-                    resources=list(secret.resources),
-                    host=secret.host,
-                )
-            )
+            refs.append(SecretRef.from_secret(secret))
             continue
         service = secret.service
         card = await service.get()
@@ -1557,7 +1550,7 @@ class Workflow:
         _check_secrets(secrets)
         async with step_session():
             subject = await self.subject
-            service_refs, env = await _get_card_entries(secrets)
+            service_refs, env = await _get_secret_refs(secrets)
             refs = [*service_refs, *(await self.workspace_class.get_secret_refs(subject))]
             workspace = self.workspace_class(subject)
         digest = hashlib.sha256(json.dumps([ref.secret_id for ref in refs]).encode()).hexdigest()
@@ -2313,7 +2306,7 @@ class Instruction:
         workflow gives. A repository of the context can override the template of
         ``prompt``."""
         if self.prompt_text:
-            return get_text_template(self.prompt_text)
+            return get_template_from_text(self.prompt_text)
         # The override lookup reads the repository's credential from a row.
         return await get_template(self.prompt, repo=context.get("repo"))
 
@@ -2654,7 +2647,7 @@ class Instruction:
                     for secret in self.secrets
                     if secret.service.required or await secret.service.is_connected()
                 ]
-                service_refs, env = await _get_card_entries((*declared, *secrets))
+                service_refs, env = await _get_secret_refs((*declared, *secrets))
                 refs = [
                     *config.secret_refs,
                     *service_refs,
