@@ -45,8 +45,8 @@ def list_scopes(
     of each step, also in the Step file that a step uses, and of each Watcher file whose
     event a workflow of the file takes. A file writes the names of the service, and this
     gives the scopes of the provider."""
-    scopes = {
-        service.slug: service.Authentication.get_client().access
+    clients = {
+        service.slug: service.Authentication.get_client()
         for service in registry.service_registry.declared()
         if service.Authentication.has_sign_in()
     }
@@ -60,9 +60,8 @@ def list_scopes(
         ]
         for holder in holders:
             for entry in holder.access:
-                slug, _, name = entry.partition(".")
-                if name:
-                    asked[slug].add(scopes[slug][name])
+                slug = entry.partition(".")[0]
+                asked[slug].update(clients[slug].get_scopes([entry]))
     return asked
 
 

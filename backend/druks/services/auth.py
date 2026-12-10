@@ -18,6 +18,8 @@ from . import oauth
 from .exceptions import OauthExchangeError
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from .base import Service
 
 
@@ -73,8 +75,15 @@ class Client(Way):
     # sign-in that matches an existing connection for the same owner updates that row.
     identity_key: str = ""
     # The names that a manifest file writes in ``access`` for a sign-in to this service,
-    # each with the scope of the provider that it asks for.
-    access: dict[str, str] = field(default_factory=dict)
+    # each with the scopes of the provider that it asks for.
+    access: dict[str, tuple[str, ...]] = field(default_factory=dict)
+
+    def get_scopes(self, entries: "Iterable[str]") -> tuple[str, ...]:
+        """The scopes of the provider behind the entries that a file writes in
+        ``access``, each a service, a dot, and a name. An entry with no name asks for
+        no scope."""
+        names = [entry.partition(".")[2] for entry in entries]
+        return tuple(dict.fromkeys(scope for name in names if name for scope in self.access[name]))
 
     @property
     def fields(self) -> dict[str, tuple[Any, FieldInfo]]:

@@ -1105,7 +1105,8 @@ async def runtime(tmp_path_factory):
                 token_endpoint="https://login.mailhost.example/token",
                 identity_endpoint="https://login.mailhost.example/me",
                 identity_key="email",
-                access={"read": "mail.read", "labels": "mail.labels"},
+                # One name can ask for more than one scope of the provider.
+                access={"read": ("mail.read",), "labels": ("mail.labels", "mail.threads")},
             )
 
     configure_settings(Settings(database_url=URL, data_dir=data_dir))  # pyright: ignore[reportCallIssue]
@@ -4528,21 +4529,25 @@ async def test_a_run_step_gives_its_box_the_sign_in_of_the_row_under_the_slug(ru
 
 async def test_a_uses_step_gives_the_box_of_its_step_file_the_sign_in_of_the_row(runtime, box):
     _, sign_in, run_id = await read_mail(
-        runtime, box, "label_mail", "cy-mail@example.com", scopes=("mail.labels",)
+        runtime, box, "label_mail", "cy-mail@example.com", scopes=("mail.labels", "mail.threads")
     )
 
     run = await wait_for_the_end(runtime.engine, run_id)
 
     assert (run.state, run.failure) == (RunState.FINISHED, None)
     assert await get_sign_in_refs(runtime.engine, run_id) == [
-        (sign_in, "api.mailhost.example", ["mail.labels"])
+        (sign_in, "api.mailhost.example", ["mail.labels", "mail.threads"])
     ]
 
 
 def test_an_app_file_asks_for_the_scopes_of_its_steps_and_of_the_watcher_that_it_takes(runtime):
-    assert get_app("read_mail").mailhost.scopes == ("mail.labels", "mail.read")
+    assert get_app("read_mail").mailhost.scopes == ("mail.labels", "mail.read", "mail.threads")
     assert get_app("triage_mail").mailhost.scopes == ("mail.read",)
-    assert set(service_registry.get("mailhost").scopes()) == {"mail.labels", "mail.read"}
+    assert set(service_registry.get("mailhost").scopes()) == {
+        "mail.labels",
+        "mail.read",
+        "mail.threads",
+    }
 
 
 async def revoke(engine, sign_in):

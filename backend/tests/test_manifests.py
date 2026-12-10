@@ -216,9 +216,9 @@ def services(declared_services):
                 identity_endpoint="https://openidconnect.googleapis.com/v1/userinfo",
                 identity_key="email",
                 access={
-                    "read": "https://www.googleapis.com/auth/gmail.readonly",
-                    "compose": "https://www.googleapis.com/auth/gmail.compose",
-                    "modify": "https://www.googleapis.com/auth/gmail.modify",
+                    "read": ("https://www.googleapis.com/auth/gmail.readonly",),
+                    "compose": ("https://www.googleapis.com/auth/gmail.compose",),
+                    "modify": ("https://www.googleapis.com/auth/gmail.modify",),
                 },
             )
 

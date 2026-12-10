@@ -130,13 +130,8 @@ def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Ca
             async with step_session():
                 subject = await get_subject(self)
                 if is_sign_in:
-                    scopes = service.Authentication.get_client().access
                     token = await subject.get_access_token(
-                        tuple(
-                            scopes[entry.partition(".")[2]]
-                            for entry in manifest.access
-                            if "." in entry
-                        ),
+                        service.Authentication.get_client().get_scopes(manifest.access),
                         min_ttl_seconds=constants.TIME_LIMIT,
                     )
                     secrets = {service.slug.upper(): token}

@@ -43,9 +43,9 @@ class Gmail(Service):
             # Google has no scope that makes a draft and does not send: compose and
             # modify both send.
             access={
-                "read": GMAIL_READONLY_SCOPE,
-                "compose": "https://www.googleapis.com/auth/gmail.compose",
-                "modify": GMAIL_MODIFY_SCOPE,
+                "read": (GMAIL_READONLY_SCOPE,),
+                "compose": ("https://www.googleapis.com/auth/gmail.compose",),
+                "modify": (GMAIL_MODIFY_SCOPE,),
             },
         )
 

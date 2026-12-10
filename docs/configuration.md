@@ -200,7 +200,8 @@ A change to this secret requires a new MCP sign-in. See
 ## Services of Druks
 
 Druks has a package for each of these services: `github`, `slack`, `twilio`,
-`linear`, `jira`, `cloudflare`, `umami`, `stripe`, and `gmail`. A service is in
+`linear`, `jira`, `cloudflare`, `umami`, `stripe`, `gmail`, `google_calendar`,
+`google_sheets`, and `zoom`. A service is in
 an installation when an enabled app uses it. GitHub, Slack, and Twilio are in
 every installation. Linear and Jira come with `software_factory`.
 
@@ -1174,6 +1175,72 @@ Druks checks none of the values when you save the card. You find a wrong key on
 the first voice note. Druks sends a note of at most 25 MiB and refuses a
 bigger one without a call. Without the card, the agent tells the person to write
 instead. See [Chat](chat.md#whatsapp) for what the agent gets.
+
+## Google Calendar and Google Sheets
+
+**Google Calendar** and **Google Sheets** are services that people sign in to.
+Each is in an installation when an enabled app uses it or `druks.toml` turns it
+on, as `[services.google_calendar]` and `[services.google_sheets]`. See
+[Services of Druks](#services-of-druks).
+
+Each service has its own card and its own sign-ins, because a sandbox sends a
+sign-in only to the host of its service. One Google Cloud OAuth client can
+serve each card:
+
+1. In Google Cloud Console, enable the Google Calendar API or the Google
+   Sheets API.
+2. Create an OAuth 2.0 Client ID of type Web application, with the authorized
+   redirect URI `https://<dashboard-host>/api/oauth/callback`.
+3. Paste the client ID and the client secret on the card in **Settings →
+   Connections → Services**.
+
+| Service | Host | Name in `access` | Scope of Google | What it permits |
+| --- | --- | --- | --- | --- |
+| `google_calendar` | `www.googleapis.com` | `google_calendar.events` | `calendar.events.owned` | Make and change events on the calendars that the person owns |
+| `google_sheets` | `sheets.googleapis.com` | `google_sheets.files` | `drive.file` | Make spreadsheets, and read and write only the spreadsheets that this client made |
+
+A sign-in to `google_sheets` reads no spreadsheet that the person made
+elsewhere. A step makes the spreadsheet that it writes.
+
+## Zoom
+
+**Zoom** is a service that people sign in to, with the host `api.zoom.us`. It
+is in an installation when an enabled app uses it or `[services.zoom]` in
+`druks.toml` turns it on.
+
+1. In the Zoom App Marketplace, build a General app that the user manages.
+2. Set the redirect URL: `https://<dashboard-host>/api/oauth/callback`.
+3. Add the scope `user:read:user`, which Druks reads the person with, and each
+   scope that your apps need, such as
+   `cloud_recording:read:list_user_recordings`.
+4. Paste the client ID and the client secret on the card in **Settings →
+   Connections → Services**.
+
+A Zoom app holds the scopes that its builder gives it, and Zoom gives no token
+with fewer. So `zoom` gives no names for `access`: a step writes
+`access: [zoom]`, and its box holds each scope of the app. Give the app only
+the scopes that your apps need.
+
+To receive the events of Zoom, add an event subscription to the app:
+
+1. Paste the secret token of the app in **Webhook secret token** on the card.
+   Do this first, because Zoom checks the endpoint when you add it, and Druks
+   answers the check with that token.
+2. Set the event notification endpoint URL:
+
+   `https://<webhook-host>/_external/zoom/events/`
+
+3. Select the event **All Recordings have completed**.
+
+Druks checks the signature of each delivery with the secret token, and refuses
+a delivery that Zoom signed more than five minutes before. It publishes
+`zoom.recording_completed`: see [Zoom facts](writing-an-app.md#zoom-facts).
+
+Zoom keeps the file of a recording on another host than `api.zoom.us`. A
+sandbox sends the sign-in only to `api.zoom.us`, so a step lists the recordings
+and cannot download a file. A
+[Watcher file](manifest-files.md#a-watcher-file) runs on the app server and
+downloads the file with the same sign-in.
 
 ## Calls
 

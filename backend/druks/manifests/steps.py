@@ -724,12 +724,12 @@ def declare_step(
                             f"{failure} belongs to another person. Only the person who "
                             "signed in runs a workflow with their sign-in."
                         )
-                    scopes = handle.service.Authentication.get_client().access
+                    client = handle.service.Authentication.get_client()
                     missing = sorted(
                         entry
                         for entry in holder.access
                         if entry.startswith(f"{slug}.")
-                        and scopes[entry.partition(".")[2]] not in (connection.scopes or [])
+                        and not set(client.get_scopes([entry])) <= set(connection.scopes or [])
                     )
                     if missing:
                         raise FatalError(
@@ -1093,15 +1093,12 @@ async def get_box_secrets(
         # A Step file and a workflow on a sign-in read no record, and their input holds
         # the sign-in.
         values = given["record"] or given["workflow"]
-        scopes = service.Authentication.get_client().access
         secrets.append(
             SandboxSecret(
                 name=slug,
                 secret_id=values[name],
-                resources=tuple(
-                    scopes[entry.partition(".")[2]]
-                    for entry in holder.access
-                    if entry.startswith(f"{slug}.")
+                resources=service.Authentication.get_client().get_scopes(
+                    entry for entry in holder.access if entry.startswith(f"{slug}.")
                 ),
                 host=service.host,
             )
