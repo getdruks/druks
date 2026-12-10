@@ -87,6 +87,8 @@ class VaultSecret(Base, Uuid7Pk):
     identity_error: Mapped[str | None]
     # What the provider granted, for an OAuth connection.
     scopes: Mapped[list[str] | None] = mapped_column(JSONB(none_as_null=True))
+    # The names of the apps that the person lets run on this sign-in.
+    apps: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default="[]")
     created_at: Mapped[datetime] = mapped_column(default=Base.utc_now)
     updated_at: Mapped[datetime] = mapped_column(default=Base.utc_now, onupdate=Base.utc_now)
     expires_at: Mapped[datetime | None]

@@ -5,7 +5,6 @@ App file are under ``/api/<app>/actions``, and the start of a Workflow file is u
 
 import json
 import sys
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from types import ModuleType
 from typing import Annotated
@@ -28,34 +27,12 @@ from druks.durable.constants import TASK_QUEUE
 from druks.durable.engine import enqueue_in_transaction
 from druks.workflows import Workflow
 
-from . import python_types, schemas, steps
+from . import constants, python_types, schemas, spec, steps
+from .datastructures import BodyEntry
 from .exceptions import StartRefusedError
 
 
-class Edit(pydantic.BaseModel):
-    """The body of an edit. It refuses a field that is not editable. If the edit
-    dropped that field, the caller would think that the edit wrote it."""
-
-    model_config = pydantic.ConfigDict(serialize_by_alias=True, extra="forbid")
-
-
-class ListQuery(pydantic.BaseModel):
-    """The query of a list. It refuses an argument that it does not name, such as a
-    ``key`` for a record with no key field. If the list dropped it, the caller would read
-    every row as the rows of that key."""
-
-    model_config = pydantic.ConfigDict(extra="forbid")
-
-    limit: int = pydantic.Field(50, ge=1, le=200, description="At most this many rows.")
-    before: int | None = pydantic.Field(
-        None,
-        ge=1,
-        description="Only the rows older than this id. Give the next_cursor of the last "
-        "answer to read the next part.",
-    )
-
-
-def get_routes(app: type[App], manifest: schemas.App) -> APIRouter:
+def get_routes(app: type[App], manifest: spec.App) -> APIRouter:
     """The actions of the App file of ``app``. A record that a workflow of the file works
     on has an add and a remove. A record with ``saves`` has no add, because only its
     events add rows. A record with an ``editable`` field has an edit. A workflow that
@@ -79,7 +56,7 @@ def get_routes(app: type[App], manifest: schemas.App) -> APIRouter:
     return router
 
 
-def list_workflow_files() -> list[tuple[type[Workflow], schemas.Workflow]]:
+def list_workflow_files() -> list[tuple[type[Workflow], spec.Workflow]]:
     """Each Workflow file that runs ``onDemand``, with its class, by name. Its start and
     the Workflows page list the same files."""
     files = []
@@ -91,22 +68,8 @@ def list_workflow_files() -> list[tuple[type[Workflow], schemas.Workflow]]:
     return sorted(files, key=lambda file: file[1].name)
 
 
-@dataclass(frozen=True)
-class BodyEntry:
-    """One value of the body of an add, an edit or a start. ``declaration`` is the part
-    that types it: the field of the record that the value fills, or else the input. A
-    form of a page shows the same values as the body, with the same names."""
-
-    name: str
-    declaration: schemas.Entry
-    label: str
-    help: str | None
-    is_required: bool
-    default: pydantic.JsonValue
-
-
 def list_add_entries(
-    record: schemas.Record, manifest: schemas.App, records: dict[str, schemas.Record]
+    record: spec.Record, manifest: spec.App, records: dict[str, spec.Record]
 ) -> list[BodyEntry]:
     """The values of the body of the add of ``record``, in the order of the body: its
     key, then the inputs of each workflow that runs ``onRecordAdd`` on it, each name
@@ -146,9 +109,7 @@ def list_add_entries(
     return entries
 
 
-def list_edit_entries(
-    record: schemas.Record, records: dict[str, schemas.Record]
-) -> list[BodyEntry]:
+def list_edit_entries(record: spec.Record, records: dict[str, spec.Record]) -> list[BodyEntry]:
     """The values of the body of the edit of ``record``: its ``editable`` fields, in the
     order of the file. Only a key is required. The rows that a ``many`` field lists are
     rows of their own, so the edit of the row that lists them does not write them."""
@@ -160,7 +121,7 @@ def list_edit_entries(
 
 
 def list_start_entries(
-    workflow: schemas.AppWorkflow | schemas.Workflow, records: dict[str, schemas.Record]
+    workflow: spec.AppWorkflow | spec.Workflow, records: dict[str, spec.Record]
 ) -> list[BodyEntry]:
     """The values of the body of the start of ``workflow``: its inputs, in the order of
     the file. An input that the call leaves out takes its ``default``. An input named
@@ -170,7 +131,7 @@ def list_start_entries(
     field_names = {field.name for field in fields}
     entries = []
     for entry in workflow.inputs:
-        declaration = schemas.find_declaration(entry, fields)
+        declaration = spec.find_declaration(entry, fields)
         optional = entry.optional or entry.name in field_names
         entries.append(
             BodyEntry(
@@ -185,7 +146,7 @@ def list_start_entries(
     return entries
 
 
-def get_body_field(entry: BodyEntry, records: dict[str, schemas.Record]) -> tuple:
+def get_body_field(entry: BodyEntry, records: dict[str, spec.Record]) -> tuple:
     """The type and the default of ``entry`` in the body of an add or a start. A value
     that the call leaves out takes its ``default``, also when the value is required: the
     default gives it. A value that is not required takes an empty text as no value."""
@@ -211,12 +172,12 @@ def take_empty_as_none(python_type):
     ]
 
 
-def get_record_operation(action: str, record: schemas.Record) -> str:
+def get_record_operation(action: str, record: spec.Record) -> str:
     """The id of the operation ``action`` (add, edit, remove or list) of ``record``."""
     return f"{action}_{models.snake_name(record.name)}"
 
 
-def get_start_operation(workflow: schemas.AppWorkflow | schemas.Workflow) -> str:
+def get_start_operation(workflow: spec.AppWorkflow | spec.Workflow) -> str:
     """The id of the operation that starts ``workflow``."""
     # A Workflow file has hyphens in its name, and the name of a tool has none.
     return f"start_{workflow.name.replace('-', '_')}"
@@ -225,9 +186,9 @@ def get_start_operation(workflow: schemas.AppWorkflow | schemas.Workflow) -> str
 def declare_add(
     router: APIRouter,
     app: type[App],
-    record: schemas.Record,
-    manifest: schemas.App,
-    records: dict[str, schemas.Record],
+    record: spec.Record,
+    manifest: spec.App,
+    records: dict[str, spec.Record],
 ) -> None:
     """Declare on ``router`` the route that adds a row of ``record``. Its body is the key
     of the record and the inputs of each workflow that runs ``onRecordAdd`` on it. An
@@ -253,7 +214,7 @@ def declare_add(
     declarations = {entry.name: entry.declaration for entry in entries}
     body = {entry.name: get_body_field(entry, records) for entry in entries}
     body_model = python_types.create_model(
-        f"add_{models.snake_name(record.name)}", body, python_types.ManifestInput
+        f"add_{models.snake_name(record.name)}", body, schemas.ManifestInput
     )
     links = [
         field
@@ -322,9 +283,9 @@ def declare_add(
 def declare_edit(
     router: APIRouter,
     app: type[App],
-    record: schemas.Record,
-    manifest: schemas.App,
-    records: dict[str, schemas.Record],
+    record: spec.Record,
+    manifest: spec.App,
+    records: dict[str, spec.Record],
 ) -> None:
     """Declare on ``router`` the route that edits the ``editable`` fields of a row of
     ``record``, as ``list_edit_entries`` lists them. Each field of the body is optional.
@@ -344,7 +305,9 @@ def declare_edit(
         if not entry.is_required:
             python_type = take_empty_as_none(python_type)
         body[entry.name] = (python_type, None)
-    body_model = python_types.create_model(f"edit_{models.snake_name(record.name)}", body, Edit)
+    body_model = python_types.create_model(
+        f"edit_{models.snake_name(record.name)}", body, schemas.Edit
+    )
     declarations = {entry.name: entry.declaration for entry in entries}
 
     async def edit(row_id: int, values: body_model, session: SessionDep) -> dict:
@@ -397,9 +360,9 @@ def declare_edit(
 def declare_remove(
     router: APIRouter,
     app: type[App],
-    record: schemas.Record,
-    manifest: schemas.App,
-    records: dict[str, schemas.Record],
+    record: spec.Record,
+    manifest: spec.App,
+    records: dict[str, spec.Record],
 ) -> None:
     """Declare on ``router`` the route that removes a row of ``record``. Postgres also
     deletes the rows that the row lists, and empties each link to the row. The remove
@@ -458,7 +421,7 @@ def declare_remove(
 
 
 def declare_list(
-    router: APIRouter, app: type[App], record: schemas.Record, records: dict[str, schemas.Record]
+    router: APIRouter, app: type[App], record: spec.Record, records: dict[str, spec.Record]
 ) -> None:
     """Declare on ``router`` the route that lists the rows of ``record``, newest first by
     id, and at most ``limit`` of them. ``before`` gives the rows older than a row, and
@@ -481,12 +444,12 @@ def declare_list(
     model = getattr(module, record.name)
     table = model.__table__
     key = next((field for field in record.fields if field.key), None)
-    holds_a_sign_in = schemas.holds_a_sign_in(record, records)
-    query_model = ListQuery
+    holds_a_sign_in = spec.holds_a_sign_in(record, records)
+    query_model = schemas.ListQuery
     if key and not holds_a_sign_in:
         query_model = pydantic.create_model(
             f"list_{models.snake_name(record.name)}",
-            __base__=ListQuery,
+            __base__=schemas.ListQuery,
             key=(
                 python_types.value_type(key, records) | None,
                 pydantic.Field(None, description="Only the rows with this key."),
@@ -588,7 +551,7 @@ def declare_list(
 async def read_keys(
     session: AsyncSession,
     module: ModuleType,
-    records: dict[str, schemas.Record],
+    records: dict[str, spec.Record],
     name: str,
     row_ids: list[int | None],
 ) -> dict[int, str | None]:
@@ -607,8 +570,8 @@ async def read_keys(
 def declare_start(
     router: APIRouter,
     started: type[Workflow],
-    workflow: schemas.AppWorkflow | schemas.Workflow,
-    records: dict[str, schemas.Record],
+    workflow: spec.AppWorkflow | spec.Workflow,
+    records: dict[str, spec.Record],
 ) -> None:
     """Declare on ``router`` the route that starts a run of ``started``, the class of
     ``workflow``, on one row of its record when it has one. The text of the tool is the
@@ -627,9 +590,7 @@ def declare_start(
     entries = list_start_entries(workflow, records)
     declarations = {entry.name: entry.declaration for entry in entries}
     body = {entry.name: get_body_field(entry, records) for entry in entries}
-    body_model = python_types.create_model(
-        f"start_{workflow.name}", body, python_types.ManifestInput
-    )
+    body_model = python_types.create_model(f"start_{workflow.name}", body, schemas.ManifestInput)
     # A tool call with no arguments sends no body, so a start that requires no input
     # takes none.
     body_parameter = (
@@ -732,8 +693,8 @@ def is_empty_need(value) -> bool:
 async def list_empty_needs(
     session: AsyncSession,
     module: ModuleType,
-    workflow: schemas.AppWorkflow | schemas.Workflow,
-    records: dict[str, schemas.Record],
+    workflow: spec.AppWorkflow | spec.Workflow,
+    records: dict[str, spec.Record],
     values: pydantic.BaseModel,
     row: models.StoredSubject | None,
 ) -> list[str]:
@@ -744,16 +705,14 @@ async def list_empty_needs(
     given = values.model_dump(exclude_none=True)
     record = records[workflow.record] if workflow.record else None
     fields = record.fields if record else []
-    declarations = {
-        entry.name: schemas.find_declaration(entry, fields) for entry in workflow.inputs
-    }
+    declarations = {entry.name: spec.find_declaration(entry, fields) for entry in workflow.inputs}
     linked = {
         name: await get_linked_row_id(session, module, declaration, records, given[name])
         for name, declaration in declarations.items()
         if declaration.type in records and not declaration.many and name in given
     }
 
-    async def read_field(owner: schemas.Record, row_id: int, path: list[str]):
+    async def read_field(owner: spec.Record, row_id: int, path: list[str]):
         # A link holds the id of a linked row, so the read goes on in that row. A listed
         # record is no column: its rows link back to the row that lists them.
         for name in path:
@@ -774,7 +733,7 @@ async def list_empty_needs(
     empty = []
     for need in workflow.needs:
         first, *rest = need.split(".")
-        if first in schemas.FACTS:
+        if first in constants.FACTS:
             continue
         value = None
         if first in linked:
@@ -791,9 +750,9 @@ async def list_empty_needs(
 async def update_row(
     session: AsyncSession,
     module: ModuleType,
-    workflows: list[schemas.AppWorkflow],
-    record: schemas.Record,
-    records: dict[str, schemas.Record],
+    workflows: list[spec.AppWorkflow],
+    record: spec.Record,
+    records: dict[str, spec.Record],
     *,
     row_id: int,
     values: dict,
@@ -829,8 +788,8 @@ async def update_row(
 async def set_timers(
     session: AsyncSession,
     module: ModuleType,
-    workflows: list[schemas.AppWorkflow],
-    record: schemas.Record,
+    workflows: list[spec.AppWorkflow],
+    record: spec.Record,
     *,
     row_id: int,
     values: dict,
@@ -860,9 +819,11 @@ async def set_timers(
                 instant = time.astimezone(UTC)
                 kind = f"{app}.{workflow.name}"
                 options: EnqueueOptions = {
-                    "workflow_name": steps.TIMER_WORKFLOW,
+                    "workflow_name": constants.TIMER_WORKFLOW,
                     "queue_name": TASK_QUEUE,
-                    "workflow_id": f"{steps.TIMER_WORKFLOW}:{kind}:{row_id}:{instant.isoformat()}",
+                    "workflow_id": (
+                        f"{constants.TIMER_WORKFLOW}:{kind}:{row_id}:{instant.isoformat()}"
+                    ),
                     "delay_seconds": (instant - now).total_seconds(),
                 }
                 await enqueue_in_transaction(
@@ -871,7 +832,7 @@ async def set_timers(
 
 
 def list_owners(
-    records: dict[str, schemas.Record], record: schemas.Record, row: models.StoredSubject
+    records: dict[str, spec.Record], record: spec.Record, row: models.StoredSubject
 ) -> list[tuple[str, int]]:
     """The rows that list ``row``, a row of ``record``, each as the name of its record
     and its id."""
@@ -888,8 +849,8 @@ def list_owners(
 async def list_listeners(
     session: AsyncSession,
     module: ModuleType,
-    workflows: list[schemas.AppWorkflow],
-    records: dict[str, schemas.Record],
+    workflows: list[spec.AppWorkflow],
+    records: dict[str, spec.Record],
     changed: list[tuple[str, int]],
     *,
     new_row: tuple[str, int] | None = None,
@@ -941,7 +902,7 @@ async def list_listeners(
             continue
         row = await session.get(getattr(module, workflow.record), row_id)
         empty = await list_empty_needs(
-            session, module, workflow, records, python_types.ManifestInput(), row
+            session, module, workflow, records, schemas.ManifestInput(), row
         )
         if empty:
             not_started.append({"workflow": name, "row": row_id, "needs": empty})
@@ -961,7 +922,7 @@ async def start_listeners(session: AsyncSession, app: type[App], starts: list[di
     return started
 
 
-async def check_repositories(values: dict, declarations: dict[str, schemas.Entry]) -> dict:
+async def check_repositories(values: dict, declarations: dict[str, spec.Entry]) -> dict:
     """``values`` with each repository that it gives as GitHub names it. ``declarations``
     gives the part that types each name. GitHub answers the name in its own case, and the
     new name of a renamed repository, so a row keeps the name that the events of GitHub
@@ -993,7 +954,7 @@ async def check_repositories(values: dict, declarations: dict[str, schemas.Entry
     return checked
 
 
-async def check_sign_ins(values: dict, declarations: dict[str, schemas.Entry]) -> dict:
+async def check_sign_ins(values: dict, declarations: dict[str, spec.Entry]) -> dict:
     """``values`` with the id of a sign-in in place of each value typed with a service.
     ``declarations`` gives the part that types each name. A person gives the login of one
     of their own sign-ins, so nobody names the sign-in of another person.
@@ -1022,8 +983,8 @@ async def check_sign_ins(values: dict, declarations: dict[str, schemas.Entry]) -
 async def get_row(
     session: AsyncSession,
     model: type[models.Model],
-    record: schemas.Record,
-    records: dict[str, schemas.Record],
+    record: spec.Record,
+    records: dict[str, spec.Record],
     row_id: int,
 ):
     """The row of ``model`` with the id ``row_id``. An id that names no row is a 404. A
@@ -1031,7 +992,7 @@ async def get_row(
     tell that the row exists."""
     row = await session.get(model, row_id)
     if not row or (
-        schemas.holds_a_sign_in(record, records) and row.owner_id != current_account_id.get()
+        spec.holds_a_sign_in(record, records) and row.owner_id != current_account_id.get()
     ):
         raise HTTPException(
             status.HTTP_404_NOT_FOUND,
@@ -1044,8 +1005,8 @@ async def get_link_columns(
     session: AsyncSession,
     module: ModuleType,
     table: Table,
-    links: list[schemas.Field],
-    records: dict[str, schemas.Record],
+    links: list[spec.Field],
+    records: dict[str, spec.Record],
     row: dict,
 ) -> dict:
     """The columns that the links of ``row`` write. A link gives the key of a row, and
@@ -1068,8 +1029,8 @@ async def get_link_columns(
 async def get_linked_row_id(
     session: AsyncSession,
     module: ModuleType,
-    link: schemas.Entry,
-    records: dict[str, schemas.Record],
+    link: spec.Entry,
+    records: dict[str, spec.Record],
     key: str,
 ) -> int:
     """The id of the row of the record that ``link`` is typed with, and whose key is

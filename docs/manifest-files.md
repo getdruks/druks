@@ -143,10 +143,14 @@ services of the apps that the installation enables and the Service files.
   and no event of another Watcher file. Each name in `emits.fields` is a slug,
   and none is `sign_in`. The check refuses a name that a pydantic model cannot
   take as a field, such as `model_dump`.
-- Only a workflow on a record whose key is typed with the watched service takes
-  the event of a Watcher on a service that people sign in to. The check refuses
-  `saves` on that event, and `onEvent` on it in a workflow with another record,
-  with no record, or in a Workflow file.
+- Only a workflow of an App file with no record takes the event of a Watcher on
+  a service that people sign in to. It has one input typed with that service,
+  and it runs on nothing else: no `onDemand`, no `onSchedule`, no
+  `onWorkflowFinished` and no other event. The check refuses `saves` on that
+  event, and `onEvent` on it in a workflow with a record or in a Workflow file.
+  It also refuses `onEvent` in a workflow with no record and an input typed
+  with a service, when no event is the event of a watcher on that service. See
+  [A workflow on a sign-in](#a-workflow-on-a-sign-in).
 - A secret with a dot, such as `cloudflare.api_token`, is a secret field of
   that service. A secret with no dot, such as `account`, is a field of the
   record that is typed with a service. In a Step file, and in a workflow with
@@ -291,9 +295,12 @@ services of the apps that the installation enables and the Service files.
   a key that is a sign-in. An input typed with a service has no `default` and
   no `many`. Only the person who signed in names a sign-in.
 - A name with no dot in the `secrets` of a step names the key of the record
-  of the workflow, typed with a service that declares a `host`. A Step file
+  of the workflow, typed with a service that declares a `host`, or the input
+  typed with such a service of a
+  [workflow on a sign-in](#a-workflow-on-a-sign-in). A Step file
   names its input typed with such a service, and a workflow uses the Step
-  file only when the key of its record has that name and that type. A
+  file only when the key of its record, or its own input, has that name and
+  that type. Each other
   workflow with no record, also a Workflow file, gives no sign-in to a box. A
   workflow that works in a repository gives no sign-in to `github`. See
   [The sign-in in a box](#the-sign-in-in-a-box).
@@ -1337,7 +1344,9 @@ access token of the sign-in only on requests to the `host` of the service.
 The box never holds the refresh token. A `run` step, an `instruction` step
 and a Step file each get the sign-in this way. A Step file names its input,
 such as `secrets: [account]` with the input `{name: account, type: gmail}`,
-and the key of the row gives it.
+and the key of the row gives it. A
+[workflow on a sign-in](#a-workflow-on-a-sign-in) names its own input the same
+way.
 
 Only a service that declares a `host` gives a sign-in to a box. Of the
 services that Druks ships, `github` does. Its host is `github.com`, so the box
@@ -1895,11 +1904,12 @@ run: |
 Each tick of the cron starts one run of the watcher for each vault row that it
 polls:
 
-- When people sign in to the service, the tick polls each live sign-in that a
-  row holds as the key of a record whose workflow names the event in `onEvent`.
-  Each run belongs to the person who signed in, and only that person sees
-  it. A sign-in that no row holds is not polled, also when a Python subscriber
-  takes the event.
+- When people sign in to the service, the tick polls each live sign-in that
+  lists an app with a workflow that names the event in `onEvent`. A person
+  chooses the apps of a sign-in in Settings, as
+  [A workflow on a sign-in](#a-workflow-on-a-sign-in) says. Each run belongs to
+  the person who signed in, and only that person sees it. A sign-in that lists
+  no such app is not polled, also when a Python subscriber takes the event.
 - When people do not sign in to the service, the tick starts one run on its
   card, as the default account.
 
@@ -1947,15 +1957,52 @@ watcher that does not work shows by its runs: the newest one failed.
 
 The event of a watcher on a sign-in carries `sign_in`, the id of the vault row,
 beside the fields of the item. Its items belong to the person who signed in, so
-only a workflow on the row of that sign-in takes it: a workflow whose record
-has a key typed with the service. The event starts it on the one row whose key
-holds that sign-in, as the person who signed in, and the run waits on its row as
-a run of `onEvent` does. A Python subscriber of such an event
+only a [workflow on a sign-in](#a-workflow-on-a-sign-in) takes it. A Python
+subscriber of such an event
 takes the parameter `sign_in`. The event of a watcher on a card has no
 `sign_in`: each record with `saves` and each workflow with `onEvent` takes it as
 the event of a webhook. Druks drops an item that has `author_is_bot: true`,
 `author_can_write: false` or `is_fork: true`, as it drops such an event of a
 webhook.
+
+#### A workflow on a sign-in
+
+A workflow of an App file with no record takes the event of a watcher on a
+sign-in. It has one input typed with the watched service, and each run is on
+the sign-in of the event:
+
+```yaml
+apiVersion: druks/v1
+kind: App
+name: mail-digest
+workflows:
+  - name: summarize
+    inputs:
+      - {name: account, type: gmail}
+      - {name: subject, type: text, optional: true}
+    runs:
+      onEvent:
+        gmail.email_received: {}
+    steps:
+      - name: fetch
+        run: 'curl -s -H "Authorization: Bearer $GMAIL" https://gmail.googleapis.com/gmail/v1/users/me/labels'
+        secrets: [account]
+```
+
+The input typed with the service takes the sign-in of the event, and each other
+input takes the field of the event with its name. The run belongs to the person
+who signed in, and only that person sees it. Each run waits for the run before
+it on the same sign-in, so the items of one sign-in run in their order. A step
+gives its box the sign-in when its `secrets` name the input, as
+[The sign-in in a box](#the-sign-in-in-a-box) says.
+
+A sign-in is one thing, and each app uses it: no app keeps a record of it. The
+person who signed in chooses the apps. In Settings, under Services, each
+sign-in to a service shows one checkbox for each app with such a workflow, such
+as "Mail digest runs on this sign-in". The event of a sign-in starts only the
+workflows of the apps that the sign-in lists, and the watcher polls a sign-in
+only while it lists such an app. A new sign-in lists no app. Nothing but such
+an event starts the workflow, because only that event gives a sign-in.
 
 A watcher belongs to the installation, as a Workflow file does: its kind is
 the name of the file. The Schedules page lists it in the group "Workflows and
@@ -1964,7 +2011,8 @@ admin pauses it or changes its cron there.
 
 Know these things when you write a Watcher file:
 
-- A sign-in is polled while a row holds it. To stop, remove the row or the
+- A sign-in is polled while it lists an app that takes the event. To stop,
+  clear the checkbox of each app in Settings, or remove the
   sign-in. A sign-in that its person disconnected is not polled. A sign-in that
   the provider revoked fails one tick with one notification, and Druks revokes
   it at that refresh, so no later tick polls it. When the person connects it

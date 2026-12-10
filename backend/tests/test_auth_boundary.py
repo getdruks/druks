@@ -80,6 +80,7 @@ SESSION_ONLY_API_ROUTES = {
     ("GET", "/api/oauth/callback"),
     ("GET", "/api/mcp-servers/oauth/callback"),
     ("GET", "/api/oauth/connections"),
+    ("PUT", "/api/oauth/connections/{connection_id}/apps"),
     ("DELETE", "/api/oauth/connections/{connection_id}"),
 }
 
@@ -190,6 +191,7 @@ DUAL_GATED_API_PATHS = {
     "/api/mcp-servers/oauth/callback",
     "/api/oauth/connections",
     "/api/oauth/connections/{connection_id}",
+    "/api/oauth/connections/{connection_id}/apps",
 }
 
 

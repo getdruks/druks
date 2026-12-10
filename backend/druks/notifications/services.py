@@ -475,31 +475,3 @@ async def respond_to_notification(
             is_internal=True,
         )
     return notification
-
-
-async def keep_answers(
-    session: AsyncSession,
-    token: str,
-    question: str,
-    *,
-    user_id: str,
-    account_id: str | None,
-    values: dict,
-) -> Notification:
-    """Keep ``values``, the answers in the inputs of a click by ``user_id``, whose account
-    is ``account_id``, on Back or Next in the message of an ``ask`` step. ``question`` is
-    the name of the question field that the click shows next. Raises as an answer does, and
-    when the message has no such question."""
-    notification, conversation, run = await get_open_notification(session, token, user_id=user_id)
-    # Only the questions of a run show one at a time.
-    if not run or question not in [field["name"] for field in notification.fields or []]:
-        raise InvalidChoiceError(
-            f"This message has no question {question!r}. Click a button of the message "
-            "that shows the question now."
-        )
-    # The person of the chat answers its run as the chat's account.
-    await check_answerer(session, run, conversation.account_id if conversation else account_id)
-    await notification.keep_answers(values)
-    # The edit of the message reads the answers in a session of its own.
-    await session.commit()
-    return notification

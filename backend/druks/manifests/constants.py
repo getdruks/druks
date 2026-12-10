@@ -1,0 +1,45 @@
+# A length or a count that Postgres and Python both hold.
+LARGEST_LIMIT = 2**31 - 1
+TYPES = ("text", "markdown", "number", "boolean", "time", "slug", "repository")
+# The types whose value is no text, so no choice can be one of their values.
+TYPES_WITH_NO_TEXT = ("number", "boolean", "time")
+# What Druks gives each run under ``workflow``, beside its inputs and its outputs.
+FACTS = {"started_at", "since"}
+# A type can name a record, so the two names have one pattern.
+RECORD_NAME = r"[A-Za-z][A-Za-z0-9_]*"
+# A repository of GitHub: the characters that GitHub allows in an owner and in a name.
+REPOSITORY = r"[A-Za-z0-9_-]+/[A-Za-z0-9._-]+"
+HOST = r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+"
+# The length of a value of each type that gives no ``maxLength``.
+MAX_LENGTHS = {"markdown": 64_000, "text": 2_000, "repository": 140}
+# Postgres cuts a longer name of a table or a column, and says nothing.
+LONGEST_NAME = 63
+# What a prompt and a value read. Druks gives nothing else.
+ROOTS = {"record", "workflow", "workspace"}
+# Druks drops an event with one of these values for each ``onEvent``, and no file can ask
+# for it: a comment of a bot, the work of a person who cannot write to the repository,
+# and a pull request from a fork. An event without the field is not dropped by it.
+DROPPED_EVENTS = {"author_is_bot": True, "author_can_write": False, "is_fork": True}
+# Each linter reads one script on stdin. It takes no configuration file, so a script
+# gets the same findings in each folder and on each machine.
+RUFF = ["ruff", "check", "--isolated", "--output-format", "json", "-"]
+SHELLCHECK = ["shellcheck", "--norc", "--shell", "bash", "--format", "json", "-"]
+# The prompt of an instruction with skills and no prompt.
+SKILLS_PROMPT = "Follow the skills {skills}. Give the answer that the schema asks for."
+# The command of each ``shell``. A script with no ``shell`` is bash.
+COMMANDS = {"bash": "bash", "python": "python3"}
+# How many characters of the end of its stderr a failed step shows.
+STDERR_END = 2_000
+# The types of an output whose ``value`` keeps the type of its expression, as a ``many``
+# output and an output with ``fields`` do. An output of each other type is a text, and its
+# ``value`` gives the text of the template.
+TYPED = {"number", "boolean", "time"}
+# How many runs can be above a run of a file on the chain of runs that started it. The
+# check refuses each circle of the files, so only a long chain, or the Python code of an
+# app, reaches the limit.
+MAX_HOPS = 10
+TIMER_WORKFLOW = "druks.manifest_timer"
+# How long the script of a watcher runs before Druks stops it, in seconds.
+TIME_LIMIT = 60
+# How much a script can print on stdout, in bytes.
+MAX_STDOUT = 1024 * 1024

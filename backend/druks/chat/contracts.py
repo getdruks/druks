@@ -1,6 +1,6 @@
 from pydantic import field_validator
 
-from druks.workflows import InstructionOutput
+from druks.schemas import InstructionOutput
 
 
 class AnswerOutput(InstructionOutput):

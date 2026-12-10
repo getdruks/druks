@@ -1160,6 +1160,15 @@ function ServiceAccess({ service }: { service: Service }) {
       .catch((e) => setError(e instanceof Error ? e.message : String(e)))
       .finally(() => setBusy(false))
   }
+  const setApps = (connection: Connection, apps: string[]) => {
+    setBusy(true)
+    setError(null)
+    void api
+      .setConnectionApps(connection.id, apps)
+      .then(() => queryClient.invalidateQueries({ queryKey: ['services'] }))
+      .catch((e) => setError(e instanceof Error ? e.message : String(e)))
+      .finally(() => setBusy(false))
+  }
   const missingScopes = (connection: Connection) =>
     service.scopes.filter((scope) => !connection.scopes?.includes(scope))
   const live = service.connections.filter((connection) => !connection.revokedAt)
@@ -1192,6 +1201,24 @@ function ServiceAccess({ service }: { service: Service }) {
           </span>
           <span className="svc-fact-val">
             {connection.scopes?.join(', ') ?? 'Permissions not reported'}
+            {service.signInApps.map((app) => (
+              <label key={app} style={{ display: 'block' }}>
+                <input
+                  type="checkbox"
+                  checked={connection.apps.includes(app)}
+                  disabled={busy}
+                  onChange={(event) =>
+                    setApps(
+                      connection,
+                      event.target.checked
+                        ? [...connection.apps, app]
+                        : connection.apps.filter((each) => each !== app),
+                    )
+                  }
+                />{' '}
+                {appLabel(app)} runs on this sign-in
+              </label>
+            ))}
           </span>
           <span className="svc-actions">
             {missingScopes(connection).length > 0 && (

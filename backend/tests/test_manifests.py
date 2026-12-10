@@ -11,8 +11,8 @@ import yaml
 from druks import cli
 from druks.durable import FatalError
 from druks.manifests.check import check_manifests
+from druks.manifests.datastructures import NoBox
 from druks.manifests.exceptions import ManifestError
-from druks.manifests.steps import NoBox
 from druks.prompts.resolver import get_template_from_text
 from druks.services import Service, auth
 from pydantic import BaseModel, SecretStr
@@ -1043,20 +1043,19 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
         (
             "peer-tracker.yaml",
             lambda manifest: listen_to(manifest, {"gmail.email_received": {}}),
-            "workflows.2.runs.onEvent.gmail.email_received",
-            "The workflow 'publish_site' runs 'onEvent' on 'gmail.email_received', the event of "
-            "the watcher 'gmail-watch-inbox' on each sign-in to 'gmail'. A run on a row of "
-            "'Peer' shows to each person who can use the app",
+            "workflows.2.runs.onEvent",
+            "The workflow 'publish_site' runs 'onEvent' on gmail.email_received, of a watcher "
+            "on each sign-in to gmail, and it has the record 'Peer'. A run on such an event is "
+            "a run on the sign-in. Remove 'record' from 'publish_site'",
         ),
         (
             "osv-scan-dependencies.yaml",
             lambda manifest: manifest["runs"].update(onEvent={"gmail.email_received": {}}),
             "runs.onEvent.gmail.email_received",
             "The workflow 'osv-scan-dependencies' runs 'onEvent' on 'gmail.email_received', the "
-            "event of the watcher 'gmail-watch-inbox' on each sign-in to 'gmail'. A run with no "
-            "record shows to each person who can use the app, and it would get the items of one "
-            "person. A Workflow file has no record. Take the event in a workflow of an App "
-            "file, on a record whose key is typed with 'gmail'.",
+            "event of the watcher 'gmail-watch-inbox' on each sign-in to 'gmail'. A person lets "
+            "an app run on a sign-in, and a Workflow file belongs to no app. Take the event in "
+            "a workflow of an App file, with no record and an input typed with 'gmail'.",
         ),
     ],
 )
@@ -1624,16 +1623,62 @@ def test_the_check_accepts_each_shape_of_the_format(tmp_path, change):
     check_manifests(write_installation(tmp_path, "peer-tracker.yaml", change))
 
 
-def test_the_check_accepts_a_workflow_on_the_row_of_a_sign_in_that_takes_its_watcher(tmp_path):
-    check_manifests(
-        write_installation(
-            tmp_path,
-            "mailbox.yaml",
-            lambda manifest: manifest["workflows"][0]["runs"].update(
-                onEvent={"gmail.email_received": {}}
-            ),
-        )
+def take_mail(manifest, **parts):
+    """``mailbox`` gets the workflow ``read_mail``, which has no record and takes the event
+    of the watcher on gmail. ``parts`` replace parts of it."""
+    manifest["workflows"].append(
+        {
+            "name": "read_mail",
+            "inputs": [{"name": "account", "type": "gmail"}],
+            "runs": {"onEvent": {"gmail.email_received": {}}},
+            "steps": [{"name": "read", "run": "true", "secrets": ["account"]}],
+        }
+        | parts
     )
+
+
+def test_the_check_accepts_a_workflow_with_no_record_that_takes_the_watcher_of_its_sign_in(
+    tmp_path,
+):
+    check_manifests(write_installation(tmp_path, "mailbox.yaml", take_mail))
+
+
+@pytest.mark.parametrize(
+    ("parts", "key", "reason"),
+    [
+        (
+            {"inputs": [], "steps": [{"name": "read", "run": "true"}]},
+            "workflows.1.runs.onEvent",
+            "The workflow 'read_mail' runs 'onEvent' on gmail.email_received, of a watcher on "
+            "each sign-in to gmail, and it has 0 inputs typed with such a service.",
+        ),
+        (
+            {"runs": {"onDemand": True, "onEvent": {"gmail.email_received": {}}}},
+            "workflows.1.runs",
+            "The workflow 'read_mail' runs 'onEvent' on gmail.email_received, of a watcher on "
+            "each sign-in to gmail, so each run of it is on a sign-in, and only such an event "
+            "gives one. Remove onDemand, or move them to another workflow.",
+        ),
+        (
+            {"runs": {"onEvent": {"cloudflare.deployed": {}}}},
+            "workflows.1.inputs.0.type",
+            "The workflow 'read_mail' runs 'onEvent', and its input 'account' is typed with "
+            "the service 'gmail'. Only the event of a watcher on a sign-in to 'gmail' gives a "
+            "sign-in.",
+        ),
+    ],
+)
+def test_the_check_refuses_a_workflow_on_a_sign_in_that_gets_no_sign_in(
+    tmp_path, parts, key, reason
+):
+    paths = write_installation(
+        tmp_path, "mailbox.yaml", lambda manifest: take_mail(manifest, **parts)
+    )
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests(paths)
+
+    assert f"{tmp_path / 'mailbox.yaml'}: {key}: {reason}" in str(refused.value)
 
 
 def test_the_check_refuses_a_field_of_an_event_that_is_a_word_of_druks(tmp_path):

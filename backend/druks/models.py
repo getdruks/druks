@@ -10,6 +10,7 @@ from sqlalchemy import (
     Enum,
     Integer,
     Select,
+    Text,
     UnaryExpression,
     cast,
     desc,
@@ -260,6 +261,12 @@ class StoredSubject(Model):
         # The first hundred cover a board; a bigger one selects for itself.
         statement = statement.order_by(*ordering).limit(100)
         return list(await db_session().scalars(statement))
+
+    @classmethod
+    def owned_ids(cls, account_id: str | None) -> Select[tuple[str]]:
+        """The ids of the rows of the account ``account_id``, as a query, for a class
+        with an ``owner_id``."""
+        return select(cast(cls.id, Text)).where(cls.owner_id == account_id)
 
     @classmethod
     def _list_app_workflows(cls) -> "list[type[Workflow]]":

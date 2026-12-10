@@ -83,14 +83,11 @@ class Event(Base):
                 # A SQL expression has no truth value.
                 # ast-grep-ignore: rule-2
                 if subject.owner_id is not None:
-                    own = sa.select(sa.cast(subject.id, sa.Text)).where(
-                        subject.owner_id == account_id
-                    )
                     statement = statement.where(
                         sa.or_(
                             cls.app != owner.name,
                             cls.subject_type.is_distinct_from(subject.subject_type),
-                            cls.subject_id.in_(own),
+                            cls.subject_id.in_(subject.owned_ids(account_id)),
                         )
                     )
         if app:

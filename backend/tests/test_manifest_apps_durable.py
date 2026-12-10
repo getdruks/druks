@@ -56,7 +56,7 @@ from druks.durable.reads import get_subject_response
 from druks.events.models import Event
 from druks.exceptions import PermissionDenied
 from druks.harnesses.providers import AnthropicProvider
-from druks.manifests import actions, schemas, steps, watchers
+from druks.manifests import actions, constants, spec, steps
 from druks.manifests import loader as manifest_loader
 from druks.manifests.check import check_manifests
 from druks.manifests.exceptions import StepCheckError
@@ -79,7 +79,7 @@ from druks.sandbox.models import SandboxIdentity, SecretRef
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import IdentityStatus
 from druks.secrets.models import VaultSecret
-from druks.services import Service, auth
+from druks.services import Connection, Service, auth
 from druks.services.oauth import OauthClient
 from druks.settings import Settings, configure_settings, get_settings
 from druks.signals import publish
@@ -908,21 +908,17 @@ TRIAGE_APP_FILE = """
 apiVersion: druks/v1
 kind: App
 name: triage_mail
-records:
-  - name: Mailbag
-    fields:
-      - {name: account, type: mailhost, key: true}
 workflows:
   - name: triage
-    record: Mailbag
     runs:
       onEvent:
         mailhost.mail_received: {}
     inputs:
+      - {name: account, type: mailhost}
       - {name: sender, type: text, optional: true}
       - {name: name, type: text, optional: true}
     steps:
-      - {name: triage, run: triage}
+      - {name: triage, run: triage, secrets: [account]}
 """
 BOUNCE_WATCHER_FILE = """
 apiVersion: druks/v1
@@ -3490,7 +3486,7 @@ def soon(seconds=6):
 
 
 def get_timer_id(kind, row_id, time):
-    return f"{steps.TIMER_WORKFLOW}:{kind}:{row_id}:{time.astimezone(UTC).isoformat()}"
+    return f"{constants.TIMER_WORKFLOW}:{kind}:{row_id}:{time.astimezone(UTC).isoformat()}"
 
 
 async def wait_for_the_timer(kind, row_id, time):
@@ -4602,8 +4598,8 @@ def prints(answer) -> str:
 
 @pytest.fixture
 async def inboxes(runtime, box, monkeypatch):
-    """No row of ``Mailbag`` and no position of a watcher. A sign-in to mailhost gets the
-    token ``token-<its id>``, and each step of ``triage`` ends well."""
+    """No position of a watcher, and no sign-in that lists an app. A sign-in to mailhost
+    gets the token ``token-<its id>``, and each step of ``triage`` ends well."""
 
     async def get_oauth_client(cls):
         return OauthClient(provider=cls.slug)
@@ -4615,13 +4611,29 @@ async def inboxes(runtime, box, monkeypatch):
         service_registry.get("mailhost"), "get_oauth_client", classmethod(get_oauth_client)
     )
     monkeypatch.setattr(OauthClient, "_refresh", refresh)
-    triage = get_workflow(TRIAGE_MAIL)
     async with get_session(runtime.engine) as session:
-        await session.execute(delete(triage.subject.__table__))
         await session.execute(delete(WatcherPosition.__table__))
+        await session.execute(update(VaultSecret).values(apps=[]))
         await session.commit()
     answering_scripts(box)
-    return triage
+
+
+async def let_triage(runtime, username):
+    """An account signed in to mailhost that lets ``triage_mail`` run on the sign-in, and
+    the id of the sign-in."""
+    account, sign_in = await sign_in_to(runtime, "mailhost", username, ["mail.read"])
+    async with session_scope(runtime.engine) as session:
+        (await session.get(VaultSecret, sign_in)).apps = ["triage_mail"]
+    return account, sign_in
+
+
+async def list_triage_runs(runtime, sign_in) -> list[Run]:
+    """The runs of ``triage`` on the sign-in ``sign_in``, each once it ended."""
+    async with get_session(runtime.engine) as session:
+        runs = await Run.list_for_subject(
+            session, Connection.subject_type, sign_in, kind=TRIAGE_MAIL
+        )
+    return [await wait_for_the_end(runtime.engine, run.id) for run in runs]
 
 
 async def tick_runs(runtime, kind) -> list[Run]:
@@ -4650,12 +4662,11 @@ async def add_position(runtime, secret_id, position, run_id="seed"):
         await session.commit()
 
 
-async def test_a_tick_polls_each_sign_in_that_a_row_holds_as_its_owner_and_keeps_its_position(
+async def test_a_tick_polls_each_sign_in_that_lists_the_app_as_its_owner_and_keeps_its_position(
     runtime, inboxes
 ):
-    ana, ana_sign_in = await sign_in_to(runtime, "mailhost", "ana-watch@example.com")
+    ana, ana_sign_in = await let_triage(runtime, "ana-watch@example.com")
     ben, ben_sign_in = await sign_in_to(runtime, "mailhost", "ben-watch@example.com")
-    await add_row(runtime.engine, inboxes.subject, account=ana_sign_in)
     watching(
         runtime,
         "mailhost",
@@ -4672,8 +4683,8 @@ async def test_a_tick_polls_each_sign_in_that_a_row_holds_as_its_owner_and_keeps
     assert (first.state, first.account_id) == (RunState.FINISHED, ana.id)
     # Only the person who signed in sees a run on the sign-in.
     assert (first.is_hidden_from(ana.id), first.is_hidden_from(ben.id)) == (False, True)
-    subject = await watchers.WatchedSignIn.get_or_none(ana_sign_in)
-    assert (subject.id, subject.owner_id) == (ana_sign_in, ana.id)
+    # The email is the identity key of mailhost, so the sign-in has no login to show.
+    assert first.subject_key == ana_sign_in
     saved = await get_position(runtime, ana_sign_in)
     # Python sets LC_CTYPE itself when it starts in the C locale.
     assert set(saved.position["env"]) - {"LC_CTYPE"} == {"MAILHOST", "PATH"}
@@ -4683,7 +4694,8 @@ async def test_a_tick_polls_each_sign_in_that_a_row_holds_as_its_owner_and_keeps
         first.id,
     )
 
-    await add_row(runtime.engine, inboxes.subject, account=ben_sign_in)
+    async with session_scope(runtime.engine) as session:
+        (await session.get(VaultSecret, ben_sign_in)).apps = ["triage_mail"]
     runs = await tick_runs(runtime, WATCH)
 
     assert sorted(run.account_id for run in runs) == sorted([ana.id, ben.id])
@@ -4691,13 +4703,11 @@ async def test_a_tick_polls_each_sign_in_that_a_row_holds_as_its_owner_and_keeps
     assert (await get_position(runtime, ben_sign_in)).position["given"] is None
 
 
-async def test_each_item_starts_the_workflow_on_the_row_of_its_sign_in_in_order(
+async def test_each_item_starts_the_workflow_on_its_sign_in_in_order_with_the_sign_in_in_its_box(
     runtime, box, inboxes
 ):
-    ana, ana_sign_in = await sign_in_to(runtime, "mailhost", "ana-items@example.com")
-    ben, ben_sign_in = await sign_in_to(runtime, "mailhost", "ben-items@example.com")
-    ana_row = await add_row(runtime.engine, inboxes.subject, account=ana_sign_in)
-    ben_row = await add_row(runtime.engine, inboxes.subject, account=ben_sign_in)
+    ana, ana_sign_in = await let_triage(runtime, "ana-items@example.com")
+    ben, ben_sign_in = await let_triage(runtime, "ben-items@example.com")
     items = [
         {"sender": "a@example.com", "name": "first"},
         {"sender": "b@example.com", "name": "second"},
@@ -4706,17 +4716,30 @@ async def test_each_item_starts_the_workflow_on_the_row_of_its_sign_in_in_order(
 
     await tick_runs(runtime, WATCH)
 
-    for row, owner in ((ana_row, ana), (ben_row, ben)):
-        runs = await list_team_runs(runtime, TRIAGE_MAIL, row)
+    for sign_in, owner in ((ana_sign_in, ana), (ben_sign_in, ben)):
+        runs = await list_triage_runs(runtime, sign_in)
         assert [(run.state, run.account_id) for run in runs] == [(RunState.FINISHED, owner.id)] * 2
+        # Only the person who signed in sees a run on the sign-in.
+        assert [run.is_hidden_from(ana.id) for run in runs] == [owner is not ana] * 2
+        refs = await get_sign_in_refs(runtime.engine, runs[0].id)
+        assert refs == [(sign_in, "api.mailhost.example")]
     read = {ana_sign_in: [], ben_sign_in: []}
     for each in list_stdins(box, "triage"):
-        read[each["record"]["account"]].append(
+        read[each["workflow"]["account"]].append(
             (each["workflow"]["sender"], each["workflow"]["name"])
         )
-    # Each row takes the items of its own sign-in, in their order.
+    # Each sign-in takes its own items, in their order.
     expected = [("a@example.com", "first"), ("b@example.com", "second")]
     assert read == {ana_sign_in: expected, ben_sign_in: expected}
+
+
+async def test_an_event_of_a_sign_in_that_does_not_list_the_app_starts_nothing(runtime, inboxes):
+    _, sign_in = await sign_in_to(runtime, "mailhost", "dee-unlisted@example.com", ["mail.read"])
+
+    async with session_scope(runtime.engine):
+        await publish("mailhost.mail_received", sign_in=sign_in, sender="a@example.com")
+
+    assert await list_triage_runs(runtime, sign_in) == []
 
 
 async def test_a_python_subscriber_alone_makes_no_sign_in_polled(runtime, inboxes):
@@ -4738,9 +4761,8 @@ async def test_a_python_subscriber_alone_makes_no_sign_in_polled(runtime, inboxe
 async def test_a_script_that_runs_too_long_is_stopped_and_the_run_fails(
     runtime, inboxes, monkeypatch
 ):
-    monkeypatch.setattr(watchers, "TIME_LIMIT", 1)
-    _, sign_in = await sign_in_to(runtime, "mailhost", "fay-hang@example.com")
-    await add_row(runtime.engine, inboxes.subject, account=sign_in)
+    monkeypatch.setattr(constants, "TIME_LIMIT", 1)
+    _, sign_in = await let_triage(runtime, "fay-hang@example.com")
     watching(runtime, "mailhost", "import time\ntime.sleep(30)\n")
 
     [run] = await tick_runs(runtime, WATCH)
@@ -4770,8 +4792,7 @@ async def test_a_script_that_runs_too_long_is_stopped_and_the_run_fails(
 async def test_a_wrong_answer_fails_the_run_keeps_the_position_and_publishes_nothing(
     runtime, inboxes, script, failure
 ):
-    _, sign_in = await sign_in_to(runtime, "mailhost", f"gil-{uuid4()}@example.com")
-    row = await add_row(runtime.engine, inboxes.subject, account=sign_in)
+    _, sign_in = await let_triage(runtime, f"gil-{uuid4()}@example.com")
     await add_position(runtime, sign_in, "old")
     watching(runtime, "mailhost", script)
 
@@ -4781,14 +4802,13 @@ async def test_a_wrong_answer_fails_the_run_keeps_the_position_and_publishes_not
     assert run.failure.startswith(failure)
     saved = await get_position(runtime, sign_in)
     assert (saved.position, saved.run_id) == ("old", "seed")
-    assert await list_team_runs(runtime, TRIAGE_MAIL, row) == []
+    assert await list_triage_runs(runtime, sign_in) == []
 
 
 async def test_a_revoked_sign_in_fails_its_run_gets_no_tick_and_goes_on_from_its_position(
     runtime, inboxes
 ):
-    ana, sign_in = await sign_in_to(runtime, "mailhost", "hal-revoked@example.com")
-    await add_row(runtime.engine, inboxes.subject, account=sign_in)
+    ana, sign_in = await let_triage(runtime, "hal-revoked@example.com")
     await add_position(runtime, sign_in, "kept")
     watching(
         runtime,
@@ -4801,7 +4821,7 @@ async def test_a_revoked_sign_in_fails_its_run_gets_no_tick_and_goes_on_from_its
     async with session_scope(runtime.engine) as session:
         row = await session.get(VaultSecret, sign_in)
         await row.revoke()
-        subject = watchers.WatchedSignIn.from_row(service_registry.get("mailhost"), row)
+        subject = Connection(service_registry.get("mailhost"), row)
     started = await get_workflow(WATCH).start(subject=subject, account_id=ana.id)
 
     run = await wait_for_the_end(runtime.engine, started)
@@ -4815,7 +4835,7 @@ async def test_a_revoked_sign_in_fails_its_run_gets_no_tick_and_goes_on_from_its
 
     async with session_scope(runtime.engine) as session:
         row = await session.get(VaultSecret, sign_in)
-        await row.reconnect(refresh_token="again", scopes=[], identity=row.identity)
+        await row.reconnect(refresh_token="again", scopes=["mail.read"], identity=row.identity)
     [again] = await tick_runs(runtime, WATCH)
 
     assert again.state == RunState.FINISHED
@@ -4825,8 +4845,7 @@ async def test_a_revoked_sign_in_fails_its_run_gets_no_tick_and_goes_on_from_its
 async def test_a_watcher_that_fails_again_and_again_sends_one_notification_until_a_tick_passes(
     runtime, inboxes
 ):
-    _, sign_in = await sign_in_to(runtime, "mailhost", "jo-down@example.com")
-    await add_row(runtime.engine, inboxes.subject, account=sign_in)
+    await let_triage(runtime, "jo-down@example.com")
     failing = "import sys\nsys.exit(1)\n"
     sent = []
     for script in (failing, failing, prints({"position": 1, "events": []}), failing):
@@ -4873,7 +4892,7 @@ async def test_a_watcher_on_a_card_runs_once_as_the_default_account_and_saves_an
 async def test_a_watcher_whose_event_nothing_takes_is_not_declared_and_logs_one_line(
     runtime, caplog
 ):
-    manifest = schemas.Watcher.model_validate(yaml.safe_load(IDLE_WATCHER_FILE))
+    manifest = spec.Watcher.model_validate(yaml.safe_load(IDLE_WATCHER_FILE))
 
     with caplog.at_level(logging.INFO, logger="druks.manifests.loader"):
         manifest_loader.declare_watcher(manifest)

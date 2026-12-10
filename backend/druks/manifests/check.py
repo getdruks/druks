@@ -8,7 +8,6 @@ import subprocess
 from datetime import datetime
 from itertools import pairwise
 from pathlib import Path
-from typing import Annotated
 
 import jinja2
 import pydantic
@@ -24,15 +23,8 @@ from druks.webhooks import WebhookEvent
 
 # The check refuses a record that makes a table of Druks, and the table of this package
 # is one of them only when its model is loaded.
-from . import models, schemas  # noqa: F401
+from . import constants, models, spec  # noqa: F401
 from .exceptions import ManifestError
-
-MANIFEST = pydantic.TypeAdapter(
-    Annotated[
-        schemas.App | schemas.Workflow | schemas.Step | schemas.Service | schemas.Watcher,
-        pydantic.Field(discriminator="kind"),
-    ]
-)
 
 
 class UniqueKeyLoader(yaml.SafeLoader):
@@ -52,23 +44,6 @@ class UniqueKeyLoader(yaml.SafeLoader):
         return super().construct_mapping(node, deep)
 
 
-# Postgres cuts a longer name of a table or a column, and says nothing.
-LONGEST_NAME = 63
-
-# What a prompt and a value read. Druks gives nothing else.
-ROOTS = {"record", "workflow", "workspace"}
-
-# Druks drops an event with one of these values for each ``onEvent``, and no file can ask
-# for it: a comment of a bot, the work of a person who cannot write to the repository,
-# and a pull request from a fork. An event without the field is not dropped by it.
-DROPPED_EVENTS = {"author_is_bot": True, "author_can_write": False, "is_fork": True}
-
-# Each linter reads one script on stdin. It takes no configuration file, so a script
-# gets the same findings in each folder and on each machine.
-RUFF = ["ruff", "check", "--isolated", "--output-format", "json", "-"]
-SHELLCHECK = ["shellcheck", "--norc", "--shell", "bash", "--format", "json", "-"]
-
-
 def is_cron(text: str) -> bool:
     # DBOS reads a sixth field as seconds at the start, croniter as seconds at the end.
     return len(text.split()) == 5 and croniter.is_valid(text)
@@ -84,16 +59,16 @@ def comes_due(cron: str) -> bool:
     return True
 
 
-def find_key(record: schemas.Record) -> schemas.Field | None:
+def find_key(record: spec.Record) -> spec.Field | None:
     """The key field of ``record``. It is None when the record has no key."""
     keys = [field for field in record.fields if field.key]
     return keys[0] if keys else None
 
 
-def list_sign_ins(record: schemas.Record | None, records: dict[str, schemas.Record]) -> dict:
+def list_sign_ins(record: spec.Record | None, records: dict[str, spec.Record]) -> dict:
     """The service of the sign-in that a row of ``record`` holds, by the name of its key.
     It is empty when a row holds no sign-in, and for a workflow with no record."""
-    if record and schemas.holds_a_sign_in(record, records):
+    if record and spec.holds_a_sign_in(record, records):
         key = find_key(record)
         return {key.name: key.type}
     return {}
@@ -110,7 +85,7 @@ def find_circle(graph: dict) -> list[str]:
     return []
 
 
-def has_field(record: schemas.Record, path: list[str], records: dict[str, schemas.Record]) -> bool:
+def has_field(record: spec.Record, path: list[str], records: dict[str, spec.Record]) -> bool:
     """Whether ``path`` names a field of ``record``, through fields typed with a record."""
     for name in path:
         # The path left the records. The check does not know what a plain value holds.
@@ -168,7 +143,7 @@ def check_template(text, key, records, uses):
             "record, workflow and workspace. Remove the line.",
         )
     # A name that the template sets itself, such as the name of a loop, is declared.
-    for name in sorted(undeclared - ROOTS - set(environment.globals)):
+    for name in sorted(undeclared - constants.ROOTS - set(environment.globals)):
         yield (
             key,
             f"'{name}' names nothing. A prompt or a value reads only record, workflow and "
@@ -211,7 +186,7 @@ class Installation:
     to: a Step file, a Workflow file, a service with its secret fields, and an event
     with its fields."""
 
-    def __init__(self, manifests: dict[Path, schemas.Manifest], lint: bool) -> None:
+    def __init__(self, manifests: dict[Path, spec.Manifest], lint: bool) -> None:
         self.manifests = manifests
         self.lint = lint
         self.steps = {
@@ -377,11 +352,11 @@ class Installation:
         return refusals
 
     def check_type(self, entry, key, records):
-        if entry.type and entry.type not in {*schemas.TYPES, *records, *self.secret_fields}:
+        if entry.type and entry.type not in {*constants.TYPES, *records, *self.secret_fields}:
             yield (
                 f"{key}.type",
                 f"'{entry.type}' names no type, no record of the app and no service. Use "
-                f"{', '.join(schemas.TYPES)}, or the name of a record or a service.",
+                f"{', '.join(constants.TYPES)}, or the name of a record or a service.",
             )
         elif (
             entry.type in records
@@ -404,7 +379,7 @@ class Installation:
                 "field. A field typed with a service holds one sign-in. Type the field with "
                 "a service that people sign in to.",
             )
-        elif entry.type in records and schemas.holds_a_sign_in(records[entry.type], records):
+        elif entry.type in records and spec.holds_a_sign_in(records[entry.type], records):
             yield (
                 f"{key}.type",
                 f"'{entry.name}' is typed with the record '{entry.type}', and the key of "
@@ -481,18 +456,20 @@ class Installation:
 
     def check_secret(self, secret, key, sign_ins):
         """``sign_ins`` gives the service of each name with no dot that can give a sign-in
-        to a box: the key of the record, or an input of a Step file."""
+        to a box: the key of the record, the input of a workflow on a sign-in, or an input
+        of a Step file."""
         slug, _, field = secret.partition(".")
         if not field:
             if secret not in sign_ins:
                 yield (
                     key,
                     f"'{secret}' names no sign-in that a box can get. A name with no dot "
-                    "names the key of the record when the key is typed with a service, or "
-                    "an input of a Step file that is typed with a service. A workflow with "
-                    "no record gets no sign-in, because each person who can use it sees "
-                    "its runs. Name such a key, or a secret field of a service, such as "
-                    "cloudflare.api_token.",
+                    "names the key of the record when the key is typed with a service, the "
+                    "input typed with a service of a workflow that takes the event of a "
+                    "watcher on a sign-in, or such an input of a Step file. Each other "
+                    "workflow with no record gets no sign-in, because each person who can "
+                    "use it sees its runs. Name such a key or such an input, or a secret "
+                    "field of a service, such as cloudflare.api_token.",
                 )
             # A key typed with a service that does not exist takes its own refusal.
             elif self.sign_in_services.get(sign_ins[secret]) == "":
@@ -591,7 +568,7 @@ class Installation:
                             f"{error.errors()[0]['msg']}.",
                         )
                 # Only the JSON value is the kind that Druks drops.
-                if field in DROPPED_EVENTS and value is DROPPED_EVENTS[field]:
+                if field in constants.DROPPED_EVENTS and value is constants.DROPPED_EVENTS[field]:
                     yield (
                         f"{key}.{name}",
                         f"The filter '{field}: {json.dumps(value)}' asks for an event that "
@@ -605,14 +582,14 @@ class Installation:
         each finding of ruff or shellcheck in a script that parses. A script with no
         ``shell`` is bash."""
         if shell == "python":
-            linter = RUFF
+            linter = constants.RUFF
             try:
                 compile(script, key, "exec")
             except SyntaxError as error:
                 yield key, f"Line {error.lineno} is not Python: {error.msg}. Correct it."
                 return
         else:
-            linter = SHELLCHECK
+            linter = constants.SHELLCHECK
             parsed = subprocess.run(
                 ["bash", "-n"],
                 input=script,
@@ -742,9 +719,9 @@ class Installation:
         if app.python:
             # Python finds a top-level package and lists its modules without importing
             # it, so the check runs no code of the app.
-            spec = importlib.util.find_spec(app.python)
-            if spec and spec.submodule_search_locations:
-                folders = spec.submodule_search_locations
+            found = importlib.util.find_spec(app.python)
+            if found and found.submodule_search_locations:
+                folders = found.submodule_search_locations
                 modules = {module.name for module in pkgutil.iter_modules(folders)}
                 if "services" in modules:
                     yield (
@@ -813,11 +790,11 @@ class Installation:
             )
         # A row of a listed record names the row that lists it in ``_<record>_id``.
         for name in (table, f"_{subject_type}_id"):
-            if len(name) > LONGEST_NAME:
+            if len(name) > constants.LONGEST_NAME:
                 yield (
                     key,
                     f"The record '{record.name}' makes the name '{name}' in the database, "
-                    f"and Postgres keeps only {LONGEST_NAME} characters of a name. Give "
+                    f"and Postgres keeps only {constants.LONGEST_NAME} characters of a name. Give "
                     "the record a shorter name.",
                 )
         if subject_type in RESERVED_SEGMENTS:
@@ -844,11 +821,12 @@ class Installation:
     def check_field(self, record, field, key, records):
         """Check one field of ``record``: its type, its sign-in, its key and its list."""
         yield from self.check_type(field, key, records)
-        if len(field.name) > LONGEST_NAME:
+        if len(field.name) > constants.LONGEST_NAME:
             yield (
                 f"{key}.name",
                 f"The field '{field.name}' makes a column of that name, and Postgres keeps "
-                f"only {LONGEST_NAME} characters of a name. Give the field a shorter name.",
+                f"only {constants.LONGEST_NAME} characters of a name. Give the field a shorter "
+                "name.",
             )
         if field.many and field.type in records:
             first = next(each for each in record.fields if each.many and each.type == field.type)
@@ -860,7 +838,7 @@ class Installation:
                     "the two fields would hold the same rows. Keep one of the two, or "
                     "list another record.",
                 )
-        if field.many and field.type in records and schemas.holds_a_sign_in(record, records):
+        if field.many and field.type in records and spec.holds_a_sign_in(record, records):
             yield (
                 key,
                 f"The field '{field.name}' lists the record '{field.type}', and the "
@@ -920,8 +898,8 @@ class Installation:
                         f"of the watcher '{watcher.name}' on each sign-in to "
                         f"'{watcher.watches}'. A row shows to each person who can use the "
                         "app, and it would hold the items of one person. Remove the event "
-                        "from 'saves', and take it with 'onEvent' in a workflow on a record "
-                        f"whose key is typed with '{watcher.watches}'.",
+                        "from 'saves', and take it with 'onEvent' in a workflow with no "
+                        f"record and an input typed with '{watcher.watches}'.",
                     )
                 # An unknown event takes its own refusal.
                 elif name in self.events and key.name not in self.events[name]:
@@ -941,7 +919,7 @@ class Installation:
                 "it, and an event names no such row. Remove 'saves', or remove the "
                 "'many' field.",
             )
-        if schemas.holds_a_sign_in(record, records):
+        if spec.holds_a_sign_in(record, records):
             yield (
                 place,
                 f"The record '{record.name}' has 'saves', and its rows hold a sign-in. "
@@ -968,7 +946,7 @@ class Installation:
                     f"'{record.name}', or remove the record of '{workflow.name}'.",
                 )
             holder = records.get(finished_record)
-            if not record and holder and schemas.holds_a_sign_in(holder, records):
+            if not record and holder and spec.holds_a_sign_in(holder, records):
                 yield (
                     f"{place}runs.onWorkflowFinished",
                     f"The workflow '{workflow.name}' has no record and runs after "
@@ -981,24 +959,57 @@ class Installation:
 
     def check_events_of_people(self, workflow, place, record, records):
         """A run on a sign-in is the run of the person who signed in, and each other run
-        of an App file shows to each person who can use the app."""
-        sign_ins = list_sign_ins(record, records)
-        for name in workflow.runs.on_event:
-            watcher = self.sign_in_events.get(name)
-            if watcher and watcher.watches not in sign_ins.values():
-                taker = f"A run on a row of '{record.name}'" if record else "A run with no record"
+        of an App file shows to each person who can use the app. A workflow with no
+        record takes the event of a watcher on a sign-in. Each run of it is on the sign-in
+        of the event, which its one input typed with the service holds, and nothing else
+        starts it."""
+        taken = [name for name in workflow.runs.on_event if name in self.sign_in_events]
+        services = sorted({self.sign_in_events[name].watches for name in taken})
+        events = f"{', '.join(taken)}, of a watcher on each sign-in to {', '.join(services)}"
+        if record and taken:
+            yield (
+                f"{place}runs.onEvent",
+                f"The workflow '{workflow.name}' runs 'onEvent' on {events}, and it has the "
+                f"record '{record.name}'. A run on such an event is a run on the sign-in. "
+                f"Remove 'record' from '{workflow.name}', and give it one input typed with "
+                f"'{services[0]}'.",
+            )
+        elif taken:
+            holders = [entry.name for entry in workflow.inputs if entry.type in services]
+            if len(services) > 1 or len(holders) != 1:
                 yield (
-                    f"{place}runs.onEvent.{name}",
-                    f"The workflow '{workflow.name}' runs 'onEvent' on '{name}', the event of "
-                    f"the watcher '{watcher.name}' on each sign-in to '{watcher.watches}'. "
-                    f"{taker} shows to each person who can use the app, and it would get the "
-                    f"items of one person. Give '{workflow.name}' a record whose key is typed "
-                    f"with '{watcher.watches}'.",
+                    f"{place}runs.onEvent",
+                    f"The workflow '{workflow.name}' runs 'onEvent' on {events}, and it has "
+                    f"{len(holders)} inputs typed with such a service. A run on such an "
+                    "event is a run on the sign-in. Take the events of watchers on one "
+                    f"service, and give '{workflow.name}' one input typed with that service, "
+                    "which holds the sign-in.",
                 )
-        # The event of a watcher on a sign-in names the sign-in, and the rule above
-        # checks it.
-        others = [name for name in workflow.runs.on_event if name not in self.sign_in_events]
-        if others and sign_ins:
+            others = [
+                *(["onDemand"] if workflow.runs.on_demand else []),
+                *(["onSchedule"] if workflow.runs.on_schedule else []),
+                *(["onWorkflowFinished"] if workflow.runs.on_workflow_finished else []),
+                *(f"onEvent.{name}" for name in workflow.runs.on_event if name not in taken),
+            ]
+            if others:
+                yield (
+                    f"{place}runs",
+                    f"The workflow '{workflow.name}' runs 'onEvent' on {events}, so each "
+                    "run of it is on a sign-in, and only such an event gives one. Remove "
+                    f"{', '.join(others)}, or move them to another workflow.",
+                )
+        elif not record and workflow.runs.on_event:
+            for index, entry in enumerate(workflow.inputs):
+                if entry.type in self.sign_in_services:
+                    yield (
+                        f"{place}inputs.{index}.type",
+                        f"The workflow '{workflow.name}' runs 'onEvent', and its input "
+                        f"'{entry.name}' is typed with the service '{entry.type}'. Only "
+                        f"the event of a watcher on a sign-in to '{entry.type}' gives a "
+                        "sign-in. Take the event of such a watcher, or remove the input.",
+                    )
+        # The event of a watcher on a sign-in takes the refusal above.
+        if list_sign_ins(record, records) and len(taken) < len(workflow.runs.on_event):
             yield (
                 f"{place}runs.onEvent",
                 f"The workflow '{workflow.name}' runs 'onEvent', and the rows of "
@@ -1108,7 +1119,7 @@ class Installation:
             if not placed:
                 continue
             givers = [
-                schemas.list_typed_values(workflow, records, by_name, self.steps, self.workflows)
+                spec.list_typed_values(workflow, records, by_name, self.steps, self.workflows)
                 for workflow in placed
             ]
             # The record and the values of each step that uses the instruction.
@@ -1138,7 +1149,7 @@ class Installation:
                         [(record, values | answered) for record, values in uses],
                     )
                 yield from self.check_value(output, f"{key}.outputs.{index}", records)
-                found = [schemas.find_declaration(output, each) for each in givers]
+                found = [spec.find_declaration(output, each) for each in givers]
                 declarations = [declaration for declaration in found if declaration]
                 if len(declarations) < len(found):
                     yield (
@@ -1190,7 +1201,7 @@ class Installation:
         documents = [
             output.name
             for output in instruction.outputs
-            if (schemas.find_declaration(output, givers) or output).type == "markdown"
+            if (spec.find_declaration(output, givers) or output).type == "markdown"
         ]
         if len(documents) > 1:
             names = " and ".join(f"'{name}'" for name in documents)
@@ -1205,7 +1216,7 @@ class Installation:
         """The names under ``workflow`` that each step of ``workflow`` can read: the facts
         of the run, the inputs, and what the steps before it give. The last set holds
         what the workflow has after its last step."""
-        values = schemas.FACTS | {entry.name for entry in workflow.inputs}
+        values = constants.FACTS | {entry.name for entry in workflow.inputs}
         reads = [set(values)]
         for step in workflow.steps:
             values |= {output.name for output in self.list_answers(step, instructions)}
@@ -1215,7 +1226,8 @@ class Installation:
         return reads
 
     def check_workflow_file(self, workflow):
-        """Check one Workflow file. It has no record, so it takes no event of a sign-in."""
+        """Check one Workflow file. It belongs to no app, and a person lets an app run on
+        a sign-in, so it takes no event of a sign-in."""
         yield from self.check_workflow(
             workflow, "", None, {}, workflow.instructions, {}, workflow.name
         )
@@ -1225,11 +1237,10 @@ class Installation:
                 yield (
                     f"runs.onEvent.{name}",
                     f"The workflow '{workflow.name}' runs 'onEvent' on '{name}', the event of "
-                    f"the watcher '{watcher.name}' on each sign-in to '{watcher.watches}'. A run "
-                    "with no record shows to each person who can use the app, and it would get "
-                    "the items of one person. A Workflow file has no record. Take the event in "
-                    "a workflow of an App file, on a record whose key is typed with "
-                    f"'{watcher.watches}'.",
+                    f"the watcher '{watcher.name}' on each sign-in to '{watcher.watches}'. A "
+                    "person lets an app run on a sign-in, and a Workflow file belongs to no "
+                    "app. Take the event in a workflow of an App file, with no record and "
+                    f"an input typed with '{watcher.watches}'.",
                 )
         yield from self.check_instructions(workflow.instructions, [workflow], {})
 
@@ -1239,7 +1250,14 @@ class Installation:
         and ``kind`` is the kind of the workflow."""
         fields = {field.name: field for field in record.fields} if record else {}
         sign_ins = list_sign_ins(record, records)
-        givers = schemas.list_typed_values(
+        if not record and any(name in self.sign_in_events for name in workflow.runs.on_event):
+            # A workflow on a sign-in holds it in its input typed with the service.
+            sign_ins = {
+                entry.name: entry.type
+                for entry in workflow.inputs
+                if entry.type in self.sign_in_services
+            }
+        givers = spec.list_typed_values(
             workflow,
             records,
             {instruction.name: instruction for instruction in instructions},
@@ -1263,7 +1281,7 @@ class Installation:
         for index, entry in enumerate(workflow.inputs):
             yield from self.check_value(entry, f"{place}inputs.{index}", records)
             yield from self.check_sign_in_input(entry, f"{place}inputs.{index}")
-            if not schemas.find_declaration(entry, list(fields.values())):
+            if not spec.find_declaration(entry, list(fields.values())):
                 yield (
                     f"{place}inputs.{index}",
                     f"The input '{entry.name}' has only a name, and the workflow has no "
@@ -1371,6 +1389,16 @@ class Installation:
                 for event in record.saves.on_event
                 if event in self.events
             ]
+        # The event of a watcher on a sign-in also gives the input typed with its service.
+        given = {
+            event: self.events[event].keys()
+            | {
+                entry.name
+                for entry in workflow.inputs
+                if event in self.sign_in_events and entry.type == self.sign_in_events[event].watches
+            }
+            for _, _, event in [*on_event, *saved]
+        }
         for key, entry in required:
             if runs.on_workflow_finished:
                 # This refusal covers each other start of the input.
@@ -1384,7 +1412,7 @@ class Installation:
                 continue
             # The refusal of the add covers an input that holds rows.
             for how, removal, event in on_event if entry.name in rows else [*on_event, *saved]:
-                if entry.name not in self.events[event]:
+                if entry.name not in given[event]:
                     yield (
                         key,
                         f"{the_workflow} {how} and requires the input '{entry.name}'"
@@ -1394,7 +1422,7 @@ class Installation:
                     )
         for how, _, event in [*on_event, *saved]:
             for need, first in needed:
-                if first not in self.events[event]:
+                if first not in given[event]:
                     yield (
                         f"{place}needs",
                         f"{the_workflow} {how} and needs '{need}' from the input '{first}'"
@@ -1444,7 +1472,7 @@ class Installation:
         and the schedule. A workflow whose kind is the first of the circle of starts of
         the installation takes the refusal of the circle."""
         for name in workflow.runs.on_record_change:
-            if name != record.name and schemas.holds_a_sign_in(record, records):
+            if name != record.name and spec.holds_a_sign_in(record, records):
                 yield (
                     f"{place}runs.onRecordChange",
                     f"The workflow '{workflow.name}' runs 'onRecordChange' on '{name}', and the "
@@ -1462,7 +1490,7 @@ class Installation:
                 name != record.name
                 and not any(field.type == name for field in fields.values())
                 and all(
-                    field.type in {None, *schemas.TYPES, *records, *self.secret_fields}
+                    field.type in {None, *constants.TYPES, *records, *self.secret_fields}
                     for field in fields.values()
                 )
             ):
@@ -1578,8 +1606,8 @@ class Installation:
                 yield from refused
                 if refused:
                     continue
-                declaration = schemas.find_asked(name, workflow, records, givers)
-                if not (declaration and schemas.get_asked_form(declaration, records)):
+                declaration = spec.find_asked(name, workflow, records, givers)
+                if not (declaration and spec.get_asked_form(declaration, records)):
                     yield (
                         f"{key}.ask",
                         f"'{name}' holds a value that an 'ask' step cannot show. An 'ask' "
@@ -1682,7 +1710,7 @@ class Installation:
         ]
         for key, output in outputs:
             yield from self.check_value(output, key, records)
-            if not schemas.find_declaration(output, givers):
+            if not spec.find_declaration(output, givers):
                 yield (
                     key,
                     f"The output '{output.name}' has only a name, and no field of the "
@@ -1716,7 +1744,7 @@ class Installation:
                 )
 
     def check_step(self, step):
-        values = schemas.FACTS | {entry.name for entry in step.inputs}
+        values = constants.FACTS | {entry.name for entry in step.inputs}
         entries = [
             *((f"inputs.{index}", entry) for index, entry in enumerate(step.inputs)),
             *((f"outputs.{index}", entry) for index, entry in enumerate(step.outputs)),
@@ -1805,7 +1833,7 @@ class Installation:
 
 def check_manifests(
     paths: list[Path], installation: Path | None = None, lint: bool = False
-) -> dict[Path, schemas.Manifest]:
+) -> dict[Path, spec.Manifest]:
     """Check the given manifest files together with the files of ``installation``, as
     one installation, and return each file as the check read it. A given file
     replaces an installed file with the same file name. The check reads every file
@@ -1823,7 +1851,7 @@ def check_manifests(
     manifests = {}
     for path in [*installed, *paths]:
         try:
-            manifests[path] = MANIFEST.validate_python(
+            manifests[path] = spec.MANIFEST.validate_python(
                 yaml.load(path.read_text(), Loader=UniqueKeyLoader)
             )
         except OSError as error:

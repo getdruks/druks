@@ -24,7 +24,8 @@ class Subject:
     instead."""
 
     subject_type: ClassVar[str]
-    # A subject that is no row belongs to no account.
+    # The account that a subject belongs to. A subject that is no row belongs to no
+    # account, unless its class gives an ``owner_id``, as a sign-in does.
     owner_id: ClassVar[None] = None
 
     id: str

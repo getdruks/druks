@@ -51,30 +51,18 @@ from druks.prompts.resolver import get_template_from_text
 from druks.sandbox import repo as checkout
 from druks.sandbox.datastructures import SandboxSecret
 from druks.sandbox.exceptions import CommitNotFoundError
-from druks.services.base import ServiceField
+from druks.services.base import Connection, ServiceField
 from druks.services.exceptions import ServiceDisabledError
 from druks.workflows import AskReply, Workflow, step
 from druks.workspaces import RepoWorkspace
 
-from . import actions, python_types, schemas
-from .check import DROPPED_EVENTS, is_cron
+from . import actions, constants, python_types, schemas, spec
+from .check import is_cron
+from .contracts import ManifestOutput
+from .datastructures import NoBox
 from .exceptions import StartRefusedError, StepCheckError
 
 logger = logging.getLogger(__name__)
-
-# The command of each ``shell``. A script with no ``shell`` is bash.
-COMMANDS = {"bash": "bash", "python": "python3"}
-# How many characters of the end of its stderr a failed step shows.
-STDERR_END = 2_000
-# The types of an output whose ``value`` keeps the type of its expression, as a ``many``
-# output and an output with ``fields`` do. An output of each other type is a text, and its
-# ``value`` gives the text of the template.
-TYPED = {"number", "boolean", "time"}
-# How many runs can be above a run of a file on the chain of runs that started it. The
-# check refuses each circle of the files, so only a long chain, or the Python code of an
-# app, reaches the limit.
-MAX_HOPS = 10
-TIMER_WORKFLOW = "druks.manifest_timer"
 
 
 class PinnedWorkspace(RepoWorkspace):
@@ -141,29 +129,15 @@ class PinnedWorkspace(RepoWorkspace):
             await self.clone()
 
 
-class NoBox:
-    """The ``workspace`` of a prompt that ``try_step`` renders with no box. A read of it
-    gives its own name, such as ``<workspace.repo_path>``, because only a box has it."""
-
-    def __getattr__(self, name: str) -> str:
-        # Jinja and markupsafe ask an object for dunder names such as ``__html__``.
-        if name.startswith("_"):
-            raise AttributeError(name)
-        return f"<workspace.{name}>"
-
-    def __str__(self) -> str:
-        return "<workspace>"
-
-
 def declare_steps(
-    workflow: schemas.AppWorkflow | schemas.Workflow,
+    workflow: spec.AppWorkflow | spec.Workflow,
     *,
-    records: dict[str, schemas.Record],
-    workflows: list[schemas.AppWorkflow],
-    instructions: dict[str, schemas.Instruction],
-    step_files: dict[str, schemas.Step],
-    workflow_files: dict[str, schemas.Workflow],
-    givers: list[schemas.Entry],
+    records: dict[str, spec.Record],
+    workflows: list[spec.AppWorkflow],
+    instructions: dict[str, spec.Instruction],
+    step_files: dict[str, spec.Step],
+    workflow_files: dict[str, spec.Workflow],
+    givers: list[spec.Entry],
 ) -> dict[str, Callable]:
     """The body of the ``Workflow`` class of ``workflow`` and the ``@step`` methods of
     its steps, as attributes of the class. ``workflows`` are those of the file, and a
@@ -232,8 +206,7 @@ def declare_steps(
     }
     asked = {
         workflow_step.name: [
-            (name, schemas.find_asked(name, workflow, records, givers))
-            for name in workflow_step.ask
+            (name, spec.find_asked(name, workflow, records, givers)) for name in workflow_step.ask
         ]
         for workflow_step in workflow.steps
         if workflow_step.ask
@@ -354,7 +327,7 @@ def declare_steps(
     # What ``try_step`` runs of each step, the part that holds its script, and the values
     # that a run has before it, by the name of the step.
     trials = {}
-    known = schemas.FACTS | {entry.name for entry in workflow.inputs}
+    known = constants.FACTS | {entry.name for entry in workflow.inputs}
     if repository_field or repository_input:
         attributes["run.repository"] = step(pin_repository, retries=4)
     if workflow.runs.skip_unchanged:
@@ -382,6 +355,8 @@ def declare_steps(
             step_file=step_file,
             workflow_file=workflow_file,
             holder=holder,
+            holders={field.name: field.type for field in columns}
+            or {entry.name: entry.type for entry in workflow.inputs},
             outputs=outputs,
             givers=givers,
         )
@@ -567,23 +542,26 @@ def declare_steps(
 
 
 def declare_step(
-    workflow_step: schemas.WorkflowStep,
+    workflow_step: spec.WorkflowStep,
     *,
-    record: schemas.Record | None,
-    columns: list[schemas.Field],
-    records: dict[str, schemas.Record],
-    workflows: list[schemas.AppWorkflow],
-    instruction: schemas.Instruction | None,
-    step_file: schemas.Step | None,
-    workflow_file: schemas.Workflow | None,
-    holder: schemas.Step | schemas.WorkflowStep,
-    outputs: list[schemas.Output],
-    givers: list[schemas.Entry],
+    record: spec.Record | None,
+    columns: list[spec.Field],
+    records: dict[str, spec.Record],
+    workflows: list[spec.AppWorkflow],
+    instruction: spec.Instruction | None,
+    step_file: spec.Step | None,
+    workflow_file: spec.Workflow | None,
+    holder: spec.Step | spec.WorkflowStep,
+    holders: dict[str, str],
+    outputs: list[spec.Output],
+    givers: list[spec.Entry],
 ) -> tuple[dict[str, Callable], Callable | None, Callable, Callable | None]:
     """The methods that run ``workflow_step``, by the name of their attribute. Each one
     becomes a ``@step``, so it returns plain JSON, because DBOS keeps a step result with
     pickle. ``holder`` is the part that holds the ``run``, the ``prompt`` and the
-    ``secrets`` of the step: ``step_file``, or else the step itself. ``outputs`` are the
+    ``secrets`` of the step: ``step_file``, or else the step itself. ``holders`` gives
+    the type of each value that can hold the sign-in of a box: each field of the record,
+    or else each input of a workflow with no record. ``outputs`` are the
     outputs of the step, of its instruction and of its Step file or its Workflow file.
 
     A step first reads ``{"record": ..., "workflow": ...}``: the row of the run and the
@@ -657,34 +635,30 @@ def declare_step(
                 )
                 for entry in used.inputs
             },
-            python_types.ManifestInput,
+            schemas.ManifestInput,
         )
     for output in outputs:
-        declaration = schemas.find_declaration(output, givers)
+        declaration = spec.find_declaration(output, givers)
         python_type = python_types.value_type(declaration, records)
         typed = (python_type | None, None) if output.optional else (python_type, ...)
         if output.value:
             templates[output.name] = (
                 output.value,
-                bool(declaration.many or declaration.fields or declaration.type in TYPED),
+                bool(declaration.many or declaration.fields or declaration.type in constants.TYPED),
             )
             filled_types[output.name] = typed
         else:
             printed_types[output.name] = typed
     filled_model = python_types.create_model(
-        f"{workflow_step.name}_values", filled_types, python_types.ManifestOutput
+        f"{workflow_step.name}_values", filled_types, ManifestOutput
     )
     printed_model = python_types.create_model(
-        f"{workflow_step.name}_answer", printed_types, python_types.ManifestOutput
+        f"{workflow_step.name}_answer", printed_types, ManifestOutput
     )
     column_names = {field.name for field in columns}
     link_names = {field.name for field in columns if field.type in records}
-    # The check lets a name with no dot name only the key of the row, typed with a service.
-    sign_ins = {
-        name: next(field.type for field in columns if field.name == name)
-        for name in holder.secrets
-        if "." not in name
-    }
+    # The check lets a name with no dot name only a value that holds a sign-in.
+    sign_ins = {name: holders[name] for name in holder.secrets if "." not in name}
     lists = {
         field.name: field
         for field in (record.fields if record else [])
@@ -705,7 +679,7 @@ def declare_step(
         for need in workflow_step.needs:
             # Each run has the facts that Druks gives, so a need that names one is never
             # empty.
-            if need.split(".")[0] not in schemas.FACTS and actions.is_empty_need(
+            if need.split(".")[0] not in constants.FACTS and actions.is_empty_need(
                 read_value(need, given, link_names)
             ):
                 return
@@ -725,7 +699,7 @@ def declare_step(
                     f"{get_reasons(error)}. Give each of these inputs a value that fits, "
                     "in a field of the record or in an earlier step."
                 ) from error
-            facts = {name: given["workflow"][name] for name in schemas.FACTS}
+            facts = {name: given["workflow"][name] for name in constants.FACTS}
             given = {"record": None, "workflow": facts | checked.model_dump(mode="json")}
         if sign_ins:
             # A sign-in can change while a run waits, so each step reads it again before
@@ -842,13 +816,13 @@ def declare_step(
         failure = f"The step '{workflow_step.name}' of the workflow '{self.kind}'"
         checked_answers = await fill(self, given)
         if holder.run:
-            command = [COMMANDS[holder.shell or "bash"], "-c", holder.run]
+            command = [constants.COMMANDS[holder.shell or "bash"], "-c", holder.run]
             completed = await self.exec(
                 command,
                 stdin=to_json(given).decode(),
-                secrets=get_box_secrets(holder.secrets, record, given),
+                secrets=get_box_secrets(holder.secrets, sign_ins, given),
             )
-            stderr = completed.stderr[-STDERR_END:]
+            stderr = completed.stderr[-constants.STDERR_END :]
             stderr_end = f" The end of its stderr:\n{stderr}" if stderr else ""
             if completed.returncode:
                 raise FatalError(
@@ -916,7 +890,7 @@ def declare_step(
             # ``@step`` does not wait for quota.
             agent_answer = await get_agent(self)(
                 step=workflow_step.name,
-                secrets=get_box_secrets(holder.secrets, record, given),
+                secrets=get_box_secrets(holder.secrets, sign_ins, given),
                 **given,
             )
             return await getattr(self, f"{attribute}.write")(given, agent_answer)
@@ -1026,7 +1000,7 @@ async def get_pin(repo: str | None) -> dict | None:
 
 
 async def check_step(
-    manifests: dict[Path, schemas.Manifest], name: str, sample: dict, username: str
+    manifests: dict[Path, spec.Manifest], name: str, sample: dict, username: str
 ) -> dict:
     """Run the step ``name``, ``<workflow>.<step>``, of a workflow of ``manifests``, the
     files that ``druks check manifest --step`` checked, on ``sample`` as the person
@@ -1077,25 +1051,25 @@ async def check_step(
 
 
 def get_box_secrets(
-    names: list[str], record: schemas.Record | None, given: dict
+    names: list[str], sign_ins: dict[str, str], given: dict
 ) -> tuple[ServiceField | SandboxSecret, ...]:
     """What the box of a step gets for each name of its ``secrets``, from ``given``,
     what the step read. A name such as ``cloudflare.api_token`` is that field of the card
-    of the service. A name with no dot is the key of ``record``, typed with a service:
-    the box gets the sign-in that the key holds, under the slug of the service, as chat
+    of the service. A name with no dot is a value that holds a sign-in, and ``sign_ins``
+    gives its service: the box gets that sign-in under the slug of the service, as chat
     gives a sign-in. ``ServiceDisabledError`` when druks.toml turns the service off."""
     secrets = []
     for name in names:
         slug, _, field = name.partition(".")
-        # A name with no dot is the key of the row, typed with its service.
-        slug = slug if field else next(entry.type for entry in record.fields if entry.name == name)
+        slug = slug if field else sign_ins[name]
         service = registry.service_registry.get(slug)
         if not service:
             raise ServiceDisabledError(slug)
         if field:
             secrets.append(getattr(service.fields, field))
         else:
-            # A Step file reads no record, and its input of that name holds the key.
+            # A Step file and a workflow on a sign-in read no record, and their input of
+            # that name holds the sign-in.
             values = given["record"] or given["workflow"]
             secrets.append(SandboxSecret(name=slug, secret_id=values[name], host=service.host))
     return tuple(secrets)
@@ -1120,11 +1094,11 @@ def read_value(name: str, given: dict, link_names: set[str]):
 
 
 def get_asked(
-    asked: list[tuple[str, schemas.Entry]],
+    asked: list[tuple[str, spec.Entry]],
     given: dict,
     *,
     link_names: set[str],
-    records: dict[str, schemas.Record],
+    records: dict[str, spec.Record],
 ) -> tuple[list[str], list[ui.Block]]:
     """The questions and the context of an ``ask`` step, from ``given``, what the step
     read. ``asked`` holds each name of ``ask`` with the part that gives its type. Each
@@ -1138,7 +1112,7 @@ def get_asked(
         value = read_value(name, given, link_names)
         if not value:
             continue
-        form = schemas.get_asked_form(declaration, records)
+        form = spec.get_asked_form(declaration, records)
         if form == "questions":
             questions += value
         elif form == "markdown":
@@ -1184,16 +1158,16 @@ def get_reasons(error: pydantic.ValidationError) -> str:
 
 def get_listed_start(
     listener: type[Workflow],
-    row: models.StoredSubject | None,
+    row: models.StoredSubject | Connection | None,
     *,
     inputs: dict,
     account_id: str | None,
 ) -> dict:
-    """One start of ``listener``, the workflow of a file, on ``row``, or on no row, as
-    plain JSON: a step returns it, and ``start_listed`` starts it. It holds the id and
-    the key of the row, so the start reads no row. ``account_id`` is the account of the
-    run, or None for the account of the caller. ``label`` is how a feed line names the
-    start."""
+    """One start of ``listener``, the workflow of a file, on ``row``, a row or a
+    sign-in, or on no row, as plain JSON: a step returns it, and ``start_listed`` starts
+    it. It holds the id and the key of the row, so the start reads no row.
+    ``account_id`` is the account of the run, or None for the account of the caller.
+    ``label`` is how a feed line names the start."""
     name = listener.manifest.name
     return {
         "workflow": listener.kind,
@@ -1206,7 +1180,7 @@ def get_listed_start(
 
 
 async def check_listed(
-    session: AsyncSession, listed: dict, row: models.StoredSubject | None
+    session: AsyncSession, listed: dict, row: models.StoredSubject | Connection | None
 ) -> dict:
     """``listed``, a start on ``row`` from ``get_listed_start``, after
     ``actions.check_start``. A start that the check refuses holds why as ``reason``,
@@ -1266,15 +1240,16 @@ async def start_from_trigger(listed: list[dict], trigger: str) -> list[dict]:
     """Start ``listed`` for a tick, a timer or an event, as ``start_listed`` says, and
     give the starts that started. Each start that did not start gives one feed line
     ``workflow.not_started`` on its row, or with no row one log line that starts with
-    ``trigger``, such as "The event site.pushed"."""
+    ``trigger``, such as "The event site.pushed". A start on a sign-in gives the log
+    line too."""
     entries = await start_listed(listed)
     refused = [entry for entry in entries if "reason" in entry]
 
     async def announce(session: AsyncSession) -> None:
         for entry in refused:
             line = f"{entry['label']}: {entry['reason']}"
-            if entry["row"]:
-                subject = registry.get_workflow(entry["workflow"]).subject
+            subject = registry.get_workflow(entry["workflow"]).subject
+            if entry["row"] and subject is not Connection:
                 # A row that is gone has no feed.
                 if row := await session.get(subject, entry["row"]):
                     await Event.announce(session, row, "workflow.not_started", {"summary": line})
@@ -1305,8 +1280,8 @@ async def run_recorded(name: str, work: Callable[[AsyncSession], Awaitable]):
 async def list_change_starts(
     session: AsyncSession,
     module: ModuleType,
-    workflows: list[schemas.AppWorkflow],
-    records: dict[str, schemas.Record],
+    workflows: list[spec.AppWorkflow],
+    records: dict[str, spec.Record],
     changed: list[tuple[str, int]],
     *,
     own: str = "",
@@ -1413,7 +1388,7 @@ async def start_on_event(name: str, /, **published) -> None:
     start only when it commits. A watcher publishes in the body of its run. There the
     rows are one checkpoint, as ``run_recorded`` says, and DBOS records each start as a
     child of the run, so a replay saves no row and starts no run again."""
-    if any(published.get(field) is value for field, value in DROPPED_EVENTS.items()):
+    if any(published.get(field) is value for field, value in constants.DROPPED_EVENTS.items()):
         return
     listed = await run_recorded(
         f"{name}.rows", lambda session: take_event(session, name, published)
@@ -1429,11 +1404,14 @@ async def take_event(session: AsyncSession, name: str, published: dict) -> list[
     Each record with ``saves``, in the order of the records of its file, saves one row
     as ``save_row`` says. A workflow with a record starts on each row whose key equals
     the value of the event with the name of the key, in the order of the ids, so a
-    workflow finds the row that the same event saved. A key typed with a service takes
-    the value ``sign_in``, which the event of a watcher on a sign-in gives, so such an
-    event starts the workflow on the row of its sign-in. A value that does not fit the
+    workflow finds the row that the same event saved. A value that does not fit the
     key names no row. Each run of ``onEvent`` waits on its row, as the person of the
-    delivery."""
+    delivery.
+
+    A workflow on a sign-in takes the event of a watcher, which names its sign-in in
+    ``sign_in``. It starts on that sign-in, as the person who signed in, when the
+    sign-in lists the app of the workflow. Its input typed with the service takes the
+    sign-in, and each run waits on its sign-in."""
     listed = []
     for app in registry.app_registry.all():
         if app.has_app_file:
@@ -1451,14 +1429,24 @@ async def take_event(session: AsyncSession, name: str, published: dict) -> list[
         filters = manifest.runs.on_event[name]
         if any(published.get(field) != value for field, value in filters.items()):
             continue
+        if listener.subject is Connection:
+            sign_in = published.get("sign_in")
+            connection = await Connection.get_or_none(sign_in) if sign_in else None
+            # A person lets an app run on a sign-in of theirs in Settings.
+            if connection and listener.app in connection.row.apps:
+                held = {
+                    entry.name: sign_in
+                    for entry in manifest.inputs
+                    if entry.type == connection.service.slug
+                }
+                start = await get_event_start(session, listener, published | held, connection)
+                listed.append(start | {"account": connection.owner_id})
+            continue
         rows = [None]
         if manifest.record:
             record = listener.records[manifest.record]
             key = next(field for field in record.fields if field.key)
-            # Only the event of a watcher names a sign-in, so only it reaches a row
-            # that holds one.
-            is_sign_in = schemas.holds_a_sign_in(record, listener.records)
-            value = published.get("sign_in" if is_sign_in else key.name)
+            value = published.get(key.name)
             if is_empty(value):
                 continue
             try:
@@ -1482,7 +1470,7 @@ async def get_event_start(
     session: AsyncSession,
     listener: type[Workflow],
     published: dict,
-    row: models.StoredSubject | None,
+    row: models.StoredSubject | Connection | None,
 ) -> dict:
     """The start of ``listener``, the workflow of a file, on ``row`` for an event with the
     values ``published``, as ``check_listed`` gives it. Each input that is no field of
@@ -1502,7 +1490,7 @@ async def get_event_start(
 
 
 async def save_row(
-    session: AsyncSession, app: type[App], record: schemas.Record, name: str, published: dict
+    session: AsyncSession, app: type[App], record: spec.Record, name: str, published: dict
 ) -> list[dict]:
     """Save one row of ``record``, a record of the App file of ``app``, from the event
     ``name`` with the values ``published``, and list what the row starts, each start as
@@ -1538,7 +1526,7 @@ async def save_row(
     body_model = python_types.create_model(
         f"save_{models.snake_name(record.name)}",
         {field.name: (python_types.value_type(field, records) | None, None) for field in saved},
-        python_types.ManifestInput,
+        schemas.ManifestInput,
     )
     links = [field for field in record.fields if field.type in records and not field.many]
     try:
@@ -1578,7 +1566,7 @@ async def save_row(
 
 
 async def list_tick_starts(
-    self: Workflow, workflow: schemas.AppWorkflow, records: dict[str, schemas.Record]
+    self: Workflow, workflow: spec.AppWorkflow, records: dict[str, spec.Record]
 ) -> dict:
     """List one start of the workflow of ``self`` for each row of its record that a tick
     starts, in the order of the ids, with no input, as the owner of the row when the row
@@ -1624,7 +1612,7 @@ async def list_tick_starts(
         rows = (await session.scalars(select(cls.subject).order_by(cls.subject.id))).all()
         for row in rows:
             needs = await actions.list_empty_needs(
-                session, module, workflow, records, python_types.ManifestInput(), row
+                session, module, workflow, records, schemas.ManifestInput(), row
             )
             if needs:
                 not_started.append({"id": row.id, "key": name(row), "needs": needs})
@@ -1706,7 +1694,7 @@ async def run_tick(cls: type[Workflow]) -> None:
 
 async def list_timer_starts(
     self: Workflow,
-    workflow: schemas.AppWorkflow,
+    workflow: spec.AppWorkflow,
     *,
     row_id: int,
     time: datetime,
@@ -1736,7 +1724,7 @@ async def list_timer_starts(
     return []
 
 
-@DBOS.workflow(name=TIMER_WORKFLOW)
+@DBOS.workflow(name=constants.TIMER_WORKFLOW)
 async def run_timer(kind: str, row_id: int, time: str, account_id: str | None) -> None:
     """The timer that ``actions.set_timers`` sets. Run the step ``schedule.time`` of the
     workflow ``kind``, and start the run that the step lists, as ``start_from_trigger``
@@ -1797,9 +1785,9 @@ async def set_held_timers(app: type[App]) -> None:
 async def write_fields(
     session: AsyncSession,
     module: ModuleType,
-    workflows: list[schemas.AppWorkflow],
-    record: schemas.Record,
-    records: dict[str, schemas.Record],
+    workflows: list[spec.AppWorkflow],
+    record: spec.Record,
+    records: dict[str, spec.Record],
     *,
     row_id: int,
     fields: dict,
@@ -1823,11 +1811,11 @@ async def write_fields(
 async def save_rows(
     session: AsyncSession,
     module: ModuleType,
-    workflows: list[schemas.AppWorkflow],
-    field: schemas.Field,
-    records: dict[str, schemas.Record],
+    workflows: list[spec.AppWorkflow],
+    field: spec.Field,
+    records: dict[str, spec.Record],
     *,
-    owner: schemas.Record,
+    owner: spec.Record,
     owner_id: int,
     rows: list[dict],
     failure: str,
@@ -1941,8 +1929,8 @@ async def save_rows(
 async def read_record(
     session: AsyncSession,
     module: ModuleType,
-    record: schemas.Record,
-    records: dict[str, schemas.Record],
+    record: spec.Record,
+    records: dict[str, spec.Record],
     row_id: int,
 ) -> dict:
     """The fields of the row of ``record`` with the id ``row_id``, by name. A link holds
@@ -1970,6 +1958,6 @@ async def read_record(
     return values
 
 
-def get_fields(record: schemas.Record, row) -> dict:
+def get_fields(record: spec.Record, row) -> dict:
     """The fields of ``record`` that are columns of ``row``, by name."""
     return {field.name: row[field.name] for field in record.fields if field.name in row}

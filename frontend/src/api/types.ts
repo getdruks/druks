@@ -850,6 +850,8 @@ export interface Connection {
   id: string
   provider: string
   scopes: string[] | null
+  /** The apps that the person lets run on the sign-in. */
+  apps: string[]
   identity: Record<string, unknown> & {
     subject?: string
     authority?: string
@@ -939,6 +941,8 @@ export interface Service {
   isOauth: boolean
   scopes: string[]
   usedBy: string[]
+  /** The apps with a workflow that runs on a sign-in of the service. */
+  signInApps: string[]
   connections: Connection[]
 }
 

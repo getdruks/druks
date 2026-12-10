@@ -37,7 +37,6 @@ AUTHOR_SURFACE = {
         "Gate",
         "GateTimeout",
         "Instruction",
-        "InstructionOutput",
         "Journal",
         "OperatorReply",
         "RunResponse",
@@ -55,7 +54,7 @@ AUTHOR_SURFACE = {
     },
     "druks.db": {"Model", "StoredSubject", "atomic", "db_session"},
     "druks.db.fields": {"EncryptedJsonField", "EncryptedTextField", "Secret", "SecretsMapping"},
-    "druks.schemas": {"Schema"},
+    "druks.schemas": {"InstructionOutput", "Schema"},
     "druks.ui": {
         "Action",
         "Block",

@@ -15,7 +15,7 @@ before you assign ownership of a capability.
 An instruction output declares its saved result and its Activity topic:
 
 ```python
-from druks.workflows import InstructionOutput
+from druks.schemas import InstructionOutput
 
 
 class GistOutput(InstructionOutput):
@@ -541,7 +541,8 @@ instruction. `timeout` is the one setting that the app declares, because how lon
 a step can run is a fact about the task.
 
 ```python
-from druks.workflows import Instruction, InstructionOutput
+from druks.schemas import InstructionOutput
+from druks.workflows import Instruction
 
 
 class ReportOutput(InstructionOutput):
@@ -1248,7 +1249,8 @@ Druks sandbox contract, not `exe`, AWS, or Docker directly.
 An instruction can drive a browser session. Name the session and the client:
 
 ```python
-from druks.workflows import Instruction, InstructionOutput
+from druks.schemas import InstructionOutput
+from druks.workflows import Instruction
 from druks.apps import App
 from druks.browser import BrowserClient, BrowserSession
 
@@ -1317,7 +1319,8 @@ it:
 ```python
 from druks.apps import App
 from druks.sandbox import Sandbox
-from druks.workflows import Instruction, InstructionOutput
+from druks.schemas import InstructionOutput
+from druks.workflows import Instruction
 from druks.workspaces import RepoWorkspace
 
 
@@ -2643,7 +2646,7 @@ from druks.core.services import Github
 sign_ins = await Github.list_for_account(self.account_id)
 ```
 
-Each connection's `identity["login"]` names the GitHub user. The direct read
+Each connection's `login` names the GitHub user. The direct read
 does not add the app to the service's scope declarations. An empty list means
 that the account has no live sign-in. Both reads exclude revoked connections.
 
@@ -2653,10 +2656,15 @@ the platform's argument in `list_summaries`.
 `await NightWatch.acme.get(connection_id)` returns one connection when your own
 row stored its id.
 
-Each connection carries `id`, `scopes`, `identity`,
-`account_id`, and `connected_at`. `identity` holds the provider's facts for the
+Each connection carries `id`, `scopes`, `login`,
+`account_id`, and `connected_at`. `row.identity` holds the provider's facts for the
 sign-in. `account_id` is the Druks account that signed it in. The `scopes`
 value is a list, or `None` when the provider did not report scopes.
+
+A connection can be the subject of a workflow: `subject = Connection`, from
+`druks.services`. A run on it belongs to the account that signed in, and only
+that account sees it. `row.apps` names the apps that the person lets run on the
+sign-in, which they choose in Settings.
 
 The handle serves live connections only. `get` and `list_for_account` return no
 revoked connection. Its platform row survives with its owner and identity.
@@ -3227,13 +3235,13 @@ Import from concern namespaces, not from `druks.durable` or internal modules:
 | `druks.services` | `Service`, `Connection`, `auth`, `Resource`, `ResourceError`, `ServiceConnectError`, `ServiceNotConnectedError`, `OauthClient`, `OauthExchangeError`, `OauthRefreshError` |
 | `druks.browser` | `BrowserClient`, `BrowserCommandError`, `BrowserSession`, `BrowserSessionSignedOutError`, `BrowserSessionStatus` |
 | `druks.chat` | `Bot`, `BotUser` |
-| `druks.workflows` | `Workflow`, `Instruction`, `InstructionOutput`, `Gate`, `YesNo`, `GateTimeout`, `WaitTimeout`, `WaitFailed`, `step`, `task`, `Journal`, `Subject`, `SubjectSummary`, `SubjectStatus`, `OperatorReply`, `RunResponse`, `AgentCall`, `AgentCallResponse`, `AgentCallStatus`, `WorkflowEvent`, `WorkflowError`, `FatalError` |
+| `druks.workflows` | `Workflow`, `Instruction`, `Gate`, `YesNo`, `GateTimeout`, `WaitTimeout`, `WaitFailed`, `step`, `task`, `Journal`, `Subject`, `SubjectSummary`, `SubjectStatus`, `OperatorReply`, `RunResponse`, `AgentCall`, `AgentCallResponse`, `AgentCallStatus`, `WorkflowEvent`, `WorkflowError`, `FatalError` |
 | `druks.sandbox` | `Sandbox`, `SandboxMcpServer`, `SandboxSecret` |
 | `druks.workspaces` | `Workspace`, `RepoWorkspace` |
 | `druks.db` | `Model`, `StoredSubject`, `atomic`, `db_session` |
 | `druks.db.fields` | `EncryptedJsonField`, `EncryptedTextField`, `Secret`, `SecretsMapping` |
 | `druks.exceptions` | `DruksError`, `ObjectNotFound` |
-| `druks.schemas` | `Schema` |
+| `druks.schemas` | `Schema`, `InstructionOutput` |
 | `druks.ui` | `Action`, `Block`, `Callout`, `Card`, `Cards`, `Chart`, `ChartSeries`, `CheckboxField`, `Columns`, `ControlsValue`, `Divider`, `EmptyState`, `Fact`, `Facts`, `Field`, `FileSummary`, `Files`, `Follows`, `Form`, `GateControls`, `Image`, `ImageGallery`, `Link`, `List`, `Markdown`, `Metric`, `Metrics`, `MultiSelectField`, `MultiUploadField`, `NumberField`, `NumberValue`, `Option`, `Page`, `Progress`, `ProgressStep`, `Quote`, `RadioField`, `Section`, `SecretField`, `SelectField`, `Stack`, `StatusValue`, `SubjectStatus`, `Table`, `TableColumn`, `TableRow`, `Text`, `TextAreaField`, `TextField`, `TextValue`, `TimeValue`, `Timeline`, `TimelineItem`, `UploadField`, `Value`, `page` |
 | `druks.signals` | `subscribe` |
 | `druks.events` | `Event` |

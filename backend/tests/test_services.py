@@ -16,16 +16,17 @@ from druks.core.webhooks.github import GitHubEvents
 from druks.db import db_session
 from druks.redis import close_client
 from druks.registry import service_registry
+from druks.schemas import InstructionOutput
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
 from druks.secrets.exceptions import MissingSecretError
 from druks.secrets.models import VaultSecret
-from druks.services import Service, auth
+from druks.services import Connection, Service, auth
 from druks.services.exceptions import ServiceNotConnectedError
 from druks.services.oauth import OauthClient
 from druks.settings import configure_settings
 from druks.testing import configure_app_for_test, make_settings
-from druks.workflows import Instruction, InstructionOutput
+from druks.workflows import Instruction
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, SecretStr
@@ -709,7 +710,7 @@ async def test_with_scopes_declares_the_union_and_reads_connections(declared_ser
     connections = await NightWatch.acme.list_for_account(None)
     assert [connection.id for connection in connections] == [row.id]
     assert connections[0].scopes == ["profile.read"]
-    assert connections[0].identity == {"email": "night@acme.test"}
+    assert connections[0].row.identity == {"email": "night@acme.test"}
     assert not connections[0].account_id
     assert (await NightWatch.acme.get(row.id)).id == row.id
     assert not await NightWatch.acme.get("missing")
@@ -756,6 +757,8 @@ def acme(declared_services, monkeypatch):
     class NightWatch:
         name = "night_watch"
         acme = Acme.with_scopes("profile.read", "posts.write")
+        # One workflow of the app runs on a sign-in.
+        workflows = SimpleNamespace(all=lambda: [SimpleNamespace(subject=Connection)])
 
     monkeypatch.setattr("druks.services.base.iter_apps", lambda: [NightWatch])
     tokens = {
@@ -1272,6 +1275,39 @@ async def test_a_paste_with_the_same_client_keeps_its_connections(tmp_path, acme
     db_session().expunge_all()
     [kept] = await VaultSecret.list_connections(db_session(), Audience.service("acme"))
     assert (kept.id, kept.revoked_at) == (row.id, None)
+
+
+async def test_a_person_sets_the_apps_that_run_on_a_sign_in_of_theirs(tmp_path, acme, druks_db):
+    me = await Account.get_or_create(druks_db, "op@example.com")
+    other = await Account.get_or_create(druks_db, "other@example.com")
+    with TestClient(configure_app_for_test(settings=make_settings(tmp_path))) as client:
+        mine, theirs = [
+            await VaultSecret.connect(
+                db_session(),
+                Audience.service("acme"),
+                account_id=account.id,
+                refresh_token="rt-1",
+                scopes=[],
+            )
+            for account in (me, other)
+        ]
+        [service] = [e for e in client.get("/api/services").json() if e["slug"] == "acme"]
+        assert service["signInApps"] == ["night_watch"]
+        assert service["connections"][0]["apps"] == []
+
+        allowed = client.put(
+            f"/api/oauth/connections/{mine.id}/apps", json={"apps": ["night_watch"]}
+        )
+
+        assert (allowed.status_code, allowed.json()["apps"]) == (200, ["night_watch"])
+        [listed] = client.get("/api/oauth/connections").json()
+        assert listed["apps"] == ["night_watch"]
+        # An app with no workflow on a sign-in of the service is no app of the list.
+        refused = client.put(f"/api/oauth/connections/{mine.id}/apps", json={"apps": ["digest"]})
+        assert refused.status_code == 422
+        assert "Name one of these apps: night_watch." in refused.json()["detail"]
+        body = {"apps": ["night_watch"]}
+        assert client.put(f"/api/oauth/connections/{theirs.id}/apps", json=body).status_code == 404
 
 
 async def test_list_serves_the_connections_beside_the_declared_union(tmp_path, acme, druks_db):
