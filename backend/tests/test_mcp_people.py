@@ -190,7 +190,7 @@ def agent_client(app, token="person-a-token", *, headers=None) -> Client:
     )
 
 
-async def test_people_list_only_live_links_without_an_identity_request(
+async def test_people_list_only_live_connections_without_an_identity_request(
     app, druks_db, sign_in_service
 ):
     connection = await Mcp.link(druks_db, People)
@@ -248,7 +248,7 @@ async def test_person_cannot_call_operator_or_admin_tools(app, druks_db, sign_in
     assert len(sign_in_service["requests"]) == 1
 
 
-async def test_person_calls_as_the_link_bot_and_reports_to_the_conversation(app, druks_db):
+async def test_person_calls_as_the_connection_bot_and_reports_to_the_conversation(app, druks_db):
     connection = await Mcp.link(druks_db, People)
 
     async with app.router.lifespan_context(app), agent_client(app) as client:

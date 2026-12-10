@@ -1,13 +1,11 @@
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import Row
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from druks.accounts.dependencies import current_account, current_admin_account
+from druks.accounts.dependencies import current_account
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
-from druks.chat.channels.mcp.channel import McpChannel
 from druks.core.utils.time import operator_local_day
 from druks.harnesses.artifacts import normalize_token_usage
 from druks.harnesses.providers import Provider, get_providers
@@ -21,7 +19,6 @@ from druks.usage.schemas import (
     UsageHistoryPoint,
     UsageHistoryResponse,
     UsageMetricSummary,
-    UsagePersonResponse,
     UsageProviderHistory,
     UsageProviderSummary,
     UsageProviderToday,
@@ -45,16 +42,6 @@ _STALE_AFTER_SECONDS = 24 * 60 * 60
 
 # The dashboard sparklines keep this many points regardless of poll cadence.
 _MAX_SPARK_POINTS = 72
-
-
-@router.get(
-    "/people",
-    response_model=list[UsagePersonResponse],
-    response_model_by_alias=True,
-    dependencies=[Depends(current_admin_account)],
-)
-async def list_usage_people(session: SessionDep) -> list[Row]:
-    return await McpChannel.list_costs(session)
 
 
 @router.get(
