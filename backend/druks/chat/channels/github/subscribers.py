@@ -1,6 +1,6 @@
 from druks.chat.channels.github.channel import GitHubChannel
-from druks.core.services import Github
 from druks.db import db_session
+from druks.services.github import Github
 from druks.signals import subscribe
 
 

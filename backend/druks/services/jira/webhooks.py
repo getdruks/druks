@@ -4,11 +4,11 @@ import hmac
 from fastapi import HTTPException, status
 from fastapi.responses import JSONResponse, Response
 
-from druks.core import services
 from druks.services import ServiceNotConnectedError
+from druks.services.tickets import TicketTransitioned
 from druks.webhooks import Webhook
 
-from .tickets import TicketTransitioned
+from . import services
 
 
 class JiraEvents(Webhook):

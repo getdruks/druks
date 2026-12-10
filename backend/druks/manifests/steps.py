@@ -41,8 +41,6 @@ import druks.workflows
 from druks import models, registry, ui
 from druks.accounts.models import Account
 from druks.apps import App
-from druks.core.apis.exceptions import GitHubUnavailableError, RepositoryNotFoundError
-from druks.core.services import Github
 from druks.durable import FatalError, Run, RunState
 from druks.durable.engine import bound_session, step_session
 from druks.events.models import Event
@@ -53,6 +51,8 @@ from druks.sandbox.datastructures import SandboxSecret
 from druks.sandbox.exceptions import CommitNotFoundError
 from druks.services.base import Connection, ServiceField
 from druks.services.exceptions import ServiceDisabledError
+from druks.services.github import Github
+from druks.services.github.exceptions import GitHubUnavailableError, RepositoryNotFoundError
 from druks.workflows import AskReply, Workflow, step
 from druks.workspaces import RepoWorkspace
 

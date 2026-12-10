@@ -19,11 +19,11 @@ from druks.contrib.software_factory.exceptions import (
 from druks.contrib.software_factory.policy import RepoPolicy
 from druks.contrib.software_factory.schemas import ProjectRepoSummary, WorkItemSummary
 from druks.contrib.software_factory.ticketing.enums import TicketStatus
-from druks.core.apis.exceptions import GitHubAppNotInstalledError
-from druks.core.services import Github
-from druks.core.webhooks.tickets import TicketTransitioned
 from druks.db import StoredSubject, atomic, db_session
 from druks.models import Base
+from druks.services.github import Github
+from druks.services.github.exceptions import GitHubAppNotInstalledError
+from druks.services.tickets import TicketTransitioned
 from druks.workflows import FatalError
 
 logger = logging.getLogger(__name__)

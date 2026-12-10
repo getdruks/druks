@@ -9,9 +9,9 @@ from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
 from druks.chat.models import Automation
 from druks.chat.schemas import AutomationResponse
-from druks.core.services import Slack
 from druks.redis import get_client
 from druks.services.exceptions import OauthPageError
+from druks.services.slack import Slack
 
 from .channel import SlackChannel
 from .constants import LINK_KEY

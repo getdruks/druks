@@ -7,10 +7,10 @@ from urllib.parse import urlparse
 
 from githubkit.exception import RequestFailed
 
-from druks.core.apis.exceptions import GitHubAppNotInstalledError
-from druks.core.apis.github import download_public_tarball
-from druks.core.services import Github
 from druks.services.exceptions import ServiceNotConnectedError
+from druks.services.github import Github
+from druks.services.github.client import download_public_tarball
+from druks.services.github.exceptions import GitHubAppNotInstalledError
 
 from .datastructures import CollectionContents, InstalledSkill
 

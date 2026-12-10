@@ -9,12 +9,12 @@ from druks.contrib.software_factory.models import Project, ProjectRepo, Ticket
 from druks.contrib.software_factory.ticketing.jira import Jira
 from druks.contrib.software_factory.ticketing.linear import Linear
 from druks.contrib.software_factory.workflows import Build
-from druks.core.apis.jira import JIRA_AUTHORITY
-from druks.core.apis.linear import LINEAR_AUTHORITY
-from druks.core.webhooks.jira import JiraEvents
-from druks.core.webhooks.linear import LinearEvents
 from druks.secrets.enums import IdentityStatus
 from druks.secrets.models import VaultSecret
+from druks.services.jira.client import JIRA_AUTHORITY
+from druks.services.jira.webhooks import JiraEvents
+from druks.services.linear.client import LINEAR_AUTHORITY
+from druks.services.linear.webhooks import LinearEvents
 from druks.testing import make_settings
 
 from software_factory.factories import make_test_work_item

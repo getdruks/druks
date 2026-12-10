@@ -15,7 +15,6 @@ from druks.api.exceptions import get_refusal
 from druks.chat.channels.slack.constants import INPUT_ID_PREFIX, LINK_BUTTON_ACTION_ID
 from druks.chat.channels.slack.delivery import deliver, escape_mrkdwn
 from druks.chat.forms import get_answer
-from druks.core.services import Slack
 from druks.db import db_session
 from druks.durable.engine import step_session
 from druks.exceptions import LockHeldError, ObjectNotFound
@@ -48,6 +47,8 @@ from druks.secrets.models import VaultSecret
 from druks.services.exceptions import ServiceNotConnectedError
 from druks.settings import get_settings
 from druks.webhooks import Webhook, WebhookEvent
+
+from .services import Slack
 
 # Slack signs v0:{ts}:{body}. A timestamp outside the window is a replayed capture.
 _TIMESTAMP_TOLERANCE_SECONDS = 300

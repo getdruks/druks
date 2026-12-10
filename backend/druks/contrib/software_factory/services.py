@@ -1,4 +1,4 @@
-from druks.core.services import GithubApp
+from druks.services.github import GithubApp
 
 
 class GithubReviewer(GithubApp):

@@ -16,8 +16,6 @@ from druks.chat.enums import ConversationKind, ConversationSource
 from druks.chat.exceptions import ChannelHasNoThreadsError, FileNotInThreadError, FormError
 from druks.chat.models import Automation, Conversation, Message
 from druks.chat.service import deliver
-from druks.core.apis.slack import SLACK_CUSTOMIZE_SCOPE, SlackClient
-from druks.core.services import Slack
 from druks.exceptions import ValidationError
 from druks.files.datastructures import File
 from druks.notifications.constants import CLOSED_MESSAGE
@@ -28,6 +26,8 @@ from druks.redis import get_client
 from druks.registry import iter_apps
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
+from druks.services.slack import Slack
+from druks.services.slack.client import SLACK_CUSTOMIZE_SCOPE, SlackClient
 from druks.settings import get_settings
 
 from .constants import (

@@ -129,7 +129,8 @@ short form" is the caveat that shows you did not.
 
 Channel code lives in its channel. A channel's limits, message layout, block types
 and API calls go in that channel's files: `backend/druks/chat/channels/<channel>/`,
-`backend/druks/core/apis/<provider>.py` and `backend/druks/core/webhooks/<provider>.py`.
+`backend/druks/services/<provider>/client.py` and
+`backend/druks/services/<provider>/webhooks.py`.
 Slack's delivery of a notice is `backend/druks/chat/channels/slack/delivery.py`. These
 files hold no channel code: `backend/druks/durable/models.py`,
 `backend/druks/workflows.py`, `backend/druks/notifications/models.py`,

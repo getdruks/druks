@@ -5,17 +5,17 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock, call
 
-import druks.core.apis.github as github_api
+import druks.services.github.client as github_api
 import pytest
 from conftest import connect_service
-from druks.core.apis.exceptions import (
+from druks.services import Connection, ServiceNotConnectedError
+from druks.services.github import Github
+from druks.services.github.client import GitHubAppClient, GitHubClient
+from druks.services.github.exceptions import (
     GitHubAppNotActiveError,
     GitHubAppNotInstalledError,
     GitHubRebaseError,
 )
-from druks.core.apis.github import GitHubAppClient, GitHubClient
-from druks.core.services import Github
-from druks.services import Connection, ServiceNotConnectedError
 from githubkit.exception import GraphQLFailed, RequestFailed, RequestTimeout
 from githubkit.retry import RETRY_SERVER_ERROR
 

@@ -9,10 +9,10 @@ from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
 from druks.chat.enums import BotAccess, ConversationSource
 from druks.chat.models import Conversation
-from druks.core.services import Twilio
 from druks.exceptions import ObjectNotFound, PermissionDenied
 from druks.registry import get_app
 from druks.secrets.models import VaultSecret
+from druks.services.twilio import Twilio
 from druks.settings import get_settings
 from druks.teams.dependencies import require_named_app_access
 

@@ -5,16 +5,13 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from urllib.parse import parse_qsl, urlparse
 
-import druks.core.apis.github as github_api
+import druks.services.github.client as github_api
 import httpx
 import jwt as pyjwt
 import pytest
 from conftest import MANAGER_KEY, bind_ambient_session
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
-from druks.core.apis.exceptions import GitHubAppNotInstalledError
-from druks.core.apis.github import GITHUB_API_URL
-from druks.core.services import Github
 from druks.db import db_session
 from druks.redis import get_client
 from druks.secrets.datastructures import Audience
@@ -22,6 +19,9 @@ from druks.secrets.enums import SecretKind
 from druks.secrets.exceptions import MissingSecretError
 from druks.secrets.models import VaultSecret
 from druks.services import Connection, Service
+from druks.services.github import Github
+from druks.services.github.client import GITHUB_API_URL
+from druks.services.github.exceptions import GitHubAppNotInstalledError
 from druks.settings import configure_settings
 from druks.testing import asgi_client, configure_app_for_test, make_settings
 from githubkit import AppAuthStrategy, TokenAuthStrategy

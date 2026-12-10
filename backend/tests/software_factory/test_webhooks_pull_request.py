@@ -7,9 +7,9 @@ import pytest
 from druks.contrib.software_factory.contracts import ReviewWork
 from druks.contrib.software_factory.models import WorkItem
 from druks.contrib.software_factory.workflows import Build
-from druks.core.webhooks.github import GitHubEvents
 from druks.durable import Run
 from druks.events.models import Event
+from druks.services.github.webhooks import GitHubEvents
 from druks.testing import make_settings
 from sqlalchemy import func, select
 

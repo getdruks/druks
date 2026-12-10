@@ -9,7 +9,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.accounts.context import current_account_id
 from druks.accounts.models import Account
-from druks.core.services import Github
 from druks.durable.engine import step_session
 from druks.durable.exceptions import FatalError, WorkflowError
 from druks.mcp import models as mcp_models
@@ -31,6 +30,7 @@ from druks.sandbox.datastructures import (
 from druks.sandbox.exceptions import ExecFailed
 from druks.sandbox.layout import get_repo_root, get_work_root
 from druks.sandbox.models import SecretRef
+from druks.services.github import Github
 
 if TYPE_CHECKING:
     from druks.harnesses.base import Harness

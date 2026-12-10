@@ -1,6 +1,6 @@
 from druks.chat.channels.slack.channel import SlackChannel
-from druks.core.services import Slack
 from druks.db import db_session
+from druks.services.slack import Slack
 from druks.signals import subscribe
 
 

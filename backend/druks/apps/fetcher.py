@@ -2,8 +2,8 @@ import contextlib
 import shutil
 import time
 
-from druks.core.apis.exceptions import GitHubAppNotInstalledError
-from druks.core.services import Github
+from druks.services.github import Github
+from druks.services.github.exceptions import GitHubAppNotInstalledError
 from druks.settings import get_settings
 
 _TTL_SECONDS = 60 * 60 * 24  # 24 hours

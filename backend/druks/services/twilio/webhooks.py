@@ -5,10 +5,11 @@ from urllib.parse import parse_qsl
 
 from fastapi import HTTPException, status
 
-from druks.core.services import Twilio
 from druks.services.exceptions import ServiceNotConnectedError
 from druks.settings import get_settings
 from druks.webhooks import Webhook
+
+from .services import Twilio
 
 
 def verify_twilio_signature(

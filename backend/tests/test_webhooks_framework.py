@@ -3,11 +3,11 @@ import hmac
 
 import pytest
 from druks.accounts.context import Actor, current_actor
-from druks.core.apis.linear import LINEAR_AUTHORITY
 from druks.database import configure_session
 from druks.db import db_session
 from druks.exceptions import PermissionDenied
 from druks.registry import event_registry, webhook_registry
+from druks.services.linear.client import LINEAR_AUTHORITY
 from druks.settings import Settings, configure_settings
 from druks.signals import subscribe
 from druks.testing import TEST_DATABASE_URL

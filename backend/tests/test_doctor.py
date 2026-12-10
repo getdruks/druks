@@ -96,7 +96,7 @@ async def test_installations_lists_accounts(tmp_path: Path, doctor_db, monkeypat
     async def _fake_client():
         return _FakeClient()
 
-    monkeypatch.setattr("druks.core.services.Github.get_app_client", _fake_client)
+    monkeypatch.setattr("druks.services.github.Github.get_app_client", _fake_client)
 
     result = await doctor.check_installations(make_settings(tmp_path))
 
@@ -114,7 +114,7 @@ async def test_installations_pending_when_app_has_none(
     async def _fake_client():
         return _FakeClient()
 
-    monkeypatch.setattr("druks.core.services.Github.get_app_client", _fake_client)
+    monkeypatch.setattr("druks.services.github.Github.get_app_client", _fake_client)
 
     result = await doctor.check_installations(make_settings(tmp_path))
 
@@ -167,7 +167,7 @@ async def test_app_permissions_names_what_the_app_lacks(
     async def _fake_client():
         return _FakeClient()
 
-    monkeypatch.setattr("druks.core.services.Github.get_app_client", _fake_client)
+    monkeypatch.setattr("druks.services.github.Github.get_app_client", _fake_client)
 
     result = await doctor.check_app_permissions(make_settings(tmp_path))
 

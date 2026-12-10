@@ -14,8 +14,6 @@ from druks.chat.channels.slack import channel as slack_channel
 from druks.chat.enums import ConversationSource, MessageRole, MessageState
 from druks.chat.forms import parse_fields
 from druks.chat.models import Conversation, Message
-from druks.core.services import Slack
-from druks.core.webhooks import slack as slack_webhooks
 from druks.database import configure_session, get_session
 from druks.db import db_session
 from druks.durable.constants import NOTIFICATIONS_QUEUE
@@ -41,6 +39,8 @@ from druks.notifications.outbox import send_notification
 from druks.notifications.services import respond_to_notification
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
+from druks.services.slack import Slack
+from druks.services.slack import webhooks as slack_webhooks
 from druks.settings import Settings, configure_settings, get_settings
 from druks.testing import configure_app_for_test, init_db, make_settings, worker_name
 from druks.workflows import Gate, OperatorReply, Run, Workflow

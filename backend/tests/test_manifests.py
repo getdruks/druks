@@ -14,6 +14,7 @@ from druks.manifests.check import check_manifests
 from druks.manifests.datastructures import NoBox
 from druks.manifests.exceptions import ManifestError
 from druks.prompts.resolver import get_template_from_text
+from druks.registry import service_registry
 from druks.services import Service, auth
 from pydantic import BaseModel, SecretStr
 
@@ -187,7 +188,10 @@ steps:
 
 @pytest.fixture(autouse=True)
 def services(declared_services):
-    # The examples name two services that an app declares in Python.
+    # The examples name two services that an app declares in Python. Druks has a
+    # cloudflare service of its own, which the one of the examples replaces here.
+    service_registry._items.pop("cloudflare", None)
+
     class Cloudflare(Service):
         host = "api.cloudflare.com"
 

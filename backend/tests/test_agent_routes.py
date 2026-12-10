@@ -10,13 +10,14 @@ from druks.contrib.software_factory.app import SoftwareFactory
 from druks.contrib.software_factory.models import Project, ProjectRepo
 from druks.contrib.software_factory.ticketing.base import Tracker
 from druks.contrib.software_factory.workflows import Build, PullRequestReview
-from druks.core.apis.exceptions import LinearAPIError, UnknownTicketError
 from druks.db import db_session
 from druks.durable.dbos_state import workflow_status
 from druks.durable.models import AgentCall, Artifact, Run
 from druks.durable.reads import read_transcript_chunk
 from druks.files.datastructures import File
 from druks.mcp.gateway import services
+from druks.services.exceptions import UnknownTicketError
+from druks.services.linear.exceptions import LinearAPIError
 from druks.teams.models import Team
 from druks.testing import configure_app_for_test, make_settings, seed_call, seed_run
 from druks_field_notes.app import FieldNotes

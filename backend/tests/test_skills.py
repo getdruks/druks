@@ -7,8 +7,8 @@ from typing import Any
 
 import httpx
 import pytest
-from druks.core.apis.exceptions import GitHubAppNotInstalledError
 from druks.db import db_session
+from druks.services.github.exceptions import GitHubAppNotInstalledError
 from druks.skills import install as install_mod
 from druks.skills import routes as routes_mod
 from druks.skills.datastructures import CollectionContents, InstalledSkill

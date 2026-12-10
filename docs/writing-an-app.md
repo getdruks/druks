@@ -1010,7 +1010,7 @@ subclass with its own connect card. The app names it on its workspace:
 ```python
 from pydantic import BaseModel, Field, SecretStr
 
-from druks.core.services import Github
+from druks.services.github import Github
 from druks.workspaces import RepoWorkspace
 
 
@@ -1992,7 +1992,7 @@ one that the App already posted there. An annotation is GitHub's shape. The App
 needs **Checks: Read and write**. See [Configuration](configuration.md#github).
 
 ```python
-from druks.core.services import Github
+from druks.services.github import Github
 from druks.signals import subscribe
 
 
@@ -2028,7 +2028,7 @@ that run: its `status`, its `conclusion` when `status` is `completed`, and its
 as the App and holds no token of its own.
 
 ```python
-from druks.core.services import Github
+from druks.services.github import Github
 
 
 async def deploy(environment: str) -> dict:
@@ -2292,6 +2292,13 @@ An app serves a service's endpoints under `/api/<app>/services/<slug>/...`, wher
 the app mounts those routers like every other route.
 
 Put a credential that only your app uses in its app settings.
+
+Druks has a package for some services, such as `druks.services.github` and
+`druks.services.cloudflare`. Import the service from its package instead of
+declaring it again. The service is then in each installation that enables your
+app. When the service needs a library, require the extra of Druks that names it,
+such as `druks[cloudflare]`. See
+[Services of Druks](configuration.md#services-of-druks).
 
 Declare one class in `services.py`. The platform creates the connection card in
 Settings. It validates and stores the submitted values. It encrypts
@@ -2641,7 +2648,7 @@ When your app declares no scopes, read the sign-in facts directly from
 the service:
 
 ```python
-from druks.core.services import Github
+from druks.services.github import Github
 
 sign_ins = await Github.list_for_account(self.account_id)
 ```

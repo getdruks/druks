@@ -5,7 +5,7 @@ from typing import Any, cast
 
 import pytest
 from conftest import connect_service
-from druks.core.webhooks.linear import LinearEvents
+from druks.services.linear.webhooks import LinearEvents
 from druks.testing import make_settings
 from druks.webhooks.router import match_webhook
 from druks.webhooks.router import router as webhooks_router
@@ -58,7 +58,7 @@ def test_route_is_unchanged():
 
 def test_the_platform_owns_the_route():
     # Any app consumes Linear facts, so the handler cannot live in one of them.
-    assert match_webhook("linear/events/")[0].__module__ == "druks.core.webhooks.linear"
+    assert match_webhook("linear/events/")[0].__module__ == "druks.services.linear.webhooks"
 
 
 async def test_authentication_reads_the_service_row(tmp_path, druks_db):

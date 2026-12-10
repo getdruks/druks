@@ -385,8 +385,10 @@ class Service:
 
     @classmethod
     def is_configured(cls) -> bool:
-        """Whether druks.toml configures this service. Its card then refuses a change."""
-        return cls.slug in get_settings().services
+        """Whether druks.toml holds a field of the card of this service. The card then
+        refuses a change. A table that holds only ``enabled`` leaves the card to the
+        Services page."""
+        return bool(get_settings().services.get(cls.slug, {}).keys() - {"enabled"})
 
     @classmethod
     def is_managed(cls) -> bool:
@@ -411,7 +413,7 @@ class Service:
         """Store each service that druks.toml configures as its card."""
         configuration = get_settings()
         for slug, entry in configuration.services.items():
-            if not entry.get("enabled", True):
+            if not entry.keys() - {"enabled"}:
                 continue
             service = service_registry.get(slug)
             if not service:

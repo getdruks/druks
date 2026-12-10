@@ -21,10 +21,10 @@ from druks import models, registry
 from druks.accounts.context import current_account_id
 from druks.api.dependencies import SessionDep
 from druks.apps import App
-from druks.core.apis.exceptions import RepositoryNotFoundError
-from druks.core.services import Github
 from druks.durable.constants import TASK_QUEUE
 from druks.durable.engine import enqueue_in_transaction
+from druks.services.github import Github
+from druks.services.github.exceptions import RepositoryNotFoundError
 from druks.workflows import Workflow
 
 from . import constants, python_types, schemas, spec, steps

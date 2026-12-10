@@ -7,9 +7,9 @@ from druks.contrib.software_factory.app import SoftwareFactory
 from druks.contrib.software_factory.models import WorkItem
 from druks.contrib.software_factory.ticketing.base import Tracker
 from druks.contrib.software_factory.workflows import Build, PullRequestReview
-from druks.core.apis.exceptions import GitHubAppNotInstalledError
-from druks.core.apis.github import GitHubAppClient
 from druks.db import db_session
+from druks.services.github.client import GitHubAppClient
+from druks.services.github.exceptions import GitHubAppNotInstalledError
 from fastapi.testclient import TestClient
 
 

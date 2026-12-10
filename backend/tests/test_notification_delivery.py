@@ -34,8 +34,6 @@ from druks.chat.enums import ConversationSource
 from druks.chat.exceptions import FormError
 from druks.chat.forms import parse_fields
 from druks.chat.models import Conversation
-from druks.core.apis.slack import SlackClient
-from druks.core.webhooks.slack import replace_buttons
 from druks.durable.models import AgentCall, Artifact, Run
 from druks.files.datastructures import File
 from druks.files.models import FileRecord
@@ -59,6 +57,8 @@ from druks.notifications.services import (
     get_rendered_ask,
     respond_to_notification,
 )
+from druks.services.slack.client import SlackClient
+from druks.services.slack.webhooks import replace_buttons
 from druks.teams.models import Team
 from druks.testing import seed_call, seed_run
 from druks_field_notes.models import Note

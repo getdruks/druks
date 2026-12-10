@@ -42,7 +42,7 @@ host-run development template for that environment plane.
 | `[manager]` | Manager credentials and optional sign-in endpoints for `/mcp` |
 | `[urls]` | Dashboard callback base URL, public webhook hostname, and the URL of `/mcp` that a box dials |
 | `[apps.<name>]` | An app switched off in this installation |
-| `[services.<slug>]` | Service credentials managed by deployment configuration, or a service switched off |
+| `[services.<slug>]` | Service credentials managed by deployment configuration, or a service switched on or off |
 | `[paths]` | Host data and harness configuration paths |
 | `[sandbox]` | Drukbox provider, service URL, image override, registry host and user name, and the proxy and issuer addresses |
 | `[sandbox.<provider>]` | Provider environment passed through to the remote stack |
@@ -139,8 +139,8 @@ settings fails with an error that does not show the value.
 
 ## Managed services
 
-A `[services.<slug>]` table makes that service managed. `druks.toml` and the
-secret files own its card. The Services page cannot change or disconnect it.
+A `[services.<slug>]` table that holds a field of the card makes that service
+managed. `druks.toml` and the secret files own its card. The Services page cannot change or disconnect it.
 The table is for a platform that writes `druks.toml` itself. The installer
 renders nothing from it and writes it back as it is. The table holds the plain
 fields of the card. Each secret field of the card is a file in
@@ -152,7 +152,7 @@ url = "http://control.example/_instance/<uuid>/waha"
 ```
 
 Here the key is the file `services.waha.api_key`. Druks logs and skips a table
-for a service that no installed app declares. Druks does not start when a table
+for a service that Druks does not have and that no installed app declares. Druks does not start when a table
 holds an invalid field. Each managed card shows **Managed by configuration**.
 
 Druks reads the tables at startup. Restart Druks after a change. When you remove
@@ -196,6 +196,28 @@ Keep its data and the same `secrets_key` across restarts. Druks derives the
 token signing key and the encryption key of the sign-in state from that secret.
 A change to this secret requires a new MCP sign-in. See
 [Connect your agent](connect-your-agent.md).
+
+## Services of Druks
+
+Druks has a package for each of these services: `github`, `slack`, `twilio`,
+`linear`, `jira`, `cloudflare`, `umami`, `stripe`, and `gmail`. A service is in
+an installation when an enabled app uses it. GitHub, Slack, and Twilio are in
+every installation. Linear and Jira come with `software_factory`.
+
+To add a service that no enabled app uses, turn it on:
+
+```toml
+[services.stripe]
+enabled = true
+```
+
+A table that holds only `enabled` does not make the service managed. You connect
+the service on the Services page. A service that is not in the installation has
+no card and no line in `druks doctor`, and Druks does not import its package.
+
+Cloudflare needs a library that Druks does not install by default. Install Druks
+with the extra `druks[cloudflare]` to turn Cloudflare on. An app that uses
+Cloudflare requires the extra itself.
 
 ## Disabled apps and services
 

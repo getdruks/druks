@@ -99,8 +99,7 @@ def test_capability_re_exported_by_a_role_module_is_not_flagged(
     tmp_path: Path, monkeypatch
 ) -> None:
     """The hook lives in an off-canon ``providers.py`` but a canonical
-    ``webhooks.py`` imports it — so discovery reaches it transitively (the same
-    way ``core/webhooks/__init__.py`` re-exports its handler modules). Not a stray."""
+    ``webhooks.py`` imports it — so discovery reaches it transitively. Not a stray."""
     package = "doctorprobe"
     pkg_dir = tmp_path / package
     pkg_dir.mkdir()

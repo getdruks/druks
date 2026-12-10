@@ -17,9 +17,9 @@ from druks.contrib.software_factory.models import Project, ProjectRepo, Ticket
 from druks.contrib.software_factory.tasks import follow_blocker
 from druks.contrib.software_factory.ticketing.base import Tracker
 from druks.contrib.software_factory.workflows import Build
-from druks.core.apis.exceptions import GitHubRebaseError
 from druks.events.models import Event
 from druks.services.exceptions import ServiceNotConnectedError
+from druks.services.github.exceptions import GitHubRebaseError
 from druks.signals import publish
 from druks.testing import seed_run
 from sqlalchemy import select

@@ -116,6 +116,12 @@ For app-surface changes, inspect the proof app at
 - **Manifest files:** `backend/druks/manifests/` contains the check, the loader, and
   the runtime of App, Workflow, Step, Service, and Watcher files. An installation
   keeps its files in `<DRUKS_DATA_DIR>/manifests/`.
+- **Services:** `backend/druks/services/` contains the base that every service
+  shares and one package for each service of Druks, such as
+  `backend/druks/services/github/`. A package holds the card of the service in
+  `services.py`, its client in `client.py`, and its webhooks in `webhooks.py`.
+  Druks loads a package only when an enabled app imports it or `druks.toml`
+  names it. A library that only one service needs is an extra in `pyproject.toml`.
 - **Tests:** `backend/tests/` contains the pytest suite backed by real Postgres.
 - **Proof app:** `backend/tests/druks-field_notes/` contains the independently
   packaged proof app.

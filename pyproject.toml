@@ -62,8 +62,14 @@ Documentation = "https://docs.druks.ai"
 Issues = "https://github.com/getdruks/druks/issues"
 Repository = "https://github.com/getdruks/druks"
 
+# The library of a service that not every installation uses. An app that uses the
+# service requires its extra, such as druks[cloudflare].
+[project.optional-dependencies]
+cloudflare = ["cloudflare>=5.9,<6"]
+
 [dependency-groups]
 dev = [
+    "druks[cloudflare]",
     "opentelemetry-test-utils>=0.66b2",
     "pyjwt[crypto]>=2.15.1",
     "pyright>=1.1.411",
@@ -145,7 +151,7 @@ ignore = ["SIM108"]
 "backend/druks/manifests/pages.py" = ["TID251"]
 "backend/druks/chat/subscribers.py" = ["TID251"]
 "backend/druks/chat/workflows.py" = ["TID251"]
-"backend/druks/core/webhooks/slack.py" = ["TID251"]
+"backend/druks/services/slack/webhooks.py" = ["TID251"]
 "backend/druks/chat/channels/slack/subscribers.py" = ["TID251"]
 "backend/druks/chat/channels/github/subscribers.py" = ["TID251"]
 "backend/druks/chat/channels/whatsapp/webhooks.py" = ["TID251"]

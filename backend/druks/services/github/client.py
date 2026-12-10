@@ -14,12 +14,13 @@ from githubkit.exception import GraphQLFailed, RequestFailed
 from githubkit.retry import RETRY_SERVER_ERROR
 from githubkit.utils import UNSET
 
-from druks.core.apis.exceptions import (
+from druks.core.utils.time import ensure_utc
+
+from .exceptions import (
     GitHubAppNotActiveError,
     GitHubAppNotInstalledError,
     GitHubRebaseError,
 )
-from druks.core.utils.time import ensure_utc
 
 logger = logging.getLogger(__name__)
 

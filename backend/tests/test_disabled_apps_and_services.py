@@ -1,3 +1,4 @@
+import sys
 from importlib.metadata import EntryPoint, EntryPoints, entry_points
 
 import pytest
@@ -93,6 +94,40 @@ async def test_a_disabled_service_is_not_installed(
     assert response.status_code == 404
     with pytest.raises(ServiceDisabledError, match="services.acme"):
         await Acme.get()
+
+
+async def test_a_table_that_holds_only_enabled_leaves_the_card_to_the_services_page(
+    declared_services, configuration, druks_db, tmp_path
+):
+    configuration.write_text("[services.acme]\nenabled = true\n")
+
+    class Acme(Service):
+        class Settings(BaseModel):
+            url: str
+
+    settings = Settings(data_dir=tmp_path)
+    configure_settings(settings)
+    bind_ambient_session(druks_db)
+    await Service.sync_configuration(druks_db)
+    api = configure_app_for_test(settings=settings)
+    async with asgi_client(api) as client:
+        response = await client.post("/api/services/acme", json={"url": "https://acme.test"})
+
+    assert response.status_code == 200
+
+
+def test_druks_toml_adds_a_service_of_druks_that_no_app_uses(
+    declared_services, configuration, monkeypatch, registered_apps
+):
+    configuration.write_text("[services.stripe]\nenabled = true\n")
+    service_registry._items.pop("stripe", None)
+    for module in ("druks.services.stripe", "druks.services.stripe.services"):
+        monkeypatch.delitem(sys.modules, module, raising=False)
+
+    configure_settings(Settings())
+    loader.load_installed_apps()
+
+    assert "stripe" in service_registry
 
 
 @pytest.mark.parametrize(

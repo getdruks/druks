@@ -392,8 +392,8 @@ def _no_github_repository_reads(monkeypatch):
     async def _head(repo):
         return PINNED
 
-    monkeypatch.setattr("druks.core.apis.github.get_public_repository", _public)
-    monkeypatch.setattr("druks.core.apis.github.get_public_head_commit", _head)
+    monkeypatch.setattr("druks.services.github.client.get_public_repository", _public)
+    monkeypatch.setattr("druks.services.github.client.get_public_head_commit", _head)
 
 
 @pytest.fixture

@@ -3,7 +3,9 @@ from typing import Any
 
 import httpx
 
-from druks.core.apis.exceptions import LinearAPIError, UnknownTicketError
+from druks.services.exceptions import UnknownTicketError
+
+from .exceptions import LinearAPIError
 
 LINEAR_GRAPHQL_URL = "https://api.linear.app/graphql"
 LINEAR_AUTHORITY = "https://linear.app"

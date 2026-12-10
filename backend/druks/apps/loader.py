@@ -1,10 +1,12 @@
 import importlib
 import importlib.util
+import pkgutil
+import sys
 from importlib.metadata import entry_points
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from druks import models, registry
+from druks import models, registry, services
 from druks.apps import App
 from druks.manifests.check import check_manifests
 from druks.settings import get_settings
@@ -30,8 +32,9 @@ def load_installed_apps(checked: "dict[Path, Manifest] | None" = None) -> None:
     Workflow file and the workflow of each Watcher file in the registries of the
     installation, and register the service of each Service file. ``checked`` holds the
     files as ``check_manifests`` read them, for a caller that ran the check itself.
-    Check that each secret file of an app names a Secret setting of it. A process
-    calls this once where it starts."""
+    Check that each secret file of an app names a Secret setting of it. Import each
+    service of ``druks.services`` that druks.toml names, so that its card registers
+    with no app. A process calls this once where it starts."""
     # A model can name a model of another package: Account.teams names Team. The
     # name resolves only when that package is loaded, so a process loads it here.
     import druks.teams.models  # noqa: F401
@@ -46,6 +49,10 @@ def load_installed_apps(checked: "dict[Path, Manifest] | None" = None) -> None:
     registry.workflow_registry.clear()
     registry.instruction_registry.clear()
     register_enabled_apps(disabled)
+    for slug, table in settings.services.items():
+        package = f"druks.services.{slug}"
+        if table.get("enabled", True) and importlib.util.find_spec(package):
+            importlib.import_module(package)
     manifests = checked or {}
     if not checked and any(settings.manifests_dir.glob("*.yaml")):
         discover_apps()
@@ -117,6 +124,16 @@ def discover_apps() -> None:
     for app in registry.app_registry.all():
         import_app_models(app)
         app.discover()
+    discover_services()
+
+
+def discover_services() -> None:
+    """Import the webhooks of each service of ``druks.services`` that is in the
+    installation: one that an app imports, or one that druks.toml names. A service that
+    nothing uses stays out, with the library that it needs."""
+    for info in pkgutil.iter_modules(services.__path__, prefix="druks.services."):
+        if info.ispkg and info.name in sys.modules:
+            registry.autodiscover(info.name)
 
 
 def load_app(name: str) -> type[App]:
@@ -231,6 +248,7 @@ def load(api: "FastAPI") -> None:
         app.navigation_pages()
         app.operations()
         mount(api, app, modules)
+    discover_services()
     api.include_router(
         get_workflow_routes(),
         dependencies=[Depends(current_account), Depends(current_conversation)],
