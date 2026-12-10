@@ -1486,9 +1486,12 @@ person's token from sign-in. Druks keeps no credit and makes no credit check.
 
 ### Turn on MCP
 
-1. As an admin, open the app's settings and select **Channels**. Only an app
+1. Set the sign-in endpoints of `[manager]`. See
+   [Configuration](configuration.md#managed-services). Without them, no app
+   shows **MCP**, because a person cannot sign in at `/mcp`.
+2. As an admin, open the app's settings and select **Channels**. Only an app
    with a public Bot shows **MCP**.
-2. Turn on **Open to people**. You do not set up a service first.
+3. Turn on **Open to people**.
 
 Each instruction of the app must use API key billing. The installation must
 have the API key of each instruction's model provider. A subscription belongs

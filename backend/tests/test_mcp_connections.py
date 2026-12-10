@@ -12,6 +12,7 @@ from druks.chat.models import Conversation
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
+from druks.settings import get_settings
 from druks.user_settings.models import InstallationSettings, SettingsOverride
 from druks.workflows import Instruction
 from sqlalchemy import func, select
@@ -20,7 +21,14 @@ CONNECTIONS = "/api/chat/services/mcp/connections"
 
 
 @pytest.fixture
-async def helpdesk(druks_db, monkeypatch, declared_apps):
+def sign_in(monkeypatch):
+    monkeypatch.setattr(
+        get_settings().manager, "authorization_endpoint", "https://sign-in.example.com/authorize"
+    )
+
+
+@pytest.fixture
+async def helpdesk(druks_db, monkeypatch, declared_apps, sign_in):
     class Helpdesk(App):
         name = "helpdesk"
         bot = Bot(prompt="helpdesk/bot.md")
@@ -38,13 +46,27 @@ async def helpdesk(druks_db, monkeypatch, declared_apps):
     return Helpdesk
 
 
-async def test_the_mcp_channel_is_available_without_a_card_or_connection(druks_client):
+async def test_the_mcp_channel_needs_only_a_sign_in_service(druks_client, sign_in):
     settings = await druks_client.get("/api/settings/apps")
     services = await druks_client.get("/api/services")
 
     assert settings.status_code == services.status_code == 200
     assert "mcp" in settings.json()["channels"]
     assert "mcp" not in [service["slug"] for service in services.json()]
+
+
+async def test_without_a_sign_in_service_mcp_is_hidden_and_refused(
+    druks_db, druks_client, helpdesk, monkeypatch
+):
+    monkeypatch.setattr(get_settings().manager, "authorization_endpoint", "")
+
+    settings = await druks_client.get("/api/settings/apps")
+    refused = await druks_client.post(CONNECTIONS, json={"app": helpdesk.name})
+
+    assert "mcp" not in settings.json()["channels"]
+    assert refused.status_code == 422
+    assert "sign-in service" in refused.json()["detail"]
+    assert not await Mcp.get_for_app(druks_db, helpdesk.name)
 
 
 async def test_turn_on_keeps_one_connection_and_ignores_the_bot_model(

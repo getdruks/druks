@@ -13,6 +13,7 @@ from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
 from druks.services import Service
+from druks.settings import get_settings
 from druks.user_settings.models import InstallationSettings, SettingsOverride
 
 
@@ -43,13 +44,18 @@ class Mcp(Service):
 
     @classmethod
     async def is_connected(cls) -> bool:
-        """Mcp has nothing to set up, so its channel is always on offer."""
-        return True
+        """Whether the installation sets the sign-in endpoints of ``[manager]``. A person
+        reaches MCP only through that sign-in service."""
+        return bool(get_settings().manager.authorization_endpoint.strip())
 
     @classmethod
     async def link(cls, session: AsyncSession, app: type[App]) -> VaultSecret:
         """The app's live MCP connection. When the app has none, Druks creates it with a new bot
         account."""
+        if not await cls.is_connected():
+            raise ValidationError(
+                "MCP needs a sign-in service. Set the sign-in endpoints in [manager]."
+            )
         if not app.bot or app.bot.access != BotAccess.PUBLIC:
             raise ValidationError(
                 f"App {app.name!r} has no public Bot. Select an app with a public Bot."
