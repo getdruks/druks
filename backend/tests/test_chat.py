@@ -358,7 +358,7 @@ async def test_conversations_share_the_account_sandbox_until_its_secrets_change(
     second = await Conversation.create(
         druks_db, account_id=conversation.account_id, body="another conversation"
     )
-    config = SimpleNamespace(secret_refs=[], secrets={}, secrets_hash="key-one")
+    config = SimpleNamespace(secret_refs=[], secrets={}, secrets_hash="key-one", env={})
     first_host, _identity = await service.get_sandbox(
         druks_db,
         conversation.account_id,
@@ -380,6 +380,7 @@ async def test_conversations_share_the_account_sandbox_until_its_secrets_change(
         secret_refs=[SecretRef(name="claude_token", secret_id=login.id)],
         secrets={},
         secrets_hash=login.id,
+        env={},
     )
     moved_host, _identity = await service.get_sandbox(
         druks_db,
@@ -394,7 +395,9 @@ async def test_conversations_share_the_account_sandbox_until_its_secrets_change(
         druks_db,
         second.account_id,
         scoped_to="chat",
-        config=SimpleNamespace(secret_refs=moved.secret_refs, secrets={}, secrets_hash="key-two"),
+        config=SimpleNamespace(
+            secret_refs=moved.secret_refs, secrets={}, secrets_hash="key-two", env={}
+        ),
         allowed_tools=Toolkit.ALL,
         secret_refs=[],
     )
@@ -4206,7 +4209,7 @@ async def test_the_agent_box_and_the_chat_box_never_replace_each_other(
             druks_db,
             conversation.account_id,
             scoped_to=scoped_to,
-            config=SimpleNamespace(secret_refs=[], secrets={}, secrets_hash=secrets_hash),
+            config=SimpleNamespace(secret_refs=[], secrets={}, secrets_hash=secrets_hash, env={}),
             allowed_tools=Toolkit.ALL,
             secret_refs=[],
         )

@@ -833,6 +833,7 @@ def agent_config():
         secrets={},
         secret_refs=[],
         identity={"email": "op@example.com"},
+        env={},
         billing="subscription",
         effort="high",
         timeout=60,

@@ -277,6 +277,7 @@ async def get_sandbox(
             secrets={**config.secrets, **entries},
             template=template,
             identity=identity,
+            env=config.env or None,
         )
         await Bridge(host).start()
         return host, identity

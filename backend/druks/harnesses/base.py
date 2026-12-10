@@ -22,7 +22,7 @@ from .datastructures import (
     HarnessRunResult,
     Manifest,
 )
-from .providers import Provider, get_provider, is_registered
+from .providers import Provider, get_provider
 
 if TYPE_CHECKING:
     from druks.sandbox.datastructures import McpServer
@@ -40,6 +40,8 @@ class Harness(ABC):
     # The one provider a vendor's CLI is bound to. None for a key-only CLI,
     # which runs whichever provider the model names.
     provider: ClassVar[str | None] = None
+    # Whether this CLI runs the providers that an admin adds from Models.dev.
+    has_directory_providers: ClassVar[bool] = False
     # The seed for this harness's settings row, ``provider/model``.
     default_model: ClassVar[str]
     # This CLI's terminal-error vocabulary: phrase → the failure it names, the
@@ -151,16 +153,9 @@ class Harness(ABC):
 
     @classmethod
     def get_secrets(cls, provider: str, key: str) -> dict[str, Secret]:
-        """The Drukbox entries a box gets for the pasted key of ``provider``,
-        the one the model names. The CLI reads the placeholder from the
-        variable the entry names. A provider without a proven transport
-        refuses: no raw key enters a box."""
-        if is_registered(provider):
-            return {provider: get_provider(provider).get_secret(key)}
-        raise exceptions.AgentConfigError(
-            f"Druks has no proven API-key transport for provider {provider!r}. "
-            "Use an Anthropic or OpenAI key."
-        )
+        """The Drukbox entries a box gets for the pasted key of a registered ``provider``. The
+        CLI reads the placeholder from the variable that the entry names."""
+        return {provider: get_provider(provider).get_secret(key)}
 
     @classmethod
     def get_secret_refs(cls, subscription: VaultSecret) -> list[SecretRef]:

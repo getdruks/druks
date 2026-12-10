@@ -1,14 +1,15 @@
 import json
 import logging
+import re
+from urllib.parse import urlsplit
 
 import httpx
+from drukbox_sdk import Secret
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from druks.redis import get_client
 from druks.secrets.models import VaultSecret
 
 from . import exceptions
-from .constants import DIRECTORY_CACHE_KEY, DIRECTORY_CACHE_TTL_SECONDS
 from .models import ProviderCatalog
 from .providers import error_tag, is_registered
 
@@ -16,14 +17,172 @@ logger = logging.getLogger(__name__)
 
 _MODELS_DEV_URL = "https://models.dev/api.json"
 _TIMEOUT_SECONDS = 20.0
+_BEARER = ("Authorization", "Bearer ")
+# The providers that an admin can add, by Models.dev ID. Each has the API URL that its SDK
+# calls and the variable that holds the key. ``auth`` is the header and the prefix that the
+# SDK sends the key in, a bearer token when the provider names none. The secrets proxy
+# writes the key there, on the host of the URL only. A ``${NAME}`` in the URL is a setting.
+# The Azure entry runs no Claude model: those use another host.
+_PROVIDERS: dict[str, dict] = {
+    "amazon-bedrock": {
+        "label": "Amazon Bedrock",
+        "documentation_url": "https://docs.aws.amazon.com/bedrock/latest/userguide/models-supported.html",
+        "api_url": "https://bedrock-runtime.${AWS_REGION}.amazonaws.com",
+        "key_variable": "AWS_BEARER_TOKEN_BEDROCK",
+    },
+    "azure": {
+        "label": "Azure OpenAI",
+        "documentation_url": "https://learn.microsoft.com/en-us/azure/ai-services/openai/concepts/models",
+        "api_url": "https://${AZURE_RESOURCE_NAME}.openai.azure.com/openai/v1",
+        "key_variable": "AZURE_API_KEY",
+        "auth": ("api-key", ""),
+    },
+    "cloudflare-workers-ai": {
+        "label": "Cloudflare Workers AI",
+        "documentation_url": "https://developers.cloudflare.com/workers-ai/models/",
+        "api_url": "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/ai/v1",
+        "key_variable": "CLOUDFLARE_API_KEY",
+    },
+    "deepseek": {
+        "label": "DeepSeek",
+        "documentation_url": "https://api-docs.deepseek.com/quick_start/pricing",
+        "api_url": "https://api.deepseek.com",
+        "key_variable": "DEEPSEEK_API_KEY",
+    },
+    "fireworks-ai": {
+        "label": "Fireworks AI",
+        "documentation_url": "https://fireworks.ai/docs/",
+        "api_url": "https://api.fireworks.ai/inference/v1",
+        "key_variable": "FIREWORKS_API_KEY",
+    },
+    "google": {
+        "label": "Google",
+        "documentation_url": "https://ai.google.dev/gemini-api/docs/models",
+        "api_url": "https://generativelanguage.googleapis.com/v1beta",
+        "key_variable": "GOOGLE_GENERATIVE_AI_API_KEY",
+        "auth": ("x-goog-api-key", ""),
+    },
+    "groq": {
+        "label": "Groq",
+        "documentation_url": "https://console.groq.com/docs/models",
+        "api_url": "https://api.groq.com/openai/v1",
+        "key_variable": "GROQ_API_KEY",
+    },
+    "hetzner": {
+        "label": "Hetzner",
+        "documentation_url": "https://docs.hetzner.com/ai/inference-api/overview",
+        "api_url": "https://inference.hetzner.com/v1",
+        "key_variable": "HETZNER_API_KEY",
+    },
+    "huggingface": {
+        "label": "Hugging Face",
+        "documentation_url": "https://huggingface.co/docs/inference-providers",
+        "api_url": "https://router.huggingface.co/v1",
+        "key_variable": "HF_TOKEN",
+    },
+    "infomaniak": {
+        "label": "Infomaniak",
+        "documentation_url": "https://www.infomaniak.com/en/hosting/ai-services/open-source-models",
+        "api_url": "https://api.infomaniak.com/2/ai/${INFOMANIAK_PRODUCT_ID}/openai/v1",
+        "key_variable": "INFOMANIAK_API_KEY",
+    },
+    "minimax": {
+        "label": "MiniMax",
+        "documentation_url": "https://platform.minimax.io/docs/guides/quickstart",
+        "api_url": "https://api.minimax.io/anthropic/v1",
+        "key_variable": "MINIMAX_API_KEY",
+        "auth": ("x-api-key", ""),
+    },
+    "mistral": {
+        "label": "Mistral",
+        "documentation_url": "https://docs.mistral.ai/getting-started/models/",
+        "api_url": "https://api.mistral.ai/v1",
+        "key_variable": "MISTRAL_API_KEY",
+    },
+    "moonshotai": {
+        "label": "Moonshot AI",
+        "documentation_url": "https://platform.kimi.ai/docs/api/chat",
+        "api_url": "https://api.moonshot.ai/v1",
+        "key_variable": "MOONSHOT_API_KEY",
+    },
+    "nebius": {
+        "label": "Nebius Token Factory",
+        "documentation_url": "https://docs.tokenfactory.nebius.com/",
+        "api_url": "https://api.tokenfactory.nebius.com/v1",
+        "key_variable": "NEBIUS_API_KEY",
+    },
+    "openrouter": {
+        "label": "OpenRouter",
+        "documentation_url": "https://openrouter.ai/models",
+        "api_url": "https://openrouter.ai/api/v1",
+        "key_variable": "OPENROUTER_API_KEY",
+    },
+    "ovhcloud": {
+        "label": "OVHcloud AI Endpoints",
+        "documentation_url": "https://www.ovhcloud.com/en/public-cloud/ai-endpoints/catalog/",
+        "api_url": "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1",
+        "key_variable": "OVHCLOUD_API_KEY",
+    },
+    "scaleway": {
+        "label": "Scaleway",
+        "documentation_url": "https://www.scaleway.com/en/docs/generative-apis/",
+        "api_url": "https://api.scaleway.ai/v1",
+        "key_variable": "SCALEWAY_API_KEY",
+    },
+    "stackit": {
+        "label": "STACKIT",
+        "documentation_url": "https://docs.stackit.cloud/products/data-and-ai/ai-model-serving/basics/available-shared-models",
+        "api_url": "https://api.openai-compat.model-serving.eu01.onstackit.cloud/v1",
+        "key_variable": "STACKIT_API_KEY",
+    },
+    "togetherai": {
+        "label": "Together AI",
+        "documentation_url": "https://docs.together.ai/docs/serverless-models",
+        "api_url": "https://api.together.xyz/v1",
+        "key_variable": "TOGETHER_API_KEY",
+    },
+    "vercel": {
+        "label": "Vercel AI Gateway",
+        "documentation_url": "https://vercel.com/docs/ai-gateway",
+        "api_url": "https://ai-gateway.vercel.sh/v4/ai",
+        "key_variable": "AI_GATEWAY_API_KEY",
+    },
+    "xai": {
+        "label": "SpaceXSI",
+        "documentation_url": "https://docs.x.ai/docs/models",
+        "api_url": "https://api.x.ai/v1",
+        "key_variable": "XAI_API_KEY",
+    },
+    "zai": {
+        "label": "Z.AI",
+        "documentation_url": "https://docs.z.ai/guides/overview/pricing",
+        "api_url": "https://api.z.ai/api/paas/v4",
+        "key_variable": "ZHIPU_API_KEY",
+    },
+}
+_SETTING = re.compile(r"\$\{(\w+)\}")
+# A setting is a part of the host or of the path of the API URL. A `/`, a `:` or an `@`
+# in its value moves the key to another host.
+SETTING_VALUE = re.compile(r"[A-Za-z0-9._-]+")
 
 
-async def list_providers() -> list[dict]:
-    """List Models.dev providers that use one API key. Cache the list for one day."""
-    redis = get_client()
-    cached = await redis.get(DIRECTORY_CACHE_KEY)
-    if cached:
-        return json.loads(cached)
+def list_providers() -> list[dict]:
+    """The providers that an admin can add by key."""
+    return [
+        {
+            "provider": provider_id,
+            "label": provider["label"],
+            "documentation_url": provider["documentation_url"],
+            "api_url": provider["api_url"],
+            "key_variable": provider["key_variable"],
+            "settings": _SETTING.findall(provider["api_url"]),
+        }
+        for provider_id, provider in _PROVIDERS.items()
+    ]
+
+
+async def fetch_catalogs() -> dict[str, list[dict]]:
+    """Read from Models.dev the models of each provider that an admin can add."""
     try:
         async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS) as client:
             response = await client.get(_MODELS_DEV_URL)
@@ -33,59 +192,87 @@ async def list_providers() -> list[dict]:
         raise exceptions.CatalogError("network") from exc
     if response.status_code != 200:
         raise exceptions.CatalogError(error_tag(response.status_code))
-    providers = parse_providers(response.text)
-    await redis.set(DIRECTORY_CACHE_KEY, json.dumps(providers), ex=DIRECTORY_CACHE_TTL_SECONDS)
-    return providers
+    return parse_catalogs(response.text)
 
 
-def parse_providers(raw: str) -> list[dict]:
-    """The models.dev providers a key can reach: the key form holds one
-    environment variable, so a provider that needs more has no place in it."""
+def parse_catalogs(raw: str) -> dict[str, list[dict]]:
+    """The models that Models.dev gives each provider that an admin can add. A model that
+    calls no tools runs no agent. A model with an SDK or a host of its own takes the key in a
+    place where the proxy does not write it. Neither is in the result."""
     try:
-        providers = []
-        for provider_id, provider in json.loads(raw).items():
-            if len(provider.get("env") or []) != 1:
-                continue
+        listed = json.loads(raw)
+        catalogs = {}
+        for provider_id, row in _PROVIDERS.items():
+            provider = listed.get(provider_id) or {}
             models = [
                 {"id": f"{provider_id}/{model_id}", "label": model.get("name") or model_id}
                 for model_id, model in provider.get("models", {}).items()
+                if model.get("tool_call") and _has_key(provider, model, row["api_url"])
             ]
             if models:
-                providers.append(
-                    {
-                        "provider": provider_id,
-                        "label": provider.get("name") or provider_id,
-                        "documentation_url": provider.get("doc"),
-                        "api_url": provider.get("api"),
-                        "models": sorted(models, key=lambda model: model["label"]),
-                    }
-                )
+                catalogs[provider_id] = sorted(models, key=lambda model: model["label"])
     except json.JSONDecodeError as exc:
         raise exceptions.CatalogError("unparseable") from exc
     except (AttributeError, TypeError) as exc:
         raise exceptions.CatalogError("unexpected_payload") from exc
-    if providers:
-        return sorted(providers, key=lambda provider: provider["label"])
+    if catalogs:
+        return catalogs
     raise exceptions.CatalogError("empty_list")
 
 
-async def add_provider(session: AsyncSession, provider_id: str) -> ProviderCatalog:
-    """Make a directory provider one of the installation's, with the model
-    list it publishes. A provider the directory does not list raises ``KeyError``."""
-    for provider in await list_providers():
+def _has_key(provider: dict, model: dict, api_url: str) -> bool:
+    """Whether OpenCode sends this model's requests to the host of ``api_url`` with the SDK
+    of its provider."""
+    own = model.get("provider") or {}
+    if "npm" in own and own["npm"] != provider.get("npm"):
+        return False
+    return "api" not in own or urlsplit(own["api"]).hostname == urlsplit(api_url).hostname
+
+
+async def add_provider(session: AsyncSession, provider_id: str) -> dict:
+    """Make a provider one of the installation's, with its models from Models.dev, and
+    return its entry. A provider that an admin cannot add raises ``KeyError``."""
+    for provider in list_providers():
         if provider["provider"] == provider_id:
-            return await ProviderCatalog.create(
-                session, provider_id, provider["models"], label=provider["label"]
-            )
+            models = (await fetch_catalogs()).get(provider_id)
+            if not models:
+                raise exceptions.CatalogError("empty_list")
+            await ProviderCatalog.create(session, provider_id, models, label=provider["label"])
+            return provider
     raise KeyError(provider_id)
 
 
+def get_secret(key: VaultSecret) -> Secret:
+    """The Drukbox entry for the key of a directory provider. The proxy writes the key on the
+    host of the URL that the key's settings make, in the header of the provider's SDK."""
+    provider = _PROVIDERS[key.audience_name]
+    api_url = provider["api_url"]
+    for name, value in key.identity["settings"].items():
+        api_url = api_url.replace(f"${{{name}}}", value)
+    auth_header, auth_prefix = provider.get("auth", _BEARER)
+    return Secret(
+        key.secrets["value"],
+        host=urlsplit(api_url).hostname,
+        auth_variable=provider["key_variable"],
+        auth_header=auth_header,
+        auth_prefix=auth_prefix,
+    )
+
+
 async def refresh_added_catalogs(session: AsyncSession) -> None:
-    """Re-read the directory for every provider the operator added by key."""
+    """Re-read Models.dev for every provider the operator added by key."""
     keys = await VaultSecret.list_keys(session)
-    added = [row.audience_name for row in keys if not is_registered(row.audience_name)]
-    for provider_id in added:
-        try:
-            await add_provider(session, provider_id)
-        except (exceptions.CatalogError, KeyError) as exc:
-            logger.warning("directory refresh of %s failed: %s", provider_id, exc)
+    added = {row.audience_name for row in keys if not is_registered(row.audience_name)}
+    if not added:
+        return
+    try:
+        catalogs = await fetch_catalogs()
+    except exceptions.CatalogError as exc:
+        logger.warning("directory refresh failed: %s", exc)
+        return
+    for provider in list_providers():
+        provider_id = provider["provider"]
+        if provider_id in added and provider_id in catalogs:
+            await ProviderCatalog.create(
+                session, provider_id, catalogs[provider_id], label=provider["label"]
+            )

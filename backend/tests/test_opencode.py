@@ -4,6 +4,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from druks.accounts.enums import AccountKind
 from druks.harnesses.artifacts import read_cost
 from druks.harnesses.base import Harness
 from druks.harnesses.datastructures import Manifest
@@ -166,6 +167,31 @@ async def test_third_party_invocation_keeps_provider_key_and_model_namespace() -
     assert "OPENCODE_AUTH_CONTENT" not in invocation.env
     assert invocation.env["DRUKS_PROVIDER"] == "openrouter"
     assert invocation.env["DRUKS_MODEL"] == "anthropic/claude-sonnet-4"
+
+
+async def test_a_directory_key_reaches_opencode_through_its_variable() -> None:
+    identity = {"key_variable": "INFOMANIAK_API_KEY"}
+    expected = {"infomaniak": {"options": {"apiKey": "{env:INFOMANIAK_API_KEY}"}}}
+    harness = OpenCodeHarness(model="infomaniak/qwen3", fast_mode=False, effort=None)
+
+    invocation = await harness.build_invocation(
+        _MANIFEST,
+        prompt="Run it.",
+        schema={"type": "object"},
+        run_id="run-infomaniak",
+        ssh_username="exedev",
+        identity=identity,
+    )
+    session = OpenCodeHarness.get_acp_session(
+        AccountKind.OPERATOR, "infomaniak/qwen3", "Be kind.", identity, "/home/druks", "/root/one"
+    )
+
+    assert invocation.env
+    assert json.loads(invocation.env["OPENCODE_CONFIG_CONTENT"])["provider"] == expected
+    assert (
+        json.loads(session["files"]["/home/druks/.config/opencode/opencode.json"])["provider"]
+        == expected
+    )
 
 
 async def test_a_hooked_call_writes_the_hook_and_names_it() -> None:

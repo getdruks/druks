@@ -81,8 +81,7 @@ async def list_catalogs(session: SessionDep) -> list[ProviderCatalog]:
 )
 async def list_directory() -> list[dict]:
     """The providers an operator can add by key."""
-    providers = await directory.list_providers()
-    return [provider for provider in providers if not is_registered(provider["provider"])]
+    return directory.list_providers()
 
 
 def _resolve_provider(provider_id: str) -> Provider:
@@ -201,8 +200,10 @@ async def create_key(
     session: SessionDep,
     account: Account = Depends(current_admin_account),
     key: str = Body(..., embed=True),
+    settings: dict[str, str] = Body({}, embed=True),
 ) -> VaultSecret:
-    """The installation's key at a provider. A key for a directory provider also adds it."""
+    """The installation's key at a provider. A key for a directory provider also adds it,
+    and holds the values of the provider's settings."""
     if not (key := key.strip()):
         raise HTTPException(status_code=422, detail="The API key is empty. Paste a key.")
     if is_registered(provider_id):
@@ -213,10 +214,25 @@ async def create_key(
             return stored
         raise HTTPException(status_code=422, detail=f"{provider.label} does not accept API keys.")
     try:
-        await directory.add_provider(session, provider_id)
+        entry = await directory.add_provider(session, provider_id)
     except KeyError as error:
         raise HTTPException(status_code=404, detail=f"Unknown provider: {provider_id!r}") from error
-    return await VaultSecret.paste(session, Audience.provider(provider_id), key, pasted_by=account)
+    settings = {name: settings.get(name, "").strip() for name in entry["settings"]}
+    if all(directory.SETTING_VALUE.fullmatch(value) for value in settings.values()):
+        return await VaultSecret.paste(
+            session,
+            Audience.provider(provider_id),
+            key,
+            pasted_by=account,
+            identity={"settings": settings},
+        )
+    raise HTTPException(
+        status_code=422,
+        detail=(
+            f"A setting of {entry['label']} is empty or is not a name. Fill in each setting "
+            "with letters, digits, '.', '-' and '_' only, not a URL."
+        ),
+    )
 
 
 @router.delete("/{provider_id}/key", status_code=204, dependencies=[Depends(current_admin_account)])

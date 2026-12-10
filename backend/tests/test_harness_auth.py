@@ -13,7 +13,7 @@ from druks.db import db_session
 from druks.harnesses.claude import ClaudeHarness, _get_credentials
 from druks.harnesses.codex import CodexHarness
 from druks.harnesses.datastructures import Manifest
-from druks.harnesses.exceptions import AgentConfigError, HarnessNotConnectedError
+from druks.harnesses.exceptions import HarnessNotConnectedError
 from druks.harnesses.opencode import OpenCodeHarness
 from druks.harnesses.pi import PiHarness
 from druks.harnesses.providers import AnthropicProvider, OpenAiProvider, jwt_claims
@@ -288,11 +288,6 @@ def test_key_entries_follow_the_proven_transport_of_each_harness():
         assert harness.get_secrets("anthropic", "sk-1") == {"anthropic": _ANTHROPIC_ENTRY}
     for harness in (PiHarness, OpenCodeHarness):
         assert harness.get_secrets("openai", "sk-1") == {"openai": Secret("sk-1")}
-
-
-def test_an_unproven_provider_key_refuses_instead_of_entering_the_box():
-    with pytest.raises(AgentConfigError, match="'openrouter'"):
-        OpenCodeHarness.get_secrets("openrouter", "sk-1")
 
 
 async def test_credential_without_a_selection_reads_the_accounts_row(druks_db):

@@ -44,10 +44,10 @@ beforeEach(() => {
     { name: 'linear', title: 'Linear', credential: 'grant', connected: false, profile: {} },
   ])
   vi.spyOn(api, 'harnesses').mockResolvedValue([
-    { name: 'claude', provider: 'anthropic', billingOptions: ['api_key', 'subscription'], hasChat: true },
-    { name: 'codex', provider: 'openai', billingOptions: ['api_key', 'subscription'], hasChat: true },
-    { name: 'opencode', provider: null, billingOptions: ['api_key'], hasChat: true },
-    { name: 'pi', provider: null, billingOptions: ['api_key'], hasChat: false },
+    { name: 'claude', provider: 'anthropic', billingOptions: ['api_key', 'subscription'], hasDirectoryProviders: false, hasChat: true },
+    { name: 'codex', provider: 'openai', billingOptions: ['api_key', 'subscription'], hasDirectoryProviders: false, hasChat: true },
+    { name: 'opencode', provider: null, billingOptions: ['api_key'], hasDirectoryProviders: true, hasChat: true },
+    { name: 'pi', provider: null, billingOptions: ['api_key'], hasDirectoryProviders: false, hasChat: false },
   ])
   vi.spyOn(api, 'providers').mockResolvedValue([
     { id: 'anthropic', label: 'Anthropic', billingOptions: ['api_key', 'subscription'], signIn: '' },

@@ -506,7 +506,7 @@ async def test_a_key_that_passes_its_check_joins_the_installation_for_an_admin(
             json=body,
             headers={IDENTITY_HEADER: "member@example.com"},
         )
-        # No agent runs on the key of another provider, so the card takes none.
+        # The card checks only an Anthropic or OpenAI key.
         other = await client.post(
             "/api/chat/onboarding/model/keys",
             json={"provider": "openrouter", "key": "sk-or-1"},

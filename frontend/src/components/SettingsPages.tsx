@@ -189,7 +189,7 @@ export function SettingsPages({
   const providers = knownProviders(providersQuery.data ?? [], catalogs)
   const catalog = buildCatalog(
     harnesses,
-    providers,
+    providersQuery.data ?? [],
     catalogs,
     subscriptionsQuery.data ?? [],
     keysQuery.data ?? [],

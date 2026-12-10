@@ -29,10 +29,10 @@ vi.mock('../lib/useScreenWakeLock', () => ({
 }))
 
 const harnesses = [
-  { name: 'claude', provider: 'anthropic', billingOptions: ['api_key', 'subscription'], hasChat: true },
-  { name: 'codex', provider: 'openai', billingOptions: ['api_key', 'subscription'], hasChat: true },
-  { name: 'opencode', provider: null, billingOptions: ['api_key'], hasChat: true },
-  { name: 'pi', provider: null, billingOptions: ['api_key'], hasChat: false },
+  { name: 'claude', provider: 'anthropic', billingOptions: ['api_key', 'subscription'], hasDirectoryProviders: false, hasChat: true },
+  { name: 'codex', provider: 'openai', billingOptions: ['api_key', 'subscription'], hasDirectoryProviders: false, hasChat: true },
+  { name: 'opencode', provider: null, billingOptions: ['api_key'], hasDirectoryProviders: true, hasChat: true },
+  { name: 'pi', provider: null, billingOptions: ['api_key'], hasDirectoryProviders: false, hasChat: false },
 ]
 
 const userSettings = {
@@ -99,41 +99,34 @@ const providerDirectory = [
     label: 'Untrusted',
     documentationUrl: 'javascript:alert(1)',
     apiUrl: 'https://trusted.example@evil.example/v1',
-    models: [],
   },
   {
     provider: 'groq',
     label: 'Groq',
     documentationUrl: 'https://console.groq.com/docs',
     apiUrl: 'https://api.groq.com/openai/v1',
-    models: [],
   },
   ...Array.from({ length: 35 }, (_, index) => ({
     provider: `gateway-${index}`,
     label: `Gateway ${index}`,
-    models: [{ id: `gateway-${index}/moonshotai/kimi-k2`, label: 'Kimi K2' }],
   })),
   {
     provider: 'kimi-for-coding',
     label: 'Kimi For Coding',
     documentationUrl: 'https://www.kimi.com/code/docs/',
     apiUrl: 'https://api.kimi.com/coding/v1',
-    models: [{ id: 'kimi-for-coding/kimi-k2', label: 'Kimi K2' }],
   },
   {
     provider: 'moonshotai',
     label: 'Moonshot AI',
-    models: [{ id: 'moonshotai/kimi-k2', label: 'Kimi K2' }],
   },
   {
     provider: 'moonshotai-cn',
     label: 'Moonshot AI (China)',
-    models: [{ id: 'moonshotai-cn/kimi-k2', label: 'Kimi K2' }],
   },
   {
     provider: 'cerebras',
     label: 'Cerebras',
-    models: [{ id: 'cerebras/gpt-oss-120b', label: 'GPT OSS 120B' }],
   },
 ]
 
@@ -389,6 +382,7 @@ function stubFetch(
                 role: 'admin',
               },
               updatedAt: '2026-09-05T08:00:00Z',
+              settings: {},
             },
           ]),
           { status: 200 },
@@ -733,21 +727,23 @@ describe('SettingsPages app fields', () => {
 })
 
 describe('SettingsPages instructions', () => {
-  it.each([false, true])('enables key-only harnesses only with a configured API key (key: %s)', async (hasKey) => {
+  it.each([false, true])('enables a key-only harness only with a key of a provider that it runs (key: %s)', async (hasKey) => {
+    // The key is for Groq, a Models.dev provider. Only opencode runs those.
+    const harnesses = [['pi', false], ['opencode', hasKey]] as const
     stubFetch(false)
     if (!hasKey) vi.spyOn(api, 'providerKeys').mockResolvedValue([])
     renderSettings('/settings/instructions')
     await screen.findByLabelText('Harness')
-    for (const name of ['pi', 'opencode']) {
+    for (const [name, enabled] of harnesses) {
       const choice = screen.getByRole('option', { name: new RegExp(`^${name}`) }) as HTMLOptionElement
-      expect(choice.disabled).toBe(!hasKey)
+      expect(choice.disabled).toBe(!enabled)
     }
     fireEvent.click(screen.getByRole('button', { name: 'Open Software Factory' }))
     fireEvent.click(await screen.findByRole('link', { name: 'Instructions' }))
     const harness = await screen.findByRole('combobox', { name: /^harness for / })
-    for (const name of ['pi', 'opencode']) {
+    for (const [name, enabled] of harnesses) {
       const choice = within(harness).getByRole('option', { name: new RegExp(`^${name}`) }) as HTMLOptionElement
-      expect(choice.disabled).toBe(!hasKey)
+      expect(choice.disabled).toBe(!enabled)
     }
   })
 
@@ -816,7 +812,7 @@ describe('SettingsPages instructions', () => {
     expect(billingCell.selectedOptions[0]?.textContent).toContain('API key')
   })
 
-  it('searches the Models.dev directory for an unconfigured provider', async () => {
+  it('searches the providers that an admin can add', async () => {
     stubFetch()
     renderSettings()
     fireEvent.click(await screen.findByRole('link', { name: 'Providers' }))
@@ -825,7 +821,7 @@ describe('SettingsPages instructions', () => {
     expect(screen.getByRole('article', { name: 'Groq' })).toBeTruthy()
     expect(screen.queryByText('OpenAI')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Add provider' }))
-    fireEvent.change(screen.getByLabelText('Add provider'), { target: { value: 'gpt oss' } })
+    fireEvent.change(screen.getByLabelText('Add provider'), { target: { value: 'cereb' } })
 
     expect(await screen.findByText('Cerebras')).toBeTruthy()
     expect(screen.queryByText('OpenAI')).toBeNull()
@@ -846,9 +842,9 @@ describe('SettingsPages instructions', () => {
   })
 
   it.each([
-    [' KIMI ', 'Kimi For Coding'],
-    ['moonshot', 'Moonshot AI'],
-  ])('prioritizes provider names and keeps all matches for %s', async (query, label) => {
+    [' KIMI ', 'Kimi For Coding', 1],
+    ['moonshot', 'Moonshot AI', 2],
+  ])('finds each provider whose name matches %s', async (query, label, matches) => {
     stubFetch()
     renderSettings()
     fireEvent.click(await screen.findByRole('link', { name: 'Providers' }))
@@ -859,8 +855,7 @@ describe('SettingsPages instructions', () => {
     await within(results).findByText(label)
     const buttons = within(results).getAllByRole('button')
     expect(buttons[0]!.textContent).toContain(label)
-    expect(buttons.length).toBeGreaterThan(30)
-    expect(within(results).getByText('Moonshot AI (China)')).toBeTruthy()
+    expect(buttons).toHaveLength(matches)
     expect(within(results).queryByText(/\d+ models/)).toBeNull()
 
     fireEvent.click(buttons[0]!)
@@ -886,7 +881,6 @@ describe('SettingsPages instructions', () => {
       'https://models.dev',
     )
     expect(within(card).getByText('https://api.kimi.com/coding/v1')).toBeTruthy()
-    expect(within(card).getByText(/Druks does not verify this provider/)).toBeTruthy()
     expect(within(card).queryByLabelText('API key')).toBeNull()
     fireEvent.click(within(card).getByRole('button', { name: 'Add API key' }))
     expect(within(card).getByRole('form', { name: 'Kimi For Coding API key' })).toBeTruthy()
@@ -1533,6 +1527,7 @@ describe('settings resource read failures', () => {
         role: 'admin',
       },
       updatedAt: '2026-09-05T08:00:00Z',
+      settings: {},
     }
     vi.stubGlobal(
       'fetch',

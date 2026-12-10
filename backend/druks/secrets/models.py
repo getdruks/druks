@@ -335,14 +335,16 @@ class VaultSecret(Base, Uuid7Pk):
         *,
         pasted_by: "Account",
         header: str = "",
+        identity: dict[str, object] | None = None,
     ) -> "VaultSecret":
-        """Store a value the operator pasted for an audience, and who pasted it."""
+        """Store a value the operator pasted for an audience, who pasted it, and the
+        non-secret facts in ``identity`` that go with it."""
         row = await cls.store(
             session,
             SecretKind.STATIC,
             audience,
             secrets={"value": value},
-            identity={"pasted_by": pasted_by.id},
+            identity={**(identity or {}), "pasted_by": pasted_by.id},
             header=header,
         )
         row.pasted_by = pasted_by
