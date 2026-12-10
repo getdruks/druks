@@ -5,7 +5,6 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Web
 
 from druks.accounts.dependencies import (
     current_account,
-    current_admin_account,
     current_session_account,
     require_operator,
 )
@@ -78,7 +77,7 @@ async def create_browser_session(
     site: str = Body(...),
     is_shared: bool = Body(False, alias="isShared"),
     is_read_only: bool = Body(True, alias="isReadOnly"),
-    account: Account = Depends(current_admin_account),
+    account: Account = Depends(current_session_account),
 ):
     profile = await StoredBrowserSession.create(
         session, account=account, site=site, is_shared=is_shared, is_read_only=is_read_only
@@ -114,7 +113,7 @@ async def upload_state(
     profile_id: str,
     payload_format: Annotated[BrowserSessionPayloadFormat, Query(alias="payloadFormat")],
     request: Request,
-    account: Account = Depends(current_admin_account),
+    account: Account = Depends(current_session_account),
 ) -> None:
     profile = await StoredBrowserSession.get_for_owner(session, profile_id, account)
     payload = bytearray()
@@ -132,7 +131,7 @@ async def upload_state(
 
 @router.post("/{profile_id}/login-window", status_code=204)
 async def open_login_window(
-    session: SessionDep, profile_id: str, account: Account = Depends(current_admin_account)
+    session: SessionDep, profile_id: str, account: Account = Depends(current_session_account)
 ) -> None:
     await LoginWindow.open(await StoredBrowserSession.get_for_owner(session, profile_id, account))
 
@@ -143,12 +142,11 @@ async def login_window_socket(websocket: WebSocket, profile_id: str) -> None:
         await websocket.close(code=1008)
         return
     try:
-        # A socket takes no route dependency, so it checks the owner and the
-        # admin itself.
+        # A socket takes no route dependency, so it checks the owner itself.
         async with session_scope(websocket.app.state.engine) as session:
             account = await require_operator(session, websocket)
             await StoredBrowserSession.get_for_owner(session, profile_id, account)
-        window = await LoginWindow.get_for_profile(profile_id) if account.is_admin else None
+        window = await LoginWindow.get_for_profile(profile_id)
     except (HTTPException, ObjectNotFound, PermissionDenied, exceptions.BrowserApiError):
         window = None
     if not window:
@@ -162,7 +160,7 @@ async def login_window_socket(websocket: WebSocket, profile_id: str) -> None:
 
 @router.post("/{profile_id}/login-window/save", status_code=204)
 async def save_login_window(
-    session: SessionDep, profile_id: str, account: Account = Depends(current_admin_account)
+    session: SessionDep, profile_id: str, account: Account = Depends(current_session_account)
 ) -> None:
     profile = await StoredBrowserSession.get_for_owner(session, profile_id, account)
     window = await LoginWindow.get_for_profile(profile.id)
@@ -171,7 +169,7 @@ async def save_login_window(
 
 @router.post("/{profile_id}/login-window/cancel", status_code=204)
 async def cancel_login_window(
-    session: SessionDep, profile_id: str, account: Account = Depends(current_admin_account)
+    session: SessionDep, profile_id: str, account: Account = Depends(current_session_account)
 ) -> None:
     profile = await StoredBrowserSession.get_for_owner(session, profile_id, account)
     window = await LoginWindow.get_for_profile(profile.id)

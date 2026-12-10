@@ -40,7 +40,7 @@ class LoginWindow:
             # A web request is not a run, so it does not wait for a template build.
             template = await get_template_id(BrowserSession.sandbox, wait=False)
             browser = await sandbox_client.provision(
-                provider=BrowserSession.sandbox.provider, template=template
+                provider=BrowserSession.sandbox.provider, template=template, egress="public"
             )
         except Exception as error:
             raise exceptions.BrowserLaunchError(profile.site, str(error)) from error
@@ -54,9 +54,9 @@ class LoginWindow:
                 headless=False,
                 env={
                     "TZ": settings.browser.timezone,
-                    "DRUKS_BROWSER_PROXY": settings.browser.proxy.get_secret_value(),
                     "DRUKS_BROWSER_URL": f"https://{profile.site}",
                 },
+                proxy=settings.browser.proxy.get_secret_value(),
             )
         except BaseException:
             await sandbox_client.release(host_id=browser.id)

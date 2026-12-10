@@ -48,6 +48,10 @@ class FakeSandbox:
         del mode
         self.files[remote] = local.read_bytes()
 
+    async def write_secret(self, *, remote: str, secret: str, mode: int = 0o600) -> None:
+        del mode
+        self.files[remote] = secret.encode()
+
     async def download(self, *, remote: str, local) -> None:
         local.write_bytes(self.files[remote])
 
@@ -61,8 +65,8 @@ class FakeSandboxClient:
         self.provisions: list[dict[str, str]] = []
         self.released: list[str] = []
 
-    async def provision(self, *, provider: str, template: str) -> FakeSandbox:
-        self.provisions.append({"provider": provider, "template": template})
+    async def provision(self, *, provider: str, template: str, egress: str) -> FakeSandbox:
+        self.provisions.append({"provider": provider, "template": template, "egress": egress})
         browser = FakeSandbox(f"browser-{len(self.browsers) + 1}")
         self.browsers.append(browser)
         return browser
@@ -97,9 +101,8 @@ async def test_login_launch_leaves_the_box_untouched_when_nothing_is_set(window_
 
     await LoginWindow.open(await create_session())
 
-    command = client.browsers[0].launch_command or ""
-    assert "DRUKS_BROWSER_PROXY" not in command
-    assert "TZ=" not in command
+    assert "/work/session/proxy" not in client.browsers[0].files
+    assert "TZ=" not in (client.browsers[0].launch_command or "")
 
 
 async def test_login_launch_opens_on_the_session_site(window_runtime):
@@ -127,8 +130,8 @@ async def test_login_launch_routes_through_the_configured_proxy(tmp_path, monkey
 
     await LoginWindow.open(await create_session())
 
-    command = client.browsers[0].launch_command or ""
-    assert f"DRUKS_BROWSER_PROXY={shlex.quote(proxy)}" in command
+    assert client.browsers[0].files["/work/session/proxy"] == proxy.encode()
+    assert proxy not in (client.browsers[0].launch_command or "")
 
 
 async def test_login_launch_sets_the_configured_timezone(tmp_path, monkeypatch):
@@ -141,15 +144,15 @@ async def test_login_launch_sets_the_configured_timezone(tmp_path, monkeypatch):
 
 
 async def test_login_launch_quotes_values_so_a_bad_one_cannot_inject(tmp_path, monkeypatch):
-    proxy = "http://h:8888; rm -rf /"
-    client = _runtime_with_browser(tmp_path, monkeypatch, proxy=proxy)
+    timezone = "Europe/Madrid; rm -rf /"
+    client = _runtime_with_browser(tmp_path, monkeypatch, timezone=timezone)
 
     await LoginWindow.open(await create_session())
 
     command = client.browsers[0].launch_command or ""
-    assert shlex.quote(proxy) in command
+    assert shlex.quote(timezone) in command
     # The metacharacters survive only inside the quoted word, never as live shell.
-    assert "; rm -rf /" not in command.replace(shlex.quote(proxy), "")
+    assert "; rm -rf /" not in command.replace(shlex.quote(timezone), "")
 
 
 async def test_open_seeds_a_blank_profile_and_records_the_container(window_runtime):
@@ -166,7 +169,9 @@ async def test_open_seeds_a_blank_profile_and_records_the_container(window_runti
     assert STATE_PATH not in browser.files
     assert PROFILE_PATH not in browser.files
     assert (await LoginWindow.get_for_profile(session.id)).host_id == browser.id
-    assert client.provisions == [{"provider": "docker", "template": "browser-template"}]
+    assert client.provisions == [
+        {"provider": "docker", "template": "browser-template", "egress": "public"}
+    ]
 
 
 async def test_reopening_disposes_the_previous_window(window_runtime):

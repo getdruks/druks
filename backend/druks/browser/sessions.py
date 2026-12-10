@@ -203,15 +203,16 @@ class BrowserSession:
             if self.read_only or (profile and profile.is_read_only):
                 env["DRUKS_BROWSER_READ_ONLY"] = "1"
             settings = get_settings()
+            proxy = ""
             if settings.browser.proxy_scope == "all":
                 env["TZ"] = settings.browser.timezone
-                env["DRUKS_BROWSER_PROXY"] = settings.browser.proxy.get_secret_value()
+                proxy = settings.browser.proxy.get_secret_value()
             template = await get_template_id(self.sandbox)
             async with sandbox_client.ephemeral(
-                provider=self.sandbox.provider, template=template
+                provider=self.sandbox.provider, template=template, egress="public"
             ) as browser:
                 await seed_state(browser, profile)
-                await launch(browser, self.site, headless=self.headless, env=env)
+                await launch(browser, self.site, headless=self.headless, env=env, proxy=proxy)
                 if profile:
                     await profile.mark_used()
                 try:
@@ -253,14 +254,19 @@ async def seed_state(browser, profile: StoredBrowserSession | None) -> None:
         await browser.upload_file(local=metadata_path, remote=f"{SESSION_ROOT}/state.meta.json")
 
 
-async def launch(browser, site: str, *, headless: bool, env: dict[str, str]) -> None:
+async def launch(browser, site: str, *, headless: bool, env: dict[str, str], proxy: str) -> None:
     """Start the launcher and wait for Chrome to report ready. ``env`` reaches the
-    launcher's process; an empty value is left unset."""
+    launcher's process; an empty value is left unset. An empty ``proxy`` leaves the
+    browser on the box IP."""
     # The scripts ship with this code, so a change to them needs no template build.
     for script in ("session-launch", "session-export"):
         await browser.upload_file(
             local=Path(__file__).with_name(script), remote=f"{SESSION_ROOT}/{script}", mode=0o755
         )
+    if proxy:
+        # The proxy URL can hold a password. In the environment, a page reads it at
+        # file:///proc/self/environ. The launcher reads this file and deletes it.
+        await browser.write_secret(remote=f"{SESSION_ROOT}/proxy", secret=proxy)
     mode = "--headless" if headless else "--headed"
     assignments = " ".join(f"{key}={shlex.quote(value)}" for key, value in env.items() if value)
     env_prefix = f"env {assignments} " if assignments else ""

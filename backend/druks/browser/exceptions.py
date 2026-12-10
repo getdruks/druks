@@ -62,8 +62,8 @@ class BrowserSessionNotReadyError(DruksError):
         else:
             message = (
                 f"No browser profile for {site!r} is ready: you have none, and nobody shares "
-                "one. An admin signs in at Settings → Connections → Browser; anyone else "
-                "asks the owner of a profile to turn Everyone on."
+                "one. Sign in at Settings → Connections → Browser, or ask the owner of a "
+                "profile to turn Everyone on."
             )
         super().__init__(message)
 
