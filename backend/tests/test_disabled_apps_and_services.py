@@ -6,6 +6,7 @@ from conftest import bind_ambient_session
 from druks import cli
 from druks.apps import loader
 from druks.apps.exceptions import AppNotFound
+from druks.exceptions import UnknownBoxError
 from druks.registry import iter_apps, service_registry
 from druks.services import Service
 from druks.services.exceptions import ServiceDisabledError
@@ -58,6 +59,38 @@ def test_an_app_that_no_package_provides_refuses_to_start(configuration):
 
     with pytest.raises(AppNotFound, match="apps.unknown"):
         loader.load_installed_apps()
+
+
+def test_a_pin_to_a_box_that_the_installation_lacks_refuses_to_start(
+    configuration, registered_apps
+):
+    configuration.write_text(
+        '[sandbox]\nmachine = "standard"\n'
+        '[sandbox.machines.standard]\nprovider = "exe"\n'
+        '[sandbox.pins]\n"software_factory.rigg" = "standard"\n'
+    )
+    configure_settings(Settings())
+
+    with pytest.raises(UnknownBoxError) as raised:
+        loader.load_installed_apps()
+
+    message = str(raised.value)
+    assert "names the box software_factory.rigg," in message
+    assert "The boxes are: agent, chat, " in message
+    assert "software_factory.rig," in message
+
+
+def test_a_pin_to_the_rig_of_a_missing_app_is_ignored(configuration, registered_apps, caplog):
+    configuration.write_text(
+        '[sandbox]\nmachine = "standard"\n'
+        '[sandbox.machines.standard]\nprovider = "exe"\n'
+        '[sandbox.pins]\n"night_watch.rig" = "standard"\n'
+    )
+    configure_settings(Settings())
+
+    loader.load_installed_apps()
+
+    assert "names the rig night_watch.rig of an app" in caplog.text
 
 
 def test_a_service_registers_before_druks_toml_is_read(

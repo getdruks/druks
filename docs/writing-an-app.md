@@ -235,24 +235,40 @@ Place the file at `site_builder/sandboxes/build.sh`, beside
 that declares the workflow.
 
 Druks reads the raw bytes. It does not render the file or run it during
-import. Drukbox builds a reusable template from the platform base and the
-script. A run waits in a visible phase while Drukbox builds that
-template. A workflow with no declaration uses the platform base unchanged.
+import. Drukbox builds a reusable template from the platform base, the agent
+toolchain, and the script. A run waits in a visible phase while Drukbox builds
+that template. A workflow with no declaration gets a template of the toolchain
+alone.
 
-The content hash of the base and the script identifies the template. App authors do
-not name provider images.
+The agent toolchain is `deploy/sandbox/toolchain.sh`, which the sandbox image
+runs too. It installs git, gh, Node, Claude Code, Codex, opencode, pi, and pi's
+MCP adapter. Each step checks for its tools first and runs only when one is
+missing, so a base that carries a tool keeps its own version. The CLIs and the
+adapter install at the versions in `deploy/sandbox/package-lock.json`. When
+only the adapter is missing, the toolchain installs the adapter alone. Node 22
+and gh come from their apt repositories.
+
+`toolchain` on `Sandbox` says whether the toolchain runs before the script. The
+default, `None`, lets Druks decide. A workflow's sandbox gets the toolchain, and
+Druks refuses a workflow whose sandbox sets `toolchain=False`. A
+[rig](#give-an-instruction-a-rig) runs only its own script unless it sets
+`toolchain=True`.
+
+The content hash of the base, the toolchain, and the script identifies the
+template. App authors do not name provider images.
 
 A script that is not a file beside a module, such as one that a repository
 holds, goes in `script`: `Sandbox(setup=".druks/night_watch/setup.sh",
 script=text)`. `setup` then names where the script came from.
-`await sandbox.build(label=...)` returns the template. The run waits in the
-sandbox-building phase while Drukbox builds it. A build that fails raises
-`TemplateUnavailable`.
+`await sandbox.build(label=..., box="night_watch.rig")` returns the template on
+the provider of that box's [machine](configuration.md#machines). The run waits in
+the sandbox-building phase while Drukbox builds it. A build that fails raises
+`TemplateUnavailable`. A size that no machine fits raises `NoMachineFitsError`.
 
 `env` sets variables when the box boots, as in `Sandbox(setup="sandboxes/build.sh",
-env={"NODE_ENV": "test"})`. Its values are not secrets. The agent's box has the same size
-for every workflow. Thus, Druks refuses a workflow whose sandbox sets `cpu` or
-`memory_gb`. Only a [rig](#give-an-instruction-a-rig) takes a size.
+env={"NODE_ENV": "test"})`. Its values are not secrets. The agent's box runs on the same
+machine for every workflow. Thus, Druks refuses a workflow whose sandbox sets `cpu`,
+`memory_gb`, or `machine`. Only a [rig](#give-an-instruction-a-rig) takes them.
 
 Use provider idempotency keys for writes. An interrupted operation can run again.
 DBOS reuses completed checkpoints on recovery. Keep decisions in replayable
@@ -1345,7 +1361,9 @@ class NightWatch(App):
 `get_rig` returns a `Sandbox`, or `None` for a subject with no rig. `setup`, `script`, and
 `env` work as they do for a workflow's sandbox. Druks builds the image when a call with
 `allow_rig=True` starts, once for each version of the script. `cpu` and `memory_gb` set
-the size of the rig.
+the size of the rig. `machine` names the [machine](configuration.md#machines) that the
+operator chose for the rig, when the app stores such a choice. Do not write a machine's
+name in code, because each installation names its own machines.
 
 The call gets the tool `provision_rig`. Druks creates the rig when the agent calls the
 tool, not before. A run has one rig at most. One call of a run can use it at a time.
@@ -3318,7 +3336,7 @@ Import from concern namespaces, not from `druks.durable` or internal modules:
 | `druks.workspaces` | `Workspace`, `RepoWorkspace` |
 | `druks.db` | `Model`, `StoredSubject`, `atomic`, `db_session` |
 | `druks.db.fields` | `EncryptedJsonField`, `EncryptedTextField`, `Secret`, `SecretsMapping` |
-| `druks.exceptions` | `DruksError`, `ObjectNotFound` |
+| `druks.exceptions` | `DruksError`, `NoMachineFitsError`, `ObjectNotFound` |
 | `druks.schemas` | `Schema`, `InstructionOutput` |
 | `druks.ui` | `Action`, `Block`, `Callout`, `Card`, `Cards`, `Chart`, `ChartSeries`, `CheckboxField`, `Columns`, `ControlsValue`, `Divider`, `EmptyState`, `Fact`, `Facts`, `Field`, `FileSummary`, `Files`, `Follows`, `Form`, `GateControls`, `Image`, `ImageGallery`, `Link`, `List`, `Markdown`, `Metric`, `Metrics`, `MultiSelectField`, `MultiUploadField`, `NumberField`, `NumberValue`, `Option`, `Page`, `Progress`, `ProgressStep`, `Quote`, `RadioField`, `Section`, `SecretField`, `SelectField`, `Stack`, `StatusValue`, `SubjectStatus`, `Table`, `TableColumn`, `TableRow`, `Text`, `TextAreaField`, `TextField`, `TextValue`, `TimeValue`, `Timeline`, `TimelineItem`, `UploadField`, `Value`, `page` |
 | `druks.signals` | `subscribe` |

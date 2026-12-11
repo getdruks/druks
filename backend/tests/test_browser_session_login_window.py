@@ -12,7 +12,7 @@ from druks.browser.exceptions import BrowserExportError, BrowserLoginWindowGoneE
 from druks.browser.login import LoginWindow, is_same_origin
 from druks.browser.models import StoredBrowserSession
 from druks.db import db_session
-from druks.settings import configure_settings
+from druks.settings import Machine, configure_settings
 from druks.testing import make_settings
 from fastapi import HTTPException, WebSocket
 
@@ -60,8 +60,8 @@ class FakeSandboxClient:
         self.provisions: list[dict[str, str]] = []
         self.released: list[str] = []
 
-    async def provision(self, *, provider: str, template: str) -> FakeSandbox:
-        self.provisions.append({"provider": provider, "template": template})
+    async def provision(self, *, machine: Machine, template: str) -> FakeSandbox:
+        self.provisions.append({"machine": machine, "template": template})
         browser = FakeSandbox(f"browser-{len(self.browsers) + 1}")
         self.browsers.append(browser)
         return browser
@@ -167,7 +167,9 @@ async def test_open_seeds_a_blank_profile_and_records_the_container(window_runti
     assert STATE_PATH not in browser.files
     assert PROFILE_PATH not in browser.files
     assert (await LoginWindow.get_for_session(session.name)).host_id == browser.id
-    assert client.provisions == [{"provider": "docker", "template": "browser-template"}]
+    assert client.provisions == [
+        {"machine": Machine(provider="docker"), "template": "browser-template"}
+    ]
 
 
 async def test_reopening_disposes_the_previous_window(window_runtime):

@@ -12,6 +12,7 @@ import type {
   AppSettingChoices,
   PersonalSettings,
   AppsSettingsResponse,
+  SandboxTemplate,
   UpdateAppsSettingsRequest,
 } from '../api/types'
 
@@ -43,6 +44,14 @@ const userSettings = {
   fastMode: false,
   includeApps: false,
   defaultTimeout: 1800,
+  agentMachine: '',
+  chatMachine: '',
+  agentMachineManaged: false,
+  chatMachineManaged: false,
+  machines: [
+    { value: 'standard', label: 'standard (exe, no size)' },
+    { value: 'big', label: 'big (exe, 8 cpu, 16 GB)' },
+  ],
   updatedAt: '2026-08-01T00:00:00Z',
 }
 
@@ -429,6 +438,9 @@ function stubFetch(
       }
       if (path === '/api/settings') {
         return new Response(JSON.stringify(savedSettings), { status: 200 })
+      }
+      if (path === '/api/settings/templates') {
+        return new Response('[]', { status: 200 })
       }
       if (path === '/api/notifications/channels') {
         return new Response(JSON.stringify([{ id: 'C1', name: 'alerts' }]), { status: 200 })
@@ -1728,6 +1740,95 @@ it.each(Object.values(SETTINGS_FIELDS))('opens the shared $label field from sear
   const owner = field.section === 'personal' ? 'Preferences' : 'Instructions'
   fireEvent.click(await screen.findByRole('link', { name: `${field.label} ${owner} · Field` }))
   await waitFor(() => expect(document.activeElement?.closest('[data-setting]')?.getAttribute('data-setting')).toBe(field.field))
+})
+
+describe.each([
+  { label: 'Agent box machine', name: 'agentMachine', other: 'Chat box machine' },
+  { label: 'Chat box machine', name: 'chatMachine', other: 'Agent box machine' },
+])('$label', ({ label, name, other }) => {
+  it('saves the machine that the operator picks', async () => {
+    stubFetch(false)
+    const update = vi.spyOn(api, 'updateSettings')
+    renderSettings('/settings/instructions')
+    fireEvent.change(await screen.findByLabelText(label), { target: { value: 'big' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+    await waitFor(() => expect(update.mock.calls.map(([body]) => body)).toEqual([{ [name]: 'big' }]))
+  })
+
+  it('locks the machine that configuration pins', async () => {
+    stubFetch(false)
+    vi.spyOn(api, 'getSettings').mockResolvedValue({
+      ...userSettings, defaultBilling: 'subscription', [name]: 'standard', [`${name}Managed`]: true,
+    })
+    renderSettings('/settings/instructions')
+    const machine = (await screen.findByLabelText(label)) as HTMLSelectElement
+    expect([machine.value, machine.disabled]).toEqual(['standard', true])
+    expect((screen.getByLabelText(other) as HTMLSelectElement).disabled).toBe(false)
+    expect(screen.getAllByText('Managed by configuration')).toHaveLength(1)
+  })
+})
+
+describe('box templates', () => {
+  const toolchain: SandboxTemplate = {
+    box: 'agent', label: 'druks.workflows:toolchain', provider: 'exe', status: 'failed', error: 'apt-get exited 100',
+  }
+  const notes: SandboxTemplate = {
+    box: 'agent', label: 'notes:sandboxes/setup.sh', provider: 'exe', status: 'available', error: '',
+  }
+  const chat: SandboxTemplate = {
+    box: 'chat', label: 'druks.chat.bridge:sandboxes/chat.sh', provider: 'exe', status: 'missing', error: '',
+  }
+
+  it('shows the state of each template under its box', async () => {
+    stubFetch(false)
+    vi.spyOn(api, 'sandboxTemplates').mockResolvedValue([toolchain, notes, chat])
+    renderSettings('/settings/instructions')
+    const agent = (await screen.findByLabelText('Agent box machine')).closest('[data-setting]') as HTMLElement
+    const chatBox = screen.getByLabelText('Chat box machine').closest('[data-setting]') as HTMLElement
+    expect(await within(agent).findByText(': failed to build on exe: apt-get exited 100')).toBeTruthy()
+    expect(within(agent).getByText(': available on exe.')).toBeTruthy()
+    expect(within(chatBox).getByText(': not built yet on exe.')).toBeTruthy()
+    expect(screen.getAllByRole('button', { name: /^Build / }).map((button) => button.getAttribute('aria-label'))).toEqual([
+      'Build druks.workflows:toolchain',
+      'Build druks.chat.bridge:sandboxes/chat.sh',
+    ])
+  })
+
+  it('says when it cannot read the template state', async () => {
+    stubFetch(false)
+    vi.spyOn(api, 'sandboxTemplates').mockRejectedValue(new Error('Drukbox did not answer.'))
+    renderSettings('/settings/instructions')
+    expect(await screen.findAllByText('Could not read the template state. Drukbox did not answer.')).toHaveLength(1)
+  })
+
+  it('builds a failed template again and polls it until it is built', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    onTestFinished(() => {
+      vi.useRealTimers()
+    })
+    stubFetch(false)
+    const read = vi.spyOn(api, 'sandboxTemplates').mockResolvedValue([toolchain, notes])
+    const build = vi.spyOn(api, 'buildSandboxTemplate').mockResolvedValue({ ...toolchain, status: 'building', error: '' })
+    renderSettings('/settings/instructions')
+    fireEvent.click(await screen.findByRole('button', { name: 'Build druks.workflows:toolchain' }))
+    expect(await screen.findByText(': building on exe.')).toBeTruthy()
+    expect(build).toHaveBeenCalledWith('druks.workflows:toolchain')
+    expect(screen.queryByRole('button', { name: /^Build / })).toBeNull()
+
+    read.mockResolvedValue([{ ...toolchain, status: 'available', error: '' }, notes])
+    await act(() => vi.advanceTimersByTimeAsync(5_000))
+    expect(await screen.findAllByText(': available on exe.')).toHaveLength(2)
+  })
+})
+
+it('shows no box machine without machines', async () => {
+  stubFetch(false)
+  vi.spyOn(api, 'getSettings').mockResolvedValue({ ...userSettings, defaultBilling: 'subscription', machines: [] })
+  renderSettings('/settings/instructions')
+  await screen.findByLabelText('Effort')
+  expect(screen.queryByLabelText(/box machine/)).toBeNull()
+  fireEvent.change(screen.getByLabelText('Search settings'), { target: { value: 'machine' } })
+  expect(screen.queryByRole('link', { name: /box machine/ })).toBeNull()
 })
 
 it('keeps focus on another field after saving defaults reached through search', async () => {

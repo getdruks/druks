@@ -336,10 +336,10 @@ async def check_drukbox(settings: Settings) -> CheckResult:
         await api.aclose()
     if report.ok:
         detail = f"{report.active_provider} ok"
-        provider = settings.sandbox.provider
+        provider = settings.sandbox.default_machine.provider
         if provider and provider != report.active_provider:
             # Drukbox probes its default provider, which is not the one that the boxes use.
-            detail += f"; boxes run on {provider}, from [sandbox].provider"
+            detail += f"; the default machine runs on {provider}"
         return CheckResult(name="drukbox", ok=True, detail=detail)
     failed_check = next(check for check in report.checks if check.status != "ok")
     detail = f"{failed_check.name}: {failed_check.detail}"
@@ -354,7 +354,7 @@ async def check_sandbox_e2e(settings: Settings) -> CheckResult | list[CheckResul
     if not settings.sandbox.service_url:
         return CheckResult(name="sandbox_e2e", ok=True, detail="not configured")
     try:
-        return await _sandbox_e2e()
+        return await _sandbox_e2e(settings)
     except Exception as error:  # noqa: BLE001 — doctor reports, never raises
         return CheckResult(name="sandbox_e2e", ok=False, detail=f"{error}")
 
@@ -407,7 +407,7 @@ async def check_declared_sandboxes(settings: Settings) -> CheckResult | list[Che
     return results
 
 
-async def _sandbox_e2e() -> list[CheckResult]:
+async def _sandbox_e2e(settings: Settings) -> list[CheckResult]:
     start = time.monotonic()
     binary_results: list[CheckResult] = []
     mcp_url = get_druks_mcp_server(allowed_tools=()).url
@@ -421,7 +421,9 @@ async def _sandbox_e2e() -> list[CheckResult]:
         auth_prefix=BEARER_PREFIX,
     )
     # Once acquire yields, we own the release.
-    async with sandbox_client.acquire(secrets={"druks_doctor": probe_key}) as sandbox:
+    async with sandbox_client.acquire(
+        machine=settings.sandbox.get_machine("agent"), secrets={"druks_doctor": probe_key}
+    ) as sandbox:
         host_id = sandbox.id
         try:
             await _doctor_exec(sandbox)

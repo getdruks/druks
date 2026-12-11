@@ -157,6 +157,8 @@
 .settings-default-execution > p { margin: 0 0 24px; color: var(--druks-color-text-secondary); }
 .settings-default-execution .set-defaults { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
 .settings-default-execution .mcp-field { min-width: 0; }
+.settings-box-template { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.settings-box-template .set-field-help { margin-top: 0; overflow-wrap: anywhere; }
 .settings-switches { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--druks-spacing-content-gap); margin-top: var(--druks-spacing-step-6); }
 .settings-switch { display: flex; align-items: center; justify-content: space-between; gap: var(--druks-spacing-content-gap); }
 .settings-switch > div { display: flex; flex-direction: column; gap: 6px; }

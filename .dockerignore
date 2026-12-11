@@ -36,3 +36,7 @@ secrets/
 # `readme = "README.md"` needs it present for the wheel build).
 docs/
 deploy/
+# The targets of the toolchain links in backend/druks/sandbox/toolchain.
+!deploy/sandbox/toolchain.sh
+!deploy/sandbox/package.json
+!deploy/sandbox/package-lock.json

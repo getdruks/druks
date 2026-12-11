@@ -11,6 +11,8 @@ TICKET_TOOLS = (
     "software_factory_update_ticket",
     "software_factory_create_ticket",
 )
+# The name of a repo's rig box, which ``[sandbox.pins]`` and the operator's choice use.
+RIG_BOX = "software_factory.rig"
 # The steps of a build, in the order that its status shows them.
 BUILD_STEPS = ("Plan", "Implement", "Draft pull request", "Review")
 # A repo with CI registers a check within this long of a push. With none by then, the

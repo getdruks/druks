@@ -1,5 +1,5 @@
 import json
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -10,12 +10,14 @@ from drukbox_sdk.exceptions import SandboxNotFoundError
 
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.database import session_scope
+from druks.exceptions import NoMachineFitsError
 from druks.locks import lock
 from druks.mcp.constants import RIG_SERVER_NAME
 from druks.mcp.helpers import get_bearer_token_env_var
 from druks.mcp.inbound import get_druks_account_token, get_druks_mcp_server
 from druks.redis import get_client
 from druks.secrets.models import VaultSecret
+from druks.settings import get_settings
 
 from . import constants, exceptions
 from .client import provisioning_key, sandbox_client
@@ -36,8 +38,13 @@ class AgentRig:
     memory_gb: int | None
     env: dict[str, str]
     lease_seconds: int
-    # The provider of the rig's template. None is the installation's provider.
+    # The provider that the rig's sandbox names, for its box and its template. None: the
+    # rig's machine picks the box's provider.
     provider: str | None = None
+    # The name of the rig's box, which picks its machine.
+    box: str = ""
+    # The operator's choice of machine for the rig.
+    machine: str = ""
     # The image of the rig and the box of the call that can use the rig.
     template: str = ""
     host_id: str = ""
@@ -48,6 +55,7 @@ class AgentRig:
         cls,
         sandbox: Sandbox,
         *,
+        box: str,
         account_id: str | None,
         run_id: str,
         is_allowed: bool,
@@ -81,9 +89,13 @@ class AgentRig:
             env=sandbox.env,
             lease_seconds=lease_seconds,
             provider=sandbox.provider,
+            box=box,
+            machine=sandbox.machine,
         )
         if is_allowed:
-            rig.template = (await sandbox.build(label=sandbox.setup)).id
+            # The rig tool tells the agent when no machine fits the rig.
+            with suppress(NoMachineFitsError):
+                rig.template = (await sandbox.build(label=sandbox.setup, box=box)).id
             # A warm box that an earlier call bound can still reach the run's rig without the
             # tool. The rig thus lives on for this call.
             await rig._renew()
@@ -115,20 +127,26 @@ class AgentRig:
 
     async def provision(self) -> None:
         """Make the run's rig or find the one that it has. Then bind the call's box to it.
-        A lock takes one request of a run at a time, so that a run never gets two rigs."""
+        A lock takes one request of a run at a time, so that a run never gets two rigs.
+        Raises ``NoMachineFitsError`` when no machine fits the rig."""
         redis = get_client()
         async with lock(f"lock:{self.run_key}"):
             if not (rig_id := await self._renew()):
                 # The idempotency key names the run. A retry of this request then finds the
                 # same rig. The tool must answer in the time limit of the agent's CLI. Thus, it
                 # waits for no free machine.
-                host = await sandbox_client.provision(
-                    idempotency_key=provisioning_key(self.run_id, "rig"),
+                machine = get_settings().sandbox.get_machine(
+                    self.box,
                     provider=self.provider,
-                    template=self.template,
-                    lease_seconds=self.lease_seconds,
                     cpu=self.cpu,
                     memory_gb=self.memory_gb,
+                    choice=self.machine,
+                )
+                host = await sandbox_client.provision(
+                    machine=machine,
+                    idempotency_key=provisioning_key(self.run_id, "rig"),
+                    template=self.template,
+                    lease_seconds=self.lease_seconds,
                     env=self.env or None,
                     wait_seconds=0,
                 )

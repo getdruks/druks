@@ -63,6 +63,7 @@ import type {
   Skill,
   SkillCollection,
   InstallationSettings,
+  SandboxTemplate,
   LinkedNumber,
   DashboardOverview,
   DashboardSchedules,
@@ -338,6 +339,9 @@ export const api = {
   getSettings: () => getJSON<InstallationSettings>('/api/settings'),
   updateSettings: (body: UpdateSettingsRequest) =>
     patchJSON<InstallationSettings>('/api/settings', body),
+  sandboxTemplates: () => getJSON<SandboxTemplate[]>('/api/settings/templates'),
+  buildSandboxTemplate: (label: string) =>
+    postJSON<SandboxTemplate>('/api/settings/templates', { label }),
   getPersonalSettings: () => getJSON<PersonalSettings>('/api/settings/personal'),
   updatePersonalSettings: (body: UpdatePersonalSettingsRequest) =>
     patchJSON<PersonalSettings>('/api/settings/personal', body),

@@ -380,6 +380,14 @@ def _no_druks_namespace_fetches(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _built_agent_templates(monkeypatch):
+    """Answer the template of every workflow's box with one built template. Every agent's
+    box boots from a template, and tests have no Drukbox. A test of the template path
+    patches ``get_template_id`` itself."""
+    monkeypatch.setattr("druks.workflows.get_template_id", AsyncMock(return_value="template"))
+
+
+@pytest.fixture(autouse=True)
 def _no_github_repository_reads(monkeypatch):
     """Answer each read of a repository with no token as GitHub answers a public
     repository, under the name that the read gives. Tests connect no GitHub App, so each

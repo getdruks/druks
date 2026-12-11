@@ -1,13 +1,21 @@
-from fastapi import APIRouter, Depends, HTTPException
+import logging
+from typing import Literal
 
+from fastapi import APIRouter, Body, Depends, HTTPException
+from sqlalchemy.ext.asyncio import AsyncSession
+
+import druks.settings
 from druks.accounts.dependencies import current_account, current_admin_account
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
+from druks.chat.bridge import Bridge
 from druks.chat.channels.slack.channel import SlackChannel
 from druks.chat.models import Reminder
 from druks.durable.engine import apply_schedules
+from druks.exceptions import ObjectNotFound
 from druks.harnesses.base import Harness
 from druks.harnesses.config import check_agent_configs
+from druks.harnesses.exceptions import HarnessSandboxProvisioningError
 from druks.harnesses.providers import get_provider
 from druks.harnesses.registry import get_harnesses
 from druks.models import Base
@@ -17,13 +25,17 @@ from druks.registry import (
     get_bot,
     get_instruction,
     get_workflow,
+    iter_apps,
 )
+from druks.sandbox.client import sandbox_client
+from druks.sandbox.datastructures import Sandbox
+from druks.sandbox.exceptions import TemplateNotFound
 from druks.schedules.models import Schedule
 from druks.schedules.service import apply_schedule
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.teams.dependencies import require_named_app_access
-from druks.workflows import Instruction
+from druks.workflows import Instruction, Workflow
 
 from . import reads
 from .datastructures import ALLOWED_EFFORTS
@@ -33,6 +45,7 @@ from .schemas import (
     AppsSettingsUpdate,
     HarnessResponse,
     PersonalSettingsResponse,
+    SandboxTemplateResponse,
     SettingsResponse,
     UpdatePersonalSettingsRequest,
     UpdateSettingsRequest,
@@ -49,6 +62,11 @@ _EXECUTION_DEFAULTS = (
     "default_timeout",
 )
 
+Box = Literal["agent", "chat"]
+_DRUKBOX_DOWN = "Drukbox did not answer. Try again later."
+
+logger = logging.getLogger(__name__)
+
 
 @router.get("/harnesses", response_model=list[HarnessResponse], response_model_by_alias=True)
 async def list_harnesses() -> tuple[type[Harness], ...]:
@@ -56,8 +74,9 @@ async def list_harnesses() -> tuple[type[Harness], ...]:
 
 
 @router.get("", response_model=SettingsResponse, response_model_by_alias=True)
-async def get_settings(session: SessionDep) -> InstallationSettings:
-    return await InstallationSettings.get_or_create(session)
+async def get_settings(session: SessionDep) -> SettingsResponse:
+    settings = await InstallationSettings.get_or_create(session)
+    return SettingsResponse.from_settings(settings, druks.settings.get_settings().sandbox)
 
 
 @router.get("/personal", response_model=PersonalSettingsResponse, response_model_by_alias=True)
@@ -73,8 +92,24 @@ async def get_personal_settings(
     response_model_by_alias=True,
     dependencies=[Depends(current_admin_account)],
 )
-async def update_settings(session: SessionDep, body: UpdateSettingsRequest) -> InstallationSettings:
+async def update_settings(session: SessionDep, body: UpdateSettingsRequest) -> SettingsResponse:
     fields = body.model_dump(exclude_unset=True, exclude_none=True)
+    sandbox = druks.settings.get_settings().sandbox
+    for box in ("agent", "chat"):
+        if f"{box}_machine" in fields:
+            machine = fields[f"{box}_machine"]
+            if pin := sandbox.pins.get(box):
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Configuration sets the {box} box machine to {pin!r}. Change the pin "
+                    "in [sandbox.pins] of druks.toml.",
+                )
+            if machine and machine not in sandbox.machines:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Druks has no machine {machine!r}. Select one that "
+                    "[sandbox.machines] of druks.toml declares.",
+                )
     settings = await InstallationSettings.get_or_create(session)
     if fields:
         await settings.update(**fields)
@@ -82,7 +117,98 @@ async def update_settings(session: SessionDep, body: UpdateSettingsRequest) -> I
             await check_agent_configs(session, settings)
         if "default_model" in fields or "default_billing" in fields:
             await Instruction.wake_runs_waiting_for_quota(session)
-    return settings
+    return SettingsResponse.from_settings(settings, sandbox)
+
+
+def _list_box_sandboxes() -> dict[str, tuple[Box, Sandbox]]:
+    """Each sandbox that runs on the agent box or on Chat's box, by its label."""
+    agent = [
+        Workflow.sandbox,
+        *(workflow.sandbox for app in iter_apps() for workflow in app.workflows.all()),
+    ]
+    sandboxes: dict[str, tuple[Box, Sandbox]] = {
+        f"{sandbox.module}:{sandbox.setup}": ("agent", sandbox) for sandbox in agent
+    }
+    sandboxes[f"{Bridge.sandbox.module}:{Bridge.sandbox.setup}"] = ("chat", Bridge.sandbox)
+    return sandboxes
+
+
+async def _get_machine_choices(session: AsyncSession) -> dict[Box, str]:
+    installation = await InstallationSettings.get_or_create(session)
+    choices = {"agent": installation.agent_machine, "chat": installation.chat_machine}
+    # Drukbox can take a while to answer. The session holds no connection meanwhile.
+    await session.commit()
+    return choices
+
+
+@router.get(
+    "/templates", response_model=list[SandboxTemplateResponse], response_model_by_alias=True
+)
+async def list_templates(session: SessionDep) -> list[SandboxTemplateResponse]:
+    """The template of each sandbox of the agent box and of Chat's box, on the provider of
+    the box's machine."""
+    choices = await _get_machine_choices(session)
+    templates = []
+    try:
+        for label, (box, sandbox) in _list_box_sandboxes().items():
+            provider = sandbox.get_machine(box, choice=choices[box]).provider
+            try:
+                template = await sandbox_client.get_template(
+                    provider=provider,
+                    base_image=sandbox.get_base_image(provider),
+                    setup_script_hash=sandbox.setup_script_hash,
+                )
+            except TemplateNotFound:
+                templates.append(
+                    SandboxTemplateResponse(
+                        box=box, label=label, provider=provider, status="missing"
+                    )
+                )
+            else:
+                templates.append(
+                    SandboxTemplateResponse(
+                        box=box,
+                        label=label,
+                        provider=template.provider,
+                        status=template.status,
+                        error=template.last_error,
+                    )
+                )
+    except HarnessSandboxProvisioningError as error:
+        logger.warning("Drukbox did not answer for sandbox templates: %s", error)
+        raise HTTPException(status_code=503, detail=_DRUKBOX_DOWN) from error
+    return templates
+
+
+@router.post(
+    "/templates",
+    response_model=SandboxTemplateResponse,
+    response_model_by_alias=True,
+    dependencies=[Depends(current_admin_account)],
+)
+async def build_sandbox_template(
+    session: SessionDep, label: str = Body(..., embed=True)
+) -> SandboxTemplateResponse:
+    """Start the build of the template that ``label`` names. Drukbox builds a failed
+    template again. The request does not wait for the build. The page reads the template
+    again until the build ends."""
+    sandboxes = _list_box_sandboxes()
+    if label not in sandboxes:
+        raise ObjectNotFound("sandbox", {"label": label})
+    box, sandbox = sandboxes[label]
+    choices = await _get_machine_choices(session)
+    try:
+        template = await sandbox.build(label=label, box=box, choice=choices[box], until_built=False)
+    except HarnessSandboxProvisioningError as error:
+        logger.warning("Drukbox did not answer for sandbox templates: %s", error)
+        raise HTTPException(status_code=503, detail=_DRUKBOX_DOWN) from error
+    return SandboxTemplateResponse(
+        box=box,
+        label=label,
+        provider=template.provider,
+        status=template.status,
+        error=template.last_error,
+    )
 
 
 @router.patch("/personal", response_model=PersonalSettingsResponse, response_model_by_alias=True)

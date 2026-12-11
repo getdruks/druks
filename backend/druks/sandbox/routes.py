@@ -6,6 +6,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from druks.api.dependencies import SessionDep
 from druks.api.exceptions import agent_error_responses
+from druks.exceptions import NoMachineFitsError
 from druks.harnesses.exceptions import HarnessSandboxProvisioningError
 from druks.secrets.exceptions import MissingSecretError
 
@@ -83,6 +84,7 @@ agent_rig_router = APIRouter(prefix="/api/rig", tags=["rig"])
         exceptions.AgentRigGoneError(),
         exceptions.RigBindError("Binding to the rig failed: the rig gave no tailcat address."),
         exceptions.RigUnavailableError(),
+        exceptions.RigMachineError("No machine fits the box software_factory.rig at 64 cpu."),
     ),
 )
 async def provision_rig(request: Request) -> dict:
@@ -97,6 +99,8 @@ async def provision_rig(request: Request) -> dict:
         await rig.provision()
     except HarnessSandboxProvisioningError as error:
         raise exceptions.RigUnavailableError from error
+    except NoMachineFitsError as error:
+        raise exceptions.RigMachineError(str(error)) from error
     return {
         "host": "rig",
         "usage": (

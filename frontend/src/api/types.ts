@@ -991,6 +991,23 @@ export interface InstallationSettings {
   fastMode: boolean
   includeApps: boolean
   defaultTimeout: number
+  // An empty machine is the default machine.
+  agentMachine: string
+  chatMachine: string
+  agentMachineManaged: boolean
+  chatMachineManaged: boolean
+  machines: { value: string; label: string }[]
+}
+
+// The template of a sandbox on the provider of its box's machine.
+export interface SandboxTemplate {
+  box: 'agent' | 'chat'
+  // The sandbox's module:setup.
+  label: string
+  provider: string
+  status: 'available' | 'building' | 'failed' | 'missing'
+  // Why the last build failed.
+  error: string
 }
 
 export interface UpdatePersonalSettingsRequest {
@@ -1008,6 +1025,8 @@ export interface UpdateSettingsRequest {
   fastMode?: boolean
   includeApps?: boolean
   defaultTimeout?: number
+  agentMachine?: string
+  chatMachine?: string
 }
 
 export type BrowserSessionStatus = 'needs_login' | 'ready' | 'stale' | 'anonymous'

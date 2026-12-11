@@ -2,10 +2,10 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import type { SubjectRow } from '../../../api/types'
+import type { AccountRole, Identity, SubjectRow } from '../../../api/types'
 import { projectsApi } from './api'
 import { ProjectsPage } from './ProjectsPage'
-import type { Project, ProjectRepo } from './types'
+import type { Project, ProjectRepo, ProjectsResponse } from './types'
 
 vi.mock('./api', () => ({
   projectsApi: {
@@ -40,17 +40,32 @@ function repo(overrides: Partial<ProjectRepo> = {}): ProjectRepo {
     fullName: 'acme/service',
     purpose: 'The API service',
     profile: {},
+    rigMachine: '',
+    resolvedRigMachine: '',
     createdAt: '2026-01-01T00:00:00Z',
     ...overrides,
   }
 }
 
-function renderPage(projects: Project[], rows: SubjectRow<ProjectRepo>[] = []) {
-  vi.mocked(projectsApi.list).mockResolvedValue({ projects })
+function renderPage(
+  projects: Project[],
+  rows: SubjectRow<ProjectRepo>[] = [],
+  machines: Pick<ProjectsResponse, 'machines' | 'rigPin'> = { machines: [], rigPin: '' },
+  role: AccountRole = 'admin',
+) {
+  vi.mocked(projectsApi.list).mockResolvedValue({ projects, ...machines })
   vi.mocked(projectsApi.repoBoard).mockResolvedValue({ rows })
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
+  const identity: Identity = {
+    authMode: 'none',
+    account: { id: 'a1', username: 'op', isDefault: true, role },
+    onboardingConversationId: null,
+    onboardingStepsDone: null,
+    onboardedAt: null,
+  }
+  queryClient.setQueryData(['identity'], identity)
   render(
     <QueryClientProvider client={queryClient}>
       <ProjectsPage />
@@ -85,7 +100,7 @@ describe('project states', () => {
     renderPage([])
     expect(screen.getByText('Loading projects')).toBeTruthy()
     expect(await screen.findByText('Could not load projects')).toBeTruthy()
-    vi.mocked(projectsApi.list).mockResolvedValue({ projects: [project()] })
+    vi.mocked(projectsApi.list).mockResolvedValue({ projects: [project()], machines: [], rigPin: '' })
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     expect(await screen.findByRole('heading', { name: 'Target' })).toBeTruthy()
   })
@@ -291,7 +306,7 @@ describe('repository selection', () => {
     renderPage([project()])
     // The empty-state button is the opener, and the first repo replaces it.
     fireEvent.click(within((await screen.findByText(/No repositories yet/)).parentElement!).getByRole('button', { name: 'Add repo' }))
-    vi.mocked(projectsApi.list).mockResolvedValue({ projects: [project({ repos: [repo({ fullName: 'acme/docs' })] })] })
+    vi.mocked(projectsApi.list).mockResolvedValue({ projects: [project({ repos: [repo({ fullName: 'acme/docs' })] })], machines: [], rigPin: '' })
     fireEvent.click(await screen.findByRole('radio', { name: 'acme/docs' }))
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Add repo' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
@@ -422,5 +437,69 @@ describe('repository details', () => {
     expect((await screen.findByRole('alert')).textContent).toContain('repo is locked')
     expect(projectsApi.deleteRepo).toHaveBeenCalledWith(7, '11')
     expect(screen.getByRole('button', { name: /acme\/service/ })).toBeTruthy()
+  })
+})
+
+describe('repository rig', () => {
+  const rigged = repo({
+    profile: { rig: { setup: '.druks/software_factory/rig.sh', cpu: 4, memory_gb: 8 } },
+    resolvedRigMachine: 'big',
+  })
+  const machines = [
+    { value: 'standard', label: 'standard (exe, no size)' },
+    { value: 'big', label: 'big (exe, 8 cpu, 16 GB)' },
+  ]
+
+  async function openRig() {
+    fireEvent.click(await screen.findByRole('button', { name: /acme\/service/ }))
+    return screen.getByRole('region', { name: /acme\/service/ })
+  }
+
+  it('shows the setup and the size, and no machine when none is declared', async () => {
+    renderPage([project({ repos: [rigged] })])
+    const details = await openRig()
+    expect(within(details).getByText('.druks/software_factory/rig.sh · 4 cpu, 8 GB')).toBeTruthy()
+    expect(within(details).queryByLabelText('Machine')).toBeNull()
+  })
+
+  it('shows the machine that fits and saves the operator\'s choice', async () => {
+    const chosen = { ...rigged, rigMachine: 'standard', resolvedRigMachine: 'standard' }
+    vi.mocked(projectsApi.updateRepo).mockResolvedValue(chosen)
+    renderPage([project({ repos: [rigged] })], [], { machines, rigPin: '' })
+    const select = within(await openRig()).getByLabelText('Machine') as HTMLSelectElement
+    expect(select.value).toBe('')
+    expect(Array.from(select.options).map((option) => option.textContent)).toEqual([
+      'Automatic: big', 'standard (exe, no size)', 'big (exe, 8 cpu, 16 GB)',
+    ])
+    vi.mocked(projectsApi.list).mockResolvedValue({ projects: [project({ repos: [chosen] })], machines, rigPin: '' })
+    fireEvent.change(select, { target: { value: 'standard' } })
+    await waitFor(() => expect(select.value).toBe('standard'))
+    expect(projectsApi.updateRepo).toHaveBeenCalledWith(7, '11', { rigMachine: 'standard' })
+    expect(select.options[0]?.textContent).toBe('Automatic')
+  })
+
+  it.each([
+    ['a size that no machine fits', { rigMachine: '', resolvedRigMachine: '' }, 'Automatic: no machine fits'],
+    ['a choice that is no longer declared', { rigMachine: 'gone', resolvedRigMachine: 'big' }, 'gone (not available): big'],
+  ])('shows %s', async (_case, fields, selected) => {
+    renderPage([project({ repos: [{ ...rigged, ...fields }] })], [], { machines, rigPin: '' })
+    const select = within(await openRig()).getByLabelText('Machine') as HTMLSelectElement
+    expect(select.selectedOptions.item(0)?.textContent).toBe(selected)
+  })
+
+  it('shows a member the machine without letting them change it', async () => {
+    renderPage([project({ repos: [{ ...rigged, rigMachine: 'standard' }] })], [], { machines, rigPin: '' }, 'member')
+    const details = await openRig()
+    const select = within(details).getByLabelText('Machine') as HTMLSelectElement
+    expect(select.value).toBe('standard')
+    expect(select.disabled).toBe(true)
+    expect(within(details).getByText('Only an admin changes the machine.')).toBeTruthy()
+  })
+
+  it('shows a pinned machine as managed, with no choice', async () => {
+    renderPage([project({ repos: [rigged] })], [], { machines, rigPin: 'big' })
+    const details = await openRig()
+    expect(within(details).getByText('big · Managed by configuration')).toBeTruthy()
+    expect(within(details).queryByLabelText('Machine')).toBeNull()
   })
 })
