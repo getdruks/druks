@@ -95,12 +95,39 @@ def test_a_workflow_outside_every_app_fails_at_class_definition():
         _workflow("Orphan", "nowhere.workflows")
 
 
-def test_a_workflow_sandbox_with_a_size_fails_at_class_definition():
-    # The box of an agent has the same size for every workflow. Only a rig takes one.
+@pytest.mark.parametrize(
+    "sandbox", [Sandbox(setup="setup.sh", cpu=8), Sandbox(setup="setup.sh", machine="big")]
+)
+def test_a_workflow_sandbox_with_a_size_or_a_machine_fails_at_class_definition(sandbox):
+    # The box of an agent runs on the same machine for every workflow. Only a rig takes a
+    # size or a machine.
     _app("sized", "sized_pkg")
 
-    with pytest.raises(WorkflowError, match="sets cpu or memory_gb"):
-        _workflow("Big", "sized_pkg.workflows", sandbox=Sandbox(setup="setup.sh", cpu=8))
+    with pytest.raises(WorkflowError, match="sets cpu, memory_gb or machine"):
+        _workflow("Big", "sized_pkg.workflows", sandbox=sandbox)
+
+
+def test_a_workflow_sandbox_runs_the_toolchain_before_its_setup():
+    _app("built", "built_pkg")
+
+    built = _workflow("Built", "built_pkg.workflows", sandbox=Sandbox(setup="setup.sh"))
+
+    assert built.sandbox == Sandbox(setup="setup.sh", toolchain=True)
+    assert built.sandbox.module == "built_pkg.workflows"
+
+
+def test_a_workflow_sandbox_without_the_toolchain_fails_at_class_definition():
+    _app("bare", "bare_pkg")
+
+    with pytest.raises(WorkflowError, match="sets toolchain=False"):
+        _workflow("Bare", "bare_pkg.workflows", sandbox=Sandbox(setup="setup.sh", toolchain=False))
+
+
+def test_a_workflow_without_a_sandbox_fails_at_class_definition():
+    _app("boxless", "boxless_pkg")
+
+    with pytest.raises(WorkflowError, match="sandbox is None"):
+        _workflow("Boxless", "boxless_pkg.workflows", sandbox=None)
 
 
 def test_declaring_app_namespaces_the_kind():

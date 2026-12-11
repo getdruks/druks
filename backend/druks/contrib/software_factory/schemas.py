@@ -24,6 +24,9 @@ class ProjectRepoSummary(SubjectSummary):
     purpose: str | None = None
     # The profiler's findings as stored; {} until it has run.
     profile: dict[str, Any] = Field(default_factory=dict, validation_alias="effective_profile")
+    # The machine that the operator chose for the repo's rig, and the one it runs on.
+    rig_machine: str = ""
+    resolved_rig_machine: str = ""
     created_at: datetime
 
 
@@ -39,6 +42,10 @@ class ProjectSummary(Schema):
 
 class ProjectsResponse(Schema):
     projects: list[ProjectSummary]
+    # The choices of a rig's machine. Without machines, the page shows no machine.
+    machines: list[dict[str, str]]
+    # The machine that druks.toml pins for every rig. An operator cannot change it.
+    rig_pin: str
 
 
 class AddProjectRepoRequest(BaseModel):

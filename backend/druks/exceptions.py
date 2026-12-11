@@ -1,5 +1,8 @@
 import copyreg
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from druks.settings import Machine
 
 
 class DruksError(Exception):
@@ -55,6 +58,32 @@ class SettingsNotConfiguredError(DruksError):
 
     def __init__(self) -> None:
         super().__init__("Settings are not configured. Configure them when the process starts.")
+
+
+class NoMachineFitsError(DruksError):
+    """No machine of the installation fits the size that a rig asks for."""
+
+    def __init__(
+        self, box: str, *, cpu: int | None, memory_gb: int | None, machines: dict[str, "Machine"]
+    ) -> None:
+        size = " and ".join(
+            f"{value}{unit}" for value, unit in ((cpu, " cpu"), (memory_gb, " GB")) if value
+        )
+        listed = ", ".join(f"{name} ({machine})" for name, machine in machines.items())
+        super().__init__(
+            f"No machine fits the box {box} at {size}. The machines are: {listed}. Ask for "
+            "a smaller size, or add a machine that fits."
+        )
+
+
+class UnknownBoxError(DruksError):
+    """``[sandbox.pins]`` names a box that the installation does not have."""
+
+    def __init__(self, unknown: list[str], boxes: list[str]) -> None:
+        super().__init__(
+            f"druks.toml: [sandbox.pins] names the box {', '.join(unknown)}, which this "
+            f"installation does not have. The boxes are: {', '.join(boxes)}. Fix the name."
+        )
 
 
 class AppsNotRegisteredError(DruksError):

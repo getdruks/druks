@@ -47,7 +47,7 @@ class Rig(BaseModel):
     # Druks sets these when the rig boots. They are not secrets, because Druks reads them
     # from the repo.
     env: dict[VariableName, str] = Field(default_factory=dict)
-    # None gives the rig the size of the sandbox provider's default.
+    # The size picks the rig's machine. None runs the rig on the default machine.
     size: Size | None = None
 
 

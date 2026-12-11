@@ -102,7 +102,9 @@ _KNOWN_TOML_KEYS = {
     "urls": ("endpoint", "webhook_host", "mcp_url"),
     "paths": ("data_dir", "harness_config_root"),
     "sandbox": (
-        "provider",
+        "machine",
+        "machines",
+        "pins",
         "service_url",
         "image",
         "registry_host",
@@ -171,13 +173,20 @@ def run_setup(
     is_changed = _move_secrets(document, secrets) or is_changed
     _generate_secrets(secrets)
 
-    provider = _get_string(document, ("sandbox", "provider"))
+    # .env keeps drukbox's default provider. ``provider`` only seeds an installation whose
+    # .env names none. Druks refuses [sandbox] provider, so setup moves that key there.
+    provider = _parse_env(existing_env).get("DEFAULT_HOST_PROVIDER") or provider.strip()
+    sandbox = document.get("sandbox", {})
+    if "provider" in sandbox:
+        provider = _get_string(sandbox, ("provider",)) or provider
+        del sandbox["provider"]
+        is_changed = True
     print_fn(_shape_message(provider))
 
     toml_text = tomlkit.dumps(document)
     config = _canonical_config(tomllib.loads(toml_text))
     extras = {key: value for key, value in read_env(env_path).items() if key in _COMPOSE_ENV_KEYS}
-    env_text = _render_env(config, extras=extras, secrets=secrets)
+    env_text = _render_env(config, provider=provider, extras=extras, secrets=secrets)
     # .env holds the secrets. Replace it in one step, and before druks.toml loses
     # a secret that this run moves.
     partial_env_path = env_path.with_name(f"{env_path.name}.tmp")
@@ -191,7 +200,7 @@ def run_setup(
     if existing_env and existing_env != env_text:
         print_fn("Rendered .env changed. Apply it with: docker compose up -d")
 
-    gaps = _collect_gaps(config, secrets)
+    gaps = _collect_gaps(config, secrets, provider=provider)
     _print_outcome(print_fn, env_path=env_path, provider=provider, gaps=gaps)
     return GAPS_EXIT_CODE if gaps else 0
 
@@ -228,9 +237,10 @@ mcp_url = ""
 data_dir = ""
 harness_config_root = ""
 
-# Any drukbox provider name; docker and exe select install shapes.
+# Drukbox's default provider is DEFAULT_HOST_PROVIDER in .env, from the first
+# run of the installer. Any drukbox provider name; docker and exe select install
+# shapes.
 [sandbox]
-provider = ""
 service_url = ""
 image = ""
 # Access to private sandbox images on one registry host, for example ghcr.io.
@@ -315,7 +325,6 @@ def _fresh_values(*, provider: str, home: str) -> tuple[tuple[tuple[str, ...], s
         )
 
     return (
-        (("sandbox", "provider"), provider),
         (("paths", "data_dir"), f"{home.rstrip('/')}/druks-data"),
         (("paths", "harness_config_root"), f"{home.rstrip('/')}/.config/druks/harnesses"),
         *shape,
@@ -350,6 +359,11 @@ def _canonical_config(raw: dict[str, Any]) -> dict[str, Any]:
                     )
                 # --set writes a string; drukbox reads a number.
                 table[key] = {name: int(count) for name, count in limits.items()}
+                continue
+            if (table_name, key) in (("sandbox", "machines"), ("sandbox", "pins")):
+                # Druks validates their entries when it starts.
+                if not isinstance(table.setdefault(key, {}), dict):
+                    raise ValueError(f"druks.toml: [sandbox.{key}] must be a table")
                 continue
             value = table.setdefault(key, "")
             if table_name == "sandbox" and key == "timeout":
@@ -398,6 +412,20 @@ _RUNTIME_TABLES = ("apps", "services", "providers")
 
 def _provider_tables(sandbox: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in sandbox.items() if key not in _KNOWN_TOML_KEYS["sandbox"]}
+
+
+def _used_provider_tables(sandbox: dict[str, Any], *, provider: str) -> dict[str, Any]:
+    """The provider tables that the installation uses: the table of Drukbox's default
+    provider, then the table of each other provider that a machine names."""
+    tables = _provider_tables(sandbox)
+    machine_providers = {
+        _get_string(machine, ("provider",)) for machine in sandbox["machines"].values()
+    }
+    return {
+        name: tables[name]
+        for name in (provider, *sorted(machine_providers - {provider}))
+        if name in tables
+    }
 
 
 def _require_scalar(prefix: str, key: str, value: Any) -> None:
@@ -482,10 +510,10 @@ def _parse_assignment(assignment: str) -> tuple[tuple[str, ...], str]:
 def _render_env(
     config: dict[str, Any],
     *,
+    provider: str,
     extras: dict[str, str],
     secrets: dict[str, str],
 ) -> str:
-    provider = _get_string(config, ("sandbox", "provider"))
     proxy_url = _get_string(config, ("sandbox", "proxy_url"))
     issuer_url = _get_string(config, ("sandbox", "issuer_url"))
     limits = config["sandbox"]["host_limits"]
@@ -533,24 +561,28 @@ def _render_env(
             lines.extend(section_lines)
             lines.append("")
 
-    provider_environment: dict[str, str] = config["sandbox"].get(provider, {})
-    if provider != "docker":
-        pass_through = []
+    pass_through = []
+    for provider_name, provider_environment in _used_provider_tables(
+        config["sandbox"], provider=provider
+    ).items():
+        # Drukbox's docker provider gets its environment from deploy/compose.yaml.
+        if provider_name == "docker":
+            continue
         for key, value in provider_environment.items():
             if _is_reserved_env_key(key) or not value:
                 continue
             pass_through.append(_env_line(key, value))
-        if pass_through:
-            lines.extend(
-                (
-                    "# " + "=" * 60,
-                    "# SANDBOX ENVIRONMENT",
-                    "# " + "=" * 60,
-                    "",
-                    *pass_through,
-                    "",
-                )
+    if pass_through:
+        lines.extend(
+            (
+                "# " + "=" * 60,
+                "# SANDBOX ENVIRONMENT",
+                "# " + "=" * 60,
+                "",
+                *pass_through,
+                "",
             )
+        )
 
     deployment_env: dict[str, str] = config["env"]
     additions = []
@@ -612,16 +644,20 @@ def _is_reserved_env_key(key: str) -> bool:
     return key.startswith("DRUKS_") or key in _OWNED_ENV_KEYS
 
 
-def _collect_gaps(config: dict[str, Any], secrets: dict[str, str]) -> list[str]:
+def _collect_gaps(config: dict[str, Any], secrets: dict[str, str], *, provider: str) -> list[str]:
     gaps = [
         f"{'.'.join(path)} is empty"
         for path in (
             ("identity", "mode"),
-            ("sandbox", "provider"),
             ("sandbox", "service_url"),
         )
         if not _get_string(config, path)
     ]
+    if not provider:
+        gaps.append(
+            "DEFAULT_HOST_PROVIDER is empty. Run the installer with DRUKS_PROVIDER, or set it "
+            "in .env."
+        )
 
     identity_mode = _get_string(config, ("identity", "mode"))
     if identity_mode not in {"none", "header", "jwt"}:
@@ -638,10 +674,10 @@ def _collect_gaps(config: dict[str, Any], secrets: dict[str, str]) -> list[str]:
             if not _get_string(config, path):
                 gaps.append(f"{'.'.join(path)} is empty")
 
-    provider = _get_string(config, ("sandbox", "provider"))
     provider_tables = _provider_tables(config["sandbox"])
+    used_tables = _used_provider_tables(config["sandbox"], provider=provider)
     for provider_name, provider_environment in provider_tables.items():
-        if provider_name != provider:
+        if provider_name not in used_tables:
             gaps.append(f"sandbox.{provider_name} is a stale provider table")
         for key in provider_environment:
             if _is_reserved_env_key(key):
@@ -653,7 +689,8 @@ def _collect_gaps(config: dict[str, Any], secrets: dict[str, str]) -> list[str]:
             gaps.append(f"env.{key} is reserved by druks")
 
     provider_environment = provider_tables.get(provider, {})
-    for key in sorted(secrets.keys() & (deployment_env.keys() | provider_environment.keys())):
+    provider_keys = {key for table in used_tables.values() for key in table}
+    for key in sorted(secrets.keys() & (deployment_env.keys() | provider_keys)):
         gaps.append(
             f"{key} is in druks.toml and in the secrets section of .env. Remove one of them."
         )

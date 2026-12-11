@@ -17,7 +17,7 @@ const member: Account = { id: 'member', username: 'member@example.com', isDefaul
 const other: Account = { id: 'other', username: 'ana@example.com', isDefault: false, role: 'member' }
 const agent: AgentListEntry = { id: 'agent-1', name: 'Reviewer', slug: 'reviewer', description: 'Reviews code', instructions: 'Be brief.', skills: ['review'], services: [], harness: 'claude', model: 'anthropic/opus', isPrivate: false, ownerId: member.id, channelId: 'C1', numberId: null, picture: null, owner: member, modelLabel: 'Claude Opus', activity: { runs: 0, costUsd: 0, people: 0, lastAskAt: null }, billing: null, channelName: 'security', number: null, workflows: [] }
 const picture = { id: 'picture', name: 'face.png', contentType: 'image/png', size: 3, url: '/api/files/picture' }
-const settings = { updatedAt: '', defaultHarness: 'claude', defaultModel: 'anthropic/opus', defaultBilling: 'subscription' as const, defaultEffort: 'high', fastMode: false, includeApps: false, defaultTimeout: 3600 }
+const settings = { updatedAt: '', defaultHarness: 'claude', defaultModel: 'anthropic/opus', defaultBilling: 'subscription' as const, defaultEffort: 'high', fastMode: false, includeApps: false, defaultTimeout: 3600, agentMachine: '', chatMachine: '', agentMachineManaged: false, chatMachineManaged: false, machines: [] }
 
 function renderEditor(account = member, id?: string, search = '') {
   const location = memoryLocation({ path: id ? `/agents/${id}/edit` : `/agents/new${search}`, record: true })

@@ -150,6 +150,10 @@ timeout = 180
         ('[sandbox]\nservice_token = "token"', "sandbox.service_token is a secret"),
         ('[traces]\nheaders = "x-api-key=key"', "traces.headers is a secret"),
         ('data_dir = "/home/op/druks-data"', "data_dir is not a druks.toml key"),
+        (
+            '[sandbox]\nprovider = "exe"',
+            re.escape("[sandbox] provider is not a key. Run the installer"),
+        ),
     ],
 )
 def test_druks_toml_refuses_a_secret_and_a_setting_of_the_environment(
@@ -161,6 +165,27 @@ def test_druks_toml_refuses_a_secret_and_a_setting_of_the_environment(
 
     with pytest.raises(ValueError, match=message):
         Settings()
+
+
+@pytest.mark.parametrize(
+    ("sandbox", "message"),
+    [
+        ({"machines": {"standard": {"provider": "exe"}}}, "[sandbox] machine is ''"),
+        ({"machine": "standard"}, "[sandbox] machine is 'standard', and the machines are: none"),
+        (
+            {
+                "machines": {"standard": {"provider": "exe"}},
+                "machine": "standard",
+                "pins": {"agent": "big"},
+            },
+            "[sandbox.pins] gives the box 'agent' the machine 'big'",
+        ),
+    ],
+    ids=["no_default", "default_without_machines", "pin_to_unknown_machine"],
+)
+def test_sandbox_refuses_a_name_that_names_no_machine(tmp_path, sandbox, message):
+    with pytest.raises(ValidationError, match=re.escape(message)):
+        make_settings(tmp_path, sandbox=sandbox)
 
 
 def test_the_environment_sets_a_secret_under_its_prefixed_name(tmp_path, monkeypatch):

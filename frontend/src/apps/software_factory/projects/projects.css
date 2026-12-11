@@ -47,6 +47,7 @@
 .pj-profile-summary { max-width: 72ch; font-size: 15px; line-height: 1.7; color: var(--druks-color-text-secondary); overflow-wrap: anywhere; }
 .pj-profile-line { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 20px; align-items: baseline; }
 .pj-profile-line h3 { margin: 0; }
+.pj-rig { display: grid; gap: 8px; }
 .pj-profile-line p { font-size: 13px; line-height: 1.8; color: var(--druks-color-text-secondary); overflow-wrap: anywhere; }
 .pj-profile-commands { display: grid; gap: 8px; list-style: none; margin: 0; padding: 0 0 0 16px; border-left: 1px solid var(--druks-color-border-default); }
 .pj-profile-commands li { display: flex; gap: 12px; min-width: 0; }

@@ -1,5 +1,6 @@
 import importlib
 import importlib.util
+import logging
 import pkgutil
 import sys
 from importlib.metadata import entry_points
@@ -8,6 +9,7 @@ from typing import TYPE_CHECKING
 
 from druks import models, registry, services
 from druks.apps import App
+from druks.exceptions import UnknownBoxError
 from druks.manifests.check import check_manifests
 from druks.settings import get_settings
 
@@ -24,6 +26,8 @@ if TYPE_CHECKING:
 
 _GROUP = "druks.apps"
 
+logger = logging.getLogger(__name__)
+
 
 def load_installed_apps(checked: "dict[Path, Manifest] | None" = None) -> None:
     """Fill the apps registry with every installed app and every App file of
@@ -32,9 +36,9 @@ def load_installed_apps(checked: "dict[Path, Manifest] | None" = None) -> None:
     Workflow file and the workflow of each Watcher file in the registries of the
     installation, and register the service of each Service file. ``checked`` holds the
     files as ``check_manifests`` read them, for a caller that ran the check itself.
-    Check that each secret file of an app names a Secret setting of it. Register each
-    service of ``druks.services`` that druks.toml names. A process calls this once
-    where it starts."""
+    Check that each secret file of an app names a Secret setting of it, and that each
+    pin of ``[sandbox.pins]`` names a box. Register each service of ``druks.services``
+    that druks.toml names. A process calls this once where it starts."""
     # A model can name a model of another package: Account.teams names Team. The
     # name resolves only when that package is loaded, so a process loads it here.
     import druks.teams.models  # noqa: F401
@@ -97,6 +101,18 @@ def load_installed_apps(checked: "dict[Path, Manifest] | None" = None) -> None:
                     f"The file apps.{name}.{field} in DRUKS_SECRETS_DIR names no Secret "
                     "setting of an enabled app. Remove the file."
                 )
+    boxes = ["agent", "chat", *(f"{app.name}.rig" for app in registry.app_registry.all())]
+    unknown = settings.sandbox.pins.keys() - set(boxes)
+    # The cloud pins rigs for every instance, and an instance can lack the app. No box of
+    # such a pin ever starts, so the pin does nothing.
+    if rigs := sorted(box for box in unknown if box.endswith(".rig")):
+        logger.warning(
+            "druks.toml: [sandbox.pins] names the rig %s of an app that this installation "
+            "does not have. Druks ignores the pin.",
+            ", ".join(rigs),
+        )
+    if unknown := sorted(unknown - set(rigs)):
+        raise UnknownBoxError(unknown, boxes)
 
 
 def register_enabled_apps(disabled: set[str]) -> None:

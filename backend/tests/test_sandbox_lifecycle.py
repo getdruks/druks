@@ -27,8 +27,11 @@ from druks.sandbox.constants import SANDBOX_HOST_LEASE_SECONDS
 from druks.sandbox.datastructures import Credentials, HomeCopy, HomeFile
 from druks.sandbox.exceptions import ExecFailed, HostGone, SandboxUnreachable
 from druks.sandbox.models import SandboxIdentity, SecretRef
+from druks.settings import Machine
 from druks.testing import seed_run
 from druks_field_notes.workflows import Summarize
+
+NO_MACHINE = Machine(provider="")
 
 
 @dataclass
@@ -117,6 +120,7 @@ class _FakeAPI:
         memory_gb: int | None = None,
         idempotency_key: str | None = None,
         expires_at: datetime | None = None,
+        instance_type: str | None = None,
         provider: str | None = None,
         secrets: dict[str, Secret] | None = None,
         template: str | None = None,
@@ -484,7 +488,7 @@ async def test_acquire_uploads_helper_and_closes_ssh_without_releasing(
     api = _FakeAPI(create_record=_record(status="active"))
     patched_sandbox_api.append(api)
 
-    async with sandbox_client.acquire() as sandbox:
+    async with sandbox_client.acquire(machine=NO_MACHINE) as sandbox:
         assert sandbox.id == "host-xyz"
 
     # Drukbox gets a fixed lease with the host. It then reaps the host if the worker
@@ -520,7 +524,7 @@ async def test_acquire_releases_host_when_helper_upload_fails(
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr("druks.sandbox.client._upload_helper_script", _fake_upload)
         with pytest.raises(RuntimeError, match="helper upload failed"):
-            async with sandbox_client.acquire():
+            async with sandbox_client.acquire(machine=NO_MACHINE):
                 pass
 
     assert api.deleted_ids == ["host-xyz"], (
@@ -547,7 +551,7 @@ async def test_acquire_translates_transient_create_failures(
     patched_sandbox_api.append(api)
 
     with pytest.raises(HarnessSandboxProvisioningError) as raised:
-        async with sandbox_client.acquire():
+        async with sandbox_client.acquire(machine=NO_MACHINE):
             pass
 
     error = raised.value
@@ -575,7 +579,7 @@ async def test_acquire_waits_for_a_slot_at_capacity(
 
     monkeypatch.setattr("druks.sandbox.client.set_run_phase", _record_phase)
 
-    async with sandbox_client.acquire() as sandbox:
+    async with sandbox_client.acquire(machine=NO_MACHINE) as sandbox:
         assert sandbox.id == "host-xyz"
 
     assert len(api.created_expires_at) == 3
@@ -600,7 +604,7 @@ async def test_acquire_hands_the_entries_to_drukbox(
     api = _FakeAPI(create_record=_record(status="active"))
     patched_sandbox_api.append(api)
 
-    async with sandbox_client.acquire(secrets=_ENTRIES):
+    async with sandbox_client.acquire(machine=NO_MACHINE, secrets=_ENTRIES):
         pass
 
     assert api.created_secrets == [_ENTRIES]
@@ -615,7 +619,7 @@ async def test_provision_hands_the_entries_to_drukbox(
     api = _FakeAPI(create_record=_record(status="active"))
     patched_sandbox_api.append(api)
 
-    host = await sandbox_client.provision(secrets=_ENTRIES)
+    host = await sandbox_client.provision(machine=NO_MACHINE, secrets=_ENTRIES)
 
     assert host.id == "host-xyz"
     assert api.created_secrets == [_ENTRIES]
@@ -629,7 +633,7 @@ async def test_ephemeral_hands_the_entries_to_drukbox_and_releases(
     api = _FakeAPI(create_record=_record(status="active"))
     patched_sandbox_api.append(api)
 
-    async with sandbox_client.ephemeral(secrets=_ENTRIES):
+    async with sandbox_client.ephemeral(machine=NO_MACHINE, secrets=_ENTRIES):
         pass
 
     assert api.created_secrets == [_ENTRIES]
@@ -643,7 +647,7 @@ async def test_provision_asks_drukbox_for_the_egress(
     api = _FakeAPI(create_record=_record(status="active"))
     patched_sandbox_api.append(api)
 
-    await sandbox_client.provision(egress="public")
+    await sandbox_client.provision(machine=NO_MACHINE, egress="public")
 
     assert api.created_egress == ["public"]
 
@@ -656,7 +660,7 @@ async def test_ephemeral_asks_drukbox_for_the_egress(
     api = _FakeAPI(create_record=_record(status="active"))
     patched_sandbox_api.append(api)
 
-    async with sandbox_client.ephemeral(egress="public"):
+    async with sandbox_client.ephemeral(machine=NO_MACHINE, egress="public"):
         pass
 
     assert api.created_egress == ["public"]
@@ -680,7 +684,7 @@ async def test_acquire_refuses_entries_drukbox_rejects(
     patched_sandbox_api.append(api)
 
     with pytest.raises(type(sdk_error)) as raised:
-        async with sandbox_client.acquire(secrets=_ENTRIES):
+        async with sandbox_client.acquire(machine=NO_MACHINE, secrets=_ENTRIES):
             pass
 
     assert raised.value is sdk_error
@@ -698,7 +702,7 @@ async def test_acquire_passes_through_fatal_create_failure(
     patched_sandbox_api.append(api)
 
     with pytest.raises(SandboxAuthError) as raised:
-        async with sandbox_client.acquire():
+        async with sandbox_client.acquire(machine=NO_MACHINE):
             pass
 
     assert raised.value is fatal
@@ -723,7 +727,7 @@ async def test_acquire_classifies_setup_reachability_failure_after_rollback(
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr("druks.sandbox.client._upload_helper_script", _fake_upload)
         with pytest.raises(HarnessSandboxProvisioningError) as raised:
-            async with sandbox_client.acquire():
+            async with sandbox_client.acquire(machine=NO_MACHINE):
                 pass
 
     assert raised.value.code == "sandbox_provisioning"
@@ -748,7 +752,7 @@ async def test_acquire_setup_cancellation_propagates_unclassified(
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr("druks.sandbox.client._upload_helper_script", _fake_upload)
         with pytest.raises(asyncio.CancelledError):
-            async with sandbox_client.acquire():
+            async with sandbox_client.acquire(machine=NO_MACHINE):
                 pass
 
     assert api.deleted_ids == ["host-xyz"]
@@ -856,7 +860,7 @@ async def test_acquire_binds_the_identity_to_the_box(
     patched_sandbox_api.append(api)
     identity = await _identity()
 
-    async with sandbox_client.acquire(identity=identity):
+    async with sandbox_client.acquire(machine=NO_MACHINE, identity=identity):
         pass
 
     assert identity.host_id == "host-xyz"
@@ -873,7 +877,7 @@ async def test_a_failed_create_revokes_the_unbound_identity(
     identity = await _identity()
 
     with pytest.raises(HarnessSandboxProvisioningError):
-        async with sandbox_client.acquire(identity=identity):
+        async with sandbox_client.acquire(machine=NO_MACHINE, identity=identity):
             pass
 
     assert identity.revoked_at
@@ -895,7 +899,7 @@ async def test_a_failed_setup_revokes_the_bound_identity(
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr("druks.sandbox.client._upload_helper_script", _fake_upload)
         with pytest.raises(HarnessSandboxProvisioningError):
-            async with sandbox_client.acquire(identity=identity):
+            async with sandbox_client.acquire(machine=NO_MACHINE, identity=identity):
                 pass
 
     await db_session().refresh(identity)

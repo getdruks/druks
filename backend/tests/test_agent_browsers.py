@@ -289,7 +289,7 @@ class FakeSandboxClient:
         self.renewed = []
         self.released = []
 
-    async def provision(self, *, provider, template, egress, lease_seconds):
+    async def provision(self, *, machine, template, egress, lease_seconds):
         self.egress.append(egress)
         self.leases.append(lease_seconds)
         self.boxes.append(FakeBox(f"box-{len(self.boxes) + 1}"))
