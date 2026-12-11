@@ -8,7 +8,7 @@ class BrowserSessionStatus(StrEnum):
     ANONYMOUS = "anonymous"
 
 
-class BrowserSessionPayloadFormat(StrEnum):
+class BrowserProfilePayloadFormat(StrEnum):
     STORAGE_STATE = "storage_state"
     PROFILE_DIR = "profile_dir"
 

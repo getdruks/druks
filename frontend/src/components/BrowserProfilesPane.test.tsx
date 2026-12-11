@@ -2,17 +2,21 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import type { BrowserSession } from '../api/types'
+import type { BrowserProfile } from '../api/types'
 import { api } from '../api/client'
 import { BrowserProfilesPane } from './BrowserProfilesPane'
 
-function browserSession(overrides: Partial<BrowserSession> = {}): BrowserSession {
+function profile(overrides: Partial<BrowserProfile> = {}): BrowserProfile {
   return {
-    name: 'night_watch.acme',
-    status: 'ready',
-    payloadFormat: 'storage_state',
+    id: 'profile-1',
     site: 'acme.example',
-    isDeclared: true,
+    status: 'ready',
+    isOwn: true,
+    isShared: false,
+    isReadOnly: true,
+    apps: [],
+    permissions: [],
+    payloadFormat: 'storage_state',
     createdAt: new Date().toISOString(),
     lastRefreshedAt: new Date(Date.now() - 5 * 60 * 1000).toISOString(),
     lastUsedAt: null,
@@ -20,16 +24,37 @@ function browserSession(overrides: Partial<BrowserSession> = {}): BrowserSession
   }
 }
 
-function stubFetch(initial: BrowserSession[]) {
-  let sessions = [...initial]
+function neededSite(overrides: Partial<BrowserProfile> = {}): BrowserProfile {
+  return profile({
+    id: null,
+    status: 'needs_login',
+    isOwn: false,
+    apps: ['night_watch'],
+    payloadFormat: null,
+    createdAt: null,
+    lastRefreshedAt: null,
+    ...overrides,
+  })
+}
+
+function stubFetch(initial: BrowserProfile[]) {
+  let entries = [...initial]
   const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(
     async (url, init) => {
       const method = init?.method ?? 'GET'
-      if (url === '/api/browser-sessions' && method === 'GET') {
-        return new Response(JSON.stringify(sessions), { status: 200 })
+      if (url === '/api/browser-profiles' && method === 'GET') {
+        return new Response(JSON.stringify(entries), { status: 200 })
       }
-      if (url === '/api/browser-sessions/night_watch.acme' && method === 'DELETE') {
-        sessions = sessions.filter((session) => session.name !== 'night_watch.acme')
+      if (url === '/api/browser-profiles' && method === 'POST') {
+        const body = JSON.parse(String(init?.body))
+        return new Response(JSON.stringify(profile({ id: 'profile-new', ...body })), { status: 201 })
+      }
+      if (url === '/api/browser-profiles/profile-1' && method === 'PATCH') {
+        const body = JSON.parse(String(init?.body))
+        return new Response(JSON.stringify(profile(body)), { status: 200 })
+      }
+      if (url === '/api/browser-profiles/profile-1' && method === 'DELETE') {
+        entries = entries.filter((entry) => entry.id !== 'profile-1')
         return new Response(null, { status: 204 })
       }
       return new Response('{}', { status: 404 })
@@ -39,11 +64,16 @@ function stubFetch(initial: BrowserSession[]) {
   return fetchMock
 }
 
-function renderPane() {
+function sentBody(fetchMock: ReturnType<typeof stubFetch>, url: string, method: string) {
+  const call = fetchMock.mock.calls.find(([called, init]) => called === url && init?.method === method)
+  return JSON.parse(String(call![1]!.body))
+}
+
+function renderPane(isAdmin = false) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
     <QueryClientProvider client={queryClient}>
-      <BrowserProfilesPane />
+      <BrowserProfilesPane isAdmin={isAdmin} />
     </QueryClientProvider>,
   )
 }
@@ -53,11 +83,12 @@ afterEach(() => {
   vi.unstubAllGlobals()
   vi.unstubAllEnvs()
   vi.restoreAllMocks()
+  window.history.replaceState(null, '', '/')
 })
 
 describe('BrowserProfilesPane', () => {
   it('shows a failed read without a false empty state and retries', async () => {
-    vi.spyOn(api, 'browserSessions').mockRejectedValueOnce(new Error('unavailable')).mockResolvedValueOnce([])
+    vi.spyOn(api, 'browserProfiles').mockRejectedValueOnce(new Error('unavailable')).mockResolvedValueOnce([])
     renderPane()
     expect(screen.getByRole('status').textContent).toBe('Loading browser profiles…')
     expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'Could not load browser profiles. Try again')
@@ -65,90 +96,193 @@ describe('BrowserProfilesPane', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
     expect(await screen.findByRole('heading', { name: 'No browser profiles' })).toBeTruthy()
   })
-  it('lists status, base-aware login actions, and refresh timestamps', async () => {
+
+  it('lists your profiles with their state, base-aware login actions and times', async () => {
     vi.stubEnv('BASE_URL', '/druks/')
     stubFetch([
-      browserSession(),
-      browserSession({
-        name: 'linked_in.jobs',
+      profile(),
+      profile({
+        id: 'profile-2',
+        site: 'atlas.example',
         status: 'stale',
-        payloadFormat: 'profile_dir',
-        site: 'linkedin.com',
         lastUsedAt: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
       }),
     ])
     renderPane()
 
-    expect(await screen.findByText('night_watch.acme')).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: /Your profiles/ })).toBeTruthy()
     expect(screen.getByText('Ready')).toBeTruthy()
     expect(screen.getByText('Stale')).toBeTruthy()
     expect(screen.getByRole('link', { name: 'Reconnect' }).getAttribute('href')).toBe(
-      '/druks/browser-sessions/linked_in.jobs/login',
+      '/druks/browser-profiles/profile-2/login',
     )
     expect(screen.getByRole('link', { name: 'Open window' }).getAttribute('href')).toBe(
-      '/druks/browser-sessions/night_watch.acme/login',
+      '/druks/browser-profiles/profile-1/login',
     )
-    expect(screen.queryByRole('link', { name: 'Log in' })).toBeNull()
-    expect(screen.getByText('Storage state')).toBeTruthy()
-    expect(screen.getByText('Profile directory')).toBeTruthy()
     expect(screen.getAllByText(/5m ago/)).toHaveLength(2)
     expect(screen.getByText(/1h ago/)).toBeTruthy()
   })
 
-  it('shows a declared session with no row as awaiting its first login', async () => {
-    stubFetch([
-      browserSession({
-        status: 'needs_login',
-        payloadFormat: null,
-        createdAt: null,
-        lastRefreshedAt: null,
-      }),
-    ])
+  it('turns Read only of your profile, and not by a click on its help', async () => {
+    const fetchMock = stubFetch([profile()])
     renderPane()
+    await screen.findByText('acme.example')
 
-    expect(await screen.findByText('night_watch.acme')).toBeTruthy()
-    expect(screen.getByText('Needs login')).toBeTruthy()
-    expect(screen.getByRole('link', { name: 'Log in' }).getAttribute('href')).toBe(
-      '/browser-sessions/night_watch.acme/login',
+    fireEvent.click(screen.getByText(/Agents and apps can only read pages/))
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'PATCH')).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Read only' }))
+
+    await waitFor(() =>
+      expect(sentBody(fetchMock, '/api/browser-profiles/profile-1', 'PATCH')).toEqual({
+        isReadOnly: false,
+      }),
     )
-    expect(screen.queryByText('Delete')).toBeNull()
   })
 
-  it('shows an anonymous session without any login action', async () => {
-    stubFetch([
-      browserSession({
-        name: 'critic.target',
-        status: 'anonymous',
-        payloadFormat: null,
-        lastUsedAt: new Date(Date.now() - 5 * 60 * 1000).toISOString(),
-      }),
-    ])
+  it('shows a shared profile with no controls to a person who is no admin', async () => {
+    stubFetch([profile({ isOwn: false, isShared: true })])
     renderPane()
 
-    expect(await screen.findByText('critic.target')).toBeTruthy()
-    expect(screen.getByText('Anonymous — no login needed')).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: /Shared profiles/ })).toBeTruthy()
+    expect(screen.getByText('Shared')).toBeTruthy()
     expect(screen.queryByRole('link')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Read only' })).toBeNull()
   })
 
-  it('flags an undeclared leftover row and deletes it by name', async () => {
-    const fetchMock = stubFetch([browserSession({ isDeclared: false })])
+  it('lets an admin keep a shared profile', async () => {
+    const fetchMock = stubFetch([profile({ isOwn: false, isShared: true })])
+    const confirm = vi.fn(() => true)
+    vi.stubGlobal('confirm', confirm)
+    renderPane(true)
+
+    expect(await screen.findByRole('link', { name: 'Open window' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Read only' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+
+    expect(confirm).toHaveBeenCalledWith(
+      'Delete the shared profile for acme.example? Its saved login will be destroyed for everyone.',
+    )
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(
+          ([url, init]) => url === '/api/browser-profiles/profile-1' && init?.method === 'DELETE',
+        ),
+      ).toBe(true),
+    )
+  })
+
+  it('makes a profile for a site that an app needs and opens its sign-in window', async () => {
+    const fetchMock = stubFetch([
+      neededSite(),
+      neededSite({ site: 'weather.example', status: 'anonymous' }),
+    ])
+    renderPane()
+    expect(await screen.findByRole('heading', { name: /Needed by apps/ })).toBeTruthy()
+    expect(screen.getByText('Anonymous — no login needed')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Log in' }))
+
+    await waitFor(() => expect(window.location.pathname).toBe('/browser-profiles/profile-new/login'))
+    expect(sentBody(fetchMock, '/api/browser-profiles', 'POST')).toEqual({
+      site: 'acme.example',
+      isShared: false,
+      isReadOnly: true,
+    })
+  })
+
+  it('makes a new profile with the switches you choose', async () => {
+    const fetchMock = stubFetch([])
+    renderPane()
+    await screen.findByRole('heading', { name: 'No browser profiles' })
+
+    fireEvent.click(screen.getByRole('button', { name: 'New profile' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Site' }), {
+      target: { value: 'atlas.example' },
+    })
+    // Only an admin makes a shared profile.
+    expect(screen.queryByRole('button', { name: 'Shared' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Read only' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Create and log in' }))
+
+    await waitFor(() => expect(window.location.pathname).toBe('/browser-profiles/profile-new/login'))
+    expect(sentBody(fetchMock, '/api/browser-profiles', 'POST')).toEqual({
+      site: 'atlas.example',
+      isShared: false,
+      isReadOnly: false,
+    })
+  })
+
+  it('lets an admin make the shared profile of a site', async () => {
+    const fetchMock = stubFetch([])
+    renderPane(true)
+    await screen.findByRole('heading', { name: 'No browser profiles' })
+
+    fireEvent.click(screen.getByRole('button', { name: 'New profile' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Site' }), {
+      target: { value: 'atlas.example' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Shared' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Create and log in' }))
+
+    await waitFor(() => expect(window.location.pathname).toBe('/browser-profiles/profile-new/login'))
+    expect(sentBody(fetchMock, '/api/browser-profiles', 'POST')).toEqual({
+      site: 'atlas.example',
+      isShared: true,
+      isReadOnly: true,
+    })
+  })
+
+  it('deletes your profile by its id', async () => {
+    const fetchMock = stubFetch([profile()])
     const confirm = vi.fn(() => true)
     vi.stubGlobal('confirm', confirm)
     renderPane()
-    await screen.findByText('night_watch.acme')
+    await screen.findByText('acme.example')
 
-    expect(screen.getByText('No longer declared')).toBeTruthy()
-    expect(screen.queryByRole('link', { name: 'Open window' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
 
-    fireEvent.click(screen.getByText('Delete'))
     expect(confirm).toHaveBeenCalledWith(
-      'Delete night_watch.acme? Its saved browser state will be destroyed.',
+      'Delete your profile for acme.example? Its saved login will be destroyed.',
     )
-    await waitFor(() => expect(screen.queryByText('night_watch.acme')).toBeNull())
+    await waitFor(() => expect(screen.queryByText('acme.example')).toBeNull())
     expect(
       fetchMock.mock.calls.some(
-        ([url, init]) => url === '/api/browser-sessions/night_watch.acme' && init?.method === 'DELETE',
+        ([url, init]) => url === '/api/browser-profiles/profile-1' && init?.method === 'DELETE',
       ),
     ).toBe(true)
+  })
+
+  it('lists the chats you allowed on each profile and takes one back', async () => {
+    const expiresAt = '2027-01-11T09:00:00Z'
+    stubFetch([
+      profile({
+        permissions: [
+          { id: 'permission-1', conversationId: 'chat-1', title: 'Read my feed', expiresAt },
+        ],
+      }),
+      profile({
+        id: 'profile-2',
+        site: 'atlas.example',
+        isOwn: false,
+        isShared: true,
+        permissions: [{ id: 'permission-2', conversationId: 'chat-2', title: null, expiresAt }],
+      }),
+    ])
+    const remove = vi.spyOn(api, 'removeBrowserPermission').mockResolvedValue(undefined)
+    renderPane()
+
+    const own = await screen.findByRole('list', { name: 'Chats allowed on acme.example' })
+    expect(own.textContent).toContain('Read my feed')
+    expect(own.textContent).toContain('until 11 January 2027')
+    expect(screen.getByRole('link', { name: 'Read my feed' }).getAttribute('href')).toBe(
+      '/chat/chat-1',
+    )
+    expect(screen.getByRole('list', { name: 'Chats allowed on atlas.example' }).textContent).toContain(
+      'New conversation',
+    )
+    fireEvent.click(screen.getAllByRole('button', { name: 'Remove' })[0]!)
+
+    await waitFor(() => expect(remove).toHaveBeenCalledWith('profile-1', 'permission-1'))
   })
 })

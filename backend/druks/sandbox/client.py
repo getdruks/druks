@@ -62,6 +62,7 @@ class Client:
         provider: str | None = None,
         secrets: dict[str, Secret | Issuer] | None = None,
         template: str | None = None,
+        egress: str | None = None,
         identity: SandboxIdentity | None = None,
         lease_seconds: int = SANDBOX_HOST_LEASE_SECONDS,
         env: dict[str, str] | None = None,
@@ -74,6 +75,7 @@ class Client:
                 provider=provider,
                 secrets=secrets,
                 template=template,
+                egress=egress,
                 identity=identity,
                 lease_seconds=lease_seconds,
                 env=env,
@@ -92,6 +94,7 @@ class Client:
         provider: str | None = None,
         secrets: dict[str, Secret | Issuer] | None = None,
         template: str | None = None,
+        egress: str | None = None,
         identity: SandboxIdentity | None = None,
         lease_seconds: int = SANDBOX_HOST_LEASE_SECONDS,
         cpu: int | None = None,
@@ -129,6 +132,7 @@ class Client:
                             provider=provider or settings.sandbox.provider or None,
                             secrets=secrets,
                             template=template,
+                            egress=egress,
                         )
                         break
                     except SandboxCapacityError as error:
@@ -269,6 +273,7 @@ class Client:
         provider: str | None = None,
         secrets: dict[str, Secret | Issuer] | None = None,
         template: str | None = None,
+        egress: str | None = None,
         identity: SandboxIdentity | None = None,
         lease_seconds: int = SANDBOX_HOST_LEASE_SECONDS,
         cpu: int | None = None,
@@ -283,6 +288,7 @@ class Client:
             provider=provider,
             secrets=secrets,
             template=template,
+            egress=egress,
             identity=identity,
             lease_seconds=lease_seconds,
             cpu=cpu,

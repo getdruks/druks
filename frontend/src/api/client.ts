@@ -5,7 +5,8 @@ import type {
   AgentCallFiles,
   ArtifactContent,
   Automation,
-  BrowserSession,
+  BrowserProfile,
+  NewBrowserProfile,
   Call,
   CallLine,
   ConnectChallenge,
@@ -485,21 +486,27 @@ export const api = {
     getJSON<CallLine[]>(
       `/api/chat/services/twilio/numbers/${encodeURIComponent(numberId)}/calls/${encodeURIComponent(callId)}`,
     ),
-  browserSessions: () => getJSON<BrowserSession[]>('/api/browser-sessions'),
-  deleteBrowserSession: (name: string) =>
-    deleteRequest(`/api/browser-sessions/${encodeURIComponent(name)}`),
-  openBrowserSessionLoginWindow: (name: string) =>
-    postNoContent(`/api/browser-sessions/${encodeURIComponent(name)}/login-window`, undefined),
-  saveBrowserSessionLoginWindow: (name: string) =>
-    postNoContent(
-      `/api/browser-sessions/${encodeURIComponent(name)}/login-window/save`,
-      undefined,
+  browserProfiles: () => getJSON<BrowserProfile[]>('/api/browser-profiles'),
+  removeBrowserPermission: (id: string, permissionId: string) =>
+    deleteRequest(
+      `/api/browser-profiles/${encodeURIComponent(id)}/permissions/${encodeURIComponent(permissionId)}`,
     ),
-  cancelBrowserSessionLoginWindow: (name: string) =>
+  createBrowserProfile: (profile: NewBrowserProfile) =>
+    postJSON<BrowserProfile>('/api/browser-profiles', profile),
+  updateBrowserProfile: (id: string, isReadOnly: boolean) =>
+    patchJSON<BrowserProfile>(`/api/browser-profiles/${encodeURIComponent(id)}`, { isReadOnly }),
+  deleteBrowserProfile: (id: string) =>
+    deleteRequest(`/api/browser-profiles/${encodeURIComponent(id)}`),
+  openBrowserProfileLoginWindow: (id: string) =>
+    postNoContent(`/api/browser-profiles/${encodeURIComponent(id)}/login-window`, undefined),
+  // messageId names the reply whose browser card opened the window: its agent goes on.
+  saveBrowserProfileLoginWindow: (id: string, messageId: string | null) =>
     postNoContent(
-      `/api/browser-sessions/${encodeURIComponent(name)}/login-window/cancel`,
-      undefined,
+      `/api/browser-profiles/${encodeURIComponent(id)}/login-window/save`,
+      messageId ? { messageId } : undefined,
     ),
+  cancelBrowserProfileLoginWindow: (id: string) =>
+    postNoContent(`/api/browser-profiles/${encodeURIComponent(id)}/login-window/cancel`, undefined),
   getAppSettings: () => getJSON<AppsSettingsResponse>('/api/settings/apps'),
   getAppSettingChoices: (name: string) =>
     getJSON<AppSettingChoices>(`/api/settings/apps/choices?app=${encodeURIComponent(name)}`),

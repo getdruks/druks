@@ -28,7 +28,7 @@ from druks.apps.loader import load, load_installed_apps
 from druks.apps.routes import router as apps_router
 from druks.browser.exceptions import BrowserApiError
 from druks.browser.routes import agent_browser_router
-from druks.browser.routes import router as browser_sessions_router
+from druks.browser.routes import router as browser_profiles_router
 from druks.chat.channels.calls.exceptions import CallsLinkError
 from druks.chat.channels.whatsapp.exceptions import WahaError, WhatsAppLinkError
 from druks.chat.dependencies import current_conversation
@@ -386,7 +386,7 @@ app.include_router(agents_router)
 app.include_router(agents_media_router)
 app.include_router(providers_router)
 app.include_router(secrets_router)
-app.include_router(browser_sessions_router)
+app.include_router(browser_profiles_router)
 app.include_router(agent_browser_router, dependencies=_identity_gate)
 app.include_router(agent_rig_router, dependencies=_identity_gate)
 app.include_router(settings_router, dependencies=_identity_gate)

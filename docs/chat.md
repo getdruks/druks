@@ -407,6 +407,12 @@ person who asks. A public agent with neither fails its turn and says what to con
 public agent never loads the apps of the subscription that it runs on. Each person who
 talks to an agent gets a sandbox of their own for it.
 
+The key in that sandbox finds only the person's chats with that agent, and the
+reminders and schedules of those chats. The person's chats with the Bot share one
+sandbox, and its key finds only those chats. The key of a number's admin also finds
+the chats of the people who write to the number. To the agent, a chat of another
+agent is a chat that does not exist.
+
 A workflow that an agent starts runs as the person who asks. That person must be
 able to use the workflow's app.
 
@@ -995,6 +1001,76 @@ To repeat a task, the agent schedules the tool:
 ```json
 {"tool": "chat_run_task", "arguments": {"task": "Visit acme.test/kettle and get the price."}, "cron": "0 */2 * * *"}
 ```
+
+## Browser
+
+An agent in a chat can open a site in a browser that is signed in as the person
+who asks. It opens pages, reads them, runs JavaScript in them, and clicks. The
+browser uses a [browser profile](configuration.md#browser-profiles): the
+person's own profile for the site first, then the shared profile that an admin
+keeps.
+
+The first time an agent wants a profile in a chat, the person allows it. The
+agent's reply shows a card: "*Agent* wants to use your browser profile for
+*site* in this chat." For a shared profile, the card says "the shared browser
+profile". The card has two buttons:
+
+- **Allow** and **Not now**, when the profile for the site is Ready. **Allow**
+  allows the agent in this chat, and the agent goes on with the request. The
+  person does not write again.
+- **Sign in** and **Not now**, when no profile for the site is Ready. **Sign in**
+  makes the person's own profile if they have none, and opens the sign-in
+  window. When the person clicks **Save** there, Druks allows the agent in this
+  chat, and the agent goes on with the request.
+
+**Not now** sends "Not now" as the person's next message. Druks stores nothing,
+and the agent can ask again the next time. A later message ends the buttons of
+the card.
+
+A channel, such as WhatsApp or Slack, draws no card. There the agent answers
+with a link to the same chat in the web chat, which shows the card. The person
+answers the card there, and the agent goes on in the channel. With no
+`urls.endpoint`, the agent has no link. It tells the person to open the chat in
+Druks.
+
+The permission is for one chat and one profile. Another chat asks again, also
+when it has the same agent. The permission ends 30 days after the person gives
+it. Then the agent asks again. A person who allowed an agent on a shared profile
+and then makes a profile of their own allows the agent again. In **Settings →
+Connections → Browser**, each profile lists the chats that you allowed and the
+day that each permission ends. **Remove** takes one back.
+
+A chat has one browser for each site. The first page of a site starts its
+browser. The browser stays open between messages, so the agent finds the page
+as it left it. The browser closes 15 minutes after its last use. When a browser
+crashes, the next page that the agent opens starts a new one. The tools act on
+the browser of the last page that the agent opened. The browser does not save
+its state back to the profile.
+
+**Read only** on the profile makes the browser drop each request that is not a
+GET, so a form on the site does nothing. The answer of `browser_navigate` tells
+the agent that the profile is read only, and asks it to tell the person before it
+tries to act.
+
+A change of **Read only**, or the end of a permission, reaches an open browser
+at the agent's next tool call. Druks closes the browser
+then. The agent opens the page again with the profile as it stands, or it asks the
+person to allow it or to sign in.
+
+When the agent finds that the site signed the profile out, it calls
+`browser_sign_in`, and the browser closes. On the person's own profile, the
+profile becomes Stale. The reply then shows the card with **Sign in**. A shared
+profile does not change. The admins get a notification, at most one a day for
+each profile, and an admin checks the profile with **Reconnect**. The agent
+tells the person so. The person can also make a profile of their own with
+**New profile**.
+
+Only a signed-in person gets a browser: in the web chat, and in a channel where
+the person linked their account. A Bot's account, a phone call, a schedule, a
+reminder, and Try it get no browser.
+
+[A browser profile does not work](troubleshooting.md#a-browser-profile-does-not-work)
+explains the answers that ask the person to act.
 
 ## WhatsApp
 

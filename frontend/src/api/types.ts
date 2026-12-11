@@ -1010,21 +1010,44 @@ export interface UpdateSettingsRequest {
   defaultTimeout?: number
 }
 
-export type BrowserSessionStatus = 'needs_login' | 'ready' | 'stale' | 'anonymous'
-export type BrowserSessionPayloadFormat = 'storage_state' | 'profile_dir'
+export type BrowserProfileStatus = 'needs_login' | 'ready' | 'stale' | 'anonymous'
+export type BrowserProfilePayloadFormat = 'storage_state' | 'profile_dir'
 
-export interface BrowserSession {
-  name: string
-  status: BrowserSessionStatus
-  /** Stored facts arrive with the row. A declared session that nobody used yet
-   * has none. */
-  payloadFormat: BrowserSessionPayloadFormat | null
+/** A browser profile, or a site that an app states and that has no profile for
+ * the caller: that entry has no id. */
+export interface BrowserProfile {
+  id: string | null
   site: string
-  /** False for a leftover row of an app that is gone. */
-  isDeclared: boolean
+  status: BrowserProfileStatus
+  isOwn: boolean
+  /** The profile of the installation, which an admin keeps. A person with no profile of
+   * their own for the site uses it. */
+  isShared: boolean
+  isReadOnly: boolean
+  /** The names of the apps that state this site. */
+  apps: string[]
+  /** The chats whose agent the caller allowed on this profile. */
+  permissions: BrowserPermission[]
+  payloadFormat: BrowserProfilePayloadFormat | null
   createdAt: string | null
   lastRefreshedAt: string | null
   lastUsedAt: string | null
+}
+
+/** What a person chooses for a new browser profile. Only an admin makes a shared one. */
+export interface NewBrowserProfile {
+  site: string
+  isShared: boolean
+  isReadOnly: boolean
+}
+
+/** A chat whose agent the caller allowed on a browser profile, and when the permission
+ * ends. */
+export interface BrowserPermission {
+  id: string
+  conversationId: string
+  title: string | null
+  expiresAt: string
 }
 
 export type Source = 'override' | 'default'

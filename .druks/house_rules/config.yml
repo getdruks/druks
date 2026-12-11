@@ -89,7 +89,7 @@ exceptions:
     - backend/druks/webhooks/deliveries.py
     - backend/druks/workflows.py
     - backend/tests/**
-    - scripts/import_browser_session.py
+    - scripts/import_browser_profile.py
   # One test fake returns None explicitly.
   rule-1: [backend/tests/**]
   # Files that import four or more names from one module; the import style predates the rule.

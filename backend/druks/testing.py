@@ -428,9 +428,11 @@ async def run_workflow(
     instance, run_kwargs = _bind_instance(workflow_class, identity, input, account=account)
     body = getattr(workflow_class, workflow_class._body_method)
     token = current_workflow.set(instance)
+    account_token = current_account_id.set(account.id)
     try:
         return await body.__wrapped__(instance, **run_kwargs)
     finally:
+        current_account_id.reset(account_token)
         current_workflow.reset(token)
 
 

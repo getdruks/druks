@@ -1,7 +1,6 @@
 import asyncio
 import json
 import re
-import shlex
 import subprocess
 import sys
 import types
@@ -11,23 +10,27 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from druks.accounts.context import current_account_id
+from druks.accounts.models import Account
 from druks.apps import App
 from druks.browser import sessions as sessions_module
-from druks.browser.enums import BrowserSessionPayloadFormat, BrowserSessionStatus
+from druks.browser.enums import BrowserProfilePayloadFormat, BrowserSessionStatus
 from druks.browser.exceptions import (
     BrowserClientMissingError,
     BrowserCommandError,
     BrowserLaunchError,
+    BrowserSessionNoAccountError,
     BrowserSessionNotReadyError,
     BrowserSessionSignedOutError,
     BrowserSessionWriterLockedError,
 )
-from druks.browser.models import StoredBrowserSession
+from druks.browser.models import BrowserProfile
 from druks.browser.sessions import BrowserSession
 from druks.core.subscribers import signed_out_session_goes_stale
 from druks.db import db_session
 from druks.redis import get_client
 from druks.testing import make_settings
+from sqlalchemy import select
 
 
 @pytest.fixture
@@ -70,6 +73,9 @@ class FakeBrowser:
     async def upload_file(self, *, local, remote, mode=0o600):
         self.files[remote] = local.read_bytes()
 
+    async def write_secret(self, *, remote, secret, mode=0o600):
+        self.files[remote] = secret.encode()
+
     async def download(self, *, remote, local):
         local.write_bytes(self.files[remote])
 
@@ -80,15 +86,25 @@ class FakeBrowser:
 
 
 @pytest.fixture
-def borrow(druks_db, tmp_path, monkeypatch):
+async def person(druks_db):
+    """The account that the borrows of a test run for, as a run's account is."""
+    account = await Account.get_or_create(druks_db, "person@example.com")
+    token = current_account_id.set(account.id)
+    yield account
+    current_account_id.reset(token)
+
+
+@pytest.fixture
+def borrow(person, tmp_path, monkeypatch):
     settings = make_settings(tmp_path)
     monkeypatch.setattr(sessions_module, "get_settings", lambda: settings)
     browser = FakeBrowser()
 
     @asynccontextmanager
-    async def ephemeral(*, provider, template):
+    async def ephemeral(*, provider, template, egress):
         browser.provider = provider
         browser.template = template
+        browser.egress = egress
         try:
             yield browser
         finally:
@@ -103,21 +119,32 @@ def borrow(druks_db, tmp_path, monkeypatch):
     return browser
 
 
-async def stored_session(
-    declaration: BrowserSession, payload: bytes = b"stored-state"
-) -> StoredBrowserSession:
-    row = await StoredBrowserSession.get_or_create(
-        db_session(),
-        name=declaration.name,
-        payload_format=BrowserSessionPayloadFormat.STORAGE_STATE,
-        site=declaration.site,
+async def stored_profile(
+    declaration: BrowserSession,
+    payload: bytes = b"stored-state",
+    *,
+    account_id: str = "",
+    is_shared: bool = False,
+    is_read_only: bool = False,
+) -> BrowserProfile:
+    """A signed-in profile for the declaration's site, of the current account
+    unless another is named. A shared profile has no account."""
+    account = None
+    if not is_shared:
+        account = await db_session().get(Account, account_id or current_account_id.get())
+    profile = await BrowserProfile.create(
+        db_session(), account=account, site=declaration.site, is_read_only=is_read_only
     )
-    await row.store_payload(payload)
-    return row
+    await profile.store_payload(payload, payload_format=BrowserProfilePayloadFormat.STORAGE_STATE)
+    return profile
+
+
+async def list_profiles() -> list[BrowserProfile]:
+    return list(await db_session().scalars(select(BrowserProfile)))
 
 
 async def writer_locks() -> list[bytes]:
-    return await get_client().keys("browser_session:*")
+    return await get_client().keys("browser_profile:*")
 
 
 def test_declaration_carries_the_app_namespace(notebook):
@@ -125,27 +152,21 @@ def test_declaration_carries_the_app_namespace(notebook):
     assert notebook.journal.name == "notebook.journal"
 
 
-async def test_status_reads_the_row_and_writes_nothing(druks_db, notebook):
-    """A page reads where the login stands: the declaration's own status while
-    no row exists, then the row's."""
+async def test_status_reads_the_profile_and_writes_nothing(person, notebook):
+    """A page reads where the profile stands: Needs login while the account has
+    no profile, then the profile's own state."""
     assert await notebook.journal.get_status() == BrowserSessionStatus.NEEDS_LOGIN
     assert await notebook.weather.get_status() == BrowserSessionStatus.ANONYMOUS
-    assert not await StoredBrowserSession.list_all(db_session())
+    assert not await list_profiles()
 
-    row = await StoredBrowserSession.get_or_create(
-        db_session(),
-        name=notebook.journal.name,
-        payload_format=BrowserSessionPayloadFormat.PROFILE_DIR,
-        site=notebook.journal.site,
-    )
-    await row.mark_stale()
+    await (await stored_profile(notebook.journal)).mark_stale()
 
     assert await notebook.journal.get_status() == BrowserSessionStatus.STALE
 
 
-async def test_get_status_does_not_load_the_payload(druks_db, notebook, monkeypatch):
-    """A page asks where the login stands. The profile stays on the row."""
-    await stored_session(notebook.journal, payload=b"stored-profile")
+async def test_get_status_does_not_load_the_payload(person, notebook, monkeypatch):
+    """A page asks where the profile stands. The payload stays on the row."""
+    await stored_profile(notebook.journal, payload=b"stored-profile")
     statements: list[str] = []
     original = type(db_session()).scalar
 
@@ -157,12 +178,12 @@ async def test_get_status_does_not_load_the_payload(druks_db, notebook, monkeypa
 
     assert await notebook.journal.get_status() == BrowserSessionStatus.READY
     assert statements
-    assert all("payload" not in sql.lower() for sql in statements)
+    assert not any(re.search(r"\bpayload\b", sql) for sql in statements)
 
 
 async def test_borrow_yields_a_tunneled_cdp_url(borrow, notebook):
     browser = borrow
-    await stored_session(notebook.journal)
+    await stored_profile(notebook.journal)
 
     async with notebook.journal.cdp() as cdp_url:
         assert cdp_url == "http://127.0.0.1:43987"
@@ -170,6 +191,7 @@ async def test_borrow_yields_a_tunneled_cdp_url(borrow, notebook):
     assert browser.forwarded_port == 9222
     assert browser.provider == "docker"
     assert browser.template == "browser-template"
+    assert browser.egress == "public"
     assert browser.files["/work/session/state.json"] == b"stored-state"
     assert json.loads(browser.files["/work/session/state.meta.json"]) == {
         "format": "storage_state",
@@ -180,16 +202,25 @@ async def test_borrow_yields_a_tunneled_cdp_url(borrow, notebook):
     assert "DRUKS_BROWSER_CLIENT" not in launch_script
     assert "DRUKS_BROWSER_READ_ONLY" not in launch_script
     assert not await writer_locks()
-    assert (
-        await StoredBrowserSession.get_for_name(db_session(), notebook.journal.name)
-    ).last_used_at
+    assert (await list_profiles())[0].last_used_at
 
 
 async def test_read_only_borrow_launches_behind_the_get_fence(borrow, notebook):
     browser = borrow
-    await stored_session(notebook.catalog)
+    await stored_profile(notebook.catalog)
 
     async with notebook.catalog.cdp():
+        pass
+
+    assert "DRUKS_BROWSER_READ_ONLY=1" in browser.commands[0][2]
+
+
+async def test_read_only_profile_launches_behind_the_get_fence(borrow, notebook):
+    """The profile's Read only switch fences a declaration that has no read_only."""
+    browser = borrow
+    await stored_profile(notebook.journal, is_read_only=True)
+
+    async with notebook.journal.cdp():
         pass
 
     assert "DRUKS_BROWSER_READ_ONLY=1" in browser.commands[0][2]
@@ -200,7 +231,7 @@ async def test_headless_declaration_launches_headless(borrow):
     quiet = BrowserSession(site="journal.example")
     quiet.headless = True
     quiet.name = "notebook.quiet"
-    await stored_session(quiet)
+    await stored_profile(quiet)
 
     async with quiet.cdp():
         pass
@@ -218,13 +249,14 @@ async def test_borrow_launch_routes_through_the_proxy_when_the_scope_is_all(
         browser={"proxy": proxy, "proxy_scope": "all", "timezone": "Europe/Madrid"},
     )
     monkeypatch.setattr(sessions_module, "get_settings", lambda: settings)
-    await stored_session(notebook.journal)
+    await stored_profile(notebook.journal)
 
     async with notebook.journal.cdp():
         pass
 
+    assert browser.files["/work/session/proxy"] == proxy.encode()
     command = browser.commands[0][2]
-    assert f"DRUKS_BROWSER_PROXY={shlex.quote(proxy)}" in command
+    assert proxy not in command
     assert "TZ=Europe/Madrid" in command
 
 
@@ -236,19 +268,18 @@ async def test_borrow_launch_keeps_the_box_ip_under_the_login_scope(
         tmp_path, browser={"proxy": "http://172.17.0.1:8888", "timezone": "Europe/Madrid"}
     )
     monkeypatch.setattr(sessions_module, "get_settings", lambda: settings)
-    await stored_session(notebook.journal)
+    await stored_profile(notebook.journal)
 
     async with notebook.journal.cdp():
         pass
 
-    command = browser.commands[0][2]
-    assert "DRUKS_BROWSER_PROXY" not in command
-    assert "TZ=" not in command
+    assert "/work/session/proxy" not in browser.files
+    assert "TZ=" not in browser.commands[0][2]
 
 
 async def test_persisting_borrow_locks_exports_and_stores(borrow, notebook):
     browser = borrow
-    row = await stored_session(notebook.archive)
+    row = await stored_profile(notebook.archive)
 
     async with notebook.archive.cdp():
         assert await writer_locks()
@@ -256,17 +287,29 @@ async def test_persisting_borrow_locks_exports_and_stores(borrow, notebook):
     assert not await writer_locks()
     assert browser.commands[-1] == ["/work/session/session-export"]
     db_session().expunge_all()
-    stored = await StoredBrowserSession.get_for_name(db_session(), notebook.archive.name)
+    stored = await db_session().get(BrowserProfile, row.id)
     assert stored.payload.decrypt() == b"exported-profile"
-    assert stored.payload_format == BrowserSessionPayloadFormat.PROFILE_DIR.value
-    assert stored.id == row.id
+    assert stored.payload_format == BrowserProfilePayloadFormat.PROFILE_DIR.value
+
+
+async def test_persisting_borrow_stores_nothing_after_a_delete(borrow, notebook):
+    """The owner deletes the profile while a borrow holds it. The borrow's
+    write-back does not bring the state back."""
+    row = await stored_profile(notebook.archive)
+
+    async with notebook.archive.cdp():
+        await row.delete()
+
+    db_session().expunge_all()
+    stored = await db_session().get(BrowserProfile, row.id)
+    assert stored.deleted_at
+    assert not stored.payload
 
 
 async def test_persisting_borrow_refuses_a_second_writer(borrow, notebook):
     browser = borrow
-    await stored_session(notebook.archive)
-    row = await StoredBrowserSession.get_for_name(db_session(), notebook.archive.name)
-    await get_client().set(f"browser_session:{row.id}", "other")
+    row = await stored_profile(notebook.archive)
+    await get_client().set(f"browser_profile:{row.id}", "other")
 
     with pytest.raises(BrowserSessionWriterLockedError):
         async with notebook.archive.cdp():
@@ -275,31 +318,119 @@ async def test_persisting_borrow_refuses_a_second_writer(borrow, notebook):
     assert browser.commands == []
 
 
-async def test_first_borrow_writes_the_declared_session_and_asks_for_a_login(
-    borrow, notebook, druks_db
-):
-    """The first borrow materializes the row and refuses to open a browser:
-    the session is declared, but nobody has signed into it yet."""
-    assert not await StoredBrowserSession.get_for_name(db_session(), notebook.journal.name)
+async def test_borrow_with_no_profile_asks_for_a_login_and_writes_nothing(borrow, notebook):
+    browser = borrow
 
-    with pytest.raises(BrowserSessionNotReadyError):
+    with pytest.raises(BrowserSessionNotReadyError, match="No browser profile for 'journal"):
         async with notebook.journal.cdp():
             pass
 
-    row = await StoredBrowserSession.get_for_name(db_session(), notebook.journal.name)
-    assert row.status == BrowserSessionStatus.NEEDS_LOGIN.value
-    assert row.site == notebook.journal.site
+    assert not await list_profiles()
+    assert browser.commands == []
 
-    with pytest.raises(BrowserSessionNotReadyError):
+
+async def test_each_person_borrows_their_own_profile(borrow, notebook, person):
+    """Two people have a profile for one site. A borrow of each gets its own."""
+    browser = borrow
+    other = await Account.get_or_create(db_session(), "other@example.com")
+    await stored_profile(notebook.journal, b"other-state", account_id=other.id)
+    await stored_profile(notebook.journal, b"own-state")
+
+    async with notebook.journal.cdp():
+        pass
+
+    assert browser.files["/work/session/state.json"] == b"own-state"
+
+
+async def test_another_person_s_profile_lends_no_login(borrow, notebook):
+    browser = borrow
+    other = await Account.get_or_create(db_session(), "other@example.com")
+    await stored_profile(notebook.journal, account_id=other.id)
+
+    with pytest.raises(BrowserSessionNotReadyError, match="No browser profile for 'journal"):
         async with notebook.journal.cdp():
             pass
 
-    assert await StoredBrowserSession.list_all(db_session()) == [row]
+    assert browser.commands == []
+
+
+async def test_a_person_with_no_profile_borrows_the_shared_profile(borrow, notebook):
+    browser = borrow
+    await stored_profile(notebook.journal, b"shared-state", is_shared=True)
+
+    async with notebook.journal.cdp():
+        pass
+
+    assert browser.files["/work/session/state.json"] == b"shared-state"
+
+
+async def test_a_stale_own_profile_does_not_fall_back_to_the_shared_one(borrow, notebook):
+    browser = borrow
+    await stored_profile(notebook.journal, is_shared=True)
+    await (await stored_profile(notebook.journal)).mark_stale()
+
+    with pytest.raises(BrowserSessionNotReadyError, match="'journal.example' is stale"):
+        async with notebook.journal.cdp():
+            pass
+
+    assert browser.commands == []
+
+
+async def test_an_own_profile_with_no_login_yet_names_its_owner(borrow, person, notebook):
+    await BrowserProfile.create(
+        db_session(), account=person, site="journal.example", is_read_only=True
+    )
+
+    with pytest.raises(BrowserSessionNotReadyError, match="Nobody has signed in to the browser"):
+        async with notebook.journal.cdp():
+            pass
+
+
+async def test_a_deleted_profile_lends_no_login(borrow, notebook):
+    await (await stored_profile(notebook.journal)).delete()
+
+    with pytest.raises(BrowserSessionNotReadyError, match="No browser profile for 'journal"):
+        async with notebook.journal.cdp():
+            pass
+
+
+async def test_borrow_with_no_account_starts_no_browser(borrow, notebook):
+    browser = borrow
+    await stored_profile(notebook.journal)
+    current_account_id.set(None)
+
+    with pytest.raises(BrowserSessionNoAccountError):
+        async with notebook.journal.cdp():
+            pass
+
+    assert browser.commands == []
+
+
+async def test_lookup_serves_subdomains_and_the_longest_site_wins(person):
+    """A profile for a site serves its subdomains, never its parent."""
+    profile = await BrowserProfile.create(
+        db_session(), account=person, site="Journal.Example", is_read_only=True
+    )
+
+    for host, found in (
+        ("journal.example", profile),
+        ("www.journal.example", profile),
+        ("example", None),
+    ):
+        assert await BrowserProfile.lookup(db_session(), account_id=person.id, host=host) is found
+
+    deeper = await BrowserProfile.create(
+        db_session(), account=person, site="www.journal.example", is_read_only=True
+    )
+    assert (
+        await BrowserProfile.lookup(db_session(), account_id=person.id, host="www.journal.example")
+        is deeper
+    )
 
 
 async def test_launch_failure_raises_and_releases_the_lock(borrow, notebook):
     browser = borrow
-    await stored_session(notebook.archive)
+    await stored_profile(notebook.archive)
     browser.launch_exit = 1
 
     with pytest.raises(BrowserLaunchError, match="launch stderr"):
@@ -313,24 +444,22 @@ async def test_signed_out_borrow_stamps_the_session_and_stores_nothing(borrow, n
     """The app raises through the borrow when the site bounced the login:
     the door stamps which session bounced, and the dead state is never stored."""
     browser = borrow
-    await stored_session(notebook.archive, payload=b"live-state")
+    row = await stored_profile(notebook.archive, payload=b"live-state")
 
     with pytest.raises(BrowserSessionSignedOutError) as caught:
         async with notebook.archive.cdp():
             raise BrowserSessionSignedOutError("the site bounced the login")
 
-    assert caught.value.session_name == "notebook.archive"
+    assert caught.value.profile_id == row.id
     db_session().expunge_all()
-    assert (
-        await StoredBrowserSession.get_for_name(db_session(), notebook.archive.name)
-    ).payload.decrypt() == b"live-state"
+    assert (await db_session().get(BrowserProfile, row.id)).payload.decrypt() == b"live-state"
     assert ["/work/session/session-export"] not in browser.commands
     assert not await writer_locks()  # the writer lock released on the way out
 
 
 async def test_anonymous_borrow_needs_no_login(borrow, notebook):
-    """An anonymous borrow works with zero operator setup: the browser opens
-    on a blank profile, the row records the use, and nothing is stored."""
+    """An anonymous borrow works with no sign-in: the browser opens on a blank
+    profile, and Druks writes no row."""
     browser = borrow
 
     async with notebook.weather.cdp() as cdp_url:
@@ -347,10 +476,7 @@ async def test_anonymous_borrow_needs_no_login(borrow, notebook):
     }
     assert ["/work/session/session-export"] not in browser.commands
     assert not await writer_locks()  # no writer lock: nothing to serialize
-    row = await StoredBrowserSession.get_for_name(db_session(), notebook.weather.name)
-    assert row.status == BrowserSessionStatus.ANONYMOUS.value
-    assert row.last_used_at
-    assert not row.payload
+    assert not await list_profiles()
 
 
 def test_anonymous_with_persist_fails_at_class_definition():
@@ -358,22 +484,45 @@ def test_anonymous_with_persist_fails_at_class_definition():
         BrowserSession(site="archive.example", anonymous=True, persist=True)
 
 
-async def test_signed_out_in_an_anonymous_borrow_keeps_the_row_anonymous(borrow, notebook):
-    """The run still fails under the signed-out reason, but there is no login
-    to go stale: the subscriber leaves the row anonymous, never wanting a login."""
+async def test_signed_out_in_an_anonymous_borrow_marks_nothing(borrow, notebook):
+    """The run still fails under the signed-out reason, but there is no profile
+    to go stale: the error names none."""
     with pytest.raises(BrowserSessionSignedOutError) as caught:
         async with notebook.weather.cdp():
             raise BrowserSessionSignedOutError("the target bounced the borrow")
 
-    assert caught.value.session_name == "notebook.weather"
-    await signed_out_session_goes_stale(session_name="notebook.weather")
-    row = await StoredBrowserSession.get_for_name(db_session(), "notebook.weather")
-    assert row.status == BrowserSessionStatus.ANONYMOUS.value
+    assert caught.value.profile_id == ""
+    await signed_out_session_goes_stale(profile_id=caught.value.profile_id)
+
+
+async def test_signed_out_leaves_a_deleted_profile_as_it_is(borrow, notebook):
+    profile = await stored_profile(notebook.journal)
+    await profile.delete()
+
+    await signed_out_session_goes_stale(profile_id=profile.id)
+
+    assert profile.status == BrowserSessionStatus.READY.value
+
+
+async def test_signed_out_marks_only_the_profile_that_the_borrow_used(borrow, notebook):
+    """A run of a person with no profile bounces on the shared profile. That profile
+    goes stale; another person's private profile for the site does not."""
+    bystander = await Account.get_or_create(db_session(), "bystander@example.com")
+    shared = await stored_profile(notebook.journal, is_shared=True)
+    private = await stored_profile(notebook.journal, account_id=bystander.id)
+
+    with pytest.raises(BrowserSessionSignedOutError) as caught:
+        async with notebook.journal.cdp():
+            raise BrowserSessionSignedOutError("the site bounced the login")
+    await signed_out_session_goes_stale(profile_id=caught.value.profile_id)
+
+    assert shared.status == BrowserSessionStatus.STALE.value
+    assert private.status == BrowserSessionStatus.READY.value
 
 
 async def test_playwright_yields_the_logged_in_context(borrow, notebook, monkeypatch):
 
-    await stored_session(notebook.journal)
+    await stored_profile(notebook.journal)
     seen = {}
     logged_in_context = object()
 
@@ -405,7 +554,7 @@ async def test_playwright_yields_the_logged_in_context(borrow, notebook, monkeyp
 
 async def test_playwright_waits_for_a_late_default_context(borrow, notebook, monkeypatch):
 
-    await stored_session(notebook.journal)
+    await stored_profile(notebook.journal)
     logged_in_context = object()
 
     class Connection:
@@ -440,7 +589,7 @@ async def test_playwright_waits_for_a_late_default_context(borrow, notebook, mon
 
 async def test_playwright_cdp_attach_timeout_is_a_launch_error(borrow, notebook, monkeypatch):
 
-    await stored_session(notebook.journal)
+    await stored_profile(notebook.journal)
 
     class Chromium:
         async def connect_over_cdp(self, url):
@@ -464,7 +613,7 @@ async def test_playwright_cdp_attach_timeout_is_a_launch_error(borrow, notebook,
 
 async def test_playwright_without_the_dependency_names_the_fix(borrow, notebook, monkeypatch):
 
-    await stored_session(notebook.journal)
+    await stored_profile(notebook.journal)
     monkeypatch.setitem(sys.modules, "playwright", None)
     monkeypatch.setitem(sys.modules, "playwright.async_api", None)
 
@@ -496,7 +645,7 @@ def bridge_requests(monkeypatch):
 
 async def test_pinchtab_drives_one_tab_through_the_bridge(borrow, bridge_requests, notebook):
     browser = borrow
-    await stored_session(notebook.journal)
+    await stored_profile(notebook.journal)
 
     async with notebook.journal.pinchtab() as pinchtab:
         await pinchtab.navigate("https://journal.example/notes")
@@ -516,15 +665,13 @@ async def test_pinchtab_drives_one_tab_through_the_bridge(borrow, bridge_request
     token = re.search(r"DRUKS_BROWSER_CLIENT_TOKEN=(\S+)", launch_script).group(1)
     assert {request.headers["authorization"] for request in bridge_requests} == {f"Bearer {token}"}
     assert browser.forwarded_port == 9867
-    navigate, evaluate, text, snapshot, action = bridge_requests
-    assert json.loads(navigate.content) == {"url": "https://journal.example/notes", "tabId": ""}
+    _, navigate, evaluate, _, _, action = bridge_requests
+    assert json.loads(navigate.content) == {"url": "https://journal.example/notes"}
     assert json.loads(evaluate.content) == {
         "expression": "[...document.links].map((link) => link.href)",
         "awaitPromise": True,
-        "tabId": "tab-1",
     }
-    assert text.url.params["tabId"] == snapshot.url.params["tabId"] == "tab-1"
-    assert json.loads(action.content) == {"kind": "click", "tabId": "tab-1", "ref": "e1"}
+    assert json.loads(action.content) == {"kind": "click", "ref": "e1"}
     assert browser.listener.is_closed
     assert browser.is_released
 
@@ -535,7 +682,7 @@ async def test_a_refused_command_raises_with_the_bridge_reason(borrow, notebook,
 
     transport = httpx.MockTransport(refuse)
     monkeypatch.setattr(httpx, "AsyncClient", partial(httpx.AsyncClient, transport=transport))
-    await stored_session(notebook.journal)
+    await stored_profile(notebook.journal)
 
     async with notebook.journal.pinchtab() as pinchtab:
         with pytest.raises(BrowserCommandError, match="evaluate failed: .*ReferenceError"):
@@ -545,7 +692,7 @@ async def test_a_refused_command_raises_with_the_bridge_reason(borrow, notebook,
 async def test_failed_attachment_leaves_no_borrow(borrow, notebook):
     browser = borrow
     browser.launch_exit = 1
-    await stored_session(notebook.archive)
+    await stored_profile(notebook.archive)
 
     with pytest.raises(BrowserLaunchError, match="launch stderr"):
         async with notebook.archive.pinchtab():
@@ -558,7 +705,7 @@ async def test_failed_attachment_leaves_no_borrow(borrow, notebook):
 
 async def test_cancelled_pinchtab_borrow_releases_everything(borrow, bridge_requests, notebook):
     browser = borrow
-    await stored_session(notebook.archive)
+    await stored_profile(notebook.archive)
 
     with pytest.raises(asyncio.CancelledError):
         async with notebook.archive.pinchtab():

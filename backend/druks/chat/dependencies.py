@@ -26,9 +26,7 @@ async def current_conversation(
     if conversation_id:
         conversation = await Conversation.get_for_account(session, conversation_id, account)
         if not conversation:
-            raise HTTPException(
-                status_code=403, detail=f"Conversation {conversation_id} is not this account's."
-            )
+            raise HTTPException(status_code=404, detail="Conversation not found.")
     schedule_id = request.headers.get(SCHEDULE_HEADER)
     if schedule_id:
         schedule = await Schedule.get_for_account(session, schedule_id, account.id)
