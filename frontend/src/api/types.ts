@@ -791,6 +791,8 @@ export interface AgentUsage {
 
 export interface Agent extends Omit<AgentInput, 'picture'> {
   id: string
+  // The name of the agent in the file of a workflow. A rename keeps it.
+  slug: string
   picture: FileSummary | null
 }
 
@@ -801,6 +803,8 @@ export interface AgentListEntry extends Agent {
   billing: AgentBilling | null
   channelName: string | null
   number: string | null
+  // The kind of each workflow whose file names the agent.
+  workflows: string[]
 }
 
 export interface AgentSchedule {

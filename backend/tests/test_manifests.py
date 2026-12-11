@@ -447,6 +447,12 @@ def fields(manifest):
             "The instruction has neither 'prompt' nor 'skills'",
         ),
         (
+            "peer-tracker.yaml",
+            lambda manifest: manifest["workflows"][0].update(agent="Release manager"),
+            "workflows.0.agent",
+            "'Release manager' is not the slug of an agent",
+        ),
+        (
             "osv-scan-dependencies.yaml",
             lambda manifest: manifest["runs"].update(onRecordAdd=True),
             "runs",
@@ -1155,6 +1161,16 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
             "an app run on a sign-in, and a Workflow file belongs to no app. Take the event in "
             "a workflow of an App file, with no record and an input typed with 'gmail'.",
         ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: (
+                manifest["workflows"][0].update(agent="release-manager"),
+                manifest["instructions"][0].update(skills=["pricing-research"]),
+            ),
+            "workflows.0.steps.0.instruction",
+            "The workflow has the agent 'release-manager', and the instruction 'compare' has "
+            "'skills'. The agent brings the skills",
+        ),
     ],
 )
 def test_the_check_refuses_a_name_that_nothing_gives(tmp_path, name, change, key, reason):
@@ -1341,6 +1357,25 @@ inputs:
 access: [gmail.read]
 run: "true"
 """
+
+
+def test_the_check_refuses_skills_on_a_step_file_that_a_workflow_with_an_agent_uses(tmp_path):
+    paths = write_installation(
+        tmp_path,
+        "peer-tracker.yaml",
+        lambda manifest: manifest["workflows"][0].update(agent="release-manager"),
+    )
+    write_manifest(
+        tmp_path, "wrangler-deploy-repo.yaml", lambda manifest: manifest.update(skills=["deploys"])
+    )
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests(paths)
+
+    assert str(refused.value).startswith(
+        f"{tmp_path / 'peer-tracker.yaml'}: workflows.0.steps.3.uses: The workflow has the "
+        "agent 'release-manager', and the Step file 'wrangler-deploy-repo' has 'skills'."
+    )
 
 
 def test_the_check_refuses_a_step_file_whose_sign_in_is_no_key_of_the_row(tmp_path):
@@ -1827,6 +1862,10 @@ def follow_skills_with_no_prompt(manifest):
     manifest["instructions"][0] = {"name": "compare", "skills": ["pricing-research"]}
 
 
+def name_an_agent_that_the_check_does_not_look_for(manifest):
+    manifest["workflows"][0]["agent"] = "release-manager"
+
+
 def read_a_loop_value_in_a_prompt(manifest):
     manifest["instructions"][0]["prompt"] = (
         "{% for word in workflow.brief.split() %}{{ word.upper() }}{% endfor %}{{ workspace.path }}"
@@ -1856,6 +1895,7 @@ def check_each_inbox_at_nine(manifest):
     "change",
     [
         follow_skills_with_no_prompt,
+        name_an_agent_that_the_check_does_not_look_for,
         read_a_loop_value_in_a_prompt,
         choose_the_stage_of_a_peer,
         give_an_instruction_an_output_of_rows,

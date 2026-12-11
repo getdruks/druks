@@ -59,6 +59,7 @@ class AgentResponse(Schema):
 
     id: str
     name: str
+    slug: str
     description: str
     instructions: str
     skills: list[str]
@@ -96,6 +97,9 @@ class AgentListResponse(AgentResponse):
     billing: AgentBillingResponse | None
     channel_name: str | None
     number: str | None
+    # The kind of each workflow whose file names the agent, among those that the reader
+    # can use.
+    workflows: list[str]
 
 
 class AgentConversationResponse(Schema):

@@ -1,6 +1,8 @@
 """How a run of a workflow of a manifest file goes through its steps. The first checkpoint
 of a run, ``<kind>.run.values``, reads the values that each step reads as ``workflow``,
-so a replay reads the same values. A run with a repository then reads the commit that it
+so a replay reads the same values. A run of a workflow with an ``agent`` then finds that
+saved agent in ``<kind>.run.agent``, so a replay and a retry keep the agent. A run with a
+repository then reads the commit that it
 works at in ``<kind>.run.repository``, as ``pin_repository`` says. A step is two
 checkpoints of the run: ``<kind>.step.<name>``, which fills its values and runs its
 script, and ``<kind>.step.<name>.write``, which saves the answer. So a replay does not
@@ -43,6 +45,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import druks.workflows
 from druks import models, registry, ui
 from druks.accounts.models import Account
+from druks.agents.models import Agent
 from druks.apps import App
 from druks.durable import FatalError, Run, RunState
 from druks.durable.engine import bound_session, step_session
@@ -162,6 +165,11 @@ def declare_steps(
     key of its row. The checkpoint writes such an input that the start gave to the
     field, when the row holds another value, and the body then records a feed line with
     the names of those fields.
+
+    A workflow with an ``agent`` then finds the saved agent with that slug, in one
+    checkpoint, before a box starts. Each step that an agent answers runs as that agent:
+    an ``instruction`` step, and a ``uses`` step on a Step file with a ``prompt``. The
+    run fails there when no agent has the slug, or when the agent is private.
 
     The body then goes through the steps from the top. It calls the instruction of an
     ``instruction`` step itself, between the two ``@step`` methods of that step, because
@@ -310,6 +318,26 @@ def declare_steps(
             repo = values[repository_input.name]
         return await get_pin(repo)
 
+    async def find_agent(self: Workflow) -> str:
+        """The id of the saved agent that the workflow names. A private agent works only
+        for its owner, and a schedule or an event starts a workflow for the default
+        account."""
+        failure = f"The workflow '{self.kind}' names the agent '{workflow.agent}', and"
+        async with step_session() as session:
+            agent = await Agent.get_for_slug(session, workflow.agent)
+        if not agent:
+            raise FatalError(
+                f"{failure} no agent has that slug. Give 'agent' the slug of an agent, "
+                "which its page in Agents shows, then start the workflow again."
+            )
+        if agent.is_private:
+            raise FatalError(
+                f"{failure} that agent is private. A workflow runs only as an agent for "
+                "Everyone. Make the agent public, or name another agent, then start the "
+                "workflow again."
+            )
+        return agent.id
+
     async def save_version(self: Workflow, value: str, version: str) -> None:
         """Save ``value`` and its ``version`` on the row as what this workflow last
         finished on, which the next tick compares, as ``list_tick_starts`` says."""
@@ -337,6 +365,8 @@ def declare_steps(
     # that a run has before it, by the name of the step.
     trials = {}
     known = constants.FACTS | {entry.name for entry in workflow.inputs}
+    if workflow.agent:
+        attributes["run.agent"] = step(find_agent)
     if repository_field or repository_input:
         attributes["run.repository"] = step(pin_repository, retries=4)
     if workflow.runs.skip_unchanged:
@@ -383,6 +413,10 @@ def declare_steps(
         if read["written"]:
             await self.announce("fields.written", summary=f"inputs: {', '.join(read['written'])}")
         await start_from_run(self, read["starts"])
+        # Each agent step of the run reads the agent, on each replay too.
+        self.agent_id = None
+        if workflow.agent:
+            self.agent_id = await getattr(self, "run.agent")()
         pin = None
         if repository_field or repository_input:
             try:
@@ -986,6 +1020,7 @@ def declare_step(
             # The body calls the agent between two steps, because a call inside a
             # ``@step`` does not wait for quota.
             agent_answer = await get_agent(self)(
+                agent_id=self.agent_id,
                 step=workflow_step.name,
                 secrets=await get_box_secrets(holder, get_held(given, acting)),
                 **given,

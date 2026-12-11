@@ -125,17 +125,22 @@ class Account(Model, Uuid7Pk, ordering=("created_at", "id")):
         """Every installed app that this account can use."""
         return [app for app in iter_apps() if await self.can_use_app(app)]
 
-    async def list_workflow_names(self) -> list[str]:
-        """The names of the workflows of every installed app that this account can use,
-        and of every Workflow file, such as ``software_factory.build``."""
+    async def list_usable_workflows(self) -> list["type[Workflow]"]:
+        """The workflows of every installed app that this account can use, and of every
+        Workflow file."""
         return [
             *(
-                workflow.kind
+                workflow
                 for app in await self.list_usable_apps()
                 for workflow in app.workflows.all()
             ),
-            *(workflow.kind for workflow in workflow_registry.all()),
+            *workflow_registry.all(),
         ]
+
+    async def list_workflow_names(self) -> list[str]:
+        """The name of each workflow that this account can use, such as
+        ``software_factory.build``."""
+        return [workflow.kind for workflow in await self.list_usable_workflows()]
 
     @classmethod
     async def get_default(cls, session: AsyncSession) -> "Account | None":

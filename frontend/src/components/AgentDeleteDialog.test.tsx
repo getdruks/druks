@@ -8,7 +8,7 @@ import { AgentDeleteDialog } from './AgentDeleteDialog'
 
 const owner: Account = { id: 'owner', username: 'Sam Lee', role: 'member', isDefault: false }
 const coworker: Account = { ...owner, id: 'other', username: 'Ana Ruiz' }
-const agent: Agent = { id: 'review', name: 'Security engineer', description: '', instructions: '', skills: [], services: ['github'], harness: 'claude', model: 'anthropic/opus', isPrivate: false, ownerId: owner.id, picture: null, channelId: 'C1', numberId: null }
+const agent: Agent = { id: 'review', name: 'Security engineer', slug: 'security-engineer', description: '', instructions: '', skills: [], services: ['github'], harness: 'claude', model: 'anthropic/opus', isPrivate: false, ownerId: owner.id, picture: null, channelId: 'C1', numberId: null }
 const usage = {
   runs: { running: 1, waiting: 1, waitingForYou: 0 },
   conversations: Array.from({ length: 18 }, () => ({ account: coworker })),

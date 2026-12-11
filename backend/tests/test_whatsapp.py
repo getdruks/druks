@@ -1371,6 +1371,7 @@ async def test_the_numbers_agent_answers_each_person_until_it_is_unbound(
     monkeypatch.setattr(bot_service.DBOS, "enqueue_workflow_async", AsyncMock())
     agent = Agent(
         name="Support",
+        slug="support",
         description="",
         instructions="Answer in Spanish.",
         skills=[],

@@ -22,6 +22,7 @@ async def test_list_supplies_weekly_facts_without_private_conversation_data(
     excluded = await Account.get_or_create(druks_db, "excluded@example.com")
     agent = Agent(
         name="Security engineer",
+        slug="security-engineer",
         description="Reviews code",
         instructions="Read the diff.",
         skills=[],
@@ -34,6 +35,7 @@ async def test_list_supplies_weekly_facts_without_private_conversation_data(
     )
     quiet = Agent(
         name="Quiet",
+        slug="quiet",
         description="No asks",
         instructions="Wait.",
         skills=[],
@@ -134,6 +136,7 @@ async def test_list_keeps_agents_when_slack_and_billing_are_unavailable(
     member = await Account.get_or_create(druks_db, "member@example.com")
     agent = Agent(
         name="Reviewer",
+        slug="reviewer",
         description="Reviews code",
         instructions="Read.",
         skills=[],
@@ -146,6 +149,7 @@ async def test_list_keeps_agents_when_slack_and_billing_are_unavailable(
     )
     private = Agent(
         name="Private reviewer",
+        slug="private-reviewer",
         description="Reviews code",
         instructions="Read.",
         skills=[],

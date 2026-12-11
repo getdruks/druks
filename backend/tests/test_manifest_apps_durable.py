@@ -33,6 +33,7 @@ from druks.accounts.context import current_account_id
 from druks.accounts.dependencies import current_account
 from druks.accounts.enums import Role
 from druks.accounts.models import Account, PersonalAccessToken
+from druks.agents.models import Agent
 from druks.api import runs as runs_api
 from druks.api.dashboard import list_current_schedules
 from druks.apps import loader
@@ -391,6 +392,34 @@ outputs:
   - name: peer
 steps:
   - {name: pick, instruction: suggest}
+"""
+AGENT_WORKFLOW_FILE = """
+apiVersion: druks/v1
+kind: Workflow
+name: scout-a-peer
+agent: peer-scout
+runs:
+  onDemand: true
+inputs:
+  - {name: topic, type: text}
+instructions:
+  - name: suggest
+    prompt: "Name a peer for {{ workflow.topic }}."
+    outputs:
+      - {name: peer, type: text}
+steps:
+  - {name: pick, instruction: suggest}
+  - {name: describe, uses: describe-a-peer}
+"""
+AGENT_STEP_FILE = """
+apiVersion: druks/v1
+kind: Step
+name: describe-a-peer
+inputs:
+  - {name: peer, type: text}
+outputs:
+  - {name: summary, type: text}
+prompt: "Describe {{ workflow.peer }}."
 """
 MAIL_APP_FILE = """
 apiVersion: druks/v1
@@ -1070,6 +1099,8 @@ async def runtime(tmp_path_factory):
     (data_dir / "manifests" / "run-peers.yaml").write_text(APP_FILE)
     (data_dir / "manifests" / "count-open-peers.yaml").write_text(WORKFLOW_FILE)
     (data_dir / "manifests" / "name-a-peer.yaml").write_text(INSTRUCTION_WORKFLOW_FILE)
+    (data_dir / "manifests" / "scout-a-peer.yaml").write_text(AGENT_WORKFLOW_FILE)
+    (data_dir / "manifests" / "describe-a-peer.yaml").write_text(AGENT_STEP_FILE)
     (data_dir / "manifests" / "check-a-peer.yaml").write_text(STEP_FILE)
     (data_dir / "manifests" / "sum-up-a-peer.yaml").write_text(PROMPT_STEP_FILE)
     (data_dir / "manifests" / "check-any-peer.yaml").write_text(USES_WORKFLOW_FILE)
@@ -2134,6 +2165,82 @@ async def test_an_instruction_of_a_file_that_lists_no_skill_gets_none(runtime, b
     await wait_for_the_end(runtime.engine, run_id)
     _, manifest = box.run_agent.await_args.args
     assert manifest.skills == ()
+
+
+@pytest.fixture
+async def scout(runtime):
+    """The saved agent that the Workflow file ``scout-a-peer`` names, for one test."""
+    async with get_session(runtime.engine) as session:
+        agent = Agent(
+            name="Peer scout",
+            slug="peer-scout",
+            description="Scouts peers.",
+            instructions="Name only public repositories.",
+            skills=["beta"],
+            harness="claude",
+            model="anthropic/claude-opus-4-7",
+            owner_id=await session.scalar(select(Account.id).where(Account.is_default)),
+            is_private=False,
+        )
+        session.add(agent)
+        await session.commit()
+    yield agent
+    async with get_session(runtime.engine) as session:
+        await session.execute(delete(Agent).where(Agent.id == agent.id))
+        await session.commit()
+
+
+async def test_each_agent_step_of_a_workflow_with_an_agent_runs_as_that_agent(runtime, box, scout):
+    box.run_agent = AsyncMock(
+        side_effect=[
+            make_agent_result({"peer": "getdruks/druks"}, agent="scout-a-peer.suggest"),
+            make_agent_result({"summary": "A peer."}, agent="describe-a-peer"),
+        ]
+    )
+
+    run_id = await get_workflow("scout-a-peer").start({"topic": "agents"}, subject=None)
+
+    run = await wait_for_the_end(runtime.engine, run_id)
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    steps = await get_dbos_client().list_workflow_steps_async(run_id)
+    assert {step["function_name"]: step["output"] for step in steps}[
+        "scout-a-peer.run.agent"
+    ] == scout.id
+    # The instruction of the file, then the prompt of the Step file.
+    assert [call.kwargs["prompt"] for call in box.run_agent.await_args_list] == [
+        f"{scout.prompt}\n\nName a peer for agents.",
+        f"{scout.prompt}\n\nDescribe getdruks/druks.",
+    ]
+    assert [tuple(call.args[1].skills) for call in box.run_agent.await_args_list] == [
+        ("beta",),
+        ("beta",),
+    ]
+
+
+async def test_a_workflow_whose_agent_no_live_agent_has_fails_before_a_box(runtime, box):
+    run_id = await get_workflow("scout-a-peer").start({"topic": "agents"}, subject=None)
+
+    run = await wait_for_the_end(runtime.engine, run_id)
+    assert run.state == RunState.FAILED
+    assert run.failure.startswith(
+        "The workflow 'scout-a-peer' names the agent 'peer-scout', and no agent has that slug."
+    )
+    assert box.log == []
+
+
+async def test_a_workflow_whose_agent_is_private_fails_before_a_box(runtime, box, scout):
+    async with get_session(runtime.engine) as session:
+        await session.execute(update(Agent).where(Agent.id == scout.id).values(is_private=True))
+        await session.commit()
+
+    run_id = await get_workflow("scout-a-peer").start({"topic": "agents"}, subject=None)
+
+    run = await wait_for_the_end(runtime.engine, run_id)
+    assert run.state == RunState.FAILED
+    assert run.failure.startswith(
+        "The workflow 'scout-a-peer' names the agent 'peer-scout', and that agent is private."
+    )
+    assert box.log == []
 
 
 async def test_a_listed_skill_that_is_disabled_or_not_added_fails_the_step_before_a_box(

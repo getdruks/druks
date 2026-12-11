@@ -272,6 +272,10 @@ An agent can answer a conversation instead of the Bot. Select **New agent** on
 the **Agents** page. New agent and Edit use the same editor. Give it a name,
 a picture, a description, markdown instructions, skills, and services. The agent reads its
 name and its description before its instructions, in every chat and every task.
+Druks makes the slug of the agent from its name when you create it: `Release manager`
+gets `release-manager`. The file of a workflow names the agent by its slug, as
+[A workflow that a saved agent does](manifest-files.md#a-workflow-that-a-saved-agent-does)
+says. A rename keeps the slug. Druks refuses a name whose slug another agent has.
 **Services** lists the services and MCP servers that the agent reaches. The agent
 reaches no other. A new agent lists none. Each row shows your own sign-in at that
 service.
@@ -346,7 +350,7 @@ The agent, its conversations, and its schedules keep their rows and links with a
 into a deleted conversation. Runs stay in Activity. Their reports start no chat turn.
 Druks refuses new messages and run retries for a deleted conversation. An open Chat
 page shows that the agent was deleted. Its messages and files are no longer available.
-The Slack channel, the WhatsApp number, and the agent name become free. There is
+The Slack channel, the WhatsApp number, the agent name, and its slug become free. There is
 no restore or hard delete.
 
 **Duplicate**, on the list and the agent page, opens New agent with `Copy of` before
@@ -421,9 +425,10 @@ A scheduled run keeps the schedule's id after the schedule stops. **Show more**
 loads older runs on this page.
 
 The page also shows [schedules](#schedules), folded agent instructions, a Slack
-handle to copy, and Setup with the model, who pays, the skills, the services, and the
-owner. Each service shows your own sign-in there, or where you connect it. **Show all**
-opens the full instructions. A failed run or schedule read leaves the rest
+handle to copy, and Setup with the model, who pays, the skills, the services, the slug,
+the workflows, and the owner. Each service shows your own sign-in there, or where you
+connect it. **Workflows** lists each workflow that you can use whose file names the
+slug. **Show all** opens the full instructions. A failed run or schedule read leaves the rest
 of the page available and offers a retry. A failed refresh of the agent keeps
 the page and offers a retry. The page closes when the agent no longer exists.
 

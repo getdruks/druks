@@ -72,6 +72,52 @@ async def test_agent_names_are_unique_in_any_case(tmp_path: Path, druks_db):
     assert renamed.status_code == 422
 
 
+async def test_an_agent_gets_its_slug_from_its_name_and_a_rename_keeps_it(tmp_path: Path, druks_db):
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    headers = {IDENTITY_HEADER: admin.username}
+
+    with header_client(tmp_path) as client:
+        created = client.post(
+            "/api/agents", json={**AGENT, "name": " Release  Manager (v2)!"}, headers=headers
+        )
+        renamed = client.put(
+            f"/api/agents/{created.json()['id']}",
+            json={
+                **AGENT,
+                "name": "Shipper",
+                "ownerId": admin.id,
+                "channelId": None,
+                "numberId": None,
+                "picture": None,
+            },
+            headers=headers,
+        )
+
+    assert created.json()["slug"] == "release-manager-v2"
+    assert (renamed.json()["name"], renamed.json()["slug"]) == ("Shipper", "release-manager-v2")
+
+
+async def test_a_slug_is_unique_among_the_live_agents(tmp_path: Path, druks_db):
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    headers = {IDENTITY_HEADER: admin.username}
+    release_manager = {**AGENT, "name": "Release-Manager"}
+
+    with header_client(tmp_path) as client:
+        first = client.post(
+            "/api/agents", json={**AGENT, "name": "Release manager"}, headers=headers
+        )
+        taken = client.post("/api/agents", json=release_manager, headers=headers)
+        client.delete(f"/api/agents/{first.json()['id']}", headers=headers)
+        freed = client.post("/api/agents", json=release_manager, headers=headers)
+
+    assert taken.status_code == 422
+    assert taken.json()["detail"] == (
+        "The name 'Release-Manager' gives the slug 'release-manager', and another agent has "
+        "that slug. Give the agent another name."
+    )
+    assert freed.status_code == 201
+
+
 async def test_another_member_cannot_see_or_change_a_private_agent(tmp_path: Path, druks_db):
     admin = await Account.get_or_create(druks_db, "admin@example.com")
     owner = await Account.get_or_create(druks_db, "owner@example.com")

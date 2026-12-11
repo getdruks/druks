@@ -233,6 +233,8 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
             })}</ul>
             <small>When you ask it, it acts with your sign-in at these services, and at no other.</small>
           </>}</dd></div>
+          <div className="druks-description-list__item"><dt>Slug</dt><dd><code>{agent.slug}</code><small>The file of a workflow names this agent with <code>agent: {agent.slug}</code>.</small></dd></div>
+          <div className="druks-description-list__item"><dt>Workflows</dt><dd><span className="agents-chips">{agent.workflows.map((kind) => <span className="druks-badge druks-badge--tinted" key={kind}><code>{kind}</code></span>)}</span>{agent.workflows.length === 0 && 'No workflows'}</dd></div>
           <div className="druks-description-list__item"><dt>Owner</dt><dd><span className="agents-person"><span className="druks-avatar druks-avatar--small" aria-hidden="true">{initials(agent.owner.username)}</span><span>{agent.owner.username}{agent.ownerId === account.id && ' (you)'}</span></span></dd></div>
         </dl>
         {!canEdit && <p className="agents-about-note">Only {agent.owner.username} and the admins can change it. Duplicate it to make your own version.</p>}
