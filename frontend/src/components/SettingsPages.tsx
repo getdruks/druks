@@ -415,6 +415,8 @@ export function SettingsPages({
           const saved = await api.updateSettings(body)
           queryClient.setQueryData(['settings'], saved)
           await queryClient.invalidateQueries({ queryKey: ['appSettings'] })
+          // A new machine can name another provider, which has its own template.
+          void queryClient.invalidateQueries({ queryKey: ['sandboxTemplates'] })
         } else {
           const owner = apps.find((entry) => page === `apps/${entry.name}`)!
           const edits = appEdits[owner.name]!

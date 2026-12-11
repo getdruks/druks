@@ -1,4 +1,5 @@
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -7,10 +8,13 @@ from druks.accounts.enums import Role
 from druks.accounts.models import Account
 from druks.contrib.software_factory.app import SoftwareFactory
 from druks.db import db_session
+from druks.harnesses.exceptions import HarnessSandboxProvisioningError
+from druks.sandbox.exceptions import TemplateNotFound
 from druks.teams.models import Team
 from druks.testing import configure_app_for_test, make_settings
+from druks.user_settings import routes
 from druks.user_settings.models import SettingsOverride
-from druks.workflows import Instruction
+from druks.workflows import Instruction, Workflow
 from druks_field_notes.app import FieldNotes
 from druks_field_notes.workflows import Summarize
 from fastapi.testclient import TestClient
@@ -113,6 +117,94 @@ def test_a_pinned_box_shows_its_machine_as_managed(tmp_path: Path, box, field, o
 def test_settings_list_no_machines_when_none_are_declared(tmp_path: Path):
     with settings_client(tmp_path) as client:
         assert client.get("/api/settings").json()["machines"] == []
+
+
+REMOTE_MACHINES = {**MACHINES, "machines": {**MACHINES["machines"], "remote": {"provider": "e2b"}}}
+TOOLCHAIN = "druks.workflows:toolchain"
+FIELD_NOTES = "druks_field_notes.workflows:sandboxes/setup.sh"
+CHAT = "druks.chat.bridge:sandboxes/chat.sh"
+
+
+def make_template(status: str, *, provider: str = "exe", last_error: str = "") -> SimpleNamespace:
+    return SimpleNamespace(status=status, provider=provider, last_error=last_error)
+
+
+def test_settings_show_the_template_of_each_box_sandbox_on_its_machines_provider(
+    tmp_path: Path, monkeypatch
+):
+    async def get_template(*, provider, base_image, setup_script_hash):
+        if setup_script_hash == Workflow.sandbox.setup_script_hash:
+            return make_template("failed", last_error="apt-get exited 100")
+        if setup_script_hash == Summarize.sandbox.setup_script_hash:
+            return make_template("available", provider=provider)
+        raise TemplateNotFound(setup_script_hash)
+
+    monkeypatch.setattr(routes, "sandbox_client", SimpleNamespace(get_template=get_template))
+    settings = make_settings(tmp_path, sandbox=REMOTE_MACHINES)
+    with TestClient(configure_app_for_test(settings=settings)) as client:
+        client.patch("/api/settings", json={"chatMachine": "remote"})
+        templates = client.get("/api/settings/templates").json()
+
+    by_label = {template.pop("label"): template for template in templates}
+    assert by_label[TOOLCHAIN] == {
+        "box": "agent",
+        "provider": "exe",
+        "status": "failed",
+        "error": "apt-get exited 100",
+    }
+    assert by_label[FIELD_NOTES] == {
+        "box": "agent",
+        "provider": "exe",
+        "status": "available",
+        "error": "",
+    }
+    assert by_label[CHAT] == {"box": "chat", "provider": "e2b", "status": "missing", "error": ""}
+    assert not any("browser" in label for label in by_label)
+
+
+def test_building_a_template_starts_the_build_without_waiting(tmp_path: Path, monkeypatch):
+    create_template = AsyncMock(return_value=make_template("building", provider="e2b"))
+    # The build does not wait, so it never reads the template again.
+    get_template = AsyncMock(side_effect=AssertionError("the build waited"))
+    monkeypatch.setattr(
+        "druks.sandbox.templates.sandbox_client",
+        SimpleNamespace(create_template=create_template, get_template=get_template),
+    )
+    settings = make_settings(tmp_path, sandbox=REMOTE_MACHINES)
+    with TestClient(configure_app_for_test(settings=settings)) as client:
+        client.patch("/api/settings", json={"agentMachine": "remote"})
+        built = client.post("/api/settings/templates", json={"label": FIELD_NOTES})
+        unknown = client.post("/api/settings/templates", json={"label": "acme:setup.sh"})
+
+    assert built.json() == {
+        "box": "agent",
+        "label": FIELD_NOTES,
+        "provider": "e2b",
+        "status": "building",
+        "error": "",
+    }
+    create_template.assert_awaited_once_with(
+        setup_script=Summarize.sandbox.read_setup_script().decode(),
+        provider="e2b",
+        base_image=None,
+        label=FIELD_NOTES,
+    )
+    assert unknown.status_code == 404
+
+
+def test_templates_answer_503_while_drukbox_does_not_answer(tmp_path: Path, monkeypatch):
+    unreachable = AsyncMock(side_effect=HarnessSandboxProvisioningError("connection refused"))
+    client_stub = SimpleNamespace(get_template=unreachable, create_template=unreachable)
+    monkeypatch.setattr(routes, "sandbox_client", client_stub)
+    monkeypatch.setattr("druks.sandbox.templates.sandbox_client", client_stub)
+    settings = make_settings(tmp_path, sandbox=MACHINES)
+    with TestClient(configure_app_for_test(settings=settings)) as client:
+        read = client.get("/api/settings/templates")
+        built = client.post("/api/settings/templates", json={"label": CHAT})
+
+    for response in (read, built):
+        assert response.status_code == 503
+        assert response.json()["detail"] == "Drukbox did not answer. Try again later."
 
 
 def test_patch_settings_judges_the_default_triple_together(tmp_path: Path):
