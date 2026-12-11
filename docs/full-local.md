@@ -11,6 +11,7 @@ browser -> Druks :8001 -> Drukbox :8780 -> Docker sandbox containers
                          \
                           -> SSH from Druks to each container
 sandbox container -> secrets proxy 172.17.0.1:8880 -> secrets exchange 127.0.0.1:8781
+sandbox container -> https://druks.internal/mcp via the secrets proxy -> Druks 127.0.0.1:8001/mcp
 ```
 
 Compose runs Druks, Postgres, Redis, Drukbox, the secrets exchange, and the
@@ -59,6 +60,10 @@ The local shape needs no authored values, so the first run goes all the way:
   sandbox containers reach it.
 - It uses `COMPOSE_FILE=compose.yaml:compose.override.yaml` and
   `COMPOSE_PROFILES=proxy`, without Caddy.
+- A sandbox container cannot dial Druks on `127.0.0.1:8001`. It reaches
+  `/mcp` at `https://druks.internal/mcp`. The secrets proxy answers
+  `druks.internal` and forwards only `/mcp` to Druks. See
+  [`urls.mcp_url`](configuration.md#public-urls-and-access-control).
 
 Drukbox controls sandboxes through the mounted `/var/run/docker.sock`. The
 installer records the group ID of the socket in `.env`. This value gives the
@@ -128,7 +133,9 @@ To prove the full sandbox path rather than only Drukbox's control-plane health:
 docker compose exec web druks doctor --sandbox
 ```
 
-This creates and deletes a real sandbox container.
+This creates and deletes a real sandbox container. The `sandbox_mcp` check
+calls `/mcp` from inside it, through the secrets proxy. It fails when the
+container cannot reach `/mcp`, so that its agents would run without Druks tools.
 
 ## 4. Connect a browser profile
 

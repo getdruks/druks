@@ -3,6 +3,7 @@ import importlib
 import inspect
 import os
 import pkgutil
+import shlex
 import socket
 import time
 from contextlib import asynccontextmanager
@@ -14,7 +15,7 @@ from urllib.parse import urlparse
 
 import httpx
 from dbos._dbos import _get_or_create_dbos_registry
-from drukbox_sdk import SandboxAPI
+from drukbox_sdk import SandboxAPI, Secret
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
@@ -25,6 +26,8 @@ from .chat.channels.base import Channel
 from .database import create_async_engine_from_url, create_engine_from_url, session_scope
 from .harnesses.providers import get_providers
 from .harnesses.registry import get_harnesses
+from .mcp.constants import BEARER_HEADER, BEARER_PREFIX
+from .mcp.inbound import get_druks_mcp_server
 from .registry import (
     _ROLES,
     autodiscover,
@@ -47,6 +50,8 @@ from .skills.models import Skill
 from .user_settings.reads import list_live_choices
 from .webhooks.base import Webhook
 from .workflows import Workflow, _Task
+
+_MCP_PROBE_VARIABLE = "DRUKS_DOCTOR_KEY"
 
 
 @dataclass(frozen=True)
@@ -344,8 +349,8 @@ async def check_drukbox(settings: Settings) -> CheckResult:
 
 
 async def check_sandbox_e2e(settings: Settings) -> CheckResult | list[CheckResult]:
-    """Provision a real VM, dial it twice, and look for each harness CLI. Costs
-    a VM-minute: opt-in with ``--sandbox``."""
+    """Provision a real VM, dial it twice, look for each harness CLI, and call
+    Druks' /mcp from it. Costs a VM-minute: opt-in with ``--sandbox``."""
     if not settings.sandbox.service_url:
         return CheckResult(name="sandbox_e2e", ok=True, detail="not configured")
     try:
@@ -405,8 +410,18 @@ async def check_declared_sandboxes(settings: Settings) -> CheckResult | list[Che
 async def _sandbox_e2e() -> list[CheckResult]:
     start = time.monotonic()
     binary_results: list[CheckResult] = []
+    mcp_url = get_druks_mcp_server(allowed_tools=()).url
+    # The box holds this key the way it holds a chat's key, as a placeholder that the
+    # proxy swaps on the way to /mcp.
+    probe_key = Secret(
+        "doctor",
+        host=urlparse(mcp_url).hostname,
+        auth_variable=_MCP_PROBE_VARIABLE,
+        auth_header=BEARER_HEADER,
+        auth_prefix=BEARER_PREFIX,
+    )
     # Once acquire yields, we own the release.
-    async with sandbox_client.acquire() as sandbox:
+    async with sandbox_client.acquire(secrets={"druks_doctor": probe_key}) as sandbox:
         host_id = sandbox.id
         try:
             await _doctor_exec(sandbox)
@@ -427,6 +442,24 @@ async def _sandbox_e2e() -> list[CheckResult]:
                         detail=binary_detail,
                     )
                 )
+            # /mcp refuses the probe's key with 401. Any other answer, or none, means that a
+            # box cannot reach /mcp, and an agent there runs without Druks tools.
+            mcp_answer = await sandbox.exec(
+                [
+                    "sh",
+                    "-c",
+                    'curl -sS -o /dev/null -w "%{http_code}" -X POST '
+                    f'-H "{BEARER_HEADER}: {BEARER_PREFIX}${_MCP_PROBE_VARIABLE}" '
+                    f"{shlex.quote(mcp_url)}",
+                ],
+                timeout=30.0,
+            )
+            status = mcp_answer.stdout.strip()
+            if status == "401":
+                mcp_detail = f"{mcp_url} answered the box"
+            else:
+                reason = mcp_answer.stderr.strip() or f"answered {status}"
+                mcp_detail = f"{mcp_url} from the box: {reason}"
             reattach_start = time.monotonic()
             async with sandbox_client.attach(host_id=host_id) as reattached:
                 await _doctor_exec(reattached)
@@ -443,6 +476,7 @@ async def _sandbox_e2e() -> list[CheckResult]:
             ),
         ),
         *binary_results,
+        CheckResult(name="sandbox_mcp", ok=status == "401", detail=mcp_detail),
     ]
 
 

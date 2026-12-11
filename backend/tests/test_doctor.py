@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from conftest import connect_service
+from drukbox_sdk import Secret
 from druks import doctor
 from druks.apps import App
 from druks.chat.bridge import Bridge
@@ -14,6 +15,7 @@ from druks.db import db_session
 from druks.sandbox import templates
 from druks.sandbox.exceptions import TemplateNotFound
 from druks.secrets.models import VaultSecret
+from druks.settings import get_settings
 from druks.testing import make_settings
 
 
@@ -501,13 +503,28 @@ def test_print_results_fails_on_a_genuine_fault_alongside_pending(capsys) -> Non
     assert "1 pending" in captured.out
 
 
+MCP_CALL = [
+    "sh",
+    "-c",
+    'curl -sS -o /dev/null -w "%{http_code}" -X POST '
+    '-H "Authorization: Bearer $DRUKS_DOCTOR_KEY" https://druks.internal/mcp',
+]
+
+
 def _fake_sandbox_client(
     monkeypatch: pytest.MonkeyPatch,
     *,
     reattach_fails: bool = False,
     missing_command: str | None = None,
+    mcp_answer: SimpleNamespace | None = None,
 ) -> list[object]:
-    """Async-context-manager stubs mirroring acquire/attach/release."""
+    """Async-context-manager stubs mirroring acquire/attach/release. The box's
+    /mcp answers 401 unless ``mcp_answer`` says otherwise."""
+    settings = get_settings()
+    sandbox = settings.sandbox.model_copy(update={"proxy_url": "http://172.17.0.1:8880"})
+    monkeypatch.setattr(
+        "druks.settings._settings", settings.model_copy(update={"sandbox": sandbox})
+    )
 
     class _FakeSandbox:
         id = "host-doc"
@@ -517,6 +534,8 @@ def _fake_sandbox_client(
 
         async def exec(self, argv: list[str], timeout: float) -> SimpleNamespace:
             calls.append((self.connection, argv, timeout))
+            if argv == MCP_CALL:
+                return mcp_answer or SimpleNamespace(returncode=0, stdout="401", stderr="")
             command_missing = missing_command is not None and argv == [
                 "sh",
                 "-c",
@@ -532,8 +551,8 @@ def _fake_sandbox_client(
 
     class _FakeClient:
         @asynccontextmanager
-        async def acquire(self):
-            calls.append("acquire")
+        async def acquire(self, *, secrets):
+            calls.append(("acquire", secrets))
             yield _FakeSandbox("acquire")
 
         @asynccontextmanager
@@ -573,15 +592,26 @@ async def test_sandbox_e2e_exercises_dial_and_reattach(
         "sandbox_binary:codex",
         "sandbox_binary:opencode",
         "sandbox_binary:pi",
+        "sandbox_mcp",
     ]
     assert all(result.ok for result in results)
+    # The box holds the probe's key as a placeholder for the /mcp host, as it holds
+    # a chat's key.
+    probe_key = Secret(
+        "doctor",
+        host="druks.internal",
+        auth_variable="DRUKS_DOCTOR_KEY",
+        auth_header="Authorization",
+        auth_prefix="Bearer ",
+    )
     assert calls == [
-        "acquire",
+        ("acquire", {"druks_doctor": probe_key}),
         ("acquire", ["echo", "doctor"], 30.0),
         ("acquire", ["sh", "-c", "command -v claude"], 30.0),
         ("acquire", ["sh", "-c", "command -v codex"], 30.0),
         ("acquire", ["sh", "-c", "command -v opencode"], 30.0),
         ("acquire", ["sh", "-c", "command -v pi"], 30.0),
+        ("acquire", MCP_CALL, 30.0),
         "attach:host-doc",
         ("reattach", ["echo", "doctor"], 30.0),
         "release:host-doc",
@@ -599,6 +629,25 @@ async def test_sandbox_e2e_reports_a_missing_harness_binary(
     assert _named(results, "sandbox_binary:claude").ok
     assert not _named(results, "sandbox_binary:codex").ok
     assert ("acquire", ["sh", "-c", "command -v codex"], 30.0) in calls
+
+
+async def test_sandbox_e2e_fails_when_the_box_cannot_reach_mcp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    refused = "curl: (56) CONNECT tunnel failed, response 403"
+    _fake_sandbox_client(
+        monkeypatch, mcp_answer=SimpleNamespace(returncode=56, stdout="000", stderr=refused)
+    )
+    settings = make_settings(tmp_path, sandbox={"service_url": "http://127.0.0.1:8780"})
+
+    results = await doctor.check_sandbox_e2e(settings)
+
+    assert _named(results, "sandbox_e2e").ok
+    assert not _named(results, "sandbox_mcp").ok
+    assert (
+        _named(results, "sandbox_mcp").detail
+        == f"https://druks.internal/mcp from the box: {refused}"
+    )
 
 
 async def test_sandbox_e2e_failure_names_the_phase_and_releases(

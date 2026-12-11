@@ -483,9 +483,9 @@ A call through httpx sends only `traceparent`, never the `tracestate` or the
 
 | TOML key | Purpose |
 | --- | --- |
-| `urls.endpoint` | Browser-visible dashboard URL and MCP OAuth callback base. It is also the `/mcp` base of a box when `urls.mcp_url` and `urls.webhook_host` are empty. WebSocket upgrades must come from its host. When it is empty, they must come from the request's `Host` |
-| `urls.webhook_host` | Public webhook hostname and the HTTPS host for this installation's `/mcp` endpoint. A box reaches `/mcp` there when `urls.mcp_url` is empty |
-| `urls.mcp_url` | The URL of this installation's `/mcp` endpoint. A box, the calls server, and Druks's own schedule calls dial it, for the Druks tools and the agent browser. When it is empty, the default, they use `/mcp` on the webhook address: `urls.webhook_host`, else `urls.endpoint`. Druks does not start when it is set and is not an absolute `http` or `https` URL |
+| `urls.endpoint` | Browser-visible dashboard URL and MCP OAuth callback base. It is also the `/mcp` base when `urls.mcp_url` and `urls.webhook_host` are empty. WebSocket upgrades must come from its host. When it is empty, they must come from the request's `Host` |
+| `urls.webhook_host` | Public webhook hostname and the HTTPS host for this installation's `/mcp` endpoint. Druks uses `/mcp` there when `urls.mcp_url` is empty |
+| `urls.mcp_url` | The URL of this installation's `/mcp` endpoint. A box, the calls server, and Druks's own schedule calls dial it, for the Druks tools and the agent browser. When it is empty, the default, they use `/mcp` on the webhook address: `urls.webhook_host`, else `urls.endpoint`. A box that sends through the secrets proxy then uses `https://druks.internal/mcp`. Druks does not start when it is set and is not an absolute `http` or `https` URL |
 | `identity.mode` | `none` (default, no authentication, single operator), `header` (edge-asserted identity), or `jwt` (validated edge-signed assertion) |
 | `identity.header` | The trusted identity header. The shipped Caddy edge also uses it. Header and JWT modes have no default and require it |
 | `identity.jwks_url` | `jwt` mode: where the edge publishes its signing keys |
@@ -510,6 +510,17 @@ WhatsApp keep the webhook address. The key that a box holds for `/mcp` goes only
 to the host of `urls.mcp_url`. The [calls
 server](deployment.md#the-calls-server), and Druks itself when it makes a
 schedule's tool call, must also reach this address.
+
+A box sends its `/mcp` requests through the secrets proxy. The proxy swaps the
+box's key on HTTPS only, so the address must be `https`. An address on a
+private network also needs `SECRETS_PROXY_PRIVATE_NETWORKS` on `drukbox-proxy`.
+
+When `urls.mcp_url` is empty, a box that sends through the secrets proxy
+reaches `/mcp` at `https://druks.internal/mcp`. No DNS answers that name. The
+proxy answers it, swaps the key, and forwards only `/mcp` to the web port on the
+host loopback. `deploy/compose.yaml` sets this route. The calls server and
+Druks's schedule calls do not send through the proxy. They keep the webhook
+address.
 
 The listener at this address must serve only `/mcp`, like the webhook listener.
 It must not be the `:8000` dashboard listener or the web port. A box that reaches
@@ -1421,7 +1432,7 @@ Druks provisions a VM.
 | `sandbox.registry_host`, `sandbox.registry_username`, `sandbox.registry_password` | Access to private sandbox images on one registry host, for example `ghcr.io`. Set the three together. The password is the secret [`REGISTRY_PASSWORD`](#secrets-of-an-installation). See [Drukbox](https://github.com/getdruks/drukbox/blob/main/docs/deploy.md#private-image-registry) |
 | `sandbox.template_repository` | The repository path on that host where Drukbox publishes sandbox templates. The exe provider requires it |
 | `[sandbox.host_limits]` | Hosts per provider, one `<provider> = <count>` line each, for example `exe = 28`. A provider not named has no limit. At the limit Drukbox refuses a create. The run then waits for a slot in the phase `queued_for_vm`, up to one host lease |
-| `sandbox.proxy_url` | The secrets proxy, at the address that a sandbox dials. The docker shape sets `http://172.17.0.1:8880`. docker-sbx leaves it empty |
+| `sandbox.proxy_url` | The secrets proxy, at the address that a sandbox dials. The docker shape sets `http://172.17.0.1:8880`. docker-sbx leaves it empty. A sandbox that sends through the proxy reaches `/mcp` at `https://druks.internal/mcp` ([`urls.mcp_url`](#public-urls-and-access-control)) |
 | `sandbox.issuer_url` | The issuer base URL that the secrets exchange dials. The default is `http://127.0.0.1:8001`. For a Drukbox on another server, set the address of the Druks host that Drukbox reaches. The installer then serves the issuer route there ([the issuer listener](deployment.md#the-issuer-listener)) |
 
 `DRUKS_SANDBOX_KEYS_DIR` sets the per-host SSH private-key directory. It has

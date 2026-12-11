@@ -11,7 +11,7 @@ from druks.chat.enums import MessageRole
 from druks.durable.engine import step_session
 from druks.mcp.constants import BEARER_PREFIX
 from druks.mcp.exceptions import MissingEndpointError
-from druks.mcp.inbound import get_druks_account_token, get_druks_mcp_server
+from druks.mcp.inbound import get_druks_account_token, get_druks_mcp_url
 
 from .constants import RUN_SCHEDULE_WORKFLOW, SCHEDULE_HEADER, SCHEDULE_KEY_NAME
 from .exceptions import ScheduleSkipped
@@ -79,7 +79,7 @@ async def call_tool(schedule_id: str) -> None:
         )
     try:
         transport = StreamableHttpTransport(
-            get_druks_mcp_server(allowed_tools=()).url,
+            get_druks_mcp_url(),
             headers={CONVERSATION_HEADER: conversation_id, SCHEDULE_HEADER: schedule_id},
             auth=bearer,
         )

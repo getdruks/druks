@@ -57,7 +57,7 @@ from druks.notifications.exceptions import AnswerNotAllowedError
 from druks.notifications.services import validate_in_app_answer
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
-from druks.settings import Urls
+from druks.settings import Sandbox, Urls
 from druks.teams.models import Team
 from druks.testing import asgi_client, configure_app_for_test, make_settings, seed_run
 from druks.user_settings import reads
@@ -706,7 +706,9 @@ async def test_one_turn_answers_every_pending_message_and_knows_its_own_reply(
     monkeypatch.setattr(service, "get_config", AsyncMock(return_value=config))
     monkeypatch.setattr(
         "druks.mcp.inbound.get_settings",
-        lambda: SimpleNamespace(urls=Urls(webhook_host="hooks.test", endpoint="")),
+        lambda: SimpleNamespace(
+            sandbox=Sandbox(), urls=Urls(webhook_host="hooks.test", endpoint="")
+        ),
     )
     host = SimpleNamespace(
         id="bot-sandbox", ssh_username="druks", aclose=AsyncMock(), upload_file=AsyncMock()
@@ -1184,7 +1186,9 @@ async def test_operator_turns_use_the_apps_prompt_and_settings_without_a_timeout
     monkeypatch.setattr(service, "render_prompt", render_prompt)
     monkeypatch.setattr(
         "druks.mcp.inbound.get_settings",
-        lambda: SimpleNamespace(urls=Urls(webhook_host="hooks.test", endpoint="")),
+        lambda: SimpleNamespace(
+            sandbox=Sandbox(), urls=Urls(webhook_host="hooks.test", endpoint="")
+        ),
     )
     monkeypatch.setattr(service, "sandbox_client", SimpleNamespace(set_expiry=AsyncMock()))
     request = AsyncMock(return_value={"status": "idle", "sessionId": "one"})
