@@ -85,7 +85,8 @@
             "group": "Services",
             "pages": [
               "services",
-              "services/google"
+              "services/google",
+              "services/microsoft"
             ]
           },
           "connect-your-agent",

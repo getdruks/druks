@@ -397,6 +397,33 @@ async def test_downscoped_get_rejects_a_provider_that_ignores_the_ask(token_endp
     assert not await _kept(connection, ("profile.read",))
 
 
+async def test_a_client_that_cannot_narrow_checks_the_ask_and_serves_the_grant(token_endpoint):
+    connection = await _connection(scopes=["posts.write", "profile.read"])
+    token_endpoint.response = {
+        "access_token": "at-broad",
+        "refresh_token": "rt-1",
+        "expires_in": 3600,
+        "scope": "posts.write profile.read",
+    }
+    client = _client(supports_narrow_tokens=False)
+
+    token, _ = await client.get_access_token(
+        db_session(), connection=connection, scopes=("profile.read",)
+    )
+
+    assert token == "at-broad"
+    assert "scope" not in token_endpoint.requests[0]
+    assert (await _kept(connection))[0] == "at-broad"
+    assert not await _kept(connection, ("profile.read",))
+    # The one kept token serves each ask that the grant holds.
+    for scopes in [("posts.write",), ()]:
+        kept, _ = await client.get_access_token(db_session(), connection=connection, scopes=scopes)
+        assert kept == "at-broad"
+    assert len(token_endpoint.requests) == 1
+    with pytest.raises(OauthRefreshError, match="does not grant scope"):
+        await client.get_access_token(db_session(), connection=connection, scopes=("admin",))
+
+
 async def test_get_refreshes_a_kept_token_that_ends_within_the_min_ttl(token_endpoint):
     connection = await _connection()
     await _keep(connection, "at-tail", lasts=timedelta(minutes=10))

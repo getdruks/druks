@@ -59,6 +59,7 @@ class Jwt(Way):
 class Client(Way):
     """An OAuth client at the provider, with the endpoints people sign in through."""
 
+    # An endpoint can name a field of the card in braces, filled from the stored card.
     authorization_endpoint: str
     token_endpoint: str
     # HTTP Basic on the token endpoint; False sends the secret in the body.
@@ -77,6 +78,8 @@ class Client(Way):
     # The names that a manifest file writes in ``access`` for a sign-in to this service,
     # each with the scopes of the provider that it asks for.
     access: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    # False when the provider puts each scope of the grant into each token.
+    supports_narrow_tokens: bool = True
 
     def get_scopes(self, entries: "Iterable[str]") -> tuple[str, ...]:
         """The scopes of the provider behind the entries that a file writes in

@@ -553,11 +553,12 @@ class Service:
         if not client:
             raise TypeError(f"{cls.__name__} declares no OAuth client")
         connected = await cls.get()
+        authorization_endpoint = client.authorization_endpoint.format(**connected.identity)
         if cls.is_managed():
             manager = get_settings().manager
             return OauthClient(
                 provider=cls.slug,
-                authorization_endpoint=client.authorization_endpoint,
+                authorization_endpoint=authorization_endpoint,
                 token_endpoint=f"{connected.identity['url'].rstrip('/')}/oauth/token",
                 client_id=connected.identity["client_id"],
                 extra_authorize_params=client.extra_authorize_params,
@@ -565,16 +566,18 @@ class Service:
                 state_prefix=f"{manager.audience}.",
                 redirect_uri=f"{manager.issuer.rstrip('/')}/services/{cls.slug}/oauth/callback",
                 is_grant_revoked=cls.Authentication.is_grant_revoked,
+                supports_narrow_tokens=client.supports_narrow_tokens,
             )
         return OauthClient(
             provider=cls.slug,
-            authorization_endpoint=client.authorization_endpoint,
-            token_endpoint=client.token_endpoint,
+            authorization_endpoint=authorization_endpoint,
+            token_endpoint=client.token_endpoint.format(**connected.identity),
             client_id=connected.identity["client_id"],
             client_secret=connected.secrets["client_secret"],
             basic_auth=client.basic_auth,
             extra_authorize_params=client.extra_authorize_params,
             is_grant_revoked=cls.Authentication.is_grant_revoked,
+            supports_narrow_tokens=client.supports_narrow_tokens,
         )
 
     @classmethod

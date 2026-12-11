@@ -1459,9 +1459,17 @@ of `fetch` reads mail and makes no draft. When the service does not give such a
 token, the box gets no token. A sign-in whose token does not expire, such as a
 sign-in to Slack, has one token, and the box gets that token.
 
+A service whose provider cannot give a token with less than the sign-in holds
+is the exception. For such a service, Druks checks that the sign-in grants the
+access of the step, and the box gets the token of the whole sign-in. The names
+of a step then choose what the consent asks for and which sign-ins the step
+accepts, not what its token can do. The page of the service says when: see
+[Services](services.md).
+
 An agent that reads the mail of a person can read text that tells it what to
 do. The host of the service and the access of the step are the only limits on
-what it does with the token, so give a sign-in only to a step that needs it,
+what it does with the token. For a service that cannot give less, the limit is
+each permission of the sign-in. So give a sign-in only to a step that needs it,
 with only the access that the step needs. The secrets list of a run (`GET
 /api/runs/<run>/secrets`) names the vault row that each box got, never a
 value, and only the owner of the row reads it. Druks does not remove a token
@@ -2140,7 +2148,10 @@ sign-in is one variable, the slug of the service in upper case (`GMAIL`), with
 a token that lasts at least the time limit. The token is for the `access` of
 the file, written as the `access` of a step and only of the service that the
 file watches. The app that takes the event asks for it, as
-[The access of a step](#the-access-of-a-step) says. A card is each secret
+[The access of a step](#the-access-of-a-step) says. For a service that cannot
+give a token with less than the sign-in holds, Druks checks that the sign-in
+grants the `access` of the file, and the token is the token of the whole
+sign-in. A card is each secret
 field and each fact as `<SLUG>_<FIELD>`, such as `RESEND_API_KEY`. The values are the real
 ones. Write the script with bash and the standard library of Python. An operator
 installs a Watcher file and trusts it as a Python app: it can read what the

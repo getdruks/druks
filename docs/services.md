@@ -20,6 +20,7 @@ Services**. A service is in an installation when an enabled app uses it or
 | [Google Sheets](/services/google) | `google_sheets` | People sign in | `sheets.googleapis.com` |
 | [Jira](/configuration#ticketing-integrations) | `jira` | An API key | |
 | [Linear](/configuration#ticketing-integrations) | `linear` | An API key or an OAuth app | |
+| [Outlook Mail](/services/microsoft) | `outlook_mail` | People sign in | `graph.microsoft.com` |
 | [Slack](/configuration#slack) | `slack` | A Slack app, and people sign in | `slack.com` |
 | [Speech to text](/configuration#speech-to-text) | `speech_to_text` | An API key | |
 | [Stripe](/configuration#stripe) | `stripe` | A secret key | `api.stripe.com` |

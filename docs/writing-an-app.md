@@ -2576,6 +2576,10 @@ class Acme(Service):
 `basic_auth=True` sends the client secret with HTTP Basic on the token
 endpoint. `basic_auth=False` sends the secret in the body.
 
+An endpoint can name a field of the card in braces, such as
+`https://login.acme.example/{tenant_id}/token`. Druks fills it from the stored
+card for each sign-in and each refresh.
+
 An `oauth` way is the service's own app. The operator installs it from the
 card. Druks acts with the grant that the install returns. `get_grant()` and
 `get_access_token()` on the service read that grant.
@@ -2600,8 +2604,14 @@ the provider behind the name in a tuple, such as
 `access={"read": ("https://www.googleapis.com/auth/gmail.readonly",)}`. A name
 can hold more than one scope. A step of an App file writes the name after the
 slug, such as `gmail.read`, and its box gets a token for only the scopes of
-its names. A service with no `access` is written alone, such as `github`.
+its names, unless the client cannot narrow. A service with no `access` is
+written alone, such as `github`.
 See [The access of a step](manifest-files.md#the-access-of-a-step).
+
+`supports_narrow_tokens=False` says that the provider puts each scope of the
+grant into each token, whatever a refresh asks for. For such a client,
+`get_access_token(scopes=…)` checks the scopes against the grant and returns
+the token of the whole grant. A box gets that token too.
 
 People sign in through the client when it declares `identity_key`, the
 identity fact that names the provider account: `"sub"` for Google, `"subject"`
@@ -2802,7 +2812,10 @@ step or from `prepare()`, never inside an `atomic()` block.
 
 `get_access_token(scopes=("profile.read",))` asks the provider for a token with
 fewer scopes than the grant. If the token goes to a machine that you do not trust, use it.
-Pass a subset of the connection scopes.
+Pass a subset of the connection scopes. For a client with
+`supports_narrow_tokens=False`, the call checks the subset against the grant and
+returns the token of the whole grant, because the provider gives no token with
+fewer scopes.
 
 `get_access_token(min_ttl_seconds=30 * 60)` asks for a token that stays valid
 at least that long, such as one that a box holds through an agent run. The
