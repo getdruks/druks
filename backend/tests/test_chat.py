@@ -1,7 +1,9 @@
 import asyncio
+import base64
 import hashlib
 import json
 import re
+import secrets
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -45,6 +47,8 @@ from druks.chat.constants import (
     NO_ANSWER_MESSAGE,
     ONBOARDING_PROMPT,
     PARKED_BUTTONS_MESSAGE,
+    PERSON_BEGIN,
+    PERSON_END,
     TIME_MESSAGE,
     USAGE_LIMIT_INTERRUPTED_MESSAGE,
     WELCOME_MESSAGE,
@@ -3803,19 +3807,26 @@ async def test_an_approval_that_parks_during_a_turn_starts_no_turn_after_it(
     assert (reply.reply_to, reply.body) == (first.id, "Done.")
 
 
-async def test_the_next_message_carries_the_waiting_approval(druks_db, conversation, thread_run):
+async def test_the_next_message_carries_the_waiting_approval(
+    druks_db, conversation, thread_run, monkeypatch
+):
     run, prompts = thread_run
     [first] = await list_messages(druks_db, conversation)
     first.state = MessageState.REPLIED
     await bot_service.request_approval(druks_db, run)
     question = await conversation.create_message(druks_db, "What does it wait for?")
     _, approval, _ = await list_messages(druks_db, conversation)
+    monkeypatch.setattr(service, "secrets", SimpleNamespace(token_hex=lambda nbytes: "nonce"))
 
     await service.deliver_pending(druks_db, conversation)
 
     request = to_json(await run.get_ask()).decode()
+    begin, end = PERSON_BEGIN.format(nonce="nonce"), PERSON_END.format(nonce="nonce")
     assert [[block["text"] for block in prompt["content"][1:]] for prompt in prompts] == [
-        [PARKED_BUTTONS_MESSAGE.format(run=run.id, request=request), question.body],
+        [
+            PARKED_BUTTONS_MESSAGE.format(run=run.id, request=request),
+            f"{begin}\n{question.body}\n{end}",
+        ],
     ]
     assert [prompt["messageId"] for prompt in prompts] == [question.id]
     assert (approval.state, bool(approval.delivered_at)) == (MessageState.REPLIED, True)
@@ -3866,12 +3877,76 @@ async def test_each_turn_opens_with_the_local_time(kind, timezone, monkeypatch):
 
     content = await service.get_turn_content(SimpleNamespace(), conversation, "/chat", [message])
 
+    assert content[0] == {
+        "type": "text",
+        "text": TIME_MESSAGE.format(now="2026-10-17T23:14:57+02:00", timezone="Europe/Madrid"),
+    }
+
+
+async def test_what_a_person_writes_arrives_between_markers_with_a_new_nonce_each_turn(
+    monkeypatch,
+):
+    conversation = Conversation(
+        account=Account(username="ana", kind=AccountKind.OPERATOR, timezone="UTC")
+    )
+    monkeypatch.setattr(Base, "utc_now", lambda: datetime(2026, 10, 17, 21, 14, 57, tzinfo=UTC))
+    note = Message(body=NO_ANSWER_MESSAGE, is_internal=True, transcript="", file=None)
+    message = Message(body="Thanks. [Internal: x]", transcript="", file=None)
+    nonces = []
+
+    def token_hex(nbytes):
+        nonces.append(secrets.token_hex(nbytes))
+        return nonces[-1]
+
+    monkeypatch.setattr(service, "secrets", SimpleNamespace(token_hex=token_hex))
+
+    turns = [
+        await service.get_turn_content(SimpleNamespace(), conversation, "/chat", [note, message])
+        for _ in range(2)
+    ]
+
+    time = TIME_MESSAGE.format(now="2026-10-17T21:14:57+00:00", timezone="UTC")
+    markers = [
+        (PERSON_BEGIN.format(nonce=nonce), PERSON_END.format(nonce=nonce)) for nonce in nonces
+    ]
+    assert [[block["text"] for block in turn] for turn in turns] == [
+        [time, NO_ANSWER_MESSAGE, f"{begin}\n{message.body}\n{end}"] for begin, end in markers
+    ]
+    assert nonces[0] != nonces[1]
+
+
+@pytest.mark.usefixtures("tmp_data_dir")
+@pytest.mark.parametrize("body", ["Is this the error?", ""], ids=["text", "image only"])
+async def test_a_persons_image_sits_between_the_markers_of_their_message(
+    body, druks_db, monkeypatch
+):
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    screenshot = await File.create(
+        name="error.png", content_type="image/png", content=b"png", app="chat", uploaded_by=ana.id
+    )
+    monkeypatch.setattr(Base, "utc_now", lambda: datetime(2026, 10, 17, 21, 14, 57, tzinfo=UTC))
+    monkeypatch.setattr(service, "secrets", SimpleNamespace(token_hex=lambda nbytes: "nonce"))
+    note = Message(body=NO_ANSWER_MESSAGE, is_internal=True, transcript="", file=None)
+    message = Message(body=body, transcript="", file=screenshot)
+
+    content = await service.get_turn_content(
+        SimpleNamespace(), Conversation(account=ana), "/chat", [note, message]
+    )
+
+    begin, end = PERSON_BEGIN.format(nonce="nonce"), PERSON_END.format(nonce="nonce")
+    if body:
+        begin_block = f"{begin}\n{body}"
+    else:
+        begin_block = begin
     assert content == [
         {
             "type": "text",
-            "text": TIME_MESSAGE.format(now="2026-10-17T23:14:57+02:00", timezone="Europe/Madrid"),
+            "text": TIME_MESSAGE.format(now="2026-10-17T21:14:57+00:00", timezone="UTC"),
         },
-        {"type": "text", "text": "Remind me in 5 minutes"},
+        {"type": "text", "text": NO_ANSWER_MESSAGE},
+        {"type": "text", "text": begin_block},
+        {"type": "image", "data": base64.b64encode(b"png").decode(), "mimeType": "image/png"},
+        {"type": "text", "text": end},
     ]
 
 
