@@ -447,9 +447,17 @@ MACHINES = {
         (None, "hetzner", {}, Machine(provider="hetzner")),
         (None, "removed", {}, Machine(provider="exe")),
         (None, "big", {"agent": "hetzner"}, Machine(provider="hetzner")),
-        ("docker", "big", {"agent": "hetzner"}, Machine(provider="docker")),
+        ("docker", "big", {}, Machine(provider="docker")),
+        ("docker", "big", {"agent": "hetzner"}, Machine(provider="hetzner")),
     ],
-    ids=["default_machine", "choice", "removed_choice", "pin_wins", "sandbox_provider_wins"],
+    ids=[
+        "default_machine",
+        "choice",
+        "removed_choice",
+        "pin_wins",
+        "sandbox_provider_wins",
+        "pin_wins_over_the_sandbox_provider",
+    ],
 )
 async def test_warm_lease_uses_workflow_template(
     druks_db, monkeypatch, tmp_path, provider, choice, pins, machine

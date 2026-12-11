@@ -172,10 +172,11 @@ async def test_the_tool_makes_one_rig_for_the_run_and_binds_the_call_s_box(
             {"software_factory.rig": "hetzner-big"},
             Machine(provider="hetzner", instance_type="cx53", cpu=16, memory_gb=32),
         ),
+        (replace(SANDBOX, provider="docker"), {}, Machine(provider="docker", cpu=4, memory_gb=8)),
         (
             replace(SANDBOX, provider="docker"),
             {"software_factory.rig": "hetzner-big"},
-            Machine(provider="docker", cpu=4, memory_gb=8),
+            Machine(provider="hetzner", instance_type="cx53", cpu=16, memory_gb=32),
         ),
         (
             replace(SANDBOX, machine="hetzner-big"),
@@ -198,6 +199,7 @@ async def test_the_tool_makes_one_rig_for_the_run_and_binds_the_call_s_box(
         "first_that_fits",
         "pinned",
         "sandbox_provider_wins",
+        "pin_wins_over_the_sandbox_provider",
         "choice_wins_over_the_first_that_fits",
         "choice_answers_when_no_machine_fits",
         "pin_wins_over_the_choice",

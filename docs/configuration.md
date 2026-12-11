@@ -1520,9 +1520,9 @@ memory_gb = 32
 
 Druks takes the machine of a box from the first rule that applies:
 
-1. A provider that the box's sandbox names, such as the browser's `docker`. The
+1. A pin of the box.
+2. A provider that the box's sandbox names, such as the browser's `docker`. The
    box then runs on that provider, because its template comes from there.
-2. A pin of the box.
 3. The machine that an admin picks. For the rig of a repository, the admin picks
    it in **Software Factory → Projects**.
 4. For a rig, the first machine in file order that fits the rig's `size`. List

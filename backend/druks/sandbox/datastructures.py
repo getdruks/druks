@@ -38,8 +38,8 @@ class Sandbox:
     # Path of the setup script beside the module of the class that declares the
     # sandbox, by convention under ``sandboxes/``.
     setup: str
-    # A provider that the box always runs on, such as the browser's docker. None runs the
-    # box on its machine.
+    # A provider that the box runs on, such as the browser's docker, unless a pin of the box
+    # names its machine. None runs the box on its machine.
     provider: str | None = None
     # The setup script itself, for a script that is not a file beside a module, such as one
     # that a repository holds. ``setup`` then names where the script came from.
