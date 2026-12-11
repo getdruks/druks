@@ -38,7 +38,7 @@ from druks.registry import app_registry, service_registry
 from druks.sandbox.constants import SANDBOX_HOST_LEASE_SECONDS
 from druks.sandbox.exceptions import SandboxUploadError
 from druks.services.exceptions import OauthPageError
-from druks.ui.blocks import get_absolute_url
+from druks.settings import get_settings
 
 from .blocks import parse_blocks
 from .channels.whatsapp.exceptions import NumberNotOnWhatsAppError, WahaError
@@ -940,10 +940,10 @@ async def answer_browser_card(
         )
         await session.commit()
     query = urlencode({"message": message.id})
-    path = f"/browser-sessions/{profile.id}/login?{query}"
     # The person's browser reaches Druks at urls.endpoint. With none set, the Host of
     # this request is its address, the rule of is_same_origin.
-    return {"url": get_absolute_url(path) or f"{str(request.base_url).rstrip('/')}{path}"}
+    endpoint = get_settings().urls.endpoint.rstrip("/") or str(request.base_url).rstrip("/")
+    return {"url": f"{endpoint}/browser-sessions/{profile.id}/login?{query}"}
 
 
 def _refuse_field(name: str, message: str) -> RequestValidationError:

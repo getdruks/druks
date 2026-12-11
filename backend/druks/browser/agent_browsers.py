@@ -25,7 +25,7 @@ from druks.sandbox.constants import SANDBOX_HOST_LEASE_SECONDS
 from druks.sandbox.datastructures import McpServer
 from druks.sandbox.models import SecretRef
 from druks.secrets.models import VaultSecret
-from druks.ui.blocks import get_absolute_url
+from druks.settings import get_settings
 
 if TYPE_CHECKING:
     from druks.chat.models import Conversation
@@ -34,10 +34,14 @@ if TYPE_CHECKING:
 def get_settings_message(site: str, agent_id: str | None, *, purpose: str, action: str) -> str:
     """What the agent of a chat with no card tells the person, who then allows the
     agent on their login for ``site`` or signs in, in Settings."""
-    query = {"tab": "browser", "site": site, **({"agent": agent_id} if agent_id else {})}
-    link = get_absolute_url(f"/settings/connections?{urlencode(query)}")
-    message = constants.SETTINGS_LINK_MESSAGE if link else constants.SETTINGS_PLACE_MESSAGE
-    return message.format(purpose=purpose, link=link, action=action)
+    endpoint = get_settings().urls.endpoint.rstrip("/")
+    if endpoint:
+        query = {"tab": "browser", "site": site}
+        if agent_id:
+            query["agent"] = agent_id
+        link = f"{endpoint}/settings/connections?{urlencode(query)}"
+        return constants.SETTINGS_LINK_MESSAGE.format(purpose=purpose, link=link, action=action)
+    return constants.SETTINGS_PLACE_MESSAGE.format(purpose=purpose, action=action)
 
 
 def _turn_key(conversation_id: str, message_id: str) -> str:

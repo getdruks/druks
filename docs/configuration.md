@@ -1497,9 +1497,10 @@ the run:
 2. With no own profile, the shared profile for the site.
 
 An own profile wins over a shared one in every state. Among profiles of the same
-kind that fit the site, the profile for the longer site wins. When it is Stale or Needs login, the run stops with
-an error. It does not use the shared profile. The unattended account follows the
-same rule. Its scheduled runs use its own profile first, then the shared one.
+kind that fit the site, the profile for the longer site wins. When the own
+profile is Stale or Needs login, the run stops with an error. It does not use the
+shared profile. The unattended account follows the same rule. Its scheduled runs
+use its own profile first, then the shared one.
 
 Only the owner sees a private profile. Each person sees a shared profile, with its
 owner and state. Only the owner signs in to a profile, turns its switches, and

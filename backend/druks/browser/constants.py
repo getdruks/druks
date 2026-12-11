@@ -36,8 +36,6 @@ SCREEN_CHUNK_BYTES = 64 * 1024
 # The fatal a bounced borrow announces; a subscriber marks the profile it used stale.
 SESSION_SIGNED_OUT_SIGNAL = "browser.session_signed_out"
 
-# A Chat turn's answers of browser_sign_in, and the notification to the owner of a
-# shared profile that an agent found signed out.
 # What the agent does in a chat with no card. An installation with urls.endpoint gives
 # the agent a link to Settings. One with none names the place.
 SETTINGS_LINK_MESSAGE = (
@@ -48,15 +46,12 @@ SETTINGS_PLACE_MESSAGE = (
     "Tell the person to open Settings → Connections → Browser {purpose}. Then end your turn. "
     "The person asks again after they {action}."
 )
-SIGNED_OUT_OWN_MESSAGE = (
-    "The login for {site} is now marked signed out, and its browser is closed. {ending}"
-)
 # Added to the answer of browser_navigate when the turn's browser for the site is read only.
 READ_ONLY_MESSAGE = (
     "This login is read only: the browser drops every request that is not a GET, "
     "so a form, a submit or a post does nothing. You can read the site but not act on it. "
-    "Before you try to act, tell the person, who can turn Read only off for the profile in "
-    "Settings → Connections → Browser."
+    "Before you try to act, tell the person. The owner of this login can turn Read only off "
+    "in Settings → Connections → Browser."
 )
 # What the agent does in a chat whose replies show the browser card, with the card's
 # button and what the person does with it.
@@ -64,6 +59,11 @@ CARD_MESSAGE = (
     "Druks shows the person a card under your reply, with {button}. Say in one line what you "
     "need the login for. Then end your turn. Druks gives the turn back to you after the "
     "person {action}."
+)
+# A Chat turn's answers of browser_sign_in, and the notification to the owner of a
+# shared profile that an agent found signed out.
+SIGNED_OUT_OWN_MESSAGE = (
+    "The login for {site} is now marked signed out, and its browser is closed. {ending}"
 )
 SIGNED_OUT_OWN_CARD_MESSAGE = (
     "The login for {site} is now marked signed out, and its browser is closed. "

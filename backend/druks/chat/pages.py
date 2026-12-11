@@ -274,6 +274,10 @@ async def browser_card(message_id: str):
     elif conversation.agent and not account.can_talk_to(conversation.agent):
         text = f"You can no longer talk to {name}, so it does not get your login for {site}."
     elif await conversation.get_newest_message_id(session) == message.id:
+        if answer == BrowserLoginAnswer.NOT_ALLOWED:
+            label = "Allow"
+        else:
+            label = "Sign in"
         controls = [
             ui.Action(
                 label="Not now",
@@ -281,7 +285,7 @@ async def browser_card(message_id: str):
                 arguments={"conversation_id": conversation.id, "body": "Not now"},
             ),
             ui.Action(
-                label="Allow" if answer == BrowserLoginAnswer.NOT_ALLOWED else "Sign in",
+                label=label,
                 operation="answer_browser_card",
                 arguments={"message_id": message.id},
                 tone="primary",
