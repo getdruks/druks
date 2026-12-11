@@ -183,7 +183,7 @@ async def test_prepare_templates_labels_each_module_and_script(monkeypatch, use_
         )
 
 
-async def test_each_template_builds_on_each_provider_of_the_machines(
+async def test_templates_build_on_the_default_machine_or_the_named_providers(
     monkeypatch, use_settings, capsys
 ):
     chat = Sandbox(setup="sandboxes/chat.sh")
@@ -215,22 +215,47 @@ async def test_each_template_builds_on_each_provider_of_the_machines(
         templates, "sandbox_client", SimpleNamespace(create_template=create_template)
     )
 
+    def builds():
+        return [
+            (call.kwargs["label"], call.kwargs["provider"], call.kwargs["base_image"])
+            for call in create_template.await_args_list
+        ]
+
     await templates.prepare_sandbox_templates()
 
-    # Machines on one provider share a template. The installation image belongs to the
-    # default machine's provider. A sandbox that names its provider builds only there.
-    assert [
-        (call.kwargs["label"], call.kwargs["provider"], call.kwargs["base_image"])
-        for call in create_template.await_args_list
-    ] == [
+    # A box on another machine's provider builds its template on first use. The
+    # installation image belongs to the default machine's provider. A sandbox that names
+    # its provider builds only there.
+    assert builds() == [
         ("druks.chat.bridge:sandboxes/chat.sh", "exe", "base"),
-        ("druks.chat.bridge:sandboxes/chat.sh", "docker", None),
-        ("druks.chat.bridge:sandboxes/chat.sh", "hetzner", None),
         ("druks.browser.sessions:sandboxes/browser.sh", "docker", None),
     ]
-    assert capsys.readouterr().out.splitlines()[1] == (
-        "druks.chat.bridge:sandboxes/chat.sh on docker: already built"
+    assert capsys.readouterr().out.splitlines()[0] == (
+        "druks.chat.bridge:sandboxes/chat.sh on exe: already built"
     )
+
+    create_template.reset_mock()
+    await templates.prepare_sandbox_templates(providers=["hetzner", "exe", "hetzner"])
+
+    assert builds() == [
+        ("druks.chat.bridge:sandboxes/chat.sh", "hetzner", None),
+        ("druks.chat.bridge:sandboxes/chat.sh", "exe", "base"),
+    ]
+    assert capsys.readouterr().out.splitlines()[-1] == (
+        "druks.browser.sessions:sandboxes/browser.sh: runs only on docker, skipped"
+    )
+    with pytest.raises(TemplateUnavailable, match="runs only on docker"):
+        await templates.prepare_sandbox_templates(
+            labels=["druks.browser.sessions:sandboxes/browser.sh"], providers=["hetzner"]
+        )
+
+    create_template.reset_mock()
+    await templates.prepare_sandbox_templates(providers=["docker"])
+
+    assert builds() == [
+        ("druks.chat.bridge:sandboxes/chat.sh", "docker", None),
+        ("druks.browser.sessions:sandboxes/browser.sh", "docker", None),
+    ]
 
 
 async def test_prepare_sandbox_templates_waits_for_each_build_and_reports_a_failure(

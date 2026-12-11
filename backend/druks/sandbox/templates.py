@@ -27,22 +27,35 @@ def get_declared_sandboxes(*, extra: tuple[Sandbox, ...] = ()) -> dict[str, Sand
 
 
 async def prepare_sandbox_templates(
-    *, extra: tuple[Sandbox, ...] = (), labels: Sequence[str] = ()
+    *,
+    extra: tuple[Sandbox, ...] = (),
+    labels: Sequence[str] = (),
+    providers: Sequence[str] = (),
 ) -> None:
     """Build the declared templates that ``labels`` names, or all of them. Each builds on
-    every provider of the installation's machines, or on the sandbox's own provider."""
+    the named ``providers``, or on the provider of the default machine. A sandbox that
+    names its provider builds only there. When ``providers`` leaves that provider out, the
+    sandbox is skipped, and a sandbox that ``labels`` names raises. A box on another
+    provider builds its template on first use."""
     declared = {
         f"{sandbox.module}:{sandbox.setup}": sandbox
         for sandbox in get_declared_sandboxes(extra=extra).values()
     }
     if unknown := set(labels) - declared.keys():
         raise ObjectNotFound("sandbox", {"label": ", ".join(sorted(unknown))})
-    machines = get_settings().sandbox.machines.values()
     # With no machines, Druks names no provider, and Drukbox builds on its default one.
-    providers = list(dict.fromkeys(machine.provider for machine in machines)) or [""]
+    targets = list(dict.fromkeys(providers)) or [get_settings().sandbox.default_machine.provider]
     for label in labels or declared:
         sandbox = declared[label]
-        for provider in [sandbox.provider] if sandbox.provider else providers:
+        if sandbox.provider and providers and sandbox.provider not in providers:
+            if label in labels:
+                raise TemplateUnavailable(
+                    f"sandbox template {label} runs only on {sandbox.provider}. "
+                    f"Name it with --provider {sandbox.provider}."
+                )
+            print(f"{label}: runs only on {sandbox.provider}, skipped")
+            continue
+        for provider in [sandbox.provider] if sandbox.provider else targets:
             template = await sandbox_client.create_template(
                 setup_script=sandbox.read_setup_script().decode("utf-8"),
                 provider=provider,
