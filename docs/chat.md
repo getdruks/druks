@@ -1320,7 +1320,9 @@ and each later tag of that automation, in the thread. **Remove** makes the
 automation wait for an admin again. Until an admin accepts an automation, its
 later tags reach nobody.
 
-The agent of an accepted automation runs on the
+The tag of an accepted automation reaches an agent as a person's tag does: the
+agent that it names, else the thread's agent, else the channel's agent, else the
+Bot. That agent runs on the
 [default account](configuration.md#personal-and-installation-settings), as
 unattended runs do. That account's subscription pays. The agent uses its
 connections. Everything that an accepted automation posts with a tag reaches
@@ -1331,6 +1333,8 @@ run. A person answers it in the dashboard.
 
 The agent reads the thread with `chat_read_thread`. It returns the newest 200
 messages, oldest first. Each has its author's id and name, and the files on it.
+The author of a post from a workflow or another app's bot is that bot: its id
+and its name in Slack.
 It also says whether this agent wrote it, and whether the person that the agent
 answers wrote it. A file stays in Slack. The agent reads one with
 `chat_read_file`. Druks checks with Slack that the file is shared in the thread's
