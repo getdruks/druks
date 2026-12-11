@@ -30,7 +30,7 @@ SLACK_BOT_SCOPES = (
     "files:write",
     "reactions:write",
 )
-USER_NAME_TTL_SECONDS = 24 * 60 * 60
+NAME_TTL_SECONDS = 24 * 60 * 60
 
 
 class NewFileRetryHandler(AsyncRetryHandler):
@@ -112,7 +112,16 @@ class SlackClient(AsyncWebClient):
             return name.decode()
         user = (await self.users_info(user=user_id))["user"]
         name = user["profile"]["display_name"] or user["real_name"]
-        await get_client().set(key, name, ex=USER_NAME_TTL_SECONDS)
+        await get_client().set(key, name, ex=NAME_TTL_SECONDS)
+        return name
+
+    async def get_bot_name(self, bot_id: str) -> str:
+        """A bot's name, kept in Redis for a day."""
+        key = f"slack:bot:{bot_id}:name"
+        if name := await get_client().get(key):
+            return name.decode()
+        name = (await self.bots_info(bot=bot_id))["bot"]["name"]
+        await get_client().set(key, name, ex=NAME_TTL_SECONDS)
         return name
 
     async def download(self, url: str) -> bytes:

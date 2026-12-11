@@ -538,7 +538,8 @@ def room_event(user=ANA, text=f"<@{BOT}> read my runs", ts="10.0", channel="C1",
 
 
 def thread_reads(monkeypatch, messages):
-    """Answer ``conversations.replies`` and ``users.info`` locally, and record each read."""
+    """Answer ``conversations.replies``, ``users.info`` and ``bots.info`` locally, and
+    record each read."""
     names = {ANA: "Ana", BOT: "Druks", "U200": "Ben"}
     reads = []
 
@@ -546,6 +547,8 @@ def thread_reads(monkeypatch, messages):
         reads.append(api_method)
         if api_method == "conversations.replies":
             return Answer(ok=True, messages=messages)
+        if api_method == "bots.info":
+            return Answer(ok=True, bot={"id": params["bot"], "name": "Alerts"})
         user = params["user"]
         profile = {"display_name": ""}
         return Answer(ok=True, user={"id": user, "real_name": names[user], "profile": profile})
@@ -864,7 +867,7 @@ async def test_a_person_who_turns_the_tag_off_reaches_the_threads_agent_with_no_
     }
 
 
-async def test_an_automations_tag_does_not_take_the_thread_from_its_agent(
+async def test_an_automations_tag_naming_no_agent_reaches_the_threads_agent(
     card, druks_db, slack, delivery
 ):
     ana = await Account.get_or_create(druks_db, "ana@example.com")
@@ -885,16 +888,10 @@ async def test_an_automations_tag_does_not_take_the_thread_from_its_agent(
 
     await receive(room_event(text=f"<@{BOT}> make it shorter", ts="12.0", thread_ts="10.0"))
 
-    [drafting] = [
-        chat
-        for chat in await Conversation.list_for_connection(druks_db, card.id)
-        if chat.agent_id == writer.id
-    ]
-    await druks_db.refresh(drafting, ["messages"])
-    assert [message.body for message in drafting.messages] == [
-        "Writer draft the notes",
-        "make it shorter",
-    ]
+    assert await list_bodies(druks_db, card) == {
+        (ANA, writer.id): ["Writer draft the notes", "make it shorter"],
+        ("U500", writer.id): ["read my runs"],
+    }
 
 
 async def test_a_tag_naming_no_agent_in_a_channel_reaches_the_channels_agent(
@@ -1151,6 +1148,52 @@ async def test_an_accepted_automation_reaches_the_bot_only_by_a_tag_in_a_room(
     assert not slack
 
 
+async def test_an_automations_tags_reach_the_agent_that_they_name(
+    card, druks_db, druks_client, slack, delivery, endpoint
+):
+    admin = await Account.get_or_create(druks_db, "op@example.com")
+    writer = await create_agent(druks_db, admin, "Writer")
+    tag = f"<@{BOT}> Writer answer the request"
+    await receive(bot_event(None, text=tag))
+    [automation] = await Automation.list_for_connection(druks_db, card.id)
+
+    await druks_client.post(f"/api/chat/services/slack/automations/{automation.id}/accept")
+    await receive(bot_event(None, text=tag, ts="11.0"))
+
+    conversations = await Conversation.list_for_account(druks_db, admin)
+    assert {
+        (conversation.user_id, conversation.thread_id, conversation.agent_id)
+        for conversation in conversations
+    } == {("B500", "C1:10.0", writer.id), ("B500", "C1:11.0", writer.id)}
+    assert delivery.await_count == 2
+
+
+async def test_an_automations_tag_naming_a_private_agent_is_refused_in_the_thread(
+    card, druks_db, slack, delivery
+):
+    await Account.get_or_create(druks_db, "ana@example.com")
+    ben = await Account.get_or_create(druks_db, "ben@example.com")
+    await create_agent(druks_db, ben, "Writer", is_private=True)
+    druks_db.add(
+        Automation(
+            connection_id=card.id,
+            source_id="B500",
+            name="Support form",
+            is_accepted=True,
+            first_message=bot_event()["event"],
+        )
+    )
+    await druks_db.flush()
+
+    await receive(bot_event(None, text=f"<@{BOT}> Writer answer the request"))
+
+    assert not await Conversation.list_for_connection(druks_db, card.id)
+    delivery.assert_not_awaited()
+    [(method, sent)] = slack
+    assert (method, sent["channel"], sent["thread_ts"]) == ("chat.postMessage", "C1", "10.0")
+    assert PRIVATE_AGENT_MESSAGE in json.dumps(sent)
+
+
 async def test_a_person_hears_the_welcome_once_before_their_first_link(
     card, slack, endpoint, monkeypatch
 ):
@@ -1197,6 +1240,8 @@ async def test_the_agent_reads_its_thread_and_knows_who_wrote_what(card, druks_d
             {"ts": "10.2", "user": "U200", "text": "", "files": [shared_file()]},
             {"ts": "10.3", "user": BOT, "text": "Hi Ben."},
             {"ts": "10.4", "user": BOT, "text": "Which database?"},
+            {"ts": "10.5", "bot_id": "B500", "username": "Support form", "text": "New request"},
+            {"ts": "10.6", "bot_id": "B600", "text": "Disk is full"},
         ],
     )
     conversation = await thread_conversation(druks_db, card, ana)
@@ -1224,6 +1269,8 @@ async def test_the_agent_reads_its_thread_and_knows_who_wrote_what(card, druks_d
         ("10.2", "Ben", False, False),
         ("10.3", "Druks", False, False),
         ("10.4", "Druks", True, False),
+        ("10.5", "Support form", False, False),
+        ("10.6", "Alerts", False, False),
     ]
     assert [message["files"] for message in thread] == [
         [],
@@ -1231,8 +1278,10 @@ async def test_the_agent_reads_its_thread_and_knows_who_wrote_what(card, druks_d
         [{"id": "F1", "name": "plan.pdf", "content_type": "application/pdf"}],
         [],
         [],
+        [],
+        [],
     ]
-    assert reads.count("users.info") == 3
+    assert (reads.count("users.info"), reads.count("bots.info")) == (3, 1)
     direct = await thread_conversation(druks_db, card, ana, thread_id="")
     with pytest.raises(ChannelHasNoThreadsError):
         await SlackChannel.read_thread(druks_db, direct)
