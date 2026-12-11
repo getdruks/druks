@@ -426,16 +426,6 @@ def fields(manifest):
         ),
         (
             "peer-tracker.yaml",
-            lambda manifest: (
-                manifest["workflows"][0].pop("record"),
-                manifest["workflows"][0]["runs"].pop("onRecordAdd"),
-                manifest["workflows"][0]["runs"].pop("onRecordChange"),
-            ),
-            "workflows.0",
-            "The step 'review' asks a person, and the workflow has no 'record'",
-        ),
-        (
-            "peer-tracker.yaml",
             lambda manifest: step(manifest, "review").update(
                 outputs=[{"name": "verdict", "type": "text"}]
             ),
@@ -467,12 +457,6 @@ def fields(manifest):
             lambda manifest: manifest["runs"].update(onRecordChange=["Peer"]),
             "runs",
             "The workflow runs 'onRecordChange', and a Workflow file has no record",
-        ),
-        (
-            "osv-scan-dependencies.yaml",
-            lambda manifest: manifest["steps"].append({"name": "approve", "ask": ["scan"]}),
-            "steps",
-            "a Workflow file has no record to show the question on",
         ),
         (
             "wrangler-deploy-repo.yaml",
@@ -1753,8 +1737,19 @@ def triage_mails(manifest):
             lambda manifest: save_mails(manifest, event="gmail.email_received"),
             "records.2.saves.onEvent.gmail.email_received",
             "The record 'Mail' has 'saves' on 'gmail.email_received', the event of the watcher "
-            "'gmail-watch-inbox' on each sign-in to 'gmail'. A row shows to each person who can "
-            "use the app, and it would hold the items of one person.",
+            "'gmail-watch-inbox' on each sign-in to 'gmail', and no field typed 'user'.",
+        ),
+        (
+            lambda manifest: (
+                save_mails(manifest, event="gmail.email_received"),
+                manifest["records"][2]["fields"].extend(
+                    [{"name": "host", "type": "user"}, {"name": "guest", "type": "user"}]
+                ),
+            ),
+            "records.2.saves.onEvent.gmail.email_received",
+            "The record 'Mail' has 'saves' on 'gmail.email_received', the event of the watcher "
+            "'gmail-watch-inbox' on each sign-in to 'gmail', and 2 fields typed 'user': host, "
+            "guest.",
         ),
         (
             triage_mails,

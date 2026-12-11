@@ -195,9 +195,10 @@ waits at a gate, Druks:
 
 Each parked round accepts one answer through an idempotency key. In-app review
 requires a subject because the subject read-side is where the question appears.
-A subjectless custom gate must override `on_wait()` to send an external
-notification. Without this override, the gate fails instead of creating an
-invisible wait.
+A subjectless custom gate that overrides `on_wait()` tells someone there. Without
+the override, Druks tells the account of the run of the gate's ask, its
+`input_request`, as for a park with a subject. A subjectless gate with neither
+fails instead of creating an invisible wait.
 
 Cancellation clears the outstanding ask and asks DBOS to cancel the workflow.
 A parked subject then releases its deduplication slot so another run can start.

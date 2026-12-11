@@ -1484,9 +1484,14 @@ Text that is not blank, or a list of one or more blocks, guides the next pass.
 With this context, `request_changes` does not require answers or a note. Authors
 must treat that response as another pass. They must include the context.
 
-A subjectless workflow cannot use in-app review. A subjectless custom gate must
-override `on_wait()` to show the wait. Without this override, nobody sees the
-wait. Druks then raises an error and does not park the run.
+A subjectless workflow cannot use in-app review. A subjectless custom gate that
+overrides `on_wait()` tells someone there. Without the override, Druks asks the
+account of the run, or the approver that the ask names, of the gate's
+`input_request`, as for a gate with a subject. Only the approver answers an ask
+that names one. Else only the account of the run or an admin answers, also in
+the chat that started the run. A subjectless gate with neither an override nor
+an `input_request` has a wait that nobody sees. Druks then raises an error and
+does not park the run.
 
 Every gate's reply, a review's and `YesNo`'s included, carries `answered_by`: the
 username of the account that answered in Druks. The admin of a

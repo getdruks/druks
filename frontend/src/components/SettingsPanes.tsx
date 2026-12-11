@@ -1218,6 +1218,8 @@ function ServiceAccess({ service }: { service: Service }) {
                   }
                 />{' '}
                 {appLabel(app)} runs on this sign-in
+                {service.sharedApps.includes(app) &&
+                  ` and shares its items with the people who use ${appLabel(app)}`}
               </label>
             ))}
           </span>

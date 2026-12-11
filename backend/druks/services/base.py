@@ -148,7 +148,8 @@ class ScopedService:
     (``gmail = Gmail.with_scopes("gmail.readonly")``). The declaration
     feeds the consent union; the handle reads the connections that grant
     it. ``is_allowed_by_person`` says that the app takes a sign-in of a person only
-    when that person lets the app run on it."""
+    when that person lets the app run on it. ``is_shared`` says that the app shows what
+    it takes from such a sign-in to each person who can use the app."""
 
     def __init__(
         self,
@@ -156,10 +157,12 @@ class ScopedService:
         scopes: tuple[str, ...],
         *,
         is_allowed_by_person: bool = False,
+        is_shared: bool = False,
     ) -> None:
         self.service = service
         self.scopes = scopes
         self.is_allowed_by_person = is_allowed_by_person
+        self.is_shared = is_shared
 
     def __set_name__(self, owner: type, name: str) -> None:
         self.owner = owner
@@ -524,6 +527,14 @@ class Service:
             for declaration in cls.declarations()
             if declaration.is_allowed_by_person
             or any(workflow.subject is Connection for workflow in declaration.owner.workflows.all())
+        )
+
+    @classmethod
+    def list_shared_apps(cls) -> list[str]:
+        """The names of the apps of ``list_sign_in_apps`` that show the items of a sign-in
+        to each person who can use the app."""
+        return sorted(
+            declaration.owner.name for declaration in cls.declarations() if declaration.is_shared
         )
 
     @classmethod

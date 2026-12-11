@@ -948,6 +948,8 @@ export interface Service {
   usedBy: string[]
   /** The apps with a workflow that runs on a sign-in of the service. */
   signInApps: string[]
+  /** The apps of signInApps that show the items of a sign-in to each person who can use the app. */
+  sharedApps: string[]
   connections: Connection[]
 }
 

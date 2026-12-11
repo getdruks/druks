@@ -19,6 +19,7 @@ from druks import models, registry
 from druks.apps import App
 from druks.secrets.models import VaultSecret
 from druks.services import Connection, Service
+from druks.services.base import ScopedService
 from druks.workflows import Instruction, Workflow
 
 from . import actions, constants, pages, python_types, schemas, spec, steps, watchers
@@ -43,25 +44,32 @@ def list_scopes(
 ) -> dict[str, set[str]]:
     """The scopes that an App file asks for at each service: what the ``access`` names
     of each step, also in the Step file that a step uses, and of each Watcher file whose
-    event a workflow of the file takes. A file writes the names of the service, and this
-    gives the scopes of the provider."""
+    event a workflow or a record of the file takes. A file writes the names of the
+    service, and this gives the scopes of the provider."""
     clients = {
         service.slug: service.Authentication.get_client()
         for service in registry.service_registry.declared()
         if service.Authentication.has_sign_in()
     }
     watchers_by_event = {watcher.emits.name: watcher for watcher in watcher_files}
-    asked = defaultdict(set)
+    holders = [
+        watchers_by_event[event]
+        for record in manifest.records
+        if record.saves
+        for event in record.saves.on_event
+        if event in watchers_by_event
+    ]
     for workflow in manifest.workflows:
-        holders = [step_files.get(step.uses, step) for step in workflow.steps] + [
+        holders += [step_files.get(step.uses, step) for step in workflow.steps] + [
             watchers_by_event[event]
             for event in workflow.runs.on_event
             if event in watchers_by_event
         ]
-        for holder in holders:
-            for entry in holder.access:
-                slug = entry.partition(".")[0]
-                asked[slug].update(clients[slug].get_scopes([entry]))
+    asked = defaultdict(set)
+    for holder in holders:
+        for entry in holder.access:
+            slug = entry.partition(".")[0]
+            asked[slug].update(clients[slug].get_scopes([entry]))
     return asked
 
 
@@ -75,8 +83,11 @@ def declare_app(
     tables and its workflows. ``step_files`` and ``workflow_files`` hold the Step files
     and the Workflow files of the installation by name, which a ``uses`` step can name.
     ``watcher_files`` holds the Watcher files of the installation. The app asks for the
-    scopes that ``list_scopes`` gives, at each service that types a field or an input, or
-    that a step with an ``actor`` names in its ``access``.
+    scopes that ``list_scopes`` gives, at each service that types a field or an input,
+    that a step with an ``actor`` names in its ``access``, or that a watcher on a sign-in
+    polls for a record that saves its event. A person allows the app on their sign-in to
+    a service of a step with an ``actor`` or of such a watcher. The record shows the items
+    of the sign-in to each person who can use the app.
     The package of the app is the package that ``python`` names, and
     ``App.discover()`` loads its modules. The class keeps the file as ``manifest``. Its
     home page is ``pages.get_home_page``, unless the package declares a page at ``/``, and
@@ -95,17 +106,32 @@ def declare_app(
     user_sign_ins = {
         service for workflow in manifest.workflows for service in spec.list_user_sign_ins(workflow)
     }
+    watched = {
+        watcher.watches
+        for watcher in watcher_files
+        for record in manifest.records
+        if record.saves and watcher.emits.name in record.saves.on_event
+    }
+    shared = {
+        service.slug
+        for service in registry.service_registry.declared()
+        if service.slug in watched and service.Authentication.has_sign_in()
+    }
     typed = [
         *(field.type for record in manifest.records for field in record.fields),
         *(entry.type for workflow in manifest.workflows for entry in workflow.inputs),
         *user_sign_ins,
+        *shared,
     ]
     asked = list_scopes(manifest, step_files, watcher_files)
     scoped = {
-        service.slug: service.with_scopes(
-            *sorted(asked[service.slug]),
-            # The user of a step with an ``actor`` chooses the app on a sign-in.
-            is_allowed_by_person=service.slug in user_sign_ins,
+        service.slug: ScopedService(
+            service,
+            tuple(sorted(asked[service.slug])),
+            # The user of a step with an ``actor``, and the person whose sign-in a record
+            # saves, choose the app on a sign-in.
+            is_allowed_by_person=service.slug in user_sign_ins | shared,
+            is_shared=service.slug in shared,
         )
         for service in registry.service_registry.declared()
         if service.slug in typed
