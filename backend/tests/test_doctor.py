@@ -6,15 +6,19 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 from conftest import connect_service
 from druks import doctor
 from druks.apps import App
 from druks.chat.bridge import Bridge
 from druks.db import db_session
+from druks.registry import get_app
 from druks.sandbox import templates
 from druks.sandbox.exceptions import TemplateNotFound
 from druks.secrets.models import VaultSecret
 from druks.testing import make_settings
+from sqlalchemy import text
 
 
 @asynccontextmanager
@@ -205,6 +209,106 @@ def test_database_fails_when_unreachable(tmp_path: Path) -> None:
     assert not result.ok
 
 
+_CORE_SCRIPTS = ScriptDirectory.from_config(
+    Config(str(Path(__file__).resolve().parent.parent / "druks" / "alembic.ini"))
+)
+
+
+async def _stamp(session, version_table: str, revision: str) -> None:
+    """Hold ``revision`` in ``version_table`` for the test's transaction alone."""
+    await session.execute(text(f"CREATE TABLE {version_table} (version_num varchar(32) NOT NULL)"))
+    await session.execute(
+        text(f"INSERT INTO {version_table} VALUES (:revision)"), {"revision": revision}
+    )
+
+
+async def test_migrations_fail_on_a_database_behind_the_build(tmp_path: Path, doctor_db) -> None:
+    base = _CORE_SCRIPTS.get_base()
+    await _stamp(doctor_db, "alembic_version", base)
+
+    result = _named(await doctor.check_migrations(make_settings(tmp_path)), "migrations")
+
+    assert not result.ok
+    assert not result.pending
+    assert base in result.detail
+    assert _CORE_SCRIPTS.get_current_head() in result.detail
+    assert "druks init-db" in result.detail
+
+
+async def test_migrations_pass_at_the_head_of_the_build(tmp_path: Path, doctor_db) -> None:
+    await _stamp(doctor_db, "alembic_version", _CORE_SCRIPTS.get_current_head())
+
+    result = _named(await doctor.check_migrations(make_settings(tmp_path)), "migrations")
+
+    assert result.ok
+
+
+async def test_migrations_pass_on_a_revision_that_the_build_does_not_know(
+    tmp_path: Path, doctor_db
+) -> None:
+    """A rollback to an older image leaves the revisions of the newer one."""
+    await _stamp(doctor_db, "alembic_version", "0f1e2d3c4b5a")
+
+    result = _named(await doctor.check_migrations(make_settings(tmp_path)), "migrations")
+
+    assert result.ok
+    assert "0f1e2d3c4b5a" in result.detail
+    assert _CORE_SCRIPTS.get_current_head() in result.detail
+
+
+async def test_migrations_fail_on_a_database_with_no_version_table(
+    tmp_path: Path, doctor_db
+) -> None:
+    # The suite makes its schema with create_all, which makes no version table.
+    result = _named(await doctor.check_migrations(make_settings(tmp_path)), "migrations")
+
+    assert not result.ok
+    assert not result.pending
+    assert "druks init-db" in result.detail
+
+
+async def test_migrations_read_an_app_history_from_its_own_version_table(
+    tmp_path: Path, doctor_db
+) -> None:
+    await _stamp(doctor_db, "alembic_version_field_notes", "field_notes_0001")
+
+    results = await doctor.check_migrations(make_settings(tmp_path))
+
+    # The tables of the builtin apps and software_factory are in the migrations of Druks.
+    assert {result.name for result in results} == {"migrations", "field_notes:migrations"}
+    result = _named(results, "field_notes:migrations")
+    assert not result.ok
+    assert "field_notes_0001" in result.detail
+
+
+async def test_migrations_pass_for_an_app_with_no_revisions_yet(
+    tmp_path: Path, doctor_db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    package_dir = tmp_path / "druks_field_notes"
+    versions = package_dir / "migrations" / "versions"
+    versions.mkdir(parents=True)
+    (versions / ".gitkeep").touch()
+    monkeypatch.setattr(get_app("field_notes"), "package_dir", classmethod(lambda cls: package_dir))
+
+    result = _named(
+        await doctor.check_migrations(make_settings(tmp_path)), "field_notes:migrations"
+    )
+
+    assert result.ok
+    assert not result.pending
+
+
+async def test_migrations_fail_when_the_database_is_unreachable(tmp_path: Path) -> None:
+    settings = make_settings(
+        tmp_path,
+        database_url="postgresql+psycopg://druks:druks@127.0.0.1:1/druks",
+    )
+
+    results = await doctor.check_migrations(settings)
+
+    assert [(result.name, result.ok) for result in results] == [("migrations", False)]
+
+
 def test_redis_fails_on_unreachable_host(tmp_path: Path) -> None:
     settings = make_settings(tmp_path, redis_url="redis://127.0.0.1:1/0")
 
@@ -367,6 +471,7 @@ async def test_run_checks_covers_all_check_names(tmp_path: Path) -> None:
         "openai_credentials",
         "data_dir",
         "database",
+        "migrations",
         "redis",
         "drukbox",
         "capability_modules",
