@@ -19,7 +19,7 @@ import { initials } from '../lib/format'
 import { harnessLabel, payerLabel, subscriptionPlan } from '../lib/harnessDisplay'
 import '../agents.css'
 
-type AgentDraft = Omit<Agent, 'id'>
+type AgentDraft = Omit<Agent, 'id' | 'slug'>
 
 const PICTURE_TYPES = ['image/png', 'image/jpeg', 'image/gif']
 const SKILL_NOT_ENABLED = 'Not enabled in Settings → Skills. Remove it to save.'

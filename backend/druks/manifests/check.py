@@ -1645,7 +1645,7 @@ class Installation:
     def check_steps(self, workflow, place, record, records, instructions, givers, sign_ins):
         """Check what the workflow needs before it starts, and each step against the
         values that it can read. ``givers`` give the type of a value with only a name."""
-        named = {instruction.name for instruction in instructions}
+        named = {instruction.name: instruction for instruction in instructions}
         fields = {field.name: field for field in record.fields} if record else {}
         reads = self.list_values(workflow, instructions)
         values = reads[0]
@@ -1719,6 +1719,21 @@ class Installation:
                     f"{key}.instruction",
                     f"'{step.instruction}' names no instruction of the file. Name one of "
                     "its instructions, or add the instruction.",
+                )
+            step_file = self.steps.get(step.uses)
+            used = named.get(step.instruction) or step_file
+            if workflow.agent and used and used.skills:
+                holder = (
+                    f"the Step file '{step.uses}'"
+                    if step_file
+                    else f"the instruction '{step.instruction}'"
+                )
+                yield (
+                    f"{key}.uses" if step_file else f"{key}.instruction",
+                    f"The workflow has the agent '{workflow.agent}', and {holder} has "
+                    "'skills'. The agent brings the skills: each step of the workflow gets "
+                    f"the skills of the agent, and no other. Remove 'skills' from {holder}, "
+                    "or remove 'agent' from the workflow.",
                 )
             yield from self.check_uses(step, key, record, records, values, sign_ins)
 

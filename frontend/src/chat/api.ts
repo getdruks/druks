@@ -7,7 +7,7 @@ const conversations = '/api/chat/conversations'
 export const chatApi = {
   getPreview: (agentId: string) => getJSON<Conversation | null>(`/api/agents/previews/${encodeURIComponent(agentId)}`),
   deletePreview: (agentId: string) => deleteRequest(`/api/agents/previews/${encodeURIComponent(agentId)}`),
-  preview: (agentId: string | null, draft: Omit<Agent, 'id' | 'picture' | 'channelId' | 'numberId'>, body = '', startOver = false) =>
+  preview: (agentId: string | null, draft: Omit<Agent, 'id' | 'slug' | 'picture' | 'channelId' | 'numberId'>, body = '', startOver = false) =>
     postJSON<Conversation>(`/api/agents/previews${agentId ? `/${encodeURIComponent(agentId)}` : ''}`, { draft, body, startOver }),
   list: () => getJSON<ConversationSummary[]>(conversations),
   get: (id: string) => getJSON<Conversation>(`${conversations}/${id}`),

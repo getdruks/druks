@@ -19,7 +19,7 @@ class Socket {
 }
 
 const account: Account = { id: 'owner', username: 'owner@example.com', role: 'member', isDefault: false }
-const agent: Agent = { id: 'saved-agent', name: 'Reviewer', description: 'Reviews code', instructions: 'Draft instructions', skills: ['review'], services: ['github'], harness: 'claude', model: 'anthropic/sonnet', ownerId: account.id, isPrivate: false, picture: null, channelId: null, numberId: null }
+const agent: Agent = { id: 'saved-agent', name: 'Reviewer', slug: 'reviewer', description: 'Reviews code', instructions: 'Draft instructions', skills: ['review'], services: ['github'], harness: 'claude', model: 'anthropic/sonnet', ownerId: account.id, isPrivate: false, picture: null, channelId: null, numberId: null }
 const message: Message = { id: 'ask', role: 'user', body: 'Hello', blocks: [], shownPage: null, state: 'delivered', replyTo: null, toolCalls: [], question: null, isInternal: false, file: null, transcript: '', createdAt: '2026-12-01T10:00:00Z', deliveredAt: '2026-12-01T10:00:01Z' }
 const conversation: Conversation = { id: 'preview-1', title: null, isPinned: false, kind: 'preview', source: 'web', userId: null, userName: '', createdAt: message.createdAt, lastMessageAt: message.createdAt, messageCount: 1, activeMessageId: message.id, agentId: 'draft-1', agentName: agent.name, deletedAt: null, costUsd: 0, messages: [message] }
 const billing: AgentBilling = { method: 'api_key', providerLabel: 'Anthropic', account: null }

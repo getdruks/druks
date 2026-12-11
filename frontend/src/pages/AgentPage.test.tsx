@@ -11,11 +11,11 @@ import { AgentPage } from './AgentPage'
 const admin: Account = { id: 'admin', username: 'Sam Lee', role: 'admin', isDefault: true }
 const member: Account = { id: 'member', username: 'Mei Chen', role: 'member', isDefault: false }
 const agent: AgentListEntry = {
-  id: 'agent-1', name: 'Security engineer', description: 'Reviews pull requests and dependencies for vulnerabilities',
+  id: 'agent-1', name: 'Security engineer', slug: 'security-engineer', description: 'Reviews pull requests and dependencies for vulnerabilities',
   instructions: 'Read the diff.\nName each risk.', skills: ['code-quality'], services: ['github', 'linear'], harness: 'claude', model: 'anthropic/opus',
   isPrivate: false, ownerId: admin.id, channelId: 'C1', numberId: null, picture: null, owner: admin, modelLabel: 'Claude Opus 4.5',
   activity: { runs: 14, costUsd: 6.1, people: 5, lastAskAt: '2026-11-20T10:00:00Z' }, channelName: 'security', number: null,
-  billing: { method: 'api_key', providerLabel: 'Anthropic', account: null },
+  billing: { method: 'api_key', providerLabel: 'Anthropic', account: null }, workflows: [],
 }
 const schedule: AgentSchedule = {
   id: 'sweep', accountId: admin.id, accountUsername: admin.username, tool: 'chat_run_task',
@@ -91,6 +91,13 @@ describe('AgentPage', () => {
     await waitFor(() => expect(remove).toHaveBeenCalledWith(agent.id))
     await waitFor(() => expect(window.location.pathname).toBe('/agents'))
     expect(api.agent).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows the slug and the workflows whose file names the agent', async () => {
+    vi.mocked(api.agent).mockResolvedValue({ ...agent, workflows: ['release.cut', 'osv-scan'] })
+    mount()
+    expect((await screen.findByText('Slug')).nextElementSibling).toHaveProperty('textContent', 'security-engineerThe file of a workflow names this agent with agent: security-engineer.')
+    expect(screen.getByText('Workflows').nextElementSibling).toHaveProperty('textContent', 'release.cutosv-scan')
   })
 
   it('loads older runs in place and shows a waiting run beyond the first page', async () => {

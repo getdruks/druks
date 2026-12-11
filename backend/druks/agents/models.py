@@ -1,3 +1,4 @@
+import re
 from collections.abc import Sequence
 from datetime import datetime
 from typing import Self
@@ -38,6 +39,9 @@ class Agent(Model, Uuid7Pk, SoftDelete):
     the agent editor, kept so that Try it can run it before a save."""
 
     __tablename__ = "agents"
+    __table_args__ = (
+        sqlalchemy.CheckConstraint("kind = 'draft' OR slug IS NOT NULL", name="agents_slug_check"),
+    )
 
     kind: Mapped[str] = mapped_column(
         default=AgentKind.PUBLISHED, server_default=text("'published'")
@@ -47,6 +51,9 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         ForeignKey("agents.id", ondelete="CASCADE"), default=None
     )
     name: Mapped[str]
+    # What the file of a workflow names the agent by. Druks makes it from the name when it
+    # creates the agent, and a rename keeps it. A draft has none.
+    slug: Mapped[str | None] = mapped_column(default=None)
     description: Mapped[str]
     instructions: Mapped[str]
     skills: Mapped[list[str]] = mapped_column(JSONB)
@@ -120,6 +127,12 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         )
 
     @classmethod
+    async def get_for_slug(cls, session: AsyncSession, slug: str) -> "Agent | None":
+        return await session.scalar(
+            select(cls).where(cls.is_active, cls.kind == AgentKind.PUBLISHED, cls.slug == slug)
+        )
+
+    @classmethod
     async def get_for_channel(cls, session: AsyncSession, channel_id: str) -> "Agent | None":
         return await session.scalar(select(cls).where(cls.is_active, cls.channel_id == channel_id))
 
@@ -171,9 +184,17 @@ class Agent(Model, Uuid7Pk, SoftDelete):
     ) -> "Agent":
         if await cls.get_for_name(session, name):
             raise ValidationError(f"An agent named {name!r} already exists.")
+        # A name with no letter from a to z and no digit gives the slug "agent".
+        slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "agent"
+        if await cls.get_for_slug(session, slug):
+            raise ValidationError(
+                f"The name {name!r} gives the slug {slug!r}, and another agent has that "
+                "slug. Give the agent another name."
+            )
         await cls.check_harness(session, harness, model, is_private)
         agent = cls(
             name=name,
+            slug=slug,
             description=description,
             instructions=instructions,
             skills=await cls.get_skills(session, skills),
@@ -696,6 +717,12 @@ class Agent(Model, Uuid7Pk, SoftDelete):
 sqlalchemy.Index(
     "agents_name_lower_key",
     sqlalchemy.func.lower(Agent.name),
+    unique=True,
+    postgresql_where=text("deleted_at IS NULL AND kind = 'published'"),
+)
+sqlalchemy.Index(
+    "agents_slug_key",
+    Agent.slug,
     unique=True,
     postgresql_where=text("deleted_at IS NULL AND kind = 'published'"),
 )

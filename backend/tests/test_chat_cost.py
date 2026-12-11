@@ -43,6 +43,7 @@ async def test_turns_keep_their_cost_and_increase_the_agents_weekly_cost(druks_d
     person = await Account.get_or_create(druks_db, "person@example.com")
     agent = Agent(
         name="Researcher",
+        slug="researcher",
         description="Finds facts.",
         instructions="Find the facts.",
         skills=[],

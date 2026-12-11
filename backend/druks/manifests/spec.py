@@ -116,6 +116,14 @@ Slug = Annotated[
         "is not a slug. Use lowercase letters, digits and underscores, such as cloudflare.",
     ),
 ]
+AgentSlug = Annotated[
+    str,
+    named(
+        r"[a-z0-9]+(-[a-z0-9]+)*",
+        "is not the slug of an agent. Use lowercase letters and digits with hyphens "
+        "between them, such as release-manager.",
+    ),
+]
 
 
 def refuse_a_value_of_the_run(name: str) -> str:
@@ -539,6 +547,8 @@ class WorkflowPart(Part):
     record: str | None = None
     label: str | None = None
     description: str | None = None
+    # The slug of the saved agent that does each step that an agent answers.
+    agent: AgentSlug | None = None
     runs: Runs = Runs()
     needs: list[str] = []
     inputs: Inputs = []

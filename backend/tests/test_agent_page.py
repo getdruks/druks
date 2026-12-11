@@ -25,6 +25,7 @@ async def page_agent(druks_db):
     owner = await Account.get_or_create(druks_db, "owner@example.com")
     agent = Agent(
         name="Security engineer",
+        slug="security-engineer",
         description="Reviews code",
         instructions="Read the diff.",
         skills=[],

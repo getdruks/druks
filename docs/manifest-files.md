@@ -87,6 +87,8 @@ First the check decides what one file can decide by itself:
 - Each output of a step with `instruction` has a `value`. The agent answers
   only the outputs of the instruction.
 - An instruction has a `prompt`, or `skills` and no `prompt`.
+- The `agent` of a workflow is the slug of a saved agent: lowercase letters
+  and digits with hyphens between them, such as `release-manager`.
 - `label` on a workflow needs `onDemand`. `onRecordAdd` needs a workflow with a
   `record`.
 - A Workflow file has no record, so it has no `onRecordAdd`. Give the App file
@@ -132,6 +134,10 @@ services of the apps that the installation enables and the Service files.
   the app.
 - The `instruction` of a step is an instruction of the file. The `uses` of a
   step is a Step file or a Workflow file.
+- A workflow with `agent` uses no instruction with `skills` and no Step file
+  with `skills`, because the agent brings the skills. The check does not look
+  for the agent. It has no database, so it also does not look for a skill. See
+  [A workflow that a saved agent does](#a-workflow-that-a-saved-agent-does).
 - No input and no output of a Step file has only a name. Each workflow that
   uses the file has its own record, so no field gives the type. The `default`
   of an input fits its type. A Step file with a `prompt` has at most one
@@ -1588,6 +1594,48 @@ Know these limits:
   person who signed in; see [A row that an event saves](#a-row-that-an-event-saves).
   The `saves` of each other event leaves the field as it is.
 - `druks check manifest --step` does not run a step with `actor`.
+
+### A workflow that a saved agent does
+
+A workflow with `agent` is the work of one saved agent. `agent` holds the slug
+of the agent, which the page of the agent shows:
+
+```yaml
+workflows:
+  - name: cut_release
+    record: Release
+    agent: release-manager
+    steps:
+      - {name: draft, instruction: draft_notes}
+      - {name: publish, uses: publish-release-notes}
+```
+
+Each step that an agent answers then works as that agent: an `instruction`
+step, and a `uses` step on a Step file with a `prompt`. The agent reads its
+name, its description and its instructions before the prompt of the step. The
+call uses the harness and the model of the agent, and not those that Settings
+gives the instruction. Its box holds only the skills of the agent, so no
+instruction and no Step file of the workflow has `skills`. The box also holds
+the sign-ins of the account that the workflow runs for, only at the services
+that the agent lists. [Talk to an agent](chat.md#talk-to-an-agent) says who
+pays for a public agent. `druks check manifest --step` prints the prompt of
+the step without the name, the description and the instructions of the agent.
+
+A Workflow file takes `agent` too. A `uses` step on a Workflow file starts a
+workflow of its own, and the steps of that workflow work as the agent of that
+file. They work as no saved agent when that file has no `agent`.
+
+The workflow finds the agent one time, after it starts and before its first
+box. A retry keeps that agent. The workflow fails there in two cases, and the
+failure names the slug and says which case it is:
+
+- No agent has the slug. Correct `agent`, or create the agent.
+- The agent is private. A schedule or an event starts a workflow for no
+  person, and a private agent works only for its owner. So a workflow never
+  works as a private agent, also when its owner starts it. Make the agent
+  public, or name another agent.
+
+A rename of the agent keeps its slug, so the file needs no change.
 
 ### A run in its repository
 

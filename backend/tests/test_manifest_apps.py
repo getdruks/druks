@@ -13,10 +13,11 @@ import httpx
 import pytest
 from druks import cli, ui
 from druks.accounts.context import current_account_id
-from druks.accounts.dependencies import current_account
+from druks.accounts.dependencies import current_account, current_session_account
 from druks.accounts.enums import Role
 from druks.accounts.models import Account
 from druks.agents.models import Agent
+from druks.agents.routes import router as agents_router
 from druks.api import artifacts, runs, subjects
 from druks.apps import loader
 from druks.chat.models import Conversation
@@ -2181,6 +2182,7 @@ async def test_only_the_owner_finds_the_runs_of_a_row_with_a_sign_in_in_a_list(
 
     agent = Agent(
         name="Mail sorter",
+        slug="mail-sorter",
         description="Sorts mail",
         instructions="Sort.",
         skills=[],
@@ -3428,6 +3430,55 @@ steps:
   - {name: sweep, run: "true"}
 """,
 }
+
+
+async def test_an_agent_lists_the_workflows_whose_file_names_its_slug(
+    manifests, declared_services, druks_db
+):
+    (manifests / "scout-work.yaml").write_text(
+        APP_FILE.replace("peer_tracker", "scout_work")
+        + textwrap.dedent(
+            """
+            workflows:
+              - name: scout_peers
+                agent: peer-scout
+                runs: {onDemand: true}
+                steps:
+                  - {name: scout, run: "true"}
+              - name: count_peers
+                runs: {onDemand: true}
+                steps:
+                  - {name: count, run: "true"}
+            """
+        )
+    )
+    (manifests / "sum-up-peers.yaml").write_text(
+        WORKFLOW_FILES["nightly-sweep-repos.yaml"].replace("nightly-sweep-repos", "sum-up-peers")
+        + "agent: peer-scout\n"
+    )
+    loader.load_installed_apps()
+    owner = await Account.get_or_create(druks_db, "owner@example.com")
+    agent = Agent(
+        name="Peer scout",
+        slug="peer-scout",
+        description="Scouts peers",
+        instructions="Scout.",
+        skills=[],
+        harness="claude",
+        model="anthropic/claude-opus-4-7",
+        owner_id=owner.id,
+        is_private=False,
+    )
+    druks_db.add(agent)
+    await druks_db.flush()
+    api = FastAPI()
+    api.include_router(agents_router)
+    api.dependency_overrides[current_session_account] = lambda: owner
+
+    async with asgi_client(api) as client:
+        answer = await client.get(f"/api/agents/{agent.id}")
+
+    assert answer.json()["workflows"] == ["scout_work.scout_peers", "sum-up-peers"]
 
 
 async def test_the_workflows_page_lists_each_workflow_file_that_runs_on_demand(

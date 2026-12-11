@@ -12,10 +12,10 @@ import { AgentsPage } from './AgentsPage'
 const member: Account = { id: 'member', username: 'Sam', isDefault: false, role: 'member' }
 const coworker: Account = { id: 'other', username: 'Ravi Patel', isDefault: false, role: 'member' }
 const reviewer: AgentListEntry = {
-  id: 'agent-1', name: 'Security engineer', description: 'Reviews pull requests and dependencies for vulnerabilities',
+  id: 'agent-1', name: 'Security engineer', slug: 'security-engineer', description: 'Reviews pull requests and dependencies for vulnerabilities',
   instructions: '', skills: [], services: [], harness: 'claude', model: 'anthropic/opus', modelLabel: 'Claude Opus 4.5',
   ownerId: member.id, owner: member, channelId: 'C1', channelName: 'security', numberId: null, number: null, picture: null, isPrivate: false,
-  activity: { runs: 14, costUsd: 6.1, people: 2, lastAskAt: '2026-11-17T10:00:00Z' }, billing: null,
+  activity: { runs: 14, costUsd: 6.1, people: 2, lastAskAt: '2026-11-17T10:00:00Z' }, billing: null, workflows: [],
 }
 const inbox: AgentListEntry = {
   ...reviewer, id: 'agent-2', name: 'Inbox helper', description: 'Drafts replies to my mail in my own voice',

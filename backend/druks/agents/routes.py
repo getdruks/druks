@@ -117,9 +117,12 @@ async def list_agent_details(
     include_public_billing: bool = False,
 ) -> list[dict]:
     since = datetime.now(UTC) - timedelta(days=7)
-    workflows = await account.list_workflow_names()
+    usable_workflows = await account.list_usable_workflows()
     activity = await Agent.list_activity(
-        session, [agent.id for agent in agents], workflows=workflows, since=since
+        session,
+        [agent.id for agent in agents],
+        workflows=[workflow.kind for workflow in usable_workflows],
+        since=since,
     )
     owners = {
         owner.id: owner
@@ -164,6 +167,12 @@ async def list_agent_details(
                 "billing": billing,
                 "channel_name": channels.get(agent.channel_id),
                 "number": numbers.get(agent.number_id),
+                "workflows": [
+                    workflow.kind
+                    for workflow in usable_workflows
+                    # Only the workflow of a manifest file names an agent.
+                    if (manifest := vars(workflow).get("manifest")) and manifest.agent == agent.slug
+                ],
             }
         )
     return rows
