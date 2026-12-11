@@ -36,6 +36,10 @@ class InstallationSettings(Base):
     # Whether a run loads the apps of its subscription: claude.ai connectors or ChatGPT apps.
     include_apps: Mapped[bool] = mapped_column(default=False)
     default_timeout: Mapped[int] = mapped_column(default=DEFAULT_TIMEOUT)
+    # The machine of every workflow's agent box. Empty is the default machine.
+    agent_machine: Mapped[str] = mapped_column(String, default="")
+    # The machine of Chat's box. Empty is the default machine.
+    chat_machine: Mapped[str] = mapped_column(String, default="")
     updated_at: Mapped[datetime] = mapped_column(default=Base.utc_now)
 
     @classmethod

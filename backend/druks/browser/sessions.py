@@ -33,7 +33,7 @@ from druks.sandbox.client import sandbox_client
 from druks.sandbox.constants import SANDBOX_HOST_LEASE_SECONDS
 from druks.sandbox.datastructures import Sandbox
 from druks.sandbox.templates import get_template_id
-from druks.settings import get_settings
+from druks.settings import Machine, get_settings
 
 SESSION_ROOT = "/work/session"
 CDP_PORT = 9222
@@ -200,9 +200,11 @@ class BrowserSession:
                 token=token,
                 read_only=self.read_only or bool(profile and profile.is_read_only),
             )
-            template = await get_template_id(self.sandbox)
+            template = await get_template_id(self.sandbox, provider=self.sandbox.provider)
             async with sandbox_client.ephemeral(
-                provider=self.sandbox.provider, template=template, egress="public"
+                machine=Machine(provider=self.sandbox.provider),
+                template=template,
+                egress="public",
             ) as browser:
                 await seed_state(browser, profile)
                 await launch(browser, self.site, headless=self.headless, env=env, proxy=proxy)
@@ -256,9 +258,10 @@ async def open_browser(
     template build. It runs headed, as the sign-in window that made the login does: a
     site that sees one login from a headed and a headless browser can sign it out."""
     try:
-        template = await get_template_id(BrowserSession.sandbox, wait=False)
+        provider = BrowserSession.sandbox.provider
+        template = await get_template_id(BrowserSession.sandbox, provider=provider, wait=False)
         browser = await sandbox_client.provision(
-            provider=BrowserSession.sandbox.provider,
+            machine=Machine(provider=provider),
             template=template,
             egress="public",
             lease_seconds=lease_seconds,

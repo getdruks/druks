@@ -17,10 +17,13 @@ from druks.chat.bridge import Bridge
 from druks.db import db_session
 from druks.registry import get_app
 from druks.sandbox import templates
+from druks.sandbox.datastructures import Sandbox
 from druks.sandbox.exceptions import TemplateNotFound
 from druks.secrets.models import VaultSecret
-from druks.settings import get_settings
+from druks.settings import Machine, get_settings
 from druks.testing import make_settings
+from druks.user_settings.models import InstallationSettings
+from druks.workflows import Workflow
 from sqlalchemy import text
 
 
@@ -348,22 +351,25 @@ _SANDBOX = {"service_url": "https://sb.test", "service_token": "t"}
 
 
 @pytest.mark.parametrize(
-    ("provider", "detail"),
+    ("machines", "detail"),
     [
-        ("", "exe ok"),
-        ("exe", "exe ok"),
-        ("docker", "exe ok; boxes run on docker, from [sandbox].provider"),
+        ({}, "exe ok"),
+        ({"machines": {"standard": {"provider": "exe"}}, "machine": "standard"}, "exe ok"),
+        (
+            {"machines": {"standard": {"provider": "docker"}}, "machine": "standard"},
+            "exe ok; the default machine runs on docker",
+        ),
     ],
 )
-async def test_drukbox_names_the_provider_that_druks_toml_sends_boxes_to(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str, detail: str
+async def test_drukbox_names_the_provider_of_the_default_machine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, machines: dict, detail: str
 ) -> None:
     api = SimpleNamespace(
         doctor=AsyncMock(return_value=SimpleNamespace(ok=True, active_provider="exe")),
         aclose=AsyncMock(),
     )
     monkeypatch.setattr(doctor, "SandboxAPI", lambda **kwargs: api)
-    settings = make_settings(tmp_path, sandbox={**_SANDBOX, "provider": provider})
+    settings = make_settings(tmp_path, sandbox={**_SANDBOX, **machines})
 
     result = await doctor.check_drukbox(settings)
 
@@ -373,6 +379,7 @@ async def test_drukbox_names_the_provider_that_druks_toml_sends_boxes_to(
 async def test_declared_sandboxes_pass_when_none_are_declared(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    doctor_db,
 ) -> None:
     monkeypatch.setattr(doctor, "get_declared_sandboxes", lambda extra: {})
     settings = make_settings(tmp_path, sandbox={"service_url": "http://drukbox"})
@@ -390,6 +397,7 @@ async def test_declared_sandboxes_include_the_browser_when_no_app_declares_a_ses
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     declared_apps,
+    doctor_db,
 ) -> None:
     class Notebook(App):
         name = "notebook"
@@ -421,8 +429,9 @@ async def test_declared_sandboxes_report_template_status(
     status: str,
     ok: bool,
     pending: bool,
+    doctor_db,
 ) -> None:
-    declared = {"requirements-1": SimpleNamespace(setup="sandboxes/setup.sh", provider="docker")}
+    declared = {"requirements-1": Sandbox(setup="sandboxes/setup.sh", provider="docker")}
     lookup = AsyncMock(return_value=SimpleNamespace(status=status))
     monkeypatch.setattr(doctor, "get_declared_sandboxes", lambda extra: declared)
     monkeypatch.setattr(
@@ -434,11 +443,13 @@ async def test_declared_sandboxes_report_template_status(
 
     results = await doctor.check_declared_sandboxes(settings)
 
-    lookup.assert_awaited_once_with(provider="docker", setup_script_hash="requirements-1")
+    lookup.assert_awaited_once_with(
+        provider="docker", base_image="", setup_script_hash="requirements-1"
+    )
     assert len(results) == 1
     assert results[0].ok is ok
     assert results[0].pending is pending
-    assert "sandboxes/setup.sh" in results[0].detail
+    assert "sandboxes/setup.sh on docker" in results[0].detail
     assert "requirements-1" in results[0].detail
     assert status in results[0].detail
 
@@ -446,13 +457,12 @@ async def test_declared_sandboxes_report_template_status(
 async def test_declared_sandboxes_report_missing_template(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    doctor_db,
 ) -> None:
     monkeypatch.setattr(
         doctor,
         "get_declared_sandboxes",
-        lambda extra: {
-            "requirements-1": SimpleNamespace(setup="sandboxes/setup.sh", provider=None)
-        },
+        lambda extra: {"requirements-1": Sandbox(setup="sandboxes/setup.sh")},
     )
     monkeypatch.setattr(
         doctor,
@@ -468,6 +478,43 @@ async def test_declared_sandboxes_report_missing_template(
     assert "sandboxes/setup.sh" in result.detail
     assert "requirements-1" in result.detail
     assert "missing" in result.detail
+
+
+async def test_declared_sandboxes_read_the_template_of_each_box_s_machine(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    doctor_db,
+) -> None:
+    # An agent's box and Chat's box boot the template of their machine's provider, and the
+    # browser boots the one of the provider that its sandbox names.
+    workflow_sandbox = Sandbox(setup="sandboxes/setup.sh")
+    declared = {
+        "chat-1": Bridge.sandbox,
+        "browser-1": BrowserSession.sandbox,
+        "workflow-1": workflow_sandbox,
+    }
+    lookup = AsyncMock(return_value=SimpleNamespace(status="available"))
+    monkeypatch.setattr(doctor, "get_declared_sandboxes", lambda extra: declared)
+    monkeypatch.setattr(doctor, "sandbox_client", SimpleNamespace(get_template=lookup))
+    settings = make_settings(
+        tmp_path,
+        sandbox={
+            "service_url": "http://drukbox",
+            "machines": {"standard": {"provider": "exe"}, "remote": {"provider": "e2b"}},
+            "machine": "standard",
+            "pins": {"chat": "remote"},
+        },
+    )
+    await (await InstallationSettings.get_or_create(doctor_db)).update(agent_machine="remote")
+
+    results = await doctor.check_declared_sandboxes(settings)
+
+    assert [call.kwargs["provider"] for call in lookup.await_args_list] == [
+        "e2b",
+        "docker",
+        "e2b",
+    ]
+    assert "sandboxes/setup.sh on e2b" in results[2].detail
 
 
 async def test_run_checks_covers_all_check_names(tmp_path: Path) -> None:
@@ -670,8 +717,8 @@ def _fake_sandbox_client(
 
     class _FakeClient:
         @asynccontextmanager
-        async def acquire(self, *, secrets):
-            calls.append(("acquire", secrets))
+        async def acquire(self, *, machine, template, secrets):
+            calls.append(("acquire", machine, template, secrets))
             yield _FakeSandbox("acquire")
 
         @asynccontextmanager
@@ -685,6 +732,7 @@ def _fake_sandbox_client(
             calls.append(f"release:{host_id}")
 
     monkeypatch.setattr(doctor, "sandbox_client", _FakeClient())
+    monkeypatch.setattr(doctor, "get_template_id", AsyncMock(return_value="toolchain-template"))
     return calls
 
 
@@ -698,10 +746,18 @@ async def test_sandbox_e2e_not_configured_is_ok(tmp_path: Path) -> None:
 
 
 async def test_sandbox_e2e_exercises_dial_and_reattach(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, doctor_db
 ) -> None:
     calls = _fake_sandbox_client(monkeypatch)
-    settings = make_settings(tmp_path, sandbox={"service_url": "http://127.0.0.1:8780"})
+    settings = make_settings(
+        tmp_path,
+        sandbox={
+            "service_url": "http://127.0.0.1:8780",
+            "machines": {"standard": {"provider": "exe"}, "remote": {"provider": "e2b"}},
+            "machine": "standard",
+        },
+    )
+    await (await InstallationSettings.get_or_create(doctor_db)).update(agent_machine="remote")
 
     results = await doctor.check_sandbox_e2e(settings)
 
@@ -723,8 +779,12 @@ async def test_sandbox_e2e_exercises_dial_and_reattach(
         auth_header="Authorization",
         auth_prefix="Bearer ",
     )
+    # The check's box is an agent's box: the machine that an admin picked for it, and the
+    # template of the agent toolchain.
+    doctor.get_template_id.assert_awaited_once_with(Workflow.sandbox, provider="e2b", wait=False)
+    assert _named(results, "sandbox_e2e").detail.endswith("host host-doc on e2b")
     assert calls == [
-        ("acquire", {"druks_doctor": probe_key}),
+        ("acquire", Machine(provider="e2b"), "toolchain-template", {"druks_doctor": probe_key}),
         ("acquire", ["echo", "doctor"], 30.0),
         ("acquire", ["sh", "-c", "command -v claude"], 30.0),
         ("acquire", ["sh", "-c", "command -v codex"], 30.0),
@@ -738,7 +798,7 @@ async def test_sandbox_e2e_exercises_dial_and_reattach(
 
 
 async def test_sandbox_e2e_reports_a_missing_harness_binary(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, doctor_db
 ) -> None:
     calls = _fake_sandbox_client(monkeypatch, missing_command="codex")
     settings = make_settings(tmp_path, sandbox={"service_url": "http://127.0.0.1:8780"})
@@ -751,7 +811,7 @@ async def test_sandbox_e2e_reports_a_missing_harness_binary(
 
 
 async def test_sandbox_e2e_fails_when_the_box_cannot_reach_mcp(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, doctor_db
 ) -> None:
     refused = "curl: (56) CONNECT tunnel failed, response 403"
     _fake_sandbox_client(
@@ -770,7 +830,7 @@ async def test_sandbox_e2e_fails_when_the_box_cannot_reach_mcp(
 
 
 async def test_sandbox_e2e_failure_names_the_phase_and_releases(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch, doctor_db
 ) -> None:
     """A reattach failure is the bug class worth this check — the error
     surfaces in the detail, and the VM must still be released."""

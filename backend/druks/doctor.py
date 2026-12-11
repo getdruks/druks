@@ -47,7 +47,7 @@ from .registry import (
 )
 from .sandbox.client import sandbox_client
 from .sandbox.exceptions import TemplateNotFound
-from .sandbox.templates import get_declared_sandboxes
+from .sandbox.templates import get_declared_sandboxes, get_template_id
 from .secrets.datastructures import Audience
 from .secrets.enums import SecretKind
 from .secrets.models import VaultSecret
@@ -55,6 +55,7 @@ from .services import Service, ServiceNotConnectedError
 from .services.github import Github
 from .settings import Settings, configure_settings, load_settings
 from .skills.models import Skill
+from .user_settings.models import InstallationSettings
 from .user_settings.reads import list_live_choices
 from .webhooks.base import Webhook
 from .workflows import Workflow, _Task
@@ -401,10 +402,10 @@ async def check_drukbox(settings: Settings) -> CheckResult:
         await api.aclose()
     if report.ok:
         detail = f"{report.active_provider} ok"
-        provider = settings.sandbox.provider
+        provider = settings.sandbox.default_machine.provider
         if provider and provider != report.active_provider:
             # Drukbox probes its default provider, which is not the one that the boxes use.
-            detail += f"; boxes run on {provider}, from [sandbox].provider"
+            detail += f"; the default machine runs on {provider}"
         return CheckResult(name="drukbox", ok=True, detail=detail)
     failed_check = next(check for check in report.checks if check.status != "ok")
     detail = f"{failed_check.name}: {failed_check.detail}"
@@ -419,14 +420,22 @@ async def check_sandbox_e2e(settings: Settings) -> CheckResult | list[CheckResul
     if not settings.sandbox.service_url:
         return CheckResult(name="sandbox_e2e", ok=True, detail="not configured")
     try:
-        return await _sandbox_e2e()
+        return await _sandbox_e2e(settings)
     except Exception as error:  # noqa: BLE001 — doctor reports, never raises
         return CheckResult(name="sandbox_e2e", ok=False, detail=f"{error}")
+
+
+async def _get_box_machines(settings: Settings) -> dict[str, str]:
+    """The machine that an admin picked for the agent box and for Chat's box."""
+    async with _check_engine(settings) as engine, session_scope(engine) as session:
+        installation = await InstallationSettings.get_or_create(session)
+        return {"agent": installation.agent_machine, "chat": installation.chat_machine}
 
 
 async def check_declared_sandboxes(settings: Settings) -> CheckResult | list[CheckResult]:
     try:
         declared = get_declared_sandboxes(extra=(Bridge.sandbox, BrowserSession.sandbox))
+        choices = await _get_box_machines(settings)
     except Exception as error:  # noqa: BLE001 — doctor reports, never raises
         return CheckResult(
             name="sandbox_templates",
@@ -440,10 +449,22 @@ async def check_declared_sandboxes(settings: Settings) -> CheckResult | list[Che
     results = []
     for setup_script_hash, sandbox in declared.items():
         name = f"sandbox:{setup_script_hash[:12]}"
-        detail = f"{sandbox.setup}; hash {setup_script_hash}"
+        # A box boots the template of its machine's provider, so the check reads that one.
+        # The browser has no box. It runs on the provider that its sandbox names.
+        if sandbox is BrowserSession.sandbox:
+            provider = sandbox.provider
+        else:
+            box = "chat" if sandbox is Bridge.sandbox else "agent"
+            provider = settings.sandbox.get_machine(
+                box, provider=sandbox.provider, choice=choices[box]
+            ).provider
+        where = f" on {provider}" if provider else ""
+        detail = f"{sandbox.setup}{where}; hash {setup_script_hash}"
         try:
             template = await sandbox_client.get_template(
-                provider=sandbox.provider, setup_script_hash=setup_script_hash
+                provider=provider,
+                base_image=sandbox.get_base_image(provider),
+                setup_script_hash=setup_script_hash,
             )
         except TemplateNotFound:
             result = CheckResult(
@@ -472,7 +493,7 @@ async def check_declared_sandboxes(settings: Settings) -> CheckResult | list[Che
     return results
 
 
-async def _sandbox_e2e() -> list[CheckResult]:
+async def _sandbox_e2e(settings: Settings) -> list[CheckResult]:
     start = time.monotonic()
     binary_results: list[CheckResult] = []
     mcp_url = get_druks_mcp_server(allowed_tools=()).url
@@ -485,8 +506,17 @@ async def _sandbox_e2e() -> list[CheckResult]:
         auth_header=BEARER_HEADER,
         auth_prefix=BEARER_PREFIX,
     )
+    # The check's box is the box of an agent: the machine that an agent gets, and the
+    # template that holds the agent toolchain. The check does not wait for a build.
+    machine = settings.sandbox.get_machine(
+        "agent", choice=(await _get_box_machines(settings))["agent"]
+    )
+    template = await get_template_id(Workflow.sandbox, provider=machine.provider, wait=False)
+    where = f" on {machine.provider}" if machine.provider else ""
     # Once acquire yields, we own the release.
-    async with sandbox_client.acquire(secrets={"druks_doctor": probe_key}) as sandbox:
+    async with sandbox_client.acquire(
+        machine=machine, template=template, secrets={"druks_doctor": probe_key}
+    ) as sandbox:
         host_id = sandbox.id
         try:
             await _doctor_exec(sandbox)
@@ -537,7 +567,7 @@ async def _sandbox_e2e() -> list[CheckResult]:
             ok=True,
             detail=(
                 f"provision+dial {provision_seconds:.0f}s · "
-                f"reattach {reattach_seconds:.1f}s · host {host_id}"
+                f"reattach {reattach_seconds:.1f}s · host {host_id}{where}"
             ),
         ),
         *binary_results,

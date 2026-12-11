@@ -2,12 +2,23 @@ import logging
 from contextlib import suppress
 from typing import Annotated
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Response, status
+from fastapi import (
+    APIRouter,
+    Body,
+    Depends,
+    HTTPException,
+    Path,
+    Query,
+    Request,
+    Response,
+    status,
+)
 from sqlalchemy import delete, select
 
 from druks.accounts import Account, current_account
 from druks.api.exceptions import ToolNotAvailable, agent_error_responses
 from druks.contrib.software_factory.app import SoftwareFactory
+from druks.contrib.software_factory.constants import RIG_BOX
 from druks.contrib.software_factory.enums import Priority, Status
 from druks.contrib.software_factory.exceptions import (
     AssigneeNotFound,
@@ -45,6 +56,7 @@ from druks.db import db_session
 from druks.services.exceptions import ServiceNotConnectedError, UnknownTicketError
 from druks.services.github import Github
 from druks.services.github.exceptions import GitHubAppNotInstalledError
+from druks.settings import get_settings
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +67,12 @@ projects_router = APIRouter(prefix="/projects", tags=["projects"])
 @projects_router.get("", response_model=ProjectsResponse, response_model_by_alias=True)
 async def list_projects() -> ProjectsResponse:
     rows = list(await db_session().scalars(select(Project).order_by(Project.name)))
-    return ProjectsResponse(projects=[ProjectSummary.model_validate(p) for p in rows])
+    sandbox = get_settings().sandbox
+    return ProjectsResponse(
+        projects=[ProjectSummary.model_validate(p) for p in rows],
+        machines=sandbox.list_machine_choices(),
+        rig_pin=sandbox.pins.get(RIG_BOX, ""),
+    )
 
 
 @projects_router.post(
@@ -205,16 +222,42 @@ async def add_project_repo(
     response_model_by_alias=True,
 )
 async def update_project_repo(
+    request: Request,
     project_id: int,
     repo_id: int,
     purpose: str | None = Body(default=None, embed=True),
+    rig_machine: str | None = Body(default=None, embed=True, alias="rigMachine"),
+    account: Account = Depends(current_account),
 ) -> ProjectRepoSummary:
     row = await ProjectRepo.get_in_project(project_id=project_id, repo_id=repo_id)
     if not row:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "repo not found")
+    # An empty string is a real value for both: it clears the field.
+    if rig_machine is not None:
+        # Machines differ in cost, so the choice of one is a signed-in admin's, as the
+        # machines of the agent box and of Chat's box are. A key cannot make it.
+        if not account.is_admin or request.state.pat:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                "Only a signed-in admin can change the machine of a rig. Ask an admin of this "
+                "installation.",
+            )
+        sandbox = get_settings().sandbox
+        if pin := sandbox.pins.get(RIG_BOX):
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                f"druks.toml pins every rig to the machine {pin!r}. Change the pin there.",
+            )
+        if rig_machine and rig_machine not in sandbox.machines:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                f"No machine is named {rig_machine!r}. The machines are: "
+                f"{', '.join(sandbox.machines) or 'none'}. Name one of them.",
+            )
+        row.rig_machine = rig_machine
     if purpose is not None:
         row.purpose = purpose.strip() or None
-        await db_session().flush()
+    await db_session().flush()
     return ProjectRepoSummary.model_validate(row)
 
 

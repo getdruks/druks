@@ -1,8 +1,9 @@
 # Sandbox images for druks agents: a drukbox base (sshd and its boot
 # contract) plus the tools the build prompts assume are on PATH (git, gh,
 # node, claude, codex, opencode, pi). drukbox publishes one base per provider,
-# and each druks image builds on the matching one — the ``toolchain`` stage applies
-# the same tool layers to whichever base ``BASE`` selects:
+# and each druks image builds on the matching one — the ``toolchain`` stage runs
+# toolchain.sh, the script that Druks also runs in the templates of agent and chat
+# boxes, on whichever base ``BASE`` selects:
 #
 #   - ``sandbox`` (the default target, on ``docker-base``) serves the drukbox
 #     docker provider, published as ghcr.io/getdruks/druks/sandbox. It adds
@@ -26,35 +27,9 @@ FROM ghcr.io/getdruks/drukbox/sbx-sandbox:latest@sha256:4b090213f6b1a1b52dcf85fd
 
 FROM ${BASE} AS toolchain
 
-SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+COPY toolchain.sh package.json package-lock.json /tmp/druks-toolchain/
 
-ARG DEBIAN_FRONTEND=noninteractive
-
-# Package revisions differ across the base image's architectures and external
-# vendor repositories; pin the image and CLI packages while allowing apt fixes.
-# hadolint ignore=DL3008
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends build-essential ca-certificates curl file git gnupg jq \
-    && install -d -m 0755 /etc/apt/keyrings \
-    && curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
-        | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg \
-    && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main" \
-        > /etc/apt/sources.list.d/nodesource.list \
-    && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
-        -o /usr/share/keyrings/githubcli-archive-keyring.gpg \
-    && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
-        > /etc/apt/sources.list.d/github-cli.list \
-    && apt-get update \
-    && apt-get install -y --no-install-recommends nodejs gh \
-    && rm -rf /var/lib/apt/lists/*
-
-COPY package.json package-lock.json /opt/druks-harnesses/
-
-RUN npm ci --prefix /opt/druks-harnesses --no-audit --no-fund \
-    && ln -s /opt/druks-harnesses/node_modules/.bin/claude /opt/druks-harnesses/node_modules/.bin/codex \
-        /opt/druks-harnesses/node_modules/.bin/opencode /opt/druks-harnesses/node_modules/.bin/pi /usr/local/bin/ \
-    && ln -s /opt/druks-harnesses/node_modules/pi-mcp-adapter /usr/lib/node_modules/pi-mcp-adapter \
-    && test -f /usr/lib/node_modules/pi-mcp-adapter/index.ts
+RUN sh /tmp/druks-toolchain/toolchain.sh && rm -rf /tmp/druks-toolchain /var/lib/apt/lists/*
 
 RUN useradd --create-home --shell /bin/bash druks
 
