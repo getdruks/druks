@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import type { SubjectRow } from '../../../api/types'
+import type { AccountRole, Identity, SubjectRow } from '../../../api/types'
 import { projectsApi } from './api'
 import { ProjectsPage } from './ProjectsPage'
 import type { Project, ProjectRepo, ProjectsResponse } from './types'
@@ -51,12 +51,21 @@ function renderPage(
   projects: Project[],
   rows: SubjectRow<ProjectRepo>[] = [],
   machines: Pick<ProjectsResponse, 'machines' | 'rigPin'> = { machines: [], rigPin: '' },
+  role: AccountRole = 'admin',
 ) {
   vi.mocked(projectsApi.list).mockResolvedValue({ projects, ...machines })
   vi.mocked(projectsApi.repoBoard).mockResolvedValue({ rows })
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
+  const identity: Identity = {
+    authMode: 'none',
+    account: { id: 'a1', username: 'op', isDefault: true, role },
+    onboardingConversationId: null,
+    onboardingStepsDone: null,
+    onboardedAt: null,
+  }
+  queryClient.setQueryData(['identity'], identity)
   render(
     <QueryClientProvider client={queryClient}>
       <ProjectsPage />
@@ -476,6 +485,15 @@ describe('repository rig', () => {
     renderPage([project({ repos: [{ ...rigged, ...fields }] })], [], { machines, rigPin: '' })
     const select = within(await openRig()).getByLabelText('Machine') as HTMLSelectElement
     expect(select.selectedOptions.item(0)?.textContent).toBe(selected)
+  })
+
+  it('shows a member the machine without letting them change it', async () => {
+    renderPage([project({ repos: [{ ...rigged, rigMachine: 'standard' }] })], [], { machines, rigPin: '' }, 'member')
+    const details = await openRig()
+    const select = within(details).getByLabelText('Machine') as HTMLSelectElement
+    expect(select.value).toBe('standard')
+    expect(select.disabled).toBe(true)
+    expect(within(details).getByText('Only an admin changes the machine.')).toBeTruthy()
   })
 
   it('shows a pinned machine as managed, with no choice', async () => {

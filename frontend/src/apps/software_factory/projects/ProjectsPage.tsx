@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronDown, MoreVertical, Pencil, Plus, RotateCw, Trash2, X } from 'lucide-react'
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 
+import { identityApi } from '../../../api/client'
 import { projectsApi } from './api'
 import { repoProfiling, useRepoRuns } from './profiling'
 import type { Project, ProjectRepo, ProjectsResponse, RepoProfile } from './types'
@@ -17,6 +18,8 @@ export function ProjectsPage() {
     // Completed profiler runs change the stored profile as well as the repo board.
     refetchInterval: anyProfiling ? 3_000 : 30_000,
   })
+  const identity = useQuery({ queryKey: ['identity'], queryFn: identityApi.me })
+  const isAdmin = identity.data?.account.role === 'admin'
   const [creating, setCreating] = useState(false)
 
   if (isLoading) {
@@ -54,7 +57,7 @@ export function ProjectsPage() {
       </div>}
       {data.projects.length ? (
         <div className="pj-list">
-          {data.projects.map((project) => <ProjectSection key={project.id} project={project} machines={data.machines} rigPin={data.rigPin} />)}
+          {data.projects.map((project) => <ProjectSection key={project.id} project={project} machines={data.machines} rigPin={data.rigPin} isAdmin={isAdmin} />)}
         </div>
       ) : (
         <EmptyState
@@ -152,7 +155,7 @@ function ProjectNameDialog({ project, onClose }: { project?: Project; onClose: (
   )
 }
 
-function ProjectSection({ project, machines, rigPin }: { project: Project; machines: ProjectsResponse['machines']; rigPin: string }) {
+function ProjectSection({ project, machines, rigPin, isAdmin }: { project: Project; machines: ProjectsResponse['machines']; rigPin: string; isAdmin: boolean }) {
   const queryClient = useQueryClient()
   const actions = useRef<HTMLDetailsElement>(null)
   const [collapsed, setCollapsed] = useState(false)
@@ -221,7 +224,7 @@ function ProjectSection({ project, machines, rigPin }: { project: Project; machi
       <div id={reposId} hidden={collapsed}>
         {project.repos.length ? (
           <div className="pj-repos">
-            {project.repos.map((repo) => <RepoRow key={repo.id} projectId={project.id} repo={repo} machines={machines} rigPin={rigPin} />)}
+            {project.repos.map((repo) => <RepoRow key={repo.id} projectId={project.id} repo={repo} machines={machines} rigPin={rigPin} isAdmin={isAdmin} />)}
           </div>
         ) : (
           <div className="pj-empty-project">
@@ -240,7 +243,7 @@ function ProjectSection({ project, machines, rigPin }: { project: Project; machi
   )
 }
 
-function RepoRow({ projectId, repo, machines, rigPin }: { projectId: number; repo: ProjectRepo; machines: ProjectsResponse['machines']; rigPin: string }) {
+function RepoRow({ projectId, repo, machines, rigPin, isAdmin }: { projectId: number; repo: ProjectRepo; machines: ProjectsResponse['machines']; rigPin: string; isAdmin: boolean }) {
   const queryClient = useQueryClient()
   const runs = useRepoRuns()
   const [open, setOpen] = useState(false)
@@ -399,22 +402,25 @@ function RepoRow({ projectId, repo, machines, rigPin }: { projectId: number; rep
                   {machines.length > 0 && (rigPin ? (
                     <p className="mono">{rigPin} · Managed by configuration</p>
                   ) : (
-                    <label className="pj-field">
-                      Machine
-                      <Select
-                        value={repo.rigMachine}
-                        disabled={chooseMachine.isPending}
-                        onChange={(event) => chooseMachine.mutate(event.target.value)}
-                      >
-                        <option value="">{isChoiceDeclared ? 'Automatic' : `Automatic: ${resolvedMachine}`}</option>
-                        {repo.rigMachine && !isChoiceDeclared && (
-                          <option value={repo.rigMachine}>{repo.rigMachine} (not available): {resolvedMachine}</option>
-                        )}
-                        {machines.map((machine) => (
-                          <option key={machine.value} value={machine.value}>{machine.label}</option>
-                        ))}
-                      </Select>
-                    </label>
+                    <>
+                      <label className="pj-field">
+                        Machine
+                        <Select
+                          value={repo.rigMachine}
+                          disabled={!isAdmin || chooseMachine.isPending}
+                          onChange={(event) => chooseMachine.mutate(event.target.value)}
+                        >
+                          <option value="">{isChoiceDeclared ? 'Automatic' : `Automatic: ${resolvedMachine}`}</option>
+                          {repo.rigMachine && !isChoiceDeclared && (
+                            <option value={repo.rigMachine}>{repo.rigMachine} (not available): {resolvedMachine}</option>
+                          )}
+                          {machines.map((machine) => (
+                            <option key={machine.value} value={machine.value}>{machine.label}</option>
+                          ))}
+                        </Select>
+                      </label>
+                      {!isAdmin && <p className="mono">Only an admin changes the machine.</p>}
+                    </>
                   ))}
                   {chooseMachine.error && <p className="pj-error" role="alert">{String(chooseMachine.error)}</p>}
                 </div>

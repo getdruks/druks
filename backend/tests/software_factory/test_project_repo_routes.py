@@ -411,6 +411,25 @@ async def test_the_operator_chooses_the_machine_of_a_repo_s_rig(tmp_path: Path, 
     assert (await ProjectRepo.get_or_none(id=repo.id)).rig_machine == "standard"
 
 
+async def test_only_an_admin_chooses_the_machine_of_a_repo_s_rig(tmp_path: Path, druks_db):
+    from druks.accounts import Account
+    from druks.contrib.software_factory.models import ProjectRepo
+
+    await Account.get_or_create(db_session(), "admin@example.com")
+    repo = await _rigged_repo()
+    url = f"/api/software_factory/projects/{repo.project_id}/repos/{repo.id}"
+
+    async with _machines_client(tmp_path) as client:
+        refused = await client.patch(url, json={"rigMachine": "standard"})
+        purpose = await client.patch(url, json={"purpose": "The widget"})
+
+    assert refused.status_code == 403
+    assert purpose.status_code == 200
+    db_session().expunge_all()
+    row = await ProjectRepo.get_or_none(id=repo.id)
+    assert (row.rig_machine, row.purpose) == ("", "The widget")
+
+
 async def test_a_pinned_rig_refuses_the_operator_s_choice(tmp_path: Path, druks_db):
     repo = await _rigged_repo()
     url = f"/api/software_factory/projects/{repo.project_id}/repos/{repo.id}"
