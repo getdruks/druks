@@ -1371,17 +1371,19 @@ repository. Drukbox refuses a size that the provider cannot honor, such as `cpu`
 when it creates the first box.
 
 A template boots only on the provider that built it. Machines on one provider
-share its template. `druks sandboxes build` builds each declared sandbox on each
-provider of `[sandbox.machines]`, and a sandbox that names its provider only on
-that provider. `sandbox.image` is the base image on the provider of the default
-machine. On another provider, a template builds on that provider's default
-image. A box whose provider has no template yet, for example after a pin or a
-pick moves it to a machine on a new provider, builds the template when it first
-starts.
+share its template. `druks sandboxes build` builds each declared sandbox on the
+provider of the default machine, and a sandbox that names its provider only on
+that provider. `--provider <name>`, which you can repeat, builds on the named
+providers instead. A sandbox that names its provider builds only when
+`--provider` names that provider. `sandbox.image` is the base image on the provider of the
+default machine. On another provider, a template builds on that provider's
+default image. A box whose provider has no template yet, for example a box on a
+machine of another provider, builds the template when it first starts.
 A run shows the phase `sandbox_building` while the build runs. Chat shows no
 phase, and its first answer waits for the build. On a provider that builds on a
 server of its own, such as Hetzner, a build takes minutes. To build before the
-first box starts, run `druks sandboxes build` after you add a provider.
+first box starts, run `druks sandboxes build --provider <name>` after you add a
+provider.
 
 With no machines declared, Druks sends no provider, and Drukbox uses its default
 provider. A rig then gets its own `size`. Druks also does not check which

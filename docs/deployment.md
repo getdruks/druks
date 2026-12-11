@@ -346,8 +346,10 @@ images:
 docker compose exec web druks sandboxes build
 ```
 
-The command asks Drukbox to prepare each declared sandbox on each provider of
-the installation's [machines](configuration.md#machines). It always includes
+The command asks Drukbox to prepare each declared sandbox on the provider of the
+default [machine](configuration.md#machines). A box on another provider builds
+its template when it first starts. To build on other providers now, name them:
+`druks sandboxes build --provider hetzner`. It always includes
 Chat, and the template of the agent toolchain alone,
 `druks.workflows:toolchain`, which every workflow without a sandbox shares. It
 includes the browser only when an installed app declares a browser session. It
