@@ -34,6 +34,7 @@ from .constants import (
     BLOCKER_TTL_SECONDS,
     BUILD_STEPS,
     CI_POLL_SECONDS,
+    CI_REGISTER_SECONDS,
     CI_TTL_SECONDS,
     GITHUB_MCP_NAME,
     GITHUB_MCP_URL,
@@ -500,7 +501,14 @@ class Build(Workflow):
         head_sha = await self._read_head_sha()
         started_at = await self._now()
         while not (ci_report := await self._read_ci(head_sha, started_at)):
-            await self.sleep(CI_POLL_SECONDS, label="Waiting for CI", until="check.completed")
+            await self.sleep(
+                CI_POLL_SECONDS,
+                label=(
+                    "Waiting for CI. With no checks, it goes on after "
+                    f"{CI_REGISTER_SECONDS // 60} minutes."
+                ),
+                until="check.completed",
+            )
         if head_sha == await self._read_head_sha():
             self.journal.add(ci_report)
             return ci_report

@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Link } from 'wouter'
 
@@ -16,9 +17,21 @@ vi.mock('./api/client', () => ({
   },
   identityApi: { me: vi.fn() },
 }))
-vi.mock('./components/SettingsPages', () => ({ SettingsPages: () => <h1>Settings form</h1> }))
+vi.mock('./components/SettingsPages', () => ({
+  SettingsPages: ({ headingActions }: { headingActions?: ReactNode }) => (
+    <>
+      <h1>Settings form</h1>
+      {headingActions}
+    </>
+  ),
+}))
 vi.mock('./pages/ChatPage', () => ({
-  ChatPage: ({ id }: { id?: string }) => <h1>{id ? `Conversation ${id}` : 'Conversations'}</h1>,
+  ChatPage: ({ id }: { id?: string }) => (
+    <>
+      <h1>{id ? `Conversation ${id}` : 'Conversations'}</h1>
+      <Link href="/apps/chat/settings">Chat Settings</Link>
+    </>
+  ),
 }))
 vi.mock('./pages/DashboardPage', () => ({ DashboardPage: () => <h1>Dashboard page</h1> }))
 vi.mock('./pages/EventsPage', () => ({ EventsPage: () => <h1>Activity feed</h1> }))
@@ -307,6 +320,17 @@ describe('command center navigation', () => {
     await act(() => client.refetchQueries({ queryKey: ['identity'] }))
 
     await waitFor(() => expect(chat.getAttribute('href')).toBe('/chat'))
+  })
+
+  it('returns from Chat Settings to the conversation that opened it', async () => {
+    renderApp(`/chat/${onboardingId}`)
+    await screen.findByRole('heading', { name: `Conversation ${onboardingId}` })
+
+    fireEvent.click(screen.getByRole('link', { name: 'Chat Settings' }))
+    fireEvent.click(await screen.findByRole('link', { name: 'Back to Chat' }))
+
+    expect(await screen.findByRole('heading', { name: `Conversation ${onboardingId}` })).toBeTruthy()
+    expect(window.location.pathname).toBe(`/chat/${onboardingId}`)
   })
 
   it('shows no page at /onboarding', async () => {

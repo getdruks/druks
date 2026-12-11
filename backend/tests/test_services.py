@@ -862,6 +862,20 @@ def test_a_failed_connect_renders_an_operator_page(tmp_path, acme, druks_db):
         assert "denied" in denied.text
 
 
+def test_a_failed_callback_logs_its_reason_without_the_code_or_the_state(
+    tmp_path, acme, druks_db, caplog
+):
+    with TestClient(configure_app_for_test(settings=make_settings(tmp_path))) as client:
+        page = client.get("/api/oauth/callback", params={"state": "stale-s", "code": "secret-c"})
+
+    assert page.status_code == 400
+    [record] = [record for record in caplog.records if record.name == "druks.api.server"]
+    assert record.getMessage() == (
+        "oauth page failure: 400 /api/oauth/callback: OAuth exchange for 'oauth' failed: "
+        "unknown or expired state; start the connect flow again. Connect it again."
+    )
+
+
 async def test_oauth_callback_creates_and_reconnects_a_connection(
     tmp_path, acme, druks_db, oauth_events
 ):

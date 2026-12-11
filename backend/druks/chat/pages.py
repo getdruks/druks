@@ -158,6 +158,21 @@ async def tools_card(message_id: str):
         rows.append(
             ui.TableRow([ui.TextValue(service.title, description=task_service.purpose), state])
         )
+        # The installation's connection is not the person's own sign-in, which each
+        # person makes for themselves through the client that the service's row names. A
+        # service connected with an API key alone has no client.
+        if (
+            is_connected
+            and service.Authentication.has_sign_in()
+            and "client_id" in (await service.get()).identity
+        ):
+            if await service.list_for_account(account.id):
+                sign_in = ui.StatusValue("Connected", tone="success")
+            else:
+                sign_in = ui.ControlsValue(
+                    [ui.Link("Connect your account", url=f"/api/oauth/{service.slug}/connect")]
+                )
+            rows.append(ui.TableRow([ui.TextValue(f"Your {service.title} account"), sign_in]))
     for task_setting in message.task_settings:
         app = app_registry.get(task_setting.app)
         model = app and app.settings_model

@@ -63,6 +63,12 @@ class RepoUnreachable(AgentApiError):
         )
 
 
+class GitHubFailed(AgentApiError):
+    # GitHub gave no answer, or an error answer, to a read that the request needs.
+    status_code = 502
+    code = "GITHUB_FAILED"
+
+
 class TicketRepoMismatch(AgentApiError):
     status_code = 409
     code = "TICKET_REPO_MISMATCH"

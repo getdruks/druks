@@ -3,6 +3,7 @@ from datetime import datetime
 from typing import Any
 
 import sqlalchemy as sa
+from githubkit.exception import RequestError, RequestFailed
 from sqlalchemy import ForeignKey, Index, String, func, select
 from sqlalchemy.dialects.postgresql import CITEXT, JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship, selectinload
@@ -11,6 +12,7 @@ from druks.accounts import Account
 from druks.contrib.software_factory.contracts import ReviewWork
 from druks.contrib.software_factory.enums import Priority, Resolution, Status
 from druks.contrib.software_factory.exceptions import (
+    GitHubFailed,
     PrefixTakenError,
     RepoUnreachable,
     TicketBlocksItself,
@@ -147,7 +149,8 @@ class ProjectRepo(StoredSubject):
     async def get_or_create(cls, full_name: str) -> "ProjectRepo":
         """The project repo of ``full_name``. The first use of a repo registers it, as the
         Projects page does: the repo joins the project of its own name, and its profile
-        starts. A repo that the GitHub App cannot reach raises ``RepoUnreachable``."""
+        starts. A repo that the GitHub App cannot reach raises ``RepoUnreachable``, and a
+        failed read at GitHub raises ``GitHubFailed``."""
         from druks.contrib.software_factory.workflows import Profile
 
         if project_repo := await cls.get_for_repo(full_name):
@@ -160,6 +163,12 @@ class ProjectRepo(StoredSubject):
             await (await Github.get_app_client()).get_installation(full_name)
         except GitHubAppNotInstalledError as error:
             raise RepoUnreachable(full_name) from error
+        except RequestFailed as error:
+            raise GitHubFailed(
+                f"GitHub answered with the status {error.response.status_code}."
+            ) from error
+        except RequestError as error:
+            raise GitHubFailed("GitHub did not answer. Try again later.") from error
         project = await db_session().scalar(select(Project).where(Project.name == name))
         if not project:
             project = await Project.create(name=name)

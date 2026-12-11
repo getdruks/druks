@@ -146,7 +146,8 @@ describe('ServicesPane', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'View GitHub' }))
 
-    expect(screen.getByRole('button', { name: 'Connect' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Your GitHub account' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Connect your GitHub account' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Replace connection' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Disconnect service' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Create App' })).toBeNull()
