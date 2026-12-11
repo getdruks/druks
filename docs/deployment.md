@@ -120,8 +120,9 @@ curl -fsSL https://druks.ai/install.sh | bash
 The second pass creates `.env` from `druks.toml` and validates the required
 values. Then it runs `docker compose pull`. It migrates the databases with
 `docker compose run --rm web druks init-db`. A remote installation also migrates
-the Drukbox schema. Then it runs `docker compose up -d`, builds the sandbox
-images, and runs `druks doctor`. Startup does not run migrations.
+the Drukbox schema. Then it runs `docker compose up -d`, restarts `web` so that
+it reads `druks.toml` again, builds the sandbox images, and runs `druks doctor`.
+Startup does not run migrations.
 
 ### 3. Make sure that the stack operates
 

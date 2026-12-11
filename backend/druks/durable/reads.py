@@ -154,8 +154,9 @@ async def read_ask(session: AsyncSession, run: Run) -> dict:
     whose context holds blocks, so that each status in them holds where the work on its
     subject stands at this read."""
     match run.input_request:
-        # A context of text holds no blocks, and an ask with no blocks needs no app.
-        case {"presentation": "in_app", "context": [_, *_]}:
+        # A context of text holds no blocks, and an ask with no blocks needs no app. A
+        # Workflow file has no app, and its ask holds no status.
+        case {"presentation": "in_app", "context": [_, *_]} if run.app:
             return await get_app(run.app).read_ask(session, run)
     return await run.get_ask()
 

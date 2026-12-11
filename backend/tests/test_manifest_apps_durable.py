@@ -29,12 +29,15 @@ from conftest import (
 )
 from dbos import DBOS
 from druks import doctor
+from druks.accounts.context import current_account_id
 from druks.accounts.dependencies import current_account
 from druks.accounts.enums import Role
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.api import runs as runs_api
 from druks.api.dashboard import list_current_schedules
 from druks.apps import loader
+from druks.chat.enums import ConversationSource
+from druks.chat.models import Conversation
 from druks.database import configure_session, get_session, session_scope
 from druks.durable import AgentCall, Run, RunState, WorkflowError
 from druks.durable.constants import FILE_CHANGED_FAILURE
@@ -60,6 +63,7 @@ from druks.manifests.exceptions import StepCheckError
 from druks.manifests.models import WatcherPosition
 from druks.manifests.python_types import IS_UNCHANGED
 from druks.models import Base
+from druks.notifications.exceptions import AnswerNotAllowedError
 from druks.notifications.models import Notification
 from druks.notifications.services import get_rendered_ask, validate_in_app_answer
 from druks.registry import (
@@ -82,6 +86,8 @@ from druks.services.github import Github
 from druks.services.github.client import GitHubAppClient, GitHubClient
 from druks.services.github.exceptions import RepositoryNotFoundError
 from druks.services.oauth import OauthClient
+from druks.services.routes import set_connection_apps
+from druks.services.schemas import ConnectionApps, ServiceResponse
 from druks.settings import Settings, configure_settings, get_settings
 from druks.signals import publish
 from druks.skills.datastructures import InstalledSkill
@@ -422,6 +428,33 @@ inputs:
   - {name: account, type: mailhost}
 access: [mailhost.labels]
 run: "true"
+"""
+LEAD_DESK_APP_FILE = """
+apiVersion: druks/v1
+kind: App
+name: lead_desk
+instructions:
+  - name: draft_reply
+    prompt: Draft a reply to {{ record.company }} for {{ record.owner }}.
+    outputs:
+      - {name: reply, type: markdown}
+records:
+  - name: DeskLead
+    fields:
+      - {name: company, type: text, key: true}
+      - {name: owner, type: user, editable: true}
+      - {name: reply, type: markdown}
+workflows:
+  - name: answer_lead
+    record: DeskLead
+    runs:
+      onRecordAdd: true
+    inputs:
+      - {name: owner, optional: true}
+    steps:
+      - {name: draft, instruction: draft_reply}
+      - {name: review, ask: [reply]}
+      - {name: send, run: "true", actor: owner, access: [mailhost.compose]}
 """
 USES_WORKFLOW_FILE = """
 apiVersion: druks/v1
@@ -922,6 +955,54 @@ workflows:
     steps:
       - {name: triage, run: triage, access: [mailhost.read]}
 """
+REPLY_APP_FILE = """
+apiVersion: druks/v1
+kind: App
+name: reply_mail
+workflows:
+  - name: reply
+    runs:
+      onEvent:
+        mailhost.mail_received: {}
+    inputs:
+      - {name: account, type: mailhost}
+    steps:
+      - {name: draft, run: draft, outputs: [{name: reply, type: markdown}]}
+      - {name: review, ask: [reply]}
+      - {name: send, run: send, access: [mailhost.read]}
+"""
+REVIEW_WORKFLOW_FILE = """
+apiVersion: druks/v1
+kind: Workflow
+name: review-a-reply
+runs:
+  onDemand: true
+inputs:
+  - {name: reply, type: markdown}
+steps:
+  - {name: review, ask: [reply]}
+  - {name: send, run: send}
+"""
+MEETING_APP_FILE = """
+apiVersion: druks/v1
+kind: App
+name: meeting_notes
+records:
+  - name: Meeting
+    fields:
+      - {name: sender, type: text, key: true}
+      - {name: host, type: user}
+    saves:
+      onEvent:
+        mailhost.mail_received: {}
+workflows:
+  - name: send_minutes
+    record: Meeting
+    runs:
+      onRecordAdd: true
+    steps:
+      - {name: send, run: send, actor: host, access: [mailhost.compose]}
+"""
 BOUNCE_WATCHER_FILE = """
 apiVersion: druks/v1
 kind: Watcher
@@ -998,6 +1079,7 @@ async def runtime(tmp_path_factory):
     (data_dir / "manifests" / "review-sites.yaml").write_text(REPO_SCHEDULE_APP_FILE)
     (data_dir / "manifests" / "read-mail.yaml").write_text(MAIL_APP_FILE)
     (data_dir / "manifests" / "label-my-mail.yaml").write_text(MAIL_STEP_FILE)
+    (data_dir / "manifests" / "lead-desk.yaml").write_text(LEAD_DESK_APP_FILE)
     (data_dir / "manifests" / "track-brands.yaml").write_text(CHANGE_APP_FILE)
     (data_dir / "manifests" / "watch-contenders.yaml").write_text(SCHEDULE_APP_FILE)
     (data_dir / "manifests" / "sort-inboxes.yaml").write_text(SIGN_IN_SCHEDULE_APP_FILE)
@@ -1013,6 +1095,9 @@ async def runtime(tmp_path_factory):
         MAIL_WATCHER_FILE.replace("SCRIPT", str(scripts / "mailhost.py"))
     )
     (data_dir / "manifests" / "triage-mail.yaml").write_text(TRIAGE_APP_FILE)
+    (data_dir / "manifests" / "reply-mail.yaml").write_text(REPLY_APP_FILE)
+    (data_dir / "manifests" / "review-a-reply.yaml").write_text(REVIEW_WORKFLOW_FILE)
+    (data_dir / "manifests" / "meeting-notes.yaml").write_text(MEETING_APP_FILE)
     (data_dir / "manifests" / "resend-watch-bounces.yaml").write_text(
         BOUNCE_WATCHER_FILE.replace("SCRIPT", str(scripts / "resend.py"))
     )
@@ -1106,7 +1191,11 @@ async def runtime(tmp_path_factory):
                 identity_endpoint="https://login.mailhost.example/me",
                 identity_key="email",
                 # One name can ask for more than one scope of the provider.
-                access={"read": ("mail.read",), "labels": ("mail.labels", "mail.threads")},
+                access={
+                    "read": ("mail.read",),
+                    "labels": ("mail.labels", "mail.threads"),
+                    "compose": ("mail.compose",),
+                },
             )
 
     configure_settings(Settings(database_url=URL, data_dir=data_dir))  # pyright: ignore[reportCallIssue]
@@ -4543,7 +4632,12 @@ async def test_a_uses_step_gives_the_box_of_its_step_file_the_sign_in_of_the_row
 def test_an_app_file_asks_for_the_scopes_of_its_steps_and_of_the_watcher_that_it_takes(runtime):
     assert get_app("read_mail").mailhost.scopes == ("mail.labels", "mail.read", "mail.threads")
     assert get_app("triage_mail").mailhost.scopes == ("mail.read",)
+    # An app asks for the access of a step with an ``actor`` too.
+    assert get_app("lead_desk").mailhost.scopes == ("mail.compose",)
+    # An app asks for the access of the watcher whose event a record saves too.
+    assert get_app("meeting_notes").mailhost.scopes == ("mail.compose", "mail.read")
     assert set(service_registry.get("mailhost").scopes()) == {
+        "mail.compose",
         "mail.labels",
         "mail.read",
         "mail.threads",
@@ -4604,6 +4698,153 @@ async def test_a_sign_in_without_the_scopes_of_the_step_fails_the_step(runtime, 
         "then start the workflow again.",
     )
     assert box.log == []
+
+
+ANSWER_LEAD = "lead_desk.answer_lead"
+
+
+async def let_the_desk(runtime, username):
+    """An account signed in to mailhost that lets ``lead_desk`` act with the sign-in, and
+    the id of the sign-in."""
+    account, sign_in = await sign_in_to(runtime, "mailhost", username, ["mail.compose"])
+    async with session_scope(runtime.engine) as session:
+        (await session.get(VaultSecret, sign_in)).apps = ["lead_desk"]
+    return account, sign_in
+
+
+async def answer_lead(runtime, box, company, owner=None):
+    """Add a DeskLead of ``company`` with the owner ``owner`` by the add action, as the
+    default account, with an agent that drafts the reply, and continue the review of the
+    draft. The run, and when it asked for the review."""
+    box.run_agent = answering({"reply": "# Hello"}, agent="lead_desk.draft_reply")
+    box.script = AsyncMock(return_value=printing({}))
+    api = FastAPI()
+    loader.load(api)
+    api.dependency_overrides[current_account] = lambda: Account(role=Role.ADMIN)
+    lead = {"company": company} | ({"owner": owner} if owner else {})
+    async with asgi_client(api) as client:
+        added = await client.post("/api/lead_desk/actions/records/desk_lead/add", json=lead)
+    [started] = added.json()["started"]
+    review, _ = await wait_for_the_ask(runtime.engine, started["run"])
+    await answer_the_ask(runtime.engine, started["run"], "continue", {})
+    return started["run"], review.input_requested_at
+
+
+async def list_asked(engine, run_id, count):
+    """The account that the run asked each of its questions, in their order, once it
+    asked ``count`` questions."""
+    deadline = asyncio.get_event_loop().time() + 15
+    while asyncio.get_event_loop().time() < deadline:
+        async with get_session(engine) as session:
+            asked = await session.scalars(
+                select(Notification.account_id)
+                .where(Notification.run_id == run_id, Notification.reason == "gate.parked")
+                .order_by(Notification.id)
+            )
+            asked = asked.all()
+        if len(asked) >= count:
+            return asked
+        await asyncio.sleep(0.1)
+    raise AssertionError(f"The run {run_id} did not ask {count} questions.")
+
+
+async def test_a_step_with_an_actor_gives_its_box_the_sign_in_of_that_user(runtime, box):
+    owner, sign_in = await let_the_desk(runtime, "ana-desk@example.com")
+
+    run_id, _ = await answer_lead(runtime, box, "Acme", "ana-desk@example.com")
+
+    run = await wait_for_the_end(runtime.engine, run_id)
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    # The run is team work of the person who added the lead. Only the box of ``send``
+    # holds the sign-in of the owner, with the scopes of ``mailhost.compose``.
+    assert run.account_id != owner.id
+    assert box.run_agent.await_args.kwargs["prompt"] == (
+        "Draft a reply to Acme for ana-desk@example.com."
+    )
+    assert await get_sign_in_refs(runtime.engine, run_id) == [
+        (sign_in, "api.mailhost.example", ["mail.compose"])
+    ]
+
+
+async def test_a_run_waits_for_a_user_who_does_not_allow_the_app_and_goes_on_when_they_do(
+    runtime, box
+):
+    owner, sign_in = await sign_in_to(runtime, "mailhost", "bo-desk@example.com", ["mail.compose"])
+    run_id, reviewed_at = await answer_lead(runtime, box, "Bolt", "bo-desk@example.com")
+
+    run, ask = await wait_for_the_ask(runtime.engine, run_id, after=reviewed_at)
+
+    assert ask["context"][0]["text"] == (
+        "The step 'send' of the workflow 'lead_desk.answer_lead' acts as you, and none of "
+        "your sign-ins to Mailhost allows the app 'lead_desk'. Allow the app on one of them "
+        "in Settings. The run goes on when you allow the app."
+    )
+    assert (ask["context"][1]["label"], ask["context"][1]["url"]) == (
+        "Open your sign-ins in Settings",
+        "/settings/connections?tab=services",
+    )
+    # The person who added the lead got the review, and the owner gets this question.
+    assert await list_asked(runtime.engine, run_id, 2) == [run.account_id, owner.id]
+    with pytest.raises(AnswerNotAllowedError, match="bo-desk@example.com"):
+        await answer_the_ask(runtime.engine, run_id, "continue", {})
+    box.script.assert_not_awaited()
+
+    token = current_account_id.set(owner.id)
+    try:
+        async with get_session(runtime.engine) as session:
+            await set_connection_apps(session, sign_in, ConnectionApps(apps=["lead_desk"]))
+    finally:
+        current_account_id.reset(token)
+
+    run = await wait_for_the_end(runtime.engine, run_id)
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    assert await get_sign_in_refs(runtime.engine, run_id) == [
+        (sign_in, "api.mailhost.example", ["mail.compose"])
+    ]
+    assert await list_asked(runtime.engine, run_id, 2) == [run.account_id, owner.id]
+
+
+async def test_a_step_with_an_empty_actor_is_skipped(runtime, box):
+    run_id, _ = await answer_lead(runtime, box, "Cord")
+
+    run = await wait_for_the_end(runtime.engine, run_id)
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    box.script.assert_not_awaited()
+    assert await list_asked(runtime.engine, run_id, 1) == [run.account_id]
+
+
+async def test_a_user_who_allows_the_app_on_two_sign_ins_fails_the_step_with_both_named(
+    runtime, box
+):
+    async with session_scope(runtime.engine) as session:
+        owner = await Account.get_or_create(session, "di-desk@example.com")
+        for login in ("di-home", "di-work"):
+            sign_in = await VaultSecret.connect(
+                session,
+                Audience.service("mailhost"),
+                account_id=owner.id,
+                refresh_token=f"refresh-{login}",
+                scopes=["mail.compose"],
+                identity={"email": f"{login}@example.com", "login": login},
+            )
+            sign_in.apps = ["lead_desk"]
+
+    run_id, _ = await answer_lead(runtime, box, "Dune", "di-desk@example.com")
+
+    run = await wait_for_the_end(runtime.engine, run_id)
+    assert (run.state, run.failure) == (
+        RunState.FAILED,
+        "The step 'send' of the workflow 'lead_desk.answer_lead' did not run. "
+        "di-desk@example.com allows the app 'lead_desk' on more than one sign-in to Mailhost: "
+        "di-home and di-work. Allow the app on one of them in Settings, then start the "
+        "workflow again.",
+    )
+    box.script.assert_not_awaited()
+
+
+def test_a_service_lists_the_app_of_a_step_with_an_actor_for_a_sign_in(runtime):
+    assert "lead_desk" in service_registry.get("mailhost").list_sign_in_apps()
 
 
 WATCH = "mailhost-watch-inbox"
@@ -4765,6 +5006,148 @@ async def test_an_event_of_a_sign_in_that_does_not_list_the_app_starts_nothing(r
         await publish("mailhost.mail_received", sign_in=sign_in, sender="a@example.com")
 
     assert await list_triage_runs(runtime, sign_in) == []
+    # Nor does it save a row of an app that the sign-in does not list.
+    assert not await get_host(runtime, "a@example.com")
+
+
+SEND_MINUTES = "meeting_notes.send_minutes"
+
+
+async def get_host(runtime, sender) -> str | None:
+    """The account of the host of the Meeting of ``sender``, or None with no such row."""
+    table = get_workflow(SEND_MINUTES).subject.__table__
+    async with get_session(runtime.engine) as session:
+        return await session.scalar(select(table.c.host).where(table.c.sender == sender))
+
+
+@pytest.mark.parametrize(("control", "sends"), [("continue", 1), ("stop", 0)])
+async def test_an_ask_on_the_event_of_a_sign_in_asks_its_person_then_sends_with_the_sign_in(
+    runtime, box, inboxes, control, sends
+):
+    ana, sign_in = await sign_in_to(
+        runtime, "mailhost", f"ana-{control}@example.com", ["mail.read"]
+    )
+    async with session_scope(runtime.engine) as session:
+        (await session.get(VaultSecret, sign_in)).apps = ["reply_mail"]
+    answering_scripts(box, draft={"reply": "# Thanks"})
+
+    async with session_scope(runtime.engine):
+        await publish("mailhost.mail_received", sign_in=sign_in, sender="client@example.com")
+
+    async with get_session(runtime.engine) as session:
+        [run] = await Run.list_for_subject(
+            session, Connection.subject_type, sign_in, kind="reply_mail.reply"
+        )
+    await wait_for_the_ask(runtime.engine, run.id)
+    assert await list_asked(runtime.engine, run.id, 1) == [ana.id]
+
+    await answer_the_ask(runtime.engine, run.id, control, {})
+
+    run = await wait_for_the_end(runtime.engine, run.id)
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    assert [each["workflow"]["reply"] for each in list_stdins(box, "send")] == ["# Thanks"] * sends
+    assert (
+        await get_sign_in_refs(runtime.engine, run.id)
+        == [(sign_in, "api.mailhost.example", ["mail.read"])] * sends
+    )
+
+
+async def test_an_ask_of_a_workflow_file_parks_for_the_account_of_the_run_alone_and_goes_on(
+    runtime, box
+):
+    answering_scripts(box)
+    run_id = await get_workflow("review-a-reply").start({"reply": "# Thanks"}, subject=None)
+    await wait_for_the_ask(runtime.engine, run_id)
+    async with session_scope(runtime.engine) as session:
+        other = await Account.get_or_create(session, "cy-other@example.com")
+    async with get_session(runtime.engine) as session:
+        run = await session.get(Run, run_id)
+        # A chat with no admin of a number lets each account answer, but not this question.
+        chat = Conversation(
+            account_id=run.account_id,
+            source=ConversationSource.SLACK,
+            user_id="U1",
+            thread_id=f"C1:{run_id}",
+        )
+        session.add(chat)
+        await session.flush()
+        for conversation_id in (None, chat.id):
+            run.conversation_id = conversation_id
+            with pytest.raises(AnswerNotAllowedError, match=r"Only op@example\.com or an admin"):
+                await validate_in_app_answer(
+                    session, run, account_id=other.id, control="continue", answers={}, note=""
+                )
+
+    await answer_the_ask(runtime.engine, run_id, "continue", {})
+
+    run = await wait_for_the_end(runtime.engine, run_id)
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    assert [each["workflow"]["reply"] for each in list_stdins(box, "send")] == ["# Thanks"]
+
+
+async def test_an_event_of_a_sign_in_adds_a_row_with_its_person_whose_sign_in_a_step_acts_with(
+    runtime, box, inboxes
+):
+    ana, sign_in = await sign_in_to(
+        runtime, "mailhost", "ana-meeting@example.com", ["mail.read", "mail.compose"]
+    )
+    async with session_scope(runtime.engine) as session:
+        (await session.get(VaultSecret, sign_in)).apps = ["meeting_notes"]
+    watching(runtime, "mailhost", prints({"position": "1", "events": [{"sender": "call-1"}]}))
+    before = await list_run_ids(runtime, SEND_MINUTES)
+
+    # The watcher polls a sign-in that lists an app whose record saves its event.
+    [polled] = await tick_runs(runtime, WATCH)
+
+    assert polled.account_id == ana.id
+    assert await get_host(runtime, "call-1") == ana.id
+    [run] = await list_new_runs(runtime, SEND_MINUTES, before)
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    assert await get_sign_in_refs(runtime.engine, run.id) == [
+        (sign_in, "api.mailhost.example", ["mail.compose"])
+    ]
+
+
+async def test_an_event_of_a_sign_in_fills_an_empty_person_and_never_replaces_one(runtime):
+    people = []
+    for name in ("ana-fill", "ben-fill"):
+        account, sign_in = await sign_in_to(runtime, "mailhost", f"{name}@example.com")
+        async with session_scope(runtime.engine) as session:
+            (await session.get(VaultSecret, sign_in)).apps = ["meeting_notes"]
+        people.append((account, sign_in))
+    # A person added the row by hand, with no host.
+    await add_row(runtime.engine, get_workflow(SEND_MINUTES).subject, sender="call-2")
+
+    for _, sign_in in people:
+        async with session_scope(runtime.engine):
+            await publish("mailhost.mail_received", sign_in=sign_in, sender="call-2")
+
+    assert await get_host(runtime, "call-2") == people[0][0].id
+
+
+@pytest.mark.parametrize("refusal", ["revoked", "off_the_team"])
+async def test_an_event_of_a_revoked_sign_in_or_of_a_person_off_the_team_saves_no_row(
+    runtime, inboxes, monkeypatch, refusal
+):
+    _, sign_in = await sign_in_to(runtime, "mailhost", f"eve-{refusal}@example.com", ["mail.read"])
+    async with session_scope(runtime.engine) as session:
+        (await session.get(VaultSecret, sign_in)).apps = ["meeting_notes"]
+    if refusal == "revoked":
+        await revoke(runtime.engine, sign_in)
+    else:
+        monkeypatch.setattr(Account, "can_use_app", AsyncMock(return_value=False))
+
+    async with session_scope(runtime.engine):
+        await publish("mailhost.mail_received", sign_in=sign_in, sender=f"eve-{refusal}")
+
+    assert not await get_host(runtime, f"eve-{refusal}")
+
+
+def test_a_service_shows_the_app_whose_record_saves_the_items_of_a_sign_in_as_shared(runtime):
+    shown = ServiceResponse.from_row(service_registry.get("mailhost"), None, connected=False)
+
+    assert "meeting_notes" in shown.sign_in_apps
+    assert shown.shared_apps == ["meeting_notes"]
 
 
 async def test_a_python_subscriber_alone_makes_no_sign_in_polled(runtime, inboxes):

@@ -398,6 +398,10 @@ class Gate(BaseModel):
         that the run waits for an answer. By default it does nothing."""
 
     @classmethod
+    def _tells_on_wait(cls) -> bool:
+        return cls.on_wait.__func__ is not Gate.on_wait.__func__
+
+    @classmethod
     async def answer(
         cls,
         subject: Subject | StoredSubject,
@@ -435,10 +439,9 @@ class Gate(BaseModel):
         ``presentation``. The run keeps it beside ``input_gate`` until it resumes. An app
         declares the ask here, beside ``on_wait``, not when the dashboard reads it."""
         workflow = current_workflow.get()
-        if not workflow._subject and cls.on_wait.__func__ is Gate.on_wait.__func__:
-            # With no subject, the park shows on no feed. If on_wait has no override
-            # either, nobody ever sees this park. Fail loudly. Do not park unseen for the
-            # whole TTL.
+        if not (workflow._subject or input_request or cls._tells_on_wait()):
+            # With no subject, the park shows on no feed. With no ask to tell a person of,
+            # nobody ever sees it. Fail loudly. Do not park unseen for the whole TTL.
             raise SubjectlessGate(cls.name)
 
         async def _on_wait() -> None:
@@ -502,7 +505,8 @@ async def _park(
         input_request = {"questions": [], **input_request, "reply_fields": reply_fields}
         context = input_request.get("context", "")
         if stack := Stack.from_context(context):
-            operations = get_app(workflow.app).operations()
+            # A Workflow file has no app, so no action of its ask names an operation.
+            operations = get_app(workflow.app).operations() if workflow.app else {}
             for app_action in iter_parts(stack.blocks, Action):
                 app_action.check_operation(workflow.app, operations)
             for field in iter_parts(stack.blocks, PageField):
@@ -548,13 +552,13 @@ async def _park(
             "input_expires_at": requested_at + timedelta(seconds=ttl_seconds),
         },
     )
-    if workflow._subject:
-        # Every park with a subject runs this step, with no author opt-in.
+    # Druks tells the person of a park with no author opt-in, unless on_wait tells them of
+    # a park with no subject.
+    is_told_by_druks = workflow._subject or not gate._tells_on_wait()
+    if is_told_by_druks:
         await _notify_account(workflow.workflow_id, workflow._subject)
     if workflow.conversation_id:
-        if workflow._subject and await _notify_conversation(
-            workflow.workflow_id, workflow._subject
-        ):
+        if is_told_by_druks and await _notify_conversation(workflow.workflow_id, workflow._subject):
             await _post_to_chat(
                 workflow.workflow_id, name="chat.request_approval", post=request_approval
             )
@@ -576,11 +580,11 @@ async def _park(
     return reply
 
 
-async def _notify_account(workflow_id: str, subject: dict) -> None:
-    # A run that a chat started asks in that chat when the chat's account can answer. The
-    # person then does not get the same buttons twice. Otherwise the approver gets the
-    # question, or else the run's account. The step still runs for every park with a
-    # subject. A parked run then replays its recorded steps in their order.
+async def _notify_account(workflow_id: str, subject: dict | None) -> None:
+    # A run that a chat started asks in that chat when the chat is active and its account
+    # can answer. The person then does not get the same buttons twice. Otherwise the
+    # approver gets the question, or else the run's account. The step runs also when it
+    # tells nobody, so a parked run replays its recorded steps in their order.
     async def _create() -> str | None:
         async with step_session() as session:
             run = await session.get(Run, workflow_id)
@@ -589,7 +593,7 @@ async def _notify_account(workflow_id: str, subject: dict) -> None:
                 return
             if run.conversation_id:
                 conversation = await session.get(Conversation, run.conversation_id)
-                if run.is_answerable_by(conversation.account):
+                if conversation.is_active and run.is_answerable_by(conversation.account):
                     return
             if approver := ask.get("approver"):
                 account_id = (await Account.get_for_username(session, approver)).id
@@ -608,7 +612,7 @@ async def _notify_account(workflow_id: str, subject: dict) -> None:
         await DBOS.enqueue_workflow_async(NOTIFICATIONS_QUEUE, send_notification, notification_id)
 
 
-async def _notify_conversation(workflow_id: str, subject: dict) -> bool:
+async def _notify_conversation(workflow_id: str, subject: dict | None) -> bool:
     # A chat whose channel shows buttons gets an in-app ask's buttons in its thread.
     async def _create() -> str | None:
         async with step_session() as session:

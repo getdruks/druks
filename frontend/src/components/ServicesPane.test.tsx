@@ -45,6 +45,7 @@ const disconnected: Service = {
   scopes: [],
   usedBy: [],
   signInApps: [],
+  sharedApps: [],
   connections: [],
 }
 
@@ -89,6 +90,7 @@ const pasteOnly: Service = {
   scopes: [],
   usedBy: [],
   signInApps: [],
+  sharedApps: [],
   connections: [],
 }
 
@@ -146,7 +148,8 @@ describe('ServicesPane', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'View GitHub' }))
 
-    expect(screen.getByRole('button', { name: 'Connect' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Your GitHub account' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Connect your GitHub account' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Replace connection' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Disconnect service' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Create App' })).toBeNull()
@@ -165,12 +168,19 @@ describe('ServicesPane', () => {
       revokedAt: null,
       revokedReason: '',
     }
-    const service = { ...connected, isOauth: true, signInApps: ['digest'], connections: [signIn] }
+    const service = {
+      ...connected,
+      isOauth: true,
+      signInApps: ['digest'],
+      sharedApps: ['digest'],
+      connections: [signIn],
+    }
     const fetchMock = stubFetch([[service]])
     renderPane(false)
     fireEvent.click(await screen.findByRole('button', { name: 'View GitHub' }))
 
-    fireEvent.click(screen.getByRole('checkbox', { name: /runs on this sign-in/ }))
+    const label = 'Digest runs on this sign-in and shares its items with the people who use Digest'
+    fireEvent.click(screen.getByRole('checkbox', { name: label }))
     await flush()
 
     const sent = fetchMock.mock.calls.find(([, init]) => init?.method === 'PUT')

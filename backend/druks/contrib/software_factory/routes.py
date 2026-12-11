@@ -12,6 +12,7 @@ from druks.contrib.software_factory.constants import RIG_BOX
 from druks.contrib.software_factory.enums import Priority, Status
 from druks.contrib.software_factory.exceptions import (
     AssigneeNotFound,
+    GitHubFailed,
     PrefixTakenError,
     RepoTakenError,
     RepoUnreachable,
@@ -314,6 +315,7 @@ async def list_work_items_history(
         TicketAlreadyMerged("ENG-831"),
         TrackerRefused("GET /rest/api/3/issue/PROJ-7 -> 401: Unauthorized"),
         TrackerNotConfigured(),
+        GitHubFailed("GitHub did not answer. Try again later."),
     ),
 )
 async def start_work_item(
@@ -361,6 +363,7 @@ reviews_router = APIRouter(prefix="/reviews")
     status_code=status.HTTP_202_ACCEPTED,
     operation_id="review",
     tags=["agent"],
+    responses=agent_error_responses(GitHubFailed("GitHub did not answer. Try again later.")),
 )
 async def request_review(
     repo: str = Body(
@@ -428,7 +431,10 @@ async def require_assignee(account_id: str | None) -> str | None:
     status_code=status.HTTP_201_CREATED,
     operation_id="create_ticket",
     tags=["agent"],
-    responses=agent_error_responses(AssigneeNotFound("ops@example.com")),
+    responses=agent_error_responses(
+        AssigneeNotFound("ops@example.com"),
+        GitHubFailed("GitHub did not answer. Try again later."),
+    ),
 )
 async def create_ticket(
     title: Annotated[TicketTitle, Body(embed=True)],
@@ -483,6 +489,7 @@ async def get_ticket(identifier: str) -> Ticket:
         TicketNotFound("ACM-1", "druks"),
         AssigneeNotFound("ops@example.com"),
         TicketBlocksItself("ACM-1"),
+        GitHubFailed("GitHub did not answer. Try again later."),
     ),
 )
 async def update_ticket(identifier: str, edit: TicketEdit) -> Ticket:

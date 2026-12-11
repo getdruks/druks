@@ -1502,9 +1502,14 @@ Text that is not blank, or a list of one or more blocks, guides the next pass.
 With this context, `request_changes` does not require answers or a note. Authors
 must treat that response as another pass. They must include the context.
 
-A subjectless workflow cannot use in-app review. A subjectless custom gate must
-override `on_wait()` to show the wait. Without this override, nobody sees the
-wait. Druks then raises an error and does not park the run.
+A subjectless workflow cannot use in-app review. A subjectless custom gate that
+overrides `on_wait()` tells someone there. Without the override, Druks asks the
+account of the run, or the approver that the ask names, of the gate's
+`input_request`, as for a gate with a subject. Only the approver answers an ask
+that names one. Else only the account of the run or an admin answers, also in
+the chat that started the run. A subjectless gate with neither an override nor
+an `input_request` has a wait that nobody sees. Druks then raises an error and
+does not park the run.
 
 Every gate's reply, a review's and `YesNo`'s included, carries `answered_by`: the
 username of the account that answered in Druks. The admin of a
@@ -2594,6 +2599,10 @@ class Acme(Service):
 `basic_auth=True` sends the client secret with HTTP Basic on the token
 endpoint. `basic_auth=False` sends the secret in the body.
 
+An endpoint can name a field of the card in braces, such as
+`https://login.acme.example/{tenant_id}/token`. Druks fills it from the stored
+card for each sign-in and each refresh.
+
 An `oauth` way is the service's own app. The operator installs it from the
 card. Druks acts with the grant that the install returns. `get_grant()` and
 `get_access_token()` on the service read that grant.
@@ -2618,8 +2627,14 @@ the provider behind the name in a tuple, such as
 `access={"read": ("https://www.googleapis.com/auth/gmail.readonly",)}`. A name
 can hold more than one scope. A step of an App file writes the name after the
 slug, such as `gmail.read`, and its box gets a token for only the scopes of
-its names. A service with no `access` is written alone, such as `github`.
+its names, unless the client cannot narrow. A service with no `access` is
+written alone, such as `github`.
 See [The access of a step](manifest-files.md#the-access-of-a-step).
+
+`supports_narrow_tokens=False` says that the provider puts each scope of the
+grant into each token, whatever a refresh asks for. For such a client,
+`get_access_token(scopes=…)` checks the scopes against the grant and returns
+the token of the whole grant. A box gets that token too.
 
 People sign in through the client when it declares `identity_key`, the
 identity fact that names the provider account: `"sub"` for Google, `"subject"`
@@ -2727,7 +2742,18 @@ value is a list, or `None` when the provider did not report scopes.
 A connection can be the subject of a workflow: `subject = Connection`, from
 `druks.services`. A run on it belongs to the account that signed in, and only
 that account sees it. `row.apps` names the apps that the person lets run on the
-sign-in, which they choose in Settings.
+sign-in, which they choose in Settings. Settings offers an app there when it has
+such a workflow, or when it declares the service with `is_allowed_by_person`:
+
+```python
+class NightWatch(App):
+    name = "night_watch"
+    acme = Acme.with_scopes("posts.write", is_allowed_by_person=True)
+```
+
+Declare it when your app takes the sign-in of a person who did not start the
+run. Druks only lists the app. Your code reads `row.apps` and uses no sign-in
+that does not name the app.
 
 The handle serves live connections only. `get` and `list_for_account` return no
 revoked connection. Its platform row survives with its owner and identity.
@@ -2764,6 +2790,10 @@ The platform publishes `oauth.disconnected` after a user revokes a connection.
 A replacement of the service's client credentials also publishes this signal.
 So does a token refresh that the provider answers with `invalid_grant`. Druks
 then revokes that connection, because the provider no longer accepts the grant.
+
+The platform publishes `oauth.apps_changed` after a person changes the apps
+that run on a sign-in of theirs in Settings. `apps` holds the names of the apps
+that the sign-in lists now, with `provider`, `connection_id` and `account_id`.
 
 When
 the operator disconnects the service in Settings, Druks publishes the signal
@@ -2805,7 +2835,10 @@ step or from `prepare()`, never inside an `atomic()` block.
 
 `get_access_token(scopes=("profile.read",))` asks the provider for a token with
 fewer scopes than the grant. If the token goes to a machine that you do not trust, use it.
-Pass a subset of the connection scopes.
+Pass a subset of the connection scopes. For a client with
+`supports_narrow_tokens=False`, the call checks the subset against the grant and
+returns the token of the whole grant, because the provider gives no token with
+fewer scopes.
 
 `get_access_token(min_ttl_seconds=30 * 60)` asks for a token that stays valid
 at least that long, such as one that a box holds through an agent run. The

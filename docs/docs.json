@@ -81,6 +81,14 @@
         "pages": [
           "deployment",
           "configuration",
+          {
+            "group": "Services",
+            "pages": [
+              "services",
+              "services/google",
+              "services/microsoft"
+            ]
+          },
           "connect-your-agent",
           "chat",
           "troubleshooting"

@@ -1065,6 +1065,27 @@ async def test_the_ci_wait_starts_again_on_a_head_that_moved(monkeypatch):
     assert [ci_report.head_sha for ci_report in flow.journal.filter(CiReport)] == ["new"]
 
 
+async def test_the_ci_wait_says_when_a_repo_with_no_checks_goes_on(monkeypatch):
+    """A repo with no CI waits for checks to register. The run says why it waits."""
+    flow = Build()
+    monkeypatch.setattr(flow, "_now", AsyncMock(return_value=0.0))
+    monkeypatch.setattr(flow, "_read_head_sha", AsyncMock(return_value="abc"))
+    monkeypatch.setattr(
+        flow,
+        "_read_ci",
+        AsyncMock(side_effect=[None, CiReport(head_sha="abc", conclusion="green")]),
+    )
+    flow.sleep = AsyncMock(return_value=False)
+
+    await flow._wait_for_ci()
+
+    [wait] = flow.sleep.await_args_list
+    assert wait.kwargs == {
+        "label": "Waiting for CI. With no checks, it goes on after 3 minutes.",
+        "until": "check.completed",
+    }
+
+
 @pytest.mark.parametrize(
     ("conclusion", "merged", "is_done", "review_asks"),
     [

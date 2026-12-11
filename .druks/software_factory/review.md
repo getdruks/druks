@@ -11,7 +11,8 @@ and in scope for review even on lines the diff leaves alone.
 3. no guards for values our own system produced — read them directly; declarative
    subscribe-filters over body guards (guards on external/client data at a trust
    boundary are fine)
-4. no data models except agent-output contracts; dicts/args/rows everywhere else
+4. no data models except agent-output contracts; dicts/args/rows everywhere else,
+   a provider's JSON too, its error body included
 5. no comments about old behavior or adjacent code; end-state why-comments only,
    sparse
 6. spelled-out names (workflow not wf); no one-caller abstractions
@@ -47,6 +48,17 @@ and in scope for review even on lines the diff leaves alone.
     answers in `contracts.py`, other dataclasses in `datastructures.py`, constants
     that more than one module reads in `constants.py`, errors in `exceptions.py`;
     none of them lives in a module of behaviour
+19. a service's docs go on the page of its provider in `docs/services/`, plus one
+    row in `docs/services.md`: `configuration.md`, `manifest-files.md` and
+    `writing-an-app.md` get no section, list entry or example for one service;
+    link to the provider's API reference, never describe that API again; a
+    manual check goes in the PR body, not in the docs
+20. when a provider has more than one service, what they share (the sign-in, the
+    request, the error body, the errors) lives in the provider's package
+    (`services/google/`), not in the package of the service that needed it first
+21. a test checks what our code does: never a declaration restated as an assert
+    (a mapping, a constant), never the absence of a behavior that no line of the
+    code has (a retry with no retry code)
 
 Process: never pipe a test run that gates a commit — run tests as their own step.
 After any scripted edit, grep that it landed. As the last step before commit,
@@ -62,6 +74,8 @@ files for the tells:
 - a query (`.get(` / `.all(` / `session`) inside a `schemas.py`/DTO method
 - `class X(BaseModel)` / `@dataclass` outside `schemas.py`, `contracts.py`,
   `datastructures.py` and `models.py`
+- a new heading, list entry or example for one service in `docs/configuration.md`,
+  `docs/manifest-files.md` or `docs/writing-an-app.md`
 
 # Names
 

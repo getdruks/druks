@@ -95,6 +95,8 @@ class OauthClient:
     consent query, for example Google's ``access_type=offline`` and
     ``prompt=consent``. Each ``begin_connect`` asks for its own scopes.
     ``is_grant_revoked`` reads the token endpoint's answer to a refresh.
+    ``supports_narrow_tokens`` False says that the provider puts each scope of the
+    grant into each token, as Microsoft does.
 
     ``token_headers`` go on every token request, ``state_prefix`` begins every
     state, and ``redirect_uri`` fixes the callback; empty, the caller chooses it.
@@ -117,6 +119,7 @@ class OauthClient:
         mint_wait_interval_seconds: float = OAUTH_MINT_WAIT_INTERVAL_SECONDS,
         mint_wait_attempts: int = OAUTH_MINT_WAIT_ATTEMPTS,
         is_grant_revoked: Callable[[httpx.Response], bool] = is_grant_revoked,
+        supports_narrow_tokens: bool = True,
     ) -> None:
         self.provider = provider
         self.authorization_endpoint = authorization_endpoint
@@ -132,6 +135,7 @@ class OauthClient:
         self.mint_wait_interval_seconds = mint_wait_interval_seconds
         self.mint_wait_attempts = mint_wait_attempts
         self.is_grant_revoked = is_grant_revoked
+        self.supports_narrow_tokens = supports_narrow_tokens
 
     async def begin_connect(
         self,
@@ -208,7 +212,8 @@ class OauthClient:
 
         ``scopes`` asks for a token narrower than the grant (RFC 6749 section 6),
         for a token that goes to untrusted compute. They must be a subset of the
-        granted scopes.
+        granted scopes. A client that cannot narrow checks them, then serves the
+        token of the whole grant.
 
         ``min_ttl_seconds`` is how long the token must stay valid: the length of the
         run that holds it, such as an agent run on a box. A provider whose tokens last
@@ -224,6 +229,8 @@ class OauthClient:
             raise OauthRefreshError(
                 self.provider, f"the connection does not grant scope(s) {missing}"
             )
+        if not self.supports_narrow_tokens:
+            requested = ()
         parts = [self.provider, connection.id]
         lock_key = f"{self.provider}:refresh_lock:{connection.id}"
         if requested:

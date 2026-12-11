@@ -862,6 +862,20 @@ def test_a_failed_connect_renders_an_operator_page(tmp_path, acme, druks_db):
         assert "denied" in denied.text
 
 
+def test_a_failed_callback_logs_its_reason_without_the_code_or_the_state(
+    tmp_path, acme, druks_db, caplog
+):
+    with TestClient(configure_app_for_test(settings=make_settings(tmp_path))) as client:
+        page = client.get("/api/oauth/callback", params={"state": "stale-s", "code": "secret-c"})
+
+    assert page.status_code == 400
+    [record] = [record for record in caplog.records if record.name == "druks.api.server"]
+    assert record.getMessage() == (
+        "oauth page failure: 400 /api/oauth/callback: OAuth exchange for 'oauth' failed: "
+        "unknown or expired state; start the connect flow again. Connect it again."
+    )
+
+
 async def test_oauth_callback_creates_and_reconnects_a_connection(
     tmp_path, acme, druks_db, oauth_events
 ):
@@ -1277,7 +1291,9 @@ async def test_a_paste_with_the_same_client_keeps_its_connections(tmp_path, acme
     assert (kept.id, kept.revoked_at) == (row.id, None)
 
 
-async def test_a_person_sets_the_apps_that_run_on_a_sign_in_of_theirs(tmp_path, acme, druks_db):
+async def test_a_person_sets_the_apps_that_run_on_a_sign_in_of_theirs(
+    tmp_path, acme, druks_db, oauth_events
+):
     me = await Account.get_or_create(druks_db, "op@example.com")
     other = await Account.get_or_create(druks_db, "other@example.com")
     with TestClient(configure_app_for_test(settings=make_settings(tmp_path))) as client:
@@ -1308,6 +1324,18 @@ async def test_a_person_sets_the_apps_that_run_on_a_sign_in_of_theirs(tmp_path, 
         assert "Name one of these apps: night_watch." in refused.json()["detail"]
         body = {"apps": ["night_watch"]}
         assert client.put(f"/api/oauth/connections/{theirs.id}/apps", json=body).status_code == 404
+    # Only a change of the list publishes it.
+    assert oauth_events == [
+        (
+            "oauth.apps_changed",
+            {
+                "provider": "acme",
+                "connection_id": mine.id,
+                "account_id": me.id,
+                "apps": ["night_watch"],
+            },
+        )
+    ]
 
 
 async def test_list_serves_the_connections_beside_the_declared_union(tmp_path, acme, druks_db):

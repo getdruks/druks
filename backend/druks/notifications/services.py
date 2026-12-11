@@ -17,6 +17,7 @@ from druks.durable.reads import read_ask
 from druks.durable.schemas import get_display_label
 from druks.exceptions import ObjectNotFound
 from druks.notifications.constants import (
+    ACCOUNT_ONLY_MESSAGE,
     APPROVER_ONLY_MESSAGE,
     NOTE_FIELD,
     NOTE_REQUIRED_MESSAGE,
@@ -52,13 +53,12 @@ async def get_rendered_ask(session: AsyncSession, run: Run) -> dict:
         blocks = [ui.Markdown(f"# {ask['label']}")]
         context = ask.get("context", "")
         if stack := ui.Stack.from_context(context):
-            app = get_app(run.app)
-            pages = app.pages()
             # A link names a page or a subject of the run's app. A channel needs its
             # address. The address replaces the page or the subject. The stored
-            # link thus names one destination.
+            # link thus names one destination. A Workflow file has no app, so no page.
+            pages = get_app(run.app).pages() if run.app else []
             for link in iter_parts(stack.blocks, ui.Link):
-                if address := link.get_address(app.name, pages):
+                if address := link.get_address(run.app, pages):
                     link.url, link.page, link.arguments, link.subject = address, "", {}, None
             blocks += stack.blocks
         elif context:
@@ -117,7 +117,7 @@ async def get_rendered_ask(session: AsyncSession, run: Run) -> dict:
 async def create_park_notification(
     session: AsyncSession,
     run: Run,
-    subject: dict,
+    subject: dict | None,
     *,
     account_id: str | None = None,
     conversation_id: str | None = None,
@@ -255,9 +255,13 @@ async def check_answerer(session: AsyncSession, run: Run, account_id: str | None
     # notifications, and Back and Next of an ask step. Only the owner answers a run on a row
     # that belongs to one account. Only the approver answers an ask that names one.
     # Otherwise, only the admin of an app's channel answers a question that a chat on
-    # that channel asked. Only the team and the admins answer a run of an app that a team
-    # lists.
+    # that channel asked. Else only the run's account or an admin answers the question of a
+    # run with no subject, which went to that account, also in a chat. Only the team and
+    # the admins answer a run of an app that a team lists.
     account = await session.get(Account, account_id) if account_id else None
+    conversation = (
+        await session.get(Conversation, run.conversation_id) if run.conversation_id else None
+    )
     # Before the approver: an ask never opens the row of one account to another.
     if run.is_hidden_from(account_id):
         reason = OWNER_ONLY_MESSAGE.format(key=run.subject_key)
@@ -268,16 +272,23 @@ async def check_answerer(session: AsyncSession, run: Run, account_id: str | None
     if approver := run.input_request.get("approver"):
         if not (account and run.is_answerable_by(account)):
             raise AnswerNotAllowedError(APPROVER_ONLY_MESSAGE.format(approver=approver))
-    elif run.conversation_id:
-        conversation = await session.get(Conversation, run.conversation_id)
-        if not conversation.is_answerable_by(account_id):
-            raise AnswerNotAllowedError(
-                "Only the admin of the number that started this run can answer it. Ask that "
-                "admin to answer it."
-            )
+    elif conversation and not conversation.is_answerable_by(account_id):
+        raise AnswerNotAllowedError(
+            "Only the admin of the number that started this run can answer it. Ask that "
+            "admin to answer it."
+        )
     workflow = run.workflow
     if not workflow:
         raise ObjectNotFound("run", {"id": run.id})
+    # The admin of a number answers the questions of its chats.
+    is_asked_of_its_account = not (
+        workflow.subject or approver or conversation and conversation.admin_account_id
+    )
+    is_its_account_or_an_admin = bool(
+        account and (account.is_admin or account.id == run.account_id)
+    )
+    if is_asked_of_its_account and not is_its_account_or_an_admin:
+        raise AnswerNotAllowedError(ACCOUNT_ONLY_MESSAGE.format(username=run.account.username))
     # A person with no account is on no team.
     if (
         workflow.app

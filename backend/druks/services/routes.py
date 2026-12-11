@@ -258,7 +258,8 @@ async def list_connections(session: SessionDep) -> list[VaultSecret]:
 async def set_connection_apps(
     session: SessionDep, connection_id: str, payload: ConnectionApps
 ) -> VaultSecret:
-    """Set the apps that the caller lets run on a sign-in of theirs."""
+    """Set the apps that the caller lets run on a sign-in of theirs, and publish
+    ``oauth.apps_changed``."""
     row = await session.get(VaultSecret, connection_id)
     if not row or row.kind != SecretKind.OAUTH or row.account_id != current_account_id.get():
         raise HTTPException(status_code=404, detail=f"No connection {connection_id!r}.")
@@ -271,6 +272,15 @@ async def set_connection_apps(
             f"{row.audience_name}. Name one of these apps: {', '.join(usable) or 'none'}.",
         )
     row.apps = sorted(set(payload.apps))
+    # A subscriber can continue work that reads the list in a session of its own.
+    await session.commit()
+    await publish(
+        "oauth.apps_changed",
+        provider=row.audience_name,
+        connection_id=row.id,
+        account_id=row.account_id,
+        apps=row.apps,
+    )
     return row
 
 

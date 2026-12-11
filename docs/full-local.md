@@ -163,7 +163,8 @@ ticket or GitHub trigger.
 
 To run without Linear or Jira, select **druks** in
 **Software Factory → Settings** and use the board on this appliance. GitHub is
-still required for pull requests. See
+still required for pull requests, and a build finishes only with GitHub
+events (see [Webhook caveat](#webhook-caveat)). See
 [ticketing integrations](configuration.md#ticketing-integrations).
 
 The run appears on the subject page and in Activity. Agent-call pages stream
@@ -201,9 +202,16 @@ reuse and cleanup. Existing hosts keep their original image.
 GitHub, Linear, and Jira cannot connect to a loopback listener. Thus, **Create
 App** makes the GitHub App with no webhook and no event subscriptions. To receive
 GitHub events through a tunnel, set `urls.webhook_host` before you create the App.
-If the App exists already, create it again. Dashboard-initiated
-actions work locally, including Software Factory's **druks** board, which needs
-no tracker credentials. Provider-driven Linear and Jira flows need an HTTPS
+If the App exists already, create it again.
+
+Without the webhook, a Software Factory build from the **druks** board stops
+after its agent review, at "Waiting for the review". Only the GitHub event of
+the opened pull request tells the ticket its pull request, and the review's
+answer reaches the build through that ticket. Planning, implementing, CI, and
+the review itself work. A build that finishes needs GitHub events through the
+tunnel.
+
+Provider-driven Linear and Jira flows need an HTTPS
 tunnel forwarding to `127.0.0.1:8001`. Connect Linear or Jira under
 **Settings → Connections → Services** when you use those trackers, and
 keep the exact public paths:

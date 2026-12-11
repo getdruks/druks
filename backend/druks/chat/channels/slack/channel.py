@@ -133,59 +133,60 @@ class SlackChannel(Channel):
         turned the tag off for the thread.
 
         The tag of an automation, which is another app's bot or a workflow, reaches the
-        default account once an admin accepted the automation. Its first tag waits for
-        that. Everything else is not for the bot."""
-        if bot_id := message.get("bot_id"):
-            automation = await Automation.get_or_none(
-                session, connection_id=row.id, source_id=bot_id
-            )
-            if automation and automation.is_accepted:
-                account = await Account.get_default(session)
-                await cls.save_message(
-                    session, row, account=account, message=message, agent_id=None
-                )
-            elif not automation:
-                await cls.hold_message(session, row, message=message)
-            return
+        default account once an admin accepted the automation, and the agent as a
+        person's tag does. Its first tag waits for that. Everything else is not for the
+        bot."""
         thread_id = get_thread_id(message)
         mention = f"<@{row.identity['bot_user_id']}>"
         is_tagged = mention in message["text"]
         is_addressed = not thread_id or is_tagged
-        if not is_addressed and await Conversation.is_tag_required_for_user(
-            session, row, user_id=message["user"], thread_id=thread_id
-        ):
-            # Most of a room's traffic: a message that names nobody.
-            return
-        linked_account = await cls.lookup_account(session, row, message)
-        if linked_account:
-            agent = None
-            if is_tagged:
-                # "@Druks, Security engineer" and "@Druks: Security engineer" name it too.
-                text = message["text"].partition(mention)[2].lstrip(",: \n")
-                agent = await Agent.lookup(session, text)
-            if not agent and thread_id:
-                agent = await Conversation.get_thread_owner(
-                    session, row, thread_id=thread_id
-                ) or await Agent.get_for_channel(session, message["channel"])
-            if agent and not linked_account.can_talk_to(agent):
-                # A reply with no tag gets no refusal, because it can be for a person in
-                # the thread.
-                if is_addressed:
-                    room, _, thread_ts = thread_id.partition(":")
-                    client = SlackClient(token=await Slack.get_bot_token())
-                    await client.post_markdown(
-                        room or message["user"], PRIVATE_AGENT_MESSAGE, thread_ts=thread_ts
-                    )
-                return
-            return await cls.save_message(
-                session,
-                row,
-                account=linked_account,
-                message=message,
-                agent_id=agent.id if agent else None,
+        if bot_id := message.get("bot_id"):
+            automation = await Automation.get_or_none(
+                session, connection_id=row.id, source_id=bot_id
             )
-        if is_addressed:
-            await cls.send_link(message)
+            if not automation:
+                await cls.hold_message(session, row, message=message)
+                return
+            if not automation.is_accepted:
+                return
+            account = await Account.get_default(session)
+        else:
+            if not is_addressed and await Conversation.is_tag_required_for_user(
+                session, row, user_id=message["user"], thread_id=thread_id
+            ):
+                # Most of a room's traffic: a message that names nobody.
+                return
+            account = await cls.lookup_account(session, row, message)
+            if not account:
+                if is_addressed:
+                    await cls.send_link(message)
+                return
+        agent = None
+        if is_tagged:
+            # "@Druks, Security engineer" and "@Druks: Security engineer" name it too.
+            text = message["text"].partition(mention)[2].lstrip(",: \n")
+            agent = await Agent.lookup(session, text)
+        if not agent and thread_id:
+            agent = await Conversation.get_thread_owner(
+                session, row, thread_id=thread_id
+            ) or await Agent.get_for_channel(session, message["channel"])
+        if agent and not account.can_talk_to(agent):
+            # A reply with no tag gets no refusal, because it can be for a person in the
+            # thread.
+            if is_addressed:
+                room, _, thread_ts = thread_id.partition(":")
+                client = SlackClient(token=await Slack.get_bot_token())
+                await client.post_markdown(
+                    room or message["user"], PRIVATE_AGENT_MESSAGE, thread_ts=thread_ts
+                )
+            return
+        return await cls.save_message(
+            session,
+            row,
+            account=account,
+            message=message,
+            agent_id=agent.id if agent else None,
+        )
 
     @classmethod
     async def save_message(
@@ -611,7 +612,7 @@ class SlackChannel(Channel):
         repeats its text as a rich text block. Druks puts its whole message in the text.
         Its blocks repeat it."""
         text = message["text"]
-        if message["user"] == bot_user_id:
+        if message.get("user") == bot_user_id:
             return text
         pieces = [text]
         for attachment in message.get("attachments", []):
@@ -636,8 +637,9 @@ class SlackChannel(Channel):
     async def read_thread(cls, session: AsyncSession, conversation: Conversation) -> list[dict]:
         """The thread's newest messages, oldest first, with who wrote each one and the
         files on it. A reply is this conversation's by its recorded Slack id, because
-        every agent in the thread posts as the one bot. The list leaves out a webhook's
-        post, because it has no author."""
+        every agent in the thread posts as the one bot. A workflow's or another app's post
+        has no user, so its bot stands for the author. Its name is the post's username,
+        which Slack sends only when the post sets one, else the bot's name."""
         room, _, thread_ts = conversation.thread_id.partition(":")
         if not thread_ts:
             raise ChannelHasNoThreadsError(
@@ -652,8 +654,10 @@ class SlackChannel(Channel):
         return [
             {
                 "ts": message["ts"],
-                "user_id": message["user"],
-                "user_name": await client.get_user_name(message["user"]),
+                "user_id": message.get("user") or message["bot_id"],
+                "user_name": await client.get_user_name(message["user"])
+                if "user" in message
+                else message.get("username") or await client.get_bot_name(message["bot_id"]),
                 "text": cls.get_message_text(message, bot_user_id=bot_user_id),
                 "files": [
                     {
@@ -664,10 +668,9 @@ class SlackChannel(Channel):
                     for shared in message.get("files", [])
                 ],
                 "is_from_you": f"{room}:{message['ts']}" in own_replies,
-                "is_from_user": message["user"] == conversation.user_id,
+                "is_from_user": (message.get("user") or message["bot_id"]) == conversation.user_id,
             }
             for message in messages
-            if "user" in message
         ]
 
     @classmethod

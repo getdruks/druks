@@ -147,11 +147,22 @@ class ScopedService:
     """A service seen through one app's declared scopes
     (``gmail = Gmail.with_scopes("gmail.readonly")``). The declaration
     feeds the consent union; the handle reads the connections that grant
-    it."""
+    it. ``is_allowed_by_person`` says that the app takes a sign-in of a person only
+    when that person lets the app run on it. ``is_shared`` says that the app shows what
+    it takes from such a sign-in to each person who can use the app."""
 
-    def __init__(self, service: "type[Service]", scopes: tuple[str, ...]) -> None:
+    def __init__(
+        self,
+        service: "type[Service]",
+        scopes: tuple[str, ...],
+        *,
+        is_allowed_by_person: bool = False,
+        is_shared: bool = False,
+    ) -> None:
         self.service = service
         self.scopes = scopes
+        self.is_allowed_by_person = is_allowed_by_person
+        self.is_shared = is_shared
 
     def __set_name__(self, owner: type, name: str) -> None:
         self.owner = owner
@@ -479,11 +490,12 @@ class Service:
         )
 
     @classmethod
-    def with_scopes(cls, *scopes: str) -> ScopedService:
+    def with_scopes(cls, *scopes: str, is_allowed_by_person: bool = False) -> ScopedService:
         """Declare this app's use of the service and the scopes its
-        calls need."""
+        calls need. With ``is_allowed_by_person``, each person chooses in Settings
+        whether the app runs on a sign-in of theirs, as ``list_sign_in_apps`` says."""
         if cls.Authentication.has_sign_in():
-            return ScopedService(cls, scopes)
+            return ScopedService(cls, scopes, is_allowed_by_person=is_allowed_by_person)
         raise TypeError(f"{cls.__name__} offers no sign-in")
 
     @classmethod
@@ -507,12 +519,22 @@ class Service:
 
     @classmethod
     def list_sign_in_apps(cls) -> list[str]:
-        """The names of the apps that declare the service and have a workflow that runs
-        on a sign-in. A person lets each one run on a sign-in of theirs."""
+        """The names of the apps that a person lets run on a sign-in of theirs: each app
+        that declares the service with ``is_allowed_by_person``, or that has a workflow
+        that runs on a sign-in."""
         return sorted(
             declaration.owner.name
             for declaration in cls.declarations()
-            if any(workflow.subject is Connection for workflow in declaration.owner.workflows.all())
+            if declaration.is_allowed_by_person
+            or any(workflow.subject is Connection for workflow in declaration.owner.workflows.all())
+        )
+
+    @classmethod
+    def list_shared_apps(cls) -> list[str]:
+        """The names of the apps of ``list_sign_in_apps`` that show the items of a sign-in
+        to each person who can use the app."""
+        return sorted(
+            declaration.owner.name for declaration in cls.declarations() if declaration.is_shared
         )
 
     @classmethod
@@ -542,11 +564,12 @@ class Service:
         if not client:
             raise TypeError(f"{cls.__name__} declares no OAuth client")
         connected = await cls.get()
+        authorization_endpoint = client.authorization_endpoint.format(**connected.identity)
         if cls.is_managed():
             manager = get_settings().manager
             return OauthClient(
                 provider=cls.slug,
-                authorization_endpoint=client.authorization_endpoint,
+                authorization_endpoint=authorization_endpoint,
                 token_endpoint=f"{connected.identity['url'].rstrip('/')}/oauth/token",
                 client_id=connected.identity["client_id"],
                 extra_authorize_params=client.extra_authorize_params,
@@ -554,16 +577,18 @@ class Service:
                 state_prefix=f"{manager.audience}.",
                 redirect_uri=f"{manager.issuer.rstrip('/')}/services/{cls.slug}/oauth/callback",
                 is_grant_revoked=cls.Authentication.is_grant_revoked,
+                supports_narrow_tokens=client.supports_narrow_tokens,
             )
         return OauthClient(
             provider=cls.slug,
-            authorization_endpoint=client.authorization_endpoint,
-            token_endpoint=client.token_endpoint,
+            authorization_endpoint=authorization_endpoint,
+            token_endpoint=client.token_endpoint.format(**connected.identity),
             client_id=connected.identity["client_id"],
             client_secret=connected.secrets["client_secret"],
             basic_auth=client.basic_auth,
             extra_authorize_params=client.extra_authorize_params,
             is_grant_revoked=cls.Authentication.is_grant_revoked,
+            supports_narrow_tokens=client.supports_narrow_tokens,
         )
 
     @classmethod

@@ -3265,6 +3265,46 @@ async def test_the_tools_card_offers_continue_once_each_required_service_is_conn
     assert answered["controls"] == []
 
 
+async def test_the_tools_card_shows_the_viewer_s_own_sign_in_to_a_service(druks_db, tmp_path):
+    """The installation's connection is not the person's own sign-in. A service with no
+    sign-in shows its connection alone."""
+    owner = await Account.get_or_create(druks_db, "owner@example.com")
+    await connect_service(
+        "github",
+        identity={"app_id": "1", "slug": "druks", "client_id": "Iv1.abc"},
+        secrets={"private_key": "pem"},
+    )
+    await connect_service(
+        "jira",
+        identity={"base_url": "https://acme.atlassian.net", "email": "bot@acme.test"},
+        secrets={"api_key": "jira-key", "webhook_secret": "hook"},
+    )
+    await VaultSecret.connect(
+        druks_db,
+        Audience.service("github"),
+        account_id=owner.id,
+        refresh_token="r-1",
+        scopes=[],
+        identity={"subject": "123"},
+    )
+    await druks_db.commit()
+    card = await show_tools_card(
+        druks_db,
+        await Conversation.create_onboarding(druks_db, account_id=owner.id),
+        [GITHUB_SERVICE, JIRA_SERVICE],
+    )
+
+    async with asgi_client(header_app(tmp_path)) as client:
+        rows = (await read_tools_card(client, owner.username, card.id))["blocks"][0]["rows"]
+
+    connected = ui.StatusValue("Connected", tone="success").model_dump(mode="json", by_alias=True)
+    assert [(row["cells"][0]["text"], row["cells"][1]) for row in rows] == [
+        ("Github", connected),
+        ("Your Github account", connected),
+        ("Jira", connected),
+    ]
+
+
 # linear is the default of the tracker, which no admin saved yet.
 @pytest.mark.parametrize("tracker", ["github", "linear"])
 async def test_an_admin_saves_a_setting_on_the_tools_card(druks_db, tmp_path, tracker):

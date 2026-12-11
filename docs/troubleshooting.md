@@ -246,6 +246,11 @@ each run that is still parked one hour after this timeout. The run's failure is
 "No worker ran this run after its ask expired." The next start on its subject
 opens a new run.
 
+### A Software Factory build waits for the review on a local install
+
+The run waits at "Waiting for the review" because a local install's GitHub App
+has no webhook. Cancel the run, or see [Webhook caveat](full-local.md#webhook-caveat).
+
 ## A run is `failed`, `cancelled`, or `orphaned`
 
 Use the state to select the next action:
@@ -331,7 +336,20 @@ starts:
   names. Connect it again in Settings, so that the consent screen asks for
   it.
 
-See [The sign-in in a box](manifest-files.md#the-sign-in-in-a-box).
+A step with `actor` takes the sign-in of the user that it acts as, and its
+messages name that user in place of the row:
+
+- "… allows the app '…' on more than one sign-in to …" The user clears the
+  checkbox of the app on each sign-in but one, in Settings under Services.
+- "… allows the app '…' no more. …" The user cleared the checkbox of the app
+  while the run waited. The user ticks it again.
+- "… who cannot use the app '…'. …" An admin adds the account to a team that
+  lists the app, or a person gives the row another user.
+- "… and no user of Druks has it. …" The username that a step or a start gave
+  names no account. Give the username of a user who can use the app.
+
+See [The sign-in in a box](manifest-files.md#the-sign-in-in-a-box) and
+[A step that acts as a user](manifest-files.md#a-step-that-acts-as-a-user).
 
 ### A watcher is not on the Schedules page
 

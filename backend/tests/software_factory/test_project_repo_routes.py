@@ -1,6 +1,8 @@
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
+import httpx
 import pytest
 from conftest import connect_service
 from druks.contrib.software_factory.app import SoftwareFactory
@@ -11,6 +13,8 @@ from druks.db import db_session
 from druks.services.github.client import GitHubAppClient
 from druks.services.github.exceptions import GitHubAppNotInstalledError
 from fastapi.testclient import TestClient
+from githubkit.exception import RequestError, RequestFailed
+from githubkit.response import Response
 
 
 @pytest.fixture
@@ -439,3 +443,42 @@ async def test_a_pinned_rig_refuses_the_operator_s_choice(tmp_path: Path, druks_
 
     assert refused.status_code == 409
     assert "'big'" in refused.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (
+            RequestError(httpx.ConnectError("Temporary failure in name resolution")),
+            "GitHub did not answer. Try again later.",
+        ),
+        (
+            RequestFailed(
+                Response(
+                    httpx.Response(401, request=httpx.Request("GET", "https://api.github.com")),
+                    Any,
+                )
+            ),
+            "GitHub answered with the status 401.",
+        ),
+    ],
+)
+async def test_a_ticket_for_a_new_repo_is_a_502_when_github_fails(
+    client: TestClient, monkeypatch, error, message
+):
+    # The board exists only for the druks tracker.
+    await SoftwareFactory.override_setting("tracker", "druks")
+    await _connect_github(monkeypatch, reaches=True)
+
+    async def get_installation(self, owner_or_repo: str):
+        raise error
+
+    monkeypatch.setattr(GitHubAppClient, "get_installation", get_installation)
+
+    response = await client.post(
+        "/api/software_factory/tickets", json={"title": "Fix it", "repo": "acme/widget"}
+    )
+
+    assert response.status_code == 502
+    assert response.json()["message"] == message
+    assert not (await client.get("/api/software_factory/projects")).json()["projects"]

@@ -124,6 +124,33 @@ workflows:
         run: "true"
         access: [gmail.read]
 """,
+    "lead-desk.yaml": """
+apiVersion: druks/v1
+kind: App
+name: lead_desk
+instructions:
+  - name: draft_reply
+    prompt: Draft a reply to {{ record.company }} for {{ record.owner }}.
+    outputs:
+      - {name: reply, type: markdown}
+records:
+  - name: Lead
+    fields:
+      - {name: company, type: text, key: true}
+      - {name: owner, type: user, editable: true}
+      - {name: reply, type: markdown}
+workflows:
+  - name: answer_lead
+    record: Lead
+    runs:
+      onRecordAdd: true
+    inputs:
+      - {name: owner, optional: true}
+    steps:
+      - {name: draft, instruction: draft_reply}
+      - {name: review, ask: [reply]}
+      - {name: send, run: "true", actor: owner, access: [gmail.compose]}
+""",
     "wrangler-deploy-repo.yaml": """
 apiVersion: druks/v1
 kind: Step
@@ -399,16 +426,6 @@ def fields(manifest):
         ),
         (
             "peer-tracker.yaml",
-            lambda manifest: (
-                manifest["workflows"][0].pop("record"),
-                manifest["workflows"][0]["runs"].pop("onRecordAdd"),
-                manifest["workflows"][0]["runs"].pop("onRecordChange"),
-            ),
-            "workflows.0",
-            "The step 'review' asks a person, and the workflow has no 'record'",
-        ),
-        (
-            "peer-tracker.yaml",
             lambda manifest: step(manifest, "review").update(
                 outputs=[{"name": "verdict", "type": "text"}]
             ),
@@ -440,12 +457,6 @@ def fields(manifest):
             lambda manifest: manifest["runs"].update(onRecordChange=["Peer"]),
             "runs",
             "The workflow runs 'onRecordChange', and a Workflow file has no record",
-        ),
-        (
-            "osv-scan-dependencies.yaml",
-            lambda manifest: manifest["steps"].append({"name": "approve", "ask": ["scan"]}),
-            "steps",
-            "a Workflow file has no record to show the question on",
         ),
         (
             "wrangler-deploy-repo.yaml",
@@ -1156,6 +1167,126 @@ def test_the_check_refuses_a_name_that_nothing_gives(tmp_path, name, change, key
     assert len(str(refused.value).splitlines()) == 1
 
 
+def use_a_step_file_as_a_user(manifest):
+    del step(manifest, "draft")["instruction"]
+    step(manifest, "draft").update(uses="wrangler-deploy-repo", actor="owner")
+
+
+def act_as_a_user_with_no_record(manifest):
+    workflow = manifest["workflows"][0]
+    del workflow["record"]
+    workflow.update(runs={"onDemand": True}, steps=[step(manifest, "send")])
+
+
+@pytest.mark.parametrize(
+    ("name", "change", "key", "reason"),
+    [
+        (
+            "lead-desk.yaml",
+            lambda manifest: step(manifest, "send").update(actor="boss"),
+            "workflows.0.steps.2.actor",
+            "'boss' names no field of the record and no input of the workflow. Name a field "
+            "or an input of the type 'user'.",
+        ),
+        (
+            "lead-desk.yaml",
+            lambda manifest: step(manifest, "send").update(actor="company"),
+            "workflows.0.steps.2.actor",
+            "'company' has the type 'text', and a step acts only as a user of Druks. Give "
+            "'company' the type 'user', or name a field or an input that has it.",
+        ),
+        (
+            "lead-desk.yaml",
+            lambda manifest: step(manifest, "send").pop("access"),
+            "workflows.0.steps.2",
+            "The step has 'actor' and no 'access'. A step acts as a user with the sign-in of "
+            "that user to each service of 'access'. Add 'access', or remove 'actor'.",
+        ),
+        (
+            "lead-desk.yaml",
+            lambda manifest: step(manifest, "review").update(actor="owner"),
+            "workflows.0.steps.1",
+            "The step has 'actor' and 'ask'. An 'ask' step has no box, so it holds the "
+            "sign-in of no user. Remove 'actor'.",
+        ),
+        (
+            "lead-desk.yaml",
+            use_a_step_file_as_a_user,
+            "workflows.0.steps.0",
+            "The step has 'actor' and 'uses'. The file that 'uses' names runs in a box of its "
+            "own, and only a step with 'run' or 'instruction' acts as a user. Remove 'actor', "
+            "or write the step with 'run' or 'instruction'.",
+        ),
+        (
+            "wrangler-deploy-repo.yaml",
+            lambda manifest: manifest.update(actor="owner"),
+            "actor",
+            "The format has no key 'actor' here. Remove the key, or correct its name.",
+        ),
+        (
+            "lead-desk.yaml",
+            lambda manifest: fields(manifest)[0].update(type="gmail"),
+            "workflows.0.steps.2.actor",
+            "The step has 'actor', and the key of 'Lead' is a sign-in. A run on such a row "
+            "acts as the person who signed in already. Remove 'actor', or use another record.",
+        ),
+        (
+            "lead-desk.yaml",
+            act_as_a_user_with_no_record,
+            "workflows.0",
+            "The step 'send' acts as a user, and the workflow has no 'record' to show its "
+            "question to that user on. Add 'record', or remove 'actor'.",
+        ),
+        (
+            "osv-scan-dependencies.yaml",
+            lambda manifest: manifest["steps"][0].update(actor="owner", access=["gmail.compose"]),
+            "steps",
+            "The step 'scan' acts as a user, and a Workflow file belongs to no app that the "
+            "user can allow on a sign-in. Remove 'actor'. Give an App file a workflow on a "
+            "record with this step.",
+        ),
+        (
+            "lead-desk.yaml",
+            lambda manifest: fields(manifest)[1].update(many=True),
+            "records.0.fields.1",
+            "'owner' has the type 'user' and 'many'. A value of the type 'user' holds one "
+            "user of Druks. Remove 'many'.",
+        ),
+        (
+            "lead-desk.yaml",
+            lambda manifest: fields(manifest)[1].update(choices=["ana"]),
+            "records.0.fields.1",
+            "'owner' has 'choices' and the type 'user'. Each choice is a text, and a value of "
+            "that type is none. Remove 'choices', or remove 'type'.",
+        ),
+        (
+            "lead-desk.yaml",
+            lambda manifest: (fields(manifest)[0].pop("key"), fields(manifest)[1].update(key=True)),
+            "records.0.fields.1",
+            "The field 'owner' has 'key' and the type 'user'. A row belongs to each person "
+            "who can use the app, and no user names it. Remove 'key', and give the record a "
+            "key of another type.",
+        ),
+        (
+            "lead-desk.yaml",
+            lambda manifest: manifest["records"][0].update(name="User"),
+            "records.0.name",
+            "A record cannot take the name 'User'. Druks keeps the name for a user of Druks, "
+            "the type 'user'. Give the record another name.",
+        ),
+    ],
+)
+def test_the_check_refuses_a_user_or_an_actor_that_the_format_does_not_take(
+    tmp_path, name, change, key, reason
+):
+    path = write_manifest(tmp_path, name, change)
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests([path])
+
+    assert str(refused.value) == f"{path}: {key}: {reason}"
+
+
 def test_the_check_lets_a_box_hold_the_token_of_the_app_that_a_service_installed(tmp_path):
     class Pager(Service):
         host = "api.pager.example"
@@ -1606,8 +1737,19 @@ def triage_mails(manifest):
             lambda manifest: save_mails(manifest, event="gmail.email_received"),
             "records.2.saves.onEvent.gmail.email_received",
             "The record 'Mail' has 'saves' on 'gmail.email_received', the event of the watcher "
-            "'gmail-watch-inbox' on each sign-in to 'gmail'. A row shows to each person who can "
-            "use the app, and it would hold the items of one person.",
+            "'gmail-watch-inbox' on each sign-in to 'gmail', and no field typed 'user'.",
+        ),
+        (
+            lambda manifest: (
+                save_mails(manifest, event="gmail.email_received"),
+                manifest["records"][2]["fields"].extend(
+                    [{"name": "host", "type": "user"}, {"name": "guest", "type": "user"}]
+                ),
+            ),
+            "records.2.saves.onEvent.gmail.email_received",
+            "The record 'Mail' has 'saves' on 'gmail.email_received', the event of the watcher "
+            "'gmail-watch-inbox' on each sign-in to 'gmail', and 2 fields typed 'user': host, "
+            "guest.",
         ),
         (
             triage_mails,
