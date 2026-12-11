@@ -66,16 +66,13 @@ async def list_automations(session: SessionDep) -> list[Automation]:
     dependencies=[Depends(current_admin_account)],
 )
 async def accept_automation(session: SessionDep, automation_id: str) -> Automation:
-    """Let the automation's tags reach the default account's agent, and answer the tag
+    """Let the automation's tags reach the default account's agent, and route the tag
     that waited."""
     card = await Slack.get()
     automation = await Automation.get(session, id=automation_id, connection_id=card.id)
     if not automation.is_accepted:
         automation.is_accepted = True
-        account = await Account.get_default(session)
-        await SlackChannel.save_message(
-            session, card, account, automation.first_message, agent_id=None
-        )
+        await SlackChannel.route_message(session, card, automation.first_message)
     return automation
 
 
