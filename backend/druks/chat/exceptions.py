@@ -1,6 +1,6 @@
 from typing import ClassVar
 
-from druks.exceptions import DruksError
+from druks.exceptions import DruksError, PermissionDenied
 
 
 class ChatError(DruksError):
@@ -50,6 +50,17 @@ class ChannelStartsNoConversationsError(ChatError):
 
 class TranscriptionError(ChatError):
     """Druks got no transcript for a voice note."""
+
+
+class ChatOutsideKeyError(PermissionDenied):
+    """A key of one chat box named a chat of another box."""
+
+    def __init__(self, conversation_id: str) -> None:
+        super().__init__(
+            f"Conversation {conversation_id} is outside this key's chats. The key acts "
+            "only in the chats of its own agent, or only in the Bot's chats. Act in a chat of "
+            "your own."
+        )
 
 
 class ReminderError(ChatError):

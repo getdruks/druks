@@ -23,7 +23,7 @@ from druks.agents.routes import router as agents_router
 from druks.api.dependencies import request_session
 from druks.api.server import _permission_denied_handler, _validation_error_handler
 from druks.apps import App
-from druks.browser.enums import BrowserSessionPayloadFormat, BrowserSessionStatus
+from druks.browser.enums import BrowserSessionStatus
 from druks.browser.exceptions import BrowserSessionSignedOutError
 from druks.browser.models import StoredBrowserSession
 from druks.chat.constants import (
@@ -846,21 +846,18 @@ async def test_a_fatal_error_fails_the_run_with_its_reason(runtime):
     assert failed.failure == "closed at review"
 
 
-async def test_signed_out_run_fails_and_marks_the_session_stale(runtime, declared_workflows):
+async def test_signed_out_run_fails_and_marks_the_profile_stale(runtime, declared_workflows):
     async with get_session(runtime.engine) as session:
-        session.add(
-            StoredBrowserSession(
-                name="night_watch.acme",
-                payload_format=BrowserSessionPayloadFormat.STORAGE_STATE.value,
-                site="acme.example",
-            )
+        account = await Account.get_or_create(session, "owner@example.com")
+        profile = await StoredBrowserSession.create(
+            session, account=account, site="acme.example", is_shared=False, is_read_only=True
         )
         await session.commit()
 
     class BounceFlow(Workflow):
         async def run(self) -> None:
             error = BrowserSessionSignedOutError("the site bounced the login")
-            error.session_name = "night_watch.acme"
+            error.profile_id = profile.id
             raise error
 
     workflow_id = await BounceFlow.start(subject=None)
@@ -870,11 +867,7 @@ async def test_signed_out_run_fails_and_marks_the_session_stale(runtime, declare
     assert failed.failure == "the site bounced the login"
     assert failed.failure_code == "browser_session_signed_out"
     async with get_session(runtime.engine) as session:
-        stored = (
-            await session.execute(
-                select(StoredBrowserSession).where(StoredBrowserSession.name == "night_watch.acme")
-            )
-        ).scalar_one()
+        stored = await session.get(StoredBrowserSession, profile.id)
     assert stored.status == BrowserSessionStatus.STALE.value
 
 

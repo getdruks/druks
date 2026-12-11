@@ -1168,8 +1168,11 @@ entries.
 
 ### Borrow a browser session
 
-Declare required logins on the app class. The attribute name and the app name form
-the session identity. The sessions pane asks the operator to sign in:
+Declare the sites whose logins the app needs on the app class. A declaration has
+no login of its own. A run borrows the login of its account: that person's own
+[browser profile](configuration.md#browser-profiles) for the site, else the
+shared one. The pane lists each site that an app states and that has no profile
+yet:
 
 ```python
 from druks.apps import App
@@ -1184,7 +1187,8 @@ class FieldNotes(App):
 A workflow borrows the signed-in browser as a Playwright handle. The app
 declares Playwright as its dependency. Druks owns the browser container and its
 lifecycle. The browser starts in a container on the Druks host. It stops with
-the block. Druks exports and stores a ``persist`` session before the stop:
+the block. Druks exports and stores the profile of a ``persist`` session before
+the stop:
 
 ```python
 async with FieldNotes.atlas.playwright() as browser:
@@ -1220,15 +1224,17 @@ It disables its cookie commands.
 ``read_only=True`` makes every borrow refuse each request that is not a GET, in
 the browser. The rule covers every tab, popup, worker, and service worker. The
 rule does not cover a shared worker. A read-only browser then has no shared
-worker. The rule does not affect the login window. The operator can still sign
-in.
+worker. The rule does not affect the login window. The owner of the profile can
+still sign in. ``read_only=True`` is one of two ways to a read-only browser. The
+profile's Read only switch is the other. A borrow is read only when either one
+says so.
 
 ``persist=True`` writes rotated state after each borrow. Use it for sites that
 expire an unused login. ``headless=True`` is an optional optimization for sites
 that do not fingerprint headless browsers.
 
 ``anonymous=True`` declares a session that needs no login. A borrow opens a
-browser with an empty profile. The operator does not sign in.
+browser with an empty profile. Nobody signs in.
 
 Use this option
 for a public target or app-owned credentials. These credentials can be an
@@ -1236,10 +1242,10 @@ identity header or a token in the URL. An anonymous session stores no state.
 Thus, ``persist=True`` with it fails during class definition.
 
 If a borrowed browser returns to the login page, raise
-``BrowserSessionSignedOutError`` from ``druks.browser``. Druks marks the session
-as stale. The sessions pane shows this state and stops new borrows. The run
-fails with the same reason. After the operator signs in again, the next
-scheduled run can proceed.
+``BrowserSessionSignedOutError`` from ``druks.browser``. Druks marks the profile
+that the run used as stale. The pane shows this state, and Druks stops new
+borrows of it. The run fails with the same reason. After the owner signs in
+again, the next scheduled run can proceed.
 
 Provider selection is an operator concern. App workspace code targets the
 Druks sandbox contract, not `exe`, AWS, or Docker directly.
@@ -1297,6 +1303,10 @@ the browser, its debugger port, its profile, or the bridge's network log.
 The key of the server allows the five tools and nothing else. Druks mints
 it for the call. It revokes the key when the call ends, fails, or times out, and
 when a person cancels the call. It then releases the browser.
+
+The five tools also work for an agent in a chat, with the login of the person who
+asks. There a sixth tool, `browser_sign_in`, reports a login that the site signed
+out. See [Browser](chat.md#browser).
 
 The `browser` server comes beside the plugins and MCP servers that the
 instruction declares. A site that the operator does not run can try to control the

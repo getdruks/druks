@@ -8,6 +8,14 @@ class BrowserSessionStatus(StrEnum):
     ANONYMOUS = "anonymous"
 
 
+class BrowserLoginAnswer(StrEnum):
+    """Whether the agent of a conversation can use a login for a site now."""
+
+    READY = "ready"
+    NOT_ALLOWED = "not_allowed"
+    NO_LOGIN = "no_login"
+
+
 class BrowserSessionPayloadFormat(StrEnum):
     STORAGE_STATE = "storage_state"
     PROFILE_DIR = "profile_dir"

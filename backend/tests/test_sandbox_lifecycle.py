@@ -96,6 +96,7 @@ class _FakeAPI:
     created_envs: list[dict[str, str] | None] = field(default_factory=list)
     created_secrets: list[dict[str, Secret] | None] = field(default_factory=list)
     created_expires_at: list[datetime | None] = field(default_factory=list)
+    created_egress: list[str | None] = field(default_factory=list)
     deleted_ids: list[str] = field(default_factory=list)
     renewed: list[tuple[str, datetime | None]] = field(default_factory=list)
     get_host_responses: list[SandboxHostRecord] = field(default_factory=list)
@@ -119,8 +120,10 @@ class _FakeAPI:
         provider: str | None = None,
         secrets: dict[str, Secret] | None = None,
         template: str | None = None,
+        egress: str | None = None,
     ) -> SandboxHostRecord:
         self.created_envs.append(env)
+        self.created_egress.append(egress)
         self.created_secrets.append(secrets)
         self.created_expires_at.append(expires_at)
         if self.create_raises:
@@ -630,6 +633,32 @@ async def test_ephemeral_hands_the_entries_to_drukbox_and_releases(
 
     assert api.created_secrets == [_ENTRIES]
     assert api.deleted_ids == ["host-xyz"]
+
+
+async def test_provision_asks_drukbox_for_the_egress(
+    patched_real_sandbox: list[_FakeSandbox],
+    patched_sandbox_api: list[_FakeAPI],
+):
+    api = _FakeAPI(create_record=_record(status="active"))
+    patched_sandbox_api.append(api)
+
+    await sandbox_client.provision(egress="public")
+
+    assert api.created_egress == ["public"]
+
+
+async def test_ephemeral_asks_drukbox_for_the_egress(
+    druks_db,
+    patched_real_sandbox: list[_FakeSandbox],
+    patched_sandbox_api: list[_FakeAPI],
+):
+    api = _FakeAPI(create_record=_record(status="active"))
+    patched_sandbox_api.append(api)
+
+    async with sandbox_client.ephemeral(egress="public"):
+        pass
+
+    assert api.created_egress == ["public"]
 
 
 @pytest.mark.parametrize(

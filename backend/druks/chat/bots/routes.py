@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Path
+from fastapi import APIRouter, Depends, HTTPException, Path, Request
 
 from druks.accounts.dependencies import (
     current_account,
@@ -10,6 +10,7 @@ from druks.accounts.dependencies import (
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
 from druks.chat.enums import BotAccess
+from druks.chat.exceptions import ChatOutsideKeyError
 from druks.chat.models import Conversation
 from druks.registry import get_app
 from druks.teams.dependencies import require_pairing_access
@@ -30,6 +31,7 @@ router = APIRouter()
     response_model_by_alias=True,
 )
 async def resume_conversation(
+    request: Request,
     session: SessionDep,
     conversation_id: Annotated[
         str, Path(description="The paused conversation, from Druks's message.")
@@ -41,6 +43,8 @@ async def resume_conversation(
     chats."""
     conversation = await Conversation.get_or_none(session, conversation_id)
     if conversation and conversation.admin_account_id == account.id:
+        if not conversation.is_open_to(request.state.pat):
+            raise ChatOutsideKeyError(conversation.id)
         result = "resumed" if await resume(session, conversation) else "not_paused"
         return ResumeConversationResponse(conversation=conversation.id, result=result)
     raise HTTPException(404, "Conversation not found.")

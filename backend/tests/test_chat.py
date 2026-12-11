@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import inspect
 import json
 import re
 from contextlib import asynccontextmanager
@@ -415,6 +416,41 @@ async def test_conversations_share_the_account_sandbox_until_its_secrets_change(
     assert release.await_args_list == [call(host_id=first_host.id), call(host_id=moved_host.id)]
 
 
+async def test_each_chat_box_holds_a_key_that_acts_only_in_its_chats(
+    druks_db, conversation, monkeypatch
+):
+    async def provision(**values):
+        await values["identity"].bind(f"sandbox-{values['identity'].id}")
+        return SimpleNamespace(id=f"sandbox-{values['identity'].id}")
+
+    monkeypatch.setattr(service, "sandbox_client", SimpleNamespace(provision=provision))
+    monkeypatch.setattr(service, "get_template_id", AsyncMock(return_value="chat-template"))
+    monkeypatch.setattr(Bridge, "start", AsyncMock())
+    config = SimpleNamespace(secret_refs=[], secrets={}, secrets_hash="", env={})
+
+    tokens = {}
+    for scoped_to in ("chat", "agent:reviewer"):
+        _host, identity = await service.get_sandbox(
+            druks_db,
+            conversation.account_id,
+            scoped_to=scoped_to,
+            config=config,
+            allowed_tools=Toolkit.ALL,
+            secret_refs=[],
+        )
+        [ref] = identity.secret_refs
+        key = await VaultSecret.reload(druks_db, ref.secret_id)
+        tokens[scoped_to] = await PersonalAccessToken.get_for_prefix(
+            druks_db, key.identity["token_prefix"]
+        )
+
+    # The key of one box stays when another box gets its key.
+    assert {scope: (token.sandbox_scope, token.status) for scope, token in tokens.items()} == {
+        "chat": ("chat", "active"),
+        "agent:reviewer": ("agent:reviewer", "active"),
+    }
+
+
 @pytest.mark.parametrize("kind, prepares", [(AccountKind.OPERATOR, 1), (AccountKind.BOT, 0)])
 async def test_each_operator_turn_prepares_the_box_for_its_sign_ins(
     druks_db, conversation, sandbox, monkeypatch, kind, prepares
@@ -700,6 +736,90 @@ async def _follow_interrupted(druks_db, conversation, monkeypatch, *, error, **s
     await service.follow_turn(druks_db, conversation, message, Bridge(None))
     await druks_db.refresh(message)
     return send_reply, message
+
+
+@pytest.fixture
+def closed_turns(monkeypatch):
+    """The turns whose browsers a turn end closes: the state that each message of the
+    turn has in the database when it closes them."""
+    closed = []
+
+    async def close_for_messages(conversation_id, messages):
+        # A session of its own sees only what the turn end committed.
+        async with session_scope() as session:
+            closed.append([(await session.get(Message, message.id)).state for message in messages])
+
+    monkeypatch.setattr(service.AgentBrowser, "close_for_messages", close_for_messages)
+    return closed
+
+
+REPLIED_STATUS = {
+    "status": "replied",
+    "archivePath": "",
+    "harness": "claude",
+    "cost": 0,
+    "costBefore": 0,
+    "usage": {},
+}
+
+
+async def test_an_interrupted_turn_closes_its_browsers(
+    druks_db, slack_conversation, monkeypatch, closed_turns
+):
+    await _follow_interrupted(druks_db, slack_conversation, monkeypatch, error="")
+
+    assert closed_turns == [[MessageState.INTERRUPTED]]
+
+
+async def test_a_turn_that_the_bridge_never_got_closes_its_browsers(
+    druks_db, conversation, monkeypatch, closed_turns
+):
+    await _follow_interrupted(
+        druks_db, conversation, monkeypatch, error="", status="replied", messageId="other"
+    )
+
+    assert closed_turns == [[MessageState.PENDING]]
+
+
+async def test_a_turn_that_the_bridge_moved_on_from_closes_its_browsers(
+    druks_db, conversation, monkeypatch, closed_turns
+):
+    await _follow_interrupted(
+        druks_db, conversation, monkeypatch, error="", status="running", messageId="other"
+    )
+
+    assert closed_turns == [[MessageState.INTERRUPTED]]
+
+
+@pytest.mark.parametrize("is_deleted", [False, True])
+async def test_a_finished_turn_closes_its_browsers(
+    druks_db, conversation, monkeypatch, closed_turns, is_deleted
+):
+    monkeypatch.setattr(Bridge, "reply", AsyncMock(return_value=("Done.", [])))
+    message = await conversation.get_unanswered_message(druks_db)
+    assert await message.mark_delivered(druks_db)
+    if is_deleted:
+        await conversation.delete()
+    await druks_db.commit()
+
+    await service.finish_turn(druks_db, conversation, message, Bridge(None), REPLIED_STATUS)
+
+    final = MessageState.CANCELLED if is_deleted else MessageState.REPLIED
+    assert closed_turns == [[final]]
+
+
+@pytest.mark.usefixtures("direct_steps")
+async def test_a_stopped_turn_closes_its_browsers(
+    druks_db, conversation, monkeypatch, closed_turns
+):
+    monkeypatch.setattr(service, "cancel_turn", AsyncMock())
+    message = await conversation.get_unanswered_message(druks_db)
+    assert await message.mark_delivered(druks_db)
+    await druks_db.commit()
+
+    await inspect.unwrap(service.cancel_turns)(conversation.id)
+
+    assert closed_turns == [[MessageState.CANCELLED]]
 
 
 async def test_an_interrupted_channel_turn_tells_the_person(

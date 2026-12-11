@@ -2,9 +2,10 @@ import json
 from contextlib import suppress
 from datetime import datetime
 from typing import Annotated, Literal
+from urllib.parse import urlencode
 
 from dbos import DBOS
-from fastapi import APIRouter, Body, Depends, HTTPException, Path
+from fastapi import APIRouter, Body, Depends, HTTPException, Path, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import RedirectResponse
 from githubkit.exception import RequestFailed
@@ -22,26 +23,32 @@ from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.agents.models import Agent
 from druks.api.dependencies import SessionDep
 from druks.apps.settings import field_kind, validate_setting_override
+from druks.browser.enums import BrowserSessionStatus
+from druks.browser.models import BrowserPermission, StoredBrowserSession
 from druks.durable.reads import list_active_runs_for_conversation
 from druks.durable.schemas import ActiveRunResponse
-from druks.exceptions import PermissionDenied
+from druks.exceptions import ObjectNotFound, PermissionDenied
 from druks.harnesses.connections import connect_key, connect_subscription, connect_token
 from druks.harnesses.exceptions import ConnectError, KeyCheckError
 from druks.harnesses.providers import AnthropicProvider, OpenAiProvider, get_provider
+from druks.locks import lock
 from druks.notifications.models import Notification
 from druks.redis import get_client
 from druks.registry import app_registry, service_registry
 from druks.sandbox.constants import SANDBOX_HOST_LEASE_SECONDS
 from druks.sandbox.exceptions import SandboxUploadError
 from druks.services.exceptions import OauthPageError
+from druks.ui.blocks import get_absolute_url
 
 from .blocks import parse_blocks
 from .channels.whatsapp.exceptions import NumberNotOnWhatsAppError, WahaError
+from .constants import BROWSER_ALLOWED_MESSAGE
 from .dependencies import current_conversation, require_regular_conversation
 from .enums import ConversationKind, MessageState
 from .exceptions import (
     ChannelHasNoThreadsError,
     ChannelStartsNoConversationsError,
+    ChatOutsideKeyError,
     ChatSandboxGone,
     FileNotInThreadError,
     FormError,
@@ -61,8 +68,10 @@ from .schemas import (
 )
 from .service import (
     blocks_key,
+    browser_card_lock,
     cancel_turn,
     deliver,
+    get_browser_card,
     publish,
     question_key,
     upload_file,
@@ -632,6 +641,7 @@ async def start_conversation(
     response_model_by_alias=True,
 )
 async def create_reminder(
+    request: Request,
     session: SessionDep,
     body: Annotated[str, Body(description="The words to send, as the person wants them.")],
     conversation_id: Annotated[
@@ -663,6 +673,8 @@ async def create_reminder(
     conversation = await Conversation.get_for_account(session, conversation_id, account)
     if not conversation:
         raise HTTPException(404, "Conversation not found. Choose one from chat_list_conversations.")
+    if not conversation.is_open_to(request.state.pat):
+        raise ChatOutsideKeyError(conversation.id)
     if conversation.kind == ConversationKind.PREVIEW:
         raise HTTPException(409, "A reminder cannot send to a preview.")
     try:
@@ -703,6 +715,7 @@ async def list_reminders(
     tags=["agent", "bot"],
 )
 async def cancel_reminder(
+    request: Request,
     session: SessionDep,
     reminder_id: Annotated[str, Path(description="A reminder from chat_list_reminders.")],
     account: Account = Depends(current_account),
@@ -711,6 +724,8 @@ async def cancel_reminder(
     reminder = await Reminder.get_for_account(session, reminder_id, account.id)
     if not reminder:
         raise HTTPException(404, "Reminder not found.")
+    if not reminder.conversation.is_open_to(request.state.pat):
+        raise ChatOutsideKeyError(reminder.conversation_id)
     await session.delete(reminder)
     await session.commit()
 
@@ -881,6 +896,54 @@ async def save_task_setting(
         raise HTTPException(422, str(error)) from error
     if problems:
         raise HTTPException(422, problems)
+
+
+@router.post("/messages/{message_id}/browser-card", operation_id="answer_browser_card")
+async def answer_browser_card(
+    message_id: str,
+    request: Request,
+    session: SessionDep,
+    account: Account = Depends(current_session_account),
+) -> dict | None:
+    """Allow the agent of the reply's browser card on the person's login for the site of
+    the card. With a Ready login, the agent goes on at once. Else the answer opens the
+    sign-in window of the person's own profile, which the click makes when the person has
+    none, and the save of that window gives the turn back."""
+    conversation, message = await get_browser_card(session, message_id, account)
+    if conversation.agent and not account.can_talk_to(conversation.agent):
+        raise ObjectNotFound("agent", {"id": conversation.agent_id})
+    host = message.browser_host
+    async with lock(browser_card_lock(conversation.id)):
+        if await conversation.get_newest_message_id(session) != message.id:
+            raise HTTPException(409, "A later message answered this card. Ask the agent again.")
+        profile = await StoredBrowserSession.lookup(session, account_id=account.id, host=host)
+        if profile and profile.status == BrowserSessionStatus.READY.value:
+            await BrowserPermission.allow(
+                session, account=account, profile_id=profile.id, agent_id=conversation.agent_id
+            )
+            await conversation.create_message(
+                session, BROWSER_ALLOWED_MESSAGE.format(site=profile.site), is_internal=True
+            )
+            await session.commit()
+            await DBOS.start_workflow_async(deliver, conversation.id)
+            return
+        if not profile or profile.account_id != account.id:
+            profile = await StoredBrowserSession.create(
+                session,
+                account=account,
+                site=profile.site if profile else host.removeprefix("www."),
+                is_shared=False,
+                is_read_only=True,
+            )
+        await BrowserPermission.allow(
+            session, account=account, profile_id=profile.id, agent_id=conversation.agent_id
+        )
+        await session.commit()
+    query = urlencode({"message": message.id})
+    path = f"/browser-sessions/{profile.id}/login?{query}"
+    # The person's browser reaches Druks at urls.endpoint. With none set, the Host of
+    # this request is its address, the rule of is_same_origin.
+    return {"url": get_absolute_url(path) or f"{str(request.base_url).rstrip('/')}{path}"}
 
 
 def _refuse_field(name: str, message: str) -> RequestValidationError:

@@ -1013,18 +1013,38 @@ export interface UpdateSettingsRequest {
 export type BrowserSessionStatus = 'needs_login' | 'ready' | 'stale' | 'anonymous'
 export type BrowserSessionPayloadFormat = 'storage_state' | 'profile_dir'
 
+/** A browser profile, or a site that an app states and that has no profile for
+ * the caller: that entry has no id and no owner. */
 export interface BrowserSession {
-  name: string
-  status: BrowserSessionStatus
-  /** Stored facts arrive with the row. A declared session that nobody used yet
-   * has none. */
-  payloadFormat: BrowserSessionPayloadFormat | null
+  id: string | null
   site: string
-  /** False for a leftover row of an app that is gone. */
-  isDeclared: boolean
+  status: BrowserSessionStatus
+  /** The username of the owner. */
+  owner: string | null
+  isOwn: boolean
+  isShared: boolean
+  isReadOnly: boolean
+  /** The names of the apps that state this site. */
+  apps: string[]
+  /** The agents that the caller allowed on this profile. */
+  agents: BrowserPermission[]
+  payloadFormat: BrowserSessionPayloadFormat | null
   createdAt: string | null
   lastRefreshedAt: string | null
   lastUsedAt: string | null
+}
+
+/** An agent that the caller allowed on a browser profile. No agent is the Bot of a
+ * chat with no saved agent. */
+export interface BrowserPermission {
+  id: string
+  agentId: string | null
+  agentName: string | null
+}
+
+export interface BrowserSessionSwitches {
+  isShared: boolean
+  isReadOnly: boolean
 }
 
 export type Source = 'override' | 'default'

@@ -1,6 +1,7 @@
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 import sqlalchemy
@@ -13,7 +14,7 @@ from sqlalchemy.orm import Mapped, column_property, mapped_column, relationship
 
 from druks import ui
 from druks.accounts.enums import AccountKind
-from druks.accounts.models import Account
+from druks.accounts.models import Account, PersonalAccessToken
 from druks.core.models import SoftDelete, Uuid7Pk, uuid7_str
 from druks.durable.constants import TASK_QUEUE
 from druks.durable.dbos_state import workflow_status
@@ -96,17 +97,16 @@ class Message(Base, Uuid7Pk):
         start = max((call["textOffset"] for call in self.tool_calls), default=0)
         return self.body[start:]
 
-    @property
-    def connect_arguments(self) -> dict:
-        """The arguments of the reply's last chat_connect call. Empty when the reply made
-        no such call."""
+    def get_tool_arguments(self, tool: str) -> dict:
+        """The arguments of the reply's last call to the Druks tool ``tool``, also of a call
+        that Druks refused. Empty when the reply made no such call."""
         # The harnesses load this module through the notification outbox.
         from druks.harnesses.registry import get_harness  # noqa: PLC0415
 
         calls = []
         if self.harness:
             calls = get_harness(self.harness).list_mcp_arguments(
-                self.tool_calls, DRUKS_SERVER_NAME, CONNECT_TOOL
+                self.tool_calls, DRUKS_SERVER_NAME, tool
             )
         return calls[-1] if calls else {}
 
@@ -116,7 +116,9 @@ class Message(Base, Uuid7Pk):
         Empty when the reply made no such call. An adapter reports the call, so it is also
         empty when the call does not have the shape that the tool takes."""
         with suppress(ValidationError):
-            return TASK_SERVICES.validate_python(self.connect_arguments.get("services"))
+            return TASK_SERVICES.validate_python(
+                self.get_tool_arguments(CONNECT_TOOL).get("services")
+            )
         return []
 
     @property
@@ -125,8 +127,23 @@ class Message(Base, Uuid7Pk):
         Empty when the call named none, or when they do not have the shape that the tool
         takes."""
         with suppress(ValidationError):
-            return TASK_SETTINGS.validate_python(self.connect_arguments.get("settings"))
+            return TASK_SETTINGS.validate_python(
+                self.get_tool_arguments(CONNECT_TOOL).get("settings")
+            )
         return []
+
+    @property
+    def browser_host(self) -> str:
+        """The host of the page that the reply's last browser_navigate call opened, or that
+        Druks refused to open. Empty when the reply made no such call, or when its address
+        is not an http or https page, which the tool refuses before it looks for a login."""
+        # The browser package loads the agents, which load this module.
+        from druks.browser.constants import NAVIGATE_TOOL  # noqa: PLC0415
+
+        address = urlsplit(str(self.get_tool_arguments(NAVIGATE_TOOL).get("url", "")))
+        if address.scheme in ("http", "https"):
+            return address.hostname or ""
+        return ""
 
     @property
     def answer_blocks(self) -> list[dict]:
@@ -262,10 +279,28 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
         return channel_registry.get(self.source)
 
     @property
+    def has_cards(self) -> bool:
+        """Whether a reply can show a card with buttons, such as the browser card: the web
+        chat draws it, in a chat that the person writes in."""
+        return not self.channel and self.kind in (
+            ConversationKind.DEFAULT,
+            ConversationKind.ONBOARDING,
+        )
+
+    @property
     def sandbox_scope(self) -> str:
         """A conversation with an agent runs in the box for its person and that agent,
         apart from their chat box."""
         return f"agent:{self.agent_id}" if self.agent_id else "chat"
+
+    def is_open_to(self, key: PersonalAccessToken | None) -> bool:
+        """Whether a request with this key can act in the conversation. The key of a
+        chat box acts in its account's chats of that box only. It does not limit the
+        chats of another account that its account can reach, such as those of a
+        number that the account administers."""
+        if key and key.sandbox_scope and key.account_id == self.account_id:
+            return key.sandbox_scope == self.sandbox_scope
+        return True
 
     @property
     def admin_account_id(self) -> str | None:
@@ -740,6 +775,17 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
                 Message.conversation_id == self.id,
                 Message.role == MessageRole.USER,
             )
+        )
+
+    async def get_newest_message_id(self, session: AsyncSession) -> str:
+        """The id of the newest message. The person answers a card once, so a card's
+        buttons show only while its reply is the newest message."""
+        return await session.scalar(
+            select(Message.id)
+            .where(Message.conversation_id == self.id)
+            # created_at holds whole seconds, so the id orders messages of the same second.
+            .order_by(Message.created_at.desc(), Message.id.desc())
+            .limit(1)
         )
 
     async def get_first_internal_message(self, session: AsyncSession) -> Message | None:

@@ -4,6 +4,7 @@ from unittest import mock
 from conftest import connect_service
 from dbos import DBOS
 from druks import ui
+from druks.browser.enums import BrowserSessionStatus
 from druks.notifications.models import Notification
 from druks.notifications.services import get_rendered_ask
 from druks.sandbox import SandboxSecret
@@ -178,6 +179,23 @@ async def test_survey_writes_the_repository_gist(druks_db, monkeypatch):
 
     survey.assert_awaited_once_with()
     assert (await Repository.get(id=repository.id)).gist == "Widgets for every shelf."
+
+
+async def test_a_run_borrows_the_browser_of_its_account(druks_db, monkeypatch):
+    """A workflow that run_workflow runs has an account, as a real run has. A
+    browser session looks for that account's profile."""
+    repository = await Repository.create(repo="acme/widgets")
+    statuses = []
+
+    async def survey():
+        statuses.append(await FieldNotes.atlas.get_status())
+        return GistOutput(gist="Widgets for every shelf.")
+
+    monkeypatch.setattr(FieldNotes, "survey", staticmethod(survey))
+
+    await run_workflow(Survey, subject=repository)
+
+    assert statuses == [BrowserSessionStatus.NEEDS_LOGIN]
 
 
 async def test_survey_workspace_clones_the_subject_repo(druks_db, monkeypatch):

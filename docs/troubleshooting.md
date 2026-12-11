@@ -167,6 +167,16 @@ failed, response 403` means that the secrets proxy refused the address. See
 [`urls.mcp_url`](configuration.md#public-urls-and-access-control) for the
 addresses that a sandbox reaches.
 
+### A tool answers "is outside this key's chats"
+
+Each chat box holds its own key: one box for each agent of a person, and one for
+the Bot. The key acts only in the chats of its box. A tool call that names a chat,
+a reminder, or a schedule of another agent answers 403 with "Conversation <id> is
+outside this key's chats. The key acts only in the chats of its own agent, or only
+in the Bot's chats. Act in a chat of your own." A schedule's call follows the same
+rule. Ask the agent of that chat, or use a token from **Settings → API tokens**,
+which acts in every chat of its person.
+
 ## An agent run will not start
 
 ### Harness not connected or expired
@@ -431,6 +441,116 @@ The Skills page shows the reason under its title. See
 | A folder named … is already uploaded. | Press **Upload again** on its card, or remove it first. |
 | This collection comes from a folder. Press Upload again. | An uploaded collection has no repository to sync. |
 | This collection comes from GitHub. Press Sync now. | A GitHub collection reads its repository, not a folder. |
+
+## A browser profile does not work
+
+[Browser profiles](configuration.md#browser-profiles) describes which login a
+run gets.
+
+### "No browser profile for '<site>' is ready"
+
+The account of the run has no profile for the site, and nobody shares one. Sign
+in at **Settings → Connections → Browser**, or ask the owner of a profile to turn
+Everyone on.
+
+### "Nobody has signed in to the browser profile for '<site>' yet"
+
+The profile exists, but its owner has not signed in. The owner clicks **Log in**
+on the profile.
+
+### "The browser profile for '<site>' is stale" while a shared profile is Ready
+
+The account of the run has its own profile for the site. An own profile wins in
+every state, so the run does not use the shared one. Click **Reconnect** on your
+profile, or delete it to use the shared profile.
+
+### An agent in a chat says it is not allowed yet
+
+The tool answers "You are not allowed yet to use the person's login for
+<site>". The person has not allowed this agent on the profile. In the web chat,
+the person clicks **Allow** on the card under the reply. In a channel, the
+person opens the link, clicks **Allow**, and asks again in the chat. See
+[Browser](chat.md#browser).
+
+### An agent in a chat says that no login is ready
+
+The answer starts with "The person has no login for <site>", "Nobody has signed
+in to the browser profile for <site> yet", or "The login for <site> is signed
+out". In the web chat, the person clicks **Sign in** on the card under the
+reply. In a channel, the person opens the link and clicks **Sign in**. The
+entries above give each cause for a run.
+
+### The browser card has no buttons
+
+A message came after the reply, so the card is answered. Ask the agent again.
+When the card says that the agent can use your login, the agent has it already.
+
+### "A later message answered this card. Ask the agent again."
+
+Someone clicked the card after a later message in the chat. Ask the agent
+again.
+
+### The agent did not go on after the sign-in
+
+The agent goes on only after a sign-in that its card opened, and only while the
+reply is the newest message of the chat. A sign-in from Settings, or a message
+before **Save**, starts no turn. Ask again in the chat.
+
+### An agent gets "No turn runs in this conversation"
+
+A browser tool works only while a turn runs in a chat. A schedule gets "A
+schedule gets no browser". An agent outside Chat gets no browser.
+
+### The login is signed out again after some days of use in a chat
+
+A browser in a chat does not save the login back to the profile. On a site that
+renews its login at each visit, use in a chat does not keep the login fresh.
+Sign in again with **Reconnect**.
+
+### "the browser container can reach private addresses"
+
+The browser did not open, because the rules that keep a browser to public
+addresses are missing. One of these is the cause:
+
+- The `browser-firewall` service is not running. Check it with
+  `docker compose ps browser-firewall` and read its log.
+- The compose file is older than the Druks image. Run `install.sh` again. It
+  fetches the current `compose.yaml` and starts the service.
+- Drukbox runs on another server, and that server runs no `browser-firewall`.
+  The service must run where the Docker daemon runs.
+
+When something flushes the nftables tables, for example
+`systemctl restart nftables`, launches stop for up to a minute. The service then
+writes its table again.
+
+"a host with public egress needs DOCKER_PUBLIC_EGRESS_NETWORK" has the same
+cause: Drukbox runs without the `druks-browser` network setting of the current
+compose file.
+
+### A site on a private address does not open
+
+A browser reaches public addresses only, so an intranet page or another private
+address does not open. [Browser profiles](configuration.md#browser-profiles)
+describes the one exception, an egress proxy.
+
+### A form on the site does nothing
+
+Read only is on, so the browser drops each request that is not a GET. The owner
+turns Read only off on the profile. If the app declares `read_only=True`, the
+browser stays read only.
+
+### "already has a persisting writer"
+
+An app that declares `persist=True` writes the login back after each run.
+Another run holds the profile now, and Druks refuses the second run. Run again
+when the first run ends. A shared profile makes this more frequent, because the
+runs of each person use it.
+
+### Each profile shows Needs login after an upgrade
+
+The upgrade to profiles that belong to one person deleted each stored login.
+Each person signs in again. The owner of a profile turns Everyone on to share a
+login with the team.
 
 ## Create a useful incident report
 

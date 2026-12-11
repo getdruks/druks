@@ -79,6 +79,9 @@ x-drukbox: &drukbox
     # with secrets. The proxy writes its CA into the volume at its first start.
     # The key file is readable by the proxy user only.
     SECRETS_PROXY_CA_FILE: /secrets-proxy-ca/mitmproxy-ca-cert.pem
+    # Every browser container goes on this one network. browser-firewall writes
+    # its rules by the same name.
+    DOCKER_PUBLIC_EGRESS_NETWORK: druks-browser
   volumes:
     - /var/run/docker.sock:/var/run/docker.sock
     - secrets_proxy_ca:/secrets-proxy-ca:ro
@@ -176,6 +179,22 @@ services:
       - secrets_proxy_ca:/home/mitmproxy/.mitmproxy
     depends_on:
       - drukbox-exchange
+
+  # Keeps every browser container to public addresses, with an nftables table
+  # for the druks-browser bridge. It must run where the Docker daemon runs. It
+  # gets no .env: the one value it reads is the address of a browser egress
+  # proxy on a private address, as ip:port. Without the table, no browser
+  # launches.
+  browser-firewall:
+    image: ghcr.io/getdruks/druks:${DRUKS_TAG:-latest}
+    restart: unless-stopped
+    network_mode: host
+    user: "0:0"
+    cap_add:
+      - NET_ADMIN
+    environment:
+      DRUKS_BROWSER_PROXY_ADDRESS: ${DRUKS_BROWSER_PROXY_ADDRESS:-}
+    command: ["python", "-m", "druks.browser_firewall"]
 
   # The identity edge and webhook TLS. Only hosted installs run it. A local
   # box gets the dashboard directly on 127.0.0.1:8001. Stock image with no

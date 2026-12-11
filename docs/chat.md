@@ -996,6 +996,67 @@ To repeat a task, the agent schedules the tool:
 {"tool": "chat_run_task", "arguments": {"task": "Visit acme.test/kettle and get the price."}, "cron": "0 */2 * * *"}
 ```
 
+## Browser
+
+An agent in a chat can open a site in a browser that is signed in as the person
+who asks. It opens pages, reads them, runs JavaScript in them, and clicks. The
+browser uses a [browser profile](configuration.md#browser-profiles): the
+person's own profile for the site first, then the profile that someone shares
+with everyone.
+
+The first time an agent wants a login, the person allows it. In the web chat,
+the agent's reply shows a card: "*Agent* wants to use your login for *site*."
+The card has two buttons:
+
+- **Allow** and **Not now**, when the person has a login for the site that is
+  Ready. **Allow** allows the agent, and the agent goes on with the request.
+  The person does not write again.
+- **Sign in** and **Not now**, when no login for the site is Ready. **Sign in**
+  makes the person's own profile if they have none, allows the agent, and opens
+  the sign-in window. When the person clicks **Save** there, the agent goes on
+  with the request.
+
+**Not now** sends "Not now" as the person's next message. Druks stores nothing,
+and the agent can ask again the next time. A later message ends the buttons of
+the card.
+
+A chat in a channel, such as WhatsApp or Slack, shows no card. There the agent
+answers with a link to **Settings → Connections → Browser**, where the page says
+which agent wants the login for which site. The person clicks **Allow**, or
+**Sign in** when no login for the site is Ready, and then asks again in the chat.
+
+The permission is for one agent, one person and one profile. A chat with no
+saved agent has one permission for its Bot. A person who allowed an agent on a
+shared profile and then makes a profile of their own allows the agent again.
+Each profile lists the agents that you allowed, and **Remove** takes one away.
+
+A turn has one browser for each site. The first page of a site starts its
+browser, and the browser stays open for the rest of the turn. The tools act on
+the browser of the last page that the agent opened. Every browser of the turn
+closes when the turn ends. The browser does not save the login back to the
+profile.
+
+**Read only** on the profile makes the browser drop each request that is not a
+GET, so a form on the site does nothing. The answer of `browser_navigate` tells
+the agent that the login is read only, and asks it to tell the person before it
+tries to act. The switch reaches the next browser of the profile, not one that
+is open.
+
+When the agent finds that the site signed the login out, it calls
+`browser_sign_in`, and the browser closes. On the person's own profile, the
+profile becomes Stale. The reply then shows the card with **Sign in**, or in a
+channel the agent gives the link to sign in again. A shared
+profile does not change. Its owner gets a notification, at most one a day, and
+checks the login with **Reconnect**. The agent gives the person the link, where
+they can make a login of their own with **New profile**.
+
+Only a signed-in person gets a browser: in the web chat, and in a channel where
+the person linked their account. A Bot's account, a phone call, a schedule, a
+reminder, and Try it get no browser.
+
+[A browser profile does not work](troubleshooting.md#a-browser-profile-does-not-work)
+explains the answers that ask the person to act.
+
 ## WhatsApp
 
 WhatsApp is a source for Chat. A person writes to a linked number. Druks
