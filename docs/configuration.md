@@ -199,9 +199,7 @@ A change to this secret requires a new MCP sign-in. See
 
 ## Services of Druks
 
-Druks has a package for each of these services: `github`, `slack`, `twilio`,
-`linear`, `jira`, `cloudflare`, `umami`, `stripe`, `gmail`, `google_calendar`,
-`google_sheets`, and `zoom`. A service is in
+[Services](services.md) lists each service that Druks ships. A service is in
 an installation when an enabled app uses it. GitHub, Slack, and Twilio are in
 every installation. Linear and Jira come with `software_factory`.
 
@@ -215,11 +213,6 @@ enabled = true
 A table that holds only `enabled` does not make the service managed. You connect
 the service on the Services page. A service that is not in the installation has
 no card and no line in `druks doctor`, and Druks does not import its package.
-
-A person signs in to Gmail with a mailbox. A sandbox of that person, and a step
-of an App file that names the sign-in, sends the sign-in only to
-`gmail.googleapis.com`. A step of an App file names what its token can do. See
-[The access of a step](manifest-files.md#the-access-of-a-step).
 
 Cloudflare needs a library that Druks does not install by default. Install Druks
 with the extra `druks[cloudflare]` to turn Cloudflare on. An app that uses
@@ -1175,32 +1168,6 @@ Druks checks none of the values when you save the card. You find a wrong key on
 the first voice note. Druks sends a note of at most 25 MiB and refuses a
 bigger one without a call. Without the card, the agent tells the person to write
 instead. See [Chat](chat.md#whatsapp) for what the agent gets.
-
-## Google Calendar and Google Sheets
-
-**Google Calendar** and **Google Sheets** are services that people sign in to.
-Each is in an installation when an enabled app uses it or `druks.toml` turns it
-on, as `[services.google_calendar]` and `[services.google_sheets]`. See
-[Services of Druks](#services-of-druks).
-
-Each service has its own card and its own sign-ins, because a sandbox sends a
-sign-in only to the host of its service. One Google Cloud OAuth client can
-serve each card:
-
-1. In Google Cloud Console, enable the Google Calendar API or the Google
-   Sheets API.
-2. Create an OAuth 2.0 Client ID of type Web application, with the authorized
-   redirect URI `https://<dashboard-host>/api/oauth/callback`.
-3. Paste the client ID and the client secret on the card in **Settings →
-   Connections → Services**.
-
-| Service | Host | Name in `access` | Scope of Google | What it permits |
-| --- | --- | --- | --- | --- |
-| `google_calendar` | `www.googleapis.com` | `google_calendar.events` | `calendar.events.owned` | Make and change events on the calendars that the person owns |
-| `google_sheets` | `sheets.googleapis.com` | `google_sheets.files` | `drive.file` | Make spreadsheets, and read and write only the spreadsheets that this client made |
-
-A sign-in to `google_sheets` reads no spreadsheet that the person made
-elsewhere. A step makes the spreadsheet that it writes.
 
 ## Zoom
 

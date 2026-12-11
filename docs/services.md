@@ -1,0 +1,33 @@
+---
+title: "Services"
+description: "The services that Druks ships, how each one connects, and where to set it up."
+icon: "plug"
+---
+
+A service is a system outside Druks that Druks or an app acts on, such as
+GitHub or Gmail. Each service has a card in **Settings → Connections →
+Services**. A service is in an installation when an enabled app uses it or
+`druks.toml` turns it on. See
+[Services of Druks](/configuration#services-of-druks).
+
+| Service | Slug | How it connects | Host |
+| --- | --- | --- | --- |
+| Cloudflare | `cloudflare` | An API token | `api.cloudflare.com` |
+| [GitHub](/configuration#github) | `github` | A GitHub App, and people sign in | `github.com` |
+| [Gmail](/services/google) | `gmail` | People sign in | `gmail.googleapis.com` |
+| [Google Calendar](/services/google) | `google_calendar` | People sign in | `www.googleapis.com` |
+| [Google Docs](/services/google) | `google_docs` | People sign in | `docs.googleapis.com` |
+| [Google Sheets](/services/google) | `google_sheets` | People sign in | `sheets.googleapis.com` |
+| [Jira](/configuration#ticketing-integrations) | `jira` | An API key | |
+| [Linear](/configuration#ticketing-integrations) | `linear` | An API key or an OAuth app | |
+| [Slack](/configuration#slack) | `slack` | A Slack app, and people sign in | `slack.com` |
+| [Speech to text](/configuration#speech-to-text) | `speech_to_text` | An API key | |
+| [Stripe](/configuration#stripe) | `stripe` | A secret key | `api.stripe.com` |
+| [Twilio](/configuration#calls) | `twilio` | An auth token | |
+| Umami | `umami` | An API key | |
+| [Voice](/configuration#calls) | `voice` | An API key | |
+| [WhatsApp](/configuration#whatsapp) | `waha` | An API key | |
+| [Zoom](/configuration#zoom) | `zoom` | People sign in | `api.zoom.us` |
+
+A sandbox sends the secrets and the sign-ins of a service only to the host of
+the service. See [The sign-in in a box](/manifest-files#the-sign-in-in-a-box).

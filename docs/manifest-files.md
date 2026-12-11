@@ -1396,23 +1396,13 @@ with the service, such as `{name: account, type: gmail}`, and the key of the
 row gives it. A [workflow on a sign-in](#a-workflow-on-a-sign-in) gives the
 sign-in of its own input the same way.
 
-Only a service that declares a `host` gives a sign-in to a box. Of the
-services that Druks ships, `github`, `gmail` and `slack` do. The host of
+Only a service that declares a `host` gives a sign-in to a box.
+[Services](services.md) names the host of each service of Druks. The host of
 `github` is `github.com`, so the box holds the sign-in in `GH_TOKEN`, and git
 and `gh` use it, as for
-[an entry for `github.com`](writing-an-app.md#customize-the-workspace). The
-host of `gmail` is `gmail.googleapis.com`, and the box holds the sign-in in
-`GMAIL`. The host of `slack` is `slack.com`, and the box holds the sign-in in
-`SLACK`. Linear and Jira
-declare no `host`, so the check refuses them in `access`. A
-service of your app that declares a `host` and a sign-in works the same way.
-
-Three more services of Druks give a sign-in to a box when `druks.toml` turns
-them on: `google_calendar` (`GOOGLE_CALENDAR`, to `www.googleapis.com`),
-`google_sheets` (`GOOGLE_SHEETS`, to `sheets.googleapis.com`) and `zoom`
-(`ZOOM`, to `api.zoom.us`). See
-[Google Calendar and Google Sheets](configuration.md#google-calendar-and-google-sheets)
-and [Zoom](configuration.md#zoom) for what each sign-in permits.
+[an entry for `github.com`](writing-an-app.md#customize-the-workspace). Linear
+and Jira declare no `host`, so the check refuses them in `access`. A service of
+your app that declares a `host` and a sign-in works the same way.
 
 Before the box of each step starts, Druks reads the sign-in again. The step
 fails the workflow, with no box and no other sign-in, when the sign-in is
@@ -1456,18 +1446,10 @@ service. It refuses `gmail` alone, because that token would permit each thing
 that the sign-in grants. A service that gives no names is written alone:
 `access: [github]`.
 
-Each other service of Druks that people sign in to gives these names:
-
-- `google_calendar.events` makes and changes events on the calendars that the
-  person owns.
-- `google_sheets.files` makes spreadsheets, and reads and writes only the
-  spreadsheets that the sign-in made.
-- `zoom` gives no names, because Zoom gives no token with fewer scopes than
-  its app holds. Write `access: [zoom]`.
-
-A name can ask for more than one scope of the provider. The step that writes
-the name gets a token with each of them, and a sign-in that lacks one of them
-does not grant the name.
+The page of each other service lists the names that it gives: see
+[Services](services.md). A name can ask for more than one scope of the
+provider. The step that writes the name gets a token with each of them, and a
+sign-in that lacks one of them does not grant the name.
 
 The App file asks for what each of its steps names, also in a Step file that a
 step uses, and for the `access` of each [Watcher file](#a-watcher-file) whose
