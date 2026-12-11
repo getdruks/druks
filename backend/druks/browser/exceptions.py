@@ -125,14 +125,7 @@ class AgentBrowserGoneError(BrowserApiError):
     status_code = 409
 
     def __init__(self) -> None:
-        super().__init__("This key drives no browser.")
-
-
-class TurnBrowserMissingError(BrowserApiError):
-    status_code = 409
-
-    def __init__(self) -> None:
-        super().__init__("This turn has no browser. Open a page with browser_navigate first.")
+        super().__init__("No browser is open. Open a page with browser_navigate first.")
 
 
 class BrowserOutsideTurnError(BrowserApiError):

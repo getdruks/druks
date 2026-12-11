@@ -13,6 +13,10 @@ PINCHTAB_PORT = 9867
 # the box, the bridge's token, and the tab. The tools refuse the key once the
 # record is gone.
 AGENT_BROWSER_KEY_PREFIX = "agent_browser:"
+# A Chat browser ends this long after its last tool call: its Redis keys lapse.
+CHAT_BROWSER_IDLE_SECONDS = 15 * 60
+# The lease of its box is one minute longer, so a record never names a reaped box.
+CHAT_BROWSER_LEASE_SECONDS = CHAT_BROWSER_IDLE_SECONDS + 60
 # The tool that opens a page. In a chat, its last call in a reply decides the reply's
 # browser card.
 NAVIGATE_TOOL = "browser_navigate"
@@ -46,7 +50,7 @@ SETTINGS_PLACE_MESSAGE = (
     "Tell the person to open Settings → Connections → Browser {purpose}. Then end your turn. "
     "The person asks again after they {action}."
 )
-# Added to the answer of browser_navigate when the turn's browser for the site is read only.
+# Added to the answer of browser_navigate when the chat's browser for the site is read only.
 READ_ONLY_MESSAGE = (
     "This login is read only: the browser drops every request that is not a GET, "
     "so a form, a submit or a post does nothing. You can read the site but not act on it. "

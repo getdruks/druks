@@ -507,25 +507,15 @@ A browser in a chat does not save the login back to the profile. On a site that
 renews its login at each visit, use in a chat does not keep the login fresh.
 Sign in again with **Reconnect**.
 
-### "the browser container can reach private addresses"
+### "nft could not load the ruleset"
 
-The browser did not open, because the rules that keep a browser to public
-addresses are missing. One of these is the cause:
+The browser did not open, because Drukbox could not load the rules that keep a
+browser to public addresses. Drukbox runs `nft` in the browser container right
+after the container starts. When `nft` fails, Drukbox removes the container. The
+message ends with the answer of `nft`.
 
-- The `browser-firewall` service is not running. Check it with
-  `docker compose ps browser-firewall` and read its log.
-- The compose file is older than the Druks image. Run `install.sh` again. It
-  fetches the current `compose.yaml` and starts the service.
-- Drukbox runs on another server, and that server runs no `browser-firewall`.
-  The service must run where the Docker daemon runs.
-
-When something flushes the nftables tables, for example
-`systemctl restart nftables`, launches stop for up to a minute. The service then
-writes its table again.
-
-"a host with public egress needs DOCKER_PUBLIC_EGRESS_NETWORK" has the same
-cause: Drukbox runs without the `druks-browser` network setting of the current
-compose file.
+"nft: not found" means that the browser image has no `nft`. The browser template
+of Druks installs the `nftables` package. An image of your own must have it too.
 
 ### A site on a private address does not open
 

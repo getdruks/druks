@@ -2,6 +2,7 @@ import asyncio
 import json
 import subprocess
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -16,11 +17,14 @@ from druks.browser.agent_browsers import AgentBrowser
 from druks.browser.constants import (
     BROWSER_TOOLS,
     CARD_MESSAGE,
+    CHAT_BROWSER_IDLE_SECONDS,
+    CHAT_BROWSER_LEASE_SECONDS,
     READ_ONLY_MESSAGE,
     SIGNED_OUT_OWN_CARD_MESSAGE,
 )
 from druks.browser.enums import BrowserClient, BrowserSessionPayloadFormat, BrowserSessionStatus
 from druks.browser.exceptions import (
+    AgentBrowserGoneError,
     BrowserNotAllowedError,
     BrowserOutsideTurnError,
     BrowserScheduleError,
@@ -265,7 +269,7 @@ async def test_the_tools_answer_the_call_s_key_only(
 
 
 class FakeBox(FakeBrowser):
-    """A browser box that Druks provisions for a Chat turn."""
+    """A browser box that Druks provisions for a chat."""
 
     def __init__(self, host_id):
         self.id = host_id
@@ -289,18 +293,18 @@ class FakeSandboxClient:
     def __init__(self):
         self.boxes = []
         self.egress = []
+        self.leases = []
+        self.renewed = []
         self.released = []
-        # Set to hold a provision until the test lets it go on.
-        self.hold = None
-        self.waiting = asyncio.Event()
 
-    async def provision(self, *, provider, template, egress):
-        if self.hold:
-            self.waiting.set()
-            await self.hold.wait()
+    async def provision(self, *, provider, template, egress, lease_seconds):
         self.egress.append(egress)
+        self.leases.append(lease_seconds)
         self.boxes.append(FakeBox(f"box-{len(self.boxes) + 1}"))
         return self.boxes[-1]
+
+    async def set_expiry(self, *, host_id, expires_at):
+        self.renewed.append((host_id, expires_at))
 
     @asynccontextmanager
     async def attach(self, *, host_id):
@@ -426,7 +430,7 @@ async def test_a_login_that_can_act_says_nothing_of_read_only(druks_db, account,
     assert "DRUKS_BROWSER_READ_ONLY" not in boxes.boxes[0].launch
 
 
-async def test_a_turn_keeps_one_browser_for_each_site(druks_db, account, turn, boxes, chat):
+async def test_a_chat_keeps_one_browser_for_each_site(druks_db, account, turn, boxes, chat):
     for site in ("atlas.example", "beacon.example"):
         profile = await make_profile(druks_db, account, site)
         await allow(chat, profile, account.username, turn.conversation.agent_id)
@@ -437,9 +441,6 @@ async def test_a_turn_keeps_one_browser_for_each_site(druks_db, account, turn, b
     await navigate("https://atlas.example/")
     await navigate("https://beacon.example/")
     await chat.get("/api/browser/text", headers=turn.headers)
-    # A permission removed during the turn leaves the open browser to the turn.
-    await druks_db.execute(delete(BrowserPermission))
-    await druks_db.commit()
     await navigate("https://www.atlas.example/again")
     await chat.get("/api/browser/text", headers=turn.headers)
 
@@ -451,6 +452,72 @@ async def test_a_turn_keeps_one_browser_for_each_site(druks_db, account, turn, b
 
 def token_of(box):
     return f"Bearer {box.launch.split('DRUKS_BROWSER_CLIENT_TOKEN=')[1].split()[0]}"
+
+
+async def test_a_later_message_of_the_chat_uses_the_open_browser(
+    druks_db, account, turn, boxes, chat
+):
+    profile = await make_profile(druks_db, account)
+    await allow(chat, profile, account.username, turn.conversation.agent_id)
+    await chat.post(
+        "/api/browser/navigate", headers=turn.headers, json={"url": "https://atlas.example/"}
+    )
+    # The turn ends, and the person writes again.
+    await turn.conversation.end_turn(druks_db, MessageState.REPLIED)
+    later = await turn.conversation.create_message(druks_db, "And the next page")
+    assert await later.mark_delivered(druks_db)
+    await druks_db.commit()
+
+    read = await chat.get("/api/browser/text", headers=turn.headers)
+
+    assert read.json() == {"text": "Atlas"}
+    assert [box.id for box in boxes.boxes] == ["box-1"]
+    assert not boxes.released
+
+
+@pytest.mark.parametrize("change", ["read_only", "allow"])
+async def test_a_login_change_closes_the_browser_at_the_next_call(
+    druks_db, account, turn, boxes, chat, change
+):
+    profile = await make_profile(druks_db, account, is_read_only=False)
+    await allow(chat, profile, account.username, turn.conversation.agent_id)
+    await chat.post(
+        "/api/browser/navigate", headers=turn.headers, json={"url": "https://atlas.example/"}
+    )
+    if change == "read_only":
+        profile.is_read_only = True
+    else:
+        await druks_db.execute(delete(BrowserPermission))
+    await druks_db.commit()
+
+    read = await chat.get("/api/browser/text", headers=turn.headers)
+
+    assert read.status_code == 409
+    assert read.json()["detail"] == AgentBrowserGoneError().args[0]
+    assert boxes.released == ["box-1"]
+    assert not await records()
+
+
+async def test_each_call_renews_the_browser(druks_db, account, turn, boxes, chat):
+    profile = await make_profile(druks_db, account)
+    await allow(chat, profile, account.username, turn.conversation.agent_id)
+    await chat.post(
+        "/api/browser/navigate", headers=turn.headers, json={"url": "https://atlas.example/"}
+    )
+    redis = get_client()
+    keys = await records()
+    for key in keys:
+        await redis.expire(key, 60)
+
+    await chat.get("/api/browser/text", headers=turn.headers)
+
+    assert boxes.leases == [CHAT_BROWSER_LEASE_SECONDS]
+    [(host_id, expires_at)] = boxes.renewed
+    assert host_id == "box-1"
+    assert expires_at > datetime.now(UTC) + timedelta(seconds=CHAT_BROWSER_IDLE_SECONDS)
+    assert len(keys) == 2
+    for key in keys:
+        assert await redis.ttl(key) > 60
 
 
 async def test_a_person_with_no_login_of_their_own_uses_the_shared_one(
@@ -630,87 +697,6 @@ async def test_only_the_person_in_the_web_app_allows_an_agent(druks_db, account,
 
     assert removed.status_code == 204
     assert found.json()["agents"] == []
-
-
-async def test_a_turn_that_ends_while_its_browser_starts_leaves_no_browser(
-    druks_db, account, turn, boxes, chat
-):
-    profile = await make_profile(druks_db, account)
-    await allow(chat, profile, account.username, turn.conversation.agent_id)
-    boxes.hold = asyncio.Event()
-
-    opening = asyncio.create_task(
-        chat.post(
-            "/api/browser/navigate", headers=turn.headers, json={"url": "https://atlas.example/"}
-        )
-    )
-    await boxes.waiting.wait()
-    # The turn ends as a turn end does: its final state commits, then its browsers close.
-    ended = await turn.conversation.end_turn(druks_db, MessageState.REPLIED)
-    await druks_db.commit()
-    await AgentBrowser.close_for_messages(turn.conversation.id, ended)
-    boxes.hold.set()
-    opened = await opening
-
-    assert opened.status_code == 409
-    assert boxes.released == ["box-1"]
-    assert not await records()
-
-
-async def test_a_turn_sent_back_to_pending_while_its_browser_starts_leaves_no_browser(
-    druks_db, account, turn, boxes, chat
-):
-    profile = await make_profile(druks_db, account)
-    await allow(chat, profile, account.username, turn.conversation.agent_id)
-    boxes.hold = asyncio.Event()
-
-    opening = asyncio.create_task(
-        chat.post(
-            "/api/browser/navigate", headers=turn.headers, json={"url": "https://atlas.example/"}
-        )
-    )
-    await boxes.waiting.wait()
-    # The bridge never got the prompt: the turn's message goes back to pending.
-    ended = await turn.conversation.end_turn(druks_db, MessageState.PENDING)
-    await druks_db.commit()
-    await AgentBrowser.close_for_messages(turn.conversation.id, ended)
-    boxes.hold.set()
-    opened = await opening
-
-    assert opened.status_code == 409
-    assert boxes.released == ["box-1"]
-    assert not await records()
-
-
-async def test_a_turn_end_waits_for_a_browser_that_its_turn_is_recording(
-    druks_db, account, turn, boxes, chat, monkeypatch
-):
-    profile = await make_profile(druks_db, account)
-    await allow(chat, profile, account.username, turn.conversation.agent_id)
-    recording, recorded = asyncio.Event(), asyncio.Event()
-    save = AgentBrowser.save
-
-    async def held_save(browser):
-        recording.set()
-        await recorded.wait()
-        await save(browser)
-
-    monkeypatch.setattr(AgentBrowser, "save", held_save)
-    opening = asyncio.create_task(
-        chat.post(
-            "/api/browser/navigate", headers=turn.headers, json={"url": "https://atlas.example/"}
-        )
-    )
-    await recording.wait()
-    ended = await turn.conversation.end_turn(druks_db, MessageState.REPLIED)
-    await druks_db.commit()
-    ending = asyncio.create_task(AgentBrowser.close_for_messages(turn.conversation.id, ended))
-    await asyncio.sleep(0.1)
-    recorded.set()
-    await asyncio.gather(opening, ending)
-
-    assert boxes.released == ["box-1"]
-    assert not await records()
 
 
 async def test_a_chat_in_a_channel_gets_the_link(druks_db, account, turn, boxes, chat):

@@ -35,7 +35,7 @@ from druks.browser.schemas import BrowserSessionResponse
 from druks.chat.constants import BROWSER_SIGNED_IN_MESSAGE
 from druks.chat.dependencies import current_conversation, require_regular_conversation
 from druks.chat.enums import MessageState
-from druks.chat.models import Conversation, Message
+from druks.chat.models import Conversation
 from druks.chat.service import browser_card_lock, deliver, get_browser_card
 from druks.database import session_scope
 from druks.exceptions import ObjectNotFound, PermissionDenied
@@ -288,9 +288,10 @@ async def current_turn(
     request: Request,
     session: SessionDep,
     conversation: Conversation | None = Depends(current_conversation),
-) -> tuple[Conversation, Message] | None:
-    """The Chat turn that a key with no tool list calls in. The key of an agent call
-    has none: it drives the browser of its call. A call with no key is refused."""
+) -> Conversation | None:
+    """The conversation of the Chat turn that a key with no tool list calls in. The key
+    of an agent call has none: it drives the browser of its call. A call with no key is
+    refused."""
     pat = request.state.pat
     if not pat:
         raise exceptions.AgentBrowserGoneError
@@ -302,18 +303,19 @@ async def current_turn(
     message = conversation and await conversation.get_unanswered_message(session)
     if not message or message.state != MessageState.DELIVERED:
         raise exceptions.BrowserOutsideTurnError
-    return conversation, message
+    return conversation
 
 
-TurnDep = Annotated[tuple[Conversation, Message] | None, Depends(current_turn)]
+TurnDep = Annotated[Conversation | None, Depends(current_turn)]
 
 
-async def current_agent_browser(request: Request, turn: TurnDep) -> AgentBrowser:
+async def current_agent_browser(
+    request: Request, session: SessionDep, conversation: TurnDep
+) -> AgentBrowser:
     """The browser that the calling key drives: its call's browser, or in a Chat
-    turn the browser of the turn's last browser_navigate."""
-    if turn:
-        conversation, message = turn
-        return await AgentBrowser.get_for_turn(conversation.id, message.id)
+    turn the browser of the chat's last browser_navigate."""
+    if conversation:
+        return await AgentBrowser.get_for_chat(session, conversation)
     return await AgentBrowser.get_for_key(request.state.pat.token_prefix)
 
 
@@ -329,21 +331,18 @@ AgentBrowserDep = Annotated[AgentBrowser, Depends(current_agent_browser)]
 async def browser_navigate(
     request: Request,
     session: SessionDep,
-    turn: TurnDep,
+    conversation: TurnDep,
     url: Annotated[str, Body(embed=True, description="The page to open.")],
 ) -> dict:
     """Open a page in the browser's tab, signed in. Returns the tab and its URL. In a
-    chat, the page opens with the login of the person who asks, and the turn keeps one
-    browser for each site until it ends. The other browser tools act on the browser of
-    the last page that this tool opened. When the person has not allowed you or has no
-    login, the answer says what to tell the person, and you end your turn. In a chat, when
-    the login is read only, the answer says so in readOnly: tell the person before you try
-    to act."""
-    if turn:
-        conversation, message = turn
-        browser = await AgentBrowser.navigate_in_turn(
-            session, conversation=conversation, message=message, url=url
-        )
+    chat, the page opens with the login of the person who asks, and the chat keeps one
+    browser for each site, until 15 minutes after its last use. The other browser tools
+    act on the browser of the last page that this tool opened. When the person has not
+    allowed you or has no login, the answer says what to tell the person, and you end your
+    turn. In a chat, when the login is read only, the answer says so in readOnly: tell the
+    person before you try to act."""
+    if conversation:
+        browser = await AgentBrowser.navigate_in_chat(session, conversation=conversation, url=url)
     else:
         browser = await AgentBrowser.get_for_key(request.state.pat.token_prefix)
     async with browser.pinchtab() as pinchtab:
@@ -360,17 +359,16 @@ async def browser_navigate(
     openapi_extra={"x-destructive": False},
 )
 async def browser_sign_in(
-    session: SessionDep, turn: TurnDep, account: Account = Depends(current_account)
+    session: SessionDep, conversation: TurnDep, account: Account = Depends(current_account)
 ) -> dict:
     """Report that the site signed out the login of the browser that browser_navigate
-    opened last in this chat turn. The browser closes. The answer says what to tell
-    the person, and you end your turn."""
-    conversation, message = turn
-    browser = await AgentBrowser.get_for_turn(conversation.id, message.id)
+    opened last in this chat. The browser closes. The answer says what to tell the
+    person, and you end your turn."""
+    browser = await AgentBrowser.get_for_chat(session, conversation)
     profile = await session.get(
         StoredBrowserSession, browser.profile_id, options=[defer(StoredBrowserSession.payload)]
     )
-    await AgentBrowser.close_in_turn(conversation.id, message.id, profile.site)
+    await AgentBrowser.close_in_chat(conversation.id, profile.site)
     if profile.account_id == account.id:
         await profile.mark_stale()
         if conversation.has_cards:

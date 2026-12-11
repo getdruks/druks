@@ -1,10 +1,10 @@
 import json
 import secrets
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 from urllib.parse import urlencode, urlsplit
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.accounts.models import Account, PersonalAccessToken
@@ -12,8 +12,6 @@ from druks.browser import constants, exceptions, sessions
 from druks.browser.enums import BrowserClient, BrowserLoginAnswer, BrowserSessionStatus
 from druks.browser.models import BrowserPermission, StoredBrowserSession
 from druks.browser.pinchtab import PinchTab
-from druks.chat.enums import MessageState
-from druks.chat.models import Message
 from druks.database import session_scope
 from druks.locks import lock
 from druks.mcp.constants import BROWSER_SERVER_NAME
@@ -44,21 +42,18 @@ def get_settings_message(site: str, agent_id: str | None, *, purpose: str, actio
     return constants.SETTINGS_PLACE_MESSAGE.format(purpose=purpose, action=action)
 
 
-def _turn_key(conversation_id: str, message_id: str) -> str:
-    return f"{constants.AGENT_BROWSER_KEY_PREFIX}chat:{conversation_id}:{message_id}"
+def _site_key(conversation_id: str, site: str) -> str:
+    return f"{constants.AGENT_BROWSER_KEY_PREFIX}chat:{conversation_id}:site:{site}"
 
 
-def _turn_lock(conversation_id: str) -> str:
-    return f"lock:{constants.AGENT_BROWSER_KEY_PREFIX}chat:{conversation_id}"
-
-
-def _site_key(conversation_id: str, message_id: str, site: str) -> str:
-    return f"{_turn_key(conversation_id, message_id)}:site:{site}"
+def _last_key(conversation_id: str) -> str:
+    """The key of the site of the chat's last browser_navigate."""
+    return f"{constants.AGENT_BROWSER_KEY_PREFIX}chat:{conversation_id}:last"
 
 
 class AgentBrowser:
     """A browser that an agent drives through the browser tools: the borrowed
-    browser of one agent call, or a browser of one site in a Chat turn. Its
+    browser of one agent call, or the browser of one site in a chat. Its
     record in Redis is all that ties the tools to it."""
 
     def __init__(
@@ -75,7 +70,8 @@ class AgentBrowser:
         self.token = token
         self.tab_id = tab_id
         self.profile_id = profile_id
-        # How this browser started. A change of the profile's switch reaches the next one.
+        # How this browser started. A change of the profile's switch closes it at the
+        # agent's next call.
         self.is_read_only = is_read_only
 
     @classmethod
@@ -136,15 +132,14 @@ class AgentBrowser:
         raise exceptions.AgentBrowserGoneError
 
     @classmethod
-    async def get_for_turn(cls, conversation_id: str, message_id: str) -> "AgentBrowser":
-        """The browser of the turn's last browser_navigate."""
-        redis = get_client()
-        site = await redis.get(f"{_turn_key(conversation_id, message_id)}:last")
-        if site and (
-            browser := await cls._load(_site_key(conversation_id, message_id, site.decode()))
-        ):
+    async def get_for_chat(
+        cls, session: AsyncSession, conversation: "Conversation"
+    ) -> "AgentBrowser":
+        """The browser of the chat's last browser_navigate."""
+        site = await get_client().get(_last_key(conversation.id))
+        if site and (browser := await cls._load_in_chat(session, conversation, site.decode())):
             return browser
-        raise exceptions.TurnBrowserMissingError
+        raise exceptions.AgentBrowserGoneError
 
     @classmethod
     async def get_login(
@@ -171,17 +166,17 @@ class AgentBrowser:
         return site, profile, answer
 
     @classmethod
-    async def navigate_in_turn(
-        cls, session: AsyncSession, *, conversation: "Conversation", message: Message, url: str
+    async def navigate_in_chat(
+        cls, session: AsyncSession, *, conversation: "Conversation", url: str
     ) -> "AgentBrowser":
-        """The turn's browser for the page at ``url``, opened with the login of the
-        person who asks when the turn has none for its site yet. Makes it the browser
-        of the turn's next tools. Raises when no login is Ready, or when the person has
+        """The chat's browser for the page at ``url``, opened with the login of the
+        person who asks when the chat has none for its site. Makes it the browser
+        of the chat's next tools. Raises when no login is Ready, or when the person has
         not allowed the agent on it. In a chat with cards, the answer names the card."""
         host = urlsplit(url).hostname
         if urlsplit(url).scheme not in ("http", "https") or not host:
             raise exceptions.BrowserAddressInvalidError(url)
-        browser, site = await cls._find_in_turn(conversation.id, message.id, host)
+        browser, site = await cls._find_in_chat(session, conversation, host)
         if not browser:
             site, profile, answer = await cls.get_login(session, conversation, host)
             if answer == BrowserLoginAnswer.NO_LOGIN:
@@ -200,89 +195,90 @@ class AgentBrowser:
                         site, conversation.agent_id, purpose="to allow it", action="allow it"
                     )
                 raise exceptions.BrowserNotAllowedError(site, ending)
-            browser = await cls._open_in_turn(session, conversation, message.id, profile)
+            browser = await cls._open_in_chat(conversation, profile)
         await get_client().set(
-            f"{_turn_key(conversation.id, message.id)}:last", site, ex=SANDBOX_HOST_LEASE_SECONDS
+            _last_key(conversation.id), site, ex=constants.CHAT_BROWSER_IDLE_SECONDS
         )
         return browser
 
     @classmethod
-    async def _find_in_turn(
-        cls, conversation_id: str, message_id: str, host: str
+    async def _find_in_chat(
+        cls, session: AsyncSession, conversation: "Conversation", host: str
     ) -> "tuple[AgentBrowser | None, str]":
-        """The turn's browser whose site is ``host`` or a parent domain of it, with
+        """The chat's browser whose site is ``host`` or a parent domain of it, with
         that site. A browser opens only its site and the subdomains of it."""
-        sites = await get_client().smembers(f"{_turn_key(conversation_id, message_id)}:sites")
-        for site in sorted((site.decode() for site in sites), key=len, reverse=True):
-            if host == site or host.endswith(f".{site}"):
-                return await cls._load(_site_key(conversation_id, message_id, site)), site
+        labels = host.split(".")
+        for index in range(len(labels)):
+            site = ".".join(labels[index:])
+            if browser := await cls._load_in_chat(session, conversation, site):
+                return browser, site
         return None, ""
 
     @classmethod
-    async def _open_in_turn(
-        cls,
-        session: AsyncSession,
-        conversation: "Conversation",
-        message_id: str,
-        profile: StoredBrowserSession,
+    async def _load_in_chat(
+        cls, session: AsyncSession, conversation: "Conversation", site: str
+    ) -> "AgentBrowser | None":
+        """The chat's open browser of ``site``, with its life renewed. The agent must
+        still have the login that the browser started with: after a change of Read
+        only, of Everyone, or of Allow, the browser closes here."""
+        browser = await cls._load(_site_key(conversation.id, site))
+        if not browser:
+            return None
+        _, profile, answer = await cls.get_login(session, conversation, site)
+        if not (
+            answer == BrowserLoginAnswer.READY
+            and profile.id == browser.profile_id
+            and profile.is_read_only == browser.is_read_only
+        ):
+            await cls.close_in_chat(conversation.id, site)
+            return None
+        expires_at = datetime.now(UTC) + timedelta(seconds=constants.CHAT_BROWSER_LEASE_SECONDS)
+        await sandbox_client.set_expiry(host_id=browser.host_id, expires_at=expires_at)
+        redis = get_client()
+        await redis.expire(browser.record_key, constants.CHAT_BROWSER_IDLE_SECONDS)
+        await redis.expire(_last_key(conversation.id), constants.CHAT_BROWSER_IDLE_SECONDS)
+        return browser
+
+    @classmethod
+    async def _open_in_chat(
+        cls, conversation: "Conversation", profile: StoredBrowserSession
     ) -> "AgentBrowser":
-        """Start a browser for the profile's site in the turn. No block holds it,
+        """Start a browser for the profile's site in the chat. No block holds it,
         because each tool call is its own request. Its state is never saved back to
         the profile."""
-        token = secrets.token_urlsafe(32)
-        env, proxy = sessions.get_launch_options(
-            profile.site, client=BrowserClient.PINCHTAB, token=token, read_only=profile.is_read_only
-        )
-        host_id = await sessions.open_browser(profile, env=env, proxy=proxy)
-        site_key = _site_key(conversation.id, message_id, profile.site)
-        # The release at the turn end takes this lock after it ends the turn. So under
-        # the lock, either the turn still runs and its end closes this browser, or the
-        # turn has ended and this browser closes now.
-        async with lock(_turn_lock(conversation.id)):
-            # Read the row, not the Message this session loaded at the call's start: a
-            # turn sent back to pending keeps its loaded state in the identity map.
-            state = await session.scalar(select(Message.state).where(Message.id == message_id))
-            is_running = state == MessageState.DELIVERED
-            # Another call of the turn may have opened this site's browser meanwhile.
-            current = await cls._load(site_key)
-            if not is_running or current:
-                await sandbox_client.release(host_id=host_id)
-                if not is_running:
-                    raise exceptions.BrowserOutsideTurnError
-                return current
+        site_key = _site_key(conversation.id, profile.site)
+        # A harness can call the tool twice at once: the second call waits for the
+        # start, and gets the browser of the first.
+        async with lock(f"lock:{site_key}"):
+            if browser := await cls._load(site_key):
+                return browser
+            token = secrets.token_urlsafe(32)
+            env, proxy = sessions.get_launch_options(
+                profile.site,
+                client=BrowserClient.PINCHTAB,
+                token=token,
+                read_only=profile.is_read_only,
+            )
+            host_id = await sessions.open_browser(
+                profile, env=env, proxy=proxy, lease_seconds=constants.CHAT_BROWSER_LEASE_SECONDS
+            )
             browser = cls(
                 site_key, host_id, token, profile_id=profile.id, is_read_only=profile.is_read_only
             )
-            await browser.save()
-            redis = get_client()
-            sites_key = f"{_turn_key(conversation.id, message_id)}:sites"
-            await redis.sadd(sites_key, profile.site)
-            await redis.expire(sites_key, SANDBOX_HOST_LEASE_SECONDS)
+            await browser.save(constants.CHAT_BROWSER_IDLE_SECONDS)
         await profile.mark_used()
         return browser
 
     @classmethod
-    async def close_in_turn(cls, conversation_id: str, message_id: str, site: str) -> None:
-        """Close the turn's browser of ``site``. A second call does nothing."""
+    async def close_in_chat(cls, conversation_id: str, site: str) -> None:
+        """Close the chat's browser of ``site``. A second call does nothing."""
         redis = get_client()
-        turn_key = _turn_key(conversation_id, message_id)
-        if browser := await cls._load(_site_key(conversation_id, message_id, site)):
+        site_key = _site_key(conversation_id, site)
+        if browser := await cls._load(site_key):
             await sandbox_client.release(host_id=browser.host_id)
-        await redis.delete(_site_key(conversation_id, message_id, site))
-        await redis.srem(f"{turn_key}:sites", site)
-        if await redis.get(f"{turn_key}:last") == site.encode():
-            await redis.delete(f"{turn_key}:last")
-
-    @classmethod
-    async def close_for_messages(cls, conversation_id: str, messages: list[Message]) -> None:
-        """Close every browser of the turns of ``messages``, which left the delivered
-        state. A second call does nothing, so a replayed step is safe."""
-        redis = get_client()
-        async with lock(_turn_lock(conversation_id)):
-            for message in messages:
-                turn_key = _turn_key(conversation_id, message.id)
-                for site in await redis.smembers(f"{turn_key}:sites"):
-                    await cls.close_in_turn(conversation_id, message.id, site.decode())
+        await redis.delete(site_key)
+        if await redis.get(_last_key(conversation_id)) == site.encode():
+            await redis.delete(_last_key(conversation_id))
 
     @property
     def record(self) -> str:
@@ -296,8 +292,9 @@ class AgentBrowser:
             }
         )
 
-    async def save(self) -> None:
-        await get_client().set(self.record_key, self.record, ex=SANDBOX_HOST_LEASE_SECONDS)
+    async def save(self, seconds: int = SANDBOX_HOST_LEASE_SECONDS) -> None:
+        """Write the record, which lasts ``seconds``."""
+        await get_client().set(self.record_key, self.record, ex=seconds)
 
     @asynccontextmanager
     async def pinchtab(self):

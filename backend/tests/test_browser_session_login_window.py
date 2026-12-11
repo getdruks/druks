@@ -65,7 +65,9 @@ class FakeSandboxClient:
         self.provisions: list[dict[str, str]] = []
         self.released: list[str] = []
 
-    async def provision(self, *, provider: str, template: str, egress: str) -> FakeSandbox:
+    async def provision(
+        self, *, provider: str, template: str, egress: str, lease_seconds: int
+    ) -> FakeSandbox:
         self.provisions.append({"provider": provider, "template": template, "egress": egress})
         browser = FakeSandbox(f"browser-{len(self.browsers) + 1}")
         self.browsers.append(browser)

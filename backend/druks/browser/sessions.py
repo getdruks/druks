@@ -30,6 +30,7 @@ from druks.db import db_session
 from druks.exceptions import LockHeldError
 from druks.locks import lock
 from druks.sandbox.client import sandbox_client
+from druks.sandbox.constants import SANDBOX_HOST_LEASE_SECONDS
 from druks.sandbox.datastructures import Sandbox
 from druks.sandbox.templates import get_template_id
 from druks.settings import get_settings
@@ -244,16 +245,25 @@ def get_launch_options(
     return env, proxy
 
 
-async def open_browser(profile: StoredBrowserSession, *, env: dict[str, str], proxy: str) -> str:
+async def open_browser(
+    profile: StoredBrowserSession,
+    *,
+    env: dict[str, str],
+    proxy: str,
+    lease_seconds: int = SANDBOX_HOST_LEASE_SECONDS,
+) -> str:
     """Start a browser with the profile's login that no block holds, for a web request
-    or a tool call, and return its host id. The caller releases the host. A request is
-    not a run, so it does not wait for a template build. It runs headed, as the
-    sign-in window that made the login does: a site that sees one login from a headed
-    and a headless browser can sign it out."""
+    or a tool call, and return its host id. The caller releases the host, and Drukbox
+    reaps it after ``lease_seconds``. A request is not a run, so it does not wait for a
+    template build. It runs headed, as the sign-in window that made the login does: a
+    site that sees one login from a headed and a headless browser can sign it out."""
     try:
         template = await get_template_id(BrowserSession.sandbox, wait=False)
         browser = await sandbox_client.provision(
-            provider=BrowserSession.sandbox.provider, template=template, egress="public"
+            provider=BrowserSession.sandbox.provider,
+            template=template,
+            egress="public",
+            lease_seconds=lease_seconds,
         )
     except Exception as error:
         raise BrowserLaunchError(profile.site, str(error)) from error

@@ -329,27 +329,6 @@ that port. The listener is plain HTTP. Give it an address that only the
 tailnet or a private network reaches. Leave `[sandbox].issuer_url` empty for a
 local Drukbox: the exchange reaches web on loopback.
 
-## The browser firewall
-
-`browser-firewall` runs the Druks image as root, on the host network, with
-`NET_ADMIN`, on every shape. It writes the nftables table `inet druks_browser`,
-which keeps every browser container on the Docker network `druks-browser` to
-public addresses. Drukbox makes that network. `DOCKER_PUBLIC_EGRESS_NETWORK`
-names it in the compose file. [Browser profiles](configuration.md#browser-profiles)
-describes what a browser reaches.
-
-The service gets no `.env`. It reads one value, `DRUKS_BROWSER_PROXY_ADDRESS`.
-It writes the table when it starts. Each minute it writes the table again if
-something removed it.
-
-The service must run where the Docker daemon of Drukbox runs. A Drukbox on
-another server needs `browser-firewall` on that server. Without the table, no
-browser launches there.
-
-A new Druks image with an old compose file stops every browser launch. Run
-`install.sh` to upgrade: it fetches the current `compose.yaml` and starts the
-service.
-
 ## Update and redeploy
 
 Edit `druks.toml`. Then run the installer from the version that you will deploy.

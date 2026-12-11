@@ -5,7 +5,6 @@ const dns = require("node:dns/promises");
 const fs = require("node:fs");
 const http = require("node:http");
 const https = require("node:https");
-const net = require("node:net");
 const path = require("node:path");
 const { spawn, spawnSync } = require("node:child_process");
 
@@ -31,12 +30,6 @@ if (fs.existsSync(PROXY_PATH)) {
   egressProxy = fs.readFileSync(PROXY_PATH, "utf8");
   fs.rmSync(PROXY_PATH);
 }
-// The browser-firewall service rejects a connect from the browser network to a
-// private address with "admin prohibited", which a connect sees as EHOSTUNREACH.
-// Refused or a timeout can mean no rule, so only that answer lets Chrome start.
-const NETWORK_CHECK_PORT = 9;
-// One reject took 1.3 s on a real box, the others 0.3 s.
-const NETWORK_CHECK_TIMEOUT_MS = 3000;
 // A read-only borrow drops every request that is not a GET, in the browser.
 const isReadOnly = process.env.DRUKS_BROWSER_READ_ONLY === "1";
 // The client druks starts beside Chrome for a borrow. It answers only this token
@@ -151,32 +144,6 @@ function startProxyRelay(proxy) {
   });
   return new Promise((resolve) => {
     relay.listen(0, "127.0.0.1", () => resolve(relay));
-  });
-}
-
-// The container's default gateway is the box itself, a private address.
-function defaultGateway() {
-  const [, ...routes] = fs.readFileSync("/proc/net/route", "utf8").trim().split("\n");
-  for (const route of routes) {
-    const [, destination, gateway] = route.trim().split(/\s+/);
-    if (destination === "00000000") {
-      // The table writes the address as little-endian hex.
-      return Buffer.from(gateway, "hex").reverse().join(".");
-    }
-  }
-  throw new Error("the browser container has no default route");
-}
-
-function checkBlocked(host) {
-  return new Promise((resolve, reject) => {
-    const socket = net.connect({ host, port: NETWORK_CHECK_PORT });
-    const fail = () => {
-      socket.destroy();
-      reject(new Error("the browser container can reach private addresses"));
-    };
-    socket.setTimeout(NETWORK_CHECK_TIMEOUT_MS, fail);
-    socket.once("connect", fail);
-    socket.once("error", (error) => (error.code === "EHOSTUNREACH" ? resolve() : fail()));
   });
 }
 
@@ -309,10 +276,6 @@ async function main() {
   let bridge;
   let isReady = false;
   try {
-    // The gateway tests the input chain. A host firewall that rejects input
-    // (firewalld) answers the same, so a never-routed address (TEST-NET-1) tests
-    // the forward chain: without the rule, a connect to it times out.
-    await Promise.all([checkBlocked(defaultGateway()), checkBlocked("192.0.2.1")]);
     const args = [
       `--user-data-dir=${PROFILE_PATH}`,
       "--remote-debugging-address=127.0.0.1",

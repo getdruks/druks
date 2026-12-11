@@ -88,7 +88,7 @@ The installer keeps the secrets in the last section of `~/druks/.env`:
 | `SECRETS_KEY` | Drukbox | The installer. The Drukbox key |
 | `REGISTRY_PASSWORD` | Drukbox | You, for private sandbox images |
 | `DRUKS_BROWSER_PROXY` | Druks | You, for a browser egress proxy |
-| `DRUKS_BROWSER_PROXY_ADDRESS` | `browser-firewall` | You, for a browser egress proxy on a private address. See [Browser profiles](#browser-profiles) |
+| `DRUKS_BROWSER_PROXY_ADDRESS` | Drukbox | You, for a browser egress proxy on a private address. See [Browser profiles](#browser-profiles) |
 | `DRUKS_TRACES_HEADERS` | Druks | You, for the headers that your [trace collector](#traces) requires |
 | `DRUKS_DATABASE_URL`, `DRUKS_REDIS_URL` | Druks | You, only for a database or a Redis that Compose does not run |
 | A provider secret, for example `EXE_API_TOKEN` | Drukbox | You |
@@ -1464,23 +1464,23 @@ A browser profile is the stored login of one person for one site. A profile for
 You manage your profiles in **Settings → Connections → Browser**. Each person
 makes profiles of their own and signs in to them.
 
-A browser reaches public addresses only. Every browser container, the sign-in
-window and each borrow, is on the Docker network `druks-browser`. The
-`browser-firewall` service blocks each address from that network that is not
-global, and loopback and multicast. It is the rule of the secrets proxy. It also
-blocks all IPv6. So a browser does not reach the Druks box, another sandbox, the
-cloud metadata address, or your private network. An app whose site is on a
-private address, for example an intranet page, cannot open it.
+A browser reaches public addresses only. Drukbox loads rules into every browser
+container, the sign-in window and each borrow, before Druks gets the container.
+The rules block each IPv4 address that is not global, and multicast. It is the
+rule of the secrets proxy. They also block all IPv6. So a browser does not reach
+the Druks box, another sandbox, the cloud metadata address, or your private
+network. An app whose site is on a private address, for example an intranet
+page, cannot open it. DNS is not blocked, because the resolver of a container is
+often on a private address.
 
 The one exception is an egress proxy on a private address. Set
 `DRUKS_BROWSER_PROXY_ADDRESS` in `.env` to its address and port, for example
-`172.17.0.1:8080`, and run `docker compose up -d browser-firewall`. The browser
-then reaches that address at that port only. A proxy on a public address needs
-no entry.
+`172.17.0.1:8080`, and run `docker compose up -d drukbox`. A browser that starts
+after that reaches that address at that port only. A proxy on a public address
+needs no entry.
 
-Before Chrome starts, the browser container checks that the block is in place.
-Without it, the launch stops. See
-[A browser profile does not work](troubleshooting.md#a-browser-profile-does-not-work).
+When Drukbox cannot load the rules, the browser does not start. See
+["nft could not load the ruleset"](troubleshooting.md#nft-could-not-load-the-ruleset).
 
 A profile has two switches:
 

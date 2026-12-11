@@ -22,9 +22,11 @@ curl -fsSL https://dl.google.com/linux/linux_signing_key.pub \
 echo "deb [arch=$arch signed-by=/etc/apt/keyrings/google-chrome.gpg] https://dl.google.com/linux/chrome/deb/ stable main" \
     > /etc/apt/sources.list.d/google-chrome.list
 apt-get update
+# nftables: Drukbox loads the rules that keep the browser to public addresses
+# with nft in the container.
 apt-get install -y --no-install-recommends \
     fonts-liberation fonts-noto-cjk fonts-noto-color-emoji \
-    google-chrome-stable nodejs tzdata x11vnc xvfb
+    google-chrome-stable nftables nodejs tzdata x11vnc xvfb
 rm -rf /var/lib/apt/lists/*
 
 install -d -m 0755 /opt/druks-browser

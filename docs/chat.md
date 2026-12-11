@@ -1030,17 +1030,21 @@ saved agent has one permission for its Bot. A person who allowed an agent on a
 shared profile and then makes a profile of their own allows the agent again.
 Each profile lists the agents that you allowed, and **Remove** takes one away.
 
-A turn has one browser for each site. The first page of a site starts its
-browser, and the browser stays open for the rest of the turn. The tools act on
-the browser of the last page that the agent opened. Every browser of the turn
-closes when the turn ends. The browser does not save the login back to the
-profile.
+A chat has one browser for each site. The first page of a site starts its
+browser. The browser stays open between messages, so the agent finds the page
+as it left it. The browser closes 15 minutes after its last use. The tools act
+on the browser of the last page that the agent opened. The browser does not
+save the login back to the profile.
 
 **Read only** on the profile makes the browser drop each request that is not a
 GET, so a form on the site does nothing. The answer of `browser_navigate` tells
 the agent that the login is read only, and asks it to tell the person before it
-tries to act. The switch reaches the next browser of the profile, not one that
-is open.
+tries to act.
+
+A change of **Read only**, of **Everyone**, or of the agents that you allowed
+reaches an open browser at the agent's next tool call. Druks closes the browser
+then. The agent opens the page again with the login as it stands, or it asks the
+person to allow it or to sign in.
 
 When the agent finds that the site signed the login out, it calls
 `browser_sign_in`, and the browser closes. On the person's own profile, the

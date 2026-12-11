@@ -75,11 +75,6 @@ A sandbox holds a placeholder for each credential and sends its HTTPS through
 the secrets proxy. See
 [the secrets exchange and the secrets proxy](deployment.md#the-secrets-exchange-and-the-secrets-proxy).
 
-The `browser-firewall` service keeps every browser container to public
-addresses. See [the browser firewall](deployment.md#the-browser-firewall). An
-upgrade with a new Druks image and an old compose file stops every browser
-launch, so upgrade with the installer.
-
 For the bundled `software_factory` app, connect its GitHub App after startup.
 Use **Settings → Connections → Services** in the dashboard. Create the app there, or paste the
 credentials of an existing GitHub App. See
