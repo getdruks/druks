@@ -26,6 +26,7 @@ workflows:
         ("google_sheets", "GoogleSheets", "google_sheets.read, google_sheets.write"),
         ("google_docs", "GoogleDocs", "google_docs.read, google_docs.write"),
         ("outlook_mail", "OutlookMail", "outlook_mail.read, outlook_mail.write, outlook_mail.send"),
+        ("microsoft_excel", "MicrosoftExcel", "microsoft_excel.write, microsoft_excel.write_all"),
         # Zoom takes no scope at a refresh, so it gives no names.
         ("zoom", "Zoom", "zoom"),
     ],

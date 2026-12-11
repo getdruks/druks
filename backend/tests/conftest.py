@@ -4,6 +4,7 @@ import sys
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -406,6 +407,22 @@ def manager_keys(monkeypatch):
     monkeypatch.setattr(JWTVerifier, "_fetch_jwks", fetch_jwks)
     yield
     assertion._verifier.cache_clear()
+
+
+@pytest.fixture
+def microsoft(monkeypatch):
+    """Entra and Graph: each request takes the next of ``answers``."""
+    fake = SimpleNamespace(requests=[], answers=[])
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        fake.requests.append(request)
+        return fake.answers.pop(0)
+
+    async def handle_async_request(self, request):
+        return await httpx.MockTransport(handle).handle_async_request(request)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle_async_request)
+    return fake
 
 
 def bind_ambient_session(session) -> None:

@@ -1,6 +1,5 @@
 import json
 from importlib import import_module
-from types import SimpleNamespace
 from urllib.parse import parse_qsl, urlparse
 
 import httpx
@@ -29,22 +28,6 @@ def outlook_mail(declared_services):
     service = import_module("druks.services.outlook_mail").OutlookMail
     service_registry.register(service)
     return service
-
-
-@pytest.fixture
-def microsoft(monkeypatch):
-    """Entra and Graph: each request takes the next of ``answers``."""
-    fake = SimpleNamespace(requests=[], answers=[])
-
-    def handle(request: httpx.Request) -> httpx.Response:
-        fake.requests.append(request)
-        return fake.answers.pop(0)
-
-    async def handle_async_request(self, request):
-        return await httpx.MockTransport(handle).handle_async_request(request)
-
-    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle_async_request)
-    return fake
 
 
 @pytest.fixture
