@@ -889,7 +889,8 @@ class Helpdesk(App):
 WhatsApp group of a group conversation. It is empty in a direct chat.
 
 At the end of the system prompt, Druks adds one paragraph. That paragraph explains
-the `[Internal: …]` messages that Druks writes to the agent. In a group, Druks
+the `[Internal: …]` messages that Druks writes to the agent. It also names the markers
+that Druks puts around what a person writes. In a group, Druks
 first adds a paragraph that tells the agent to read the group with
 `chat_read_thread`. Druks also gives the agent that tool and `chat_read_file`.
 

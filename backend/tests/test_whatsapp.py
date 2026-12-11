@@ -33,6 +33,8 @@ from druks.chat.channels.whatsapp.webhooks import WahaEvents
 from druks.chat.constants import (
     CONVERSATION_HEADER,
     INTERNAL_MESSAGES_PROMPT,
+    PERSON_BEGIN,
+    PERSON_END,
     TRANSCRIPTION_FAILED_MESSAGE,
     VOICE_NOTE_MARKER,
 )
@@ -713,6 +715,7 @@ async def test_one_turn_answers_every_pending_message_and_knows_its_own_reply(
     )
     monkeypatch.setattr(service, "get_sandbox", AsyncMock(return_value=(host, SimpleNamespace())))
     monkeypatch.setattr(service, "sandbox_client", SimpleNamespace(set_expiry=AsyncMock()))
+    monkeypatch.setattr(service, "secrets", SimpleNamespace(token_hex=lambda nbytes: "nonce"))
     monkeypatch.setattr(Bridge, "reply", AsyncMock(return_value=("Your ticket is open.", [])))
     state = {"status": "missing", "sessionId": "", "messageId": "", "harness": "claude"}
     requests = []
@@ -748,19 +751,23 @@ async def test_one_turn_answers_every_pending_message_and_knows_its_own_reply(
     *asked, reply = conversation.messages
     copy = f"/home/druks/work/chat/{conversation.id}/files/{asked[3].file.id}/form.pdf"
     [prompt] = [values for method, values in requests if method == "prompt"]
+    begin, end = PERSON_BEGIN.format(nonce="nonce"), PERSON_END.format(nonce="nonce")
     assert prompt["content"][1:] == [
-        {"type": "text", "text": "Hello"},
+        {"type": "text", "text": f"{begin}\nHello\n{end}"},
+        {"type": "text", "text": begin},
         {"type": "image", "data": base64.b64encode(b"\x89PNG").decode(), "mimeType": "image/png"},
-        {"type": "text", "text": "And the second one?"},
-        {"type": "text", "text": "Here is the form"},
+        {"type": "text", "text": end},
+        {"type": "text", "text": f"{begin}\nAnd the second one?\n{end}"},
+        {"type": "text", "text": f"{begin}\nHere is the form"},
         {
             "type": "resource_link",
             "uri": f"file://{copy}",
             "name": "form.pdf",
             "mimeType": "application/pdf",
         },
-        {"type": "text", "text": f"Call me\n{VOICE_NOTE_MARKER}\nat six"},
-        {"type": "text", "text": "Anyone there?"},
+        {"type": "text", "text": end},
+        {"type": "text", "text": f"{begin}\nCall me\n{VOICE_NOTE_MARKER}\nat six\n{end}"},
+        {"type": "text", "text": f"{begin}\nAnyone there?\n{end}"},
         {"type": "text", "text": TRANSCRIPTION_FAILED_MESSAGE},
     ]
     assert (prompt["timeout"], prompt["messageId"]) == (60, asked[-1].id)

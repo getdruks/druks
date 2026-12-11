@@ -1,7 +1,7 @@
 /** The fixed answer to the request that names a new conversation. */
 export const TITLE = 'Druks end to end'
 /** A test's message starts with U<turn>-<nonce>. */
-export const USER_MARKER = /^U\d+-[a-z0-9]+\b/
+export const USER_MARKER = /^U\d+-[a-z0-9]+\b/m
 // The start of NAMING_PROMPT in backend/druks/chat/constants.py.
 const NAMING_PROMPT = 'Name this conversation'
 
@@ -49,7 +49,7 @@ export class Model {
   /** The marker and the script of a request. History repeats older markers, so only the last user
    * message counts. A side request quotes the message too: the request for the conversation's
    * name quotes it inside its own text, and the request for a session's title offers no tools.
-   * So a turn offers tools, and a text block starts with its marker. */
+   * So a turn offers tools, and a line of a text block starts with its marker. */
   pick(messages: Message[], tools?: object[]): { marker: string, script?: Script } {
     const prompt = textsOf(messages.findLast((message) => message.role === 'user')!)
     const markers = tools?.length ? prompt.map((text) => text.match(USER_MARKER)?.[0]) : []

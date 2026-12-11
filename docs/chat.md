@@ -1109,7 +1109,8 @@ words, and a link to the audio.
 Druks also adds **internal messages** to a conversation. Each one comes from a
 fixed template. An internal message starts a turn like every other message, unless it
 waits for the agent's next turn: see [Agent access](#agent-access). It never
-goes to WhatsApp.
+goes to WhatsApp. In the web chat, Slack, GitHub, and WhatsApp, what a person writes
+reaches the agent between two markers with a nonce that Druks makes for each turn.
 
 ### Groups
 
