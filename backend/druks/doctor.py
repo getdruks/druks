@@ -13,6 +13,8 @@ from types import ModuleType
 from urllib.parse import urlparse
 
 import httpx
+from alembic.migration import MigrationContext
+from alembic.script import ScriptDirectory
 from dbos._dbos import _get_or_create_dbos_registry
 from drukbox_sdk import SandboxAPI
 from sqlalchemy import select, text
@@ -22,7 +24,12 @@ from .accounts.models import Account
 from .apps.loader import load_installed_apps
 from .chat.bridge import Bridge
 from .chat.channels.base import Channel
-from .database import create_async_engine_from_url, create_engine_from_url, session_scope
+from .database import (
+    create_async_engine_from_url,
+    create_engine_from_url,
+    list_migration_histories,
+    session_scope,
+)
 from .harnesses.providers import get_providers
 from .harnesses.registry import get_harnesses
 from .registry import (
@@ -309,6 +316,61 @@ def check_database(settings: Settings) -> CheckResult:
             detail=f"connecting to Postgres failed (is it up + migrated?): {error}",
         )
     return CheckResult(name="database", ok=True, detail="reachable")
+
+
+async def check_migrations(settings: Settings) -> list[CheckResult]:
+    """One result per migration history that ``druks init-db`` upgrades."""
+    try:
+        histories = list_migration_histories(settings.database_url.get_secret_value())
+        async with _check_engine(settings) as engine, session_scope(engine) as session:
+            revisions = await (await session.connection()).run_sync(
+                lambda sync_connection: {
+                    version_table: MigrationContext.configure(
+                        sync_connection, opts={"version_table": version_table}
+                    ).get_current_heads()
+                    for _, version_table, _ in histories
+                }
+            )
+        results = []
+        for app_name, version_table, config in histories:
+            name = f"{app_name}:migrations" if app_name else "migrations"
+            scripts = ScriptDirectory.from_config(config)
+            heads = scripts.get_heads()
+            current = revisions[version_table]
+            unknown = set(current) - {script.revision for script in scripts.walk_revisions()}
+            if not heads and not current:
+                result = CheckResult(
+                    name, ok=True, detail=f"no revisions in {version_table} yet; nothing to run"
+                )
+            elif not current:
+                result = CheckResult(
+                    name,
+                    ok=False,
+                    detail=f"no revision in {version_table}; the migrations never ran — "
+                    "run `druks init-db`.",
+                )
+            elif set(current) == set(heads):
+                result = CheckResult(name, ok=True, detail=f"at head {', '.join(heads)}")
+            elif unknown:
+                result = CheckResult(
+                    name,
+                    ok=True,
+                    detail=f"at {', '.join(sorted(unknown))}, which this build does not know; "
+                    f"its head is {', '.join(heads)}",
+                )
+            else:
+                result = CheckResult(
+                    name,
+                    ok=False,
+                    detail=f"at {', '.join(current)}, behind head {', '.join(heads)} — "
+                    "run `druks init-db`.",
+                )
+            results.append(result)
+        return results
+    except Exception as error:  # noqa: BLE001 — a read failure is one fail, not a doctor crash
+        return [
+            CheckResult(name="migrations", ok=False, detail=f"cannot read the migrations: {error}")
+        ]
 
 
 async def check_drukbox(settings: Settings) -> CheckResult:
@@ -621,6 +683,7 @@ CHECKS = (
     check_provider_credentials,
     check_data_dir,
     check_database,
+    check_migrations,
     check_redis,
     check_drukbox,
     check_capability_modules,
