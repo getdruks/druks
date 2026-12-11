@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Literal
 
 import httpx
@@ -44,6 +45,7 @@ from druks.schedules.service import call_tool, report_skip
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
 from druks.services.exceptions import UnknownTicketError
+from druks.settings import Urls
 from druks.teams.models import Team
 from druks.testing import asgi_client, configure_app_for_test, make_settings
 from druks.usage.models import UsageScrape
@@ -918,9 +920,22 @@ async def test_mcp_server_registry_routes_stay_untouched(tmp_path, druks_db):
     assert "druks" not in {server["name"] for server in listed.json()}
 
 
+def _call_schedules_in_process(app, monkeypatch) -> None:
+    # A schedule reaches Druks' own /mcp at its public address; here that is the test app.
+    monkeypatch.setattr(
+        "druks.mcp.inbound.get_settings",
+        lambda: SimpleNamespace(urls=Urls(endpoint="http://druks.test", webhook_host="")),
+    )
+    monkeypatch.setattr(
+        "druks.schedules.service.StreamableHttpTransport",
+        partial(StreamableHttpTransport, httpx_client_factory=partial(_get_http_client, app)),
+    )
+
+
 async def test_a_schedule_calls_its_tool_as_its_owner_from_its_chat(
     app, account, druks_db, monkeypatch
 ):
+    _call_schedules_in_process(app, monkeypatch)
     monkeypatch.setattr(Workflow, "start", classmethod(_START_WORKFLOW))
     conversation = await Conversation.create(druks_db, account_id=account.id, body="Nudge me")
     schedule = await Schedule.create(
@@ -946,6 +961,7 @@ async def test_a_schedule_calls_its_tool_as_its_owner_from_its_chat(
 
 
 async def test_a_schedule_whose_tool_refuses_the_call_says_why(app, account, druks_db, monkeypatch):
+    _call_schedules_in_process(app, monkeypatch)
     conversation = await Conversation.create(druks_db, account_id=account.id, body="Stop it")
     schedule = await Schedule.create(
         druks_db,
@@ -1001,6 +1017,27 @@ async def test_a_schedule_whose_agent_no_longer_answers_its_owner_says_why(accou
         tool="chat_create_reminder", reason=PRIVATE_AGENT_MESSAGE
     )
     with pytest.raises(ScheduleSkipped, match=re.escape(PRIVATE_AGENT_MESSAGE)):
+        await call_tool(schedule.id)
+
+
+async def test_a_schedule_whose_call_cannot_reach_druks_says_why(account, druks_db, monkeypatch):
+    monkeypatch.setattr(
+        "druks.mcp.inbound.get_settings",
+        lambda: SimpleNamespace(urls=Urls(endpoint="http://127.0.0.1:1", webhook_host="")),
+    )
+    conversation = await Conversation.create(druks_db, account_id=account.id, body="Nudge me")
+    schedule = await Schedule.create(
+        druks_db,
+        account=account,
+        conversation_id=conversation.id,
+        tool="chat_list_reminders",
+        arguments={},
+        cron="0 9 * * *",
+        tool_names=["chat_list_reminders"],
+    )
+    await druks_db.commit()
+
+    with pytest.raises(ScheduleSkipped, match="Druks could not reach its own tools:"):
         await call_tool(schedule.id)
 
 

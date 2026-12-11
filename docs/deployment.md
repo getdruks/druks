@@ -237,9 +237,9 @@ the address where it reaches Druks. Without `DRUKS_URL`, it reads the Druks
 address of each call from the `X-Druks-Url` header of the stream, and refuses a
 stream without one. The proxy in front then sets `X-Druks-Url` itself and never
 passes a caller's value. It keeps no files and no keys: Druks gives it what each
-call needs when the call starts. That includes the `/mcp` address that a box
-reaches: `urls.mcp_url`, else `/mcp` on the webhook address. The calls server
-must reach that address too.
+call needs when the call starts. That includes the `/mcp` address:
+`urls.mcp_url`, else `/mcp` on the webhook address. The calls server must reach
+that address.
 
 Caddy passes `/_calls/*` to the calls server, on the webhook host and on the
 `:8000` listener, with the WebSocket upgrade. The call token in the path

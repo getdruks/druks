@@ -281,7 +281,8 @@ class Urls(BaseModel):
     webhook_host: str = ""
     # The URL of Druks' own ``/mcp`` that a box, the calls server, and Druks' schedule
     # calls dial, such as an address on a private network that the providers do not
-    # reach. Empty: ``/mcp`` on ``webhook_base``.
+    # reach. Empty: ``/mcp`` on ``webhook_base``, and ``PROXY_MCP_URL`` for a box that
+    # sends through the secrets proxy.
     mcp_url: str = ""
 
     @model_validator(mode="after")
@@ -315,6 +316,8 @@ class Sandbox(BaseModel):
     # The issuer base URL the secrets exchange dials: the web process on the
     # host loopback, or the Caddy issuer listener for a drukbox on another server.
     issuer_url: str = "http://127.0.0.1:8001"
+    # The secrets proxy that a box sends through. Empty: a box sends directly.
+    proxy_url: str = ""
     # Sized for the slowest provisioner.
     timeout: float = 180.0
 

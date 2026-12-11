@@ -60,8 +60,8 @@ The local shape needs no authored values, so the first run goes all the way:
   sandbox containers reach it.
 - It uses `COMPOSE_FILE=compose.yaml:compose.override.yaml` and
   `COMPOSE_PROFILES=proxy`, without Caddy.
-- It sets `urls.mcp_url = "https://druks.internal/mcp"`. A sandbox container
-  cannot dial Druks on `127.0.0.1:8001`. The secrets proxy answers
+- A sandbox container cannot dial Druks on `127.0.0.1:8001`. It reaches
+  `/mcp` at `https://druks.internal/mcp`. The secrets proxy answers
   `druks.internal` and forwards only `/mcp` to Druks. See
   [`urls.mcp_url`](configuration.md#public-urls-and-access-control).
 
@@ -136,11 +136,6 @@ docker compose exec web druks doctor --sandbox
 This creates and deletes a real sandbox container. The `sandbox_mcp` check
 calls `/mcp` from inside it, through the secrets proxy. It fails when the
 container cannot reach `/mcp`, so that its agents would run without Druks tools.
-
-An installation made before `urls.mcp_url` had a local default has it empty.
-Set `mcp_url = "https://druks.internal/mcp"` under `[urls]` in
-`~/druks/druks.toml`, run the installer again, and restart Druks with
-`docker compose restart web`.
 
 ## 4. Connect a browser profile
 

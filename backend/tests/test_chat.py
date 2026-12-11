@@ -88,7 +88,7 @@ from druks.sandbox.models import SandboxIdentity, SecretRef
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
-from druks.settings import Urls, get_settings
+from druks.settings import Sandbox, Urls, get_settings
 from druks.skills.datastructures import InstalledSkill
 from druks.skills.models import Skill, SkillCollection
 from druks.teams.models import Team
@@ -140,7 +140,9 @@ OPENCODE_GLOBAL_CONFIG = json.dumps(
 async def conversation(druks_db, monkeypatch):
     monkeypatch.setattr(
         "druks.mcp.inbound.get_settings",
-        lambda: SimpleNamespace(urls=Urls(webhook_host="hooks.example.com", endpoint="")),
+        lambda: SimpleNamespace(
+            sandbox=Sandbox(), urls=Urls(webhook_host="hooks.example.com", endpoint="")
+        ),
     )
     account = await Account.get_or_create(druks_db, "owner@example.com")
     conversation = await Conversation.create(druks_db, account_id=account.id, body="Find the issue")
@@ -266,20 +268,25 @@ async def test_new_conversation_is_unnamed_private_and_answers_in_order(druks_db
 
 
 @pytest.mark.parametrize(
-    "mcp_url,webhook_host,expected",
+    "mcp_url,webhook_host,proxy_url,expected",
     [
-        ("http://100.64.0.5/mcp", "hooks.example.com", "http://100.64.0.5/mcp"),
-        ("", "hooks.example.com", "https://hooks.example.com/mcp"),
-        ("", "", "http://127.0.0.1:8000/mcp"),
+        ("http://100.64.0.5/mcp", "hooks.example.com", "", "http://100.64.0.5/mcp"),
+        ("", "hooks.example.com", "", "https://hooks.example.com/mcp"),
+        ("", "", "", "http://127.0.0.1:8000/mcp"),
+        ("", "hooks.example.com", "http://172.17.0.1:8880", "https://druks.internal/mcp"),
+        ("http://100.64.0.5/mcp", "", "http://172.17.0.1:8880", "http://100.64.0.5/mcp"),
     ],
 )
-def test_mcp_address_uses_the_mcp_url_else_the_public_host_or_endpoint(
-    monkeypatch, mcp_url, webhook_host, expected
+def test_mcp_address_uses_the_mcp_url_else_the_proxy_name_or_the_public_address(
+    monkeypatch, mcp_url, webhook_host, proxy_url, expected
 ):
     monkeypatch.setattr(
         "druks.mcp.inbound.get_settings",
         lambda: SimpleNamespace(
-            urls=Urls(mcp_url=mcp_url, webhook_host=webhook_host, endpoint="http://127.0.0.1:8000/")
+            sandbox=Sandbox(proxy_url=proxy_url),
+            urls=Urls(
+                mcp_url=mcp_url, webhook_host=webhook_host, endpoint="http://127.0.0.1:8000/"
+            ),
         ),
     )
     assert get_druks_mcp_server(allowed_tools=()).url == expected

@@ -17,7 +17,7 @@ from druks.chat.models import Conversation, Message
 from druks.chat.service import get_agent
 from druks.db import db_session
 from druks.mcp.constants import BEARER_PREFIX
-from druks.mcp.inbound import get_druks_account_token, get_druks_mcp_server
+from druks.mcp.inbound import get_druks_account_token, get_druks_mcp_url
 from druks.redis import get_client
 from druks.secrets.models import VaultSecret
 from druks.services.twilio import Twilio
@@ -162,7 +162,7 @@ class CallsEvents(Webhook):
                     "run_outcomes": [outcome.body for outcome in run_outcomes],
                 },
                 "mcp": {
-                    "url": get_druks_mcp_server(allowed_tools=()).url,
+                    "url": get_druks_mcp_url(),
                     "bearer": key.secrets["value"].removeprefix(BEARER_PREFIX),
                     "conversation": conversation.id,
                 },

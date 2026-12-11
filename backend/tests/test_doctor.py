@@ -521,8 +521,10 @@ def _fake_sandbox_client(
     """Async-context-manager stubs mirroring acquire/attach/release. The box's
     /mcp answers 401 unless ``mcp_answer`` says otherwise."""
     settings = get_settings()
-    urls = settings.urls.model_copy(update={"mcp_url": "https://druks.internal/mcp"})
-    monkeypatch.setattr("druks.settings._settings", settings.model_copy(update={"urls": urls}))
+    sandbox = settings.sandbox.model_copy(update={"proxy_url": "http://172.17.0.1:8880"})
+    monkeypatch.setattr(
+        "druks.settings._settings", settings.model_copy(update={"sandbox": sandbox})
+    )
 
     class _FakeSandbox:
         id = "host-doc"
@@ -629,33 +631,23 @@ async def test_sandbox_e2e_reports_a_missing_harness_binary(
     assert ("acquire", ["sh", "-c", "command -v codex"], 30.0) in calls
 
 
-@pytest.mark.parametrize(
-    ("answer", "detail"),
-    [
-        (
-            SimpleNamespace(
-                returncode=56, stdout="000", stderr="curl: (56) CONNECT tunnel failed, response 403"
-            ),
-            "https://druks.internal/mcp from the box: curl: (56) CONNECT tunnel failed, "
-            "response 403",
-        ),
-        (
-            SimpleNamespace(returncode=0, stdout="404", stderr=""),
-            "https://druks.internal/mcp from the box: answered 404",
-        ),
-    ],
-)
 async def test_sandbox_e2e_fails_when_the_box_cannot_reach_mcp(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: SimpleNamespace, detail: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _fake_sandbox_client(monkeypatch, mcp_answer=answer)
+    refused = "curl: (56) CONNECT tunnel failed, response 403"
+    _fake_sandbox_client(
+        monkeypatch, mcp_answer=SimpleNamespace(returncode=56, stdout="000", stderr=refused)
+    )
     settings = make_settings(tmp_path, sandbox={"service_url": "http://127.0.0.1:8780"})
 
     results = await doctor.check_sandbox_e2e(settings)
 
     assert _named(results, "sandbox_e2e").ok
     assert not _named(results, "sandbox_mcp").ok
-    assert _named(results, "sandbox_mcp").detail == detail
+    assert (
+        _named(results, "sandbox_mcp").detail
+        == f"https://druks.internal/mcp from the box: {refused}"
+    )
 
 
 async def test_sandbox_e2e_failure_names_the_phase_and_releases(

@@ -28,6 +28,9 @@ BROWSER_SERVER_NAME = "browser"
 # The same server, as an agent call that can ask for a rig names it. The call reaches it
 # with a key that allows only the rig tool. No registry row can take this name either.
 RIG_SERVER_NAME = "rig"
+# Druks' own server, as a box that sends through the secrets proxy reaches it. No DNS
+# answers the name. The proxy serves its /mcp from web on the host loopback.
+PROXY_MCP_URL = "https://druks.internal/mcp"
 
 # What get_run gives a person for a failed run. The error can hold paths on the host and
 # the provider's words. The other channels tell the person with no error details too.

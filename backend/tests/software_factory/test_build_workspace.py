@@ -25,7 +25,7 @@ from druks.sandbox.layout import get_related_root, get_repo_root
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.services.github import Github, GithubApp
-from druks.settings import Urls
+from druks.settings import Sandbox, Urls
 from druks.workspaces import RepoWorkspace
 
 
@@ -107,7 +107,9 @@ async def _required_servers(monkeypatch: pytest.MonkeyPatch, tracker: str):
     )
     monkeypatch.setattr(
         "druks.mcp.inbound.get_settings",
-        lambda: SimpleNamespace(urls=Urls(endpoint="https://druks.test", webhook_host="")),
+        lambda: SimpleNamespace(
+            sandbox=Sandbox(), urls=Urls(endpoint="https://druks.test", webhook_host="")
+        ),
     )
     settings = SoftwareFactory.Settings(tracker=tracker)
     monkeypatch.setattr(SoftwareFactory, "settings", AsyncMock(return_value=settings))

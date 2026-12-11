@@ -54,7 +54,6 @@ def test_fresh_exe_render_matches_the_deployment_contract(tmp_path):
     assert values["DRUKS_AUTH_HEADER"] == "X-ExeDev-Email"
     assert "SECRETS_PROXY_URL" not in values
     assert "DRUKS_SECRETS_PROXY_BIND_HOST" not in values
-    assert "DRUKS_SECRETS_PROXY_ROUTES" not in values
     assert values["DRUKS_DATA_DIR"] == "/home/op/druks-data"
     assert values["DRUKS_HARNESS_CONFIG_ROOT"] == "/home/op/.config/druks/harnesses"
     assert config["paths"]["harness_config_root"] == values["DRUKS_HARNESS_CONFIG_ROOT"]
@@ -173,23 +172,8 @@ def test_docker_shape_matches_local_wiring_and_ignores_provider_environment(tmp_
     # that address only.
     assert values["SECRETS_PROXY_URL"] == "http://172.17.0.1:8880"
     assert values["DRUKS_SECRETS_PROXY_BIND_HOST"] == "172.17.0.1"
-    # A box reaches web's /mcp through the proxy, at a name only the proxy serves.
-    assert _read_toml(tmp_path / "druks.toml")["urls"]["mcp_url"] == "https://druks.internal/mcp"
-    assert values["DRUKS_SECRETS_PROXY_ROUTES"] == "druks.internal/mcp=127.0.0.1:8001"
     assert "DRUKS_WEBHOOK_HOST" not in values
     assert "DOCKER_HOST" not in values
-
-
-def test_an_mcp_url_elsewhere_renders_no_proxy_route(tmp_path):
-    env_path = tmp_path / ".env"
-
-    _run(
-        env_path,
-        provider="docker",
-        set_values=("urls.mcp_url=https://druks.tail.ts.net/mcp",),
-    )
-
-    assert "DRUKS_SECRETS_PROXY_ROUTES" not in read_env(env_path)
 
 
 def test_exe_provider_environment_renders_verbatim(tmp_path):

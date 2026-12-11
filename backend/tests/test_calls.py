@@ -24,6 +24,7 @@ from druks.notifications.services import validate_in_app_answer
 from druks.secrets.models import VaultSecret
 from druks.services.twilio import Twilio
 from druks.services.twilio.client import TwilioClient
+from druks.settings import Sandbox
 from druks.teams.models import Team
 from druks.testing import seed_run
 from druks_field_notes.workflows import Summarize
@@ -50,7 +51,9 @@ def twilio(monkeypatch):
     """A fake Twilio account that holds one number, PN1, and Druks's public address."""
     calls = []
     settings = SimpleNamespace(
-        urls=SimpleNamespace(webhook_base="https://hooks.test", mcp_url=""), timezone="UTC"
+        sandbox=Sandbox(),
+        urls=SimpleNamespace(webhook_base="https://hooks.test", mcp_url=""),
+        timezone="UTC",
     )
     for module in (
         "druks.chat.channels.calls.routes",
