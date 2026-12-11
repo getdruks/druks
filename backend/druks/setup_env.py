@@ -17,6 +17,11 @@ from druks.settings import Settings, secret_variable
 
 GAPS_EXIT_CODE = 3
 
+# Where web listens on the host, for Caddy and the secrets proxy.
+_WEB_UPSTREAM = "127.0.0.1:8001"
+# No DNS answers this name. The secrets proxy serves /mcp on it from web.
+_LOCAL_MCP_HOST = "druks.internal"
+
 _COMPOSE_ENV_KEYS = (
     "DRUKS_UID",
     "DRUKS_GID",
@@ -86,6 +91,7 @@ _OWNED_ENV_KEYS = frozenset(
         "SECRETS_EXCHANGE_BIND_HOST",
         "SECRETS_EXCHANGE_PORT",
         "DRUKS_SECRETS_PROXY_BIND_HOST",
+        "DRUKS_SECRETS_PROXY_ROUTES",
     }
     | _KNOWN_SECRETS
 )
@@ -220,7 +226,8 @@ endpoint = ""
 webhook_host = ""
 # The URL of Druks' own /mcp that a box and the calls server dial, for example
 # an address on a private network that the providers do not reach. If it is
-# empty, they use /mcp on the webhook address.
+# empty, they use /mcp on the webhook address. https://druks.internal/mcp is
+# answered by the secrets proxy on this machine, for a box that sends through it.
 mcp_url = ""
 
 # Host paths.
@@ -294,6 +301,7 @@ def _fresh_values(*, provider: str, home: str) -> tuple[tuple[tuple[str, ...], s
             (("sandbox", "image"), "ghcr.io/getdruks/druks/sandbox:latest"),
             # Sandbox containers reach the host at the bridge gateway.
             (("sandbox", "proxy_url"), "http://172.17.0.1:8880"),
+            (("urls", "mcp_url"), f"https://{_LOCAL_MCP_HOST}/mcp"),
         )
     elif provider == "exe":
         shape = (
@@ -488,6 +496,9 @@ def _render_env(
     provider = _get_string(config, ("sandbox", "provider"))
     proxy_url = _get_string(config, ("sandbox", "proxy_url"))
     issuer_url = _get_string(config, ("sandbox", "issuer_url"))
+    mcp_host = urlsplit(_get_string(config, ("urls", "mcp_url"))).hostname
+    # The proxy serves the local /mcp name from web on loopback, where a box cannot dial.
+    proxy_routes = f"{_LOCAL_MCP_HOST}/mcp={_WEB_UPSTREAM}" if mcp_host == _LOCAL_MCP_HOST else ""
     limits = config["sandbox"]["host_limits"]
     host_limits = json.dumps(limits, separators=(",", ":")) if limits else ""
 
@@ -500,7 +511,7 @@ def _render_env(
                     "DRUKS_HARNESS_CONFIG_ROOT",
                     _get_string(config, ("paths", "harness_config_root")),
                 ),
-                ("DRUKS_UPSTREAM", "127.0.0.1:8001"),
+                ("DRUKS_UPSTREAM", _WEB_UPSTREAM),
                 ("DRUKS_WEBHOOK_HOST", _get_string(config, ("urls", "webhook_host"))),
                 ("DRUKS_ISSUER_HOST", issuer_url),
                 # The issuer listener binds the address drukbox dials and nothing else.
@@ -521,6 +532,7 @@ def _render_env(
                 ("SECRETS_PROXY_URL", proxy_url),
                 # The proxy binds the address sandboxes dial and nothing else.
                 ("DRUKS_SECRETS_PROXY_BIND_HOST", urlsplit(proxy_url).hostname or ""),
+                ("DRUKS_SECRETS_PROXY_ROUTES", proxy_routes),
             ),
         ),
     )

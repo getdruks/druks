@@ -1,7 +1,11 @@
+import asyncio
+import contextvars
 from datetime import datetime
 
+import httpx2
 from dbos import DBOS, StepOptions
 from fastmcp import Client
+from fastmcp.client.client import CallToolResult
 from fastmcp.client.transports import StreamableHttpTransport
 
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
@@ -10,8 +14,7 @@ from druks.chat.constants import CONVERSATION_HEADER, REFUSED_MESSAGE, SKIPPED_M
 from druks.chat.enums import MessageRole
 from druks.durable.engine import step_session
 from druks.mcp.constants import BEARER_PREFIX
-from druks.mcp.exceptions import MissingEndpointError
-from druks.mcp.inbound import get_druks_account_token, get_druks_mcp_server
+from druks.mcp.inbound import get_druks_account_token
 
 from .constants import RUN_SCHEDULE_WORKFLOW, SCHEDULE_HEADER, SCHEDULE_KEY_NAME
 from .exceptions import ScheduleSkipped
@@ -56,7 +59,8 @@ async def run_schedule(scheduled_at: datetime, context: dict) -> None:
 
 async def call_tool(schedule_id: str) -> None:
     """Call the schedule's tool through Druks' own MCP server, as its conversation's agent
-    calls it. Raises ``ScheduleSkipped`` when the call cannot be made or the tool refuses."""
+    calls it. The call stays in this process, so it needs no address of /mcp. Raises
+    ``ScheduleSkipped`` when the call cannot be made or the tool refuses."""
     async with step_session() as session:
         schedule = await Schedule.get_or_none(session, schedule_id)
         if not schedule:
@@ -77,17 +81,27 @@ async def call_tool(schedule_id: str) -> None:
             schedule.arguments,
             schedule.conversation_id,
         )
-    try:
+    # The API loads this module, so its app comes in at the call.
+    from druks.api.server import app  # noqa: PLC0415
+
+    def get_client(**kwargs) -> httpx2.AsyncClient:
+        # An error in the endpoint comes back as its own answer.
+        transport = httpx2.ASGITransport(app=app, raise_app_exceptions=False)
+        return httpx2.AsyncClient(transport=transport, **kwargs)
+
+    async def call() -> CallToolResult:
         transport = StreamableHttpTransport(
-            get_druks_mcp_server(allowed_tools=()).url,
+            "http://druks/mcp",
             headers={CONVERSATION_HEADER: conversation_id, SCHEDULE_HEADER: schedule_id},
             auth=bearer,
+            httpx_client_factory=get_client,
         )
         async with Client(transport) as client:
-            result = await client.call_tool(tool, arguments, raise_on_error=False)
-    # fastmcp raises RuntimeError when it cannot reach the server.
-    except (MissingEndpointError, RuntimeError) as error:
-        raise ScheduleSkipped(f"Druks could not reach its own tools: {error}") from error
+            return await client.call_tool(tool, arguments, raise_on_error=False)
+
+    # The tool runs in a context of its own, as a request from outside does, and not
+    # inside this step.
+    result = await asyncio.create_task(call(), context=contextvars.Context())
     if result.is_error:
         raise ScheduleSkipped(
             " ".join(block.text for block in result.content if block.type == "text")

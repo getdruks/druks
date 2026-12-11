@@ -169,6 +169,9 @@ services:
       HOME: /home/mitmproxy
       SECRETS_EXCHANGE_URL: http://127.0.0.1:8781
       SECRETS_PROXY_BIND_HOST: ${DRUKS_SECRETS_PROXY_BIND_HOST:-127.0.0.1}
+      # The local shape's /mcp, a name that only the proxy answers. druks setup
+      # renders it when urls.mcp_url names druks.internal. Empty adds no route.
+      SECRETS_PROXY_ROUTES: ${DRUKS_SECRETS_PROXY_ROUTES:-}
     volumes:
       - secrets_proxy_ca:/home/mitmproxy/.mitmproxy
     depends_on:

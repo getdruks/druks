@@ -160,6 +160,13 @@ Examine the MCP path:
 6. Make sure that the backend answers directly:
    `curl -X POST http://127.0.0.1:8001/mcp` returns 401, never 404.
 
+If the backend answers but an agent in a sandbox has no Druks tools, run
+`docker compose exec web druks doctor --sandbox`. Its `sandbox_mcp` check calls
+`/mcp` from a sandbox at the address that the sandbox gets. A `CONNECT tunnel
+failed, response 403` means that the secrets proxy refused the address. On a
+local install, set `urls.mcp_url` to `https://druks.internal/mcp`. On another
+shape, see [`urls.mcp_url`](configuration.md#public-urls-and-access-control).
+
 ## An agent run will not start
 
 ### Harness not connected or expired
