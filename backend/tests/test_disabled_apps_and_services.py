@@ -80,6 +80,19 @@ def test_a_pin_to_a_box_that_the_installation_lacks_refuses_to_start(
     assert "software_factory.rig," in message
 
 
+def test_a_pin_to_the_rig_of_a_missing_app_is_ignored(configuration, registered_apps, caplog):
+    configuration.write_text(
+        '[sandbox]\nmachine = "standard"\n'
+        '[sandbox.machines.standard]\nprovider = "exe"\n'
+        '[sandbox.pins]\n"night_watch.rig" = "standard"\n'
+    )
+    configure_settings(Settings())
+
+    loader.load_installed_apps()
+
+    assert "names the rig night_watch.rig of an app" in caplog.text
+
+
 def test_a_service_registers_before_druks_toml_is_read(
     declared_services, configuration, monkeypatch
 ):

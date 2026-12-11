@@ -1,5 +1,6 @@
 import importlib
 import importlib.util
+import logging
 import pkgutil
 import sys
 from importlib.metadata import entry_points
@@ -24,6 +25,8 @@ if TYPE_CHECKING:
     from druks.manifests.spec import Manifest
 
 _GROUP = "druks.apps"
+
+logger = logging.getLogger(__name__)
 
 
 def load_installed_apps(checked: "dict[Path, Manifest] | None" = None) -> None:
@@ -99,7 +102,16 @@ def load_installed_apps(checked: "dict[Path, Manifest] | None" = None) -> None:
                     "setting of an enabled app. Remove the file."
                 )
     boxes = ["agent", "chat", *(f"{app.name}.rig" for app in registry.app_registry.all())]
-    if unknown := sorted(settings.sandbox.pins.keys() - set(boxes)):
+    unknown = settings.sandbox.pins.keys() - set(boxes)
+    # The cloud pins rigs for every instance, and an instance can lack the app. No box of
+    # such a pin ever starts, so the pin does nothing.
+    if rigs := sorted(box for box in unknown if box.endswith(".rig")):
+        logger.warning(
+            "druks.toml: [sandbox.pins] names the rig %s of an app that this installation "
+            "does not have. Druks ignores the pin.",
+            ", ".join(rigs),
+        )
+    if unknown := sorted(unknown - set(rigs)):
         raise UnknownBoxError(unknown, boxes)
 
 
