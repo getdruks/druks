@@ -1518,7 +1518,7 @@ async def test_a_box_gets_the_token_of_the_app_that_a_service_installed(
 
     step = SimpleNamespace(secrets=["pager.access_token"], access={})
 
-    secrets = await get_box_secrets(step, {}, {})
+    secrets = await get_box_secrets(step, {})
 
     assert secrets == (
         SandboxSecret(name="pager_access_token", secret_id=grant.id, host="api.pager.example"),
@@ -1538,7 +1538,7 @@ async def test_a_box_gets_no_token_of_a_service_with_no_installed_app(declared_s
     step = SimpleNamespace(secrets=["pager.access_token"], access={})
 
     with pytest.raises(ServiceNotConnectedError, match="pager is not connected"):
-        await get_box_secrets(step, {}, {})
+        await get_box_secrets(step, {})
 
 
 async def test_a_start_keeps_the_sign_in_of_the_caller_that_an_input_names(
@@ -1985,6 +1985,71 @@ async def test_an_input_typed_with_a_service_takes_a_select_of_sign_ins(
     assert read_links(page, "memo") == [
         ("Connect a Gmail sign-in", "/api/oauth/gmail/connect?next=/input_sign_in")
     ]
+
+
+USER_FIELD = """
+records:
+  - name: Ticket
+    fields:
+      - {name: title, type: text, key: true}
+      - {name: owner, type: user, editable: true}
+workflows:
+  - name: assign
+    record: Ticket
+    runs:
+      onRecordAdd: true
+      onDemand: true
+    inputs:
+      - {name: owner, optional: true}
+    steps:
+      - {name: assign, run: "true"}
+"""
+
+
+async def test_a_form_and_a_start_take_a_user_by_username_and_refuse_one_who_cannot_use_the_app(
+    manifests, declared_services, druks_db, monkeypatch
+):
+    records = await load_records(manifests, druks_db, "user_desk", USER_FIELD)
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    await admin.set_role(Role.ADMIN)
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    await Account.get_or_create(druks_db, "bo@example.com")
+    await Team.create(druks_db, name="Desk", member_ids=[ana.id], apps=["user_desk"])
+    started = []
+
+    async def start(inputs, subject=None):
+        started.append(inputs)
+        return "run-1"
+
+    monkeypatch.setattr(get_workflow("user_desk.assign"), "start", start)
+    tickets = "/api/user_desk/actions/records/ticket"
+    refusal = (
+        "'owner' gives the user 'bo@example.com', who cannot use the app 'user_desk'. Ask an "
+        "admin to add the account to a team that lists the app, or give another user."
+    )
+
+    async with call_as(ana) as client:
+        page = (await client.get("/api/user_desk/pages")).json()
+        added = await client.post(f"{tickets}/add", json={"title": "Door", "owner": ana.username})
+        refused = await client.post(
+            f"{tickets}/add", json={"title": "Lamp", "owner": "bo@example.com"}
+        )
+        listed = (await client.get(tickets)).json()
+        start_path = f"{tickets}/{added.json()['id']}/workflows/assign/start"
+        taken = await client.post(start_path, json={"owner": "admin@example.com"})
+        not_taken = await client.post(start_path, json={"owner": "bo@example.com"})
+
+    owner = read_form(page, "ticket")["fields"][1]
+    # Bo is on no team that lists the app, and an admin can use each app.
+    assert (owner["field"], owner["name"]) == ("select", "owner")
+    assert [option["value"] for option in owner["options"]] == [admin.username, ana.username]
+    assert added.status_code == 201
+    # The column holds the account, and each read shows the username.
+    assert (await druks_db.scalars(select(records.Ticket.__table__.c.owner))).all() == [ana.id]
+    assert [row["fields"] for row in listed["rows"]] == [{"title": "Door", "owner": ana.username}]
+    assert (refused.status_code, refused.json()["detail"]) == (422, refusal)
+    assert (taken.status_code, started[-1]) == (202, {"owner": admin.username})
+    assert (not_taken.status_code, not_taken.json()["detail"]) == (422, refusal)
 
 
 async def test_the_home_page_lists_a_row_with_a_sign_in_only_for_its_owner(

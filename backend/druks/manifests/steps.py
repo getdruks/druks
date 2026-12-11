@@ -11,7 +11,10 @@ the call ``<kind>.step.<name>``, and ``<kind>.step.<name>.write``. An ``ask`` st
 the one checkpoint ``<kind>.step.<name>.read``, and then the run waits on the gate
 ``ask``. A ``uses`` step on a Workflow file is two: ``<kind>.step.<name>.read``, which
 lists the start of the workflow of that file, and ``<kind>.step.<name>.write``, which
-saves its outputs. Between them the body starts that workflow and waits for it.
+saves its outputs. Between them the body starts that workflow and waits for it. A step
+with an ``actor`` starts with one more checkpoint, ``<kind>.step.<name>.actor``, which
+finds the sign-ins of that user, as ``find_user_sign_ins`` says. While the user has none
+that allows the app, the run waits on the gate ``ask`` and then reads them again.
 
 No checkpoint starts a run. A checkpoint lists what its work starts, as
 ``get_listed_start`` says, and the body starts it, as ``start_listed`` says."""
@@ -49,6 +52,8 @@ from druks.prompts.resolver import get_template_from_text
 from druks.sandbox import repo as checkout
 from druks.sandbox.datastructures import SandboxSecret
 from druks.sandbox.exceptions import CommitNotFoundError
+from druks.secrets.datastructures import Audience
+from druks.secrets.models import VaultSecret
 from druks.services.base import Connection, ServiceField
 from druks.services.exceptions import ServiceDisabledError, ServiceNotConnectedError
 from druks.services.github import Github
@@ -60,7 +65,7 @@ from . import actions, constants, python_types, schemas, spec
 from .check import is_cron
 from .contracts import ManifestOutput
 from .datastructures import NoBox
-from .exceptions import StartRefusedError, StepCheckError
+from .exceptions import StartRefusedError, StepCheckError, StepStoppedError
 
 logger = logging.getLogger(__name__)
 
@@ -184,6 +189,10 @@ def declare_steps(
     answer. After ``stop``, the body records a feed line with the name of the person,
     and the run ends there. The run also ends there, and asks nobody, when each value
     that the step names is empty.
+
+    At a step with an ``actor``, the run waits the same way for the user that the step
+    acts as, while that user allows the app on no sign-in, as ``declare_step`` says.
+    ``stop`` ends the run there, with the same feed line.
 
     When a workflow names the workflow in ``onWorkflowFinished``, the body ends with the
     step ``run.listeners``, as ``list_finish_starts`` says. The body then starts each run
@@ -417,10 +426,7 @@ def declare_steps(
                         request["context"] = blocks
                     reply = await AskReply.wait(input_request=request)
                     if reply.action == "stop":
-                        person = f" by {reply.answered_by}" if reply.answered_by else ""
-                        await self.announce(
-                            "run.stopped", summary=f"{workflow_step.name}: stopped{person}"
-                        )
+                        await announce_stop(self, workflow_step.name, reply.answered_by)
                         is_stopped = True
                         break
                     # The person answers only the questions that they choose.
@@ -429,7 +435,12 @@ def declare_steps(
                     ]
                     result = {"answer": {"answers": answers}, "written": [], "starts": []}
             else:
-                result = await runs[workflow_step.name](self, values)
+                try:
+                    result = await runs[workflow_step.name](self, values)
+                except StepStoppedError as stopped:
+                    await announce_stop(self, workflow_step.name, stopped.answered_by)
+                    is_stopped = True
+                    break
             if result:
                 values |= result["answer"]
                 written |= result["answer"]
@@ -604,6 +615,14 @@ def declare_step(
     the outputs that the run of the file returned. The step fails the run when the
     workflow of the file does not start, fails or is stopped.
 
+    A step with an ``actor`` acts as the user that the field or the input of that name
+    holds. It does nothing, and answers None, when the value is empty. Else the method
+    ``step.<name>.actor`` finds the sign-in of that user to each service of ``access``,
+    as ``find_user_sign_ins`` says, before each other method of the step. While the user
+    has no sign-in that allows the app, the body waits on the gate ``ask``, which only
+    that user answers, and then calls the method again. ``stop`` raises
+    ``StepStoppedError``. The box gets the sign-ins that the method found.
+
     Druks checks the values and the answer against the outputs, and writes each one
     named like one of ``columns`` to that field of the row. An answer named like a
     ``many`` field of ``record`` that lists a record saves the rows of that field, as
@@ -657,7 +676,9 @@ def declare_step(
     )
     column_names = {field.name for field in columns}
     link_names = {field.name for field in columns if field.type in records}
-    # The check lets ``access`` name only a service whose sign-in one value holds.
+    actor = workflow_step.actor
+    # The check lets ``access`` name only a service whose sign-in one value holds, or
+    # each service that people sign in to for a step with an ``actor``.
     asked = {entry.partition(".")[0] for entry in holder.access}
     sign_ins = {name: slug for name, slug in holders.items() if slug in asked}
     lists = {
@@ -666,7 +687,17 @@ def declare_step(
         if field.many and field.type in records
     }
 
-    async def read(self: Workflow, values: dict) -> dict | None:
+    def get_held(given: dict, acting: dict | None) -> dict[str, str]:
+        """The id of the sign-in that the box gets to each service, by its slug: those of
+        the user of ``actor``, or else those that the row or the inputs of ``given`` hold."""
+        if actor:
+            return acting["sign_ins"]
+        # A Step file and a workflow on a sign-in read no record, and their input holds
+        # the sign-in.
+        values = given["record"] or given["workflow"]
+        return {slug: values[name] for name, slug in sign_ins.items()}
+
+    async def read_given(self: Workflow, values: dict) -> dict:
         given = {"record": None, "workflow": values}
         if record:
             async with step_session() as session:
@@ -674,16 +705,65 @@ def declare_step(
                 given["record"] = await read_record(
                     session, sys.modules[type(self).__module__], record, records, row.id
                 )
-        return await shape(self, given)
+        return given
 
-    async def shape(self: Workflow, given: dict) -> dict | None:
+    async def read(self: Workflow, values: dict, acting: dict | None = None) -> dict | None:
+        return await shape(self, await read_given(self, values), acting)
+
+    def is_skipped(given: dict) -> bool:
         for need in workflow_step.needs:
             # Each run has the facts that Druks gives, so a need that names one is never
             # empty.
             if need.split(".")[0] not in constants.FACTS and actions.is_empty_need(
                 read_value(need, given, link_names)
             ):
-                return
+                return True
+        # A step acts as nobody when its ``actor`` names no user.
+        return bool(actor) and not read_value(actor, given, link_names)
+
+    async def read_actor(self: Workflow, values: dict) -> dict | None:
+        given = await read_given(self, values)
+        if not is_skipped(given):
+            async with step_session() as session:
+                return await find_user_sign_ins(
+                    session,
+                    self,
+                    workflow_step,
+                    username=read_value(actor, given, link_names),
+                )
+
+    def run_as_user(run: Callable) -> Callable:
+        async def wait_and_run(self: Workflow, values: dict) -> dict | None:
+            while True:
+                acting = await getattr(self, f"{attribute}.actor")(values)
+                if not acting:
+                    return
+                if "sign_ins" in acting:
+                    return await run(self, values, acting)
+                reply = await AskReply.wait(
+                    input_request={
+                        "presentation": "in_app",
+                        "label": workflow_step.name.replace("_", " ").capitalize(),
+                        # Run.get_ask gives the last document of the run to an ask that
+                        # names none.
+                        "artifact_id": None,
+                        "context": [
+                            ui.Markdown(acting["notice"]),
+                            ui.Link("Open your sign-ins in Settings", url=constants.SIGN_INS_URL),
+                        ],
+                        "approver": acting["username"],
+                        # ``continue_waiting_runs`` finds the run by the service.
+                        "sign_in": acting["service"],
+                    }
+                )
+                if reply.action == "stop":
+                    raise StepStoppedError(reply.answered_by)
+
+        return wait_and_run
+
+    async def shape(self: Workflow, given: dict, acting: dict | None = None) -> dict | None:
+        if is_skipped(given):
+            return
         if used:
             inputs = {
                 entry.name: read_value(entry.name, given, link_names) for entry in used.inputs
@@ -702,24 +782,31 @@ def declare_step(
                 ) from error
             facts = {name: given["workflow"][name] for name in constants.FACTS}
             given = {"record": None, "workflow": facts | checked.model_dump(mode="json")}
-        if sign_ins:
+        held = get_held(given, acting)
+        if held:
             # A sign-in can change while a run waits, so each step reads it again before
             # its box starts.
             app = registry.get_app(self.app)
+            owner = acting["username"] if actor else "this row"
             async with step_session():
-                for name, slug in sign_ins.items():
+                for slug, sign_in in held.items():
                     handle = getattr(app, slug)
-                    connection = await handle.get((given["record"] or given["workflow"])[name])
+                    connection = await handle.get(sign_in)
                     failure = (
                         f"The step '{workflow_step.name}' of the workflow '{self.kind}' did "
-                        f"not run. The sign-in to {slug} of this row"
+                        f"not run. The sign-in to {slug} of {owner}"
                     )
                     if not connection:
                         raise FatalError(
                             f"{failure} is revoked. Connect it again in Settings, then start "
                             "the workflow again."
                         )
-                    if connection.account_id != self.account_id:
+                    if actor and self.app not in connection.row.apps:
+                        raise FatalError(
+                            f"{failure} allows the app '{self.app}' no more. Allow the app "
+                            "on it in Settings, then start the workflow again."
+                        )
+                    if not actor and connection.account_id != self.account_id:
                         raise FatalError(
                             f"{failure} belongs to another person. Only the person who "
                             "signed in runs a workflow with their sign-in."
@@ -820,7 +907,9 @@ def declare_step(
                 )
         return {"answer": answer, "written": written, "starts": starts}
 
-    async def answer(self: Workflow, given: dict) -> list[pydantic.BaseModel]:
+    async def answer(
+        self: Workflow, given: dict, acting: dict | None = None
+    ) -> list[pydantic.BaseModel]:
         failure = f"The step '{workflow_step.name}' of the workflow '{self.kind}'"
         checked_answers = await fill(self, given)
         if holder.run:
@@ -828,7 +917,7 @@ def declare_step(
             completed = await self.exec(
                 command,
                 stdin=to_json(given).decode(),
-                secrets=await get_box_secrets(holder, sign_ins, given),
+                secrets=await get_box_secrets(holder, get_held(given, acting)),
             )
             stderr = completed.stderr[-constants.STDERR_END :]
             stderr_end = f" The end of its stderr:\n{stderr}" if stderr else ""
@@ -853,10 +942,10 @@ def declare_step(
         *([printed_model] if holder.run and printed_types else []),
     ]
 
-    async def answer_step(self: Workflow, values: dict) -> dict | None:
-        given = await read(self, values)
+    async def answer_step(self: Workflow, values: dict, acting: dict | None = None) -> dict | None:
+        given = await read(self, values, acting)
         if given:
-            answers = await answer(self, given)
+            answers = await answer(self, given, acting)
             # A step with no output has no answer, and it still ran.
             return {
                 "answers": [
@@ -886,19 +975,19 @@ def declare_step(
             step_file.name if step_file else f"{self.app or self.kind}.{workflow_step.instruction}"
         )
 
-    async def run_script(self: Workflow, values: dict) -> dict | None:
-        ran = await getattr(self, attribute)(values)
+    async def run_script(self: Workflow, values: dict, acting: dict | None = None) -> dict | None:
+        ran = await getattr(self, attribute)(values, acting)
         if ran:
             return await getattr(self, f"{attribute}.write")(ran["answers"])
 
-    async def run_agent(self: Workflow, values: dict) -> dict | None:
-        given = await getattr(self, f"{attribute}.read")(values)
+    async def run_agent(self: Workflow, values: dict, acting: dict | None = None) -> dict | None:
+        given = await getattr(self, f"{attribute}.read")(values, acting)
         if given:
             # The body calls the agent between two steps, because a call inside a
             # ``@step`` does not wait for quota.
             agent_answer = await get_agent(self)(
                 step=workflow_step.name,
-                secrets=await get_box_secrets(holder, sign_ins, given),
+                secrets=await get_box_secrets(holder, get_held(given, acting)),
                 **given,
             )
             return await getattr(self, f"{attribute}.write")(given, agent_answer)
@@ -987,13 +1076,17 @@ def declare_step(
     if workflow_file:
         methods = {f"{attribute}.read": read_call, f"{attribute}.write": write_called_outputs}
         return methods, run_called, shape, try_called
-    if instruction or (step_file and step_file.prompt):
-        methods = {f"{attribute}.read": read, f"{attribute}.write": write_agent_answer}
-        return methods, run_agent, shape, try_agent
     if workflow_step.ask:
         return {f"{attribute}.read": read}, None, shape, None
-    methods = {attribute: answer_step, f"{attribute}.write": write_answers}
-    return methods, run_script, shape, try_script
+    if instruction or (step_file and step_file.prompt):
+        methods = {f"{attribute}.read": read, f"{attribute}.write": write_agent_answer}
+        run, try_answer = run_agent, try_agent
+    else:
+        methods = {attribute: answer_step, f"{attribute}.write": write_answers}
+        run, try_answer = run_script, try_script
+    if actor:
+        return methods | {f"{attribute}.actor": read_actor}, run_as_user(run), shape, try_answer
+    return methods, run, shape, try_answer
 
 
 async def get_pin(repo: str | None) -> dict | None:
@@ -1041,6 +1134,11 @@ async def check_step(
             f"The step '{name}' asks a person, and nobody answers it at a command line. "
             "Name a step with 'run', 'instruction' or 'uses'."
         )
+    if next(entry for entry in workflow.steps if entry.name == step_name).actor:
+        raise StepCheckError(
+            f"The step '{name}' acts as a user, and a check holds the sign-in of no other "
+            "person. Name a step with no 'actor'."
+        )
     async with step_session() as session:
         account = await Account.get_for_username(session, username)
     if not account:
@@ -1058,17 +1156,113 @@ async def check_step(
         druks.workflows.current_workflow.reset(token)
 
 
+async def find_user_sign_ins(
+    session: AsyncSession, run: Workflow, workflow_step: spec.WorkflowStep, *, username: str
+) -> dict:
+    """The sign-ins that the step ``workflow_step`` of ``run`` acts with as the user
+    ``username``: for each service of its ``access``, the one sign-in of that user on
+    which the user allows the app of the run. Druks takes no other sign-in. Give the
+    username as the account spells it, and the id of each sign-in by the slug of its
+    service as ``sign_ins``.
+
+    When the user allows the app on no sign-in to a service, give that service as
+    ``service`` and what the user must do as ``notice``, in place of ``sign_ins``.
+
+    ``FatalError`` when no user has the username, when the user cannot use the app, when
+    the user allows the app on more than one sign-in to a service, and when the user
+    revoked the sign-in that allows the app after the run started."""
+    failure = f"The step '{workflow_step.name}' of the workflow '{run.kind}' did not run"
+    app = registry.get_app(run.app)
+    try:
+        account = await actions.get_user(session, app, workflow_step.actor, username)
+    except HTTPException as error:
+        raise FatalError(f"{failure}: {error.detail}") from error
+    sign_ins = {}
+    owned = await VaultSecret.list_owned_by(session, account.id)
+    started_at = (await session.get(Run, run.workflow_id)).created_at
+    for slug in sorted({entry.partition(".")[0] for entry in workflow_step.access}):
+        service = getattr(app, slug).service
+        connections = [
+            Connection(service, row) for row in owned if row.audience == Audience.service(slug)
+        ]
+        # A revoked sign-in keeps its list of apps.
+        allowed = [connection for connection in connections if app.name in connection.row.apps]
+        live = [connection for connection in allowed if connection.row.is_live]
+        if len(live) > 1:
+            logins = " and ".join(sorted(str(connection) for connection in live))
+            raise FatalError(
+                f"{failure}. {account.username} allows the app '{app.name}' on more than one "
+                f"sign-in to {service.title}: {logins}. Allow the app on one of them in "
+                "Settings, then start the workflow again."
+            )
+        # A sign-in that was revoked before the run started is no sign-in, and the run
+        # waits for a new one.
+        if any(connection.row.revoked_at > started_at for connection in allowed if not live):
+            raise FatalError(
+                f"{failure}. The sign-in to {slug} of {account.username} is revoked. Connect "
+                "it again in Settings, then start the workflow again."
+            )
+        if not live:
+            if any(connection.row.is_live for connection in connections):
+                fix = (
+                    f"none of your sign-ins to {service.title} allows the app '{app.name}'. "
+                    "Allow the app on one of them in Settings."
+                )
+            else:
+                fix = (
+                    f"you have no sign-in to {service.title}. Connect one in Settings, and "
+                    f"allow the app '{app.name}' on it."
+                )
+            return {
+                "username": account.username,
+                "service": slug,
+                "notice": (
+                    f"The step '{workflow_step.name}' of the workflow '{run.kind}' acts as "
+                    f"you, and {fix} The run goes on when you allow the app."
+                ),
+            }
+        sign_ins[slug] = live[0].id
+    return {"username": account.username, "sign_ins": sign_ins}
+
+
+async def continue_waiting_runs(name: str, /, **published) -> None:
+    """Continue each run that waits at a step with an ``actor`` for the person of
+    ``oauth.apps_changed`` to let its app run on a sign-in to the service of the event,
+    when the sign-in now lists that app. The run then reads the sign-ins again, as when
+    the person answers its question with Continue."""
+    async with bound_session() as session:
+        account = await session.get(Account, published["account_id"])
+        runs = await session.scalars(
+            select(Run).where(
+                Run.state == RunState.PARKED.value,
+                Run.input_gate == AskReply.name,
+                Run.input_request["approver"].as_string() == account.username,
+                Run.input_request["sign_in"].as_string() == published["provider"],
+            )
+        )
+        for run in runs:
+            if run.workflow and run.app in published["apps"]:
+                await run.resume(action="continue", answered_by=account.username)
+
+
+async def announce_stop(run: Workflow, step_name: str, answered_by: str) -> None:
+    """Record on the feed of ``run`` that a person stopped it at the step ``step_name``.
+    ``answered_by`` is the username of that person, or empty."""
+    person = f" by {answered_by}" if answered_by else ""
+    await run.announce("run.stopped", summary=f"{step_name}: stopped{person}")
+
+
 async def get_box_secrets(
-    holder: spec.WorkflowStep | spec.Step, sign_ins: dict[str, str], given: dict
+    holder: spec.WorkflowStep | spec.Step, held: dict[str, str]
 ) -> tuple[ServiceField | SandboxSecret, ...]:
-    """What the box of a step gets from ``given``, what the step read: each name of the
-    ``secrets`` of ``holder``, and the sign-in to each service of its ``access``. A name
-    such as ``cloudflare.api_token`` is that field of the card of the service.
-    ``slack.access_token`` is the token of the app that the service installed.
-    ``sign_ins`` gives the service of each value that holds a sign-in: the box gets that
-    sign-in under the slug of the service, as chat gives a sign-in, with a token for the
-    scopes that ``access`` names. ``ServiceDisabledError`` when druks.toml turns the
-    service off, and ``ServiceNotConnectedError`` when the service has no installed app."""
+    """What the box of a step gets: each name of the ``secrets`` of ``holder``, and the
+    sign-in to each service of its ``access``. A name such as ``cloudflare.api_token`` is
+    that field of the card of the service. ``slack.access_token`` is the token of the app
+    that the service installed. ``held`` gives the id of the sign-in to each service, by
+    its slug: the box gets that sign-in under the slug of the service, as chat gives a
+    sign-in, with a token for the scopes that ``access`` names. ``ServiceDisabledError``
+    when druks.toml turns the service off, and ``ServiceNotConnectedError`` when the
+    service has no installed app."""
     secrets = []
     for name in holder.secrets:
         slug, _, field = name.partition(".")
@@ -1086,17 +1280,14 @@ async def get_box_secrets(
             secrets.append(
                 SandboxSecret(name=f"{slug}_{field}", secret_id=grant.id, host=service.host)
             )
-    for name, slug in sign_ins.items():
+    for slug, sign_in in held.items():
         service = registry.service_registry.get(slug)
         if not service:
             raise ServiceDisabledError(slug)
-        # A Step file and a workflow on a sign-in read no record, and their input holds
-        # the sign-in.
-        values = given["record"] or given["workflow"]
         secrets.append(
             SandboxSecret(
                 name=slug,
-                secret_id=values[name],
+                secret_id=sign_in,
                 resources=service.Authentication.get_client().get_scopes(
                     entry for entry in holder.access if entry.startswith(f"{slug}.")
                 ),
@@ -1527,7 +1718,8 @@ async def save_row(
     ``name`` with the values ``published``, and list what the row starts, each start as
     ``start_listed`` takes it. Each field named like a field of the event takes its
     value, read as the type of the field, when the delivery has it, also when it is
-    empty. A ``many`` field that lists a record takes nothing. A row with the key of the
+    empty. A ``many`` field that lists a record and a ``user`` field take nothing. A row
+    with the key of the
     event takes the values that differ. Else Druks adds the row, and two deliveries with
     one new key make one row: the second one updates it.
 
@@ -1546,6 +1738,7 @@ async def save_row(
         for field in record.fields
         if field.name in registry.event_registry[name].model_fields
         and not (field.many and field.type in records)
+        and field.type != "user"
     ]
     # No JSON value is Ellipsis, so it marks a name that the delivery lacks.
     given = {
@@ -1859,12 +2052,14 @@ async def save_rows(
     key, ``rows`` replace the rows of the owner row, unless they hold the same values in
     the same order. A row that lists rows itself saves them by the same rule, and a null
     there changes no row. A kept row counts as updated when one of its values differs,
-    or when a row that it lists changes. A link gives the key of a row. Druks sets the
+    or when a row that it lists changes. A link gives the key of a row, and a ``user``
+    field gives a username. Druks sets the
     timers of each row that it adds or updates, as ``actions.set_timers`` says. A key
     twice in ``rows``, and a row that the record refuses, fail the run, and the reason
     starts with ``failure``."""
     listed = records[field.type]
     table = getattr(module, listed.name).__table__
+    app = registry.get_app_by_module(module.__name__)
     owner_link = table.c[f"_{models.snake_name(owner.name)}_id"]
     key = next((each.name for each in listed.fields if each.key), None)
     links = [each for each in listed.fields if each.type in records and not each.many]
@@ -1891,6 +2086,7 @@ async def save_rows(
         new_rows = [
             {name: value for name, value in row.items() if name in table.c}
             | await actions.get_link_columns(session, module, table, links, records, row)
+            | await actions.get_user_columns(session, app, listed, row)
             # A link to the record of the owner writes this column too, and the row
             # belongs to the row that lists it.
             | {owner_link.name: owner_id}
@@ -1966,9 +2162,14 @@ async def read_record(
 ) -> dict:
     """The fields of the row of ``record`` with the id ``row_id``, by name. A link holds
     the fields of the linked row, and a ``many`` field that lists a record holds its
-    rows. A link inside a linked or listed row holds the id of its row."""
+    rows. A link inside a linked or listed row holds the id of its row. A ``user`` field
+    holds the username, as ``actions.select_rows`` gives it."""
     table = getattr(module, record.name).__table__
-    row = (await session.execute(select(table).where(table.c.id == row_id))).mappings().one()
+    row = (
+        (await session.execute(actions.select_rows(record, table).where(table.c.id == row_id)))
+        .mappings()
+        .one()
+    )
     values = get_fields(record, row)
     for field in record.fields:
         if field.type in records:
@@ -1976,14 +2177,18 @@ async def read_record(
             if field.many:
                 owner_link = linked.c[f"_{models.snake_name(record.name)}_id"]
                 rows = await session.execute(
-                    select(linked).where(owner_link == row_id).order_by(linked.c.id)
+                    actions.select_rows(records[field.type], linked)
+                    .where(owner_link == row_id)
+                    .order_by(linked.c.id)
                 )
                 values[field.name] = [
                     get_fields(records[field.type], listed) for listed in rows.mappings()
                 ]
             elif values[field.name]:
                 linked_row = await session.execute(
-                    select(linked).where(linked.c.id == values[field.name])
+                    actions.select_rows(records[field.type], linked).where(
+                        linked.c.id == values[field.name]
+                    )
                 )
                 values[field.name] = get_fields(records[field.type], linked_row.mappings().one())
     return values

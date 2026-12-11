@@ -2709,7 +2709,18 @@ value is a list, or `None` when the provider did not report scopes.
 A connection can be the subject of a workflow: `subject = Connection`, from
 `druks.services`. A run on it belongs to the account that signed in, and only
 that account sees it. `row.apps` names the apps that the person lets run on the
-sign-in, which they choose in Settings.
+sign-in, which they choose in Settings. Settings offers an app there when it has
+such a workflow, or when it declares the service with `is_allowed_by_person`:
+
+```python
+class NightWatch(App):
+    name = "night_watch"
+    acme = Acme.with_scopes("posts.write", is_allowed_by_person=True)
+```
+
+Declare it when your app takes the sign-in of a person who did not start the
+run. Druks only lists the app. Your code reads `row.apps` and uses no sign-in
+that does not name the app.
 
 The handle serves live connections only. `get` and `list_for_account` return no
 revoked connection. Its platform row survives with its owner and identity.
@@ -2746,6 +2757,10 @@ The platform publishes `oauth.disconnected` after a user revokes a connection.
 A replacement of the service's client credentials also publishes this signal.
 So does a token refresh that the provider answers with `invalid_grant`. Druks
 then revokes that connection, because the provider no longer accepts the grant.
+
+The platform publishes `oauth.apps_changed` after a person changes the apps
+that run on a sign-in of theirs in Settings. `apps` holds the names of the apps
+that the sign-in lists now, with `provider`, `connection_id` and `account_id`.
 
 When
 the operator disconnects the service in Settings, Druks publishes the signal

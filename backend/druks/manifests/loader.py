@@ -75,7 +75,8 @@ def declare_app(
     tables and its workflows. ``step_files`` and ``workflow_files`` hold the Step files
     and the Workflow files of the installation by name, which a ``uses`` step can name.
     ``watcher_files`` holds the Watcher files of the installation. The app asks for the
-    scopes that ``list_scopes`` gives, at each service that types a field or an input.
+    scopes that ``list_scopes`` gives, at each service that types a field or an input, or
+    that a step with an ``actor`` names in its ``access``.
     The package of the app is the package that ``python`` names, and
     ``App.discover()`` loads its modules. The class keeps the file as ``manifest``. Its
     home page is ``pages.get_home_page``, unless the package declares a page at ``/``, and
@@ -91,13 +92,21 @@ def declare_app(
             ModuleSpec(package, None, is_package=True)
         )
     described = manifest.model_dump(include={"name", "icon", "description"}, exclude_none=True)
+    user_sign_ins = {
+        service for workflow in manifest.workflows for service in spec.list_user_sign_ins(workflow)
+    }
     typed = [
         *(field.type for record in manifest.records for field in record.fields),
         *(entry.type for workflow in manifest.workflows for entry in workflow.inputs),
+        *user_sign_ins,
     ]
     asked = list_scopes(manifest, step_files, watcher_files)
     scoped = {
-        service.slug: service.with_scopes(*sorted(asked[service.slug]))
+        service.slug: service.with_scopes(
+            *sorted(asked[service.slug]),
+            # The user of a step with an ``actor`` chooses the app on a sign-in.
+            is_allowed_by_person=service.slug in user_sign_ins,
+        )
         for service in registry.service_registry.declared()
         if service.slug in typed
     }
@@ -301,6 +310,9 @@ def declare_records(app: type[App], manifest: spec.App) -> None:
             elif field.type in services:
                 # A row with a sign-in goes when its sign-in goes.
                 column_type = [ForeignKey("vault.id", ondelete="CASCADE")]
+            elif field.type == "user":
+                # The column holds the id of the account, as each table of Druks does.
+                column_type = [ForeignKey("accounts.id", ondelete="RESTRICT")]
             elif field.type == "number":
                 column_type = [Number]
             annotations[attribute] = (
@@ -456,7 +468,9 @@ def declare_workflow(
     ``onSchedule`` is the ``every`` of the class. The tick of a workflow with a record
     runs its ``dispatch``, which ``steps.declare_steps`` gives, and the tick of a
     workflow with no record is the run.
-    ``steps.start_on_event`` receives each event that ``onEvent`` names."""
+    ``steps.start_on_event`` receives each event that ``onEvent`` names, and
+    ``steps.continue_waiting_runs`` receives ``oauth.apps_changed`` for a workflow that
+    has a step with an ``actor``."""
     fields = records[workflow.record].fields if workflow.record else []
     field_names = {field.name for field in fields}
     inputs = {}
@@ -504,3 +518,5 @@ def declare_workflow(
     )
     for name in workflow.runs.on_event:
         signal(name).connect(steps.start_on_event)
+    if spec.list_user_sign_ins(workflow):
+        signal("oauth.apps_changed").connect(steps.continue_waiting_runs)

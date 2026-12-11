@@ -1,8 +1,8 @@
 # A length or a count that Postgres and Python both hold.
 LARGEST_LIMIT = 2**31 - 1
-TYPES = ("text", "markdown", "number", "boolean", "time", "slug", "repository")
+TYPES = ("text", "markdown", "number", "boolean", "time", "slug", "repository", "user")
 # The types whose value is no text, so no choice can be one of their values.
-TYPES_WITH_NO_TEXT = ("number", "boolean", "time")
+TYPES_WITH_NO_TEXT = ("number", "boolean", "time", "user")
 # What Druks gives each run under ``workflow``, beside its inputs and its outputs.
 FACTS = {"started_at", "since"}
 # A type can name a record, so the two names have one pattern.
@@ -39,6 +39,8 @@ TYPED = {"number", "boolean", "time"}
 # app, reaches the limit.
 MAX_HOPS = 10
 TIMER_WORKFLOW = "druks.manifest_timer"
+# Where a person connects a sign-in and allows an app on it.
+SIGN_INS_URL = "/settings/connections?tab=services"
 # How long the script of a watcher runs before Druks stops it, in seconds.
 TIME_LIMIT = 60
 # How much a script can print on stdout, in bytes.
