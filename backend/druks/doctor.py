@@ -14,6 +14,8 @@ from types import ModuleType
 from urllib.parse import urlparse
 
 import httpx
+from alembic.migration import MigrationContext
+from alembic.script import ScriptDirectory
 from dbos._dbos import _get_or_create_dbos_registry
 from drukbox_sdk import SandboxAPI, Secret
 from sqlalchemy import select, text
@@ -23,7 +25,12 @@ from .accounts.models import Account
 from .apps.loader import load_installed_apps
 from .chat.bridge import Bridge
 from .chat.channels.base import Channel
-from .database import create_async_engine_from_url, create_engine_from_url, session_scope
+from .database import (
+    create_async_engine_from_url,
+    create_engine_from_url,
+    list_migration_histories,
+    session_scope,
+)
 from .harnesses.providers import get_providers
 from .harnesses.registry import get_harnesses
 from .mcp.constants import BEARER_HEADER, BEARER_PREFIX
@@ -314,6 +321,63 @@ def check_database(settings: Settings) -> CheckResult:
             detail=f"connecting to Postgres failed (is it up + migrated?): {error}",
         )
     return CheckResult(name="database", ok=True, detail="reachable")
+
+
+async def check_migrations(settings: Settings) -> list[CheckResult]:
+    """One result per migration history that ``druks init-db`` upgrades."""
+    try:
+        histories = list_migration_histories(settings.database_url.get_secret_value())
+        async with _check_engine(settings) as engine, session_scope(engine) as session:
+            revisions = await (await session.connection()).run_sync(
+                lambda sync_connection: {
+                    version_table: MigrationContext.configure(
+                        sync_connection, opts={"version_table": version_table}
+                    ).get_current_heads()
+                    for _, version_table, _ in histories
+                }
+            )
+        results = []
+        for app_name, version_table, config in histories:
+            name = f"{app_name}:migrations" if app_name else "migrations"
+            scripts = ScriptDirectory.from_config(config)
+            heads = scripts.get_heads()
+            current_revisions = revisions[version_table]
+            unknown_revisions = set(current_revisions) - {
+                script.revision for script in scripts.walk_revisions()
+            }
+            if not heads and not current_revisions:
+                result = CheckResult(
+                    name, ok=True, detail=f"no revisions in {version_table} yet; nothing to run"
+                )
+            elif not current_revisions:
+                result = CheckResult(
+                    name,
+                    ok=False,
+                    detail=f"no revision in {version_table}; the migrations never ran — "
+                    "run `druks init-db`.",
+                )
+            elif set(current_revisions) == set(heads):
+                result = CheckResult(name, ok=True, detail=f"at head {', '.join(heads)}")
+            elif unknown_revisions:
+                result = CheckResult(
+                    name,
+                    ok=True,
+                    detail=f"at {', '.join(sorted(unknown_revisions))}, which this build does "
+                    f"not know; its head is {', '.join(heads)}",
+                )
+            else:
+                result = CheckResult(
+                    name,
+                    ok=False,
+                    detail=f"at {', '.join(current_revisions)}, behind head {', '.join(heads)} — "
+                    "run `druks init-db`.",
+                )
+            results.append(result)
+        return results
+    except Exception as error:  # noqa: BLE001 — a read failure is one fail, not a doctor crash
+        return [
+            CheckResult(name="migrations", ok=False, detail=f"cannot read the migrations: {error}")
+        ]
 
 
 async def check_drukbox(settings: Settings) -> CheckResult:
@@ -611,8 +675,11 @@ async def check_apps(settings: Settings) -> list[CheckResult]:
 
 async def check_skills(settings: Settings) -> CheckResult:
     """Each instruction that lists a skill that no admin added."""
-    async with _check_engine(settings) as engine, session_scope(engine) as session:
-        added = await Skill.installed_names(session)
+    try:
+        async with _check_engine(settings) as engine, session_scope(engine) as session:
+            added = await Skill.installed_names(session)
+    except Exception as error:  # noqa: BLE001 — a DB-read failure is a fail, not a crash
+        return CheckResult(name="skills", ok=False, detail=f"cannot read the skills: {error}")
     absent = []
     for instruction in iter_instructions():
         if missing := sorted(set(instruction.skills or ()) - added):
@@ -655,6 +722,7 @@ CHECKS = (
     check_provider_credentials,
     check_data_dir,
     check_database,
+    check_migrations,
     check_redis,
     check_drukbox,
     check_capability_modules,
