@@ -391,13 +391,16 @@ class Sandbox(BaseModel):
         memory_gb: int | None = None,
         choice: str = "",
     ) -> Machine:
-        """The machine of the box: ``agent``, ``chat`` or ``<app>.rig``. A ``provider`` that
-        the box's sandbox names wins, because the box's template comes from it. Then the
-        first layer that answers wins: the box's pin, then the operator's ``choice``, then
-        for a rig the first machine that fits its ``cpu`` and ``memory_gb``, then the
-        default machine. A ``choice`` that names no machine does not answer. With no
-        machines, the box gets no provider and its own size. Raises ``NoMachineFitsError``
-        for a size that no machine fits."""
+        """The machine of the box: ``agent``, ``chat`` or ``<app>.rig``. The first layer
+        that answers wins: the box's pin, then a ``provider`` that the box's sandbox names,
+        then the operator's ``choice``, then for a rig the first machine that fits its
+        ``cpu`` and ``memory_gb``, then the default machine. A ``choice`` that names no
+        machine does not answer. With no machines, the box gets no provider and its own
+        size. Raises ``NoMachineFitsError`` for a size that no machine fits."""
+        # The pin comes first, so that an app's sandbox cannot leave the machine that the
+        # installation sets for the box.
+        if pin := self.pins.get(box):
+            return self.machines[pin]
         if provider or not self.machines:
             return Machine(provider=provider or "", cpu=cpu, memory_gb=memory_gb)
         name = self.get_machine_name(box, cpu=cpu, memory_gb=memory_gb, choice=choice)
