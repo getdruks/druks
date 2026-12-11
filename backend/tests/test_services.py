@@ -1277,7 +1277,9 @@ async def test_a_paste_with_the_same_client_keeps_its_connections(tmp_path, acme
     assert (kept.id, kept.revoked_at) == (row.id, None)
 
 
-async def test_a_person_sets_the_apps_that_run_on_a_sign_in_of_theirs(tmp_path, acme, druks_db):
+async def test_a_person_sets_the_apps_that_run_on_a_sign_in_of_theirs(
+    tmp_path, acme, druks_db, oauth_events
+):
     me = await Account.get_or_create(druks_db, "op@example.com")
     other = await Account.get_or_create(druks_db, "other@example.com")
     with TestClient(configure_app_for_test(settings=make_settings(tmp_path))) as client:
@@ -1308,6 +1310,18 @@ async def test_a_person_sets_the_apps_that_run_on_a_sign_in_of_theirs(tmp_path, 
         assert "Name one of these apps: night_watch." in refused.json()["detail"]
         body = {"apps": ["night_watch"]}
         assert client.put(f"/api/oauth/connections/{theirs.id}/apps", json=body).status_code == 404
+    # Only a change of the list publishes it.
+    assert oauth_events == [
+        (
+            "oauth.apps_changed",
+            {
+                "provider": "acme",
+                "connection_id": mine.id,
+                "account_id": me.id,
+                "apps": ["night_watch"],
+            },
+        )
+    ]
 
 
 async def test_list_serves_the_connections_beside_the_declared_union(tmp_path, acme, druks_db):

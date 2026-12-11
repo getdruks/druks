@@ -331,7 +331,20 @@ starts:
   names. Connect it again in Settings, so that the consent screen asks for
   it.
 
-See [The sign-in in a box](manifest-files.md#the-sign-in-in-a-box).
+A step with `actor` takes the sign-in of the user that it acts as, and its
+messages name that user in place of the row:
+
+- "… allows the app '…' on more than one sign-in to …" The user clears the
+  checkbox of the app on each sign-in but one, in Settings under Services.
+- "… allows the app '…' no more. …" The user cleared the checkbox of the app
+  while the run waited. The user ticks it again.
+- "… who cannot use the app '…'. …" An admin adds the account to a team that
+  lists the app, or a person gives the row another user.
+- "… and no user of Druks has it. …" The username that a step or a start gave
+  names no account. Give the username of a user who can use the app.
+
+See [The sign-in in a box](manifest-files.md#the-sign-in-in-a-box) and
+[A step that acts as a user](manifest-files.md#a-step-that-acts-as-a-user).
 
 ### A watcher is not on the Schedules page
 

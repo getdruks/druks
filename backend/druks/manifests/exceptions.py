@@ -30,3 +30,12 @@ class StartRefusedError(DruksError):
 class StepCheckError(DruksError):
     """``druks check manifest --step`` did not run the step, because the step, the sample,
     or the person to run it as is wrong. The message says why."""
+
+
+class StepStoppedError(DruksError):
+    """A person chose Stop at a step that waited for them, so the run ends at that step.
+    ``answered_by`` is the username of that person, or empty."""
+
+    def __init__(self, answered_by: str) -> None:
+        super().__init__(f"Stopped by {answered_by or 'a person'}.")
+        self.answered_by = answered_by

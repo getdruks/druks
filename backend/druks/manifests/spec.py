@@ -195,6 +195,17 @@ class Entry(Part):
         return self
 
     @model_validator(mode="after")
+    def refuse_many_users(self) -> "Entry":
+        if self.many and self.type == "user":
+            raise PydanticCustomError(
+                "many_users",
+                "'{name}' has the type 'user' and 'many'. A value of the type 'user' holds "
+                "one user of Druks. Remove 'many'.",
+                {"name": self.name},
+            )
+        return self
+
+    @model_validator(mode="after")
     def refuse_a_limit_that_nothing_reads(self) -> "Entry":
         is_number = self.type == "number"
         holds_text = bool(self.type) and self.type not in constants.TYPES_WITH_NO_TEXT
@@ -262,6 +273,18 @@ class Field(Entry):
             )
         return self
 
+    @model_validator(mode="after")
+    def refuse_a_user_as_key(self) -> "Field":
+        if self.key and self.type == "user":
+            raise PydanticCustomError(
+                "key_with_user",
+                "The field '{name}' has 'key' and the type 'user'. A row belongs to each "
+                "person who can use the app, and no user names it. Remove 'key', and give "
+                "the record a key of another type.",
+                {"name": self.name},
+            )
+        return self
+
     @field_validator("name")
     @classmethod
     def refuse_a_name_that_druks_keeps(cls, name: str) -> str:
@@ -308,6 +331,12 @@ class Record(Part):
                 "A record cannot take the name '{name}'. It is a type of a field. Give "
                 "the record another name.",
                 {"name": name},
+            )
+        if name == "User":
+            raise PydanticCustomError(
+                "reserved_name",
+                "A record cannot take the name 'User'. Druks keeps the name for a user of "
+                "Druks, the type 'user'. Give the record another name.",
             )
         return name
 
@@ -404,6 +433,9 @@ class WorkflowStep(Part):
     # Each service whose sign-in the box gets, with a dot and a name of what its token
     # can do when the service gives such names: ``gmail.read``, or ``github``.
     access: list[str] = []
+    # The field of the record, or the input, that holds the user whose sign-in to each
+    # service of ``access`` the box gets.
+    actor: str | None = None
     secrets: list[str] = []
     needs: list[str] = []
     outputs: Outputs = []
@@ -460,6 +492,26 @@ class WorkflowStep(Part):
                 "access_without_box",
                 "The step has 'access' and no box of its own. Only a step with 'run' or "
                 "'instruction' takes 'access'. Remove 'access'.",
+            )
+        if self.actor and self.ask:
+            raise PydanticCustomError(
+                "actor_with_ask",
+                "The step has 'actor' and 'ask'. An 'ask' step has no box, so it holds the "
+                "sign-in of no user. Remove 'actor'.",
+            )
+        if self.actor and self.uses:
+            raise PydanticCustomError(
+                "actor_with_uses",
+                "The step has 'actor' and 'uses'. The file that 'uses' names runs in a box "
+                "of its own, and only a step with 'run' or 'instruction' acts as a user. "
+                "Remove 'actor', or write the step with 'run' or 'instruction'.",
+            )
+        if self.actor and not self.access:
+            raise PydanticCustomError(
+                "actor_without_access",
+                "The step has 'actor' and no 'access'. A step acts as a user with the "
+                "sign-in of that user to each service of 'access'. Add 'access', or remove "
+                "'actor'.",
             )
         return self
 
@@ -525,6 +577,15 @@ class WorkflowPart(Part):
                     "to show the question on. Add 'record', or remove 'ask'.",
                     {"step": step.name},
                 )
+            # The run waits for a user who has not allowed the app on a sign-in yet.
+            if step.actor and not self.record:
+                raise PydanticCustomError(
+                    "actor_without_record",
+                    "The step '{step}' acts as a user, and the workflow has no 'record' "
+                    "to show its question to that user on. Add 'record', or remove "
+                    "'actor'.",
+                    {"step": step.name},
+                )
         return self
 
 
@@ -574,6 +635,14 @@ def holds_a_sign_in(record: "Record", records: dict[str, "Record"]) -> bool:
     return any(
         field.key and field.type and field.type not in constants.TYPES and field.type not in records
         for field in record.fields
+    )
+
+
+def list_user_sign_ins(workflow: "WorkflowPart") -> frozenset[str]:
+    """The services whose sign-in a step of ``workflow`` takes from the user that its
+    ``actor`` names: each service of the ``access`` of such a step."""
+    return frozenset(
+        entry.partition(".")[0] for step in workflow.steps if step.actor for entry in step.access
     )
 
 
@@ -722,6 +791,14 @@ class Workflow(WorkflowPart, Manifest):
                     "to show the question on. Remove 'ask'. Give the App file that owns "
                     "the record a workflow on the record with the 'ask' step, and name "
                     "this file in a 'uses' step of it.",
+                    {"step": step.name},
+                )
+            if step.actor:
+                raise PydanticCustomError(
+                    "actor_without_app",
+                    "The step '{step}' acts as a user, and a Workflow file belongs to no "
+                    "app that the user can allow on a sign-in. Remove 'actor'. Give an App "
+                    "file a workflow on a record with this step.",
                     {"step": step.name},
                 )
         return steps

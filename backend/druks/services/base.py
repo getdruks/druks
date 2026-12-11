@@ -147,11 +147,19 @@ class ScopedService:
     """A service seen through one app's declared scopes
     (``gmail = Gmail.with_scopes("gmail.readonly")``). The declaration
     feeds the consent union; the handle reads the connections that grant
-    it."""
+    it. ``is_allowed_by_person`` says that the app takes a sign-in of a person only
+    when that person lets the app run on it."""
 
-    def __init__(self, service: "type[Service]", scopes: tuple[str, ...]) -> None:
+    def __init__(
+        self,
+        service: "type[Service]",
+        scopes: tuple[str, ...],
+        *,
+        is_allowed_by_person: bool = False,
+    ) -> None:
         self.service = service
         self.scopes = scopes
+        self.is_allowed_by_person = is_allowed_by_person
 
     def __set_name__(self, owner: type, name: str) -> None:
         self.owner = owner
@@ -479,11 +487,12 @@ class Service:
         )
 
     @classmethod
-    def with_scopes(cls, *scopes: str) -> ScopedService:
+    def with_scopes(cls, *scopes: str, is_allowed_by_person: bool = False) -> ScopedService:
         """Declare this app's use of the service and the scopes its
-        calls need."""
+        calls need. With ``is_allowed_by_person``, each person chooses in Settings
+        whether the app runs on a sign-in of theirs, as ``list_sign_in_apps`` says."""
         if cls.Authentication.has_sign_in():
-            return ScopedService(cls, scopes)
+            return ScopedService(cls, scopes, is_allowed_by_person=is_allowed_by_person)
         raise TypeError(f"{cls.__name__} offers no sign-in")
 
     @classmethod
@@ -507,12 +516,14 @@ class Service:
 
     @classmethod
     def list_sign_in_apps(cls) -> list[str]:
-        """The names of the apps that declare the service and have a workflow that runs
-        on a sign-in. A person lets each one run on a sign-in of theirs."""
+        """The names of the apps that a person lets run on a sign-in of theirs: each app
+        that declares the service with ``is_allowed_by_person``, or that has a workflow
+        that runs on a sign-in."""
         return sorted(
             declaration.owner.name
             for declaration in cls.declarations()
-            if any(workflow.subject is Connection for workflow in declaration.owner.workflows.all())
+            if declaration.is_allowed_by_person
+            or any(workflow.subject is Connection for workflow in declaration.owner.workflows.all())
         )
 
     @classmethod

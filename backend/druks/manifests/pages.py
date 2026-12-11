@@ -11,6 +11,7 @@ from sqlalchemy import func, inspect, select
 
 from druks import models, registry, ui
 from druks.accounts.context import current_account_id
+from druks.accounts.models import Account
 from druks.api.schemas import WorkflowFiles
 from druks.apps import App
 from druks.apps.schemas import Operation
@@ -184,7 +185,8 @@ async def get_add_blocks(
 async def get_form_field(module, entry: BodyEntry, records: dict, services: dict) -> ui.Field:
     """The field of a form for ``entry``, a value of the body of an add, an edit or a
     start, which starts with the ``default`` of the entry. A link to a row is a select of
-    the keys of the rows of its record, a sign-in is a select of the sign-ins of the
+    the keys of the rows of its record, a user is a select of the usernames of
+    ``actions.list_users``, a sign-in is a select of the sign-ins of the
     caller, as ``get_sign_in_field`` says, a list holds one value on each line, and a
     value with ``fields`` is a table of rows, as ``get_rows_field`` says. ``services``
     gives each declared service by its slug."""
@@ -200,6 +202,12 @@ async def get_form_field(module, entry: BodyEntry, records: dict, services: dict
         return await get_rows_field(module, entry, records, services, shared)
     if declaration.type in services:
         return await get_sign_in_field(services[declaration.type], shared, default or "")
+    if declaration.type == "user":
+        # The Workflows page has no module, because a Workflow file has no app.
+        app = registry.get_app_by_module(module.__name__) if module else None
+        users = await actions.list_users(db_session(), app)
+        options = [ui.Option(user.username, value=user.username) for user in users]
+        return ui.SelectField(**shared, options=options, value=default or "")
     if declaration.many:
         values = "\n".join(str(each) for each in default or [])
         return ui.TextAreaField(**shared, is_list=True, value=values)
@@ -338,15 +346,23 @@ async def get_table(
 async def get_lookups(
     module, record: spec.Record, records: dict, subjects: set, columns: list[str], rows: list
 ) -> dict[str, dict]:
-    """For each column of ``rows`` that is typed with a record, what each of its cells
-    shows, by the id of a row. A link holds the id of the linked row, so its cells show
-    the key of that row, and the subject type of the row when a workflow works on its
-    record. A ``many`` field holds no column, so its cells show the number of rows that
-    name the row in the column ``_<record>_id``."""
+    """For each column of ``rows`` that is typed with a record or with ``user``, what
+    each of its cells shows, by the id of a row or of an account. A link holds the id of
+    the linked row, so its cells show the key of that row, and the subject type of the
+    row when a workflow works on its record. A ``many`` field holds no column, so its
+    cells show the number of rows that name the row in the column ``_<record>_id``. A
+    ``user`` field holds the id of an account, so its cells show the username."""
     lookups = {}
     session = db_session()
     model = getattr(module, record.name)
     for field in record.fields:
+        if field.name in columns and field.type == "user":
+            ids = [read_value(model, field.name, row) for row in rows]
+            usernames = await session.execute(
+                select(Account.id, Account.username).where(Account.id.in_(ids))
+            )
+            lookups[field.name] = dict(usernames.all())
+            continue
         if field.name not in columns or field.type not in records:
             continue
         listed = getattr(module, field.type)
@@ -409,6 +425,8 @@ def get_cells(
             cells.append(ui.NumberValue(lookups[name].get(row.id, 0)))
         elif field.type in records:
             cells.append(get_link_cell(lookups[name], read_value(model, name, row)))
+        elif field.type == "user":
+            cells.append(ui.TextValue(lookups[name].get(read_value(model, name, row), "")))
         else:
             cells.append(get_value_cell(field, read_value(model, name, row)))
     return cells
@@ -584,8 +602,9 @@ async def get_runs_table(app: type[App], manifest: spec.App, model, row) -> ui.T
 async def get_edit_blocks(module, record: spec.Record, records: dict, lookups: dict, row) -> list:
     """The form that edits ``row``, with a field for each value of the body of the edit
     that starts with the value of the row, as ``get_form_field`` says. A link starts
-    with the key of the linked row, found in ``lookups`` by its id, and a sign-in with
-    the name of the row. A record with no ``editable`` field has no edit."""
+    with the key of the linked row and a user with the username, found in ``lookups`` by
+    their ids, and a sign-in with the name of the row. A record with no ``editable``
+    field has no edit."""
     entries = actions.list_edit_entries(record, records)
     if not entries:
         return []
@@ -599,6 +618,8 @@ async def get_edit_blocks(module, record: spec.Record, records: dict, lookups: d
             value = row.key
         elif entry.declaration.type in records:
             value = lookups[entry.name][value][0] if value in lookups[entry.name] else ""
+        elif entry.declaration.type == "user":
+            value = lookups[entry.name].get(value, "")
         starting = dataclasses.replace(entry, default=pydantic_core.to_jsonable_python(value))
         fields.append(await get_form_field(module, starting, records, services))
     label = spec.make_label(record.name)

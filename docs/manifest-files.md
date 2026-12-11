@@ -49,9 +49,12 @@ First the check decides what one file can decide by itself:
 - The check converts no value. It refuses `key: "yes"`, because `key` takes
   `true` or `false`.
 - A type is `text`, `markdown`, `number`, `boolean`, `time`, `slug`,
-  `repository` or a name. A field of a record has a `type` or `choices`. A
-  field with `choices` and no `type` holds text. Each choice is a text, so a
-  `number`, a `boolean` and a `time` have no `choices`.
+  `repository`, `user` or a name. A field of a record has a `type` or
+  `choices`. A field with `choices` and no `type` holds text. Each choice is a
+  text, so a `number`, a `boolean`, a `time` and a `user` have no `choices`.
+- A `user` holds one user of Druks, so it has no `many`, and it is not the
+  `key` of a record. See
+  [A step that acts as a user](#a-step-that-acts-as-a-user).
 - No field of a record is named `id`, `key`, `status`, `created_at` or
   `updated_at`, because Druks keeps these names for its own values of a
   record. No field is named `started_at`, `since` or `answers`, because Druks
@@ -72,7 +75,7 @@ First the check decides what one file can decide by itself:
   [The home page of an App file](#the-home-page-of-an-app-file).
 - The `name` of a record is letters, digits and underscores, and it starts
   with a letter, such as `PeerRepo`. A record does not take the name of a
-  type, such as `text`.
+  type, such as `text`, or the name `User`.
 - `maxLength` is 1 or more, and `maxItems` is 0 or more. Neither is above
   2,147,483,647. `minimum` and `maximum` are numbers, and never `.nan` or
   `.inf`.
@@ -91,6 +94,9 @@ First the check decides what one file can decide by itself:
   refuses one in a workflow of an App file with no `record`. Give the App file
   that owns the record a workflow with that start or that step, and name the
   Workflow file in a `uses` step of it.
+- A step with `actor` has `access`, and `run` or `instruction`. An `ask` step,
+  a `uses` step and a Step file have no `actor`. The workflow has a `record`,
+  so a Workflow file has no step with `actor`.
 - The `name` of a Step, Workflow or Watcher file is at least three lowercase
   words with hyphens between them, such as `wrangler-deploy-repo`. The `name`
   of a Service file is a slug, such as `resend`. The `name` of an App file is
@@ -170,6 +176,10 @@ services of the apps that the installation enables and the Service files.
   earlier step, `started_at` or `since`. `needs` on a workflow names no
   output. A name can go through a field that is typed with a record:
   `product.profile`.
+- `actor` names a field of the record or an input of the workflow, of the
+  type `user`. The check refuses `actor` in a workflow on a record whose rows
+  hold a sign-in, because a run on such a row acts as the person who signed
+  in.
 - Each value that `ask` names is a text, a markdown, rows, or a `many` text.
   The check refuses each other type, `started_at` and `since`, and a name
   through a `many` field.
@@ -419,6 +429,7 @@ filled. A skipped step prints the needs that skipped it.
   person, prints the reason of a run, and the command exits non-zero.
 
 Druks refuses an `ask` step, because nobody answers it at a command line, a
+step with `actor`, because the command holds the sign-in of no other person, a
 `uses` step on a Workflow file, because the command starts no workflow, and
 a name that is no step of the files, with the steps that are there. A Step
 file runs only through the `uses` step of a workflow: give both files and name
@@ -514,6 +525,7 @@ answers with one value for each output of the instruction that has no
 | `number` | A number from `minimum` to `maximum`. |
 | `boolean` | True or false. |
 | `time` | A time. A time with no offset is UTC. |
+| `user` | Text: the username of one user who can use the app. |
 | `choices` | One of the choices. |
 | A record | Text: the key of one row. |
 | `many` with a plain type | A list of at most `maxItems` values. |
@@ -845,7 +857,8 @@ A step with a script, or with only `value` outputs, is two checkpoints of the
 run: `<kind>.step.<name>` holds what the script printed, and
 `<kind>.step.<name>.write` holds what the step wrote. An `ask` step is
 the checkpoint `<kind>.step.<name>.read`, and the workflow then waits on the gate
-`ask`. An `instruction`
+`ask`. A step with `actor` starts with one more checkpoint,
+`<kind>.step.<name>.actor`, which holds the sign-ins that the step acts with. An `instruction`
 step, and a `uses` step on a Step file with a `prompt`, is three:
 `<kind>.step.<name>.read` holds what the step read and whether
 its `needs` skipped it, `<kind>.step.<name>` holds the answer of the agent, and
@@ -873,6 +886,7 @@ table of the class, such as `insert(Peer.__table__).values(repo=...)`:
 | `number` | A number. 12 stays 12, and 1.5 stays 1.5. |
 | `boolean` | True or false. |
 | `time` | A time in UTC. |
+| `user` | The id of one account, which links the account. An action and a step read and write the username. |
 | A record | The id of one row of that record. |
 | A service | The id of one sign-in to that service, which links the sign-in. See [A row that holds a sign-in](#a-row-that-holds-a-sign-in). |
 | `many` with a plain type | One JSON column that holds the list. A list of times holds each time as its text in UTC, and Python reads each one back as a time. |
@@ -1175,6 +1189,7 @@ name and the id of the row, such as "peer 3". Each cell shows its field:
 | `number` | The number. |
 | `boolean` | "Yes" or "No". |
 | `time` | The time. |
+| `user` | The username. |
 | The key | The key, which opens [the page of the row](#the-page-of-a-row). |
 | A record | The key of the linked row. It opens the page of that row when a workflow works on its record. |
 | `many` with a record | The number of rows that the field lists. |
@@ -1203,6 +1218,7 @@ field of its type:
 | `boolean` | A checkbox. |
 | `time` | A date and a time, in the time zone of the person. |
 | `choices` | A select of the choices. |
+| `user` | A select of the usernames of the users who can use the app. |
 | A record | A select of the keys of the rows of that record. |
 | `many` with a plain type or `choices` | A text box with one value on each line. |
 | A service | A select of your own sign-ins to the service. |
@@ -1469,6 +1485,112 @@ with only the access that the step needs. The secrets list of a run (`GET
 value, and only the owner of the row reads it. Druks does not remove a token
 from the output of a script, so a script must not print the request headers
 that a service sends back.
+
+### A step that acts as a user
+
+A workflow is team work: each person who can use the app sees its rows and its
+runs. One step of it can act as one user of Druks, with the sign-in of that
+user. A field of the type `user` names the user, and the `actor` of the step
+names the field:
+
+```yaml
+apiVersion: druks/v1
+kind: App
+name: lead_desk
+instructions:
+  - name: draft_reply
+    prompt: Draft a reply to {{ record.company }} for {{ record.owner }}.
+    outputs:
+      - {name: reply, type: markdown}
+records:
+  - name: Lead
+    fields:
+      - {name: company, type: text, key: true}
+      - {name: owner, type: user, editable: true}
+      - {name: reply, type: markdown}
+workflows:
+  - name: answer_lead
+    record: Lead
+    runs:
+      onRecordAdd: true
+    inputs:
+      - {name: owner, optional: true}
+    steps:
+      - {name: draft, instruction: draft_reply}
+      - {name: review, ask: [reply]}
+      - name: send
+        actor: owner
+        access: [gmail.compose]
+        run: ./send-reply.sh
+```
+
+A person adds a lead with its owner. `draft` and `review` run as team work,
+and their boxes hold no sign-in. The box of `send` holds the Gmail sign-in of
+the owner in `GMAIL`, with a token for `gmail.compose`, as
+[The sign-in in a box](#the-sign-in-in-a-box) says. The run stays the run of
+the person who added the lead.
+
+A `user` field, input or output holds one user of Druks. A person, an agent and
+a script give the username, with no case. Druks keeps the id of the account,
+and each read gives the username as the account spells it: an action, a prompt,
+the stdin of a script, a cell and a form. The form of an add, an edit and a
+start shows a select of the users who can use the app. A username of no user,
+or of a user who cannot use the app, is a 422 in an action, and fails the step
+that writes it to a field:
+
+```text
+'owner' gives the user 'bo@example.com', who cannot use the app 'lead_desk'. Ask an admin to add the account to a team that lists the app, or give another user.
+```
+
+A `user` value can be empty. Druks does not delete an account that a row
+names.
+
+`actor` names a field of the record or an input of the workflow, of the type
+`user`. Only that step acts as the user: write `actor` on each step that
+does. The step has `access`, and its box gets the sign-in of the user to each
+service that `access` names.
+
+#### The user allows the app
+
+Druks never uses the sign-in of a user for an app that the user did not allow
+on that sign-in. In Settings, under Services, each sign-in to a service shows
+one checkbox for each app with a step that acts as a user with that service,
+such as "Lead desk runs on this sign-in". A new sign-in lists no app. The
+step takes the one sign-in of the user to the service that lists the app, and
+no other sign-in.
+
+Before its box starts, the step looks for that sign-in:
+
+| The user | The step |
+| --- | --- |
+| The value that `actor` names is empty. | Is skipped, as a step with an empty `needs`. The steps below run. |
+| Has no sign-in to a service of `access`, or allows the app on none. | Waits. |
+| Allows the app on more than one sign-in to the service. | Fails. The reason names each sign-in. Allow the app on one. |
+| Cannot use the app any more, or the username names no account. | Fails. The reason says so. |
+| Revoked the sign-in that allows the app after the run started. | Fails, as a step on a revoked sign-in fails. |
+| Allows the app on a sign-in that does not grant the `access` of the step. | Fails. Connect the sign-in again in Settings. |
+
+A step that waits asks that user, not the person who started the run. The
+user gets one notification that says which service to connect or which app to
+allow, with a link to the sign-ins in Settings. The run waits on the gate
+`ask`, as an `ask` step waits, and only that user can answer. When the user
+allows the app on a sign-in to the service, the run goes on. Continue reads the
+sign-ins again, and Stop ends the run as finished, with a "stopped" line on the
+feed. The run is parked while it waits, and its steps above are done.
+
+Before the box starts, Druks reads the sign-in again, as for a sign-in of a
+row. A user who revoked the sign-in, or who cleared the checkbox of the app,
+while the run was between two steps fails the step.
+[A step fails at its sign-in](troubleshooting.md#a-step-fails-at-its-sign-in)
+lists each message.
+
+Know these limits:
+
+- A step acts as one user. No step holds the sign-ins of two users, and a
+  `user` value has no `many`.
+- An event does not fill a `user` field: the `saves` of a record leaves it
+  as it is.
+- `druks check manifest --step` does not run a step with `actor`.
 
 ### A run in its repository
 
@@ -1801,7 +1923,7 @@ A field with another name keeps its value: above, an event never touches
 a Watcher file can leave out a field of its event. A value that the delivery has is written, also null, an
 empty text and an empty list, so an event can empty a field. A link field takes
 the key of the linked row, as the add does. A `many` field that lists a record
-takes nothing from an event. Druks reads each value as the type of its field
+and a `user` field take nothing from an event. Druks reads each value as the type of its field
 before it compares it, so a time that arrives as a text equals the time that the
 row holds. A time with no offset is UTC. Druks writes only the values that differ, and an event that gives
 the values of the row changes nothing.

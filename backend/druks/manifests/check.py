@@ -1665,7 +1665,12 @@ class Installation:
                     )
             for secret in step.secrets:
                 yield from self.check_secret(secret, f"{key}.secrets")
-            yield from self.check_access(step.access, f"{key}.access", sign_ins)
+            held = sign_ins
+            if step.actor:
+                yield from self.check_actor(step, f"{key}.actor", workflow, record, records)
+                # The user gives the box a sign-in to each service that people sign in to.
+                held = {slug: slug for slug in self.sign_in_services}
+            yield from self.check_access(step.access, f"{key}.access", held)
             if step.run:
                 yield from self.check_script(step.run, step.shell, f"{key}.run")
             for answer in self.list_answers(step, instructions):
@@ -1704,6 +1709,33 @@ class Installation:
                     "its instructions, or add the instruction.",
                 )
             yield from self.check_uses(step, key, record, records, values, sign_ins)
+
+    def check_actor(self, step, key, workflow, record, records):
+        """The ``actor`` of ``step`` names a field of the record or an input of the type
+        ``user``, and the run does not act as the owner of its row already."""
+        holders = [*(record.fields if record else []), *workflow.inputs]
+        # An input named like a field is that field.
+        holder = next((entry for entry in holders if entry.name == step.actor), None)
+        if not holder:
+            yield (
+                key,
+                f"'{step.actor}' names no field of the record and no input of the workflow. "
+                "Name a field or an input of the type 'user'.",
+            )
+        elif holder.type != "user":
+            yield (
+                key,
+                f"'{step.actor}' has the type '{holder.type or 'text'}', and a step acts "
+                f"only as a user of Druks. Give '{step.actor}' the type 'user', or name a "
+                "field or an input that has it.",
+            )
+        if list_sign_ins(record, records):
+            yield (
+                key,
+                f"The step has 'actor', and the key of '{record.name}' is a sign-in. A run "
+                "on such a row acts as the person who signed in already. Remove 'actor', "
+                "or use another record.",
+            )
 
     def check_uses(self, step, key, record, records, values, sign_ins):
         """Check what a ``uses`` step names: the Step file or the Workflow file exists,

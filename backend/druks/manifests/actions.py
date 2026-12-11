@@ -13,12 +13,14 @@ import pydantic
 from dbos import EnqueueOptions
 from fastapi import APIRouter, Body, HTTPException, Query, status
 from githubkit.exception import RequestError, RequestFailed
-from sqlalchemy import String, Table, cast, delete, insert, select, update
+from sqlalchemy import Select, String, Table, cast, delete, insert, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks import models, registry
 from druks.accounts.context import current_account_id
+from druks.accounts.enums import AccountKind
+from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
 from druks.apps import App
 from druks.durable.constants import TASK_QUEUE
@@ -228,6 +230,7 @@ def declare_add(
         # An input that is no field goes to the runs and is not kept.
         row = {name: value for name, value in given.items() if name in fields}
         row |= await get_link_columns(session, module, table, links, records, row)
+        row |= await get_user_columns(session, app, record, row)
         try:
             async with session.begin_nested():
                 row_id = await session.scalar(insert(table).values(row).returning(table.c.id))
@@ -431,7 +434,8 @@ def declare_list(
     is unique only among the rows of one owner row, so a key can give more than one row.
 
     A row holds its ``id``, its ``key``, the ``owner`` row that lists it, and its
-    ``fields`` by name. A link holds the id and the key of the linked row. The rows that
+    ``fields`` by name. A link holds the id and the key of the linked row, and a ``user``
+    field holds the username. The rows that
     a ``many`` field lists are rows of their own, so the list of their record gives
     them. A markdown field is in a row only for a call with ``key``, because a page of
     long texts would be too long an answer.
@@ -473,7 +477,7 @@ def declare_list(
 
     async def list_rows(query: Annotated[query_model, Query()], session: SessionDep) -> dict:
         given = query.model_fields_set
-        statement = select(table).order_by(table.c.id.desc()).limit(query.limit + 1)
+        statement = select_rows(record, table).order_by(table.c.id.desc()).limit(query.limit + 1)
         if holds_a_sign_in:
             statement = statement.where(model.owner_id == current_account_id.get())
         if query.before:
@@ -663,15 +667,24 @@ async def check_start(
 ) -> None:
     """Raise ``StartRefusedError`` when no run of ``listener``, the workflow of a file, can start
     on ``row`` with the inputs ``given``: a value does not fit its input, a link names no
-    row, or a need is empty. Each start of a workflow of a file goes through this check."""
+    row, a ``user`` input names nobody who can use the app, or a need is empty. Each start
+    of a workflow of a file goes through this check."""
+    manifest = listener.manifest
+    fields = listener.records[manifest.record].fields if manifest.record else []
+    # A Workflow file has no app.
+    app = registry.get_app(listener.app) if listener.app else None
     try:
         values = listener._run_input_model.model_validate(given)
+        for entry in manifest.inputs:
+            username = given.get(entry.name)
+            if username and spec.find_declaration(entry, fields).type == "user":
+                await get_user(session, app, entry.name, username)
         needs = await list_empty_needs(
             session,
             # The class of a workflow of an App file is in the module of the tables of
             # its app. A Workflow file has no table, so the check reads nothing there.
             sys.modules[listener.__module__],
-            listener.manifest,
+            manifest,
             listener.records,
             values,
             row,
@@ -758,7 +771,8 @@ async def update_row(
     values: dict,
 ) -> list[tuple[str, int]]:
     """Write ``values``, by the names of the fields of ``record``, to its row with the id
-    ``row_id``. A link gives the key of a row. Druks writes only the columns whose value
+    ``row_id``. A link gives the key of a row, and a ``user`` field gives a username.
+    Druks writes only the columns whose value
     differs, and sets the timers of the columns that it writes, as ``set_timers`` says.
     Give the rows that the write changed, each as the name of its record and its id: the
     row when a column differs, and also the rows that listed it before and list it now,
@@ -766,6 +780,9 @@ async def update_row(
     table = getattr(module, record.name).__table__
     links = [field for field in record.fields if field.type in records and not field.many]
     columns = values | await get_link_columns(session, module, table, links, records, values)
+    columns |= await get_user_columns(
+        session, registry.get_app_by_module(module.__name__), record, values
+    )
     stored = (await session.execute(select(table).where(table.c.id == row_id))).mappings().one()
     # Python compares two times by their instant, and an int with a float by its value.
     differing = {name: value for name, value in columns.items() if value != stored[name]}
@@ -1050,3 +1067,67 @@ async def get_linked_row_id(
             f"'{link.type}'. Give the key of one row.",
         )
     return row_ids[0]
+
+
+async def list_users(session: AsyncSession, app: type[App] | None) -> list[Account]:
+    """The users that a ``user`` value can name: each account that signs in and can use
+    ``app``, by username. Each account that signs in can use a Workflow file, which has
+    no app."""
+    accounts = await Account.list_operators(session)
+    users = [account for account in accounts if not app or await account.can_use_app(app)]
+    return sorted(users, key=lambda account: account.username.casefold())
+
+
+async def get_user(
+    session: AsyncSession, app: type[App] | None, name: str, username: str
+) -> Account:
+    """The account of the user ``username``, which the ``user`` value ``name`` gives. A
+    username of no account that signs in, and a user who cannot use ``app``, is a 422."""
+    account = await Account.get_for_username(session, username)
+    if not account or account.kind != AccountKind.OPERATOR:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            f"'{name}' gives the username '{username}', and no user of Druks has it. Give "
+            "the username of a user who can use the app.",
+        )
+    if app and not await account.can_use_app(app):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            f"'{name}' gives the user '{account.username}', who cannot use the app "
+            f"'{app.name}'. Ask an admin to add the account to a team that lists the app, "
+            "or give another user.",
+        )
+    return account
+
+
+async def get_user_columns(
+    session: AsyncSession, app: type[App], record: spec.Record, row: dict
+) -> dict:
+    """The columns that the ``user`` fields of ``row``, a row of ``record``, write. A
+    value gives a username, and its column takes the id of the account, as ``get_user``
+    finds it."""
+    columns = {}
+    for field in record.fields:
+        if field.type == "user" and field.name in row:
+            username = row[field.name]
+            columns[field.name] = (
+                (await get_user(session, app, field.name, username)).id if username else None
+            )
+    return columns
+
+
+def select_rows(record: spec.Record, table: Table) -> Select:
+    """A query of the rows of ``table``, the table of ``record``. A ``user`` field gives
+    the username of its account, in place of the id that the column holds."""
+    users = {field.name for field in record.fields if field.type == "user"}
+    return select(
+        *(
+            select(Account.username)
+            .where(Account.id == column)
+            .scalar_subquery()
+            .label(column.name)
+            if column.name in users
+            else column
+            for column in table.c
+        )
+    )
