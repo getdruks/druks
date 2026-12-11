@@ -264,6 +264,11 @@ async def _service_managed_handler(request: Request, error: ServiceManagedError)
 # there renders an operator page, not the JSON envelope that every fetch gets.
 @app.exception_handler(OauthPageError)
 async def _oauth_page_error_handler(request: Request, error: OauthPageError) -> HTMLResponse:
+    # The page reaches only the browser that opened it. The query of a callback holds the
+    # code and the state, so the line names the path, not the URL.
+    logging.getLogger(__name__).warning(
+        "oauth page failure: %s %s: %s", error.status_code, request.url.path, error
+    )
     return render_page(
         "service_oauth_error.html", message=str(error), status_code=error.status_code
     )

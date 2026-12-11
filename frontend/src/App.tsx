@@ -225,6 +225,7 @@ function AppShell({
   unsavedFormRef: RefObject<UnsavedForm | null>
 }) {
   const [location, navigate] = useLocation()
+  const [chatReturnPath, setChatReturnPath] = useState('/chat')
   const timezone = useTimezone()
   const identity = useQuery({
     queryKey: ['identity'],
@@ -319,6 +320,8 @@ function AppShell({
     appLabel(name).toLowerCase().includes(search.toLowerCase().trim()),
   )
   const isChat = location === '/chat' || location.startsWith('/chat/')
+  // Back to Chat returns to the conversation that the person left for Chat Settings.
+  if (isChat && chatReturnPath !== location) setChatReturnPath(location)
   const isAgents = location === '/agents' || location.startsWith('/agents/')
   const isChatSettings = location === '/apps/chat/settings' || location.startsWith('/apps/chat/settings/')
   const isMainPage = isChat || isAgents || isChatSettings || Object.hasOwn(SHELL_PAGES, location)
@@ -525,7 +528,7 @@ function AppShell({
                 appName={params.name}
                 headingActions={isChatSettings ? (
                   <Link
-                    href="/chat"
+                    href={chatReturnPath}
                     className="druks-button druks-button--compact"
                   >
                     <ArrowLeft size={16} aria-hidden="true" />

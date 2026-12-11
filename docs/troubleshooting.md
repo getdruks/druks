@@ -246,6 +246,11 @@ each run that is still parked one hour after this timeout. The run's failure is
 "No worker ran this run after its ask expired." The next start on its subject
 opens a new run.
 
+### A Software Factory build waits for the review on a local install
+
+The run waits at "Waiting for the review" because a local install's GitHub App
+has no webhook. Cancel the run, or see [Webhook caveat](full-local.md#webhook-caveat).
+
 ## A run is `failed`, `cancelled`, or `orphaned`
 
 Use the state to select the next action:

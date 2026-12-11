@@ -1176,6 +1176,7 @@ function ServiceAccess({ service }: { service: Service }) {
 
   return (
     <div className="druks-panel svc-facts">
+      <h3 className="mcp-h">Your {service.title} account</h3>
       {error && (
         <div className="mcp-error" role="alert">
           {error}
@@ -1260,7 +1261,7 @@ function ServiceAccess({ service }: { service: Service }) {
       ))}
       <div className="svc-actions">
         <button className="druks-button druks-button--primary" onClick={() => connect()} disabled={busy}>
-          {live.length ? 'Connect another' : 'Connect'}
+          {live.length ? 'Connect another' : `Connect your ${service.title} account`}
         </button>
       </div>
     </div>

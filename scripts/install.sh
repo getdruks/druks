@@ -247,6 +247,10 @@ main() {
   # The template build talks to drukbox. Compose before v5.0.2 cannot wait on
   # a service whose health check is off, so wait on drukbox alone.
   docker compose up -d --wait --wait-timeout 180 drukbox
+  # web reads druks.toml once, at start. `up -d` does not recreate web for a change of
+  # this mounted file, so a restart applies every druks.toml change of a re-run.
+  echo "→ docker compose restart web"
+  docker compose restart web
   echo "→ druks sandboxes build"
   docker compose exec -T web druks sandboxes build
 
