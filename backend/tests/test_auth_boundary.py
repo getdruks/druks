@@ -59,6 +59,7 @@ SESSION_ONLY_API_ROUTES = {
     ("GET", "/api/chat/services/twilio/numbers/{number_id}/calls"),
     ("GET", "/api/chat/services/twilio/numbers/{number_id}/calls/{call_id}"),
     ("GET", "/api/chat/services/twilio/numbers/unlinked"),
+    ("GET", "/api/chat/services/mcp/connections"),
     ("POST", "/api/chat/connections/{connection_id}/pairing"),
     ("DELETE", "/api/chat/connections/{connection_id}/pairing"),
     ("GET", "/api/chat/services/slack/link/{token}"),
@@ -79,6 +80,7 @@ SESSION_ONLY_API_ROUTES = {
     ("GET", "/api/oauth/callback"),
     ("GET", "/api/mcp-servers/oauth/callback"),
     ("GET", "/api/oauth/connections"),
+    ("PUT", "/api/oauth/connections/{connection_id}/apps"),
     ("DELETE", "/api/oauth/connections/{connection_id}"),
 }
 
@@ -97,6 +99,9 @@ ADMIN_API_ROUTES = {
     ("PUT", "/api/browser-sessions/{name}/state"),
     ("POST", "/api/chat/services/twilio/numbers"),
     ("DELETE", "/api/chat/services/twilio/numbers/{number_id}"),
+    ("POST", "/api/chat/services/mcp/connections"),
+    ("DELETE", "/api/chat/services/mcp/connections/{connection_id}"),
+    ("GET", "/api/chat/services/mcp/costs"),
     ("GET", "/api/chat/services/slack/automations"),
     ("POST", "/api/chat/services/slack/automations/{automation_id}/accept"),
     ("DELETE", "/api/chat/services/slack/automations/{automation_id}"),
@@ -127,7 +132,9 @@ ADMIN_API_ROUTES = {
     ("DELETE", "/api/skills/{collection_id}"),
     ("PATCH", "/api/skills/{collection_id}/skills/{name}"),
     ("POST", "/api/skills/{collection_id}/sync"),
+    ("POST", "/api/skills/{collection_id}/upload"),
     ("POST", "/api/skills"),
+    ("POST", "/api/skills/upload"),
     ("PATCH", "/api/settings"),
     ("PATCH", "/api/settings/apps"),
     ("POST", "/api/settings/templates"),
@@ -177,6 +184,7 @@ DUAL_GATED_API_PATHS = {
     "/api/chat/services/twilio/numbers/{number_id}/calls",
     "/api/chat/services/twilio/numbers/{number_id}/calls/{call_id}",
     "/api/chat/services/twilio/numbers/unlinked",
+    "/api/chat/services/mcp/connections",
     "/api/chat/connections/{connection_id}/pairing",
     "/api/chat/services/slack/link/{token}",
     "/api/oauth/{slug}/connect",
@@ -184,6 +192,7 @@ DUAL_GATED_API_PATHS = {
     "/api/mcp-servers/oauth/callback",
     "/api/oauth/connections",
     "/api/oauth/connections/{connection_id}",
+    "/api/oauth/connections/{connection_id}/apps",
 }
 
 
@@ -241,7 +250,7 @@ def test_every_internal_api_route_sits_behind_the_identity_gate(api_routes):
     # The sweep covers the stream families only if they exist. The test pins them.
     paths = {route.path for route in api_routes}
     assert "/api/events/stream" in paths
-    assert any(path.endswith("/transcripts/{call_id}/stream") for path in paths)
+    assert "/api/transcripts/{call}/stream" in paths
 
 
 def test_the_exemptions_are_exactly_the_enumerated_ones(api_routes):

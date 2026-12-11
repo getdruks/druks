@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from typing import Literal
 
-from druks.core.services import Github
+from druks.services.github import Github
 
 from .services import GithubReviewer
 

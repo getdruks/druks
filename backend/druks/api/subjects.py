@@ -25,7 +25,9 @@ async def list_open_subjects(
     """Every subject with open work — each nesting its open workflows, the
     newest run of one kind that is scheduled, running, parked, or failed.
     At most 50 workflows."""
-    open_subjects = Run.get_open_subjects(kinds=await account.list_usable_kinds())
+    open_subjects = Run.get_open_subjects(
+        workflows=await account.list_workflow_names(), account_id=account.id
+    )
     rows = (await session.execute(open_subjects.limit(_WORKFLOW_ROWS))).all()
     grouped = {}
     for row in rows:

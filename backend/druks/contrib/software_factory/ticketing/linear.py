@@ -5,9 +5,10 @@ import httpx
 
 from druks.contrib.software_factory.constants import LINEAR_CLOSED_STATE_TYPES
 from druks.contrib.software_factory.exceptions import TeamSetupMissing, TicketDeleted
-from druks.core import services
-from druks.core.apis.exceptions import LinearAPIError, UnknownTicketError
-from druks.core.apis.linear import LinearClient
+from druks.services.exceptions import UnknownTicketError
+from druks.services.linear import Linear as LinearService
+from druks.services.linear.client import LinearClient
+from druks.services.linear.exceptions import LinearAPIError
 
 from .base import Tracker
 from .enums import TicketStatus
@@ -15,7 +16,7 @@ from .enums import TicketStatus
 
 class Linear(Tracker):
     known_exceptions = (LinearAPIError, UnknownTicketError, httpx.HTTPError)
-    authority = services.Linear.Authentication.get_authority()
+    authority = LinearService.Authentication.get_authority()
 
     def __init__(self, *, client: LinearClient, status_names: dict[TicketStatus, str]) -> None:
         super().__init__(status_names=status_names)

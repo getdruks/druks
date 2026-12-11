@@ -2,6 +2,7 @@ import {
   Fragment,
   useEffect,
   useId,
+  useRef,
   useState,
   type CSSProperties,
   type FormEvent,
@@ -1270,6 +1271,15 @@ function ServiceAccess({ service }: { service: Service }) {
       .catch((e) => setError(e instanceof Error ? e.message : String(e)))
       .finally(() => setBusy(false))
   }
+  const setApps = (connection: Connection, apps: string[]) => {
+    setBusy(true)
+    setError(null)
+    void api
+      .setConnectionApps(connection.id, apps)
+      .then(() => queryClient.invalidateQueries({ queryKey: ['services'] }))
+      .catch((e) => setError(e instanceof Error ? e.message : String(e)))
+      .finally(() => setBusy(false))
+  }
   const missingScopes = (connection: Connection) =>
     service.scopes.filter((scope) => !connection.scopes?.includes(scope))
   const live = service.connections.filter((connection) => !connection.revokedAt)
@@ -1302,6 +1312,24 @@ function ServiceAccess({ service }: { service: Service }) {
           </span>
           <span className="svc-fact-val">
             {connection.scopes?.join(', ') ?? 'Permissions not reported'}
+            {service.signInApps.map((app) => (
+              <label key={app} style={{ display: 'block' }}>
+                <input
+                  type="checkbox"
+                  checked={connection.apps.includes(app)}
+                  disabled={busy}
+                  onChange={(event) =>
+                    setApps(
+                      connection,
+                      event.target.checked
+                        ? [...connection.apps, app]
+                        : connection.apps.filter((each) => each !== app),
+                    )
+                  }
+                />{' '}
+                {appLabel(app)} runs on this sign-in
+              </label>
+            ))}
           </span>
           <span className="svc-actions">
             {missingScopes(connection).length > 0 && (
@@ -1543,13 +1571,13 @@ export function ProvidersPane({
       label: provider.label,
       documentationUrl: null,
       apiUrl: null,
-      models: catalogs.find((catalog) => catalog.provider === provider.id)?.models ?? [],
     })),
     ...(directoryQuery.data ?? []),
   ]
     .filter((entry) => !configuredIds.has(entry.provider))
     .map((entry) => ({
       ...entry,
+      models: catalogs.find((catalog) => catalog.provider === entry.provider)?.models ?? [],
       nameMatches: [entry.label, entry.provider].some((text) =>
         text.toLocaleLowerCase().includes(query),
       ),
@@ -1595,12 +1623,11 @@ export function ProvidersPane({
             />
           </div>
           <p className="provider-directory-note">
-            Listings from{' '}
+            Druks keeps this list of providers. Model names come from{' '}
             <a href="https://models.dev" target="_blank" rel="noopener noreferrer">
               Models.dev
             </a>
-            . Druks does not verify these providers. Check the endpoint and documentation before
-            adding a key.
+            .
           </p>
           <div className="provider-results" role="list" aria-label="Provider search results">
             {candidates.map((entry) => {
@@ -1627,7 +1654,7 @@ export function ProvidersPane({
                     }}
                   >
                     <strong>{provider.label}</strong>
-                    <code>{endpoint?.host ?? provider.id}</code>
+                    <code>{endpoint ? entry.apiUrl!.split('/')[2] : provider.id}</code>
                   </button>
                   {documentation && (
                     <a
@@ -1644,7 +1671,7 @@ export function ProvidersPane({
             })}
             {directoryQuery.isLoading && (
               <p className="provider-state" role="status">
-                Reading the Models.dev directory…
+                Reading the list of providers…
               </p>
             )}
             {directoryQuery.error instanceof Error && (
@@ -1774,13 +1801,14 @@ export function ProvidersPane({
                       <p className="provider-state" role="status">
                         {directoryQuery.isLoading
                           ? 'Loading provider details…'
-                          : 'Provider details are unavailable from Models.dev.'}
+                          : 'Provider details are unavailable.'}
                       </p>
                     )}
                   </div>
                 )}
                 <ProviderConnect
                   provider={provider}
+                  directoryEntry={directoryEntry}
                   subscription={subscription}
                   apiKey={apiKey}
                   usage={usage ?? null}
@@ -1837,6 +1865,7 @@ export function ProvidersPane({
 
 export function ProviderConnect({
   provider,
+  directoryEntry,
   subscription,
   apiKey,
   usage = null,
@@ -1844,6 +1873,7 @@ export function ProviderConnect({
   isAdmin,
 }: {
   provider: Provider
+  directoryEntry?: ProviderDirectoryEntry
   subscription: ProviderSubscription | null
   apiKey: ProviderKey | null
   usage?: UsageProviderSummary | null
@@ -1855,6 +1885,7 @@ export function ProviderConnect({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [key, setKey] = useState('')
+  const [settings, setSettings] = useState<Record<string, string>>({})
   const [replacing, setReplacing] = useState(false)
   const [keyFormOpen, setKeyFormOpen] = useState(false)
   const [token, setToken] = useState('')
@@ -1911,8 +1942,9 @@ export function ProviderConnect({
   const createKey = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     run(async () => {
-      await api.createProviderKey(provider.id, key)
+      await api.createProviderKey(provider.id, key, settings)
       setKey('')
+      setSettings({})
       setReplacing(false)
       setKeyFormOpen(false)
     }, refreshKeys, 'API key saved.')
@@ -1937,6 +1969,7 @@ export function ProviderConnect({
   // A pasted token names no email.
   const pasted = subscription?.providerEmail === null
   const showKeyForm = isAdmin && acceptsApiKey && (keyFormOpen || replacing)
+  const settingNames = directoryEntry?.settings ?? []
   return (
     <div className="hr-connect">
       {acceptsSubscription && (
@@ -2068,7 +2101,10 @@ export function ProviderConnect({
                 <>
                   <button
                     className="druks-button"
-                    onClick={() => setReplacing((value) => !value)}
+                    onClick={() => {
+                      setSettings(apiKey.settings)
+                      setReplacing((value) => !value)
+                    }}
                     disabled={busy}
                   >
                     {replacing ? 'Keep' : 'Replace'}
@@ -2099,6 +2135,11 @@ export function ProviderConnect({
           {apiKey ? (
             <div className="provider-key-details">
               <code>…{apiKey.keyTail}</code>
+              {Object.entries(apiKey.settings).map(([name, value]) => (
+                <code key={name}>
+                  {name}={value}
+                </code>
+              ))}
               <span>
                 set by {apiKey.updatedBy.username} · {relTimeFromIso(apiKey.updatedAt)}
                 {keySpendToday !== null && ` · ${money(keySpendToday)} today`}
@@ -2124,9 +2165,29 @@ export function ProviderConnect({
                 type="password"
                 value={key}
               />
+              {settingNames.map((name) => (
+                <input
+                  key={name}
+                  aria-label={name}
+                  autoComplete="off"
+                  className="hr-conn-input"
+                  disabled={busy || flow.busy}
+                  onChange={(event) =>
+                    setSettings((current) => ({ ...current, [name]: event.target.value }))
+                  }
+                  placeholder={name}
+                  spellCheck={false}
+                  value={settings[name] ?? ''}
+                />
+              ))}
               <button
                 className="hr-conn-btn druks-button"
-                disabled={busy || flow.busy || !key.trim()}
+                disabled={
+                  busy ||
+                  flow.busy ||
+                  !key.trim() ||
+                  settingNames.some((name) => !settings[name]?.trim())
+                }
                 type="submit"
               >
                 {busy ? 'Saving…' : 'Save'}
@@ -2137,6 +2198,7 @@ export function ProviderConnect({
                   type="button"
                   onClick={() => {
                     setKey('')
+                    setSettings({})
                     setKeyFormOpen(false)
                   }}
                 >
@@ -2210,7 +2272,7 @@ function ProviderSource({ entry }: { entry: ProviderDirectoryEntry }) {
   return (
     <>
       <div>
-        Listed by{' '}
+        Models from{' '}
         <a href="https://models.dev" target="_blank" rel="noopener noreferrer">
           Models.dev
         </a>
@@ -2223,8 +2285,7 @@ function ProviderSource({ entry }: { entry: ProviderDirectoryEntry }) {
           'Documentation unavailable'
         )}
       </div>
-      <div>Listed API endpoint: {endpoint ? <code>{endpoint.href}</code> : 'Unavailable'}</div>
-      <p>Druks does not verify this provider.</p>
+      <div>Listed API endpoint: {endpoint ? <code>{entry.apiUrl}</code> : 'Unavailable'}</div>
     </>
   )
 }
@@ -2263,6 +2324,26 @@ export function SkillsPane() {
     setError(null)
     try {
       await api.removeSkillCollection(id)
+      await refresh()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function upload(files: File[], collectionId?: string) {
+    const sent = getSkillFolderFiles(files)
+    if (!sent.length) {
+      setError('This folder has no SKILL.md.')
+      return
+    }
+    setBusy(true)
+    setError(null)
+    try {
+      await (collectionId
+        ? api.uploadSkillFolderAgain(collectionId, sent)
+        : api.uploadSkillFolder(sent))
       await refresh()
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -2312,8 +2393,8 @@ export function SkillsPane() {
       )}
       <header className="mcp-pane-head">
         <p className="mcp-pane-sub">
-          Import skill collections from GitHub. Enabled skills are available to agents in every
-          sandbox.
+          Import skill collections from GitHub, or upload a folder. Enabled skills are available
+          to agents in every sandbox.
         </p>
       </header>
 
@@ -2338,6 +2419,7 @@ export function SkillsPane() {
                 collection={collection}
                 busy={busy}
                 onSync={sync}
+                onUploadAgain={(id, files) => upload(files, id)}
                 onRemove={remove}
                 onToggle={toggle}
               />
@@ -2349,7 +2431,8 @@ export function SkillsPane() {
       <section className="mcp-section">
         <h3 className="mcp-h">Add a collection</h3>
         <p className="mcp-help">
-          A GitHub repository druks scans for skills. Removing a collection removes its skills.
+          A GitHub repository or a folder that druks scans for skills. Removing a collection
+          removes its skills.
         </p>
         <div className="mcp-field">
           <label className="mcp-label" htmlFor={`${fieldId}-repo`}>
@@ -2380,8 +2463,60 @@ export function SkillsPane() {
             </button>
           </div>
         </div>
+        <div className="mcp-field">
+          <p className="mcp-help">
+            Or upload a folder from your computer. Druks sends only the folders that hold a
+            SKILL.md, up to 25 MB.
+          </p>
+          <div>
+            <FolderButton label="Upload a folder" busy={busy} onPick={(files) => upload(files)} />
+          </div>
+        </div>
       </section>
     </div>
+  )
+}
+
+// The files of each folder that holds a SKILL.md, with everything under it. The rest
+// of the picked folder, such as its .git, stays on the computer.
+function getSkillFolderFiles(files: readonly File[]): File[] {
+  const roots = files
+    .map((file) => file.webkitRelativePath)
+    .filter((path) => path.endsWith('/SKILL.md'))
+    .map((path) => path.slice(0, -'SKILL.md'.length))
+  return files.filter((file) => roots.some((root) => file.webkitRelativePath.startsWith(root)))
+}
+
+function FolderButton({
+  label,
+  busy,
+  onPick,
+}: {
+  label: string
+  busy: boolean
+  onPick: (files: File[]) => Promise<void>
+}) {
+  const picker = useRef<HTMLInputElement>(null)
+  return (
+    <>
+      <input
+        ref={picker}
+        hidden
+        type="file"
+        aria-label={label}
+        // React has no prop for the folder picker, so it goes as a plain attribute.
+        {...{ webkitdirectory: '' }}
+        onChange={(event) => {
+          const files = Array.from(event.target.files ?? [])
+          // Picking the same folder again must fire a change too.
+          event.target.value = ''
+          if (files.length) void onPick(files)
+        }}
+      />
+      <button className="druks-button" disabled={busy} onClick={() => picker.current?.click()}>
+        {label}
+      </button>
+    </>
   )
 }
 
@@ -2389,12 +2524,14 @@ function CollectionCard({
   collection,
   busy,
   onSync,
+  onUploadAgain,
   onRemove,
   onToggle,
 }: {
   collection: SkillCollection
   busy: boolean
   onSync: (id: string) => Promise<void>
+  onUploadAgain: (id: string, files: File[]) => Promise<void>
   onRemove: (id: string) => Promise<void>
   onToggle: (collectionId: string, name: string, enabled: boolean) => Promise<void>
 }) {
@@ -2421,20 +2558,30 @@ function CollectionCard({
           <span className="sc-id">
             <span className="sc-repo">{collection.name}</span>
             <span className="sc-meta">
-              {count} skill{count === 1 ? '' : 's'} · {collection.source} · synced{' '}
+              {count} skill{count === 1 ? '' : 's'} ·{' '}
+              {collection.isUpload ? 'Uploaded folder' : collection.source} ·{' '}
+              {collection.isUpload ? 'uploaded' : 'synced'}{' '}
               {relTimeFromIso(collection.updatedAt)}
             </span>
           </span>
         </button>
         <span className="sc-actions">
-          <button
-            className="druks-button"
-            onClick={() => void onSync(collection.id)}
-            disabled={busy}
-            title="Sync the collection from its repository"
-          >
-            Sync now
-          </button>
+          {collection.isUpload ? (
+            <FolderButton
+              label="Upload again"
+              busy={busy}
+              onPick={(files) => onUploadAgain(collection.id, files)}
+            />
+          ) : (
+            <button
+              className="druks-button"
+              onClick={() => void onSync(collection.id)}
+              disabled={busy}
+              title="Sync the collection from its repository"
+            >
+              Sync now
+            </button>
+          )}
           <button
             className="druks-button druks-button--danger"
             onClick={remove}

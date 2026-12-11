@@ -147,6 +147,7 @@ describe('Account grant groups', () => {
     id: 'account-1',
     provider: 'gmail',
     scopes: ['read'],
+    apps: [],
     identity: { email: 'mailbox@example.invalid' },
     identityStatus: null,
     identityError: null,
@@ -173,6 +174,7 @@ describe('Account grant groups', () => {
         isOauth: true,
         scopes: [],
         usedBy: ['inbox_manager'],
+        signInApps: [],
         connections: [account],
       },
     ])

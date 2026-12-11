@@ -18,7 +18,7 @@ from druks.services.exceptions import (
     ServiceNotConnectedError,
 )
 from druks.services.oauth import OauthClient, complete_connect
-from druks.services.schemas import ConnectionResponse, ServiceResponse
+from druks.services.schemas import ConnectionApps, ConnectionResponse, ServiceResponse
 from druks.settings import get_settings
 from druks.signals import publish
 
@@ -247,6 +247,31 @@ async def _finish_consent(session: AsyncSession, pending: dict) -> Response:
 )
 async def list_connections(session: SessionDep) -> list[VaultSecret]:
     return await VaultSecret.list_owned_by(session, current_account_id.get())
+
+
+@oauth_router.put(
+    "/connections/{connection_id}/apps",
+    dependencies=[Depends(current_session_account)],
+    response_model=ConnectionResponse,
+    response_model_by_alias=True,
+)
+async def set_connection_apps(
+    session: SessionDep, connection_id: str, payload: ConnectionApps
+) -> VaultSecret:
+    """Set the apps that the caller lets run on a sign-in of theirs."""
+    row = await session.get(VaultSecret, connection_id)
+    if not row or row.kind != SecretKind.OAUTH or row.account_id != current_account_id.get():
+        raise HTTPException(status_code=404, detail=f"No connection {connection_id!r}.")
+    service = service_registry.get(row.audience_name)
+    usable = service.list_sign_in_apps() if service else []
+    if unknown := sorted(set(payload.apps) - set(usable)):
+        raise HTTPException(
+            status_code=422,
+            detail=f"No workflow of {', '.join(unknown)} runs on a sign-in to "
+            f"{row.audience_name}. Name one of these apps: {', '.join(usable) or 'none'}.",
+        )
+    row.apps = sorted(set(payload.apps))
+    return row
 
 
 @oauth_router.delete(

@@ -68,6 +68,33 @@ docker compose up -d
 
 The installer runs the same commands in this order.
 
+### The tables of an App file do not match the file
+
+`web` compares the tables of each enabled App file with the file when it
+starts, and changes no table. When they differ, `web` does not start:
+
+```text
+The tables of the App file 'peer_tracker' do not match the file. `druks init-db` would add the column 'notes' to the table 'peer_tracker_peer'. To start Druks without the app, set `enabled = false` under `[apps.peer_tracker]` in druks.toml.
+Run `druks init-db`, then start Druks again.
+```
+
+The message has one line for each App file that differs, with each difference.
+A new or changed App file needs `druks init-db` before `web` starts:
+
+```bash
+docker compose run --rm web druks init-db
+docker compose restart web
+```
+
+When `druks init-db` refuses the change, such as a field whose type changed,
+the line is the refusal of `druks init-db`. Do what it says, then run
+`druks init-db` again. See
+[Install an App file](manifest-files.md#install-an-app-file).
+
+To start Druks first and correct the file later, turn that app off in
+`druks.toml` and restart `web`. Druks then does not compare its tables. See
+[Disabled apps and services](configuration.md#disabled-apps-and-services).
+
 ## The dashboard is inaccessible
 
 The edge authenticates the request. Druks maps its asserted identity to an account.
@@ -231,6 +258,97 @@ Do not edit `durable_runs.state`. DBOS determines it, and the application cannot
 Do not mark an orphaned run as scheduled. Preserve the database. Determine why
 the DBOS system state disappeared or why Druks uses the wrong database.
 
+### A run is cancelled after its file changed
+
+When Druks starts, it cancels each live run of an App, Workflow or Watcher file
+whose workflow changed or went away since the run started. It cancels the run
+before DBOS can recover it. The failure of the run is "The file of the workflow
+changed while the run went on". Druks posts the cancel to the chat that started
+the run and updates the status message of the run. Start the workflow again.
+
+A run of a Python workflow, or the cron run of a file workflow with no record, has
+no such check. When its code changed under it, its replay can fail with no
+failure on the run. See [Update and redeploy](deployment.md#update-and-redeploy).
+
+### A run fails at its repository
+
+A run with a repository reads the head commit of the repository when it
+starts, and clones it before each step that opens a box. Its failure names the
+cause:
+
+- "Druks cannot read the repository … It does not exist, or it is private and
+  the GitHub App … is not installed on it": check the name of the repository,
+  or install the App on it. Druks did not read again, and started no box.
+- "Druks could not read the head commit of the repository …: GitHub answered
+  with the status …" or "…: GitHub did not answer": Druks read five times.
+  Start the workflow again later.
+- "The repository … is empty": push a first commit.
+- "The commit … that the run pinned is no longer in the repository", for
+  example after a force push: start the workflow again.
+- "git clone … failed": the step fails with the reason of git. A clone has 600
+  seconds.
+
+See [A run in its repository](manifest-files.md#a-run-in-its-repository).
+
+### A cron tick starts no run on a row
+
+A workflow with `skipUnchanged` starts no run on a row whose repository has no
+new commit since the last finished run of the workflow on it. The Schedules
+page counts these unchanged rows. Push a commit, or start the workflow on the
+row by hand. Remove `skipUnchanged` to start each row at each tick.
+
+A row that holds a sign-in starts as its owner. When Druks refuses the owner,
+the row gets the feed line "… on row …: … cannot use the app …". Ask an admin
+to add the owner to a team that lists the app; the next tick starts the row.
+See [A row that holds a sign-in](manifest-files.md#a-row-that-holds-a-sign-in).
+
+See [A start by a schedule](manifest-files.md#a-start-by-a-schedule).
+
+### An add says you have no sign-in to a service
+
+"You have no sign-in to … as '…'. Connect it in Settings, or give one of your
+sign-ins: …" means that the value names no sign-in of the caller to that
+service. Give one of the sign-ins that the line lists. When it lists none, or not the one you want, connect the
+account to the service in Settings, then add the row again. Nobody can give the
+sign-in of another person.
+
+A row whose key is the sign-in of another person is not on your board, and
+each action on it answers "Druks has no … with the id …".
+
+See [A row that holds a sign-in](manifest-files.md#a-row-that-holds-a-sign-in).
+
+### A step fails at its sign-in
+
+A step that gives its box the sign-in of its row fails the run before the box
+starts:
+
+- "… The sign-in to … of this row is revoked. Connect it again in Settings,
+  then start the workflow again." The owner of the row signs in to the service
+  again in Settings. A new consent of the same sign-in keeps the row.
+- "… belongs to another person. …" The run is not the run of the person who
+  signed in. Start the workflow as that person.
+- "… does not grant …" The sign-in is older than the access that the step
+  names. Connect it again in Settings, so that the consent screen asks for
+  it.
+
+See [The sign-in in a box](manifest-files.md#the-sign-in-in-a-box).
+
+### A watcher is not on the Schedules page
+
+Druks runs a Watcher file only when something takes its event: the `saves` of a
+record, the `onEvent` of a workflow, or a Python subscriber. Else the log of
+the start has the line "Nothing takes the event … of the watcher …, so Druks
+does not run it." Name the event in a file or subscribe to it, then restart
+Druks. See [A Watcher file](manifest-files.md#a-watcher-file).
+
+### A watcher polls nobody
+
+A watcher on a service that people sign in to polls a sign-in only while a row
+holds it as the key of a record whose workflow takes the event. Its ticks show
+on the Schedules page with no run. Add a row with your sign-in to that record;
+the next tick polls it. A revoked sign-in is not polled: connect it again in
+Settings. See [A Watcher file](manifest-files.md#a-watcher-file).
+
 ## A run repeats or does not reflect new settings
 
 Completed durable operations reuse their recorded result. Settings read inside
@@ -246,6 +364,15 @@ operates correctly. Druks permits one active run for each workflow kind and
 subject. Cancel
 or finish the active run before expecting a new id.
 
+## `druks check manifest --step` needs a configured install
+
+`--step` runs a step in a box of the install, as the person that `--account`
+names, so it reads the configuration of the install. The command finds
+`druks.toml` in the current folder, or the file that `DRUKS_CONFIG` names. Run
+it on the host of the install, in the folder of `druks.toml`, or set
+`DRUKS_CONFIG` to its path. A check without `--step` needs no install. See
+[Try one step](manifest-files.md#try-one-step).
+
 ## An app does not load
 
 Run `druks doctor` and inspect the boot error. Typical causes:
@@ -260,6 +387,25 @@ Run `druks doctor` and inspect the boot error. Typical causes:
 
 The loader fails loudly because the app name owns API, settings, and
 migration namespaces. See [writing an app](writing-an-app.md).
+
+## Druks refused a skill collection
+
+The Skills page shows the reason under its title. See
+[Skills](configuration.md#skills) for how a collection is read.
+
+| Message | What to do |
+| --- | --- |
+| This folder has no SKILL.md. | Pick the folder that holds the skill folders, or a skill folder itself. |
+| No SKILL.md found. Each skill is a folder with a SKILL.md. | Give each skill a folder with a `SKILL.md` in it. |
+| That folder is larger than 25 MB. Upload only the skill folders. | Pick a smaller folder, or move large files out of the skill folders. |
+| Too many files. Maximum number of files is 1000. | Pick a folder with fewer files under its skill folders. |
+| Upload one folder. | Pick one folder; the upload refuses files from two top folders. |
+| Unsafe path: … | Rename the file or folder named in the message. A path cannot hold `..`, `.`, an empty part, or a backslash. |
+| The same skill name is used twice: … | Give each skill its own `name` in its `SKILL.md`. |
+| Skill names already installed: … | Another collection has a skill with that name. Rename the skill, or remove that collection. |
+| A folder named … is already uploaded. | Press **Upload again** on its card, or remove it first. |
+| This collection comes from a folder. Press Upload again. | An uploaded collection has no repository to sync. |
+| This collection comes from GitHub. Press Sync now. | A GitHub collection reads its repository, not a folder. |
 
 ## Create a useful incident report
 

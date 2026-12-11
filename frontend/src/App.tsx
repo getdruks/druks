@@ -8,7 +8,7 @@ import {
   type RefObject,
 } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Activity, ArrowLeft, Bot, CalendarDays, ChartNoAxesCombined, LayoutGrid, MessageSquare, Monitor, MonitorCheck, MonitorOff, Search, Settings } from 'lucide-react'
+import { Activity, ArrowLeft, Bot, CalendarDays, ChartNoAxesCombined, LayoutGrid, MessageSquare, Monitor, MonitorCheck, MonitorOff, Search, Settings, Workflow } from 'lucide-react'
 import { Link, Redirect, Route, Router, Switch, useLocation, type RouterProps } from 'wouter'
 import { navigate as browserNavigate, useLocationProperty } from 'wouter/use-browser-location'
 
@@ -33,6 +33,7 @@ import { ChatPage } from './pages/ChatPage'
 import { LoginWindowPage } from './pages/LoginWindowPage'
 import { UsagePage } from './pages/UsagePage'
 import { SchedulesPage } from './pages/SchedulesPage'
+import { WorkflowsPage } from './pages/WorkflowsPage'
 import { AgentPage } from './pages/AgentPage'
 import { AgentEditorPage } from './pages/AgentEditorPage'
 import { AgentsPage } from './pages/AgentsPage'
@@ -43,6 +44,7 @@ import { appHome, appLabel, appOwning, getAppUI, registeredApps } from './apps/r
 const ROUTER_BASE = import.meta.env.BASE_URL.replace(/\/$/, '')
 const SHELL_PAGES: Record<string, string> = {
   '/': 'Dashboard', '/events': 'Activity', '/usage': 'Usage', '/schedules': 'Schedules',
+  '/workflows': 'Workflows',
 }
 
 // Chat leads to Set up Druks until its steps are done.
@@ -366,6 +368,14 @@ function AppShell({
               Schedules
             </Link>
             <Link
+              href="/workflows"
+              className="sidebar-link"
+              aria-current={location === '/workflows' ? 'page' : undefined}
+            >
+              <Workflow size={17} aria-hidden="true" />
+              Workflows
+            </Link>
+            <Link
               href="/agents"
               className="sidebar-link"
               aria-current={isAgents ? 'page' : undefined}
@@ -558,6 +568,9 @@ function AppShell({
           </Route>
           <Route path="/runs/:id">
             {(params) => <RunPage id={params.id} />}
+          </Route>
+          <Route path="/workflows">
+            <WorkflowsPage />
           </Route>
           <Route path="/browser-sessions/:name/login">
             {(params) => <LoginWindowPage name={params.name} />}

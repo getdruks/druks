@@ -4,7 +4,7 @@ import { CalendarDays, Box, Play, RotateCcw } from 'lucide-react'
 import { Link, useLocation, useSearch } from 'wouter'
 
 import { api } from '../api/client'
-import type { DashboardSchedule, ScheduledRun } from '../api/types'
+import type { DashboardSchedule, ScheduledRows, ScheduledRun } from '../api/types'
 import { appLabel } from '../apps/registry'
 import { Button, Select } from '../components/Control'
 import { CronField } from '../components/CronField'
@@ -99,7 +99,7 @@ export function SchedulesPage({ apps, unsavedFormRef, isAdmin }: {
         <span>{rows.length} declared</span>
         <span>{enabledCount} enabled</span>
         <span>{rows.length - enabledCount} paused</span>
-        {next && <span>Next up <a href={`#schedule-${next.kind}`}>{appLabel(next.app)} / {appLabel(next.kind.split('.').at(-1)!)}</a> {timeAway(next.nextRunAt!)}</span>}
+        {next && <span>Next up <a href={`#schedule-${next.kind}`}>{ownerLabel(next.app)} / {scheduleLabel(next)}</a> {timeAway(next.nextRunAt!)}</span>}
         {allRows[0] && <span className="schedules-timezone">{allRows[0].timezone}</span>}
       </div>}
       {schedules.data && !schedules.isError && rows.length === 0 && (
@@ -125,9 +125,9 @@ export function SchedulesPage({ apps, unsavedFormRef, isAdmin }: {
           <section className="schedules-app" key={owner} aria-labelledby={`schedules-${owner}`} hidden={Boolean(app && app !== owner)}>
             <header>
               <Box size={16} aria-hidden="true" />
-              <h2 id={`schedules-${owner}`}>{appLabel(owner)}</h2>
+              <h2 id={`schedules-${owner}`}>{ownerLabel(owner)}</h2>
               <span>{owned.length} {owned.length === 1 ? 'schedule' : 'schedules'}{pausedCount > 0 && ` · ${pausedCount} paused`}</span>
-              {isAdmin && (
+              {isAdmin && owner && (
                 <Link href={`/apps/${encodeURIComponent(owner)}/settings`}>App settings</Link>
               )}
             </header>
@@ -154,6 +154,18 @@ export function SchedulesPage({ apps, unsavedFormRef, isAdmin }: {
   )
 }
 
+// The workflow of a Workflow file or a Watcher file belongs to no app.
+function ownerLabel(owner: string): string {
+  return owner ? appLabel(owner) : 'Workflows and watchers'
+}
+
+// The kind of the workflow of a Workflow or Watcher file is the name of the file. The
+// Workflows page writes the name of a file the same way: "Mail watch inbox".
+function scheduleLabel(schedule: DashboardSchedule): string {
+  const words = schedule.kind.replaceAll('-', ' ')
+  return schedule.app ? appLabel(schedule.kind.split('.').at(-1)!) : words.charAt(0).toUpperCase() + words.slice(1)
+}
+
 function ScheduleRow({ schedule, edits, onEdit, onSaving, isAdmin }: {
   schedule: DashboardSchedule
   edits: ScheduleEdits
@@ -169,7 +181,7 @@ function ScheduleRow({ schedule, edits, onEdit, onSaving, isAdmin }: {
   const cron = edits.schedule === undefined ? schedule.cron : (edits.schedule ?? schedule.defaultCron)
   const isEnabled = edits.schedule_enabled === undefined ? schedule.enabled : (edits.schedule_enabled ?? true)
   const hasEdits = Object.keys(edits).length > 0
-  const label = appLabel(schedule.kind.split('.').at(-1)!)
+  const label = scheduleLabel(schedule)
   const lastRun = schedule.runs[0]
   const longestRun = Math.max(1, ...schedule.runs.map((run) => run.finishedAt && run.startedAt
     ? Date.parse(run.finishedAt) - Date.parse(run.startedAt) : 0))
@@ -277,6 +289,7 @@ function ScheduleRow({ schedule, edits, onEdit, onSaving, isAdmin }: {
           <span> · {lastRun.finishedAt && lastRun.startedAt
             ? dur((Date.parse(lastRun.finishedAt) - Date.parse(lastRun.startedAt)) / 1000)
             : (RUN_LABELS[lastRun.status] ?? lastRun.status)}</span>
+          {lastRun.rows && <span className="schedule-rows">{rowCounts(lastRun.rows)}</span>}
         </span> : <span>Never run</span>}
       </div>
       <div className="schedule-history">
@@ -302,6 +315,12 @@ function ScheduleRow({ schedule, edits, onEdit, onSaving, isAdmin }: {
         )}
         <Button disabled={Boolean(pending) || hasEdits} onClick={() => void runNow()}><Play size={12} aria-hidden="true" />{pending === 'run' ? 'Queuing…' : 'Run now'}</Button>
       </div>
+      {lastRun?.rows?.emptyNeeds.length ? <details className="schedule-not-started">
+        <summary>Rows not started at the last run</summary>
+        <ul>
+          {lastRun.rows.emptyNeeds.map((row) => <li key={row.id}><code>{row.key}</code> · empty: {row.needs.join(', ')}</li>)}
+        </ul>
+      </details> : null}
       {(pending || error || notice || hasEdits) && <div className="schedule-feedback">
         {error ? <>
           <span role="alert">{error.message}</span>
@@ -315,5 +334,12 @@ function ScheduleRow({ schedule, edits, onEdit, onSaving, isAdmin }: {
 
 function runDescription(run: ScheduledRun, timezone: string): string {
   const duration = run.finishedAt && run.startedAt ? ` · ${dur((Date.parse(run.finishedAt) - Date.parse(run.startedAt)) / 1000)}` : ''
-  return `${RUN_LABELS[run.status] ?? run.status} · ${absTime(run.createdAt, timezone)} ${timezone}${duration}`
+  const rows = run.rows ? ` · ${rowCounts(run.rows)}` : ''
+  return `${RUN_LABELS[run.status] ?? run.status} · ${absTime(run.createdAt, timezone)} ${timezone}${duration}${rows}`
+}
+
+function rowCounts(rows: ScheduledRows): string {
+  // Only a record with a repository has unchanged rows, so a count of none says nothing.
+  const unchanged = rows.upToDate.length ? `, ${rows.upToDate.length} unchanged` : ''
+  return `${rows.started.length} started, ${rows.emptyNeeds.length} not started${unchanged}`
 }

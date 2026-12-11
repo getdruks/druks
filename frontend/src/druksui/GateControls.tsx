@@ -55,6 +55,7 @@ export function GateControls({ run, expected, onAnswer }: { run: string; expecte
         key={parkedAt}
         runId={run}
         ask={gate.data.ask}
+        gate={gate.data.gate}
         disabled={gate.isError}
         send={async (answer) => {
           await api.answerGate(run, { parkedAt, ...answer })

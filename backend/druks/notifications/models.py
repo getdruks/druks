@@ -152,11 +152,11 @@ class Notification(Base, Uuid7Pk):
         *,
         reason: str = "",
         since: datetime | None = None,
-        kinds: Sequence[str] | None = None,
+        workflows: Sequence[str] | None = None,
         limit: int = 50,
     ) -> list["Notification"]:
         """The notifications sent to ``account_id``, newest first: all of them, or those
-        with ``reason`` that Druks made at or after ``since``. With ``kinds``, a
+        with ``reason`` that Druks made at or after ``since``. With ``workflows``, a
         notification about a run counts only when the run is of those workflows. The list
         holds no status of a run, because the run edits it in place."""
         statement = select(cls).where(
@@ -166,12 +166,12 @@ class Notification(Base, Uuid7Pk):
             statement = statement.where(cls.reason == reason)
         if since:
             statement = statement.where(cls.created_at >= since)
-        if kinds is not None:  # ast-grep-ignore: rule-2
+        if workflows is not None:  # ast-grep-ignore: rule-2
             # druks.durable loads the chat models, which import this module.
             from druks.durable.models import Run  # noqa: PLC0415
 
             statement = statement.outerjoin(Run, Run.id == cls.run_id).where(
-                or_(cls.run_id.is_(None), Run.kind.in_(kinds))
+                or_(cls.run_id.is_(None), Run.kind.in_(workflows))
             )
         # uuid7 ids are time-ordered. Of two rows with the same created_at, the newer comes
         # first.
@@ -295,6 +295,54 @@ class Notification(Base, Uuid7Pk):
                     case {"value": "controls", "controls": [{"block": "action"} as action]}:
                         return action
         raise InvalidChoiceError(constants.ACTION_GONE_MESSAGE)
+
+    async def get_inputs(
+        self, session: AsyncSession, *, question: str | None = None
+    ) -> tuple[list[dict] | None, list[dict] | None]:
+        """The inputs and the buttons of the message. The message of an ``ask`` step shows
+        one question: the field named ``question``, or else the first, with the answer that
+        Back or Next kept. Back shows the question before it, and Next the question after
+        it. The last question has Continue in place of Next. Stop is on each question, so
+        that a person can stop at any of them. Each other message shows every input and
+        every button."""
+        # The workflows import this module. Thus these imports cannot be at the top.
+        from druks.durable.models import Run  # noqa: PLC0415
+        from druks.workflows import AskReply  # noqa: PLC0415
+
+        run = self.run_id and await session.get(Run, self.run_id)
+        if not (run and run.input_gate == AskReply.name and self.fields):
+            return self.fields, self.actions
+        names = [field["name"] for field in self.fields]
+        index = names.index(question) if question else 0
+        actions = []
+        if index:
+            actions.append({"id": names[index - 1], "label": constants.BACK_LABEL})
+        if index < len(names) - 1:
+            actions.append({"id": names[index + 1], "label": constants.NEXT_LABEL})
+            actions += [action for action in self.actions if action["id"] == "stop"]
+        else:
+            actions += self.actions
+        return [self.fields[index]], actions
+
+    def get_values(self, values: dict) -> dict:
+        """``values``, the answers in the inputs of a click, over the answers that the
+        message keeps. Back and Next keep the answer of each question that the message no
+        longer shows."""
+        kept = {field["name"]: field["value"] for field in self.fields or [] if field.get("value")}
+        return {**kept, **values}
+
+    async def keep_answers(self, values: dict) -> None:
+        """Keep ``values``, the answers in the inputs of a click on Back or Next, as the
+        values of their fields. The message shows each again with its question. The run
+        sees none of them until a control answers it."""
+        # The change goes on a copy, because SQLAlchemy sees no change inside the loaded JSON.
+        fields = copy.deepcopy(self.fields)
+        for field in fields:
+            if field["name"] in values:
+                field["value"] = values[field["name"]]
+        self.fields = fields
+        self.updated_at = Base.utc_now()
+        await self.session.flush()
 
     async def replace(self, stack: ui.Stack, *, run: "Run") -> None:
         """Make ``stack`` the report of the status. ``run`` is the run that reports: the run

@@ -62,6 +62,7 @@ from druks.schedules.exceptions import ScheduleSkipped
 from druks.schedules.models import Schedule
 from druks.schedules.routes import router as schedules_router
 from druks.schedules.service import apply_schedule, run_schedule
+from druks.schemas import InstructionOutput
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import IdentityStatus, SecretKind
 from druks.secrets.models import VaultSecret
@@ -75,7 +76,6 @@ from druks.workflows import (
     GATE_TTL_SECONDS,
     Gate,
     Instruction,
-    InstructionOutput,
     OperatorReply,
     Subject,
     Workflow,
@@ -958,6 +958,36 @@ async def _fake_template(*_args, **_kwargs):
     return SimpleNamespace(render_async=render_async)
 
 
+@pytest.mark.parametrize("flow", ["AgentFlow", "AgentBodyFlow"])
+async def test_a_cancel_stops_the_agent_call_that_is_running(runtime, monkeypatch, flow):
+    """A cancel reaches the wait of the agent call: in a ``run()`` body, which is one
+    step, and in a ``run_multistep()`` body, where the call is a step of its own."""
+
+    @contextlib.asynccontextmanager
+    async def _fake_ephemeral(self, **_kwargs):
+        async def _run_agent(_harness, _manifest, **_kwargs):
+            SINK.append("agent:started")
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                SINK.append("agent:stopped")
+                raise
+
+        yield SimpleNamespace(run_agent=_run_agent, id="host-test")
+
+    monkeypatch.setattr("druks.sandbox.client.Client.ephemeral", _fake_ephemeral)
+    monkeypatch.setattr("druks.workflows.get_template", _fake_template)
+    SINK.clear()
+
+    workflow_id = await getattr(runtime, flow).start(subject=None, repo="owner/app")
+    async with asyncio.timeout(15):
+        while "agent:started" not in SINK:
+            await asyncio.sleep(0.1)
+        await DBOS.cancel_workflow_async(workflow_id)
+        while "agent:stopped" not in SINK:
+            await asyncio.sleep(0.1)
+
+
 async def test_an_agent_call_is_recorded_on_its_run_with_its_accounts_subscription(
     runtime, monkeypatch
 ):
@@ -1098,6 +1128,29 @@ async def test_enqueue_inside_a_step_fails_the_run(runtime):
     assert "inside a @step" in failed.failure
 
 
+async def test_a_start_inside_a_step_fails_the_run_also_in_one_transaction(
+    runtime, declared_workflows
+):
+    class StartedFlow(Workflow):
+        async def run(self) -> None:
+            pass
+
+    class StartInStepFlow(Workflow):
+        @step
+        async def misuse(self) -> None:
+            async with atomic():
+                await StartedFlow.start(subject=None)
+
+        async def run_multistep(self) -> None:
+            await self.misuse()
+
+    workflow_id = await StartInStepFlow.start(subject=None)
+    failed = await _wait_for_run(
+        runtime.engine, workflow_id, lambda run: run.state == RunState.FAILED
+    )
+    assert "start() cannot run inside a @step" in failed.failure
+
+
 async def test_a_body_enqueues_its_task_as_the_runs_child(runtime):
     workflow_id = await runtime.EnqueueInBodyFlow.start(subject=None)
     await _wait_for_run(runtime.engine, workflow_id, lambda run: run.state == RunState.FINISHED)
@@ -1220,7 +1273,11 @@ async def test_an_ask_to_an_agent_starts_a_run_as_the_asker_who_can_use_the_app(
 
     async with session_scope(runtime.engine) as session:
         runs = await Run.list_for_agent(
-            session, agent.id, kinds=[runtime.RecordFeedback.kind], limit=20
+            session,
+            agent.id,
+            account=await session.get(Account, asker_id),
+            workflows=[runtime.RecordFeedback.kind],
+            limit=20,
         )
     assert [(run.id, run.account_id) for run in runs] == [(workflow_id, asker_id)]
 
@@ -2088,7 +2145,9 @@ async def test_field_notes_activity_through_admission_review_failure_and_replay(
         assert (await Note.get(id=approved_note.id)).gist == "The pump overheated."
         activity = list(
             await db_session().scalars(
-                Event.get_history(apps=iter_apps(), app="field_notes").order_by(Event.id)
+                Event.get_history(apps=iter_apps(), account_id=None, app="field_notes").order_by(
+                    Event.id
+                )
             )
         )
     approved_event_types = [

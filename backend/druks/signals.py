@@ -19,7 +19,7 @@ def subscribe(name: str, **filters: Any) -> Callable[[Subscriber], Subscriber]:
     """Register an async subscriber for the named signal.
 
     ``filters`` are equality matches against the published kwargs; ``__``
-    descends into dicts (``payload__source="jira"``); a ``Gate`` class stands for
+    descends into dicts (``subject__type="build"``); a ``Gate`` class stands for
     its ``name``. ``workflow=Build`` narrows to that workflow and to the subject
     that workflow declares, handing the body that subject; ``subject=WorkItem``
     on its own narrows to any workflow about one. A non-matching publication
@@ -86,11 +86,12 @@ def subscribe(name: str, **filters: Any) -> Callable[[Subscriber], Subscriber]:
     return register
 
 
-async def publish(name: str, **kwargs: Any) -> None:
+async def publish(name: str, /, **kwargs: Any) -> None:
     """Fire the named signal — each subscriber gets ``kwargs``, awaited in turn.
 
     A subscriber exception propagates to the publisher: a webhook responds 5xx
     and the provider redelivers; the durable publish steps (run lifecycle,
     ``announce`` fan-out) enable DBOS retries. Delivery is therefore
-    at-least-once — subscribers must be idempotent."""
-    await signal(name).send_async(None, **kwargs)
+    at-least-once — subscribers must be idempotent. The name is the sender, so one
+    receiver of many signals knows which one it got."""
+    await signal(name).send_async(name, **kwargs)

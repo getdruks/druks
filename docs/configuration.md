@@ -40,9 +40,10 @@ host-run development template for that environment plane.
 | Table | Purpose |
 | --- | --- |
 | `[identity]` | Browser identity mode and header or JWT verification inputs |
+| `[manager]` | Manager credentials and optional sign-in endpoints for `/mcp` |
 | `[urls]` | Dashboard callback base URL, public webhook hostname, and the URL of `/mcp` that a box dials |
 | `[apps.<name>]` | An app switched off in this installation |
-| `[services.<slug>]` | Service credentials managed by deployment configuration, or a service switched off |
+| `[services.<slug>]` | Service credentials managed by deployment configuration, or a service switched on or off |
 | `[paths]` | Host data and harness configuration paths |
 | `[sandbox]` | Default machine, Drukbox service URL, image override, registry host and user name, and the proxy and issuer addresses |
 | `[sandbox.machines.<name>]` | A [machine](#machines) that boxes run on: a provider and an optional size |
@@ -72,7 +73,7 @@ scripted writes.
 ## Secrets
 
 `druks.toml` holds no secret. The secrets of Druks are `secrets_key`,
-`database_url`, `redis_url`, `sandbox.service_token`, `browser.proxy`, and
+`database_url`, `redis_url`, `manager.token`, `sandbox.service_token`, `browser.proxy`, and
 `traces.headers`. Druks takes each one from an environment variable. The name is
 `DRUKS_` and the key path, with `_` for each dot: `DRUKS_SECRETS_KEY`,
 `DRUKS_SANDBOX_SERVICE_TOKEN`. Druks does not start when `druks.toml` holds a
@@ -141,8 +142,8 @@ settings fails with an error that does not show the value.
 
 ## Managed services
 
-A `[services.<slug>]` table makes that service managed. `druks.toml` and the
-secret files own its card. The Services page cannot change or disconnect it.
+A `[services.<slug>]` table that holds a field of the card makes that service
+managed. `druks.toml` and the secret files own its card. The Services page cannot change or disconnect it.
 The table is for a platform that writes `druks.toml` itself. The installer
 renders nothing from it and writes it back as it is. The table holds the plain
 fields of the card. Each secret field of the card is a file in
@@ -154,12 +155,78 @@ url = "http://control.example/_instance/<uuid>/waha"
 ```
 
 Here the key is the file `services.waha.api_key`. Druks logs and skips a table
-for a service that no installed app declares. Druks does not start when a table
+for a service that Druks does not have and that no installed app declares. Druks does not start when a table
 holds an invalid field. Each managed card shows **Managed by configuration**.
 
 Druks reads the tables at startup. Restart Druks after a change. When you remove
 a table, the card keeps its credentials. You can then change it on the Services
 page again.
+
+An installation with a configured `[manager]` can let a person sign in at
+`/mcp` through the manager's sign-in service:
+
+| Key | Purpose |
+| --- | --- |
+| `manager.authorization_endpoint` | The URL where the person signs in |
+| `manager.token_endpoint` | The URL where Druks exchanges the sign-in code for tokens |
+| `manager.identity_endpoint` | The URL where Druks asks for the person's id and name |
+
+Set all three keys or leave all three unset. A partial set stops startup and
+names the missing keys. With none, `/mcp` accepts only personal access tokens.
+The sign-in client uses `manager.audience` as its client id and the secret
+`manager.token` as its client secret. The token exchange sends the secret in
+the form body and uses PKCE.
+
+Druks uses `https://<urls.webhook_host>` as the public address. Without a webhook
+host, it uses `urls.endpoint`. Register
+`https://<installation>/mcp/auth/callback` at the sign-in service.
+The two discovery documents are
+`/.well-known/oauth-protected-resource/mcp` and
+`/.well-known/oauth-authorization-server/mcp`.
+
+The token answer of the sign-in service must include `expires_in`. Druks
+refuses a sign-in without it. The person's access to `/mcp` ends when that
+token expires. Then the person signs in again.
+
+Druks asks the identity endpoint once per sign-in. It sends a POST with
+`Authorization: Bearer <manager token>` and the form field `token=<person's token>`.
+Only `200 {"id": "...", "name": "..."}` permits the sign-in.
+Druks keeps these facts and the OAuth state in the installation's Redis.
+Requests use that state without a call to the sign-in service.
+
+The shipped Compose file gives Redis append-only persistence.
+Keep its data and the same `secrets_key` across restarts. Druks derives the
+token signing key and the encryption key of the sign-in state from that secret.
+A change to this secret requires a new MCP sign-in. See
+[Connect your agent](connect-your-agent.md).
+
+## Services of Druks
+
+Druks has a package for each of these services: `github`, `slack`, `twilio`,
+`linear`, `jira`, `cloudflare`, `umami`, `stripe`, `gmail`, `google_calendar`,
+`google_sheets`, and `zoom`. A service is in
+an installation when an enabled app uses it. GitHub, Slack, and Twilio are in
+every installation. Linear and Jira come with `software_factory`.
+
+To add a service that no enabled app uses, turn it on:
+
+```toml
+[services.stripe]
+enabled = true
+```
+
+A table that holds only `enabled` does not make the service managed. You connect
+the service on the Services page. A service that is not in the installation has
+no card and no line in `druks doctor`, and Druks does not import its package.
+
+A person signs in to Gmail with a mailbox. A sandbox of that person, and a step
+of an App file that names the sign-in, sends the sign-in only to
+`gmail.googleapis.com`. A step of an App file names what its token can do. See
+[The access of a step](manifest-files.md#the-access-of-a-step).
+
+Cloudflare needs a library that Druks does not install by default. Install Druks
+with the extra `druks[cloudflare]` to turn Cloudflare on. An app that uses
+Cloudflare requires the extra itself.
 
 ## Disabled apps and services
 
@@ -182,16 +249,23 @@ installation. Druks does not load a disabled app. Its pages, its settings, and
 the services that it declares are absent. A disabled service is absent from the
 Services page and from `druks doctor`.
 
+`[apps.<name>]` also names the app of an App file in
+`<DRUKS_DATA_DIR>/manifests/`. Druks makes no app for a disabled App file. It
+still checks the file, and the file keeps its name. See
+[Install an App file](manifest-files.md#install-an-app-file).
+
 An app that uses a disabled service fails as it fails when nobody connected the
 service. Nothing changes stored data. The card and the sign-ins of a disabled
 service stay in the vault. The runs of a disabled app stay as they are.
 
 Druks does not start when:
 
-- `[apps.<name>]` names an app that no installed package provides.
+- `[apps.<name>]` names an app that no installed package and no App file
+  provides.
 - `[apps.<name>]` holds a key other than `enabled`.
 - `enabled` is not a boolean, in either table.
 - `[services.<slug>]` sets `enabled = false` and holds a card field.
+- The check refuses a manifest file in `<DRUKS_DATA_DIR>/manifests/`.
 
 Generate migrations with every app enabled. With an app disabled,
 `makemigrations` proposes to drop its tables.
@@ -299,7 +373,7 @@ rejects execution settings. The installation API rejects timezone changes.
 | `DRUKS_DBOS_POOL_SIZE` | `20` | Connections each process keeps for DBOS |
 | `DRUKS_TEST_DATABASE_URL` | local `druks_test` Postgres | What the shipped pytest fixtures use, never the runtime's |
 | `DRUKS_TEST_REDIS_URL` | `redis://127.0.0.1:6379/15` | What the shipped pytest fixtures flush |
-| `DRUKS_REDIS_URL` | `redis://127.0.0.1:6379/0` | Short-lived coordination and caches. A [secret](#secrets) |
+| `DRUKS_REDIS_URL` | `redis://127.0.0.1:6379/0` | Coordination, caches, and MCP sign-in state. A [secret](#secrets) |
 | `DRUKS_DATA_DIR` | `/var/lib/druks` | Logs, artifacts, Druks files, installed skills |
 | `DRUKS_HARNESS_CONFIG_ROOT` | `~/.config/druks/harnesses` | Optional harness configuration copied into sandboxes |
 | `DRUKS_LOG_LEVEL` | `INFO` | Python and DBOS log level |
@@ -453,8 +527,8 @@ The listener at this address must serve only `/mcp`, like the webhook listener.
 It must not be the `:8000` dashboard listener or the web port. A box that reaches
 either one can send the identity header and act as an operator.
 
-Druks does not authenticate browsers. Identity resolves per request, in this
-order:
+Druks does not authenticate browsers. The dashboard and internal API resolve
+operator identity per request, in this order:
 
 1. **Personal access token.** If an `Authorization` header is present, it must
    authenticate. A malformed or inactive bearer returns a 401. Druks does not
@@ -482,7 +556,7 @@ order:
    More than one account is configuration drift. Druks refuses requests and
    startup in this state.
 
-When Druks resolves a person for the first time, it creates their account and
+When Druks resolves an operator for the first time, it creates their account and
 starts its [Set up Druks](chat.md#set-up-druks) conversation in one transaction.
 An account that already exists and a bot's account get none.
 
@@ -535,7 +609,8 @@ authentication. Keep the listener on loopback. Never publish it.
 A public listener that bypasses the identity edge must not forward the
 configured identity header. The shipped webhook listener serves only
 provider-authenticated `/_external/*`, agents' pictures at `GET /media/*`, and
-PAT-authenticated `/mcp` routes. The
+token-authenticated `/mcp` routes and their
+[sign-in documents](#managed-services). The
 issuer listener serves only the `/api/secrets/*` route, which authenticates the
 sandbox's identity bearer. These routes do not resolve the header. A future
 public listener must keep the same isolation.
@@ -1068,6 +1143,31 @@ While the bot token lacks `files:write`, Slack refuses the upload. The images of
 the message then go out as links. After the workspace approves the app again, the
 next message or edit shows the images.
 
+## Stripe
+
+**Stripe** is in an installation when an enabled app uses it or `druks.toml`
+turns it on. See [Services of Druks](#services-of-druks). Paste a secret key on
+its card in **Settings → Connections → Services**.
+
+To receive the events of Stripe, add a webhook endpoint in the Stripe
+Dashboard:
+
+1. Set the endpoint URL:
+
+   `https://<webhook-host>/_external/stripe/events/`
+
+2. Select the events `payment_intent.succeeded`,
+   `payment_intent.payment_failed`, `charge.dispute.created`, and
+   `charge.dispute.closed`.
+3. Paste the signing secret of the endpoint in **Webhook signing secret** on
+   the card.
+
+Druks checks the signature of each delivery with that secret, and refuses a
+delivery that Stripe signed more than five minutes before. It acknowledges each
+other event of Stripe and publishes nothing for it.
+[Stripe facts](writing-an-app.md#stripe-facts) lists the events that Druks
+publishes.
+
 ## Speech to text
 
 **Speech To Text** is the service that Druks sends voice notes to. It can be a
@@ -1080,6 +1180,72 @@ Druks checks none of the values when you save the card. You find a wrong key on
 the first voice note. Druks sends a note of at most 25 MiB and refuses a
 bigger one without a call. Without the card, the agent tells the person to write
 instead. See [Chat](chat.md#whatsapp) for what the agent gets.
+
+## Google Calendar and Google Sheets
+
+**Google Calendar** and **Google Sheets** are services that people sign in to.
+Each is in an installation when an enabled app uses it or `druks.toml` turns it
+on, as `[services.google_calendar]` and `[services.google_sheets]`. See
+[Services of Druks](#services-of-druks).
+
+Each service has its own card and its own sign-ins, because a sandbox sends a
+sign-in only to the host of its service. One Google Cloud OAuth client can
+serve each card:
+
+1. In Google Cloud Console, enable the Google Calendar API or the Google
+   Sheets API.
+2. Create an OAuth 2.0 Client ID of type Web application, with the authorized
+   redirect URI `https://<dashboard-host>/api/oauth/callback`.
+3. Paste the client ID and the client secret on the card in **Settings →
+   Connections → Services**.
+
+| Service | Host | Name in `access` | Scope of Google | What it permits |
+| --- | --- | --- | --- | --- |
+| `google_calendar` | `www.googleapis.com` | `google_calendar.events` | `calendar.events.owned` | Make and change events on the calendars that the person owns |
+| `google_sheets` | `sheets.googleapis.com` | `google_sheets.files` | `drive.file` | Make spreadsheets, and read and write only the spreadsheets that this client made |
+
+A sign-in to `google_sheets` reads no spreadsheet that the person made
+elsewhere. A step makes the spreadsheet that it writes.
+
+## Zoom
+
+**Zoom** is a service that people sign in to, with the host `api.zoom.us`. It
+is in an installation when an enabled app uses it or `[services.zoom]` in
+`druks.toml` turns it on.
+
+1. In the Zoom App Marketplace, build a General app that the user manages.
+2. Set the redirect URL: `https://<dashboard-host>/api/oauth/callback`.
+3. Add the scope `user:read:user`, which Druks reads the person with, and each
+   scope that your apps need, such as
+   `cloud_recording:read:list_user_recordings`.
+4. Paste the client ID and the client secret on the card in **Settings →
+   Connections → Services**.
+
+A Zoom app holds the scopes that its builder gives it, and Zoom gives no token
+with fewer. So `zoom` gives no names for `access`: a step writes
+`access: [zoom]`, and its box holds each scope of the app. Give the app only
+the scopes that your apps need.
+
+To receive the events of Zoom, add an event subscription to the app:
+
+1. Paste the secret token of the app in **Webhook secret token** on the card.
+   Do this first, because Zoom checks the endpoint when you add it, and Druks
+   answers the check with that token.
+2. Set the event notification endpoint URL:
+
+   `https://<webhook-host>/_external/zoom/events/`
+
+3. Select the event **All Recordings have completed**.
+
+Druks checks the signature of each delivery with the secret token, and refuses
+a delivery that Zoom signed more than five minutes before. It publishes
+`zoom.recording_completed`: see [Zoom facts](writing-an-app.md#zoom-facts).
+
+Zoom keeps the file of a recording on another host than `api.zoom.us`. A
+sandbox sends the sign-in only to `api.zoom.us`, so a step lists the recordings
+and cannot download a file. A
+[Watcher file](manifest-files.md#a-watcher-file) runs on the app server and
+downloads the file with the same sign-in.
 
 ## Calls
 
@@ -1185,6 +1351,7 @@ on each request to the entry's host.
 | `claude`, `pi`, `opencode` | Anthropic API key | `ANTHROPIC_API_KEY` | `api.anthropic.com` | `x-api-key` |
 | `pi`, `opencode` | OpenAI API key | `OPENAI_API_KEY` | `api.openai.com` | `Authorization: Bearer` |
 | `codex` | OpenAI API key | `CODEX_API_KEY` | `api.openai.com` | `Authorization: Bearer` |
+| `opencode` | Key of an added provider | The provider's key variable, for example `INFOMANIAK_API_KEY` | The host of the provider's API URL | By the provider: `Authorization: Bearer`, `x-api-key`, `api-key`, or `x-goog-api-key` |
 
 The `ANTHROPIC_AUTH_TOKEN` and `OPENAI_API_KEY` entries come from the Drukbox
 catalog. Druks declares the other entries with their host and header.
@@ -1193,23 +1360,37 @@ The Compose stack runs the secrets proxy on every provider but docker-sbx. See
 [the secrets exchange and the secrets proxy](deployment.md#the-secrets-exchange-and-the-secrets-proxy).
 Without it, Drukbox refuses the sandbox. The call then fails.
 
-**Add provider** searches Models.dev for providers that use one API key.
-Druks caches the directory in Redis for one day for search and provider details.
-**Save** stores the key and adds the provider and its model list.
-When you remove the key, Druks removes the provider.
+**Add provider** lists the providers that OpenCode runs on one API key, by their
+Models.dev ID: `amazon-bedrock`, `azure`, `cloudflare-workers-ai`, `deepseek`,
+`fireworks-ai`, `google`, `groq`, `hetzner`, `huggingface`, `infomaniak`, `minimax`,
+`mistral`, `moonshotai`, `nebius`, `openrouter`, `ovhcloud`, `scaleway`, `stackit`,
+`togetherai`, `vercel`, `xai`, and `zai`. Druks keeps the name, the documentation
+URL, the API URL, the key variable, and the key header of each one. The model names
+come from Models.dev. Druks reads them when you save the key, and again once a day.
 
-Provider details show documentation and API URLs from Models.dev.
-Druks does not verify provider identity or restrict requests to the listed endpoint.
-When an agent runs, OpenCode selects the endpoint.
+Druks lists a model only when the model calls tools and uses the SDK and the host of
+its provider. Azure thus lists no Claude model, and Amazon Bedrock lists no model of
+its `bedrock-mantle` host. Amazon Bedrock takes a Bedrock API key, not AWS access keys.
 
-Before you save a key, check the provider documentation and domain.
+The key form has a field for the key and a field for each setting of the provider.
+A setting is a variable that the API URL names, for example `INFOMANIAK_PRODUCT_ID`
+or `AZURE_RESOURCE_NAME`. A setting is not a secret. A setting value is a name,
+not a URL: letters, digits, `.`, `-`, and `_` only. **Save** stores the key and the
+settings, and adds the provider and its model list. When you remove the key, Druks
+removes the provider.
+
+Provider details show the documentation URL and the API URL that Druks keeps. When
+an agent runs, OpenCode selects the endpoint. The secrets proxy writes the key only
+on the host of the API URL. The key works on every path of that host. For Cloudflare
+Workers AI and Infomaniak, the host is the general API of the vendor, so make a token
+that permits only AI.
 
 Provider rows show the access state, and the weekly quota when Druks has it. Open
 **Manage** for the credential controls and the last refresh of the subscription token.
 **Manage** also shows the 5-hour quota when Druks has it, and the timestamp of the
 model catalog. The weekly quota stays in the provider row.
 Anthropic and OpenAI fetch separate model lists.
-Added providers use the cached Models.dev directory.
+Added providers read their model list from Models.dev.
 
 Druks polls subscription usage every five minutes, with intervals up to one hour
 while values stay unchanged. An exhausted window waits for its reset unless an
@@ -1225,14 +1406,17 @@ model or billing during the wait does the same. If the new account is also
 limited, the call waits once more, for that account's reset.
 
 The `claude` and `codex` CLIs run on their own vendor's subscription or key.
-`opencode` and `pi` run on an API key only, for Anthropic or OpenAI. OpenCode
-uses only the provider of the agent's model.
+`pi` runs on an Anthropic or OpenAI key only. `opencode` runs on an API key only,
+for Anthropic, OpenAI, or an added provider. OpenCode uses only the
+provider of the agent's model.
 
-Druks stores a key for a Models.dev provider. An agent on that provider still
-refuses to run. No proven transport carries its placeholder through the secrets
-proxy. A model ID is `provider/model` for each harness, for example
+The sandbox of an agent on an added provider holds the placeholder of the key
+in the provider's key variable. OpenCode reads the key from that variable. Each
+setting is a plain variable of the sandbox. Azure runs a deployment by its name.
+OpenCode sends the Models.dev model ID, for example `gpt-5.1`, so give the
+deployment that name. A model ID is `provider/model` for each harness, for example
 `openai/gpt-5.5`. The harness menus disable `opencode` and `pi` until an admin
-saves a provider API key.
+saves an API key for a provider that the harness runs.
 
 `paths.harness_config_root` points at optional CLI configuration that Druks
 carries into sandboxes. The installer creates the root. Compose mounts it
@@ -1630,14 +1814,37 @@ Jira assignee. See
 
 ## Skills
 
-The dashboard installs skill collections from GitHub repositories. A private
-repository needs the GitHub App installed on it.
+An admin adds skill collections in **Settings → Skills**, in a signed-in
+session. A token cannot add them. A collection comes from one of two places:
+
+- **A GitHub repository.** A private repository needs the GitHub App installed
+  on it. **Sync now** reads the repository again.
+- **A folder on the admin's computer.** **Upload a folder** opens the folder
+  picker of the browser. The browser sends only each folder that holds a
+  `SKILL.md`, with everything under it, so a `.git` or `node_modules` folder
+  beside the skill folders stays on the computer. When the picked folder is
+  itself a skill, the browser sends all of it. One upload is at most 25 MB and
+  1000 files.
+  The collection takes the name of the picked folder, and a second folder with
+  that name is refused. **Upload again** on its card replaces its skills with
+  the folder that the admin picks then.
+
+Each skill is a folder with a `SKILL.md`. The `name` in its frontmatter names
+the skill, or else the name of its folder. Skill names are unique across all
+collections. A new read of a collection updates the skills that keep their
+names, adds the new ones, and removes the files of the ones that are gone. A
+skill that changes its name is removed and added again, so it is enabled again.
+Druks checks every path and every name before it writes a file. If a write
+fails on the disk, the skills already written stay.
+
 `DRUKS_SKILLS_DIR` selects the shared writable directory. Its default is
 `<DRUKS_DATA_DIR>/skills`.
 
 A call receives the enabled skills that it requests. If it requests none, it
-receives each enabled skill. A Software Factory build requests the recommended
-set from the repository profile. A call or a chat turn that runs as an agent,
+receives each enabled skill. An instruction that lists its skills, as each
+instruction of a manifest file does, receives exactly those. If one of them is
+not added or is disabled, the call fails before its sandbox starts. A Software
+Factory build requests the recommended set from the repository profile. A call or a chat turn that runs as an agent,
 such as a [task run](chat.md#tasks), receives only the enabled skills that its
 agent picks. It receives none when the agent picks none.
 

@@ -137,7 +137,8 @@ async def test_owner_outcome_and_announcement_roll_back_together(druks_db):
             await pr_close_settles_the_item(
                 repo=item.repo,
                 pr_number=42,
-                payload={"merged": True, "resolved_at": datetime.now(UTC)},
+                merged=True,
+                resolved_at=datetime.now(UTC),
             )
             raise RuntimeError("Roll back the delivery")
     druks_db.expunge_all()
@@ -151,7 +152,9 @@ async def test_stale_pr_on_a_reused_branch_cannot_resolve_the_current_attempt(dr
     await pr_close_settles_the_item(
         repo=item.repo,
         pr_number=42,
-        payload={"branch": item.branch, "merged": True, "resolved_at": datetime.now(UTC)},
+        branch=item.branch,
+        merged=True,
+        resolved_at=datetime.now(UTC),
     )
     assert not item.resolution
     assert not list(await druks_db.scalars(select(Event)))
@@ -197,7 +200,9 @@ async def test_owner_outcome_records_once_without_an_operator_stop(
         await pr_close_settles_the_item(
             repo=item.repo,
             pr_number=42,
-            payload={"branch": item.branch, "merged": merged, "resolved_at": datetime.now(UTC)},
+            branch=item.branch,
+            merged=merged,
+            resolved_at=datetime.now(UTC),
         )
     events = list(await druks_db.scalars(select(Event).where(Event.subject_id == str(item.id))))
     outcome = "merged" if merged else "closed"
@@ -224,7 +229,9 @@ async def test_owner_merge_replaces_an_operator_cancel(druks_db, druks_client):
     await pr_close_settles_the_item(
         repo="acme/widget",
         pr_number=42,
-        payload={"branch": "agent/cancelled", "merged": True, "resolved_at": datetime.now(UTC)},
+        branch="agent/cancelled",
+        merged=True,
+        resolved_at=datetime.now(UTC),
     )
     events = list(await druks_db.scalars(select(Event).where(Event.subject_id == str(item.id))))
     assert [event.type for event in events] == ["workflow.cancelled", "merged"]

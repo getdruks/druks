@@ -1,8 +1,11 @@
 import json
 import re
+import shutil
+import sys
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from functools import partial
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Literal
 
@@ -22,6 +25,7 @@ from druks.accounts.models import Account, PersonalAccessToken
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.agents.models import Agent
 from druks.api.server import mcp_app
+from druks.apps import loader
 from druks.browser.constants import BROWSER_TOOLS
 from druks.chat.channels.whatsapp.constants import WAHA_AUDIENCE
 from druks.chat.constants import CONVERSATION_HEADER, REFUSED_MESSAGE
@@ -31,8 +35,8 @@ from druks.contrib.software_factory.app import SoftwareFactory
 from druks.contrib.software_factory.models import Project, ProjectRepo, Ticket
 from druks.contrib.software_factory.ticketing.base import Tracker
 from druks.contrib.software_factory.workflows import Build
-from druks.core.apis.exceptions import UnknownTicketError
 from druks.durable.models import Artifact, Run
+from druks.manifests.tables import change_file_tables
 from druks.mcp.exceptions import InvalidAgentToolError
 from druks.mcp.server import create_mcp_app
 from druks.schedules.exceptions import ScheduleSkipped
@@ -40,6 +44,7 @@ from druks.schedules.models import Schedule
 from druks.schedules.service import call_tool, report_skip
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
+from druks.services.exceptions import UnknownTicketError
 from druks.settings import Urls
 from druks.teams.models import Team
 from druks.testing import asgi_client, configure_app_for_test, make_settings
@@ -49,7 +54,7 @@ from druks_field_notes.models import Note
 from fastapi import APIRouter, FastAPI
 from fastmcp.client import Client
 from fastmcp.client.transports import StreamableHttpTransport
-from sqlalchemy import select
+from sqlalchemy import insert, select
 from starlette.routing import Route
 
 _START_WORKFLOW = Workflow.start.__func__
@@ -1034,3 +1039,180 @@ async def test_a_schedule_whose_call_cannot_reach_druks_says_why(account, druks_
 
     with pytest.raises(ScheduleSkipped, match="Druks could not reach its own tools:"):
         await call_tool(schedule.id)
+
+
+async def test_an_app_file_gives_its_action_tools_to_the_accounts_that_can_use_the_app(
+    manifests, druks_db, declared_services
+):
+    # Each test takes an app name of its own, because Python keeps a class after the test.
+    vendors = (Path(__file__).parent / "vendor-review.yaml").read_text()
+    (manifests / "vendor-tools.yaml").write_text(vendors.replace("vendor_review", "vendor_tools"))
+    shutil.copy(Path(__file__).parent / "resend.yaml", manifests)
+    loader.load_installed_apps()
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    member = await Account.get_or_create(druks_db, "member@example.com")
+    await Team.create(druks_db, name="Vendors", member_ids=[], apps=["vendor_tools"])
+    _, admin_token = await PersonalAccessToken.create(druks_db, account_id=admin.id, name="a")
+    _, member_token = await PersonalAccessToken.create(druks_db, account_id=member.id, name="m")
+    held: dict[str, object] = {}
+
+    @asynccontextmanager
+    async def lifespan(scope_app):
+        async with held["mcp"].lifespan(scope_app):
+            yield
+
+    api = FastAPI(lifespan=lifespan)
+    loader.load(api)
+    held["mcp"] = create_mcp_app(api)
+    api.router.routes.append(
+        Route("/mcp", held["mcp"], methods=["POST", "DELETE"], include_in_schema=False)
+    )
+
+    async with live(api):
+        async with _client(api, admin_token) as client:
+            tools = {tool.name: tool for tool in await client.list_tools()}
+        async with _client(api, member_token) as client:
+            hidden = {tool.name for tool in await client.list_tools()}
+
+    assert {
+        name: tools[name].description
+        for name in [
+            "vendor_tools_add_vendor",
+            "vendor_tools_edit_vendor",
+            "vendor_tools_remove_vendor",
+            "vendor_tools_list_vendor",
+            "vendor_tools_list_plan",
+            "vendor_tools_start_research_vendor",
+            "vendor_tools_start_shortlist",
+        ]
+    } == {
+        "vendor_tools_add_vendor": (
+            "Add a Vendor. A company whose plans the team compares. The add starts: "
+            "research_vendor."
+        ),
+        "vendor_tools_edit_vendor": "Edit a Vendor. A company whose plans the team compares.",
+        "vendor_tools_remove_vendor": "Remove a Vendor. A company whose plans the team compares.",
+        "vendor_tools_list_vendor": (
+            "List the rows of Vendor. A company whose plans the team compares."
+        ),
+        "vendor_tools_list_plan": "List the rows of Plan.",
+        "vendor_tools_start_research_vendor": (
+            "Start research_vendor on a Vendor. Inputs: subject, from, count, brief."
+        ),
+        "vendor_tools_start_shortlist": "Start shortlist on a Buyer.",
+    }
+    assert {
+        tools[name].inputSchema["properties"]["count"]["description"]
+        for name in ["vendor_tools_add_vendor", "vendor_tools_start_research_vendor"]
+    } == {"How many plans to read."}
+    assert "vendor_tools_add_vendor" not in hidden
+    assert tools["vendor_tools_list_vendor"].annotations.read_only_hint
+    assert "vendor_tools_list_vendor" not in hidden
+
+
+async def test_an_agent_lists_the_rows_of_a_record_with_the_arguments_of_its_tool(
+    manifests, druks_db, declared_services, pat_token
+):
+    vendors = (Path(__file__).parent / "vendor-review.yaml").read_text()
+    (manifests / "vendor-lists.yaml").write_text(vendors.replace("vendor_review", "vendor_lists"))
+    shutil.copy(Path(__file__).parent / "resend.yaml", manifests)
+    loader.load_installed_apps()
+    await (await druks_db.connection()).run_sync(change_file_tables)
+    table = sys.modules["druks_manifest_vendor_lists.manifest"].Vendor.__table__
+    billing, search = [
+        await druks_db.scalar(
+            insert(table).values(repo=repo, profile="# Plans", stage="new").returning(table.c.id)
+        )
+        for repo in ["acme/billing", "acme/search"]
+    ]
+    api = FastAPI()
+    loader.load(api)
+    api.router.routes.append(
+        Route(
+            "/mcp", mcp := create_mcp_app(api), methods=["POST", "DELETE"], include_in_schema=False
+        )
+    )
+
+    async with mcp.lifespan(api), _client(api, pat_token) as client:
+        every = (await client.call_tool("vendor_lists_list_vendor", {})).structured_content
+        one = await client.call_tool(
+            "vendor_lists_list_vendor", {"key": "acme/billing", "limit": 1}
+        )
+
+    assert every == {
+        "rows": [
+            {
+                "id": search,
+                "key": "acme/search",
+                "owner": None,
+                "fields": {"repo": "acme/search", "stage": "new"},
+            },
+            {
+                "id": billing,
+                "key": "acme/billing",
+                "owner": None,
+                "fields": {"repo": "acme/billing", "stage": "new"},
+            },
+        ],
+        "next_cursor": None,
+    }
+    assert one.structured_content["rows"] == [
+        {
+            "id": billing,
+            "key": "acme/billing",
+            "owner": None,
+            "fields": {"repo": "acme/billing", "profile": "# Plans", "stage": "new"},
+        }
+    ]
+
+
+WORKFLOW_FILE = """
+apiVersion: druks/v1
+kind: Workflow
+name: {name}
+description: Scans the dependencies of a repository.
+runs:
+  onDemand: {on_demand}
+inputs:
+  - {{name: ecosystem, type: text, help: The registry of the packages.}}
+steps:
+  - {{name: scan, run: "true"}}
+"""
+
+
+async def test_each_account_sees_the_start_tool_of_an_on_demand_workflow_file(manifests, druks_db):
+    (manifests / "osv-scan-dependencies.yaml").write_text(
+        WORKFLOW_FILE.format(name="osv-scan-dependencies", on_demand="true")
+    )
+    (manifests / "osv-sort-findings.yaml").write_text(
+        WORKFLOW_FILE.format(name="osv-sort-findings", on_demand="false")
+    )
+    loader.load_installed_apps()
+    await Account.get_or_create(druks_db, "admin@example.com")
+    member = await Account.get_or_create(druks_db, "member@example.com")
+    _, token = await PersonalAccessToken.create(druks_db, account_id=member.id, name="m")
+    held: dict[str, object] = {}
+
+    @asynccontextmanager
+    async def lifespan(scope_app):
+        async with held["mcp"].lifespan(scope_app):
+            yield
+
+    api = FastAPI(lifespan=lifespan)
+    loader.load(api)
+    held["mcp"] = create_mcp_app(api)
+    api.router.routes.append(
+        Route("/mcp", held["mcp"], methods=["POST", "DELETE"], include_in_schema=False)
+    )
+
+    async with live(api), _client(api, token) as client:
+        tools = {tool.name: tool for tool in await client.list_tools()}
+
+    start = tools["start_osv_scan_dependencies"]
+    assert start.description == "Scans the dependencies of a repository. Inputs: ecosystem."
+    assert start.inputSchema["properties"]["ecosystem"]["description"] == (
+        "The registry of the packages."
+    )
+    assert [path for path in api.openapi()["paths"] if path.startswith("/api/workflows/")] == [
+        "/api/workflows/osv-scan-dependencies/start"
+    ]

@@ -479,6 +479,11 @@ class Host:
     def _parse_run(
         self, harness: "Harness", result: HarnessRunResult, *, artifact_dir: Path, run_id: str
     ) -> Any:
+        if result.cancelled:
+            # The parse writes the cost of the stopped run. Its outcome does not count.
+            with contextlib.suppress(Exception):
+                harness.parse(result, artifact_dir=artifact_dir, run_id=run_id)
+            raise asyncio.CancelledError(f"Druks stopped {harness.name}: its step was cancelled.")
         output = harness.parse(result, artifact_dir=artifact_dir, run_id=run_id)
         # After the parse, so a failed run keeps its own error and the call its cost.
         if result.unasked_hooks:
@@ -562,6 +567,7 @@ class Host:
         stdout_buf = bytearray()
         stderr_buf = bytearray()
         first_byte_killed = False
+        cancelled = False
         try:
             tee_out = asyncio.create_task(
                 _tee_stream(
@@ -593,9 +599,21 @@ class Host:
                 # A resumed run has used part of its timeout already.
                 remaining = timeout - (datetime.now(UTC) - started_at).total_seconds()
                 returncode, timed_out = await _wait_for_exit(run, timeout=remaining, hooks=hooks)
+            except asyncio.CancelledError:
+                # A cancelled step stops its agent. The watch then ends as it does for
+                # any exit, so that the call keeps its transcript and its cost.
+                # ``_parse_run`` then raises the cancel.
+                cancelled = True
+                timed_out = False
+                # A wait with no time left kills the run and reads its exit code.
+                returncode, _ = await _wait_for_exit(run, timeout=0, hooks=None)
+                if returncode == -1:
+                    # The run wrote no exit code, so the tails would never end.
+                    tee_out.cancel()
+                    tee_err.cancel()
             except BaseException:
-                # The wait failed some other way (SSH dropped, cancelled): the
-                # tails may never see an exit code, so cancel instead of draining.
+                # The wait failed some other way (SSH dropped): the tails may never
+                # see an exit code, so cancel instead of draining.
                 tee_out.cancel()
                 tee_err.cancel()
                 raise
@@ -629,7 +647,7 @@ class Host:
             },
         )
 
-        if first_byte_killed:
+        if first_byte_killed and not cancelled:
             raise HarnessFirstByteTimeoutError(
                 f"{name} produced no output within {first_byte_kill_seconds}s; killed.",
             )
@@ -640,6 +658,7 @@ class Host:
             stderr=bytes(stderr_buf),
             unasked_hooks=run.unasked_hooks,
             timed_out=timed_out,
+            cancelled=cancelled,
         )
 
     async def exec(
@@ -648,14 +667,19 @@ class Host:
         *,
         cwd: str = "",
         timeout: float = 30.0,
+        stdin: str = "",
     ) -> subprocess.CompletedProcess[str]:
+        """Run the command on the host. The command reads ``stdin`` to its end."""
         conn = await self._ensure_conn()
         joined = " ".join(shlex.quote(part) for part in cmd)
         if cwd:
             joined = f"cd {shlex.quote(cwd)} && {joined}"
-        # Without input, asyncssh keeps stdin open, and a CLI that reads stdin to its end waits
-        # until the timeout.
-        completed = await conn.run(joined, check=False, timeout=timeout, stdin=asyncssh.DEVNULL)
+        # asyncssh sends a text in `input` and then closes stdin. With no text it keeps stdin
+        # open, and a CLI that reads stdin to its end waits until the timeout. DEVNULL closes
+        # stdin in that case.
+        completed = await conn.run(
+            joined, check=False, timeout=timeout, input=stdin, stdin=asyncssh.DEVNULL
+        )
         # asyncssh's returncode is the exit status, or the negative signal number when
         # the command was killed (an OOM'd clone dies on SIGKILL → -9), or None if the
         # channel closed with neither. A signal death must read as failure — coercing it

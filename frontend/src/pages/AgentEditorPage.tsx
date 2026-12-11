@@ -11,7 +11,7 @@ import { AgentPreview } from '../components/AgentPreview'
 import { Button, Select } from '../components/Control'
 import { Page } from '../components/Page'
 import { ModelChooser } from '../components/SettingsPanes'
-import { buildCatalog, knownProviders, type Catalog } from '../components/settings'
+import { buildCatalog, type Catalog } from '../components/settings'
 import { MarkdownEditor } from '../druksui/MarkdownEditor'
 import { agentDraftKey, agentExamples, canEditAgent, copyAgent, serviceSignIn } from '../lib/agents'
 import { scheduleCadence } from '../lib/cron'
@@ -58,7 +58,7 @@ export function AgentEditorPage({ id, account }: { id?: string; account: Account
   if (id && agentQuery.data && !canEditAgent(account, agentQuery.data)) return <Page inset><p role="alert">Only the owner or an admin can edit this agent.</p></Page>
   const catalogs = catalogsQuery.data!
   const harnesses = harnessesQuery.data!
-  const catalog = buildCatalog(harnesses, knownProviders(providersQuery.data!, catalogs), catalogs, [], [])
+  const catalog = buildCatalog(harnesses, providersQuery.data!, catalogs, [], [])
   const { defaultHarness, defaultModel } = settingsQuery.data!
   // A new agent is private, so it starts on the Settings default model only when a subscription can run it.
   const isDefaultRunnable = harnesses.some((harness) => harness.name === defaultHarness && harness.hasChat && harness.billingOptions.includes('subscription'))

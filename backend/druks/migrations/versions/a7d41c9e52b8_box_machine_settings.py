@@ -1,7 +1,7 @@
 """Add the machine settings of the agent boxes and of Chat's box.
 
 Revision ID: a7d41c9e52b8
-Revises: 2ea19a205700
+Revises: d4a8f1c26b73
 Create Date: 2026-12-09
 """
 
@@ -11,7 +11,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "a7d41c9e52b8"
-down_revision: str | Sequence[str] | None = "2ea19a205700"
+down_revision: str | Sequence[str] | None = "d4a8f1c26b73"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

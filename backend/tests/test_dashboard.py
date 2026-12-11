@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, Mock
 from zoneinfo import ZoneInfo
@@ -7,7 +8,7 @@ from dbos import DBOS
 from druks.accounts.models import Account
 from druks.api import dashboard
 from druks.contrib.software_factory.workflows import Build
-from druks.durable.dbos_state import workflow_status
+from druks.durable.dbos_state import workflow_events, workflow_status
 from druks.durable.models import Artifact, Run
 from druks.events.models import Event
 from druks.teams.models import Team
@@ -106,7 +107,75 @@ async def test_schedule_history_is_bounded_and_excludes_downstream_runs(
         "createdAt": "2026-01-01T00:11:00Z",
         "startedAt": "2026-01-01T00:11:01Z",
         "finishedAt": "2026-01-01T00:11:39Z",
+        "rows": None,
     }
+
+
+async def test_schedule_history_gives_what_each_finished_tick_did_with_each_row(
+    client, druks_db, monkeypatch
+):
+    monkeypatch.setattr(Summarize, "every", "0 9 * * *")
+    timestamp = int(datetime(2026, 1, 1, tzinfo=UTC).timestamp() * 1000)
+    ticks = {
+        "older": {
+            "started": [{"id": 1, "key": "getdruks/a", "run": "run-a"}],
+            "empty_needs": [{"id": 2, "key": "getdruks/b", "needs": ["profile"]}],
+            "up_to_date": [],
+        },
+        "failed": None,
+        "newest": {
+            "started": [],
+            "empty_needs": [
+                {"id": 1, "key": "getdruks/a", "needs": ["profile"]},
+                {"id": 2, "key": "getdruks/b", "needs": ["profile", "market.name"]},
+            ],
+            "up_to_date": [{"id": 3, "key": "acme/site", "version": "a1b2c3"}],
+        },
+    }
+    for index, (name, result) in enumerate(ticks.items()):
+        await druks_db.execute(
+            workflow_status.insert().values(
+                workflow_uuid=name,
+                schedule_name=Summarize.kind,
+                status="SUCCESS" if result else "ERROR",
+                created_at=timestamp + index * 60_000,
+            )
+        )
+        if result:
+            await druks_db.execute(
+                workflow_events.insert().values(
+                    workflow_uuid=name,
+                    key="rows",
+                    value=json.dumps(result),
+                    serialization="portable_json",
+                )
+            )
+
+    response = client.get("/api/dashboard/schedules")
+
+    row = next(row for row in response.json()["rows"] if row["kind"] == Summarize.kind)
+    assert [(run["run"], run["rows"]) for run in row["runs"]] == [
+        (
+            "newest",
+            {
+                "started": [],
+                "emptyNeeds": [
+                    {"id": 1, "key": "getdruks/a", "needs": ["profile"]},
+                    {"id": 2, "key": "getdruks/b", "needs": ["profile", "market.name"]},
+                ],
+                "upToDate": [{"id": 3, "key": "acme/site"}],
+            },
+        ),
+        ("failed", None),
+        (
+            "older",
+            {
+                "started": [{"id": 1, "key": "getdruks/a"}],
+                "emptyNeeds": [{"id": 2, "key": "getdruks/b", "needs": ["profile"]}],
+                "upToDate": [],
+            },
+        ),
+    ]
 
 
 async def test_next_invocation_uses_installation_wall_clock(client, monkeypatch):

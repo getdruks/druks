@@ -482,7 +482,9 @@ async def test_warm_lease_uses_workflow_template(
     monkeypatch.setattr(workflow_module, "get_settings", lambda: settings)
 
     assert (
-        await workflow._lease_host(SimpleNamespace(secrets={}, secret_refs=[], secrets_hash=""), [])
+        await workflow._lease_host(
+            SimpleNamespace(secrets={}, secret_refs=[], secrets_hash=""), [], {}
+        )
         == "host-1"
     )
     # The box gets the template of its machine's provider. An agent's box takes no size.
@@ -527,7 +529,13 @@ async def test_ephemeral_lease_uses_workflow_template_and_env(druks_db, monkeypa
     monkeypatch.setattr(workflow_module, "get_settings", lambda: settings)
 
     async with workflow._workspace(
-        None, "summarize", [], workspace=Workspace(None), secrets={}, secrets_hash=""
+        None,
+        "summarize",
+        [],
+        workspace=Workspace(None),
+        secrets={},
+        secrets_hash="",
+        env={"ACME_ACCOUNT_ID": "acct-7"},
     ) as workspace:
         assert workspace.host is box
 
@@ -540,7 +548,7 @@ async def test_ephemeral_lease_uses_workflow_template_and_env(druks_db, monkeypa
             "template": "template-1",
             "identity": None,
             "lease_seconds": WORKFLOW_HOST_LEASE_SECONDS,
-            "env": {"DATABASE_URL": "postgres://localhost"},
+            "env": {"DATABASE_URL": "postgres://localhost", "ACME_ACCOUNT_ID": "acct-7"},
         }
     ]
 
@@ -567,10 +575,16 @@ async def test_a_box_holds_no_transaction_while_its_template_builds(monkeypatch,
 
     with pytest.raises(TemplateUnavailable, match="stop before the box"):
         if is_warm:
-            await workflow._lease_host(SimpleNamespace(secrets={}, secrets_hash=""), refs)
+            await workflow._lease_host(SimpleNamespace(secrets={}, secrets_hash=""), refs, {})
         else:
             async with workflow._workspace(
-                None, "summarize", refs, workspace=Workspace(None), secrets={}, secrets_hash=""
+                None,
+                "summarize",
+                refs,
+                workspace=Workspace(None),
+                secrets={},
+                secrets_hash="",
+                env={},
             ):
                 pass
 
@@ -599,7 +613,7 @@ async def test_a_workflow_without_a_sandbox_boots_the_toolchain_template(monkeyp
     monkeypatch.setattr(workflow_module, "set_run_phase", AsyncMock())
 
     async with workflow._workspace(
-        None, "summarize", [], workspace=Workspace(None), secrets={}, secrets_hash=""
+        None, "summarize", [], workspace=Workspace(None), secrets={}, secrets_hash="", env={}
     ):
         pass
 

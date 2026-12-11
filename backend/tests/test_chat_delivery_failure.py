@@ -312,3 +312,38 @@ async def test_a_public_agent_on_a_harness_with_no_subscription_asks_only_for_th
         "type": "error",
         "detail": "The agent cannot run: add the Anthropic API key in Settings → Providers.",
     }
+
+
+async def test_a_public_agent_never_answers_a_bot_account_on_a_subscription(druks_db, monkeypatch):
+    subscription = await connect_anthropic_subscription("owner@example.com")
+    owner = await Account.get(druks_db, id=subscription.account_id)
+    agent = await Agent.create(druks_db, owner=owner, **{**AGENT, "is_private": False})
+    # Strangers on a public number write under its bot account.
+    stranger = await Account.create_for_bot(druks_db, AccountKind.BOT)
+    conversation = await Conversation.create(
+        druks_db, account_id=stranger.id, body="Review this", agent_id=agent.id
+    )
+    message = await conversation.get_unanswered_message(druks_db)
+    await druks_db.commit()
+
+    async def run_inline(options, function, *args):
+        return await function(*args)
+
+    publish = AsyncMock()
+    monkeypatch.setattr(service, "step_session", session_scope)
+    monkeypatch.setattr(service.DBOS, "run_step_async", run_inline)
+    monkeypatch.setattr(service, "publish", publish)
+    monkeypatch.setattr(service, "get_agent", AsyncMock(return_value=("chat.bot", "", ())))
+
+    await inspect.unwrap(service.deliver)(conversation.id)
+
+    await druks_db.refresh(message)
+    assert message.state == MessageState.FAILED
+    assert publish.await_args.args[1] == {
+        "type": "error",
+        "detail": (
+            "The agent cannot run: A public Bot cannot use subscription billing. Select API key "
+            "billing, and add the Anthropic API key in Settings → Providers. Send the message "
+            "again to retry."
+        ),
+    }

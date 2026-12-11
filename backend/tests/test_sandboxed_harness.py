@@ -254,6 +254,116 @@ async def test_overall_timeout_kills_the_run_and_returns_its_output(
     assert run.kill_calls >= 1
 
 
+async def test_a_cancelled_wait_kills_the_run_and_parses_what_it_left(ctx: SimpleNamespace):
+    """A cancel of the step stops the agent. The harness still parses the stopped run,
+    because the parse writes its cost. Then the cancel goes on."""
+    waiting = asyncio.Event()
+
+    class _StoppableRun(_FakeRun):
+        async def wait(self, *, hooks: Any = None) -> int:
+            if not self.kill_calls:
+                waiting.set()
+                await asyncio.Event().wait()
+            return 143
+
+    def parse(result: HarnessRunResult, **_kwargs: Any) -> Any:
+        parsed.append(result)
+        raise HarnessError("claude exited with code 143")
+
+    run = _StoppableRun(stdout_chunks=[b"partial\n"])
+    sandbox = _fake_sandbox(run)
+    parsed: list[HarnessRunResult] = []
+    start = asyncio.create_task(
+        Host._start_run(
+            sandbox,
+            _inv(("claude",)),
+            run_id=_DEFAULT_RUN_ID,
+            artifact_dir=ctx.artifact_dir,
+            timeout=60,
+        )
+    )
+    await waiting.wait()
+
+    start.cancel()
+    result = await start
+
+    assert run.kill_calls == 1
+    assert (result.cancelled, result.returncode, result.stdout) == (True, 143, b"partial\n")
+    with pytest.raises(asyncio.CancelledError):
+        sandbox._parse_run(
+            SimpleNamespace(name="claude", parse=parse),
+            result,
+            artifact_dir=ctx.artifact_dir,
+            run_id=_DEFAULT_RUN_ID,
+        )
+    assert parsed == [result]
+
+
+async def test_a_cancelled_wait_ends_when_the_killed_run_writes_no_exit_code(ctx: SimpleNamespace):
+    """The tails end with the exit code. A killed run that writes none must not hold
+    the cancelled step, because the step's end releases the box."""
+    waiting = asyncio.Event()
+
+    class _DeafRun(_FakeRun):
+        async def tail(self, stream: str, *, from_offset: int = 0) -> AsyncIterator[bytes]:
+            await asyncio.Event().wait()
+            yield b""
+
+        async def wait(self, *, hooks: Any = None) -> int:
+            if self.kill_calls:
+                raise OSError("the helper wrote no exit code")
+            waiting.set()
+            await asyncio.Event().wait()
+            return 0
+
+    start = asyncio.create_task(
+        Host._start_run(
+            _fake_sandbox(_DeafRun()),
+            _inv(("claude",)),
+            run_id=_DEFAULT_RUN_ID,
+            artifact_dir=ctx.artifact_dir,
+            timeout=60,
+        )
+    )
+    await waiting.wait()
+    start.cancel()
+
+    async with asyncio.timeout(5):
+        result = await start
+
+    assert result.cancelled is True
+    assert result.returncode == -1
+
+
+async def test_a_cancel_outranks_a_first_byte_kill(ctx: SimpleNamespace):
+    """A cancelled step must end as cancelled. A first-byte failure would let the body
+    of the run retry the call."""
+
+    class _SilentRun(_FakeRun):
+        async def wait(self, *, hooks: Any = None) -> int:
+            while self.kill_calls < 2:
+                await asyncio.sleep(0.01)
+            return 143
+
+    run = _SilentRun()
+    start = asyncio.create_task(
+        Host._start_run(
+            _fake_sandbox(run),
+            _inv(("claude",)),
+            run_id=_DEFAULT_RUN_ID,
+            artifact_dir=ctx.artifact_dir,
+            timeout=60,
+            first_byte_kill_seconds=0.01,
+        )
+    )
+    while not run.kill_calls:
+        await asyncio.sleep(0.01)
+
+    start.cancel()
+
+    assert (await start).cancelled is True
+
+
 async def test_wait_answers_hooks_in_the_waiting_task():
     """Hooks run in the step's task, which holds the step's database session."""
     tasks = []
@@ -723,6 +833,7 @@ def agent_config():
         secrets={},
         secret_refs=[],
         identity={"email": "op@example.com"},
+        env={},
         billing="subscription",
         effort="high",
         timeout=60,

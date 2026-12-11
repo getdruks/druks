@@ -44,6 +44,7 @@ const disconnected: Service = {
   isOauth: false,
   scopes: [],
   usedBy: [],
+  signInApps: [],
   connections: [],
 }
 
@@ -87,6 +88,7 @@ const pasteOnly: Service = {
   isOauth: false,
   scopes: [],
   usedBy: [],
+  signInApps: [],
   connections: [],
 }
 
@@ -148,6 +150,34 @@ describe('ServicesPane', () => {
     expect(screen.queryByRole('button', { name: 'Replace connection' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Disconnect service' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Create App' })).toBeNull()
+  })
+
+  it('lets a person choose the apps that run on a sign-in', async () => {
+    const signIn = {
+      id: 'sign-in-1',
+      provider: 'github',
+      scopes: [],
+      apps: [],
+      identity: { login: 'octocat' },
+      identityStatus: null,
+      identityError: null,
+      connectedAt: '2026-09-05T08:00:00Z',
+      revokedAt: null,
+      revokedReason: '',
+    }
+    const service = { ...connected, isOauth: true, signInApps: ['digest'], connections: [signIn] }
+    const fetchMock = stubFetch([[service]])
+    renderPane(false)
+    fireEvent.click(await screen.findByRole('button', { name: 'View GitHub' }))
+
+    fireEvent.click(screen.getByRole('checkbox', { name: /runs on this sign-in/ }))
+    await flush()
+
+    const sent = fetchMock.mock.calls.find(([, init]) => init?.method === 'PUT')
+    expect([sent?.[0], sent?.[1]?.body]).toEqual([
+      '/api/oauth/connections/sign-in-1/apps',
+      JSON.stringify({ apps: ['digest'] }),
+    ])
   })
 
   it('confirms service removal and refreshes its connection state', async () => {

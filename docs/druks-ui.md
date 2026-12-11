@@ -61,9 +61,9 @@ TableColumn  TableRow  List
 TextValue  NumberValue  StatusValue        values
 SubjectStatus  TimeValue  ControlsValue
 Option  TextField  TextAreaField           fields
-NumberField  SelectField  MultiSelectField
+NumberField  DateTimeField  SelectField  MultiSelectField
 RadioField  CheckboxField  UploadField  MultiUploadField
-SecretField
+SecretField  RowsField
 Block  Value  Field                        the three unions
 ```
 
@@ -291,8 +291,8 @@ every other `/api/<app>` route.
 The shell reads a page at `/<app><page path>`. It calls the page API route
 that matches.
 
-`pages` is a reserved segment under `/api/<app>`, with `transcripts` and
-`uploads`. A subject type with one of those names is a boot error. An app router
+`pages` is a reserved segment under `/api/<app>`, with `uploads` and
+`actions`. A subject type with one of those names is a boot error. An app router
 whose prefix is one of them is a boot error. Without the check, FastAPI hides
 one of the two by registration order.
 
@@ -399,8 +399,8 @@ ui.GateControls(peer)
 
 The shell shows nothing while the subject waits on nothing. Otherwise it shows
 the questions, the options, the recommended choice, the context, the controls,
-the note, and the artifact. The note box shows only when the gate declares
-`note`.
+the note, and the artifact. A question with no options shows a text box. The
+note box shows only when the gate declares `note`.
 
 - The shell reads `GET /api/gates/{run}`.
 - The shell submits `POST /api/gates/{run}/answer`.
@@ -436,6 +436,10 @@ the word:
 - The `working` word while a run of the subject is scheduled, or while its agent
   works
 - "idle" otherwise.
+
+Under the word, the cell says when the run that it describes started, such as
+"Started 5m ago". The exact time shows on hover. A subject with no run shows the
+word "idle" and no time.
 
 `subjects()` on a block or a page gives the `(subject_type, subject_id)` of every
 `SubjectStatus` and `GateControls` inside it, at any depth. Druks gets the status
@@ -833,7 +837,9 @@ Slack shows each field as the input that a [form of a chat agent](chat.md#forms)
 shows. A `TextField`, a `TextAreaField`, and a `NumberField` show as a text input.
 A `SelectField` shows as a select. A `MultiSelectField` shows as a select of
 several options. A `RadioField` shows as radio buttons. A `CheckboxField` shows
-as a checkbox.
+as a checkbox. Slack has no input for a `DateTimeField`, a `RowsField`, or a
+`TextAreaField` with `is_list`. A page form with one of them goes to Slack as its
+text, with no input.
 
 An input shows the label of its field, the placeholder, the help text, whether
 the field is optional, and its value at the start. In Slack, a required `SelectField`
@@ -1112,11 +1118,13 @@ Value = Annotated[
     Discriminator("value"),
 ]
 
-Field = Annotated[
-    TextField | TextAreaField | NumberField | SelectField | MultiSelectField
-    | RadioField | CheckboxField | UploadField | MultiUploadField | SecretField,
+Cell = Annotated[
+    TextField | TextAreaField | NumberField | DateTimeField | SelectField
+    | MultiSelectField | RadioField | CheckboxField | UploadField | MultiUploadField | SecretField,
     Discriminator("field"),
 ]
+
+Field = Annotated[Cell | RowsField, Discriminator("field")]
 ```
 
 A payload whose discriminator is not in its union fails validation. The shell
@@ -2103,15 +2111,22 @@ class TextAreaField:
     is_required: bool = False
     rows: int = 4
     is_markdown: bool = False
+    is_list: bool = False
 ```
 
 ```json
-{"field": "text_area", "name": "body", "label": "Note", "value": "", "placeholder": "", "helpText": "", "isRequired": false, "rows": 4, "isMarkdown": false}
+{"field": "text_area", "name": "body", "label": "Note", "value": "", "placeholder": "", "helpText": "", "isRequired": false, "rows": 4, "isMarkdown": false, "isList": false}
 ```
 
 `is_markdown=True` keeps the value as markdown source. The shell renders
 formatted text in place. A selection toolbar applies marks, headings, lists, and
 links. Submit sends markdown. Read-only `Markdown` blocks use the GFM renderer.
+
+`is_list=True` takes one value on each line. The shell sends the lines as a list
+of text, each trimmed, with no blank line. A `value` gives the starting lines,
+joined by a newline. An operation that takes a list of numbers receives text,
+such as `["3", "4"]`. A Pydantic model in lax mode, the default, reads them as
+numbers.
 
 ### NumberField
 
@@ -2131,6 +2146,26 @@ class NumberField:
 ```json
 {"field": "number", "name": "budget", "label": "Budget", "value": null, "minimum": 0.0, "maximum": 100.0, "step": 1.0, "helpText": "", "isRequired": false}
 ```
+
+### DateTimeField
+
+```python
+class DateTimeField:
+    field: Literal["date_time"] = "date_time"
+    name: str
+    label: str
+    value: datetime | None = None
+    help_text: str = ""
+    is_required: bool = False
+```
+
+```json
+{"field": "date_time", "name": "due", "label": "Due", "value": "2026-12-07T09:30:00Z", "helpText": "", "isRequired": false}
+```
+
+The operator picks a date and a time in the time zone of their preferences. The
+shell sends that time in UTC, as ISO text such as `"2026-12-07T04:00:00.000Z"`,
+or `null` when the field is empty. A `value` shows in the same time zone.
 
 ### SelectField
 
@@ -2382,6 +2417,49 @@ A refusal never shows the server's words on a secret field. The shell shows a
 fixed line, because a validation message can quote the submitted value. It
 shows a fixed line on the form too, for a refusal that names no field on screen.
 Every other field keeps the server's own words.
+
+### RowsField
+
+```python
+class RowsField:
+    field: Literal["rows"] = "rows"
+    name: str
+    label: str
+    fields: list[Cell]
+    value: list[dict] = []
+    max_rows: int | None = None
+    is_many: bool = True
+    help_text: str = ""
+    is_required: bool = False
+```
+
+```python
+ui.RowsField(
+    name="crates",
+    label="Crates",
+    fields=[
+        ui.NumberField(name="size", label="Size", is_required=True),
+        ui.TextField(name="note", label="Note"),
+    ],
+    max_rows=3,
+)
+```
+
+```json
+{"field": "rows", "name": "crates", "label": "Crates", "fields": [{"field": "number", "name": "size", "label": "Size", "value": null, "minimum": null, "maximum": null, "step": null, "helpText": "", "isRequired": true}, {"field": "text", "name": "note", "label": "Note", "value": "", "placeholder": "", "helpText": "", "isRequired": false}], "value": [], "maxRows": 3, "isMany": true, "helpText": "", "isRequired": false}
+```
+
+A `RowsField` is a table that the operator fills. Each of `fields` is a column,
+and the shell draws the input of its kind in each cell. "Add row" adds a row
+until the table holds `max_rows`. "Remove" on a row takes it away. `value` gives
+the starting rows. A column is never a `RowsField`, so a row holds no rows.
+
+The shell sends a list of objects, one for each row, with the value of each
+column under its name. An empty cell is null. With `is_many=False`, the table
+holds at most one row, and the shell sends that row as an object, or null when
+there is none. An error of the operation about a value in a row shows under the
+field, with the label of the column. With `is_many=True`, the number of the row
+comes first.
 
 ## Page and Follows
 

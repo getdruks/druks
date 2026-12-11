@@ -24,6 +24,9 @@ class Subject:
     instead."""
 
     subject_type: ClassVar[str]
+    # The account that a subject belongs to. A subject that is no row belongs to no
+    # account, unless its class gives an ``owner_id``, as a sign-in does.
+    owner_id: ClassVar[None] = None
 
     id: str
 
@@ -131,8 +134,9 @@ class Subject:
         # An empty list counts no runs, so only None means the class's own app.
         if workflows is None:  # ast-grep-ignore: rule-2
             workflows = cls._list_app_workflows()
-        kinds = [workflow.kind for workflow in workflows]
         open_ids = await db_session().scalars(
-            Run.open_subject_ids(cls.subject_type, kinds=kinds).limit(limit)
+            Run.open_subject_ids(
+                cls.subject_type, workflows=[workflow.kind for workflow in workflows]
+            ).limit(limit)
         )
         return [cls(id=subject_id) for subject_id in open_ids]

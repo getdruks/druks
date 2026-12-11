@@ -83,8 +83,9 @@ These are the ways to connect a model:
   models of the provider with the key before it stores it. When the provider refuses
   the key, Druks stores nothing. The card says why.
 
-The card takes no key of another provider, because an agent on such a provider
-refuses to run: see [Harnesses](configuration.md#harnesses).
+The card takes only an Anthropic or OpenAI key. To use another provider, add its key
+in **Settings → Providers → Add provider**. An agent on that provider runs only on
+`opencode`: see [Harnesses](configuration.md#harnesses).
 
 **Cancel** ends a sign-in. When a sign-in expires or fails, the card says so and offers
 a new one.
@@ -711,7 +712,9 @@ The next turn asks again. A commit in a repo that the agent clones or
 creates afterwards gets a `Co-Authored-By` line for your GitHub user. A repo with
 its own hooks directory, as husky sets, gets no such line. Without a sign-in the
 sandbox has no access to that service: see
-[GitHub](#github). The agent's prompt names each MCP server and sign-in it holds,
+[GitHub](#github). With a Gmail sign-in, a command that calls
+`gmail.googleapis.com` reads and writes your mail with each scope that the
+sign-in grants. The agent's prompt names each MCP server and sign-in it holds,
 and tells it where you connect a missing one. A Bot's sandbox never holds a sign-in.
 The Bot of an operator reaches all of these. A saved agent reaches only the MCP
 servers and the sign-ins at the services that it lists. A server that it does not
@@ -1064,8 +1067,10 @@ message to a conversation by its sender:
 The agents of a public number have no shell, file, or web tools. Their harness,
 model, billing, effort, and timeout come from the Bot's row in the app's
 **Settings → Bots**. A turn that runs past the timeout stops. Druks marks
-it `interrupted`. A bot or bot admin account holds no credential of its own. Its
-agents and runs bill the default account.
+it `interrupted`. A bot or bot admin account holds no credential of its own. The
+turns and runs of the bot admin account bill the default account. The turns and
+runs of the bot account use only API key billing, because strangers write under
+it and a subscription belongs to one person.
 
 An admin can give a public number one agent for Everyone, under **WhatsApp
 number** when they create or edit the agent. A number that another agent has
@@ -1451,3 +1456,52 @@ A call belongs to the number's bot account. Nobody signs in as that
 account. As a result, every operator who can use the app can read calls. Other
 conversations are for their creator only. A removed number keeps its calls. An
 access token cannot read calls. The Chat page does not show them.
+
+## MCP
+
+Turn on **MCP** for an app to open its public Bot to people who use their own
+assistant. They call the tools in the Bot's `user_tools` at the installation's
+`/mcp`, one address for all apps. Each app with MCP on has its own connection
+and bot account. A person is a conversation on that connection, not an
+account. Druks runs no agent turn on these conversations.
+
+An admin can read what each person's runs cost at
+`GET /api/chat/services/mcp/costs`.
+The route returns one row per person and app:
+
+```json
+[{"app": "field_notes", "userId": "0193...", "costUsd": "1.2400"}]
+```
+
+`userId` is the conversation's user ID from the sign-in service. `costUsd` is
+the total cost in USD of agent calls in runs that this person's MCP
+conversations started on that app's connections. The decimal string has four decimal
+places. The total covers all time, including revoked connections. Calls without a
+cost add nothing. A person who started no run has no row.
+
+The sign-in service can read these totals again to track use. Each read returns
+the full totals, not changes since the last read. A new agent call with a cost
+increases the next total. Conversations on phone numbers do not count.
+
+The route accepts only the signed-in identity of an admin. It refuses a member.
+It also refuses every request with an `Authorization` header, such as a
+person's token from sign-in. Druks keeps no credit and makes no credit check.
+
+### Turn on MCP
+
+1. Set the sign-in endpoints of `[manager]`. See
+   [Configuration](configuration.md#managed-services). Without them, no app
+   shows **MCP**, because a person cannot sign in at `/mcp`.
+2. As an admin, open the app's settings and select **Channels**. Only an app
+   with a public Bot shows **MCP**.
+3. Turn on **Open to people**.
+
+Each instruction of the app must use API key billing. The installation must
+have the API key of each instruction's model provider. A subscription belongs
+to one person and must not serve strangers. If an instruction fails a check,
+the switch stays off, and Druks names the instruction and the provider. Druks
+does not check the Bot's own model, because MCP does not use it.
+
+When you turn off MCP for the app, Druks revokes its connection. Its
+conversations stay. When you turn it on again, the app gets a new connection
+and a new bot account.

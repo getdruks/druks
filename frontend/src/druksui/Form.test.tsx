@@ -17,6 +17,11 @@ vi.mock('../api/client', async () => {
     api: { callOperation: vi.fn(), readPage: vi.fn(), upload: vi.fn(), listApps: vi.fn() },
   }
 })
+// A zone with summer time, so that a typed time takes the offset of its own date.
+vi.mock('../lib/preferences', async () => ({
+  ...(await vi.importActual<typeof import('../lib/preferences')>('../lib/preferences')),
+  useTimezone: () => 'America/New_York',
+}))
 
 const callOperation = vi.mocked(api.callOperation)
 const upload = vi.mocked(api.upload)
@@ -713,6 +718,150 @@ describe('submitting a form', () => {
     expect(body.trim()).toBe('**bold gist**')
   })
 
+  it('shows a time in the zone of the person and sends a typed time in UTC', async () => {
+    renderBlocks([
+      form(
+        [
+          {
+            field: 'date_time',
+            name: 'due',
+            label: 'Due',
+            value: '2026-12-07T09:30:00Z',
+            helpText: '',
+            isRequired: false,
+          },
+        ],
+        action({ refresh: 'none' }),
+      ),
+    ])
+
+    const input = screen.getByLabelText<HTMLInputElement>('Due')
+    expect(input.value).toBe('2026-12-07T04:30')
+    // New York moves to summer time at 2:00 that night, between the first guess and the time.
+    fireEvent.change(input, { target: { value: '2026-03-08T05:00' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(callOperation).toHaveBeenCalled())
+    expect(callOperation.mock.calls[0]?.[2]).toEqual({ due: '2026-03-08T09:00:00.000Z' })
+  })
+
+  it('sends a list text area as its lines, trimmed, with no blank line', async () => {
+    renderBlocks([
+      form(
+        [
+          {
+            field: 'text_area',
+            name: 'tags',
+            label: 'Tags',
+            value: 'fast',
+            placeholder: '',
+            helpText: '',
+            isRequired: false,
+            rows: 4,
+            isList: true,
+          },
+        ],
+        action({ refresh: 'none' }),
+      ),
+    ])
+
+    const box = screen.getByLabelText<HTMLTextAreaElement>('Tags')
+    expect(box.value).toBe('fast')
+    fireEvent.change(box, { target: { value: ' fast \n\n small \n' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(callOperation).toHaveBeenCalled())
+    expect(callOperation.mock.calls[0]?.[2]).toEqual({ tags: ['fast', 'small'] })
+  })
+
+  const CRATES: Field = {
+    field: 'rows',
+    name: 'crates',
+    label: 'Crates',
+    helpText: '',
+    isRequired: false,
+    value: [{ size: 2, note: null }],
+    maxRows: 2,
+    isMany: true,
+    fields: [
+      { field: 'number', name: 'size', label: 'Size', helpText: '', isRequired: true, value: null, minimum: null, maximum: null, step: null },
+      { field: 'text', name: 'note', label: 'Note', helpText: '', isRequired: false, value: '', placeholder: '' },
+    ],
+  }
+
+  it('sends the rows of a rows field as a list of objects, an empty cell as null', async () => {
+    renderBlocks([form([CRATES], action({ refresh: 'none' }))])
+
+    expect(screen.getByLabelText<HTMLInputElement>('Size, row 1').value).toBe('2')
+    fireEvent.click(screen.getByRole('button', { name: 'Add row' }))
+    expect(screen.queryByRole('button', { name: 'Add row' })).toBeNull()
+    fireEvent.change(screen.getByLabelText('Size, row 2'), { target: { value: '5' } })
+    fireEvent.change(screen.getByLabelText('Note, row 2'), { target: { value: 'top' } })
+    fireEvent.change(screen.getByLabelText('Note, row 2'), { target: { value: '' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(callOperation).toHaveBeenCalled())
+    expect(callOperation.mock.calls[0]?.[2]).toEqual({
+      crates: [{ size: 2, note: null }, { size: 5, note: null }],
+    })
+  })
+
+  it('removes a row of a rows field', async () => {
+    renderBlocks([form([CRATES], action({ refresh: 'none' }))])
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove row 1' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(callOperation).toHaveBeenCalled())
+    expect(callOperation.mock.calls[0]?.[2]).toEqual({ crates: [] })
+  })
+
+  it('sends the one row of a rows field that is not many as an object, and none as null', async () => {
+    const brief: Field = { ...CRATES, name: 'brief', label: 'Brief', value: [], maxRows: null, isMany: false }
+    renderBlocks([form([brief], action({ refresh: 'none' }))])
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(callOperation).toHaveBeenCalledTimes(1))
+    fireEvent.click(screen.getByRole('button', { name: 'Add row' }))
+    expect(screen.queryByRole('button', { name: 'Add row' })).toBeNull()
+    fireEvent.change(screen.getByLabelText('Size, row 1'), { target: { value: '3' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(callOperation).toHaveBeenCalledTimes(2))
+    expect(callOperation.mock.calls.map((call) => call[2])).toEqual([
+      { brief: null },
+      { brief: { size: 3, note: null } },
+    ])
+  })
+
+  it('shows an error in a row under its rows field, with the row and the label of the column', async () => {
+    callOperation.mockRejectedValueOnce(
+      new ApiError('validation', 422, [
+        { loc: ['body', 'crates', 0, 'size', 'int'], msg: 'Input should be a valid integer' },
+      ]),
+    )
+    renderBlocks([form([CRATES], action({ refresh: 'none' }))])
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    expect(await screen.findByRole('alert')).toHaveProperty(
+      'textContent',
+      'Row 1, Size: Input should be a valid integer',
+    )
+  })
+
+  it('shows an error in the one row of a rows field that is not many with the label of the column', async () => {
+    callOperation.mockRejectedValueOnce(
+      new ApiError('validation', 422, [{ loc: ['body', 'brief', 'size'], msg: 'Field required' }]),
+    )
+    const brief: Field = { ...CRATES, name: 'brief', label: 'Brief', value: [], maxRows: null, isMany: false }
+    renderBlocks([form([brief], action({ refresh: 'none' }))])
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'Size: Field required')
+  })
+
   it('fills the path from the payload and sends what is left as the body', async () => {
     renderBlocks([
       form(
@@ -1171,7 +1320,7 @@ describe('a secret field', () => {
         { loc: ['body', 'token'], msg: 'Value error, sk-live-abc123 is not a valid token' },
       ]),
     )
-    renderBlocks([form([SECRET], action({ refresh: 'none' }))])
+    renderBlocks([form([BODY, SECRET], action({ refresh: 'none' }))])
     fireEvent.change(screen.getByLabelText(/Access token/), { target: { value: 'sk-live-abc123' } })
 
     fireEvent.click(screen.getByText('Save'))

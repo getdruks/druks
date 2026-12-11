@@ -11,13 +11,12 @@ from druks.accounts.models import Account
 from druks.chat.channels.github.channel import GitHubChannel
 from druks.chat.enums import ConversationSource, MessageRole
 from druks.chat.models import Conversation
-from druks.core.apis.github import GITHUB_AUTHORITY, GitHubAppClient, GitHubClient
-from druks.core.services import Github
-from druks.core.webhooks import github as github_webhooks
-from druks.core.webhooks.github import GitHubEvents
 from druks.redis import close_client
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
+from druks.services.github import Github
+from druks.services.github.client import GITHUB_AUTHORITY, GitHubAppClient, GitHubClient
+from druks.services.github.webhooks import GitHubEvents
 from druks.testing import configure_app_for_test, make_settings
 from fastapi.testclient import TestClient
 from githubkit import GitHub
@@ -149,21 +148,21 @@ async def test_the_webhook_publishes_each_comment_once(card, github, tmp_path, m
     async def publish(name, **kwargs):
         published.append((name, kwargs))
 
-    monkeypatch.setattr(github_webhooks, "publish", publish)
+    monkeypatch.setattr("druks.signals.publish", publish)
 
     await receive(tmp_path, comment_event())
     await receive(tmp_path, comment_event(comment_id=2, is_pull_request=True))
     await receive(tmp_path, comment_event(comment_id=50, association="NONE"), inline=True)
     await receive(tmp_path, comment_event(comment_id=51, in_reply_to_id=50), inline=True)
 
-    assert [name for name, _ in published] == ["ticket.commented"] + ["pr.commented"] * 3
+    assert [name for name, _ in published] == ["ticket.commented"] + ["github.pr_commented"] * 3
     assert [
         (
             facts["repo"],
             facts["pr_number"],
-            facts["payload"]["comment_id"],
-            facts["payload"]["review_thread_id"],
-            facts["payload"]["author_can_write"],
+            facts["comment_id"],
+            facts["review_thread_id"],
+            facts["author_can_write"],
         )
         for _, facts in published[1:]
     ] == [

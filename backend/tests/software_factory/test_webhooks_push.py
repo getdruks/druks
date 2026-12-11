@@ -1,11 +1,11 @@
 from types import SimpleNamespace
 
-import druks.contrib.software_factory.subscribers  # noqa: F401 — registers the repo.pushed subscriber
+import druks.contrib.software_factory.subscribers  # noqa: F401 — registers the github.repo_pushed subscriber
 import pytest
 from druks.apps.fetcher import fetch_file
 from druks.contrib.software_factory.models import Project, ProjectRepo
 from druks.contrib.software_factory.workflows import Profile
-from druks.core.webhooks.github import GitHubEvents
+from druks.services.github.webhooks import GitHubEvents
 from druks.testing import make_settings
 
 
@@ -139,13 +139,13 @@ async def test_default_branch_push_drops_the_cached_file(tmp_path, monkeypatch, 
     async def _client(repo):
         return _GitHub()
 
-    monkeypatch.setattr("druks.core.services.Github.get_client", _client)
+    monkeypatch.setattr("druks.services.github.Github.get_client", _client)
     announced_reads: list[str | None] = []
 
     async def _publish(name, **kwargs):
         announced_reads.append(await fetch_file(repo=repo, path=path))
 
-    monkeypatch.setattr("druks.core.webhooks.github.publish", _publish)
+    monkeypatch.setattr("druks.signals.publish", _publish)
 
     assert await fetch_file(repo=repo, path=path) == "old"
     remote["body"] = "new"

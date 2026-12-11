@@ -27,9 +27,6 @@ from druks.chat.enums import ConversationKind, ConversationSource, MessageRole
 from druks.chat.exceptions import ChannelHasNoThreadsError
 from druks.chat.models import Automation, Conversation, Message
 from druks.chat.routes import read_file, read_thread, require_tag
-from druks.core.apis.slack import SlackClient
-from druks.core.services import Slack
-from druks.core.webhooks.slack import SlackEvents, SlackInteractivity
 from druks.files import File
 from druks.mcp.inbound import get_druks_mcp_server
 from druks.models import Base
@@ -40,6 +37,9 @@ from druks.sandbox.exceptions import SandboxUploadError
 from druks.sandbox.layout import get_work_root
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
+from druks.services.slack import Slack
+from druks.services.slack.client import SlackClient
+from druks.services.slack.webhooks import SlackEvents, SlackInteractivity
 from druks.settings import configure_settings, get_settings
 from druks.testing import asgi_client, configure_app_for_test, make_settings
 from druks.webhooks.router import match_webhook

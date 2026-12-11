@@ -26,9 +26,11 @@ from druks.accounts.models import Account
 from druks.chat.constants import POST_CANCEL_WORKFLOW
 from druks.core.models import Uuid7Pk
 from druks.database import get_session
-from druks.durable.constants import NOTIFICATIONS_QUEUE, RUN_QUEUE, TASK_QUEUE
+from druks.durable.constants import NOTIFICATIONS_QUEUE, RUN_QUEUE, SUBJECT_RUN_QUEUE, TASK_QUEUE
 from druks.durable.dbos_state import (
     event_expression,
+    is_dequeued,
+    operation_outputs,
     retry_chain,
     retry_from_expression,
     state_expression,
@@ -50,7 +52,7 @@ from druks.events.models import Event
 from druks.harnesses.artifacts import normalize_token_usage
 from druks.models import Base
 from druks.notifications.constants import CLOSE_WORKFLOW, REFRESH_STATUS_WORKFLOW
-from druks.registry import get_workflow
+from druks.registry import get_workflow, iter_workflows
 from druks.secrets.models import VaultSecret
 from druks.settings import get_settings
 from druks.signals import publish
@@ -157,7 +159,8 @@ class Run(Base):
 
     @property
     def app(self) -> str:
-        """The name of the app that declares this run's workflow."""
+        """The name of the app that declares this run's workflow. It is empty for the
+        workflow of a Workflow file."""
         return self.workflow.app
 
     @property
@@ -218,16 +221,19 @@ class Run(Base):
         subject_id: str,
         kind: str | None = None,
         *,
-        kinds: Sequence[str] | None = None,
+        workflows: Sequence[str] | None = None,
         include_calls: bool = False,
+        is_active: bool = False,
+        limit: int | None = None,
     ) -> list["Run"]:
         # Every run about this subject, newest first. Workflow.start() stamps the subject
         # on each run. A subject's lifecycle spans many runs. Its status is theirs
         # aggregated. The order is by start, not by last touch. Which run began most
         # recently never changes. updated_at moves and can lift an older run over a newer
         # one. created_at holds whole seconds. The uuid7 id settles runs that started
-        # within the same second. ``kind`` narrows to one workflow's runs, and ``kinds``
-        # to the runs of those workflows.
+        # within the same second. ``kind`` narrows to one workflow's runs, ``workflows``
+        # to the runs of those workflows, ``is_active`` to the runs that still work or
+        # wait, and ``limit`` to the newest runs.
         statement = (
             select(cls)
             .where(subject_filter(cls.id, subject_type, subject_id))
@@ -236,11 +242,13 @@ class Run(Base):
         if kind:
             statement = statement.where(cls.kind == kind)
         # ast-grep-ignore: rule-2 -- An empty list permits no workflow. None permits all.
-        if kinds is not None:
-            statement = statement.where(cls.kind.in_(kinds))
+        if workflows is not None:
+            statement = statement.where(cls.kind.in_(workflows))
+        if is_active:
+            statement = statement.where(cls.state.in_([state.value for state in ACTIVE_STATES]))
         if include_calls:
             statement = statement.options(selectinload(cls.agent_calls))
-        return list(await session.scalars(statement))
+        return list(await session.scalars(statement.limit(limit)))
 
     @staticmethod
     async def list_inputs(run_ids: Sequence[str]) -> dict[str, dict]:
@@ -291,14 +299,16 @@ class Run(Base):
         session: AsyncSession,
         agent_id: str,
         *,
-        kinds: Sequence[str],
+        account: Account,
+        workflows: Sequence[str],
         limit: int | None = None,
         before: tuple[datetime, str] | None = None,
-        waiting_for: Account | None = None,
+        waiting: bool = False,
     ) -> list["Run"]:
-        """Runs of the given kinds in the agent's conversations, newest first, with calls.
-        ``before`` excludes that row and newer ones. ``waiting_for`` keeps current runs
-        that need that account's answer. Without ``limit``, return every matching run."""
+        """Runs of the given workflows in the agent's conversations that ``account`` sees,
+        newest first, with calls. ``before`` excludes that row and newer ones. ``waiting``
+        keeps current runs that need the answer of ``account``. Without ``limit``, return
+        every matching run."""
         # The chat models import the durable package. This import cannot be at the top.
         from druks.chat.models import Conversation  # noqa: PLC0415
 
@@ -308,17 +318,20 @@ class Run(Base):
             .where(
                 Conversation.agent_id == agent_id,
                 Conversation.is_active,
-                cls.kind.in_(kinds),
+                cls.kind.in_(workflows),
+                cls.is_visible_to(account.id),
             )
             .order_by(cls.created_at.desc(), cls.id.desc())
             .options(selectinload(cls.agent_calls))
         )
         if before:
             statement = statement.where(tuple_(cls.created_at, cls.id) < tuple_(*before))
-        if waiting_for:
-            current = cls.get_open_subjects(kinds=kinds, include_subjectless=True)
+        if waiting:
+            current = cls.get_open_subjects(
+                workflows=workflows, include_subjectless=True, account_id=account.id
+            )
             current = current.with_only_columns(current.selected_columns.run_id).order_by(None)
-            statement = statement.where(cls.id.in_(current), cls.needs_answer_from(waiting_for))
+            statement = statement.where(cls.id.in_(current), cls.needs_answer_from(account))
         if limit:
             statement = statement.limit(limit)
         return list(await session.scalars(statement))
@@ -328,6 +341,7 @@ class Run(Base):
         """The Dashboard's waiting rule, including unattended work of the default account."""
         approver = cls.input_request["approver"].as_string()
         return sqlalchemy.and_(
+            cls.is_visible_to(account.id),
             cls.state == RunState.PARKED,
             cls.input_requested_at.is_not(None),
             cls.input_request["presentation"].as_string() != "",
@@ -348,15 +362,17 @@ class Run(Base):
         kind: str | None = None,
         *,
         gate: str | None = None,
+        state: RunState | None = None,
     ) -> "Run | None":
-        """The run that speaks for the subject: a subject holds at most one active
-        run per kind (queue dedup). The next starts only once the last is terminal.
-        The newest is the live one whenever anything is live. ``gate`` narrows to
-        the newest run parked on that gate."""
+        """The run that speaks for the subject: the run that DBOS dequeued, else the
+        newest run. A Python workflow holds at most one active run per subject (queue
+        dedup), so its newest run speaks. A workflow whose runs wait in line holds one
+        going run, and newer runs that wait or were replaced. ``gate`` narrows to the
+        run parked on that gate, and ``state`` to the runs in that state."""
         statement = (
             select(cls)
             .where(subject_filter(cls.id, subject_type, subject_id))
-            .order_by(cls.created_at.desc(), cls.id.desc())
+            .order_by(is_dequeued(cls.id).desc(), cls.created_at.desc(), cls.id.desc())
             .limit(1)
             .options(selectinload(cls.agent_calls))
         )
@@ -364,6 +380,8 @@ class Run(Base):
             statement = statement.where(cls.kind == kind)
         if gate:
             statement = statement.where(cls.input_gate == gate, cls.state == RunState.PARKED.value)
+        if state:
+            statement = statement.where(cls.state == state.value)
         return (await session.scalars(statement)).first()
 
     @classmethod
@@ -372,9 +390,9 @@ class Run(Base):
         session: AsyncSession,
         identities: list[tuple[str, str]],
         *,
-        kinds: Sequence[str],
+        workflows: Sequence[str],
     ) -> dict[tuple[str, str], "Run"]:
-        """The driving run of each subject among ``kinds``, keyed by its
+        """The driving run of each subject among ``workflows``, keyed by its
         ``(subject_type, subject_id)``: get_latest_for_subject for subjects of any type
         in one statement. Agent calls come with it. The status read needs the latest
         agent of every running row."""
@@ -390,12 +408,12 @@ class Run(Base):
                 func.row_number()
                 .over(
                     partition_by=(subject_type, subject_id),
-                    order_by=(cls.created_at.desc(), cls.id.desc()),
+                    order_by=(is_dequeued(cls.id).desc(), cls.created_at.desc(), cls.id.desc()),
                 )
                 .label("rank"),
             )
             .join_from(cls, workflow_status, workflow_status.c.workflow_uuid == cls.id)
-            .where(tuple_(subject_type, subject_id).in_(identities), cls.kind.in_(kinds))
+            .where(tuple_(subject_type, subject_id).in_(identities), cls.kind.in_(workflows))
             .subquery()
         )
         statement = (
@@ -408,8 +426,69 @@ class Run(Base):
         return {(found_type, found_id): run for found_type, found_id, run in rows}
 
     @classmethod
-    def open_subject_ids(cls, subject_type: str, *, kinds: Sequence[str]) -> Select:
-        """The subjects of ``subject_type`` whose newest run among ``kinds`` has not
+    async def get_latest_for_workflows(
+        cls, session: AsyncSession, workflows: Sequence[str], account_id: str | None
+    ) -> dict[str, "Run"]:
+        """The newest run of each workflow of ``workflows`` that ``account_id`` may see, keyed
+        by its kind, in one statement. A workflow with no record has no subject, so its
+        newest run speaks for it."""
+        latest = (
+            select(
+                cls.id.label("run_id"),
+                func.row_number()
+                .over(partition_by=cls.kind, order_by=(cls.created_at.desc(), cls.id.desc()))
+                .label("rank"),
+            )
+            .where(cls.kind.in_(workflows), cls.is_visible_to(account_id))
+            .subquery()
+        )
+        statement = (
+            select(cls).join_from(cls, latest, latest.c.run_id == cls.id).where(latest.c.rank == 1)
+        )
+        return {run.kind: run for run in await session.scalars(statement)}
+
+    @classmethod
+    async def get_waiting_id(cls, session: AsyncSession, queue_partition_key: str) -> str | None:
+        """The newest run that waits in the line ``queue_partition_key`` and has recorded no
+        step, so it has not read its record yet. A run that recovery or a retry put back
+        in the line has recorded steps."""
+        return await session.scalar(
+            select(workflow_status.c.workflow_uuid)
+            .where(
+                workflow_status.c.queue_partition_key == queue_partition_key,
+                workflow_status.c.status == "ENQUEUED",
+                ~select(operation_outputs.c.workflow_uuid)
+                .where(operation_outputs.c.workflow_uuid == workflow_status.c.workflow_uuid)
+                .exists(),
+            )
+            # created_at holds milliseconds. The uuid7 id settles two starts in one.
+            .order_by(workflow_status.c.created_at.desc(), workflow_status.c.workflow_uuid.desc())
+            .limit(1)
+        )
+
+    @classmethod
+    async def list_changed(cls, session: AsyncSession) -> list["Run"]:
+        """The live runs of a workflow of a file whose file changed or went away since the
+        run started: the fingerprint that ``Workflow.start`` stamped on the run is not that
+        of the loaded file. A run with no fingerprint is left out."""
+        fingerprint = workflow_status.c.attributes["fingerprint"].as_string()
+        rows = await session.execute(
+            select(cls, fingerprint)
+            .join(workflow_status, workflow_status.c.workflow_uuid == cls.id)
+            .where(
+                workflow_status.c.status.in_(["ENQUEUED", "PENDING", "DELAYED", "SUSPENDED"]),
+                fingerprint.is_not(None),
+            )
+        )
+        return [
+            run
+            for run, started_on in rows
+            if not run.workflow or run.workflow._fingerprint != started_on
+        ]
+
+    @classmethod
+    def open_subject_ids(cls, subject_type: str, *, workflows: Sequence[str]) -> Select:
+        """The subjects of ``subject_type`` whose run that speaks among ``workflows`` has not
         handed off, that run's most recent first — a subquery their own read composes."""
         state = state_expression(cls.id, cls.input_gate).label("state")
         subject_id = workflow_status.c.attributes["subject_id"].as_string().label("subject_id")
@@ -421,14 +500,14 @@ class Run(Base):
                 func.row_number()
                 .over(
                     partition_by=subject_id,
-                    order_by=(cls.created_at.desc(), cls.id.desc()),
+                    order_by=(is_dequeued(cls.id).desc(), cls.created_at.desc(), cls.id.desc()),
                 )
                 .label("rank"),
             )
             .join_from(cls, workflow_status, workflow_status.c.workflow_uuid == cls.id)
             .where(
                 workflow_status.c.attributes["subject_type"].as_string() == subject_type,
-                cls.kind.in_(kinds),
+                cls.kind.in_(workflows),
             )
             .subquery()
         )
@@ -445,11 +524,13 @@ class Run(Base):
     def get_open_subjects(
         cls,
         *,
-        kinds: Sequence[str] | None = None,
+        workflows: Sequence[str] | None = None,
         states: Sequence[RunState] = OPEN_STATES,
         include_subjectless: bool = False,
+        account_id: str | None,
     ) -> Select:
-        """Current runs per kind and subject. The query ranks them before it filters by state."""
+        """Current runs per kind and subject that the account ``account_id`` sees, as
+        ``is_visible_to`` says. The query ranks them before it filters by state."""
         state = state_expression(cls.id, cls.input_gate).label("state")
         attributes = workflow_status.c.attributes
         subject_type = attributes["subject_type"].as_string().label("subject_type")
@@ -473,7 +554,7 @@ class Run(Base):
             func.row_number()
             .over(
                 partition_by=(cls.kind, subject_type, func.coalesce(subject_id, cls.id)),
-                order_by=(cls.created_at.desc(), cls.id.desc()),
+                order_by=(is_dequeued(cls.id).desc(), cls.created_at.desc(), cls.id.desc()),
             )
             .label("rank"),
         ).join_from(
@@ -483,11 +564,11 @@ class Run(Base):
             isouter=include_subjectless,
         )
         # ast-grep-ignore: rule-2 -- An empty list permits no workflow. None permits all.
-        if kinds is not None:
-            driving = driving.where(cls.kind.in_(kinds))
+        if workflows is not None:
+            driving = driving.where(cls.kind.in_(workflows))
         if not include_subjectless:
             driving = driving.where(subject_id.is_not(None))
-        driving = driving.subquery()
+        driving = driving.where(cls.is_visible_to(account_id)).subquery()
         latest_call_id = (
             select(AgentCall.id)
             .where(AgentCall.run_id == driving.c.run_id)
@@ -551,6 +632,33 @@ class Run(Base):
             **ask,
         }
 
+    @staticmethod
+    def _list_owned_kinds() -> list[str]:
+        """The workflows whose runs work on a row of a class with an ``owner_id``. Only the
+        owner starts a run on such a row, so the account of the run is the owner, also
+        once the row is gone."""
+        return [
+            workflow.kind
+            for workflow in iter_workflows()
+            # A SQL expression has no truth value.
+            # ast-grep-ignore: rule-2
+            if workflow.subject and workflow.subject.owner_id is not None
+        ]
+
+    def is_hidden_from(self, account_id: str | None) -> bool:
+        """Whether the account ``account_id`` must not see the run, which is None for a
+        person with no account: the run works on a row of another account. A read of a
+        hidden run answers as for a run that does not exist."""
+        return self.kind in self._list_owned_kinds() and self.account_id != account_id
+
+    @classmethod
+    def is_visible_to(cls, account_id: str | None) -> sqlalchemy.ColumnElement:
+        """The runs that ``is_hidden_from`` does not hide from ``account_id``, as SQL, for
+        a read that lists runs."""
+        return sqlalchemy.or_(
+            cls.kind.not_in(cls._list_owned_kinds()), cls.account_id == account_id
+        )
+
     def is_answerable_by(self, account: Account) -> bool:
         """Whether the account can answer the ask that the run waits on. When the ask
         names an approver, only that account can."""
@@ -588,11 +696,12 @@ class Run(Base):
         )
 
     async def get_subject(self) -> dict[str, str] | None:
-        # Workflow.start() stamps it. A subjectless cron has none.
+        # Workflow.start() stamps it. A run with no subject has none, and its attributes
+        # can still hold its depth.
         attributes = await self.session.scalar(
             select(workflow_status.c.attributes).where(workflow_status.c.workflow_uuid == self.id)
         )
-        if attributes:
+        if attributes and "subject_type" in attributes:
             return {"type": attributes["subject_type"], "id": attributes["subject_id"]}
         return
 
@@ -677,11 +786,31 @@ class Run(Base):
             if step["error"] and finished_ids.get(step["function_name"], 0) < step["function_id"]
         ]
         own_steps = [step for step in steps if step["function_name"].startswith(f"{self.kind}.")]
-        start_step = max((step["function_id"] for step in failed_steps or own_steps), default=1)
+        # A wait for a run that failed names that run, as the step that started it does.
+        # The fork goes to that start, so the retry starts the run again and does not
+        # wait for the failed one.
+        start_ids = {}
+        for step in steps:
+            if step["child_workflow_id"]:
+                start_ids.setdefault(step["child_workflow_id"], step["function_id"])
+        start_step = max(
+            (
+                start_ids.get(step["child_workflow_id"], step["function_id"])
+                for step in failed_steps or own_steps
+            ),
+            default=1,
+        )
+        # A run in a line retries in its line, so that a start during the retry waits.
+        partition_key = await self.session.scalar(
+            select(workflow_status.c.queue_partition_key).where(
+                workflow_status.c.workflow_uuid == self.id
+            )
+        )
         handle = await DBOS.fork_workflow_async(
             self.id,
             start_step,
-            queue_name=RUN_QUEUE,
+            queue_name=SUBJECT_RUN_QUEUE if partition_key else RUN_QUEUE,
+            queue_partition_key=partition_key,
         )
         workflow_id = handle.workflow_id
         async with get_session(_step_engine()) as session:
@@ -891,7 +1020,15 @@ class AgentCall(Base, Uuid7Pk):
             await session.commit()
 
     @classmethod
-    async def fail(cls, engine, *, call_id: str, error: BaseException) -> None:
+    async def fail(
+        cls,
+        engine,
+        *,
+        call_id: str,
+        error: BaseException,
+        cost_usd: float | None,
+        cost_metadata: dict | None,
+    ) -> None:
         # The run raised after the call started (a cancel, or a crash past the
         # agent body). Close the row so it does not linger as a phantom step.
         async with get_session(engine) as session:
@@ -899,6 +1036,8 @@ class AgentCall(Base, Uuid7Pk):
             call.status = AgentCallStatus.FAILED.value
             call.finished_at = Base.utc_now()
             call.last_error = str(error)
+            call.cost_usd = cost_usd
+            call.cost_metadata = cost_metadata
             await session.commit()
 
     @classmethod

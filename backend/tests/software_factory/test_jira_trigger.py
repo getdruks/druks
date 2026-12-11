@@ -45,7 +45,7 @@ async def test_trigger_status_dispatches_build_with_the_webhook_payload(druks_db
     monkeypatch.setattr(subs.Build, "dispatch", build)
     payload = _jira_payload(status="Ready")
 
-    await subs.ticket_transition_drives_the_funnel(payload=payload)
+    await subs.ticket_transition_drives_the_funnel(**payload)
 
     build.assert_awaited_once_with(ticket=payload, project_repo=project_repo)
 
@@ -57,7 +57,7 @@ async def test_the_in_progress_move_a_build_makes_dispatches_nothing(monkeypatch
     build = AsyncMock()
     monkeypatch.setattr(subs.Build, "dispatch", build)
 
-    await subs.ticket_transition_drives_the_funnel(payload=_jira_payload(status="In Progress"))
+    await subs.ticket_transition_drives_the_funnel(**_jira_payload(status="In Progress"))
 
     build.assert_not_awaited()
 
@@ -76,7 +76,7 @@ async def test_trigger_status_does_not_redispatch_a_merged_item(druks_db, monkey
     monkeypatch.setattr(subs.Build, "start", start)
 
     await subs.ticket_transition_drives_the_funnel(
-        payload=_jira_payload(status="Ready", labels=["gadget"])
+        **_jira_payload(status="Ready", labels=["gadget"])
     )
 
     start.assert_not_awaited()
@@ -101,7 +101,7 @@ async def test_trigger_status_redispatches_a_closed_item(druks_db, monkeypatch):
     monkeypatch.setattr(subs.Build, "start", start)
 
     await subs.ticket_transition_drives_the_funnel(
-        payload=_jira_payload(status="Ready", labels=["gadget"])
+        **_jira_payload(status="Ready", labels=["gadget"])
     )
 
     start.assert_awaited_once()
@@ -121,7 +121,7 @@ async def test_trigger_status_routes_a_new_ticket_by_label(tmp_path, druks_db, m
     monkeypatch.setattr(subs.Build, "start", classmethod(fake_start))
 
     await subs.ticket_transition_drives_the_funnel(
-        payload=_jira_payload(key="OCTO-1", status="Ready", project="Octo", labels=["Gadget"]),
+        **_jira_payload(key="OCTO-1", status="Ready", project="Octo", labels=["Gadget"]),
     )
 
     item = await WorkItem.get_for_ticket_key(source="jira", ticket_key="OCTO-1")
@@ -136,7 +136,7 @@ async def test_trigger_status_ignores_an_unroutable_ticket(tmp_path, druks_db, m
     monkeypatch.setattr(subs.Build, "start", start)
 
     await subs.ticket_transition_drives_the_funnel(
-        payload=_jira_payload(key="OCTO-2", status="Ready", project="Octo"),
+        **_jira_payload(key="OCTO-2", status="Ready", project="Octo"),
     )
 
     start.assert_not_called()
@@ -147,7 +147,7 @@ async def test_refinement_candidate_status_no_longer_dispatches(tmp_path, monkey
     build = AsyncMock()
     monkeypatch.setattr(subs.Build, "dispatch", build)
 
-    await subs.ticket_transition_drives_the_funnel(payload=_jira_payload(status="Backlog"))
+    await subs.ticket_transition_drives_the_funnel(**_jira_payload(status="Backlog"))
 
     build.assert_not_called()
 
@@ -157,7 +157,7 @@ async def test_nonchosen_tracker_status_does_not_dispatch(monkeypatch):
     build = AsyncMock()
     monkeypatch.setattr(subs.Build, "dispatch", build)
 
-    await subs.ticket_transition_drives_the_funnel(payload=_jira_payload(status="Ready"))
+    await subs.ticket_transition_drives_the_funnel(**_jira_payload(status="Ready"))
 
     build.assert_not_called()
 
@@ -172,7 +172,7 @@ async def test_the_board_triggers_on_ready_for_agent_whatever_the_status_setting
     monkeypatch.setattr(subs.Build, "dispatch", build)
     payload = {**_jira_payload(status="Ready for Agent"), "source": "druks"}
 
-    await subs.ticket_transition_drives_the_funnel(payload=payload)
-    await subs.ticket_transition_drives_the_funnel(payload={**payload, "status": "Ready"})
+    await subs.ticket_transition_drives_the_funnel(**payload)
+    await subs.ticket_transition_drives_the_funnel(**{**payload, "status": "Ready"})
 
     build.assert_awaited_once_with(ticket=payload, project_repo=project_repo)

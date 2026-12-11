@@ -18,13 +18,13 @@ from druks.contrib.software_factory.contracts import (
 from druks.contrib.software_factory.enums import HumanFeedbackAction, Resolution, ReviewDecision
 from druks.contrib.software_factory.models import ProjectRepo, WorkItem
 from druks.contrib.software_factory.ticketing.enums import TicketStatus
-from druks.core.services import Github
 from druks.db import db_session
 from druks.exceptions import NoMachineFitsError
 from druks.mcp.inbound import get_druks_mcp_server
 from druks.sandbox import Sandbox, SandboxMcpServer, SandboxSecret
 from druks.sandbox.layout import get_related_root, get_work_root
 from druks.services.exceptions import ServiceNotConnectedError
+from druks.services.github import Github
 from druks.settings import get_settings
 from druks.skills.models import Skill
 from druks.workflows import FatalError, WaitTimeout, Workflow, step
@@ -579,7 +579,7 @@ class Build(Workflow):
         return False
 
     async def _approved_work(self) -> bool:
-        # GitHub announces the merge. The pr.closed reaction stores the result.
+        # GitHub announces the merge. The github.pr_closed reaction stores the result.
         if self._policy.on_approval == "merge":
             if await self._wait_for_blocker_merge():
                 return await self._triage()
@@ -862,7 +862,7 @@ class PullRequestReview(Workflow):
         )
         # The reviewer writes on GitHub. The requester goes by their GitHub login there.
         sign_ins = await Github.list_for_account(self.account.id)
-        requested_by = sign_ins[0].identity["login"] if sign_ins else self.account.username
+        requested_by = sign_ins[0].row.identity["login"] if sign_ins else self.account.username
         return {
             "siblings": await project_repo.get_siblings(),
             "review_mode": (await get_review_actor()).mode,

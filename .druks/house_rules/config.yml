@@ -7,7 +7,7 @@ R16:
   root: backend
   package: druks
   author_surface: [druks.accounts, druks.workflows, druks.workspaces, druks.events, druks.signals, druks.db, druks.schemas, druks.prompts, druks.durable, druks.apps, druks.ui, druks.webhooks]
-  public: [druks.accounts, druks.workflows, druks.workspaces, druks.events, druks.signals, druks.db, druks.schemas, druks.prompts, druks.durable, druks.apps, druks.ui, druks.webhooks, druks.core, druks.chat]
+  public: [druks.accounts, druks.workflows, druks.workspaces, druks.events, druks.signals, druks.db, druks.schemas, druks.prompts, druks.durable, druks.apps, druks.ui, druks.webhooks, druks.services, druks.core, druks.chat]
   apps: [druks.contrib]
   # software_factory reads these platform internals today.
   ignore_imports:
@@ -20,8 +20,6 @@ R16:
     - druks.contrib.** -> druks.sandbox.datastructures
     - druks.contrib.** -> druks.sandbox.host
     - druks.contrib.** -> druks.sandbox.layout
-    - druks.contrib.** -> druks.services
-    - druks.contrib.** -> druks.services.exceptions
     - druks.contrib.** -> druks.settings
     - druks.contrib.** -> druks.skills.models
 
@@ -47,6 +45,9 @@ exceptions:
     - backend/druks/sandbox/runner.py
     - backend/druks/services/base.py
     - backend/druks/services/oauth.py
+    # The client and the webhooks of a service read what its provider sends.
+    - backend/druks/services/*/client.py
+    - backend/druks/services/*/webhooks.py
     - backend/druks/settings.py
     - backend/druks/setup_env.py
     - backend/druks/signals.py
@@ -121,7 +122,6 @@ exceptions:
     - backend/druks/contrib/software_factory/schemas.py
     - backend/druks/contrib/software_factory/workflows.py
     - backend/druks/core/routes.py
-    - backend/druks/core/webhooks/slack.py
     - backend/druks/db/fields.py
     - backend/druks/doctor.py
     - backend/druks/durable/engine.py
@@ -159,6 +159,7 @@ exceptions:
     - backend/druks/services/base.py
     - backend/druks/services/oauth.py
     - backend/druks/services/routes.py
+    - backend/druks/services/slack/webhooks.py
     - backend/druks/settings.py
     - backend/druks/skills/models.py
     - backend/druks/testing.py

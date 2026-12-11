@@ -16,11 +16,6 @@ def main() -> None:
     )
     makemigrations.add_argument("app", help="The installed app's name.")
     makemigrations.add_argument("-m", "--message", default="", help="Revision message (slug).")
-    check_app = subparsers.add_parser(
-        "check-app",
-        help="Load one installed app and check its contracts. Needs no database.",
-    )
-    check_app.add_argument("app", help="The installed app's name.")
     doctor_parser = subparsers.add_parser(
         "doctor",
         help=(
@@ -105,6 +100,52 @@ def main() -> None:
             "— keys /api/<name> and more."
         ),
     )
+    check_parser = subparsers.add_parser("check", help="Check a druks artifact.")
+    check_subparsers = check_parser.add_subparsers(dest="artifact", required=True)
+    manifest_parser = check_subparsers.add_parser(
+        "manifest",
+        help=(
+            "Check the shape, the names and the scripts of each manifest file: an App, "
+            "a Workflow, a Step, a Service or a Watcher. Needs no database, except --step."
+        ),
+    )
+    manifest_parser.add_argument("files", nargs="+", metavar="file", help="A manifest file.")
+    # --step reads the manifest files of the configured install.
+    installation_or_step = manifest_parser.add_mutually_exclusive_group()
+    installation_or_step.add_argument(
+        "--installation",
+        metavar="dir",
+        help=(
+            "The folder of the installed manifest files. The check reads them "
+            "together with the given files."
+        ),
+    )
+    manifest_parser.add_argument(
+        "--no-lint",
+        action="store_true",
+        help="Do not lint the scripts with ruff and shellcheck. The check still parses them.",
+    )
+    installation_or_step.add_argument(
+        "--step",
+        metavar="workflow.step",
+        help=(
+            "After the check, run this step of a workflow of the files on a sample, and print "
+            "what it answers. Saves nothing. Needs a configured install and --account."
+        ),
+    )
+    manifest_parser.add_argument(
+        "--input",
+        metavar="file",
+        help='The sample of --step: a JSON file with {"record": {...}, "workflow": {...}}.',
+    )
+    manifest_parser.add_argument(
+        "--account", metavar="username", help="The person of the install who runs --step."
+    )
+    app_parser = check_subparsers.add_parser(
+        "app",
+        help="Load one installed app and check its contracts. Needs no database.",
+    )
+    app_parser.add_argument("app", help="The installed app's name.")
     args = parser.parse_args()
 
     # Doctor must run before any shared setup that could itself crash
@@ -149,14 +190,80 @@ def main() -> None:
         return
 
     # An app's CI checks it with no configured install.
-    if args.command == "check-app":
+    if args.command == "check" and args.artifact == "app":
         from .apps.loader import load_app
 
         try:
             load_app(args.app).routers()
         except DruksError as error:
-            raise SystemExit(f"druks check-app: {error}") from error
+            raise SystemExit(f"druks check app: {error}") from error
         print(f"{args.app}: ok")
+        return
+
+    # An author checks a manifest file with no configured install. Only --step needs one.
+    if args.command == "check" and args.artifact == "manifest":
+        import asyncio
+        import json
+        from pathlib import Path
+
+        from .apps import loader
+        from .manifests.check import check_manifests
+        from .manifests.exceptions import ManifestError
+
+        installation = Path(args.installation) if args.installation else None
+        if args.step:
+            if not args.account:
+                raise SystemExit(
+                    "druks check manifest: --step needs --account, the username of the "
+                    "person who runs the step."
+                )
+            if not druks.settings.find_config():
+                raise SystemExit(
+                    "druks check manifest: --step needs a configured install, because the step "
+                    "runs in a box of the install. Run the command where druks.toml is, or "
+                    "set DRUKS_CONFIG to its path."
+                )
+            settings = druks.settings.load_settings()
+            druks.settings.configure_settings(settings)
+            if settings.manifests_dir.is_dir():
+                installation = settings.manifests_dir
+        paths = [Path(file) for file in args.files]
+        # A file names the services and the events of the apps and the services that the
+        # installation enables, as the start reads them.
+        loader.register_enabled_apps(druks.settings.list_disabled_apps())
+        loader.register_enabled_services(druks.settings.list_enabled_services())
+        loader.discover_apps()
+        try:
+            manifests = check_manifests(paths, installation=installation, lint=not args.no_lint)
+        except ManifestError as error:
+            raise SystemExit(f"druks check manifest:\n{error}") from error
+        for file in args.files:
+            print(f"{file}: ok")
+        if not args.step:
+            return
+        from .manifests.steps import check_step
+
+        try:
+            sample = json.loads(Path(args.input).read_text()) if args.input else {}
+            loader.load_installed_apps(checked=manifests)
+            tried = asyncio.run(
+                check_step(
+                    {path: manifests[path] for path in paths}, args.step, sample, args.account
+                )
+            )
+        except (OSError, json.JSONDecodeError, DruksError) as error:
+            raise SystemExit(f"druks check manifest --step: {error}") from error
+        if "skipped" in tried:
+            print(
+                f"{args.step}: skipped, because one of its needs is empty: "
+                f"{', '.join(tried['skipped'])}"
+            )
+        elif "prompt" in tried:
+            print(f"{args.step}: the prompt that the agent would get, with no call:\n")
+            print(tried["prompt"])
+            print(f"\nThe answer that the step expects:\n{json.dumps(tried['outputs'], indent=2)}")
+        else:
+            print(json.dumps(tried["answer"], indent=2))
         return
 
     settings = druks.settings.load_settings()

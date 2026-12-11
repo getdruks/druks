@@ -24,7 +24,15 @@ workflow_status = sa.Table(
     sa.Column("attributes", JSONB),
     sa.Column("queue_name", sa.String),
     sa.Column("deduplication_id", sa.String),
+    sa.Column("queue_partition_key", sa.String),
     sa.Column("forked_from", sa.String),
+)
+
+# Read-only handle on the steps that a run recorded. DBOS owns and migrates the real table.
+operation_outputs = sa.Table(
+    "operation_outputs",
+    sa.MetaData(schema=DBOS_SYSTEM_SCHEMA),
+    sa.Column("workflow_uuid", sa.String),
 )
 
 # Read-only handle on the events a run sets, such as its live phase. DBOS owns and
@@ -58,8 +66,26 @@ def subject_filter(
     )
 
 
+def is_dequeued(run_id: sa.ColumnElement) -> sa.ColumnElement:
+    """Whether DBOS took the run from the queue of its subject, and the run has not
+    finished, also while it is parked. Only a workflow whose runs wait in line uses that
+    queue. Its dequeued run speaks for the subject over a newer run that waits."""
+    dequeued = workflow_status.alias()
+    return (
+        sa.select(dequeued.c.workflow_uuid)
+        .where(
+            dequeued.c.workflow_uuid == run_id,
+            dequeued.c.queue_partition_key.is_not(None),
+            dequeued.c.status == "PENDING",
+        )
+        .exists()
+    )
+
+
 def latest_invocations(schedule_names: list[str], limit: int) -> sa.Select:
-    """The newest invocations of each schedule, newest first. It includes manual triggers."""
+    """The newest invocations of each schedule, newest first. It includes manual triggers.
+    The tick of a workflow on a record also gives its event ``rows``: what it did with
+    each row."""
     # DBOS indexes schedule_name. It does not index the workflow name.
     ranked = (
         sa.select(
@@ -85,7 +111,7 @@ def latest_invocations(schedule_names: list[str], limit: int) -> sa.Select:
         .subquery()
     )
     return (
-        sa.select(ranked)
+        sa.select(ranked, sa.cast(event_expression(ranked.c.run, "rows"), JSONB).label("rows"))
         .where(ranked.c.position <= limit)
         .order_by(ranked.c.schedule_name, ranked.c.position)
     )
@@ -125,7 +151,7 @@ def state_expression(run_id: sa.ColumnElement, input_gate: sa.ColumnElement) -> 
 
 
 def subject_attribute_expression(run_id: sa.ColumnElement, name: str) -> sa.ColumnElement:
-    """The subject attribute recorded when this run started."""
+    """The attribute ``name`` that Workflow.start() recorded when this run started."""
     return (
         sa.select(workflow_status.c.attributes[name].as_string())
         .where(workflow_status.c.workflow_uuid == run_id)

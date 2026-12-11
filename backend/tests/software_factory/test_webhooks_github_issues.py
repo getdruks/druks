@@ -5,8 +5,7 @@ from unittest.mock import AsyncMock
 import druks.contrib.software_factory.subscribers as subs
 from conftest import connect_service
 from druks.contrib.software_factory.models import Project, ProjectRepo
-from druks.core.webhooks import github as github_webhooks
-from druks.core.webhooks.github import GitHubEvents
+from druks.services.github.webhooks import GitHubEvents
 from druks.testing import make_settings
 
 
@@ -42,7 +41,7 @@ def _capture(monkeypatch):
     async def _emit(event_type, **kwargs):
         published.append((event_type, kwargs))
 
-    monkeypatch.setattr(github_webhooks, "publish", _emit)
+    monkeypatch.setattr("druks.signals.publish", _emit)
     return published
 
 
@@ -63,19 +62,17 @@ async def test_a_persons_label_publishes_the_label_and_who_put_it(druks_db, tmp_
 
     assert published == [
         (
-            "issue.labeled",
+            "github.issue_labeled",
             {
                 "repo": "acme/widget",
                 "number": 7,
-                "payload": {
-                    "issue_id": 4242,
-                    "label": "ready-for-agent",
-                    "actor_id": 583231,
-                    "title": "Contacts import drops the last row",
-                    "url": "https://github.com/acme/widget/issues/7",
-                    "assignee": "hubot",
-                    "assignee_id": 480938,
-                },
+                "issue_id": 4242,
+                "label": "ready-for-agent",
+                "actor_id": 583231,
+                "title": "Contacts import drops the last row",
+                "url": "https://github.com/acme/widget/issues/7",
+                "assignee": "hubot",
+                "assignee_id": 480938,
             },
         )
     ]
@@ -103,7 +100,7 @@ async def test_the_apps_own_label_publishes(druks_db, tmp_path, monkeypatch):
     payload = _labeled(sender_type="Bot", sender_login="druks-operator[bot]")
     await _events(tmp_path, payload=payload).on_issues_labeled()
 
-    assert [event for event, _ in published] == ["issue.labeled"]
+    assert [event for event, _ in published] == ["github.issue_labeled"]
 
 
 async def test_the_trigger_label_dispatches_a_build_for_the_issue(druks_db, monkeypatch):
@@ -121,15 +118,13 @@ async def test_the_trigger_label_dispatches_a_build_for_the_issue(druks_db, monk
     await subs.issue_label_transitions_the_ticket(
         repo="acme/widget",
         number=7,
-        payload={
-            "issue_id": 4242,
-            "label": "ready-for-agent",
-            "actor_id": 583231,
-            "title": "Contacts import drops the last row",
-            "url": "https://github.com/acme/widget/issues/7",
-            "assignee": None,
-            "assignee_id": None,
-        },
+        issue_id=4242,
+        label="ready-for-agent",
+        actor_id=583231,
+        title="Contacts import drops the last row",
+        url="https://github.com/acme/widget/issues/7",
+        assignee=None,
+        assignee_id=None,
     )
 
     build.assert_awaited_once_with(
@@ -142,6 +137,7 @@ async def test_the_trigger_label_dispatches_a_build_for_the_issue(druks_db, monk
             "url": "https://github.com/acme/widget/issues/7",
             "project_name": "acme/widget",
             "labels": [],
+            "team": None,
             "actor_id": "583231",
             "assignee_id": None,
             "assignee_email": None,

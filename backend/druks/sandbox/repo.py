@@ -1,7 +1,7 @@
 import re
 import shlex
 
-from .exceptions import ExecFailed
+from .exceptions import CommitNotFoundError, ExecFailed
 from .host import Host
 from .layout import get_repo_root
 
@@ -18,7 +18,12 @@ async def clone(
     repo_url: str,
     ref: str | None,
     target_path: str | None = None,
+    commit: str | None = None,
 ) -> None:
+    """Clone the repository at ``repo_url`` into ``target_path``, with all its history. A
+    ``ref`` checks out a local branch of that name. A ``commit`` then moves the branch
+    that the clone checked out to that commit, and ``CommitNotFoundError`` when the clone
+    holds no such commit."""
     if not repo_url.startswith("https://github.com/"):
         raise ValueError(
             f"repo_url must start with https://github.com/, got {repo_url!r}",
@@ -59,6 +64,22 @@ async def clone(
             f"git clone {target} failed: {sanitized}",
             exit_code=result.returncode,
         )
+    if commit:
+        present = await host.exec(
+            ["git", "-C", target_path, "cat-file", "-e", f"{commit}^{{commit}}"], timeout=10.0
+        )
+        if present.returncode:
+            raise CommitNotFoundError(
+                f"the clone of {repo_url} holds no commit {commit}", exit_code=present.returncode
+            )
+        reset = await host.exec(
+            ["git", "-C", target_path, "reset", "--quiet", "--hard", commit], timeout=60.0
+        )
+        if reset.returncode:
+            raise ExecFailed(
+                f"git reset {repo_url} to {commit} failed: {reset.stderr.strip()}",
+                exit_code=reset.returncode,
+            )
 
 
 async def ensure(
@@ -67,7 +88,11 @@ async def ensure(
     repo_url: str,
     ref: str | None,
     target_path: str | None = None,
+    commit: str | None = None,
 ) -> None:
+    """Clone the repository as ``clone`` does, on a box that does not hold it yet. A box
+    that holds it moves to ``ref`` again. With no ``ref`` it keeps its checkout as it is,
+    and a ``commit`` moves nothing."""
     if not repo_url.startswith("https://github.com/"):
         raise ValueError(
             f"repo_url must start with https://github.com/, got {repo_url!r}",
@@ -81,7 +106,7 @@ async def ensure(
     )
     if present.returncode:
         # Fresh VM (or first run on this PR) — full clone.
-        await clone(host, repo_url=repo_url, ref=ref, target_path=target_path)
+        await clone(host, repo_url=repo_url, ref=ref, target_path=target_path, commit=commit)
         return
 
     if not ref:

@@ -1,0 +1,51 @@
+name: On Pull Request CLA
+
+on:
+  # pull_request_target runs this file and reads the signer list as they are on the base
+  # branch, so a pull request cannot change the check that it must pass. The job checks
+  # out no code from the pull request.
+  pull_request_target:
+
+concurrency:
+  group: on-pull-request-cla-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  cla:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check that each author signed the CLA
+        # With pipefail, a failed call to GitHub fails the check instead of passing it.
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          # GitHub logins ignore case, so every list is lowercased.
+          lower() { tr '[:upper:]' '[:lower:]'; }
+          signed=$(gh api "repos/$REPO/contents/.github/cla-signers.txt?ref=$BASE" -H "Accept: application/vnd.github.raw" | lower)
+          added=$(gh api "repos/$REPO/pulls/$PR/files" --paginate -q '.[] | select(.filename == ".github/cla-signers.txt") | .patch' | grep '^+' | cut -c2- | grep -v -e '^#' -e '^$' | lower || true)
+          # A commit whose email has no GitHub account has no login, and a Co-authored-by
+          # line is not checked: review covers both.
+          authors=$( { echo "$AUTHOR"; gh api "repos/$REPO/pulls/$PR/commits" --paginate -q '.[].author.login // empty'; } | lower | sort -u)
+          status=0
+          for login in $added; do
+            if ! grep -qxF "$login" <<<"$authors"; then
+              echo "::error::This pull request signs the CLA for $login, who is not an author of it."
+              status=1
+            fi
+          done
+          for login in $authors; do
+            if ! grep -qxF "$login" <<<"$signed"$'\n'"$added"; then
+              echo "::error::$login has not signed the CLA. Read CLA.md, then add your GitHub login as a line to .github/cla-signers.txt in this pull request."
+              status=1
+            fi
+          done
+          exit $status

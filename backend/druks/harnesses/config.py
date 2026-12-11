@@ -6,6 +6,7 @@ from drukbox_sdk import Secret
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks import registry
+from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.sandbox.constants import MAX_AGENT_TIMEOUT_SECONDS
 from druks.sandbox.models import SecretRef
@@ -15,7 +16,7 @@ from druks.secrets.exceptions import MissingSecretError
 from druks.secrets.models import VaultSecret
 from druks.user_settings.models import InstallationSettings, SettingsOverride
 
-from . import exceptions
+from . import directory, exceptions
 from .base import Harness
 from .models import ProviderCatalog
 from .providers import get_provider, is_registered, provider_label
@@ -33,8 +34,12 @@ class AgentConfig:
     secrets: dict[str, Secret]
     # The secrets a box fetches through the issuer, beyond its pasted key.
     secret_refs: list[SecretRef]
-    # The subscription's non-secret facts, for the login a box sees. Empty for a key.
+    # The subscription's non-secret facts, for the login a box sees. For the key of a
+    # directory provider, the variable that holds it. Empty for any other key.
     identity: dict
+    # The variables that a box gets besides its secrets: the settings of a directory
+    # provider's key.
+    env: dict[str, str]
     billing: str
     effort: str
     timeout: int
@@ -92,7 +97,7 @@ async def check_config(
             raise exceptions.AgentConfigError(
                 f"model {model!r} names no provider; add one in Settings → Providers."
             )
-        if harness.provider:
+        if not harness.has_directory_providers:
             raise exceptions.AgentConfigError(
                 f"{harness_name} does not run {catalog.label} models."
             )
@@ -117,6 +122,23 @@ async def check_agent_configs(session: AsyncSession, settings: InstallationSetti
             await check_config(session, harness.value, model.value, billing.value)
         except exceptions.AgentConfigError as error:
             raise exceptions.AgentConfigError(f"{agent.id}: {error}") from error
+
+
+async def check_billing(
+    session: AsyncSession, account_id: str | None, model: str, billing: str
+) -> None:
+    """Refuse a subscription for a bot account. Strangers act under it, and a
+    subscription belongs to one person."""
+    if (
+        billing == "subscription"
+        and account_id
+        and (await session.get(Account, account_id)).kind == AccountKind.BOT
+    ):
+        label = await provider_label(session, model.partition("/")[0])
+        raise exceptions.AgentConfigError(
+            "A public Bot cannot use subscription billing. Select API key billing, "
+            f"and add the {label} API key in Settings → Providers."
+        )
 
 
 async def has_credential(
@@ -218,6 +240,7 @@ async def build_config(
 ) -> AgentConfig:
     """Resolve these execution settings and the supplied or default account's credential.
     A missing credential raises."""
+    await check_billing(session, account_id, model, billing)
     account = await Account.get_secrets_owner(session, account_id)
     account_id = account.id if account else None
     harness_class = await check_config(session, harness_name, model, billing)
@@ -227,6 +250,7 @@ async def build_config(
     secrets: dict[str, Secret] = {}
     secret_refs: list[SecretRef] = []
     identity: dict = {}
+    env: dict[str, str] = {}
     if billing == "api_key":
         provider_key = await VaultSecret.lookup(
             session, SecretKind.STATIC, Audience.provider(provider_id)
@@ -236,7 +260,13 @@ async def build_config(
             raise exceptions.HarnessNotConnectedError(
                 f"add the {label} API key in Settings → Providers."
             )
-        secrets = harness_class.get_secrets(provider_id, provider_key.secrets["value"])
+        if is_registered(provider_id):
+            secrets = harness_class.get_secrets(provider_id, provider_key.secrets["value"])
+        else:
+            secret = directory.get_secret(provider_key)
+            secrets = {provider_id: secret}
+            identity = {"key_variable": secret.auth_variable}
+            env = provider_key.identity["settings"]
     else:
         provider = get_provider(provider_id)
         subscription = await provider.get_subscription(session, account_id)
@@ -256,6 +286,7 @@ async def build_config(
         secrets=secrets,
         secret_refs=secret_refs,
         identity=identity,
+        env=env,
         billing=billing,
         effort=effort,
         # Capped so a single call always fits inside a fresh sandbox lease.

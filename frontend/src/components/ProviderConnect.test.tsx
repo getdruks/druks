@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type {
   Provider,
+  ProviderDirectoryEntry,
   ProviderKey,
   ProviderSubscription,
   UsageProviderSummary,
@@ -40,17 +41,20 @@ const sharedKey: ProviderKey = {
   keyTail: '4f2a',
   updatedBy: { id: 'acc-ops', username: 'ops@corp.com', isDefault: true, role: 'admin' },
   updatedAt: '2026-09-01T00:00:00Z',
+  settings: {},
 }
 
 function renderCard(
   value: Provider,
   {
+    directoryEntry,
     subscription = null,
     apiKey = null,
     usage = null,
     keySpendToday = null,
     isAdmin = true,
   }: {
+    directoryEntry?: ProviderDirectoryEntry
     subscription?: ProviderSubscription | null
     apiKey?: ProviderKey | null
     usage?: UsageProviderSummary | null
@@ -64,6 +68,7 @@ function renderCard(
     <QueryClientProvider client={queryClient}>
       <ProviderConnect
         provider={value}
+        directoryEntry={directoryEntry}
         subscription={subscription}
         apiKey={apiKey}
         usage={usage}
@@ -399,9 +404,49 @@ describe('ProviderConnect', () => {
     const storeCall = fetchMock.mock.calls.find(([url]) => url === '/api/providers/anthropic/key')
     expect(JSON.parse(String(storeCall?.[1]?.body))).toEqual({
       key: 'the-api-key',
+      settings: {},
     })
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['providerKeys'] })
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['providerCatalogs'] })
+  })
+
+  it('takes a value for each setting of a directory provider and shows it beside the key', async () => {
+    const infomaniak: ProviderDirectoryEntry = {
+      provider: 'infomaniak',
+      label: 'Infomaniak',
+      documentationUrl: null,
+      apiUrl: 'https://api.infomaniak.com/2/ai/${INFOMANIAK_PRODUCT_ID}/openai/v1',
+      keyVariable: 'INFOMANIAK_API_KEY',
+      settings: ['INFOMANIAK_PRODUCT_ID'],
+    }
+    const savedKey = {
+      ...sharedKey,
+      provider: 'infomaniak',
+      settings: { INFOMANIAK_PRODUCT_ID: '105' },
+    }
+    const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(
+      async () => new Response(JSON.stringify(savedKey), { status: 200 }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    const value = provider({ id: 'infomaniak', label: 'Infomaniak', billingOptions: ['api_key'] })
+
+    renderCard(value, { directoryEntry: infomaniak })
+    fireEvent.click(screen.getByRole('button', { name: 'Add API key' }))
+    fireEvent.change(screen.getByLabelText('API key'), { target: { value: 'the-api-key' } })
+    const save = screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement
+    expect(save.disabled).toBe(true)
+    fireEvent.change(screen.getByLabelText('INFOMANIAK_PRODUCT_ID'), { target: { value: '105' } })
+    fireEvent.click(save)
+    await flush()
+
+    const storeCall = fetchMock.mock.calls.find(([url]) => url === '/api/providers/infomaniak/key')
+    expect(JSON.parse(String(storeCall?.[1]?.body))).toEqual({
+      key: 'the-api-key',
+      settings: { INFOMANIAK_PRODUCT_ID: '105' },
+    })
+    cleanup()
+    renderCard(value, { directoryEntry: infomaniak, apiKey: savedKey })
+    expect(screen.getByText('INFOMANIAK_PRODUCT_ID=105')).toBeTruthy()
   })
 
   it('removing the key deletes it, never the subscription', async () => {

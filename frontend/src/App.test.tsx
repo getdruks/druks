@@ -24,6 +24,7 @@ vi.mock('./pages/DashboardPage', () => ({ DashboardPage: () => <h1>Dashboard pag
 vi.mock('./pages/EventsPage', () => ({ EventsPage: () => <h1>Activity feed</h1> }))
 vi.mock('./pages/UsagePage', () => ({ UsagePage: () => <h1>Usage report</h1> }))
 vi.mock('./pages/SchedulesPage', () => ({ SchedulesPage: () => <h1>Schedule list</h1> }))
+vi.mock('./pages/WorkflowsPage', () => ({ WorkflowsPage: () => <h1>Workflow list</h1> }))
 vi.mock('./druksui/AppPage', () => ({
   AppPage: ({ app }: { app: string }) => <h1>{app} home</h1>,
 }))
@@ -133,17 +134,24 @@ describe('command center navigation', () => {
     await screen.findByRole('heading', { name: 'Schedule list' })
     const navigation = screen.getByRole('navigation', { name: 'Work' })
     expect(within(navigation).getAllByRole('link').map((link) => link.textContent)).toEqual([
-      'Dashboard', 'Chat', 'Activity', 'Usage', 'Schedules', 'Agents',
+      'Dashboard', 'Chat', 'Activity', 'Usage', 'Schedules', 'Workflows', 'Agents',
     ])
     expect(within(navigation).getByRole('link', { name: 'Schedules' }).getAttribute('aria-current')).toBe('page')
     fireEvent.click(screen.getByRole('button', { name: 'Open navigation' }))
     const drawer = screen.getByRole('dialog', { name: 'Druks navigation' })
     const phoneNavigation = within(drawer).getByRole('navigation', { name: 'Work' })
     expect(within(phoneNavigation).getAllByRole('link').map((link) => link.textContent)).toEqual([
-      'Dashboard', 'Chat', 'Activity', 'Usage', 'Schedules', 'Agents',
+      'Dashboard', 'Chat', 'Activity', 'Usage', 'Schedules', 'Workflows', 'Agents',
     ])
     fireEvent.click(within(drawer).getByRole('link', { name: 'Schedules' }))
     await waitFor(() => expect(drawer.hasAttribute('open')).toBe(false))
+  })
+
+  it('shows the Workflows page with no top bar of an app', async () => {
+    renderApp('/workflows')
+    await screen.findByRole('heading', { name: 'Workflow list' })
+    await within(await screen.findByRole('navigation', { name: 'Apps' })).findByRole('link', { name: 'External' })
+    expect(document.querySelector('.command-app-title')).toBeNull()
   })
 
   it('keeps app destinations stable on list and detail pages', async () => {

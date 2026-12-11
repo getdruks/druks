@@ -55,10 +55,15 @@ if TYPE_CHECKING:
 # cannot emit a package that fails this check.
 NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 
-# The platform serves these segments under ``/api/<name>`` for every app: the
-# agent-call reads, the page snapshots, and the upload route. Neither a subject type
+# The platform serves these segments under ``/api/<name>`` for every app: the page
+# snapshots, the upload route, and the actions of an App file. Neither a subject type
 # nor an app router can take one. An app thus never shadows a platform read.
-RESERVED_SEGMENTS = frozenset({"transcripts", "pages", "uploads"})
+RESERVED_SEGMENTS = frozenset({"pages", "uploads", "actions"})
+
+# The platform serves ``/api/<name>`` for each of these names: the start of each
+# Workflow file is under ``/api/workflows``, and the reads of each agent call under
+# ``/api/transcripts``. No app can take one.
+RESERVED_NAMES = frozenset({"workflows", "transcripts"})
 
 
 # A settings field of the secret kind. An unset field is an empty ``SecretStr``, which
@@ -107,8 +112,8 @@ class App:
     name: ClassVar[str]
     # The names of the tables that this app owns start with ``<name>_``, which comes
     # from ``name``. The prefix is the SQLAlchemy equivalent of a Django ``app_label``.
-    # The platform scopes the app's autogenerate to this prefix. It tracks the app's
-    # history in ``alembic_version_<name>``.
+    # The platform scopes the app's autogenerate to the tables that its package
+    # declares. It tracks the app's history in ``alembic_version_<name>``.
     table_prefix: ClassVar[str]
     # The app's name in words, which comes from ``name``.
     title: ClassVar[str]
@@ -116,7 +121,8 @@ class App:
     # app that ships normally. The schema of such an app thus cannot collide with core
     # or with another app. A bundled app from before the prefix convention keeps its
     # tables in the platform's own migration history. Such an app sets this to False.
-    # The boot-time check then skips its tables.
+    # The boot-time check then skips its tables, and ``druks makemigrations`` refuses
+    # the app.
     prefix_tables: ClassVar[bool] = True
     # The rail glyph, by its name in the Lucide set that the frontend bundles, for
     # example "telescope" or "hammer". The UI's APP_ICONS lists the available names. An
@@ -139,6 +145,9 @@ class App:
     # use. The settings UI shows its instructions in the Druks tab. It gives the app no
     # tab of its own.
     builtin: ClassVar[bool] = False
+    # Druks sets this on the app that it makes from an App file. ``druks init-db`` then
+    # makes the tables of its records, because such an app has no migrations.
+    has_app_file: ClassVar[bool] = False
     # The app's declared ``Settings`` inner class, if it has one. It holds the values
     # that the operator sets for the app itself, not for one of its workflows. It
     # has the same role as the ``Settings`` of a workflow.
@@ -171,6 +180,11 @@ class App:
                 f"app name {name!r} must match {NAME_RE.pattern!r}. It keys the /api/<name> "
                 "namespace, the version table, and the settings keys. Rename the app to "
                 "match the pattern."
+            )
+        if name in RESERVED_NAMES:
+            raise TypeError(
+                f"app name {name!r} is a name of Druks. Druks serves /api/{name} itself. "
+                "Give the app another name."
             )
         if "subject_type" in cls.__dict__:
             raise TypeError(
@@ -452,19 +466,20 @@ class App:
     def get_routers(cls, modules: list[ModuleType]) -> "list[APIRouter]":
         """Every router under the app's namespace: the routers that its ``routes``
         modules declare, and the generic read-sides that Druks gives every app. These are
-        always ``/transcripts``, ``/pages`` and ``/uploads``, and one subject read-side
-        for each subject that its workflows declare. A subject read-side,
-        ``/<subject_type>``, serves the status, the timeline and a live stream. The
-        platform's routers come first, because those segments are its own. Override it to
-        add a router that you build outside a ``routes`` module."""
+        always ``/pages`` and ``/uploads``, and one subject read-side for each subject
+        that its workflows declare. A subject read-side,
+        ``/<subject_type>``, serves the status, the timeline and a live stream. The app
+        of an App file also has ``/actions``. The platform's routers come first, because
+        those segments are its own. Override it to add a router that you build outside a
+        ``routes`` module."""
         # Each platform router holds only its own segment. Druks matches them first. That
         # costs an app nothing anywhere else. It also leaves the app no way to take a read
         # that the platform serves, not even with a catch-all.
         return [
-            cls._get_transcript_routes(),
             cls._get_page_routes(),
             cls._get_upload_routes(),
             *(cls._get_subject_routes(subject) for subject in cls.subjects()),
+            cls._get_action_routes(),
             *cls._declared_routers(modules),
         ]
 
@@ -505,10 +520,10 @@ class App:
     @classmethod
     def operations(cls) -> "dict[str, Operation]":
         """Every route that this app declares with an ``operation_id``, keyed by that
-        id. An ``Action`` names one. The shell resolves it here, so that an author does
-        not write a URL twice."""
+        id, and each action that Druks makes from its App file. An ``Action`` names one.
+        The shell resolves it here, so that an author does not write a URL twice."""
         found: dict[str, Operation] = {}
-        for router in cls._declared_routers(cls.discover()):
+        for router in [cls._get_action_routes(), *cls._declared_routers(cls.discover())]:
             for route in router.routes:
                 # Starlette route kinds differ. Only an API route carries these.
                 name = getattr(route, "operation_id", None)
@@ -690,118 +705,6 @@ class App:
         return read_page
 
     @classmethod
-    def _get_transcript_routes(cls) -> "APIRouter":
-        """The agent-call read-side that Druks gives every app. It has a paginated read
-        and a live tail of a call's stdout and stderr. It also lists the call's artifact
-        files (prompt, response, transcript streams, metadata) for download. The
-        platform's own ``AgentCall`` keys it, under ``/api/<name>/transcripts``. An app
-        writes none of it."""
-        # Keep FastAPI and the durable read-side off the import graph, so that the loader
-        # stays importable headlessly.
-        import mimetypes
-        from typing import Literal
-
-        from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-        from fastapi.responses import FileResponse, StreamingResponse
-
-        from druks.api.dependencies import EngineDep, SessionDep
-        from druks.durable import reads
-        from druks.durable.enums import AgentCallStatus
-        from druks.durable.exceptions import AgentCallNotFound
-        from druks.durable.live import EventStream
-        from druks.durable.models import AgentCall
-        from druks.durable.schemas import AgentCallFiles, TranscriptChunk
-
-        default_limit = 64 * 1024
-        max_limit = 256 * 1024
-        # A call that no longer runs never appends to its log again. The byte range
-        # that this serves is thus permanent. The cache is private, because a shared cache
-        # must not keep a transcript that only some accounts can read.
-        settled_cache = "private, max-age=31536000, immutable"
-
-        async def require_own_call(request: Request, session: SessionDep) -> None:
-            # The loader puts this router behind the access check of the app. Druks thus
-            # answers a call of another app, or of an app that is not installed, as unknown.
-            call = await AgentCall.get(session, request.path_params["call_id"])
-            workflow = call.run.workflow
-            if not workflow or workflow.app != cls.name:
-                raise AgentCallNotFound(call.id)
-
-        router = APIRouter(
-            prefix="/transcripts/{call_id}",
-            tags=[f"{cls.name}:transcripts"],
-            dependencies=[Depends(require_own_call)],
-        )
-
-        @router.get("", response_model=TranscriptChunk, response_model_by_alias=True)
-        async def get_transcript(
-            session: SessionDep,
-            call_id: str,
-            stream: Literal["stdout", "stderr"],
-            response: Response,
-            offset: int = 0,
-            limit: int = default_limit,
-        ) -> TranscriptChunk:
-            if offset < 0:
-                raise HTTPException(
-                    status.HTTP_400_BAD_REQUEST,
-                    f"offset {offset} is less than 0. Pass an offset of 0 or more.",
-                )
-            if not 0 < limit <= max_limit:
-                raise HTTPException(
-                    status.HTTP_400_BAD_REQUEST,
-                    f"limit {limit} is not in 1..{max_limit}. Pass a limit in that range.",
-                )
-            call = await AgentCall.get(session, call_id)
-            if call.live_status == AgentCallStatus.RUNNING:
-                response.headers["Cache-Control"] = "no-store"
-            else:
-                response.headers["Cache-Control"] = settled_cache
-            return reads.read_transcript_chunk(call, stream, offset=offset, limit=limit)
-
-        @router.get("/stream", response_class=StreamingResponse)
-        async def stream_transcript(
-            call_id: str,
-            stream: Literal["stdout", "stderr"],
-            engine: EngineDep,
-            offset: int = 0,
-        ) -> StreamingResponse:
-            if offset < 0:
-                raise HTTPException(
-                    status.HTTP_400_BAD_REQUEST,
-                    f"offset {offset} is less than 0. Pass an offset of 0 or more.",
-                )
-            return EventStream(reads.stream_transcript(engine, call_id, stream, offset=offset))
-
-        @router.get("/files", response_model=AgentCallFiles, response_model_by_alias=True)
-        async def list_files(session: SessionDep, call_id: str) -> AgentCallFiles:
-            return await reads.get_agent_call_files(session, call_id)
-
-        @router.get("/files/{file_name:path}")
-        async def get_file(
-            session: SessionDep,
-            call_id: str,
-            file_name: str,
-            disposition: Literal["inline", "attachment"] = "inline",
-        ) -> FileResponse:
-            call = await AgentCall.get(session, call_id)
-            resolved = call.get_file_path(file_name)
-            if not resolved:
-                raise HTTPException(
-                    status.HTTP_404_NOT_FOUND,
-                    "The call has no file of this name. Name a file that its file list shows.",
-                )
-            media_type, _ = mimetypes.guess_type(resolved.name)
-            return FileResponse(
-                resolved,
-                media_type=media_type or "application/octet-stream",
-                filename=resolved.name if disposition == "attachment" else None,
-                headers={"Cache-Control": "private"},
-            )
-
-        return router
-
-    @classmethod
     def _get_upload_routes(cls) -> "APIRouter":
         """The route that an UploadField posts to. The app that owns the file is this
         route's own. A caller thus cannot store bytes under the name of another app."""
@@ -839,6 +742,15 @@ class App:
             return FileSummary.model_validate(stored)
 
         return router
+
+    @classmethod
+    def _get_action_routes(cls) -> "APIRouter":
+        """The actions that Druks makes from the App file of the app. Each one is a
+        route and a tool for agents. An app of Python has none, and the app of an App
+        file overrides this."""
+        from fastapi import APIRouter
+
+        return APIRouter(prefix="/actions")
 
     @classmethod
     async def _list_summaries(
@@ -894,15 +806,19 @@ class App:
             )
 
         async def subject_response(
-            session: AsyncSession, subject_id: str, kinds: list[str]
+            session: AsyncSession, subject_id: str, account_id: str, workflows: list[str]
         ) -> SubjectResponse | None:
-            if subject := await subject_class.get_or_none(id=subject_id):
+            subject = await subject_class.get_or_none(id=subject_id)
+            # A row of another account answers as a row that does not exist. A SQL
+            # expression has no truth value.
+            # ast-grep-ignore: rule-2
+            if subject and (subject_class.owner_id is None or subject.owner_id == account_id):
                 return await reads.get_subject_response(
                     session,
                     subject_type,
                     subject_id,
                     summary=subject.get_summary(),
-                    kinds=kinds,
+                    workflows=workflows,
                 )
 
         @router.get("", response_model=SubjectList, response_model_by_alias=True)
@@ -931,11 +847,11 @@ class App:
             subject_id: str, engine: EngineDep, account: Account = Depends(current_account)
         ) -> StreamingResponse:
             # The generator polls after the request context ends. Read the caller's apps here.
-            kinds = await account.list_usable_kinds()
+            workflows = await account.list_workflow_names()
 
             async def snapshot() -> SubjectResponse | None:
                 async with session_scope(engine) as session:
-                    return await subject_response(session, subject_id, kinds)
+                    return await subject_response(session, subject_id, account.id, workflows)
 
             return EventStream(stream(snapshot))
 
@@ -946,7 +862,7 @@ class App:
             session: SessionDep, subject_id: str, account: Account = Depends(current_account)
         ) -> SubjectResponse:
             response = await subject_response(
-                session, subject_id, await account.list_usable_kinds()
+                session, subject_id, account.id, await account.list_workflow_names()
             )
             if not response:
                 raise HTTPException(

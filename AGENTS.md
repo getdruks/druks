@@ -12,6 +12,7 @@ Start with `README.md`, then read only the material relevant to the task:
 
 - Workflow lifecycle, state, replay, or recovery: `docs/concepts.md`
 - App contracts or the public author surface: `docs/writing-an-app.md`
+- App, Workflow, Step, Service, or Watcher files: `docs/manifest-files.md`
 - App pages, blocks, values, fields, actions, and liveness: `docs/druks-ui.md`
 - Configuration or environment variables: `docs/configuration.md`
 - Local install and operations: `docs/full-local.md`
@@ -49,6 +50,9 @@ For app-surface changes, inspect the proof app at
   capability, widen the primitive that owns it. Add a keyword argument or a
   method to the class that holds the data. Do not add a namespace, facade,
   context object, or one-use helper module.
+- When the platform already has the object, use it. Do not wrap it in a new class
+  or copy it into an app. A sign-in is a `Connection`: a run can be about it, and
+  no app keeps a record of it.
 - Do not import an app from an author-surface module. Import only
   `druks.accounts`, `druks.workflows`, `druks.workspaces`, `druks.events`,
   `druks.signals`, `druks.db`, `druks.schemas`, `druks.prompts`, `druks.durable`,
@@ -90,12 +94,15 @@ For app-surface changes, inspect the proof app at
   imports it from there, never through an author namespace's package. `druks.apps`
   loads no models, so that every layer can import it. A method of `App` that reads the
   database imports what it needs when it runs.
-- A workflow, an instruction, a bot, a page, and a browser session belong to an `App`,
-  which holds them: `app.workflows`, `app.instructions`, `app.bot`, `app.page_routes`, and
+- A workflow, an instruction, a bot, a page, and a browser session of an app package
+  or an App file belong to an `App`, which holds them: `app.workflows`, `app.instructions`, `app.bot`, `app.page_routes`, and
   `app.browser_sessions`. None of them exists without an `App` class, in the tests
   too. Ask the app (`app.workflows.all()`) or the object that holds the name
   (`run.workflow`). A service, a webhook, and a channel belong to the installation, so
-  each keeps a registry of its own in `druks.registry`.
+  each keeps a registry of its own in `druks.registry`. So do the workflow and the
+  instructions of a Workflow file, and the workflow of a Watcher file:
+  `workflow_registry` and `instruction_registry`. Such a workflow has no app, and
+  every account can use it.
 - Druks UI shows data and acts on an app's own records. Do not rebuild the
   screens or the settings of a connected service in app pages or app settings.
   The app's Bot changes the service through its API. See "What pages are for"
@@ -106,6 +113,15 @@ For app-surface changes, inspect the proof app at
 - **Backend:** `backend/druks/` contains FastAPI, DBOS, SQLAlchemy 2.0,
   Pydantic v2, and bundled apps.
 - **Migrations:** `backend/druks/migrations/` contains platform Alembic migrations.
+- **Manifest files:** `backend/druks/manifests/` contains the check, the loader, and
+  the runtime of App, Workflow, Step, Service, and Watcher files. An installation
+  keeps its files in `<DRUKS_DATA_DIR>/manifests/`.
+- **Services:** `backend/druks/services/` contains the base that every service
+  shares and one package for each service of Druks, such as
+  `backend/druks/services/github/`. A package holds the card of the service in
+  `services.py`, its client in `client.py`, and its webhooks in `webhooks.py`.
+  Druks loads a package only when an enabled app imports it or `druks.toml`
+  names it. A library that only one service needs is an extra in `pyproject.toml`.
 - **Tests:** `backend/tests/` contains the pytest suite backed by real Postgres.
 - **Proof app:** `backend/tests/druks-field_notes/` contains the independently
   packaged proof app.

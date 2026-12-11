@@ -9,9 +9,6 @@ from conftest import connect_provider, connect_service
 from drukbox_sdk import SandboxAPI
 from drukbox_sdk.exceptions import SandboxUnavailableError
 from druks.accounts.models import Account
-from druks.core.apis.exceptions import GitHubAppNotInstalledError
-from druks.core.apis.github import GitHubAppClient
-from druks.core.services import Github
 from druks.db import db_session
 from druks.durable.engine import _step_engine, step_session
 from druks.harnesses import providers as pbase
@@ -25,6 +22,9 @@ from druks.sandbox.exceptions import StaleSecretError
 from druks.sandbox.models import IssuedSandboxSecret, SandboxIdentity, SecretRef
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
+from druks.services.github import Github
+from druks.services.github.client import GitHubAppClient
+from druks.services.github.exceptions import GitHubAppNotInstalledError
 from druks.testing import asgi_client, configure_app_for_test, make_settings, seed_run
 from druks.workspaces import Workspace
 from druks_field_notes.workflows import Summarize

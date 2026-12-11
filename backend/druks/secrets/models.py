@@ -4,7 +4,7 @@ import json
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from sqlalchemy import ColumnElement, ForeignKey, Index, or_, select, text, update
 from sqlalchemy.dialects.postgresql import JSONB
@@ -55,6 +55,15 @@ class VaultSecret(Base, Uuid7Pk):
             unique=True,
             postgresql_where=text("kind = 'oauth' AND account_id IS NULL AND revoked_at IS NULL"),
         ),
+        # An app holds at most one live MCP connection.
+        Index(
+            "ix_vault_one_mcp_connection",
+            text("(identity ->> 'app')"),
+            unique=True,
+            postgresql_where=text(
+                "kind = 'session' AND audience = 'service:mcp' AND revoked_at IS NULL"
+            ),
+        ),
     )
 
     kind: Mapped[str]
@@ -67,7 +76,7 @@ class VaultSecret(Base, Uuid7Pk):
     header: Mapped[str] = mapped_column(default="")
     secrets = EncryptedJsonField()
     # Non-secret facts: the App slug, the subscription's email.
-    identity: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+    identity: Mapped[dict] = mapped_column(JSONB, default=dict)
     # Who pasted a static value. The id lives in ``identity``, so this only reads.
     pasted_by: Mapped["Account | None"] = relationship(
         primaryjoin="foreign(VaultSecret.identity)['pasted_by'].astext == Account.id",
@@ -78,6 +87,8 @@ class VaultSecret(Base, Uuid7Pk):
     identity_error: Mapped[str | None]
     # What the provider granted, for an OAuth connection.
     scopes: Mapped[list[str] | None] = mapped_column(JSONB(none_as_null=True))
+    # The names of the apps that the person lets run on this sign-in.
+    apps: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default="[]")
     created_at: Mapped[datetime] = mapped_column(default=Base.utc_now)
     updated_at: Mapped[datetime] = mapped_column(default=Base.utc_now, onupdate=Base.utc_now)
     expires_at: Mapped[datetime | None]
@@ -190,8 +201,8 @@ class VaultSecret(Base, Uuid7Pk):
         kind: SecretKind,
         audience: str,
         *,
-        secrets: dict[str, Any],
-        identity: dict[str, Any] | None = None,
+        secrets: dict,
+        identity: dict | None = None,
         account_id: str | None = None,
         header: str = "",
         scopes: list[str] | None = None,
@@ -324,14 +335,16 @@ class VaultSecret(Base, Uuid7Pk):
         *,
         pasted_by: "Account",
         header: str = "",
+        identity: dict[str, object] | None = None,
     ) -> "VaultSecret":
-        """Store a value the operator pasted for an audience, and who pasted it."""
+        """Store a value the operator pasted for an audience, who pasted it, and the
+        non-secret facts in ``identity`` that go with it."""
         row = await cls.store(
             session,
             SecretKind.STATIC,
             audience,
             secrets={"value": value},
-            identity={"pasted_by": pasted_by.id},
+            identity={**(identity or {}), "pasted_by": pasted_by.id},
             header=header,
         )
         row.pasted_by = pasted_by
@@ -346,10 +359,10 @@ class VaultSecret(Base, Uuid7Pk):
         account_id: str | None,
         refresh_token: str,
         scopes: list[str] | None,
-        identity: dict[str, Any] | None = None,
+        identity: dict | None = None,
         identity_status: IdentityStatus | None = None,
         identity_error: str | None = None,
-        secrets: dict[str, Any] | None = None,
+        secrets: dict | None = None,
     ) -> "VaultSecret":
         """A new OAuth connection. ``secrets`` holds the client it refreshes
         through, when the consent registered one."""
@@ -372,10 +385,10 @@ class VaultSecret(Base, Uuid7Pk):
         *,
         refresh_token: str,
         scopes: list[str] | None,
-        identity: dict[str, Any],
+        identity: dict,
         identity_status: IdentityStatus | None = None,
         identity_error: str | None = None,
-        secrets: dict[str, Any] | None = None,
+        secrets: dict | None = None,
     ) -> None:
         """A fresh consent on a live or revoked connection. The stored client
         stays unless the consent registered a new one."""
@@ -453,7 +466,7 @@ class VaultSecret(Base, Uuid7Pk):
 
     @classmethod
     async def get_for_identity(
-        cls, session: AsyncSession, audience: str, account_id: str | None, key: str, value: Any
+        cls, session: AsyncSession, audience: str, account_id: str | None, key: str, value
     ) -> "VaultSecret | None":
         return (
             await session.scalars(
@@ -482,7 +495,7 @@ class VaultSecret(Base, Uuid7Pk):
             )
         )
 
-    async def get_grant(self) -> dict[str, Any]:
+    async def get_grant(self) -> dict:
         """The live row's grant, read past the identity map, so a refresher never
         presents a token that a peer already rotated."""
         if fresh := await VaultSecret.reload(self.session, self.id):
@@ -540,7 +553,7 @@ class VaultSecret(Base, Uuid7Pk):
         secrets = json.dumps(dict(self.secrets), sort_keys=True)
         return hmac.new(key, f"{self.id}:{secrets}".encode(), hashlib.sha256).hexdigest()
 
-    async def update_secrets(self, secrets: dict[str, Any], *, expires_at: datetime | None) -> None:
+    async def update_secrets(self, secrets: dict, *, expires_at: datetime | None) -> None:
         """A rotation's write, on the live row only, so an earlier revoke keeps
         its cleared secrets. The rotation refreshes the sandboxes itself, before its
         gate lets a new call start, and the queued refresh repairs the ones it missed."""
@@ -614,7 +627,8 @@ class VaultSecret(Base, Uuid7Pk):
                     self.session, self.audience_name, self.account_id
                 )
             client = await service_registry.get(self.audience_name).get_oauth_client()
-            return await client.get_access_token(self.session, connection=self)
+            # The entry of a sign-in names the scopes of its token, or none for the grant.
+            return await client.get_access_token(self.session, connection=self, scopes=resources)
         from druks.harnesses.providers import get_provider
 
         token = await get_provider(self.audience_name).issue_token(

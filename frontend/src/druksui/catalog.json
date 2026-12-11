@@ -461,7 +461,60 @@
           "helpText": "",
           "isRequired": false,
           "rows": 4,
-          "isMarkdown": false
+          "isMarkdown": false,
+          "isList": false
+        },
+        {
+          "field": "text_area",
+          "name": "tags",
+          "label": "Tags",
+          "value": "fast\nsmall",
+          "placeholder": "",
+          "helpText": "One tag on each line.",
+          "isRequired": false,
+          "rows": 4,
+          "isMarkdown": false,
+          "isList": true
+        },
+        {
+          "field": "date_time",
+          "name": "due",
+          "label": "Due",
+          "value": "2026-12-07T09:30:00Z",
+          "helpText": "",
+          "isRequired": false
+        },
+        {
+          "field": "rows",
+          "name": "crates",
+          "label": "Crates",
+          "helpText": "",
+          "isRequired": false,
+          "value": [{"size": 2, "note": null}],
+          "maxRows": 3,
+          "isMany": true,
+          "fields": [
+            {
+              "field": "number",
+              "name": "size",
+              "label": "Size",
+              "value": null,
+              "minimum": null,
+              "maximum": null,
+              "step": null,
+              "helpText": "",
+              "isRequired": true
+            },
+            {
+              "field": "text",
+              "name": "note",
+              "label": "Note",
+              "value": "",
+              "placeholder": "",
+              "helpText": "",
+              "isRequired": false
+            }
+          ]
         },
         {
           "field": "number",

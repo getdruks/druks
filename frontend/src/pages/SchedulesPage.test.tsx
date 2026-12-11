@@ -14,6 +14,8 @@ const daily: DashboardSchedule = {
   app: 'notes', kind: 'notes.daily_digest', cron: '0 * * * *', defaultCron: '*/15 * * * *',
   enabled: false, timezone: 'Europe/Madrid', nextRunAt: null, runs: [],
 }
+const NO_ROWS = { rows: null }
+const scheduledRows = (count: number) => Array.from({ length: count }, (_, id) => ({ id, key: `getdruks/${id}` }))
 const schedules = vi.mocked(api.dashboardSchedules)
 const save = vi.mocked(api.updateAppSettings)
 const trigger = vi.mocked(api.runSchedule)
@@ -250,8 +252,8 @@ it('filters by URL and restores the previous filter with browser Back', async ()
 
 it('shows counts, the next invocation, and accessible recorded history', async () => {
   savedRows = [{ ...daily, enabled: true, nextRunAt: new Date(Date.now() + 600_000).toISOString(), runs: [
-    { run: 'new', status: 'ERROR', createdAt: '2026-09-19T10:00:00Z', startedAt: '2026-09-19T10:00:00Z', finishedAt: '2026-09-19T10:00:38Z' },
-    { run: 'old', status: 'SUCCESS', createdAt: '2026-09-19T09:00:00Z', startedAt: '2026-09-19T09:00:00Z', finishedAt: '2026-09-19T09:00:20Z' },
+    { run: 'new', status: 'ERROR', createdAt: '2026-09-19T10:00:00Z', startedAt: '2026-09-19T10:00:00Z', finishedAt: '2026-09-19T10:00:38Z', ...NO_ROWS },
+    { run: 'old', status: 'SUCCESS', createdAt: '2026-09-19T09:00:00Z', startedAt: '2026-09-19T09:00:00Z', finishedAt: '2026-09-19T09:00:20Z', ...NO_ROWS },
   ] }]
   mount()
   await screen.findByText('1 enabled')
@@ -261,6 +263,26 @@ it('shows counts, the next invocation, and accessible recorded history', async (
   const invocations = within(history).getAllByRole('listitem')
   expect(invocations[0]!.getAttribute('aria-label')).toContain('Finished')
   expect(invocations[1]!.getAttribute('aria-label')).toContain('38s')
+  expect(screen.queryByText(/not started/)).toBeNull()
+})
+
+it('shows the rows that each tick started, and the rows that the newest tick did not start', async () => {
+  savedRows = [{ ...daily, enabled: true, runs: [
+    { run: 'new', status: 'SUCCESS', createdAt: '2026-09-19T10:00:00Z', startedAt: '2026-09-19T10:00:00Z', finishedAt: '2026-09-19T10:00:02Z',
+      rows: { started: scheduledRows(12), emptyNeeds: [{ id: 7, key: 'getdruks/druks', needs: ['product.profile'] }],
+        upToDate: scheduledRows(4) } },
+    { run: 'old', status: 'SUCCESS', createdAt: '2026-09-19T09:00:00Z', startedAt: '2026-09-19T09:00:00Z', finishedAt: '2026-09-19T09:00:02Z',
+      rows: { started: scheduledRows(10), emptyNeeds: scheduledRows(3).map((row) => ({ ...row, needs: ['product.profile'] })), upToDate: [] } },
+  ] }]
+  mount()
+  const form = await screen.findByRole('form', { name: 'Daily Digest' })
+  expect(within(form).getByText('12 started, 1 not started, 4 unchanged')).toBeTruthy()
+  const invocations = within(form).getAllByRole('listitem')
+  expect(invocations[0]!.getAttribute('aria-label')).toContain('10 started, 3 not started')
+  // A record with no repository has no unchanged rows to count.
+  expect(invocations[0]!.getAttribute('aria-label')).not.toContain('unchanged')
+  fireEvent.click(within(form).getByText('Rows not started at the last run'))
+  expect(within(form).getByText('getdruks/druks').closest('li')!.textContent).toBe('getdruks/druks · empty: product.profile')
 })
 
 it('triggers a paused schedule without changing its settings and allows retry', async () => {
@@ -296,4 +318,20 @@ it('shows an empty installation without edit controls', async () => {
   await screen.findByRole('heading', { name: 'No schedules to show yet' })
   expect(screen.getByRole('link', { name: 'Open Chat' }).getAttribute('href')).toBe('/chat')
   expect(screen.queryByRole('switch')).toBeNull()
+})
+
+it('shows the workflows of Workflow and Watcher files as one group with no app settings', async () => {
+  savedRows = [
+    { ...daily, enabled: true, nextRunAt: '2099-01-01T00:00:00Z' },
+    { ...daily, app: '', kind: 'mail-watch-inbox', enabled: true, nextRunAt: '2098-01-01T00:00:00Z' },
+    { ...daily, app: '', kind: 'osv-scan-dependencies', enabled: true, nextRunAt: '2099-02-01T00:00:00Z' },
+  ]
+  mount()
+
+  const files = await screen.findByRole('region', { name: 'Workflows and watchers' })
+  expect(within(files).getByRole('form', { name: 'Mail watch inbox' })).toBeTruthy()
+  expect(within(files).getByRole('form', { name: 'Osv scan dependencies' })).toBeTruthy()
+  expect(within(files).queryByRole('link', { name: 'App settings' })).toBeNull()
+  expect(within(screen.getByRole('region', { name: 'Notes' })).getByRole('link', { name: 'App settings' })).toBeTruthy()
+  expect(screen.getByRole('link', { name: 'Workflows and watchers / Mail watch inbox' })).toBeTruthy()
 })

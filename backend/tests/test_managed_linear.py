@@ -11,10 +11,6 @@ from conftest import MANAGER_KEY, bind_ambient_session
 from druks.accounts.models import Account
 from druks.contrib.software_factory.app import SoftwareFactory
 from druks.contrib.software_factory.ticketing.enums import TicketStatus
-from druks.core import services
-from druks.core.apis.linear import LINEAR_GRAPHQL_URL
-from druks.core.services import Linear
-from druks.core.webhooks import linear as webhook_module
 from druks.db import db_session
 from druks.mcp.exceptions import MissingGrantError
 from druks.mcp.models import McpServer
@@ -22,6 +18,8 @@ from druks.secrets.datastructures import Audience
 from druks.secrets.exceptions import MissingSecretError
 from druks.secrets.models import VaultSecret
 from druks.services import Service
+from druks.services.linear import Linear
+from druks.services.linear.client import LINEAR_GRAPHQL_URL
 from druks.settings import configure_settings
 from druks.testing import asgi_client, configure_app_for_test, make_settings
 from druks.workspaces import Workspace
@@ -336,10 +334,10 @@ async def test_a_forwarded_event_reaches_the_factory(
 ):
     published = []
 
-    async def capture(event_type, **kwargs):
-        published.append((event_type, kwargs["payload"]["identifier"]))
+    async def capture(event_type, **fields):
+        published.append((event_type, fields["identifier"]))
 
-    monkeypatch.setattr(webhook_module, "publish", capture)
+    monkeypatch.setattr("druks.signals.publish", capture)
     body = _ready_for_agent()
 
     async with asgi_client(configure_app_for_test(settings=managed_linear)) as client:
@@ -350,4 +348,4 @@ async def test_a_forwarded_event_reaches_the_factory(
 
 
 def test_a_persons_sign_in_asks_linear_for_read_and_write():
-    assert services.Linear.scopes() == ("read", "write")
+    assert Linear.scopes() == ("read", "write")

@@ -34,8 +34,6 @@ from druks.chat.enums import ConversationSource
 from druks.chat.exceptions import FormError
 from druks.chat.forms import parse_fields
 from druks.chat.models import Conversation
-from druks.core.apis.slack import SlackClient
-from druks.core.webhooks.slack import replace_buttons
 from druks.durable.models import AgentCall, Artifact, Run
 from druks.files.datastructures import File
 from druks.files.models import FileRecord
@@ -59,6 +57,8 @@ from druks.notifications.services import (
     get_rendered_ask,
     respond_to_notification,
 )
+from druks.services.slack.client import SlackClient
+from druks.services.slack.webhooks import replace_buttons
 from druks.teams.models import Team
 from druks.testing import seed_call, seed_run
 from druks_field_notes.models import Note
@@ -1495,8 +1495,16 @@ async def test_a_form_and_an_action_with_fields_go_out_as_inputs_above_their_but
         _form(extra_actions=[_action(label="H" * 76, operation="clear_gist")]),
         # Slack has no input for a file.
         _form(fields=[ui.UploadField(name="photo", label="Photo")]),
+        # Slack answers a text input with one text, not a list.
+        _form(fields=[ui.TextAreaField(name="tags", label="Tags", is_list=True)]),
     ],
-    ids=["sends-on-change", "input-past-a-limit", "button-past-a-limit", "field-with-no-input"],
+    ids=[
+        "sends-on-change",
+        "input-past-a-limit",
+        "button-past-a-limit",
+        "field-with-no-input",
+        "list-field",
+    ],
 )
 async def test_a_form_that_slack_cannot_draw_whole_goes_out_as_its_text_with_no_input(
     druks_db, slack, block

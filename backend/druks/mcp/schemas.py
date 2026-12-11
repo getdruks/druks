@@ -58,6 +58,13 @@ class McpServerDirectoryResponse(Schema):
     url: str
 
 
+class Person(BaseModel):
+    """The identity endpoint's answer for a person who signs in at ``/mcp``."""
+
+    id: NonBlank
+    name: NonBlank
+
+
 class CreateMcpServerRequest(BaseModel):
     name: str
     url: str

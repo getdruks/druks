@@ -42,6 +42,11 @@ and in scope for review even on lines the diff leaves alone.
     beside a model compare) is a copy; delete it
 17. siblings share one shape: when a call gets a new form, write its siblings in
     the same hunk the same way
+18. a module is named for what it holds: tables and column types in `models.py`,
+    request and response shapes in `schemas.py`, what a step or an instruction
+    answers in `contracts.py`, other dataclasses in `datastructures.py`, constants
+    that more than one module reads in `constants.py`, errors in `exceptions.py`;
+    none of them lives in a module of behaviour
 
 Process: never pipe a test run that gates a commit — run tests as their own step.
 After any scripted edit, grep that it landed. As the last step before commit,
@@ -55,6 +60,8 @@ files for the tells:
 - `class X(BaseModel)` with one field
 - `def _helper` used once
 - a query (`.get(` / `.all(` / `session`) inside a `schemas.py`/DTO method
+- `class X(BaseModel)` / `@dataclass` outside `schemas.py`, `contracts.py`,
+  `datastructures.py` and `models.py`
 
 # Names
 
@@ -122,7 +129,8 @@ short form" is the caveat that shows you did not.
 
 Channel code lives in its channel. A channel's limits, message layout, block types
 and API calls go in that channel's files: `backend/druks/chat/channels/<channel>/`,
-`backend/druks/core/apis/<provider>.py` and `backend/druks/core/webhooks/<provider>.py`.
+`backend/druks/services/<provider>/client.py` and
+`backend/druks/services/<provider>/webhooks.py`.
 Slack's delivery of a notice is `backend/druks/chat/channels/slack/delivery.py`. These
 files hold no channel code: `backend/druks/durable/models.py`,
 `backend/druks/workflows.py`, `backend/druks/notifications/models.py`,

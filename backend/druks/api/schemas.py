@@ -3,9 +3,11 @@ from typing import Literal
 
 from pydantic import AliasPath, BaseModel, ConfigDict, Field
 
+from druks.apps.schemas import Operation
 from druks.durable.enums import RunState
 from druks.durable.schemas import RunResponse
 from druks.schemas import Schema
+from druks.ui import Page
 
 
 class ResumeRequest(BaseModel):
@@ -123,6 +125,25 @@ class DashboardOverview(Schema):
     last_failed_at: datetime | None
 
 
+class ScheduledRow(Schema):
+    id: int
+    key: str
+
+
+class RowWithEmptyNeeds(ScheduledRow):
+    needs: list[str]
+
+
+class ScheduledRows(Schema):
+    """What a tick of a workflow on a record did with each row: its event ``rows``. A
+    row is up to date when the workflow has ``skipUnchanged`` and nothing changed for the
+    row since its last finished run."""
+
+    started: list[ScheduledRow]
+    empty_needs: list[RowWithEmptyNeeds]
+    up_to_date: list[ScheduledRow]
+
+
 class ScheduledRun(Schema):
     model_config = ConfigDict(from_attributes=True)
 
@@ -131,6 +152,8 @@ class ScheduledRun(Schema):
     created_at: datetime
     started_at: datetime | None
     finished_at: datetime | None
+    # Only a finished tick of a workflow on a record has one.
+    rows: ScheduledRows | None
 
 
 class DashboardSchedule(Schema):
@@ -154,3 +177,11 @@ class ArtifactContent(Schema):
     kind: str
     title: str
     content: str
+
+
+class WorkflowFiles(Schema):
+    """The Workflows page, and the operations that its forms call: a Workflow file belongs
+    to no app, so no app lists them."""
+
+    page: Page
+    operations: list[Operation]

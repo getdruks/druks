@@ -1,6 +1,6 @@
 import { createRef } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { Router } from 'wouter'
 
@@ -14,6 +14,7 @@ const account = {
   role: 'admin' as const,
 }
 let channels = ['whatsapp']
+let botAccess: 'public' | 'private' | null = 'private'
 
 function mount(path: string, appName?: string) {
   window.history.replaceState(null, '', path)
@@ -25,6 +26,7 @@ function mount(path: string, appName?: string) {
 
 beforeEach(() => {
   channels = ['whatsapp']
+  botAccess = 'private'
   vi.stubGlobal('matchMedia', vi.fn(() => ({
     matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn(),
   })))
@@ -41,7 +43,7 @@ beforeEach(() => {
         builtin: true, bot: 'chat.bot', botAccess: 'private', instructions: [], workflows: [], settings: [],
       }, {
         name: 'helpdesk', description: 'Helpdesk.', icon: 'messages-square',
-        builtin: false, bot: 'helpdesk.bot', botAccess: 'private', instructions: [], workflows: [], settings: [],
+        builtin: false, bot: botAccess ? 'helpdesk.bot' : null, botAccess, instructions: [], workflows: [], settings: [],
       }],
     }
     if (url === '/api/settings/apps/choices?app=chat') response = {}
@@ -81,4 +83,21 @@ it('keeps WhatsApp setup out of Connections Accounts', async () => {
   expect(screen.queryByRole('button', { name: 'Add number' })).toBeNull()
   expect(screen.queryByRole('heading', { name: 'WhatsApp numbers' })).toBeNull()
   expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes('/waha/'))).toBe(false)
+})
+
+it('shows MCP only for a public Bot', async () => {
+  channels = ['mcp']
+  botAccess = 'public'
+  mount('/apps/helpdesk/settings/channels', 'helpdesk')
+  expect(await screen.findByRole('button', { name: 'Open to people' })).toBeTruthy()
+
+  for (const access of ['private', null] as const) {
+    cleanup()
+    botAccess = access
+    mount('/apps/helpdesk/settings', 'helpdesk')
+    await screen.findByRole('heading', { name: 'Helpdesk', level: 1 })
+    await waitFor(() => expect(screen.queryByText('Loading app settings…')).toBeNull())
+    expect(screen.queryByRole('link', { name: 'Channels' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Open to people' })).toBeNull()
+  }
 })

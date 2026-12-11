@@ -2,15 +2,18 @@ import inspect
 import json
 from collections import defaultdict
 from collections.abc import Callable, Generator
+from contextvars import ContextVar
 from functools import partial
+from urllib.parse import urlsplit
 
 import httpx2
+from dbos import DBOS
 from fastapi import FastAPI
 from fastapi.routing import APIRoute, iter_route_contexts
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
-from fastmcp.server.auth import AccessToken, TokenVerifier
-from fastmcp.server.dependencies import get_http_request
+from fastmcp.server.auth import AccessToken, MultiAuth, TokenVerifier
+from fastmcp.server.dependencies import get_access_token, get_http_request
 from fastmcp.server.http import StarletteWithLifespan
 from fastmcp.server.middleware import AuthMiddleware, CallNext, Middleware, MiddlewareContext
 from fastmcp.server.providers.openapi import MCPType, OpenAPIProvider, OpenAPITool, RouteMap
@@ -18,19 +21,38 @@ from fastmcp.tools import ToolResult
 from fastmcp.utilities.authorization import AuthCheck, AuthContext
 from fastmcp.utilities.openapi import HTTPRoute
 from mcp.types import CallToolRequestParams, ToolAnnotations
+from sqlalchemy import select
+from starlette.routing import Route
 
 from druks.accounts.exceptions import InvalidPatError
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.api.exceptions import (
     AgentApiError,
     InvalidToolArguments,
+    RunNotFound,
     ToolNotAvailable,
     get_refusal,
 )
 from druks.apps.exceptions import AppBotError
+from druks.chat.channels.mcp.constants import MCP_KEY_NAME
+from druks.chat.channels.mcp.services import Mcp
+from druks.chat.constants import CONVERSATION_HEADER
+from druks.chat.enums import ConversationSource
+from druks.chat.models import Conversation
 from druks.database import session_scope
-from druks.mcp.exceptions import InvalidAgentToolError
+from druks.durable.enums import RunState
+from druks.durable.models import Run
+from druks.mcp.auth import SignInProxy, get_identity
+from druks.mcp.constants import RUN_FAILED_MESSAGE
+from druks.mcp.exceptions import IdentityLookupError, InvalidAgentToolError
+from druks.mcp.inbound import get_druks_account_token
 from druks.registry import get_app, iter_apps, iter_bots
+from druks.schedules.constants import SCHEDULE_HEADER
+from druks.settings import get_settings
+
+_bot_call_headers: ContextVar[dict[str, str] | None] = ContextVar(
+    "mcp_bot_call_headers", default=None
+)
 
 _INSTRUCTIONS = """\
 Druks coordinates durable agent runs over shared work items. Start with
@@ -74,19 +96,76 @@ class PatTokenVerifier(TokenVerifier):
 
 
 class CallerPat(httpx2.Auth):
-    # The derivation strips authorization when it replays inbound headers. The
-    # caller's PAT enters again here. Each route then runs as that account.
+    # OpenAPI header forwarding removes Authorization. Druks restores the route's bearer here.
     def auth_flow(
         self, request: httpx2.Request
     ) -> Generator[httpx2.Request, httpx2.Response, None]:
-        try:
-            incoming = get_http_request()
-        except RuntimeError:
-            incoming = None
-        bearer = incoming.headers.get("authorization") if incoming else None
-        if bearer:
-            request.headers["Authorization"] = bearer
+        if headers := _bot_call_headers.get():
+            # All people on an app's MCP connection share its bot account, so the account check
+            # cannot keep them apart. The caller's identity, conversation, and schedule never pass.
+            for name in (get_settings().identity.header, CONVERSATION_HEADER, SCHEDULE_HEADER):
+                request.headers.pop(name, None)
+            request.headers.update(headers)
+        else:
+            try:
+                incoming = get_http_request()
+            except RuntimeError:
+                incoming = None
+            bearer = incoming.headers.get("authorization") if incoming else None
+            if bearer:
+                request.headers["Authorization"] = bearer
         yield request
+
+
+class PersonToolCall(Middleware):
+    async def on_call_tool(
+        self,
+        context: MiddlewareContext[CallToolRequestParams],
+        call_next: CallNext[CallToolRequestParams, ToolResult],
+    ) -> ToolResult:
+        token = get_access_token()
+        if not token.claims.get("person") or context.message.name == "get_run":
+            return await call_next(context)
+
+        tool = await context.fastmcp_context.fastmcp.get_tool(context.message.name)
+        app_name = _get_app_name(list(tool.tags), {app.name for app in iter_apps()})
+        try:
+            person = await get_identity(token.token)
+            if person.id != token.claims["person"]["id"]:
+                raise IdentityLookupError("The identity endpoint named another person.")
+        except IdentityLookupError as error:
+            address = urlsplit(get_settings().manager.authorization_endpoint)
+            origin = f"{address.scheme}://{address.netloc}"
+            raise ToolNotAvailable(
+                f"The sign-in service refused the call. See {origin} for the reason."
+            ) from error
+
+        async with session_scope() as session:
+            connection = await Mcp.get_for_app(session, app_name)
+            if not connection:
+                raise ToolNotAvailable("MCP is off for this app. Ask the app's operator.")
+            conversation = await Conversation.get_or_create_for_user(
+                session,
+                connection,
+                account_id=connection.account_id,
+                source=ConversationSource.MCP,
+                user_id=person.id,
+                user_name=person.name,
+                user_phone="",
+                thread_id="",
+            )
+            bot = get_app(app_name).bot
+            tools = tuple(get_tool_name(name, [app_name], {app_name}) for name in bot.user_tools)
+            key = await get_druks_account_token(
+                session, account_id=connection.account_id, allowed_tools=tools, name=MCP_KEY_NAME
+            )
+            headers = {"Authorization": key.secrets["value"], CONVERSATION_HEADER: conversation.id}
+
+        context_token = _bot_call_headers.set(headers)
+        try:
+            return await call_next(context)
+        finally:
+            _bot_call_headers.reset(context_token)
 
 
 class ToolErrors(Middleware):
@@ -133,10 +212,13 @@ class StrictInputValidation(Middleware):
         try:
             return await call_next(context)
         except ToolError as error:
-            # A route refusal keeps its response. Without one, fastmcp refused to build
-            # the request from these arguments. Its wrapper holds the reason.
+            # A route refusal keeps its response. fastmcp wraps the refusal of a Druks
+            # tool, so Druks raises it again as it is. Without either, fastmcp refused to
+            # build the request from these arguments. Its wrapper holds the reason.
             if isinstance(error.__cause__, httpx2.HTTPStatusError):
                 raise
+            if isinstance(error.__cause__, AgentApiError):
+                raise error.__cause__ from None
             raise InvalidToolArguments(tool.name, reason=str(error.__cause__.__cause__)) from error
 
 
@@ -282,6 +364,8 @@ def _visible_while(preconditions: list[Callable], app_name: str) -> AuthCheck:
                     await precondition()
             except ToolNotAvailable:
                 return False
+            if context.token.claims.get("person"):
+                return bool(await Mcp.get_for_app(session, app_name))
             if app_name:
                 account = await Account.get(session, id=context.token.claims["account_id"])
                 return await account.can_use_app(get_app(app_name))
@@ -313,13 +397,80 @@ def _annotate(
         tool.auth = _visible_while(preconditions, app_name)
 
 
-def _is_visible(context: AuthContext) -> bool:
+async def _is_visible(context: AuthContext) -> bool:
+    if context.component.name == "get_run":
+        if context.token.claims.get("person"):
+            async with session_scope() as session:
+                for app in iter_apps():
+                    if await Mcp.get_for_app(session, app.name):
+                        return True
+        return False
+    if context.token.claims.get("person"):
+        app_names = {app.name for app in iter_apps()}
+        app_name = _get_app_name(list(context.component.tags), app_names)
+        if not app_name or "bot" not in context.component.tags:
+            return False
+        bot = get_app(app_name).bot
+        return bool(
+            bot
+            and context.component.name
+            in {get_tool_name(name, [app_name], app_names) for name in bot.user_tools}
+        )
+
     # A limited key lists and calls only the tools it names. Any other key gets the
     # Druks toolkit: the agent tools, never a tool only a Bot or a browser call calls.
     allowed = context.token.claims["allowed_tools"]
     if allowed is not None:
         return context.component.name in allowed
     return "agent" in context.component.tags
+
+
+async def get_run(run_id: str) -> dict:
+    """Read the state of a run that you started with another tool of this server.
+
+    run_id is the run id that the tool gave when it started the run. The answer has
+    state, result, and failure. The state is one of these:
+
+    - scheduled: the run waits to start.
+    - running: the run does its work.
+    - parked: the run waits for an answer from someone else. You cannot give that answer.
+    - finished: the run ended. result is what the run reports.
+    - failed: the run stopped with an error. failure says so, with no error details.
+    - cancelled: someone stopped the run. failure gives the reason, if they gave one.
+    - orphaned: Druks lost the run. It will never run.
+
+    While the state is scheduled, running, or parked, wait about 30 seconds. Then call
+    again. Stop at finished, failed, cancelled, or orphaned. Do not call again after that.
+    A run that you did not start gives the same error as a run that does not exist.
+    This tool still answers when the sign-in service refuses the other tools.
+    """
+    # Chat's service imports the MCP tool names.
+    from druks.chat.service import get_result_message  # noqa: PLC0415
+
+    person = get_access_token().claims["person"]
+    async with session_scope() as session:
+        run = await session.scalar(
+            select(Run)
+            .join(Conversation, Conversation.id == Run.conversation_id)
+            .where(
+                Run.id == run_id,
+                Conversation.source == ConversationSource.MCP,
+                Conversation.user_id == person["id"],
+            )
+        )
+        if not run:
+            raise RunNotFound(run_id)
+        state = RunState(run.state)
+        result = None
+        failure = None
+
+        if state == RunState.FINISHED:
+            result = await get_result_message(run, result=await DBOS.get_result_async(run.id))
+        elif state == RunState.FAILED:
+            failure = RUN_FAILED_MESSAGE
+        elif state == RunState.CANCELLED:
+            failure = run.failure
+        return {"state": state, "result": result, "failure": failure}
 
 
 def create_mcp_app(api: FastAPI) -> StarletteWithLifespan:
@@ -347,14 +498,49 @@ def create_mcp_app(api: FastAPI) -> StarletteWithLifespan:
         ],
         mcp_component_fn=partial(_annotate, tool_preconditions, app_names),
     )
+    proxy = SignInProxy() if get_settings().manager.authorization_endpoint.strip() else None
+    if proxy:
+        auth = MultiAuth(server=proxy, verifiers={"pat": PatTokenVerifier()})
+    else:
+        auth = PatTokenVerifier()
     server = FastMCP(
         name="druks",
         website_url="https://docs.druks.ai/connect-your-agent",
         providers=[provider],
         instructions=_INSTRUCTIONS,
-        auth=PatTokenVerifier(),
-        middleware=[AuthMiddleware(auth=_is_visible), ToolErrors(), StrictInputValidation()],
+        auth=auth,
+        lifespan=proxy.lifespan if proxy else None,
+        middleware=[
+            AuthMiddleware(auth=_is_visible),
+            ToolErrors(),
+            PersonToolCall(),
+            StrictInputValidation(),
+        ],
+    )
+    server.tool(
+        get_run,
+        annotations=ToolAnnotations(
+            read_only_hint=True, destructive_hint=False, idempotent_hint=True
+        ),
+        meta={"anthropic/alwaysLoad": True},
     )
     # The derivation filled the cache of app.openapi() during the assembly. Drop it.
     api.openapi_schema = None
-    return server.http_app(path="/mcp", stateless_http=True, json_response=False)
+    mcp_app = server.http_app(path="/mcp", stateless_http=True, json_response=False)
+    if proxy:
+        routes = []
+        for route in mcp_app.routes:
+            if route.path == "/mcp":
+                routes.append(route)
+            elif not route.path.startswith("/.well-known/"):
+                routes.append(Route(f"/mcp{route.path}", route.endpoint, methods=route.methods))
+        mcp_app.routes[:] = routes + [
+            route
+            for route in auth.get_well_known_routes("/mcp")
+            if route.path
+            in (
+                "/.well-known/oauth-protected-resource/mcp",
+                "/.well-known/oauth-authorization-server/mcp",
+            )
+        ]
+    return mcp_app

@@ -25,7 +25,7 @@ from druks.durable.enums import RunState
 from druks.durable.exceptions import ScheduleUnavailable
 from druks.durable.models import Artifact, Run
 from druks.events.models import Event
-from druks.registry import get_workflow
+from druks.registry import get_workflow, workflow_registry
 from druks.settings import get_settings
 from druks.teams.dependencies import require_schedule_access
 
@@ -54,9 +54,10 @@ async def get_overview(
     }
     current_runs = (
         Run.get_open_subjects(
-            kinds=list(owners),
+            workflows=list(owners),
             states=(RunState.PARKED, RunState.RUNNING, RunState.FAILED, RunState.ORPHANED),
             include_subjectless=True,
+            account_id=account.id,
         )
         .order_by(None)
         .subquery()
@@ -160,17 +161,16 @@ async def list_current_schedules(
     session: SessionDep, response: Response, account: Account = Depends(current_account)
 ) -> DashboardSchedules:
     """The configured cadence and the recorded invocations of each schedule, not the
-    health of the scheduler."""
+    health of the scheduler. The workflow of a Workflow or a Watcher file has no app, and
+    its app is empty."""
     response.headers["Cache-Control"] = "no-store"
     timezone = get_settings().timezone
-    declared = [
-        (owner.name, workflow)
-        for owner in await account.list_usable_apps()
-        for workflow in owner.workflows.all()
-        if workflow.every
+    usable = [
+        workflow for app in await account.list_usable_apps() for workflow in app.workflows.all()
     ]
+    declared = [workflow for workflow in [*usable, *workflow_registry.all()] if workflow.every]
     history = await session.execute(
-        latest_invocations([workflow.kind for _, workflow in declared], limit=8)
+        latest_invocations([workflow.kind for workflow in declared], limit=8)
     )
     runs = {
         name: [ScheduledRun.model_validate(row) for row in group]
@@ -178,7 +178,7 @@ async def list_current_schedules(
     }
     now = datetime.now(ZoneInfo(timezone))
     rows = []
-    for owner, workflow in declared:
+    for workflow in declared:
         cron = await workflow.get_schedule(session)
         is_enabled = await workflow.has_enabled_schedule(session)
         next_run_at = None
@@ -187,7 +187,7 @@ async def list_current_schedules(
                 next_run_at = croniter(cron, now, second_at_beginning=True).get_next(datetime)
         rows.append(
             DashboardSchedule(
-                app=owner,
+                app=workflow.app,
                 kind=workflow.kind,
                 cron=cron,
                 default_cron=workflow.every,

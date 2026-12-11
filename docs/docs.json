@@ -71,6 +71,7 @@
         "group": "Build an app",
         "pages": [
           "writing-an-app",
+          "manifest-files",
           "druks-ui",
           "files"
         ]

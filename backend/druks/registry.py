@@ -2,11 +2,13 @@ import importlib
 import pkgutil
 from collections.abc import Callable
 from types import ModuleType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from druks.exceptions import AppsNotRegisteredError
 
 if TYPE_CHECKING:
+    from pydantic import BaseModel
+
     from druks.apps import App
     from druks.browser.sessions import BrowserSession
     from druks.chat.bots.base import Bot
@@ -39,12 +41,12 @@ class Registry:
     raises — two capabilities can't share a durable identity. ``all()`` returns
     the items in a stable order; ``get()`` resolves one by key."""
 
-    def __init__(self, name: str, *, key: Callable[[Any], str]) -> None:
+    def __init__(self, name: str, *, key: Callable[..., str]) -> None:
         self.name = name
         self._key = key
-        self._items: dict[str, Any] = {}
+        self._items = {}
 
-    def register(self, item: Any) -> Any:
+    def register(self, item):
         key = self._key(item)
         existing = self._items.get(key)
         if existing and existing is not item:
@@ -58,10 +60,10 @@ class Registry:
     def clear(self) -> None:
         self._items.clear()
 
-    def get(self, key: str) -> Any:
+    def get(self, key: str):
         return self._items.get(key)
 
-    def all(self) -> list[Any]:
+    def all(self) -> list:
         return [self._items[key] for key in sorted(self._items)]
 
     def __contains__(self, key: str) -> bool:
@@ -76,12 +78,23 @@ class ServiceRegistry(Registry):
     file when a service is looked up, not when its class is defined, so importing
     a service needs no configuration."""
 
-    def get(self, key: str) -> Any:
+    def get(self, key: str):
         service = super().get(key)
         return service if service and service.is_enabled() else None
 
-    def all(self) -> list[Any]:
-        return [service for service in super().all() if service.is_enabled()]
+    def all(self) -> list:
+        """The services that people and agents can set up. A service with no card field has
+        nothing to set up, so no list of services shows it."""
+        return [
+            service
+            for service in super().all()
+            if service.is_enabled() and service.settings_model.model_fields
+        ]
+
+    def declared(self):
+        """Every service that Python defines, enabled or not. It reads no
+        configuration, so it answers where no installation is configured."""
+        return super().all()
 
     def __contains__(self, key: str) -> bool:
         return bool(self.get(key))
@@ -107,6 +120,15 @@ service_registry = ServiceRegistry("services", key=lambda cls: cls.slug)
 webhook_registry = Registry("webhooks", key=lambda cls: f"{cls.__module__}.{cls.__qualname__}")
 # The ways people reach a Bot. A channel's name is the source of its conversations.
 channel_registry = Registry("channels", key=lambda cls: cls.name)
+# The workflow of each Workflow file, and its instructions. No app owns them, and
+# every account can use them.
+workflow_registry = Registry("workflows", key=lambda cls: cls.kind)
+instruction_registry = Registry("instructions", key=lambda instruction: instruction.id)
+
+# The class of each event that a manifest file can listen to, by the name of the event.
+# A ``WebhookEvent`` adds its own class. The loader of a Watcher file adds a model of
+# the event of the file, whose fields take any value.
+event_registry: dict[str, type["BaseModel"]] = {}
 
 app_registry = Registry("apps", key=lambda app: app.name)
 
@@ -174,35 +196,38 @@ def get_app_name(module: str) -> str:
     return get_app_by_module(module).name
 
 
-def _find(registry: str, name: str) -> Any:
+def _find(registry: str, name: str):
     # A durable name starts with the name of the app that declares it.
     if app := _app_classes.get(name.rpartition(".")[0]):
         return getattr(app, registry).get(name)
 
 
-def _list(registry: str) -> list[Any]:
+def _list(registry: str) -> list:
     # One order for the whole installation, whatever order the apps loaded in.
-    items: dict[str, Any] = {}
+    items = {}
     for app in _app_classes.values():
         items.update(getattr(app, registry)._items)
     return [items[name] for name in sorted(items)]
 
 
 def get_workflow(kind: str) -> "type[Workflow] | None":
-    """The workflow that runs as ``kind``, or None when no loaded app declares it."""
-    return _find("workflows", kind)
+    """The workflow that runs as ``kind``, or None when no loaded app and no Workflow
+    file declares it."""
+    return _find("workflows", kind) or workflow_registry.get(kind)
 
 
 def iter_workflows() -> "list[type[Workflow]]":
-    return _list("workflows")
+    workflows = [*_list("workflows"), *workflow_registry.all()]
+    return sorted(workflows, key=lambda workflow: workflow.kind)
 
 
 def get_instruction(id: str) -> "Instruction | None":
-    return _find("instructions", id)
+    return _find("instructions", id) or instruction_registry.get(id)
 
 
 def iter_instructions() -> "list[Instruction]":
-    return _list("instructions")
+    instructions = [*_list("instructions"), *instruction_registry.all()]
+    return sorted(instructions, key=lambda instruction: instruction.id)
 
 
 def get_bot(id: str) -> "Bot | None":

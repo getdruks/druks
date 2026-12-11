@@ -46,12 +46,30 @@ export interface DashboardOverview {
   lastFailedAt: string | null
 }
 
+export interface ScheduledRow {
+  id: number
+  key: string
+}
+
+export interface RowWithEmptyNeeds extends ScheduledRow {
+  needs: string[]
+}
+
+// What a tick of a workflow on a record did with each row.
+export interface ScheduledRows {
+  started: ScheduledRow[]
+  emptyNeeds: RowWithEmptyNeeds[]
+  upToDate: ScheduledRow[]
+}
+
 export interface ScheduledRun {
   run: string
   status: string
   createdAt: string
   startedAt: string | null
   finishedAt: string | null
+  // Only a finished tick of a workflow on a record has one.
+  rows: ScheduledRows | null
 }
 
 export interface DashboardSchedule {
@@ -441,7 +459,10 @@ interface FieldBase {
 
 // One named input. An action collects it before it runs. A page filter
 // collects it in the URL query.
-export type Field =
+export type Field = Cell | RowsField
+
+// A field that one cell of a row can be: any field but a table of rows.
+export type Cell =
   | (FieldBase & { field: 'text'; value: string; placeholder: string })
   | (FieldBase & {
       field: 'text_area'
@@ -449,6 +470,7 @@ export type Field =
       placeholder: string
       rows: number
       isMarkdown?: boolean
+      isList?: boolean
     })
   | (FieldBase & {
       field: 'number'
@@ -457,6 +479,7 @@ export type Field =
       maximum: number | null
       step: number | null
     })
+  | (FieldBase & { field: 'date_time'; value: string | null })
   | (FieldBase & { field: 'select'; options: Option[]; value: string })
   | (FieldBase & {
       field: 'multi_select'
@@ -469,6 +492,16 @@ export type Field =
   | (FieldBase & { field: 'upload'; accept: string })
   | (FieldBase & { field: 'multi_upload'; accept: string })
   | (FieldBase & { field: 'secret' })
+
+// A table of rows. It sends a list of objects, or with ``isMany`` false one object or
+// null. An empty cell is null.
+export type RowsField = FieldBase & {
+  field: 'rows'
+  fields: Cell[]
+  value: Record<string, unknown>[]
+  maxRows: number | null
+  isMany: boolean
+}
 
 // A control that calls one of the app's own operations. The shell finds the method
 // and the URL of the operation in the roster.
@@ -587,6 +620,13 @@ export interface PageSnapshot {
   follows: Follows | null
 }
 
+// The Workflows page, and the operations that its forms call. A Workflow file belongs to
+// no app, so no app lists them.
+export interface WorkflowFiles {
+  page: PageSnapshot
+  operations: Operation[]
+}
+
 // The open gate of a parked run. ``parkedAt`` names the exact question. The answer
 // sends it back unchanged.
 export interface Gate {
@@ -619,6 +659,8 @@ export interface Harness {
   /** Null for a key-only CLI. */
   provider: string | null
   billingOptions: string[]
+  /** Whether this harness runs the providers that an admin adds from Models.dev. */
+  hasDirectoryProviders: boolean
   /** Whether Chat runs on this harness. */
   hasChat: boolean
 }
@@ -642,13 +684,14 @@ export interface ProviderCatalog {
   fetchedAt: string
 }
 
-/** One Models.dev provider that runs on a single API key. */
+/** One provider that an admin can add by key. `keyVariable` holds the key. Each of `settings` names a value that `apiUrl` takes. */
 export interface ProviderDirectoryEntry {
   provider: string
   label: string
   documentationUrl: string | null
-  apiUrl: string | null
-  models: CatalogModel[]
+  apiUrl: string
+  keyVariable: string
+  settings: string[]
 }
 
 /** The requester's subscription at a provider. */
@@ -673,6 +716,8 @@ export interface ProviderKey {
   keyTail: string
   updatedBy: Account
   updatedAt: string
+  /** The values of a directory provider's settings, by name. Empty for any other provider. */
+  settings: Record<string, string>
 }
 
 export interface Account {
@@ -810,6 +855,8 @@ export interface Connection {
   id: string
   provider: string
   scopes: string[] | null
+  /** The apps that the person lets run on the sign-in. */
+  apps: string[]
   identity: Record<string, unknown> & {
     subject?: string
     authority?: string
@@ -899,6 +946,8 @@ export interface Service {
   isOauth: boolean
   scopes: string[]
   usedBy: string[]
+  /** The apps with a workflow that runs on a sign-in of the service. */
+  signInApps: string[]
   connections: Connection[]
 }
 
@@ -1045,6 +1094,11 @@ export interface WorkflowSettingField {
 export interface WorkflowSettings {
   kind: string
   fields: WorkflowSettingField[]
+}
+
+export interface McpConnection {
+  id: string
+  app: string
 }
 
 export interface AppSettings {
@@ -1226,6 +1280,7 @@ export interface Skill {
 export interface SkillCollection {
   id: string
   source: string
+  isUpload: boolean
   name: string
   updatedAt: string
   skills: Skill[]

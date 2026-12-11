@@ -1,22 +1,54 @@
 import hashlib
 import json
 import logging
+from typing import ClassVar
 
 from fastapi import HTTPException, Request, status
 from fastapi.responses import Response
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.routing import compile_path
 
+from druks import signals
 from druks.accounts.context import Actor, current_actor
 from druks.accounts.exceptions import InvalidAssertionError
 from druks.accounts.jwt import verify_claims
 from druks.exceptions import PermissionDenied
-from druks.registry import service_registry, webhook_registry
+from druks.registry import event_registry, service_registry, webhook_registry
 from druks.settings import Settings
 
 from .deliveries import mark_delivery, release_delivery
+from .exceptions import EventNameTakenError
 
 logger = logging.getLogger(__name__)
+
+
+class WebhookEvent(BaseModel):
+    """An event that a webhook publishes: its ``name`` and its typed fields. A subclass
+    that sets ``name`` is the one class of that event in the installation, and each
+    webhook that publishes the event fills it. ``druks check manifest`` reads its fields
+    to check each ``onEvent``."""
+
+    name: ClassVar[str]
+
+    @classmethod
+    def __pydantic_init_subclass__(cls, **kwargs) -> None:
+        super().__pydantic_init_subclass__(**kwargs)
+        # A class with no name of its own holds the fields of several events.
+        if "name" not in cls.__dict__:
+            return
+        if taken := event_registry.get(cls.name):
+            raise EventNameTakenError(
+                f"{cls.__module__}.{cls.__qualname__} is the event '{cls.name}', and "
+                f"{taken.__module__}.{taken.__qualname__} is that event too. Give one event "
+                "one class."
+            )
+        event_registry[cls.name] = cls
+
+    async def publish(self) -> None:
+        """Send the fields of the event to each subscriber of ``name``, as
+        ``druks.signals.publish`` does."""
+        await signals.publish(self.name, **self.model_dump())
 
 
 class Webhook:
@@ -27,6 +59,8 @@ class Webhook:
     for each action that it handles. The base class reads the body, checks the
     authentication, ignores a duplicate delivery, and calls the right ``on_<action>``
     method.
+
+    A handler publishes an event as an instance of its ``WebhookEvent`` class.
 
     Set ``abstract = True`` on a class that Druks must not register. An example is an
     intermediate base that other subclasses inherit from.

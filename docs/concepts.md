@@ -201,6 +201,10 @@ invisible wait.
 
 Cancellation clears the outstanding ask and asks DBOS to cancel the workflow.
 A parked subject then releases its deduplication slot so another run can start.
+A cancel also stops the workflow step or the agent call that is running,
+within a few seconds. Druks stops the process of a running agent in its
+sandbox. The agent call ends as failed, with the cost that its harness can read
+at the stop.
 
 ## Instructions, harnesses, workspaces, and sandboxes
 
@@ -305,6 +309,7 @@ capability manifests expose presence, never secret values.
 
 Druks injects enabled MCP servers through the selected harness. A call receives
 the enabled skills it requests, or every enabled skill when it requests none.
+An instruction that lists its skills receives exactly those.
 A workspace can also require an MCP server and name its vault row. Each MCP
 credential is a sandbox entry that the Druks issuer answers, so no token
 enters the sandbox environment.

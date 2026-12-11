@@ -9,7 +9,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.accounts.context import current_account_id
 from druks.accounts.models import Account
-from druks.core.services import Github
 from druks.durable.engine import step_session
 from druks.durable.exceptions import FatalError, WorkflowError
 from druks.mcp import models as mcp_models
@@ -31,6 +30,7 @@ from druks.sandbox.datastructures import (
 from druks.sandbox.exceptions import ExecFailed
 from druks.sandbox.layout import get_repo_root, get_work_root
 from druks.sandbox.models import SecretRef
+from druks.services.github import Github
 
 if TYPE_CHECKING:
     from druks.harnesses.base import Harness
@@ -103,21 +103,17 @@ class Workspace:
 
     @classmethod
     async def get_secret_refs(cls, subject) -> list[SecretRef]:
-        return [
-            SecretRef(
-                name=secret.name,
-                secret_id=secret.secret_id,
-                resources=list(secret.resources),
-                host=secret.host,
-            )
-            for secret in await cls.get_secrets(subject)
-        ]
+        return [SecretRef.from_secret(secret) for secret in await cls.get_secrets(subject)]
 
-    async def exec(self, command: list[str], *, timeout: float) -> subprocess.CompletedProcess[str]:
-        """Run the command in the workspace's working directory."""
-        return await self.host.exec(
-            command, cwd=get_work_root(self.host.ssh_username), timeout=timeout
-        )
+    async def exec(
+        self, command: list[str], *, timeout: float, stdin: str = ""
+    ) -> subprocess.CompletedProcess[str]:
+        """Run the command in the workspace's working directory. The command reads
+        ``stdin`` to its end."""
+        work_root = get_work_root(self.host.ssh_username)
+        # A new box has no working directory. The agent path makes it the same way.
+        await self.host.exec(["mkdir", "-p", work_root], timeout=10.0)
+        return await self.host.exec(command, cwd=work_root, timeout=timeout, stdin=stdin)
 
     async def run_agent(
         self,
@@ -281,8 +277,21 @@ class RepoWorkspace(Workspace):
     def repo_path(self) -> str:
         return get_repo_root(self.host.ssh_username)
 
+    @property
+    def repo(self) -> str:
+        return self.subject.repo
+
+    @property
+    def ref(self) -> str | None:
+        return self.subject.ref
+
+    @property
+    def commit(self) -> str | None:
+        # The commit that the clone moves the default branch to. None follows ``ref``.
+        return None
+
     async def clone(self) -> None:
-        repo, ref = self.subject.repo, self.subject.ref
+        repo, ref = self.repo, self.ref
         logger.info("cloning %s at %s into %s", repo, ref or "the default branch", self.repo_path)
         ensure = functools.partial(
             checkout.ensure,
@@ -290,6 +299,7 @@ class RepoWorkspace(Workspace):
             repo_url=f"https://github.com/{repo}",
             ref=ref,
             target_path=self.repo_path,
+            commit=self.commit,
         )
         try:
             await ensure()
@@ -332,9 +342,11 @@ class RepoWorkspace(Workspace):
         await self.clone()
         await self.set_git_identity()
 
-    async def exec(self, command: list[str], *, timeout: float) -> subprocess.CompletedProcess[str]:
+    async def exec(
+        self, command: list[str], *, timeout: float, stdin: str = ""
+    ) -> subprocess.CompletedProcess[str]:
         await self.clone()
-        return await self.host.exec(command, cwd=self.repo_path, timeout=timeout)
+        return await self.host.exec(command, cwd=self.repo_path, timeout=timeout, stdin=stdin)
 
     async def get_diff(self, *, binary: bool = False) -> str:
         """The checkout's changes since it diverged from the default branch, untracked files

@@ -10,6 +10,7 @@ from sqlalchemy import (
     Enum,
     Integer,
     Select,
+    Text,
     UnaryExpression,
     cast,
     desc,
@@ -184,18 +185,22 @@ class Model(Base):
 class StoredSubject(Model):
     """A row an app's runs are about — a work item, a repo, a document.
     Subclass it instead of ``Model``: the class name is the subject type, so
-    ``WorkItem`` is ``work_item``."""
+    ``WorkItem`` is ``work_item``, unless the class body sets ``subject_type``."""
 
     __abstract__ = True
 
     subject_type: ClassVar[str]
+    # The account that a row belongs to, as a mapped attribute, when each row belongs to
+    # one person. The board then lists only the rows of the caller.
+    owner_id = None
 
     id: Mapped[int] = mapped_column(primary_key=True)
     created_at: Mapped[datetime] = mapped_column(default=Base.utc_now)
     updated_at: Mapped[datetime] = mapped_column(default=Base.utc_now, onupdate=Base.utc_now)
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
-        cls.subject_type = snake_name(cls.__name__)
+        if "subject_type" not in cls.__dict__:
+            cls.subject_type = snake_name(cls.__name__)
         super().__init_subclass__(**kwargs)
 
     @property
@@ -235,16 +240,33 @@ class StoredSubject(Model):
 
     @classmethod
     async def list_summaries(cls, account_id: str | None) -> "Sequence[SubjectSummary]":
+        """The rows of ``list_for_account``, each as its summary. Override to select
+        differently."""
+        return [row.get_summary() for row in await cls.list_for_account(account_id)]
+
+    @classmethod
+    async def list_for_account(cls, account_id: str | None) -> list[Self]:
         """The rows on this class's board, in the class's ordering or newest movement
-        first, each as its summary. ``account_id`` is the caller, or None outside a
-        request; this shared board ignores it. Override to scope the board by caller
-        or to select differently."""
+        first. ``account_id`` is the caller, or None outside a request. A class with an
+        ``owner_id`` lists only the rows of the caller, and each other class shares its
+        board."""
         from druks.db import db_session
 
         ordering = cls._get_order_by() or [cls.updated_at.desc(), cls.id.desc()]
+        statement = select(cls)
+        # A SQL expression has no truth value.
+        # ast-grep-ignore: rule-2
+        if cls.owner_id is not None:
+            statement = statement.where(cls.owner_id == account_id)
         # The first hundred cover a board; a bigger one selects for itself.
-        statement = select(cls).order_by(*ordering).limit(100)
-        return [row.get_summary() for row in await db_session().scalars(statement)]
+        statement = statement.order_by(*ordering).limit(100)
+        return list(await db_session().scalars(statement))
+
+    @classmethod
+    def owned_ids(cls, account_id: str | None) -> Select[tuple[str]]:
+        """The ids of the rows of the account ``account_id``, as a query, for a class
+        with an ``owner_id``."""
+        return select(cast(cls.id, Text)).where(cls.owner_id == account_id)
 
     @classmethod
     def _list_app_workflows(cls) -> "list[type[Workflow]]":
@@ -292,10 +314,11 @@ class StoredSubject(Model):
         # An empty list counts no runs, so only None means the class's own app.
         if workflows is None:  # ast-grep-ignore: rule-2
             workflows = cls._list_app_workflows()
-        kinds = [workflow.kind for workflow in workflows]
         # The durable layer keys subjects by string, so the open ids come back as
         # text and cast to this table's integer key.
-        open_ids = Run.open_subject_ids(cls.subject_type, kinds=kinds).subquery()
+        open_ids = Run.open_subject_ids(
+            cls.subject_type, workflows=[workflow.kind for workflow in workflows]
+        ).subquery()
         stmt = (
             select(cls)
             .where(cls.id.in_(select(cast(open_ids.c.subject_id, Integer))))

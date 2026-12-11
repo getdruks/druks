@@ -14,11 +14,13 @@ from druks.durable.enums import RunState
 from druks.durable.exceptions import ArtifactContentMissing
 from druks.durable.models import Artifact, Run
 from druks.durable.reads import read_ask
+from druks.durable.schemas import get_display_label
 from druks.exceptions import ObjectNotFound
 from druks.notifications.constants import (
     APPROVER_ONLY_MESSAGE,
     NOTE_FIELD,
     NOTE_REQUIRED_MESSAGE,
+    OWNER_ONLY_MESSAGE,
     QUESTION_FIELD_PREFIX,
     TEAM_ONLY_MESSAGE,
 )
@@ -41,6 +43,9 @@ async def get_rendered_ask(session: AsyncSession, run: Run) -> dict:
     ask in order. The body is their text form. Each action is a control that a click can
     send. Delivery makes its button. Each field is an input for a reply field that the gate
     takes: one for each question, and one for the note."""
+    # The workflows import this module. Thus this import cannot be at the top.
+    from druks.workflows import AskReply  # noqa: PLC0415
+
     ask = await read_ask(session, run)
     # An external ask has no questions, controls or artifact. Only this branch thus reads them.
     if ask["presentation"] == "in_app":
@@ -58,7 +63,10 @@ async def get_rendered_ask(session: AsyncSession, run: Run) -> dict:
             blocks += stack.blocks
         elif context:
             blocks.append(ui.Markdown(context))
-        for question in ask["questions"]:
+        # The inputs of an ``ask`` step show its questions, one at a time. The text above
+        # them thus lists none.
+        listed = [] if run.input_gate == AskReply.name else ask["questions"]
+        for question in listed:
             lines = [question["prompt"]]
             for option in question["options"]:
                 mark = " (recommended)" if option.get("recommended") else ""
@@ -145,9 +153,10 @@ async def create_park_notification(
 
 
 async def get_run_card(run: Run) -> ui.Card:
-    """The card that opens a message about ``run``: its app as the dashboard names it, then
-    what the run is about. A run with no subject shows its app alone."""
-    return ui.Card(title=run.app.replace("_", " ").title(), description=run.subject_key or "")
+    """The card that opens a message about ``run``: its app as the dashboard names it, or
+    the name of a workflow with no app, then what the run is about."""
+    title = run.app.replace("_", " ").title() or get_display_label(run.kind)
+    return ui.Card(title=title, description=run.subject_key or "")
 
 
 async def get_action_request(
@@ -239,27 +248,23 @@ async def get_offered_control(ask: dict, control: str) -> dict:
     )
 
 
-async def validate_in_app_answer(
-    session: AsyncSession,
-    run: Run,
-    *,
-    account_id: str | None,
-    control: str,
-    answers: dict[str, str],
-    note: str,
-    has_note_input: bool = False,
-) -> dict:
-    # The in-app answer contract, shared by the runs resume route, the answer_gate
-    # tool, and the respond path of notifications. Only the approver answers an ask
-    # that names one. Otherwise, only the admin of an app's channel answers a question
-    # that a chat on that channel asked. Only the team and the admins answer a run of an
-    # app that a team lists.
-    #
-    # The control must be one that the ask offered. The workflow owns the vocabulary.
-    # Druks never reads it from the client. A spoofed control thus cannot change the
-    # control flow. The answering account comes from the identity of the caller, never
-    # from the client.
+async def check_answerer(session: AsyncSession, run: Run, account_id: str | None) -> Account | None:
+    """The account of ``account_id``, when it may answer the ask of ``run``. Raises
+    AnswerNotAllowedError when it may not."""
+    # Who may answer, for the runs resume route, the answer_gate tool, the respond path of
+    # notifications, and Back and Next of an ask step. Only the owner answers a run on a row
+    # that belongs to one account. Only the approver answers an ask that names one.
+    # Otherwise, only the admin of an app's channel answers a question that a chat on
+    # that channel asked. Only the team and the admins answer a run of an app that a team
+    # lists.
     account = await session.get(Account, account_id) if account_id else None
+    # Before the approver: an ask never opens the row of one account to another.
+    if run.is_hidden_from(account_id):
+        reason = OWNER_ONLY_MESSAGE.format(key=run.subject_key)
+        # A link in a message names nobody, so the owner answers in Druks.
+        if run_link := run.get_link():
+            reason += f" Open it in Druks: {run_link}"
+        raise AnswerNotAllowedError(reason)
     if approver := run.input_request.get("approver"):
         if not (account and run.is_answerable_by(account)):
             raise AnswerNotAllowedError(APPROVER_ONLY_MESSAGE.format(approver=approver))
@@ -273,13 +278,34 @@ async def validate_in_app_answer(
     workflow = run.workflow
     if not workflow:
         raise ObjectNotFound("run", {"id": run.id})
-    app = get_app(workflow.app)
     # A person with no account is on no team.
-    if await Team.exists_for_app(session, app) and not (account and await account.can_use_app(app)):
-        reason = TEAM_ONLY_MESSAGE.format(app=app.name)
+    if (
+        workflow.app
+        and await Team.exists_for_app(session, get_app(workflow.app))
+        and not (account and await account.can_use_workflow(workflow))
+    ):
+        reason = TEAM_ONLY_MESSAGE.format(app=workflow.app)
         if run_link := run.get_link():
             reason += f" Open it in Druks: {run_link}"
         raise AnswerNotAllowedError(reason)
+    return account
+
+
+async def validate_in_app_answer(
+    session: AsyncSession,
+    run: Run,
+    *,
+    account_id: str | None,
+    control: str,
+    answers: dict[str, str],
+    note: str,
+    has_note_input: bool = False,
+) -> dict:
+    # The control must be one that the ask offered. The workflow owns the vocabulary.
+    # Druks never reads it from the client. A spoofed control thus cannot change the
+    # control flow. The answering account comes from the identity of the caller, never
+    # from the client.
+    account = await check_answerer(session, run, account_id)
     ask = await run.get_ask()
     offered = await get_offered_control(ask, control)
     if offered["note_required"] and not note.strip():
@@ -318,6 +344,44 @@ async def validate_in_app_answer(
     }
 
 
+async def get_open_notification(
+    session: AsyncSession, token: str, *, user_id: str | None
+) -> tuple[Notification, Conversation | None, Run | None]:
+    """The notification of ``token``, with its conversation and its run, for a click by
+    ``user_id`` or for a link, which names nobody. Raises when no notification has the
+    token, when the agent of its chat was deleted, when the notification is closed, when
+    the round of its run ended, or when the click is not from the person of its chat."""
+    notification = await Notification.get_for_token(session, token)
+    if not notification:
+        raise UnknownTokenError()
+    conversation = None
+    if notification.conversation_id:
+        conversation = await Conversation.get_locked(session, notification.conversation_id)
+        if not conversation.is_active:
+            raise AnswerNotAllowedError(
+                "This agent was deleted. Start a new chat with another agent."
+            )
+    if notification.is_acknowledged:
+        raise AlreadyAcknowledgedError()
+    run = None
+    if notification.run_id:
+        # The notification keeps the round that Druks sent it for. The answer must be for
+        # the live round of the run. The read thus gets the run from the database, not from
+        # the identity map.
+        run = await session.get(Run, notification.run_id, populate_existing=True)
+        if (
+            run.state != RunState.PARKED.value
+            or run.input_requested_at != notification.run_parked_at
+        ):
+            raise StaleRoundError()
+    # A link names nobody. It thus answers no chat.
+    if conversation and (not user_id or user_id != conversation.user_id):
+        raise AnswerNotAllowedError(
+            "Only the person of this conversation can answer it. Ask that person to answer it."
+        )
+    return notification, conversation, run
+
+
 async def respond_to_notification(
     session: AsyncSession,
     token: str,
@@ -339,29 +403,9 @@ async def respond_to_notification(
     comes from a channel that shows a run's inputs. The answers and the note are then
     those of the inputs that the notification holds. When it holds a note input, a
     control that needs a note takes no empty note."""
-    notification = await Notification.get_for_token(session, token)
-    if not notification:
-        raise UnknownTokenError()
-    conversation = None
-    if notification.conversation_id:
-        conversation = await Conversation.get_locked(session, notification.conversation_id)
-        if not conversation.is_active:
-            raise AnswerNotAllowedError(
-                "This agent was deleted. Start a new chat with another agent."
-            )
-    if notification.is_acknowledged:
-        raise AlreadyAcknowledgedError()
-    run, ask = None, {}
-    if notification.run_id:
-        # The notification keeps the round that Druks sent it for. The answer must be for
-        # the live round of the run. The read thus gets the run from the database, not from
-        # the identity map.
-        run = await session.get(Run, notification.run_id, populate_existing=True)
-        if (
-            run.state != RunState.PARKED.value
-            or run.input_requested_at != notification.run_parked_at
-        ):
-            raise StaleRoundError()
+    notification, conversation, run = await get_open_notification(session, token, user_id=user_id)
+    ask = {}
+    if run:
         ask = await run.get_ask()
         if ask.get("presentation") != "in_app":
             # A person answers an external gate on its source (a PR review, a ticket
@@ -369,7 +413,7 @@ async def respond_to_notification(
             # ask that does not declare in_app takes no answer here either. get_ask
             # dispatches on the same declared key.
             raise InvalidChoiceError("This notification is informational. Answer it on its source.")
-    elif not notification.conversation_id or not (notification.actions or notification.fields):
+    elif not conversation or not (notification.actions or notification.fields):
         # Without a run, only the question of a chat's agent takes an answer.
         raise InvalidChoiceError(
             "This notification takes no answer. Answer only a notification that offers a "
@@ -377,11 +421,6 @@ async def respond_to_notification(
         )
     control = choice["control"]
     if conversation:
-        # A link names nobody. It thus answers no chat.
-        if not user_id or user_id != conversation.user_id:
-            raise AnswerNotAllowedError(
-                "Only the person of this conversation can answer it. Ask that person to answer it."
-            )
         # Druks checks the answers before the claim. A wrong answer thus leaves the form open.
         if not run and notification.fields:
             answer = get_answer(notification.fields, values or {})
@@ -406,6 +445,7 @@ async def respond_to_notification(
     has_note_input = False
     if has_inputs:
         names = [field["name"] for field in notification.fields or []]
+        values = notification.get_values(values)
         answers = {
             name.removeprefix(QUESTION_FIELD_PREFIX): value
             for name in names

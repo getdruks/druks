@@ -52,6 +52,7 @@ export function knownProviders(providers: Provider[], catalogs: ProviderCatalog[
   return [...providers, ...added].sort((left, right) => left.label.localeCompare(right.label))
 }
 
+/** `providers` are the registered ones. A catalog of another provider comes from Models.dev. */
 export function buildCatalog(
   harnesses: Harness[],
   providers: Provider[],
@@ -59,7 +60,14 @@ export function buildCatalog(
   subscriptions: ProviderSubscription[],
   keys: ProviderKey[],
 ): Catalog {
-  const providersById = new Map(providers.map((provider) => [provider.id, provider]))
+  const registered = new Set(providers.map((provider) => provider.id))
+  const providersById = new Map(
+    knownProviders(providers, catalogs).map((provider) => [provider.id, provider]),
+  )
+  const runs = (harness: Harness, provider: string) =>
+    registered.has(provider)
+      ? !harness.provider || harness.provider === provider
+      : harness.hasDirectoryProviders
   const connected = new Set(subscriptions.filter((row) => row.connected).map((row) => row.provider))
   const keyed = new Set(keys.map((row) => row.provider))
   const choicesFor = (catalog: ProviderCatalog, billing: Billing): CatalogChoice[] => {
@@ -81,14 +89,14 @@ export function buildCatalog(
     hasApiKeyFor: (harness) =>
       keys.some(
         (key) =>
-          (!harness.provider || harness.provider === key.provider) &&
+          runs(harness, key.provider) &&
           providersById.get(key.provider)?.billingOptions.includes('api_key'),
       ),
     modelsOf: (name, billing) => {
       const harness = harnesses.find((entry) => entry.name === name)
       if (!harness) return []
       return catalogs
-        .filter((catalog) => !harness.provider || harness.provider === catalog.provider)
+        .filter((catalog) => runs(harness, catalog.provider))
         .filter((catalog) => providersById.get(catalog.provider)?.billingOptions.includes(billing))
         .flatMap((catalog) => choicesFor(catalog, billing))
     },

@@ -34,7 +34,7 @@ beforeEach(() => {
   vi.spyOn(api, 'agent').mockResolvedValue(agent)
   vi.spyOn(api, 'accounts').mockResolvedValue([admin, member, other])
   vi.spyOn(api, 'getSettings').mockResolvedValue(settings)
-  vi.spyOn(api, 'skillCollections').mockResolvedValue([{ id: 'skills', name: 'Team skills', source: 'https://example.com/skills', updatedAt: '', skills: [
+  vi.spyOn(api, 'skillCollections').mockResolvedValue([{ id: 'skills', name: 'Team skills', source: 'https://example.com/skills', isUpload: false, updatedAt: '', skills: [
     { name: 'review', description: 'Review code', enabled: true, updatedAt: '' },
     { name: 'testing', description: 'Test code', enabled: true, updatedAt: '' },
     { name: 'deploy', description: 'Deploy code', enabled: false, updatedAt: '' },
@@ -44,10 +44,10 @@ beforeEach(() => {
     { name: 'linear', title: 'Linear', credential: 'grant', connected: false, profile: {} },
   ])
   vi.spyOn(api, 'harnesses').mockResolvedValue([
-    { name: 'claude', provider: 'anthropic', billingOptions: ['api_key', 'subscription'], hasChat: true },
-    { name: 'codex', provider: 'openai', billingOptions: ['api_key', 'subscription'], hasChat: true },
-    { name: 'opencode', provider: null, billingOptions: ['api_key'], hasChat: true },
-    { name: 'pi', provider: null, billingOptions: ['api_key'], hasChat: false },
+    { name: 'claude', provider: 'anthropic', billingOptions: ['api_key', 'subscription'], hasDirectoryProviders: false, hasChat: true },
+    { name: 'codex', provider: 'openai', billingOptions: ['api_key', 'subscription'], hasDirectoryProviders: false, hasChat: true },
+    { name: 'opencode', provider: null, billingOptions: ['api_key'], hasDirectoryProviders: true, hasChat: true },
+    { name: 'pi', provider: null, billingOptions: ['api_key'], hasDirectoryProviders: false, hasChat: false },
   ])
   vi.spyOn(api, 'providers').mockResolvedValue([
     { id: 'anthropic', label: 'Anthropic', billingOptions: ['api_key', 'subscription'], signIn: '' },

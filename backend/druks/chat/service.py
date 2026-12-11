@@ -26,7 +26,13 @@ from druks.durable.models import Run
 from druks.files.constants import MAX_UPLOAD_BYTES
 from druks.files.datastructures import File
 from druks.files.storage import get_file_storage
-from druks.harnesses.config import AgentConfig, get_agent_execution, get_config, has_credential
+from druks.harnesses.config import (
+    AgentConfig,
+    check_billing,
+    get_agent_execution,
+    get_config,
+    has_credential,
+)
 from druks.harnesses.exceptions import AgentConfigError, HarnessNotConnectedError, Retry
 from druks.harnesses.registry import get_harness, get_harnesses
 from druks.locks import lock
@@ -276,6 +282,7 @@ async def get_sandbox(
             secrets={**config.secrets, **entries},
             template=template,
             identity=identity,
+            env=config.env or None,
         )
         await Bridge(host).start()
         return host, identity
@@ -470,6 +477,10 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
             try:
                 if conversation.agent:
                     config = await conversation.agent.get_config(session)
+                    # A saved agent reads its credential without the conversation's account.
+                    await check_billing(
+                        session, conversation.account_id, config.model, config.billing
+                    )
                 else:
                     subscription_provider = None
                     if bot_id == get_app("chat").bot.id:
@@ -1019,6 +1030,12 @@ async def report_result(session: AsyncSession, run: Run, *, result) -> str | Non
     for an answer. A run that returns nothing put its output where it belongs, such as a
     pull request that it opened; the chat still hears that it ended, so the agent keeps
     its promise to report back. Returns the conversation to deliver."""
+    body = await get_result_message(run, result=result)
+    return await report_run(session, run, body, outcome="finished")
+
+
+async def get_result_message(run: Run, *, result) -> str:
+    """The result text that Druks reports to the conversation that started the run."""
     # ast-grep-ignore: rule-2 -- Zero and empty text are results; None means no result.
     if result is None and (key := run.subject_key):
         # The query can flush the run, and a flush expires subject_key's SQL expression.
@@ -1028,7 +1045,7 @@ async def report_result(session: AsyncSession, run: Run, *, result) -> str | Non
         body = NO_RESULT_MESSAGE.format(run=run.id)
     else:
         body = RESULT_MESSAGE.format(run=run.id, result=to_json(result, fallback=str).decode())
-    return await report_run(session, run, body, outcome="finished")
+    return body
 
 
 async def report_failure(session: AsyncSession, run: Run, *, failure: str) -> str | None:

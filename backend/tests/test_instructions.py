@@ -1,3 +1,4 @@
+import asyncio
 import json
 from collections.abc import Sequence
 from contextlib import asynccontextmanager
@@ -21,6 +22,7 @@ from druks.durable import AgentCall, WorkflowError
 from druks.durable.engine import _step_engine
 from druks.exceptions import ObjectNotFound
 from druks.files import File
+from druks.harnesses.artifacts import write_cost
 from druks.harnesses.claude import ClaudeHarness
 from druks.harnesses.config import get_config
 from druks.harnesses.exceptions import (
@@ -39,10 +41,11 @@ from druks.harnesses.providers import AnthropicProvider
 from druks.registry import service_registry
 from druks.sandbox import Sandbox
 from druks.sandbox.client import sandbox_client
-from druks.sandbox.datastructures import McpServer
+from druks.sandbox.datastructures import McpServer, SandboxSecret
 from druks.sandbox.exceptions import SandboxDownloadError
 from druks.sandbox.host import Host
 from druks.sandbox.models import SandboxIdentity, SecretRef
+from druks.schemas import InstructionOutput
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
@@ -58,11 +61,11 @@ from pydantic import BaseModel, SecretStr
 from sqlalchemy import select
 
 
-class DummyOutput(workflows.InstructionOutput):
+class DummyOutput(InstructionOutput):
     ok: bool
 
 
-class FileOutput(workflows.InstructionOutput):
+class FileOutput(InstructionOutput):
     image: File
 
 
@@ -208,6 +211,11 @@ async def lent_browser(druks_db, monkeypatch):
 
     monkeypatch.setattr(AgentBrowser, "lend", lend)
     return lent
+
+
+def test_an_instruction_takes_a_template_path_or_the_prompt_itself_never_both():
+    with pytest.raises(TypeError, match="Pass one of them"):
+        workflows.Instruction(contract=DummyOutput, prompt="dummy/agent.md", prompt_text="Look.")
 
 
 def test_a_browser_instruction_drives_with_the_pinchtab_client():
@@ -545,6 +553,56 @@ async def test_an_instruction_holds_its_declared_service_secrets(
     assert await ref.secret.issue_token(tuple(ref.resources), name=ref.name) == ("key-1", None)
 
 
+async def test_a_secret_of_the_instruction_and_of_the_call_is_one_entry_with_the_facts_of_its_card(
+    druks_db, tmp_path, monkeypatch, current_run, declared_services
+):
+    class Acme(Service):
+        host = "api.acme.test"
+
+        class Settings(BaseModel):
+            api_key: SecretStr
+            account_id: str
+
+    await connect_service("acme", identity={"account_id": "acct-7"}, secrets={"api_key": "key-1"})
+    agent = declare(prompt="dummy/agent.md", contract=DummyOutput, secrets=(Acme.fields.api_key,))
+    sandbox = _patch_runtime(monkeypatch, tmp_path, {"ok": True})
+    boxes = []
+
+    @asynccontextmanager
+    async def ephemeral(self, *, idempotency_key=None, **given):
+        boxes.append(given)
+        yield sandbox
+
+    monkeypatch.setattr("druks.sandbox.client.Client.ephemeral", ephemeral)
+
+    await agent._run(workflow_id="wf-9", secrets=(Acme.fields.api_key,))
+
+    [given] = boxes
+    assert given["secrets"]["acme_api_key"].auth_variable == "ACME_API_KEY"
+    assert given["env"] == {"ACME_ACCOUNT_ID": "acct-7"}
+
+
+async def test_a_call_refuses_a_field_of_a_card_that_is_not_a_secret(declared_services):
+    class Acme(Service):
+        host = "api.acme.test"
+
+        class Settings(BaseModel):
+            api_key: SecretStr
+            account_id: str
+
+    agent = declare(prompt="dummy/agent.md", contract=DummyOutput)
+
+    with pytest.raises(TypeError, match="Acme.fields.account_id is not a secret field"):
+        await agent(secrets=(Acme.fields.account_id,))
+
+
+async def test_a_call_refuses_a_sandbox_secret_with_no_host():
+    agent = declare(prompt="dummy/agent.md", contract=DummyOutput)
+
+    with pytest.raises(TypeError, match="The secret 'mailhost' has no host"):
+        await agent(secrets=(SandboxSecret(name="mailhost", secret_id="vault-1"),))
+
+
 async def test_an_instruction_holds_a_resource_secret_from_its_workspace(
     druks_db, tmp_path, monkeypatch, current_run, declared_services
 ):
@@ -850,6 +908,27 @@ async def test_crash_after_start_fails_the_call(druks_db, tmp_path, monkeypatch,
     assert "kaboom" in call.last_error
 
 
+async def test_a_cancelled_call_fails_with_its_cost(druks_db, tmp_path, monkeypatch, current_run):
+    """The host stops the agent of a cancelled step and writes what the agent cost. The
+    call's row ends as failed, with that cost."""
+    sandbox = _patch_runtime(monkeypatch, tmp_path, {"ok": True})
+
+    async def _stopped(_harness, _manifest, **kwargs):
+        write_cost(kwargs["artifact_dir"] / kwargs["call_id"], cost_usd=0.42)
+        raise asyncio.CancelledError("Druks stopped claude: its step was cancelled.")
+
+    sandbox.run_agent = _stopped
+    _patch_ephemeral(monkeypatch, sandbox)
+
+    with pytest.raises(asyncio.CancelledError):
+        await DUMMY_INSTRUCTION._run(workflow_id="wf-9")
+
+    [call] = await AgentCall.list_for_run(db_session(), "wf-9")
+    assert call.status == "failed"
+    assert call.cost_usd == 0.42
+    assert call.last_error == "Druks stopped claude: its step was cancelled."
+
+
 @pytest.mark.usefixtures("tmp_data_dir")
 async def test_file_hydration_failure_fails_the_agent_call(
     druks_db, tmp_path, monkeypatch, current_run
@@ -1029,6 +1108,14 @@ async def test_body_level_invalid_output_retries_once_then_reraises(
     assert sandbox.run_agent.await_count == 2
     # Both attempts return the same payload. They fail with the same message.
     assert str(raised.value) in sandbox.run_agent.await_args.kwargs["prompt"]
+    # A call with no ``step`` names its instruction.
+    assert str(raised.value) == (
+        "The agent of the instruction 'agent_probes.dummy' in the workflow 'test' gave an "
+        "answer that does not fit its outputs: ok: Field required; unexpected: Extra inputs "
+        "are not permitted (the agent gave true). The answer must fit these outputs. When a run "
+        "fails with this reason, start the workflow again, or make the prompt of the "
+        "instruction 'agent_probes.dummy' ask for these outputs."
+    )
     sleep.assert_awaited_once_with(0.0)
     current_run._reap_run.assert_not_awaited()
     calls = await AgentCall.list_for_run(db_session(), "wf-9")
@@ -1133,7 +1220,7 @@ async def test_a_quota_wait_as_an_agent_reads_the_agents_model(
     _patch_quota(monkeypatch, tmp_path, current_run, failures, now=now)
     quotas = []
 
-    async def wait_out_quota(self, workflow, quota, agent_id):
+    async def wait_out_quota(self, workflow, quota, agent_id, checkpoint):
         quotas.append(quota)
         return False
 
@@ -1242,6 +1329,40 @@ async def test_a_switched_account_retries_now_and_waits_out_its_own_limit_once(
         f"test.agent.{DUMMY_INSTRUCTION.id}.retry_wait",
         f"test.agent.{DUMMY_INSTRUCTION.id}",
     ]
+
+
+async def test_a_call_with_a_step_names_its_three_checkpoints_after_the_step(
+    druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps
+):
+    now = datetime(2026, 8, 1, 10, tzinfo=UTC)
+    failures = [HarnessRateLimitError("quota"), None]
+    _patch_quota(monkeypatch, tmp_path, current_run, failures, now=now)
+    # The first sleep ends early, so the call reads how long it still waits.
+    current_run.sleep = AsyncMock(side_effect=[True, False])
+    checkpoints, _sleep = _inline_agent_steps
+
+    await DUMMY_INSTRUCTION(step="enrich")
+
+    assert [options["name"] for options in checkpoints] == [
+        "test.step.enrich",
+        "test.step.enrich.retry_wait",
+        "test.step.enrich.wait_remaining",
+        "test.step.enrich",
+    ]
+
+
+@pytest.mark.usefixtures("in_step")
+async def test_a_call_with_a_step_inside_a_step_is_refused_before_the_agent_runs(
+    monkeypatch, tmp_path, current_run
+):
+    sandbox = _patch_runtime(monkeypatch, tmp_path, {"ok": True})
+
+    with pytest.raises(
+        workflows.WorkflowError, match="The @step around the call is its checkpoint"
+    ):
+        await DUMMY_INSTRUCTION(step="enrich")
+
+    sandbox.run_agent.assert_not_awaited()
 
 
 async def test_body_level_quota_reset_over_six_hours_reraises_without_sleeping(
@@ -1460,8 +1581,8 @@ async def test_reused_host_retry_presents_a_stable_idempotency_key(monkeypatch, 
 
     config = SimpleNamespace(secrets={}, secret_refs=[], secrets_hash="")
     with pytest.raises(HarnessSandboxProvisioningError):
-        await current_run._lease_host(config=config, refs=[])
-    host_id = await current_run._lease_host(config=config, refs=[])
+        await current_run._lease_host(config=config, refs=[], env={})
+    host_id = await current_run._lease_host(config=config, refs=[], env={})
 
     assert host_id == "warm-host"
     assert keys == ["wf-9:workflow", "wf-9:workflow"]

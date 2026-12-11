@@ -10,13 +10,14 @@ from druks.contrib.software_factory.app import SoftwareFactory
 from druks.contrib.software_factory.models import Project, ProjectRepo
 from druks.contrib.software_factory.ticketing.base import Tracker
 from druks.contrib.software_factory.workflows import Build, PullRequestReview
-from druks.core.apis.exceptions import LinearAPIError, UnknownTicketError
 from druks.db import db_session
 from druks.durable.dbos_state import workflow_status
 from druks.durable.models import AgentCall, Artifact, Run
 from druks.durable.reads import read_transcript_chunk
 from druks.files.datastructures import File
 from druks.mcp.gateway import services
+from druks.services.exceptions import UnknownTicketError
+from druks.services.linear.exceptions import LinearAPIError
 from druks.teams.models import Team
 from druks.testing import configure_app_for_test, make_settings, seed_call, seed_run
 from druks_field_notes.app import FieldNotes
@@ -479,7 +480,7 @@ async def test_a_run_of_an_app_that_is_not_installed_reads_as_gone(client: TestC
         client.get(f"/api/runs/{run.id}"),
         client.post(f"/api/runs/{run.id}/cancel", json={"reason": "stop"}),
         client.get(f"/api/agent-calls/{call.id}"),
-        client.get(f"/api/field_notes/transcripts/{call.id}", params={"stream": "stdout"}),
+        client.get(f"/api/transcripts/{call.id}", params={"stream": "stdout"}),
     ]
 
     assert [response.status_code for response in requests] == [404] * 4
@@ -810,7 +811,7 @@ async def test_transcript_route_matches_the_read_machinery(client: TestClient, d
     (call_dir / "stdout.jsonl").write_bytes(b"hello " + "é".encode() + b" transcript")
 
     response = client.get(
-        f"/api/field_notes/transcripts/{call.id}",
+        f"/api/transcripts/{call.id}",
         params={"stream": "stdout", "limit": 7},
     )
     assert response.status_code == 200

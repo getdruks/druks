@@ -7,6 +7,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastmcp.utilities.lifespan import combine_lifespans
+from sqlalchemy import text
 from starlette.datastructures import MutableHeaders
 from starlette.routing import Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -22,6 +23,7 @@ from druks.api.dependencies import commit_before_response
 from druks.api.exceptions import AgentApiError
 from druks.api.runs import router as runs_router
 from druks.api.subjects import router as subjects_router
+from druks.api.transcripts import router as transcripts_router
 from druks.apps.loader import load, load_installed_apps
 from druks.apps.routes import router as apps_router
 from druks.browser.exceptions import BrowserApiError
@@ -31,20 +33,22 @@ from druks.chat.channels.calls.exceptions import CallsLinkError
 from druks.chat.channels.whatsapp.exceptions import WahaError, WhatsAppLinkError
 from druks.chat.dependencies import current_conversation
 from druks.chat.sockets import router as chat_sockets_router
-from druks.core.apis.exceptions import TwilioError
 from druks.core.templates import render_page
 from druks.database import (
     configure_session,
     create_async_engine_from_url,
     session_scope,
 )
-from druks.durable.engine import configure_engine, init_dbos, launch, shutdown
+from druks.durable.constants import FILE_CHANGED_FAILURE
+from druks.durable.engine import configure_engine, get_dbos_client, init_dbos, launch, shutdown
 from druks.durable.exceptions import AgentCallNotFound
+from druks.durable.models import Run
 from druks.events.routes import router as events_router
 from druks.exceptions import ObjectNotFound, PermissionDenied, ValidationError
 from druks.files.routes import router as files_router
 from druks.harnesses.exceptions import AgentConfigError, CatalogError
 from druks.harnesses.routes import router as providers_router
+from druks.manifests.tables import check_file_tables
 from druks.mcp.catalog import load_mcp_catalog
 from druks.mcp.gateway import exceptions as gate_errors
 from druks.mcp.gateway.routes import router as gateway_router
@@ -60,6 +64,7 @@ from druks.services.base import Service
 from druks.services.exceptions import OauthPageError, ServiceManagedError, ServiceNotConnectedError
 from druks.services.routes import oauth_router
 from druks.services.routes import router as service_identities_router
+from druks.services.twilio.exceptions import TwilioError
 from druks.settings import (
     Settings,
     configure_settings,
@@ -110,11 +115,32 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # This runs before DBOS launches, because a recovered workflow reads a card at once.
         async with session_scope(app.state.engine) as session:
             await Service.sync_configuration(session)
+        # Before DBOS launches: a recovered run must not read a table that does not
+        # match its App file. web changes no table; only druks init-db does.
+        async with app.state.engine.connect() as connection:
+            await connection.run_sync(check_file_tables)
         # DBOS runs embedded here. This process serves HTTP and also executes
         # durable workflows. Tests pre-populate app.state.engine and never reach
         # here. They drive DBOS through their own fixtures.
+        # DBOS.launch() recovers each live run at once, so a run of a file that changed
+        # is cancelled before it. The client cancels with no launch, and DBOS recovers
+        # and dequeues no cancelled run. The first launch makes the tables of DBOS, so a
+        # new database has none, and no run. Each read ends before the launch, which
+        # can change those tables.
+        async with session_scope(app.state.engine) as session:
+            changed = []
+            if await session.scalar(text("SELECT to_regclass('dbos.workflow_status')")):
+                changed = [run.id for run in await Run.list_changed(session)]
+        for run_id in changed:
+            await get_dbos_client().cancel_workflow_async(run_id)
         init_dbos()
         await launch()
+        # Run.cancel() needs the launched DBOS. Its DBOS cancel finds the run cancelled
+        # already, and the rest records the failure and tells the person.
+        async with session_scope(app.state.engine) as session:
+            for run_id in changed:
+                run = await session.get_one(Run, run_id)
+                await run.cancel(failure=FILE_CHANGED_FAILURE)
         # Each app converges its own runtime state (e.g. schedules) here, after
         # DBOS is live. Druks logs a failing hook and goes on. One app cannot stop the
         # boot.
@@ -361,6 +387,7 @@ app.include_router(dashboard_router, dependencies=_identity_gate)
 app.include_router(subjects_router, dependencies=_identity_gate)
 app.include_router(gateway_router, dependencies=_identity_gate)
 app.include_router(artifacts_router, dependencies=_identity_gate)
+app.include_router(transcripts_router, dependencies=_identity_gate)
 app.include_router(files_router, dependencies=_identity_gate)
 app.include_router(chat_sockets_router)
 load(app)
@@ -370,8 +397,9 @@ load(app)
 from druks.mcp.server import create_mcp_app  # noqa: E402
 
 # A bare Route at exactly /mcp, because a Mount answers 307 to the no-slash path.
-# PATs authenticate it. It sits outside the identity gate.
+# It authenticates its own tokens outside the identity gate.
 mcp_app = create_mcp_app(app)
+app.router.routes.extend(route for route in mcp_app.routes if route.path != "/mcp")
 app.router.routes.append(
     Route("/mcp", mcp_app, methods=["POST", "DELETE"], include_in_schema=False)
 )
@@ -387,8 +415,7 @@ async def api_not_found(path: str) -> None:
     raise HTTPException(status_code=404, detail=f"Unknown API path: /api/{path}")
 
 
-# The edge forwards /mcp/*. The endpoint owns only the exact path. A subpath that no
-# route owns must not fall through to the SPA's index.html.
+# An unknown MCP path must not reach the SPA's index.html.
 @app.api_route(
     "/mcp/{path:path}",
     methods=["GET", "POST", "PATCH", "PUT", "DELETE"],

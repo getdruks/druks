@@ -15,13 +15,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from druks.chat.enums import ConversationSource, MessageRole, MessageState
 from druks.chat.models import Conversation, Message
 from druks.chat.service import get_agent
-from druks.core.services import Twilio
-from druks.core.webhooks.twilio import TwilioWebhook, verify_twilio_signature
 from druks.db import db_session
 from druks.mcp.constants import BEARER_PREFIX
 from druks.mcp.inbound import get_druks_account_token, get_druks_mcp_server
 from druks.redis import get_client
 from druks.secrets.models import VaultSecret
+from druks.services.twilio import Twilio
+from druks.services.twilio.webhooks import TwilioWebhook, verify_twilio_signature
 from druks.settings import get_settings
 from druks.webhooks import Webhook
 

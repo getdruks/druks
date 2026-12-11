@@ -178,6 +178,77 @@ describe('InAppReview', () => {
     expect(screen.queryByText('Critique')).toBeNull()
   })
 
+  it('draws a question with no options as a text box, and sends only the answers with text', async () => {
+    const fetchMock = stubFetch()
+    renderReview({
+      presentation: 'in_app',
+      label: 'Clarify',
+      controls: [{ id: 'continue', note_required: false }, { id: 'stop', note_required: false }],
+      questions: [
+        { id: '0', prompt: 'Which plan?', options: [] },
+        { id: '1', prompt: 'Which tier?', options: [{ id: 'team', label: 'Team', recommended: false }] },
+        { id: '2', prompt: 'Why?', options: [] },
+      ],
+      reply_fields: ['action', 'answers'],
+    })
+
+    expect(screen.getAllByRole('radio')).toHaveLength(1)
+    fireEvent.change(screen.getByRole('textbox', { name: 'Which plan?' }), { target: { value: ' Free ' } })
+    fireEvent.change(screen.getByRole('textbox', { name: 'Why?' }), { target: { value: '  ' } })
+    fireEvent.click(screen.getByText('Continue'))
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled())
+    const [, init] = fetchMock.mock.calls[0]!
+    expect(JSON.parse(String(init?.body))).toEqual({ control: 'continue', answers: { '0': 'Free' }, note: '' })
+    expect(screen.getByText('Stop')).toBeTruthy()
+  })
+
+  it('shows the questions of an ask step one at a time, with Back, Next, Continue, and Stop on each', async () => {
+    const fetchMock = stubFetch()
+    render(
+      <InAppReview
+        runId="run-123"
+        gate="ask"
+        ask={{
+          presentation: 'in_app',
+          label: 'Clarify',
+          controls: [{ id: 'continue', note_required: false }, { id: 'stop', note_required: false }],
+          questions: [
+            { id: '0', prompt: 'Which plan?', options: [] },
+            { id: '1', prompt: 'Why?', options: [] },
+          ],
+          reply_fields: ['action', 'answers'],
+        }}
+      />,
+    )
+
+    expect(screen.getByRole('textbox', { name: 'Which plan?' })).toBeTruthy()
+    expect(screen.queryByRole('textbox', { name: 'Why?' })).toBeNull()
+    expect(screen.queryByText('Back')).toBeNull()
+    expect(screen.queryByText('Continue')).toBeNull()
+    expect(screen.getByText('Stop')).toBeTruthy()
+    fireEvent.change(screen.getByRole('textbox', { name: 'Which plan?' }), { target: { value: 'Free' } })
+    fireEvent.click(screen.getByText('Next'))
+
+    expect(screen.queryByRole('textbox', { name: 'Which plan?' })).toBeNull()
+    expect(screen.queryByText('Next')).toBeNull()
+    expect(screen.getByText('Stop')).toBeTruthy()
+    fireEvent.change(screen.getByRole('textbox', { name: 'Why?' }), { target: { value: 'Cheaper' } })
+    fireEvent.click(screen.getByText('Back'))
+
+    expect((screen.getByRole('textbox', { name: 'Which plan?' }) as HTMLTextAreaElement).value).toBe('Free')
+    fireEvent.click(screen.getByText('Next'))
+    fireEvent.click(screen.getByText('Continue'))
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled())
+    const [, init] = fetchMock.mock.calls[0]!
+    expect(JSON.parse(String(init?.body))).toEqual({
+      control: 'continue',
+      answers: { '0': 'Free', '1': 'Cheaper' },
+      note: '',
+    })
+  })
+
   it('shows the app-declared label with its controls', () => {
     stubFetch()
     renderReview({

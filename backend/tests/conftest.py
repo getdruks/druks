@@ -1,5 +1,6 @@
 import base64
 import json
+import sys
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -22,8 +23,16 @@ from druks.durable.enums import AgentCallStatus
 from druks.harnesses.providers import AnthropicProvider
 from druks.mcp.catalog import mcp_server_registry
 from druks.models import Base
-from druks.registry import _app_classes, _app_packages, app_registry, service_registry
+from druks.registry import (
+    _app_classes,
+    _app_packages,
+    app_registry,
+    instruction_registry,
+    service_registry,
+    workflow_registry,
+)
 from druks.sandbox.datastructures import AgentResult
+from druks.schemas import InstructionOutput
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
@@ -76,7 +85,7 @@ _MANAGER_JWKS = {
 }
 
 
-class ConfigOutput(workflows.InstructionOutput):
+class ConfigOutput(InstructionOutput):
     ok: bool
 
 
@@ -86,6 +95,8 @@ class Probes(App):
 
 
 CONFIG_PROBE = Probes.config_probe
+# The head commit of each repository that a test reads with no token.
+PINNED = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
 
 
 def settings_client(tmp_path: Path) -> TestClient:
@@ -205,11 +216,15 @@ def tmp_data_dir(tmp_path):
 
 @pytest.fixture
 def registered_apps():
-    # A test that calls load_installed_apps() leaves the registry as found.
-    saved = dict(app_registry._items)
+    # A test that calls load_installed_apps() leaves the registries as found.
+    saved = {
+        registry: dict(registry._items)
+        for registry in (app_registry, workflow_registry, instruction_registry)
+    }
     yield
-    app_registry._items.clear()
-    app_registry._items.update(saved)
+    for registry, items in saved.items():
+        registry._items.clear()
+        registry._items.update(items)
 
 
 @pytest.fixture(autouse=True)
@@ -297,6 +312,21 @@ def declared_apps():
     restore()
 
 
+@pytest.fixture
+def manifests(tmp_path, tmp_data_dir, registered_apps):
+    """The manifests folder of an installation whose data directory is the test's."""
+    folder = tmp_path / "manifests"
+    folder.mkdir()
+    restore_apps = snapshot_apps()
+    tables = set(Base.metadata.tables)
+    yield folder
+    restore_apps()
+    for name in set(Base.metadata.tables) - tables:
+        Base.metadata.remove(Base.metadata.tables[name])
+    for name in [name for name in sys.modules if name.startswith("druks_manifest_")]:
+        del sys.modules[name]
+
+
 # These modules manage their own engine and database, and commit for real. Each DBOS
 # durable test has its own database, with worker connections that read across the
 # commit. The alembic migration test has its own AUTOCOMMIT engine and drops the DDL
@@ -308,6 +338,7 @@ _OWN_DATABASE_MODULES = {
     "test_notifications_durable",
     "test_provider_subscription_persistence",
     "test_sandbox_refresh_durable",
+    "test_manifest_apps_durable",
     "test_app_migrations",
     "test_proof_app_migration",
 }
@@ -353,6 +384,24 @@ def _built_agent_templates(monkeypatch):
     box boots from a template, and tests have no Drukbox. A test of the template path
     patches ``get_template_id`` itself."""
     monkeypatch.setattr("druks.workflows.get_template_id", AsyncMock(return_value="template"))
+
+
+@pytest.fixture(autouse=True)
+def _no_github_repository_reads(monkeypatch):
+    """Answer each read of a repository with no token as GitHub answers a public
+    repository, under the name that the read gives. Tests connect no GitHub App, so each
+    add, edit and start that gives a repository reads it with no token, and each run of
+    a repository reads its head commit, ``PINNED``, the same way. A test of a read
+    patches the read itself."""
+
+    async def _public(repo):
+        return {"full_name": repo}
+
+    async def _head(repo):
+        return PINNED
+
+    monkeypatch.setattr("druks.services.github.client.get_public_repository", _public)
+    monkeypatch.setattr("druks.services.github.client.get_public_head_commit", _head)
 
 
 @pytest.fixture

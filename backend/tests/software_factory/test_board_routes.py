@@ -17,10 +17,10 @@ async def _druks_tracker(druks_db):
 def _published(monkeypatch):
     events = []
 
-    async def emit(name, **kwargs):
-        events.append((name, kwargs["payload"]))
+    async def emit(event):
+        events.append((event.name, event.model_dump()))
 
-    monkeypatch.setattr("druks.contrib.software_factory.models.publish", emit)
+    monkeypatch.setattr("druks.webhooks.base.WebhookEvent.publish", emit)
     return events
 
 
@@ -36,6 +36,7 @@ def _ready(ticket_id, identifier, title, repo):
             "url": f"/software_factory/tickets/{identifier}",
             "project_name": repo,
             "labels": [],
+            "team": None,
             "actor_id": None,
             "assignee_id": None,
             "assignee_email": None,

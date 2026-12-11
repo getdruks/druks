@@ -150,6 +150,26 @@ async def test_get_gate_serves_the_artifact(druks_db):
     assert len(view.artifact.content.encode()) <= 4096
 
 
+async def test_get_gate_serves_no_artifact_for_an_ask_that_names_none(druks_db):
+    item = await make_test_note()
+    run = await _park(druks_db, item, ask={**_in_app_ask(), "artifact_id": None})
+    call = await seed_call(druks_db, run, "generate_plan")
+    await Artifact.record(
+        druks_db,
+        call_dir=call.call_dir,
+        call_id=call.id,
+        kind="markdown",
+        title="Plan",
+        content="An earlier plan",
+        event={},
+    )
+
+    view = await services.get_gate(db_session(), run.id)
+
+    assert view.ask["artifact_id"] is None
+    assert view.artifact is None
+
+
 async def test_get_gate_serves_a_block_context_with_where_its_work_stands(druks_db):
     item = await make_test_note()
     context = [ui.Facts([ui.Fact("Work", ui.SubjectStatus(item))])]
@@ -370,10 +390,12 @@ async def test_run_retry_forks_from_the_failed_step(druks_db, monkeypatch):
         {"function_id": 6, "function_name": f"{run.kind}.fetch", "error": RuntimeError("first")},
         {"function_id": 8, "function_name": f"{run.kind}.fetch", "error": RuntimeError("final")},
     ]
+    # DBOS gives each step the run that it started or waited for, and these did neither.
+    steps = [step | {"child_workflow_id": None} for step in steps]
     list_steps = mock.AsyncMock(return_value=steps)
     events = []
 
-    async def _fork(workflow_id, start_step, *, queue_name):
+    async def _fork(workflow_id, start_step, *, queue_name, queue_partition_key):
         await seed_dbos_status(
             druks_db,
             retried_run_id,
@@ -394,7 +416,7 @@ async def test_run_retry_forks_from_the_failed_step(druks_db, monkeypatch):
 
     assert result == retried_run_id
     list_steps.assert_awaited_once_with(run.id)
-    fork.assert_awaited_once_with(run.id, 8, queue_name=RUN_QUEUE)
+    fork.assert_awaited_once_with(run.id, 8, queue_name=RUN_QUEUE, queue_partition_key=None)
     druks_db.expunge_all()
     retried = await druks_db.get(Run, retried_run_id)
     assert retried.kind == run.kind

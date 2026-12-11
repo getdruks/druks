@@ -15,21 +15,11 @@ from druks import ui
 from druks.accounts.models import Account
 from druks.api.client import call_route
 from druks.chat.channels.slack.constants import LINK_BUTTON_ACTION_ID
+from druks.chat.channels.slack.delivery import get_blocks
 from druks.chat.enums import ConversationSource
 from druks.chat.forms import parse_fields
 from druks.chat.models import Conversation, Message
 from druks.chat.service import deliver
-from druks.core.apis.slack import SLACK_AUTHORITY, SlackClient
-from druks.core.webhooks.slack import (
-    CONNECT_IN_DRUKS_MESSAGE,
-    CONNECT_MESSAGE,
-    SlackInteractivity,
-    call_action,
-    explain_reason,
-    replace_buttons,
-    run_action,
-    verify_slack_signature,
-)
 from druks.db import db_session as ambient_db_session
 from druks.durable import Run
 from druks.locks import lock
@@ -44,6 +34,17 @@ from druks.notifications.exceptions import AnswerNotAllowedError, DeliveryError
 from druks.notifications.models import Notification
 from druks.notifications.services import create_park_notification, get_action_request
 from druks.secrets.models import Audience, VaultSecret
+from druks.services.slack.client import SLACK_AUTHORITY, SlackClient
+from druks.services.slack.webhooks import (
+    CONNECT_IN_DRUKS_MESSAGE,
+    CONNECT_MESSAGE,
+    SlackInteractivity,
+    call_action,
+    explain_reason,
+    replace_buttons,
+    run_action,
+    verify_slack_signature,
+)
 from druks.settings import configure_settings, get_settings
 from druks.teams.models import Team
 from druks.testing import (
@@ -147,7 +148,7 @@ async def slack_card(druks_db):
 def started(monkeypatch):
     """What the click handler starts and does not wait for."""
     started = AsyncMock()
-    monkeypatch.setattr("druks.core.webhooks.slack.DBOS.start_workflow_async", started)
+    monkeypatch.setattr("druks.services.slack.webhooks.DBOS.start_workflow_async", started)
     return started
 
 
@@ -177,7 +178,7 @@ def test_signature_verifier_against_a_known_answer(monkeypatch):
     timestamp = "1234567890"
     known = "v0=b14d6fbbfab2d9b2cb99c67b41b6289778e8bf6f4b534b69451b9e7ba1f878dd"
     monkeypatch.setattr(
-        "druks.core.webhooks.slack.time", SimpleNamespace(time=lambda: 1234567890.0)
+        "druks.services.slack.webhooks.time", SimpleNamespace(time=lambda: 1234567890.0)
     )
 
     verify_slack_signature(body, known, timestamp, "slack-test-signing-secret")
@@ -330,7 +331,7 @@ async def test_click_that_is_not_the_clickers_to_answer_explains_it_to_the_click
     tmp_path, druks_db, slack_card, started, monkeypatch
 ):
     monkeypatch.setattr(
-        "druks.core.webhooks.slack.respond_to_notification",
+        "druks.services.slack.webhooks.respond_to_notification",
         AsyncMock(side_effect=AnswerNotAllowedError("Only the person who started it answers.")),
     )
     body = _interactivity_body(encode_button("token", "approve"))
@@ -625,6 +626,200 @@ async def test_a_click_that_needs_a_note_tells_only_the_person_when_the_note_is_
     assert (await ambient_db_session().get(Notification, approval.id)).state == "pending"
 
 
+_ASK_STEP = {
+    "presentation": "in_app",
+    "label": "Clarify",
+    "artifact_id": None,
+    "context": "Acme wants a plan.",
+    "controls": [
+        {"id": "continue", "note_required": False},
+        {"id": "stop", "note_required": False},
+    ],
+    "questions": [
+        {"id": "0", "prompt": "Which plan?", "options": []},
+        {"id": "1", "prompt": "Why that plan?", "options": []},
+    ],
+    "reply_fields": ["answers"],
+}
+
+
+async def _ask_step(druks_db, **ask) -> Notification:
+    """The notification of a run that waits at an ``ask`` step with two questions, and
+    with the keys of ``ask``."""
+    run = Run(
+        account_id=(await Account.get_or_create(druks_db, "op@example.com")).id,
+        id=str(uuid7()),
+        kind=Summarize.kind,
+        input_gate="ask",
+        input_request={**_ASK_STEP, **ask},
+        input_requested_at=Base.utc_now(),
+    )
+    druks_db.add(run)
+    await druks_db.flush()
+    await seed_dbos_status(druks_db, run.id, "parked")
+    await druks_db.refresh(run, ["subject_key"])
+    notification_id = await create_park_notification(
+        druks_db, run, {"type": "notification_probe", "id": 1}, account_id=run.account_id
+    )
+    return await druks_db.get(Notification, notification_id)
+
+
+def _answer(question: str, value: str) -> dict:
+    return {f"question:{question}": {"a1": {"type": "plain_text_input", "value": value}}}
+
+
+def _ask_click(notification: Notification, choice: str, state: dict) -> bytes:
+    button = {"type": "button", "action_id": encode_button(notification.correlation_token, choice)}
+    return _form_body(button, state)
+
+
+async def test_the_message_of_an_ask_step_shows_its_context_its_first_question_next_and_stop(
+    druks_db,
+):
+    notification = await _ask_step(druks_db)
+
+    fields, actions = await notification.get_inputs(druks_db)
+    message = get_blocks(
+        notification.body, fields=fields, actions=actions, token=notification.correlation_token
+    )
+
+    content, field_input, buttons = message
+    assert "Acme wants a plan." in content["text"]
+    assert "Why that plan?" not in str(message)
+    assert (field_input["block_id"], field_input["label"]["text"]) == (
+        "question:0",
+        "Which plan?",
+    )
+    assert [button["text"]["text"] for button in buttons["elements"]] == ["Next", "Stop"]
+    assert buttons["elements"][0]["action_id"] == encode_button(
+        notification.correlation_token, "question:1"
+    )
+
+
+@pytest.mark.usefixtures("slack_card")
+async def test_next_keeps_the_answer_and_the_same_message_shows_the_next_question(
+    tmp_path, druks_db, resume_spy, started
+):
+    notification = await _ask_step(druks_db)
+    body = _ask_click(notification, "question:1", _answer("0", "Team"))
+
+    with _client(tmp_path) as client:
+        response = client.post(
+            "/_external/slack/interactivity/", content=body, headers=_signed_headers(body)
+        )
+
+    assert response.json() == {"accepted": True}
+    assert resume_spy == []
+    assert started.await_args_list == [
+        call(
+            replace_buttons,
+            notification.id,
+            channel="C1",
+            message_ts=_MESSAGE_TS,
+            outcome="",
+            question="question:1",
+        )
+    ]
+    ambient_db_session().expunge_all()
+    kept = await ambient_db_session().get(Notification, notification.id)
+    fields, actions = await kept.get_inputs(ambient_db_session(), question="question:1")
+    assert [(field["name"], field["value"]) for field in fields] == [("question:1", "")]
+    assert [action["label"] for action in actions] == ["Back", "Continue", "Stop"]
+
+
+@pytest.mark.usefixtures("slack_card")
+async def test_back_shows_the_question_before_with_its_answer(tmp_path, druks_db, started):
+    notification = await _ask_step(druks_db)
+
+    with _client(tmp_path) as client:
+        for body in [
+            _ask_click(notification, "question:1", _answer("0", "Team")),
+            _ask_click(notification, "question:0", _answer("1", "It is cheaper")),
+        ]:
+            client.post(
+                "/_external/slack/interactivity/", content=body, headers=_signed_headers(body)
+            )
+
+    assert started.await_args.kwargs["question"] == "question:0"
+    ambient_db_session().expunge_all()
+    kept = await ambient_db_session().get(Notification, notification.id)
+    fields, actions = await kept.get_inputs(ambient_db_session(), question="question:0")
+    assert [(field["name"], field["value"]) for field in fields] == [("question:0", "Team")]
+    assert [action["label"] for action in actions] == ["Next", "Stop"]
+    assert (
+        get_blocks(kept.body, fields=fields, actions=actions, token=kept.correlation_token)[1][
+            "element"
+        ]["initial_value"]
+        == "Team"
+    )
+
+
+@pytest.mark.usefixtures("slack_card")
+async def test_continue_sends_every_answer_in_the_order_of_the_questions(
+    tmp_path, druks_db, resume_spy, started
+):
+    notification = await _ask_step(druks_db)
+
+    with _client(tmp_path) as client:
+        for body in [
+            _ask_click(notification, "question:1", _answer("0", "Team")),
+            _ask_click(notification, "continue", _answer("1", "It is cheaper")),
+        ]:
+            client.post(
+                "/_external/slack/interactivity/", content=body, headers=_signed_headers(body)
+            )
+
+    assert resume_spy == [
+        {
+            "id": notification.run_id,
+            "action": "continue",
+            "answers": {"0": "Team", "1": "It is cheaper"},
+            "note": "",
+            "answered_by": "",
+        }
+    ]
+    assert started.await_args.kwargs["outcome"] == (
+        "<@U7> chose Continue.\nWhich plan?: Team\nWhy that plan?: It is cheaper"
+    )
+
+
+@pytest.mark.usefixtures("slack_card")
+async def test_next_from_a_person_who_may_not_answer_keeps_nothing(tmp_path, druks_db, started):
+    await Account.get_or_create(druks_db, "boss@example.com")
+    notification = await _ask_step(druks_db, approver="boss@example.com")
+    body = _ask_click(notification, "question:1", _answer("0", "Team"))
+
+    with _client(tmp_path) as client:
+        response = client.post(
+            "/_external/slack/interactivity/", content=body, headers=_signed_headers(body)
+        )
+
+    assert response.json() == {"accepted": False}
+    assert started.await_args.args[0] is explain_reason
+    ambient_db_session().expunge_all()
+    kept = await ambient_db_session().get(Notification, notification.id)
+    assert [field["value"] for field in kept.fields] == ["", ""]
+
+
+@pytest.mark.usefixtures("slack_card")
+async def test_next_on_a_question_that_the_message_does_not_hold_keeps_nothing(
+    tmp_path, druks_db, started
+):
+    notification = await _ask_step(druks_db)
+    body = _ask_click(notification, "question:7", _answer("0", "Team"))
+
+    with _client(tmp_path) as client:
+        response = client.post(
+            "/_external/slack/interactivity/", content=body, headers=_signed_headers(body)
+        )
+
+    assert response.json() == {"accepted": False}
+    assert started.await_args.args[0] is explain_reason
+    ambient_db_session().expunge_all()
+    kept = await ambient_db_session().get(Notification, notification.id)
+    assert [field["value"] for field in kept.fields] == ["", ""]
+
+
 async def test_malformed_payloads_400_never_500_never_resume(
     tmp_path, druks_db, resume_spy, slack_card
 ):
@@ -786,7 +981,7 @@ def called(monkeypatch):
         accounts.append(account_id)
         return await call_route(method, path, json=json, account_id=account_id)
 
-    monkeypatch.setattr("druks.core.webhooks.slack.call_route", call)
+    monkeypatch.setattr("druks.services.slack.webhooks.call_route", call)
     return accounts
 
 

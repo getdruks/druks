@@ -15,7 +15,7 @@ before you assign ownership of a capability.
 An instruction output declares its saved result and its Activity topic:
 
 ```python
-from druks.workflows import InstructionOutput
+from druks.schemas import InstructionOutput
 
 
 class GistOutput(InstructionOutput):
@@ -86,7 +86,8 @@ package use underscores. Its `pyproject.toml` contains:
 night_watch = "druks_night_watch.app:NightWatch"
 ```
 
-The app name must match `[a-z][a-z0-9_]*`. The command also accepts the
+The app name must match `[a-z][a-z0-9_]*`, and it cannot be `workflows` or
+`transcripts`: Druks serves `/api/workflows` and `/api/transcripts` itself. The command also accepts the
 hyphenated spelling and converts it. The name becomes the API namespace, the table
 prefix, the suffix of the migration version table, and the settings namespace. The install of
 the distribution is the registration:
@@ -202,6 +203,19 @@ either. Decorate its operations that have side effects instead.
 An instruction that
 the orchestration body calls directly gets its own step. An instruction that a
 `@step` or `run()` calls shares the checkpoint of that caller.
+
+The checkpoint of a call in the body is `<kind>.agent.<instruction id>`. When
+the body calls one instruction more than once, give each call a `step`:
+
+```python
+found = await Vendors.discover(step="scout", record=record)
+more = await Vendors.discover(step="enrich", record=record)
+```
+
+The checkpoint of each call is then `<kind>.step.<step>`. `step` is not a
+value of the prompt. A later call of one instruction in a run still goes on in
+the agent session of the call before it. Druks refuses `step=` on a call inside
+a `@step` or `run()`, because that caller is the checkpoint.
 
 ### Declare the sandbox environment
 
@@ -543,7 +557,8 @@ instruction. `timeout` is the one setting that the app declares, because how lon
 a step can run is a fact about the task.
 
 ```python
-from druks.workflows import Instruction, InstructionOutput
+from druks.schemas import InstructionOutput
+from druks.workflows import Instruction
 
 
 class ReportOutput(InstructionOutput):
@@ -712,12 +727,33 @@ It also refuses a field of a service with no `host`, or of a service that
 declares `jwt`. If a service with `required = False` is not connected, the
 sandbox gets no variable for it. The prompt must handle that case.
 
-A workflow that sets `steps_reuse_sandbox = True` binds the secrets of the call
-that creates the sandbox. Give the instructions of such a workflow the same
-`secrets`.
+A call takes more secrets for that call alone, as
+`await NightWatch.write_report(secrets=(Acme.fields.api_key,))`. The sandbox
+holds them beside the secrets that the instruction lists. A secret of a call
+always needs its card: if the card does not hold the secret, the call fails
+before its sandbox starts, also for a service with `required = False`.
+
+The sandbox also gets each fact of the card of a listed secret as a variable. A
+fact is a field of the card that is not a secret. Its variable has the same
+form, such as `ACME_ACCOUNT_ID` for the field `account_id`.
+
+A workflow that sets `steps_reuse_sandbox = True` binds the secrets and the
+facts of the call that creates the sandbox. Give the instructions of such a
+workflow the same `secrets`.
 
 For a credential that depends on the subject, such as one account's connection,
 override [`get_secrets(subject)`](#customize-the-workspace) on the workspace.
+
+A call also takes a `SandboxSecret` from `druks.sandbox`, such as one person's
+sign-in for that call alone:
+`secrets=(SandboxSecret(name="acme", secret_id=connection.id, host=Acme.host),)`.
+The sandbox holds a placeholder in `ACME`, the name in upper case (`GH_TOKEN`
+for the host `github.com`), and the secrets proxy puts in a fresh access token
+only on requests to `host`. Druks
+refuses a `SandboxSecret` with no `host`. Druks checks no owner of a
+`SandboxSecret`: your code decides whose sign-in the sandbox holds, so give
+only the sign-in of the account of the run. An App file does that check for
+you: see [The sign-in in a box](manifest-files.md#the-sign-in-in-a-box).
 
 A person's own sign-in needs no list. If a service has OAuth endpoints and a
 `host`, each operator's Chat sandbox holds that operator's sign-in under the
@@ -726,6 +762,35 @@ with no sign-in gets no variable.
 
 Do not ask the framework to infer domain side effects from agent prose.
 The prompt or a subsequent explicit step owns those actions.
+
+### Give an instruction its skills
+
+An instruction that needs skills lists them by name. An admin adds skills in
+**Settings → Skills**, from a GitHub repository or a folder
+([Skills](configuration.md#skills)):
+
+```python
+class NightWatch(App):
+    name = "night_watch"
+
+    audit_site = Instruction(
+        prompt="night_watch/audit_site.md",
+        contract=AuditOutput,
+        skills=("seo-audit",),
+    )
+```
+
+The sandbox of each `audit_site` call holds exactly the listed skills. It does
+not hold the skills that the workspace names with `get_skills(subject)`. An
+empty tuple gives the call no skill. An instruction that sets no `skills` gets
+each enabled skill that the workspace names, or each enabled skill when the
+workspace names none. A skill that an admin enables later then reaches the
+call.
+
+If a listed skill is not added, or is disabled, the call fails before its box
+starts. The failure names each such skill. `druks doctor` names each
+instruction that lists a skill that is not added. A call that runs as a saved
+agent gets the skills of the agent.
 
 ### Give an agent one more turn
 
@@ -830,6 +895,8 @@ class Helpdesk(App):
   `source` and `thread_id`. Druks gives the result to the agent as its system
   prompt.
 - `user_tools` are the tools of each person who writes to the connection.
+  A person who signs in at [MCP](chat.md#mcp) can call them too.
+  Druks does not use the Bot's `prompt` there.
 - `admin_tools` are the tools of the number's admin. The admin also gets
   Druks's admin prompt, `get_gate`, `answer_gate`, `chat_resume_conversation`,
   and the [reminder](chat.md#reminders) tools.
@@ -959,7 +1026,7 @@ subclass with its own connect card. The app names it on its workspace:
 ```python
 from pydantic import BaseModel, Field, SecretStr
 
-from druks.core.services import Github
+from druks.services.github import Github
 from druks.workspaces import RepoWorkspace
 
 
@@ -982,7 +1049,8 @@ those. A request then cannot select another repo or identity.
 A workspace defines the box from the subject alone, before the box
 exists. It does so through `get_secrets(subject)`, `get_mcp_servers(subject)`,
 and `get_skills(subject)`. `get_skills(subject)` names the skills that the box
-gets beside the enabled catalog.
+gets beside the enabled catalog. An instruction that
+[lists its skills](#give-an-instruction-its-skills) does not get them.
 
 `prepare()` readies the box when the box runs:
 read rows, call a service, upload a file, write a wrapper, run a command on
@@ -1092,6 +1160,22 @@ class Lint(Workflow):
 
 The result is a `subprocess.CompletedProcess`: `returncode`, `stdout`, and `stderr`.
 
+`stdin` gives the command a text, which the command reads to its end:
+
+```python
+result = await self.exec(["python3", "tally.py"], stdin=json.dumps({"rows": rows}))
+```
+
+With no `stdin`, the command reads an empty input.
+
+`secrets` gives the VM service secrets for this command, beside the secrets of
+the workspace. The VM gets them, and the facts of their cards, as
+[an instruction does](#give-an-instruction-a-service-secret):
+
+```python
+result = await self.exec(["./deploy.sh"], secrets=(Cloudflare.fields.api_token,))
+```
+
 Keep durable state outside the VM. A workflow can set
 `steps_reuse_sandbox = True` to retain one host across a segment. Druks releases
 the host at a gate, during a `sleep`, and when the workflow ends. It rotates the
@@ -1181,7 +1265,8 @@ Druks sandbox contract, not `exe`, AWS, or Docker directly.
 An instruction can drive a browser session. Name the session and the client:
 
 ```python
-from druks.workflows import Instruction, InstructionOutput
+from druks.schemas import InstructionOutput
+from druks.workflows import Instruction
 from druks.apps import App
 from druks.browser import BrowserClient, BrowserSession
 
@@ -1250,7 +1335,8 @@ it:
 ```python
 from druks.apps import App
 from druks.sandbox import Sandbox
-from druks.workflows import Instruction, InstructionOutput
+from druks.schemas import InstructionOutput
+from druks.workflows import Instruction
 from druks.workspaces import RepoWorkspace
 
 
@@ -1635,7 +1721,8 @@ without a subject passes `subject=None`.
 
 When the subject is a row that you keep, list, edit, and show fields from,
 subclass `StoredSubject` instead of `Model`. The class name is the subject type:
-`Repository` becomes `repository`.
+`Repository` becomes `repository`. A class that sets `subject_type` in its body
+keeps that name instead.
 
 ```python
 from druks.db import StoredSubject
@@ -1656,8 +1743,15 @@ it. The name then can be the same as the name of another subject.
 Druks supplies the rest: the
 table `night_watch_repository`, an `id`, `created_at` and `updated_at`,
 `create()`, `save()`, and `delete()`. It also supplies a board of the newest
-hundred rows by `updated_at`, or in the class's declared ordering. To scope the
-board by caller, or to select other rows, override `list_summaries()`.
+hundred rows by `updated_at`, or in the class's declared ordering. When each
+row belongs to one account, map that account as `owner_id`, and the board lists
+only the rows of the caller:
+
+```python
+    owner_id: Mapped[str] = mapped_column(ForeignKey("accounts.id"))
+```
+
+To select other rows, override `list_summaries()`.
 
 If you keep no row for a subject, subclass `Subject`. The platform requires only
 an identity. The ID is the full record and its name:
@@ -1822,13 +1916,18 @@ webhook provider or DBOS retries the publication. Make each reaction idempotent.
 ## Receive webhooks
 
 A webhook authenticates and normalizes provider input. It must publish a
-domain-neutral signal rather than contain workflow policy:
+domain-neutral event rather than contain workflow policy:
 
 ```python
 from fastapi.responses import JSONResponse
 
-from druks.signals import publish
-from druks.webhooks import Webhook, verify_hmac_sha256
+from druks.webhooks import Webhook, WebhookEvent, verify_hmac_sha256
+
+
+class ReportApproved(WebhookEvent):
+    name = "report.approved"
+    report_id: int
+    approver: str
 
 
 class NightWatchWebhook(Webhook):
@@ -1847,9 +1946,22 @@ class NightWatchWebhook(Webhook):
         return self.data["type"].replace(".", "_")
 
     async def on_report_approved(self) -> JSONResponse:
-        await publish("report.approved", payload=self.data)
+        await ReportApproved(
+            report_id=self.data["report"]["id"], approver=self.data["approver"]
+        ).publish()
         return JSONResponse({"accepted": True})
 ```
+
+Declare each event as one `WebhookEvent` class: its `name` and its typed fields.
+Each field is at the top of the event. `publish()` sends the fields to each
+subscriber of the name. The class refuses a missing field or a value of another
+type when the webhook makes the event. One event name has one class in the
+installation. Two webhooks that publish one event fill the same class, and a
+second class with a name that a class has already taken raises at import.
+[`druks check manifest`](manifest-files.md#check-a-manifest-file) reads the event classes to check
+each `onEvent` of a manifest file: the event, its fields, and the type of each filter
+value. Each published event starts the workflows of the files that name it
+([A start by an event](manifest-files.md#a-start-by-an-event)).
 
 A delivery that is a person's request, such as a ticket's status change, names
 that person. Override `get_actor_id()` to return the provider's id for the person.
@@ -1870,46 +1982,51 @@ the claim, so that the provider can retry.
 
 ### GitHub facts
 
-The operator App's webhook publishes `pr.opened`, `pr.synchronized`,
-`pr.edited`, and `pr.ready_for_review`, the App's own pull requests included.
-Each carries `repo`, `pr_number`, and a `payload` with `branch`, `is_fork`,
-`base_branch`, `head_sha`, `title`, `body`, `draft`, `author`, and
-`author_can_write`. A fork can use any branch name. A subscriber that matches
-on `branch` then filters with `payload__is_fork=False`.
+The operator App's webhook publishes `github.pr_opened`, `github.pr_synchronized`,
+`github.pr_edited`, and `github.pr_ready_for_review`, the App's own pull requests included.
+Each carries `repo`, `pr_number`, `branch`, `is_fork`, `base_branch`,
+`head_sha`, `title`, `body`, `draft`, `author`, and `author_can_write`. A fork
+can use any branch name. A subscriber that matches on `branch` then filters with
+`is_fork=False`.
 
-A comment on a pull request or on a line of its diff publishes `pr.commented`
-with `repo`, `pr_number`, and a `payload`. The payload holds `comment_id`,
-`body`, `author`, `author_is_bot`, `author_can_write`, `actor_id`, and
-`review_thread_id`. `review_thread_id` is the review comment that GitHub puts
+A comment on a pull request or on a line of its diff publishes `github.pr_commented`
+with `repo`, `pr_number`, `comment_id`, `body`, `author`, `author_is_bot`,
+`author_can_write`, `actor_id`, and `review_thread_id`. `review_thread_id` is the review comment that GitHub puts
 replies under. It is `null` for a comment outside a review thread.
 
 A comment on an issue publishes `ticket.commented` instead, one of the
 [tracker events](#tracker-events). Both come from any sender, apps included.
-Filter with `payload__author_is_bot=False` to get people only. The GitHub chat
+Filter with `author_is_bot=False` to get people only. The GitHub chat
 channel answers both.
 
-A completed check suite publishes `commit.check_suite_completed`. A commit
-status publishes `commit.status_updated`. Each carries `repo` and a `payload`
-with `head_sha` and `branches`, the branches that commit heads. The status fact
+A completed check suite publishes `github.check_suite_completed`. A commit
+status publishes `github.commit_status_updated`. Each carries `repo`, `head_sha`, and
+`branches`, the branches that commit heads. The status fact
 also carries `state` and `is_pending`, which is true while that state is
 `pending`. A commit on a fork or a tag heads no branch.
+
+A completed check run publishes `github.check_run_completed`, the check runs
+of the App included. It carries `repo`, `head_sha`, `branches`, `check_name`,
+and `conclusion`, as GitHub gives it: `success`, `failure`, `neutral`,
+`cancelled`, `timed_out`, `action_required`, `skipped`, or `stale`. One check
+suite holds one or more check runs.
 
 `post_check_run` creates the named check run on the head commit, or updates the
 one that the App already posted there. An annotation is GitHub's shape. The App
 needs **Checks: Read and write**. See [Configuration](configuration.md#github).
 
 ```python
-from druks.core.services import Github
+from druks.services.github import Github
 from druks.signals import subscribe
 
 
-@subscribe("pr.synchronized")
-async def check_the_head(*, repo: str, payload: dict, **_: object) -> None:
-    findings = await lint(repo, payload["head_sha"])
+@subscribe("github.pr_synchronized")
+async def check_the_head(*, repo: str, head_sha: str, **_: object) -> None:
+    findings = await lint(repo, head_sha)
     github = await Github.get_client(repo)
     await github.post_check_run(
         repo,
-        head_sha=payload["head_sha"],
+        head_sha=head_sha,
         name="night-watch",
         status="completed",
         conclusion="failure" if findings else "success",
@@ -1935,7 +2052,7 @@ that run: its `status`, its `conclusion` when `status` is `completed`, and its
 as the App and holds no token of its own.
 
 ```python
-from druks.core.services import Github
+from druks.services.github import Github
 
 
 async def deploy(environment: str) -> dict:
@@ -1946,17 +2063,37 @@ async def deploy(environment: str) -> dict:
     return await github.get_workflow_run("acme/portal", run_id)
 ```
 
+### Stripe facts
+
+The webhook of Stripe publishes four events. See
+[Stripe](configuration.md#stripe) for the endpoint.
+
+A payment that succeeds publishes `stripe.payment_succeeded`. A payment that
+fails publishes `stripe.payment_failed`. Each carries `event_id`, `payment_id`,
+`amount`, `currency`, `customer_id`, and `is_live`. `amount` is in the smallest
+unit of the currency, as Stripe gives it: cents for `usd`. `customer_id` is
+`null` for a payment with no customer. `is_live` is false for an event of test
+mode. The failed payment also carries `failure_code` and `failure_message`.
+Each is `null` when Stripe gives no error.
+
+A new dispute publishes `stripe.dispute_created`. A dispute that Stripe closes
+publishes `stripe.dispute_closed`. Each carries `event_id`, `dispute_id`,
+`charge_id`, `payment_id`, `amount`, `currency`, `reason`, `status`, and
+`is_live`. `payment_id` is `null` for a charge with no payment. The new
+dispute also carries `evidence_due_at`, the time until which Stripe takes
+evidence, or `null`.
+
 ### Tracker events
 
-Linear and GitHub tickets publish the same events. Each `payload` names its
-tracker in `source`. Filter on it:
+Linear and GitHub tickets publish the same events, each with one class. Each event
+names its tracker in `source`. Filter on it:
 
 ```python
 from druks.signals import subscribe
 
 
-@subscribe("ticket.created", payload__source="linear")
-async def on_new_issue(*, payload: dict, **_: object) -> None:
+@subscribe("ticket.created", source="linear")
+async def on_new_issue(*, identifier: str, **_: object) -> None:
     ...
 ```
 
@@ -1967,15 +2104,15 @@ async def on_new_issue(*, payload: dict, **_: object) -> None:
 | `ticket.commented` | someone comments on an issue | a comment on an issue, from any sender |
 | `ticket.transitioned` | an issue's status changes | someone adds a label, through Software Factory's GitHub tracker |
 
-Every `ticket.*` event carries the same ticket keys, whatever the tracker:
+Every `ticket.*` event carries the same ticket fields, whatever the tracker:
 `source`, `ticket_id`, `identifier`, `title`, `url`, `project_name`, `labels`,
-and `actor_id`. A key that the tracker sends no value for is `null`.
+`team`, and `actor_id`. A field that the tracker sends no value for is `None`.
 `identifier` is the ticket's name: `DRU-123` in Linear, `owner/repo#number` on
 GitHub. It changes when a Linear issue moves to another team, or when someone
 renames a GitHub repository. Store state under `ticket_id`, the tracker's own
 id.
 
-`actor_id` is whoever made the change. A payload carries the ticket as it
+`actor_id` is whoever made the change. An event carries the ticket as it
 is after the change, not what changed. Read the ticket for its description or
 body. A Linear update that also changes the status publishes only
 `ticket.transitioned`.
@@ -1983,19 +2120,29 @@ body. A Linear update that also changes the status publishes only
 | Event | Adds |
 | --- | --- |
 | `ticket.created`, `ticket.updated` | nothing |
-| `ticket.commented` | `comment_id`, `body` |
+| `ticket.commented` | `comment_id`, `body`, `author`, `author_is_bot`, `author_can_write`, `parent_id` |
 | `ticket.transitioned` | `status`, `assignee_id`, `assignee_email`, `assignee_name` |
 
-A key that only one tracker has is only in that tracker's events. Filter on
-`source` before you read it. Every Linear event adds `team`, the team's id.
+A field that only one tracker gives is `None` in the events of the others. Filter
+on `source` before you read it. `team` is the id of a Linear team.
 
-A Linear `ticket.commented` also adds `parent_id`. A Linear comment's payload has
-no project or labels. `ticket.commented` from Linear then carries `null` for
-both. A Linear comment on a project or a document publishes nothing.
+`parent_id` is the comment that a Linear comment answers. A Linear comment names
+no project or labels, so `ticket.commented` from Linear carries `None` for both.
+A Linear comment on a project or a document publishes nothing.
 
-On GitHub, `project_name` is the repository. A GitHub `ticket.commented` adds
-`author`, `author_is_bot`, and `author_can_write`, as `pr.commented` has them.
+On GitHub, `project_name` is the repository. A GitHub `ticket.commented` gives
+`author`, `author_is_bot`, and `author_can_write`, as `github.pr_commented` has them.
 Jira and Software Factory's own board publish `ticket.transitioned` too.
+
+### Zoom facts
+
+The webhook of Zoom publishes `zoom.recording_completed` when each cloud
+recording of a meeting is ready. See [Zoom](configuration.md#zoom) for the
+endpoint. The event carries `meeting_id`, `meeting_uuid`, `topic`, `host_id`,
+`host_email`, `started_at`, and `duration_minutes`. `host_id` is the Zoom user
+who owns the recording. `meeting_uuid` names one occurrence of a meeting that
+recurs under one `meeting_id`. The event carries no file and no token: read
+the recording with the sign-in of its owner.
 
 ## Models and migrations
 
@@ -2074,8 +2221,8 @@ uv run druks makemigrations night_watch -m "add reports"
 uv run druks init-db
 ```
 
-Druks scopes autogeneration to the table prefix. It names the revisions
-`night_watch_0001`, `night_watch_0002`, and so on. It writes the version to
+Druks scopes autogeneration to the tables that the app's package declares. It names
+the revisions `night_watch_0001`, `night_watch_0002`, and so on. It writes the version to
 `alembic_version_night_watch`. Never write a revision manually. The one change
 that Alembic does not detect is a new member of an enum. That change needs one
 `drop_constraint` and one `create_check_constraint`.
@@ -2178,12 +2325,12 @@ Druks uses two spellings. The spelling of a segment shows who owns it:
 
 Thus, `/api/software_factory/pull_request` is the subject board for pull request
 review runs. `/api/software_factory/reviews` is the resource that your POST
-creates. The platform matches `<subject_type>`, `transcripts`, `pages`, and
-`uploads` before your routers.
+creates. The platform matches `<subject_type>`, `pages`, `uploads`, and
+`actions` before your routers.
 
 A custom router cannot take a platform read,
-including through a catch-all. Druks reserves `transcripts`, `pages`, and
-`uploads`. A subject type or a router prefix that takes one makes the load fail.
+including through a catch-all. Druks reserves `pages`, `uploads`, and
+`actions`. A subject type or a router prefix that takes one makes the load fail.
 Name the router for its resource to prevent a conflict.
 
 ## Declare a service
@@ -2199,6 +2346,13 @@ An app serves a service's endpoints under `/api/<app>/services/<slug>/...`, wher
 the app mounts those routers like every other route.
 
 Put a credential that only your app uses in its app settings.
+
+Druks has a package for some services, such as `druks.services.github` and
+`druks.services.cloudflare`. Import the service from its package instead of
+declaring it again. The service is then in each installation that enables your
+app. When the service needs a library, require the extra of Druks that names it,
+such as `druks[cloudflare]`. See
+[Services of Druks](configuration.md#services-of-druks).
 
 Declare one class in `services.py`. The platform creates the connection card in
 Settings. It validates and stores the submitted values. It encrypts
@@ -2459,6 +2613,14 @@ account's facts (email, username, name). Druks calls it once at consent and
 shows the facts as the connection label in Settings. `identity_scopes` are the
 scopes that this call requires. Druks adds them to the consent request.
 
+`access` gives a name to what a manifest file can ask for, with the scopes of
+the provider behind the name in a tuple, such as
+`access={"read": ("https://www.googleapis.com/auth/gmail.readonly",)}`. A name
+can hold more than one scope. A step of an App file writes the name after the
+slug, such as `gmail.read`, and its box gets a token for only the scopes of
+its names. A service with no `access` is written alone, such as `github`.
+See [The access of a step](manifest-files.md#the-access-of-a-step).
+
 People sign in through the client when it declares `identity_key`, the
 identity fact that names the provider account: `"sub"` for Google, `"subject"`
 for GitHub. A fresh sign-in that matches a connection for the same
@@ -2542,12 +2704,12 @@ When your app declares no scopes, read the sign-in facts directly from
 the service:
 
 ```python
-from druks.core.services import Github
+from druks.services.github import Github
 
 sign_ins = await Github.list_for_account(self.account_id)
 ```
 
-Each connection's `identity["login"]` names the GitHub user. The direct read
+Each connection's `login` names the GitHub user. The direct read
 does not add the app to the service's scope declarations. An empty list means
 that the account has no live sign-in. Both reads exclude revoked connections.
 
@@ -2557,10 +2719,15 @@ the platform's argument in `list_summaries`.
 `await NightWatch.acme.get(connection_id)` returns one connection when your own
 row stored its id.
 
-Each connection carries `id`, `scopes`, `identity`,
-`account_id`, and `connected_at`. `identity` holds the provider's facts for the
+Each connection carries `id`, `scopes`, `login`,
+`account_id`, and `connected_at`. `row.identity` holds the provider's facts for the
 sign-in. `account_id` is the Druks account that signed it in. The `scopes`
 value is a list, or `None` when the provider did not report scopes.
+
+A connection can be the subject of a workflow: `subject = Connection`, from
+`druks.services`. A run on it belongs to the account that signed in, and only
+that account sees it. `row.apps` names the apps that the person lets run on the
+sign-in, which they choose in Settings.
 
 The handle serves live connections only. `get` and `list_for_account` return no
 revoked connection. Its platform row survives with its owner and identity.
@@ -2794,13 +2961,13 @@ fixtures directly without a `conftest.py` or `pytest_plugins` declaration:
 The fixtures are not autouse. A test that requests `druks_client` also gets
 `druks_db`. A test accesses Redis only if it requests `druks_redis`.
 
-`druks check-app` loads one installed app and checks its subjects, pages,
+`druks check app` loads one installed app and checks its subjects, pages,
 operations, and routers. It needs no database and no configured install. An
 app's CI can run it. It exits non-zero on the first contract that the app
 does not obey:
 
 ```bash
-druks check-app field_notes
+druks check app field_notes
 ```
 
 Run a workflow's body against a subject with no durable engine. The run has no
@@ -3131,19 +3298,19 @@ Import from concern namespaces, not from `druks.durable` or internal modules:
 | `druks.services` | `Service`, `Connection`, `auth`, `Resource`, `ResourceError`, `ServiceConnectError`, `ServiceNotConnectedError`, `OauthClient`, `OauthExchangeError`, `OauthRefreshError` |
 | `druks.browser` | `BrowserClient`, `BrowserCommandError`, `BrowserSession`, `BrowserSessionSignedOutError`, `BrowserSessionStatus` |
 | `druks.chat` | `Bot`, `BotUser` |
-| `druks.workflows` | `Workflow`, `Instruction`, `InstructionOutput`, `Gate`, `YesNo`, `GateTimeout`, `WaitTimeout`, `WaitFailed`, `step`, `task`, `Journal`, `Subject`, `SubjectSummary`, `SubjectStatus`, `OperatorReply`, `RunResponse`, `AgentCall`, `AgentCallResponse`, `AgentCallStatus`, `WorkflowEvent`, `WorkflowError`, `FatalError` |
+| `druks.workflows` | `Workflow`, `Instruction`, `Gate`, `YesNo`, `GateTimeout`, `WaitTimeout`, `WaitFailed`, `step`, `task`, `Journal`, `Subject`, `SubjectSummary`, `SubjectStatus`, `OperatorReply`, `RunResponse`, `AgentCall`, `AgentCallResponse`, `AgentCallStatus`, `WorkflowEvent`, `WorkflowError`, `FatalError` |
 | `druks.sandbox` | `Sandbox`, `SandboxMcpServer`, `SandboxSecret` |
 | `druks.workspaces` | `Workspace`, `RepoWorkspace` |
 | `druks.db` | `Model`, `StoredSubject`, `atomic`, `db_session` |
 | `druks.db.fields` | `EncryptedJsonField`, `EncryptedTextField`, `Secret`, `SecretsMapping` |
 | `druks.exceptions` | `DruksError`, `NoMachineFitsError`, `ObjectNotFound` |
-| `druks.schemas` | `Schema` |
+| `druks.schemas` | `Schema`, `InstructionOutput` |
 | `druks.ui` | `Action`, `Block`, `Callout`, `Card`, `Cards`, `Chart`, `ChartSeries`, `CheckboxField`, `Columns`, `ControlsValue`, `Divider`, `EmptyState`, `Fact`, `Facts`, `Field`, `FileSummary`, `Files`, `Follows`, `Form`, `GateControls`, `Image`, `ImageGallery`, `Link`, `List`, `Markdown`, `Metric`, `Metrics`, `MultiSelectField`, `MultiUploadField`, `NumberField`, `NumberValue`, `Option`, `Page`, `Progress`, `ProgressStep`, `Quote`, `RadioField`, `Section`, `SecretField`, `SelectField`, `Stack`, `StatusValue`, `SubjectStatus`, `Table`, `TableColumn`, `TableRow`, `Text`, `TextAreaField`, `TextField`, `TextValue`, `TimeValue`, `Timeline`, `TimelineItem`, `UploadField`, `Value`, `page` |
 | `druks.signals` | `subscribe` |
 | `druks.events` | `Event` |
 | `druks.files` | `File`, `FileField` |
 | `druks.prompts` | `render_prompt` |
-| `druks.webhooks` | `Webhook`, `InvalidWebhookError`, `verify_hmac_sha256` |
+| `druks.webhooks` | `Webhook`, `WebhookEvent`, `InvalidWebhookError`, `verify_hmac_sha256` |
 | `druks.testing` | `run_workflow`, `seed_run`, `seed_call`, `init_db`, `asgi_client`, and the fixtures that the plugin registers |
 
 The root `druks` package deliberately exports only its version.

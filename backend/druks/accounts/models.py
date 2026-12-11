@@ -25,7 +25,7 @@ from druks.accounts.exceptions import AuthConfigurationError, InvalidPatError, L
 from druks.core.models import Uuid7Pk, uuid7_str
 from druks.db import db_session
 from druks.models import Base, Model
-from druks.registry import iter_apps
+from druks.registry import get_app, iter_apps, workflow_registry
 from druks.secrets.models import VaultSecret
 from druks.settings import get_settings
 
@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     from druks.apps import App
     from druks.schedules.models import Schedule
     from druks.teams.models import Team
+    from druks.workflows import Workflow
 
 
 class Account(Model, Uuid7Pk, ordering=("created_at", "id")):
@@ -103,6 +104,11 @@ class Account(Model, Uuid7Pk, ordering=("created_at", "id")):
             await self.session.scalar(self.teams.select().where(Team.apps.contains([app.name])))
         )
 
+    async def can_use_workflow(self, workflow: "type[Workflow]") -> bool:
+        """Whether this account can use the workflow: the app of the workflow decides.
+        Every account can use the workflow of a Workflow file, which has no app."""
+        return not workflow.app or await self.can_use_app(get_app(workflow.app))
+
     def can_edit(self, agent: "Agent") -> bool:
         """Whether this account can change or delete the agent: its owner or an admin can."""
         return self.is_admin or agent.owner_id == self.id
@@ -119,12 +125,16 @@ class Account(Model, Uuid7Pk, ordering=("created_at", "id")):
         """Every installed app that this account can use."""
         return [app for app in iter_apps() if await self.can_use_app(app)]
 
-    async def list_usable_kinds(self) -> list[str]:
-        """The workflow kinds of every installed app that this account can use."""
+    async def list_workflow_names(self) -> list[str]:
+        """The names of the workflows of every installed app that this account can use,
+        and of every Workflow file, such as ``software_factory.build``."""
         return [
-            workflow.kind
-            for app in await self.list_usable_apps()
-            for workflow in app.workflows.all()
+            *(
+                workflow.kind
+                for app in await self.list_usable_apps()
+                for workflow in app.workflows.all()
+            ),
+            *(workflow.kind for workflow in workflow_registry.all()),
         ]
 
     @classmethod

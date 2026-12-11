@@ -13,8 +13,8 @@ from druks.files.storage import LocalFileStorage, reap_deleted_file_bytes
 from druks.models import Base
 from druks.sandbox.exceptions import SandboxDownloadError
 from druks.sandbox.host import Host
+from druks.schemas import InstructionOutput
 from druks.testing import seed_call, seed_run
-from druks.workflows import InstructionOutput
 from sqlalchemy import Integer, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, mapped_column

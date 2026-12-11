@@ -3,15 +3,18 @@ import re
 from dataclasses import dataclass
 from datetime import datetime
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, Self
 
 from pydantic import BaseModel, ConfigDict, ValidationError, create_model
 from pydantic.fields import FieldInfo
+from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.apps.base import NAME_RE
 from druks.apps.settings import field_kind, field_multiline
 from druks.db import db_session
+from druks.durable.datastructures import Subject
+from druks.durable.schemas import SubjectSummary
 from druks.mcp.models import McpServer
 from druks.registry import iter_apps, service_registry
 from druks.secrets.constants import TOKEN_MIN_TTL_SECONDS
@@ -39,29 +42,69 @@ logger = logging.getLogger(__name__)
 _CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 
 
-class Connection:
+@dataclass(frozen=True, slots=True, init=False)
+class Connection(Subject):
     """One signed-in provider account. ``get_access_token`` and ``disconnect``
-    act on this sign-in only."""
+    act on this sign-in only.
+
+    A sign-in is also what a run can be about, as ``subject = Connection`` says. Its id
+    is the id of its vault row, and it shows itself by its login. It belongs to the
+    account that signed in, so only that account sees a run on it. ``row.apps`` names
+    the apps that this person lets run on it."""
+
+    service: "type[Service]"
+    row: VaultSecret
 
     def __init__(self, service: "type[Service]", row: VaultSecret) -> None:
-        self.service = service
-        self.row = row
+        # The class is frozen, as each subject is.
+        object.__setattr__(self, "id", row.id)
+        object.__setattr__(self, "service", service)
+        object.__setattr__(self, "row", row)
 
-    @property
-    def id(self) -> str:
-        return self.row.id
+    def __str__(self) -> str:
+        return self.login or self.id
+
+    @classmethod
+    async def get_or_none(cls, id: str) -> Self | None:
+        """The sign-in of a person with the id ``id``, to a service that is on. A revoked
+        sign-in keeps its row, so a run on it still shows its login."""
+        row = await db_session().get(VaultSecret, id)
+        is_sign_in = row and row.kind == SecretKind.OAUTH and row.account_id
+        if is_sign_in and (service := service_registry.get(row.audience_name)):
+            return cls(service, row)
+
+    @classmethod
+    async def list_summaries(cls, account_id: str | None) -> list[SubjectSummary]:
+        """The live sign-ins of the caller, which are the only ones that the caller sees."""
+        return [
+            cls(service, row).get_summary()
+            for row in await VaultSecret.list_owned_by(db_session(), account_id)
+            if row.is_live and (service := service_registry.get(row.audience_name))
+        ]
+
+    @classmethod
+    def owned_ids(cls, account_id: str | None) -> Select[tuple[str]]:
+        """The ids of the sign-ins of the account ``account_id``, as a query."""
+        return select(VaultSecret.id).where(VaultSecret.account_id == account_id)
 
     @property
     def scopes(self) -> list[str] | None:
         return self.row.scopes
 
     @property
-    def identity(self) -> dict[str, Any]:
-        return self.row.identity
-
-    @property
     def account_id(self) -> str | None:
         return self.row.account_id
+
+    @property
+    def owner_id(self) -> str | None:
+        return self.row.account_id
+
+    @property
+    def login(self) -> str:
+        """How a person names this sign-in: its login at the provider, or else its email.
+        Empty when the provider gives neither."""
+        profile = self.service.get_profile(self.row.identity)
+        return profile.get("login") or profile.get("email") or ""
 
     @property
     def connected_at(self):
@@ -342,8 +385,10 @@ class Service:
 
     @classmethod
     def is_configured(cls) -> bool:
-        """Whether druks.toml configures this service. Its card then refuses a change."""
-        return cls.slug in get_settings().services
+        """Whether druks.toml holds a field of the card of this service. The card then
+        refuses a change. A table that holds only ``enabled`` leaves the card to the
+        Services page."""
+        return bool(get_settings().services.get(cls.slug, {}).keys() - {"enabled"})
 
     @classmethod
     def is_managed(cls) -> bool:
@@ -368,7 +413,7 @@ class Service:
         """Store each service that druks.toml configures as its card."""
         configuration = get_settings()
         for slug, entry in configuration.services.items():
-            if not entry.get("enabled", True):
+            if not entry.keys() - {"enabled"}:
                 continue
             service = service_registry.get(slug)
             if not service:
@@ -459,6 +504,16 @@ class Service:
             for value in vars(app).values()
             if isinstance(value, ScopedService) and value.service is cls
         ]
+
+    @classmethod
+    def list_sign_in_apps(cls) -> list[str]:
+        """The names of the apps that declare the service and have a workflow that runs
+        on a sign-in. A person lets each one run on a sign-in of theirs."""
+        return sorted(
+            declaration.owner.name
+            for declaration in cls.declarations()
+            if any(workflow.subject is Connection for workflow in declaration.owner.workflows.all())
+        )
 
     @classmethod
     def scopes(cls) -> tuple[str, ...]:

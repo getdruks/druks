@@ -1,15 +1,20 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from sqlalchemy import create_engine
+from sqlalchemy import MetaData, create_engine
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy_encrypted_field import configure
 
 from druks.db import db_session
+from druks.models import Base
 from druks.registry import get_app, iter_apps
 from druks.settings import get_settings
 from druks.tracing import instrument_engine
+
+if TYPE_CHECKING:
+    from druks.apps import App
 
 _ALEMBIC_INI = Path(__file__).resolve().parent / "alembic.ini"
 _MIGRATION_SUPPORT_ONLY = "migration_support_only"
@@ -19,9 +24,12 @@ def run_migrations(database_url: str) -> None:
     """Bring the schema to head — the migrate container's job (``druks
     init-db``). Core first, then each installed app's own migrations: an
     external app owns an independent history, so this order is the contract,
-    not a cross-repo revision link. Production schema is owned by Alembic."""
+    not a cross-repo revision link. Production schema is owned by Alembic. The
+    tables of the App files come last, in one transaction."""
     from alembic import command
     from alembic.config import Config
+
+    from druks.manifests.tables import change_file_tables
 
     core = Config(str(_ALEMBIC_INI))
     core.set_main_option("sqlalchemy.url", database_url)
@@ -37,51 +45,81 @@ def run_migrations(database_url: str) -> None:
         # shared default ``alembic_version`` and can't locate it in its own scripts.
         app_config.attributes["version_table"] = f"alembic_version_{name}"
         command.upgrade(app_config, "head")
+    with create_engine_from_url(database_url).begin() as connection:
+        change_file_tables(connection)
 
 
 def make_app_migration(app_name: str, message: str, database_url: str) -> None:
     """Autogenerate a revision for one installed app into its own ``versions/``,
-    diffing the app's prefix-scoped tables against the live DB. The dev DB must be
+    diffing the tables that the app's package declares against the live DB. The dev DB must be
     at the app's head first (``druks init-db``) — Alembic diffs models against the
     database, not migration state."""
     from alembic import command
     from alembic.config import Config
-    from sqlalchemy import MetaData
 
     from druks.apps.loader import import_app_models
-    from druks.files import models  # noqa: F401  # the files table joins Base.metadata
-    from druks.models import Base
 
     import_app_models()
     app = get_app(app_name)
+    if app.builtin or not app.prefix_tables:
+        raise ValueError(
+            f"The migrations of Druks hold the tables of the app {app_name!r}, so it has "
+            "no migrations of its own. Change them with: uv run alembic -c "
+            'backend/druks/alembic.ini revision --autogenerate -m "describe change" '
+            "(docs/development.md, Database changes)."
+        )
     package_dir = app.package_dir()
     if not package_dir:
         raise ValueError(f"app {app_name!r} ships no package to write migrations into")
     versions_dir = package_dir / "migrations" / "versions"
 
-    scoped = MetaData()
-    for table in Base.metadata.tables.values():
-        if table.name.startswith(app.table_prefix):
-            table.to_metadata(scoped)
-    # FileField points at the platform files table, and that table points at
-    # others. They all ride along so every foreign key resolves; include_object
-    # keeps each of them out of the app's own diff.
-    supporting = [Base.metadata.tables["files"]]
-    for table in supporting:
-        for key in table.foreign_key_constraints:
-            if key.referred_table not in supporting:
-                supporting.append(key.referred_table)
-    for table in supporting:
-        table.to_metadata(scoped).info[_MIGRATION_SUPPORT_ONLY] = True
-
     config = Config(str(_ALEMBIC_INI))
     config.set_main_option("version_locations", str(versions_dir))
     config.set_main_option("sqlalchemy.url", database_url)
     config.attributes["version_table"] = f"alembic_version_{app.name}"
-    config.attributes["target_metadata"] = scoped
+    config.attributes["target_metadata"] = get_app_metadata(app)
     # The app's history reads in order: ``<name>_0001``, ``<name>_0002``, and so on.
     revision = f"{app.name}_{len(list(versions_dir.glob('*.py'))) + 1:04d}"
     command.revision(config, message=message, autogenerate=True, rev_id=revision)
+
+
+def get_app_metadata(app: "type[App]") -> MetaData:
+    """The tables of the models of ``app``, as copies for Alembic to compare with the
+    database. Each table of Druks that they link rides along, marked support-only."""
+    from druks.files import models  # noqa: F401  # the files table joins Base.metadata
+
+    # A table belongs to the app whose package defines its model, and so does the
+    # secondary table of each of its relationships. The name does not tell the owner:
+    # the apps 'x' and 'x_more' can both name a table 'x_more_note'.
+    owned = []
+    for mapper in Base.registry.mappers:
+        # A class that a new load replaced keeps its mapper until Python collects it,
+        # and the metadata holds its table no more.
+        if (
+            f"{mapper.class_.__module__}.".startswith(f"{app.package}.")
+            and Base.metadata.tables.get(mapper.local_table.key) is mapper.local_table
+        ):
+            for table in [mapper.local_table, *(link.secondary for link in mapper.relationships)]:
+                # A relationship without a secondary gives None, and a table has no
+                # truth value.
+                # ast-grep-ignore: rule-2
+                if table is not None and table not in owned:
+                    owned.append(table)
+    # FileField points at the platform files table, a table of the app can point at
+    # another table of Druks, and those tables point at others. They all ride along so
+    # every foreign key resolves; include_object keeps each of them out of the app's
+    # own diff.
+    linked = [*owned, Base.metadata.tables["files"]]
+    for table in linked:
+        for key in table.foreign_key_constraints:
+            if key.referred_table not in linked:
+                linked.append(key.referred_table)
+    scoped = MetaData()
+    for table in owned:
+        table.to_metadata(scoped)
+    for table in linked[len(owned) :]:
+        table.to_metadata(scoped).info[_MIGRATION_SUPPORT_ONLY] = True
+    return scoped
 
 
 def _app_migration_dirs() -> list[tuple[str, Path]]:

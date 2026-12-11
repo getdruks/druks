@@ -22,7 +22,6 @@ from .accounts.models import Account
 from .apps.loader import load_installed_apps
 from .chat.bridge import Bridge
 from .chat.channels.base import Channel
-from .core.services import Github
 from .database import create_async_engine_from_url, create_engine_from_url, session_scope
 from .harnesses.providers import get_providers
 from .harnesses.registry import get_harnesses
@@ -30,6 +29,7 @@ from .registry import (
     _ROLES,
     autodiscover,
     iter_apps,
+    iter_instructions,
     iter_workflows,
     service_registry,
     webhook_registry,
@@ -41,7 +41,9 @@ from .secrets.datastructures import Audience
 from .secrets.enums import SecretKind
 from .secrets.models import VaultSecret
 from .services import Service, ServiceNotConnectedError
+from .services.github import Github
 from .settings import Settings, configure_settings, load_settings
+from .skills.models import Skill
 from .user_settings.reads import list_live_choices
 from .webhooks.base import Webhook
 from .workflows import Workflow, _Task
@@ -573,6 +575,24 @@ async def check_apps(settings: Settings) -> list[CheckResult]:
         return results
 
 
+async def check_skills(settings: Settings) -> CheckResult:
+    """Each instruction that lists a skill that no admin added."""
+    async with _check_engine(settings) as engine, session_scope(engine) as session:
+        added = await Skill.installed_names(session)
+    absent = []
+    for instruction in iter_instructions():
+        if missing := sorted(set(instruction.skills or ()) - added):
+            absent.append(f"{instruction.id} ({', '.join(missing)})")
+    if absent:
+        return CheckResult(
+            name="skills",
+            ok=False,
+            pending=True,
+            detail=f"not added: {'; '.join(absent)}. Add them in Settings → Skills.",
+        )
+    return CheckResult(name="skills", ok=True, detail="each listed skill is added")
+
+
 async def _run_app_check(app_name: str, check) -> CheckResult:
     """A check that raises, or returns no ``CheckResult``, becomes a failing
     result."""
@@ -605,6 +625,7 @@ CHECKS = (
     check_drukbox,
     check_capability_modules,
     check_apps,
+    check_skills,
     check_declared_sandboxes,
 )
 

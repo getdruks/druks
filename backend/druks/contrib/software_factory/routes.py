@@ -41,13 +41,10 @@ from druks.contrib.software_factory.schemas import (
     WorkItemsHistoryResponse,
 )
 from druks.contrib.software_factory.workflows import Build, Profile, PullRequestReview
-from druks.core.apis.exceptions import (
-    GitHubAppNotInstalledError,
-    UnknownTicketError,
-)
-from druks.core.services import Github
 from druks.db import db_session
-from druks.services.exceptions import ServiceNotConnectedError
+from druks.services.exceptions import ServiceNotConnectedError, UnknownTicketError
+from druks.services.github import Github
+from druks.services.github.exceptions import GitHubAppNotInstalledError
 from druks.settings import get_settings
 
 logger = logging.getLogger(__name__)

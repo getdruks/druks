@@ -19,10 +19,12 @@ from druks.contrib.software_factory.ticketing.enums import TicketStatus
 from druks.contrib.software_factory.ticketing.github import GitHub
 from druks.contrib.software_factory.ticketing.jira import Jira
 from druks.contrib.software_factory.ticketing.linear import Linear
-from druks.core import services
 from druks.doctor import CheckResult
 from druks.exceptions import NoMachineFitsError
 from druks.services import OauthRefreshError, ServiceNotConnectedError
+from druks.services.github import Github
+from druks.services.jira import Jira as JiraService
+from druks.services.linear import Linear as LinearService
 from druks.workflows import Instruction
 
 from .models import ProjectRepo
@@ -40,10 +42,10 @@ async def check_tracker_identity() -> CheckResult:
     if settings.tracker == "druks":
         return CheckResult(name="tracker", ok=True, detail="this appliance")
     service = {
-        "linear": services.Linear,
-        "jira": services.Jira,
+        "linear": LinearService,
+        "jira": JiraService,
         # The GitHub tracker acts as the operator App. It needs no credential of its own.
-        "github": services.Github,
+        "github": Github,
     }[settings.tracker]
     if await service.is_connected():
         return CheckResult(name="tracker", ok=True, detail=f"{settings.tracker} connected")
@@ -104,7 +106,7 @@ class SoftwareFactory(App):
         "gates on you before shipping. Reviews a pull request when asked."
     )
     # The factory comments on a ticket and moves it as the person who signed in to Linear.
-    linear = services.Linear.with_scopes("read", "write")
+    linear = LinearService.with_scopes("read", "write")
 
     class Settings(AppSettings):
         tracker: Literal["none", "linear", "jira", "druks", "github"] = Field(
@@ -190,17 +192,17 @@ class SoftwareFactory(App):
         }
         try:
             if settings.tracker == "linear":
-                client = await services.Linear.get_client()
+                client = await LinearService.get_client()
                 return Linear(client=client, status_names=status_names)
             if settings.tracker == "jira":
-                row = await services.Jira.get()
+                row = await JiraService.get()
                 return Jira(
                     base_url=row.identity["base_url"],
                     email=row.identity["email"],
                     api_key=row.secrets["api_key"],
                     status_names=status_names,
                 )
-            if settings.tracker == "github" and await services.Github.is_connected():
+            if settings.tracker == "github" and await Github.is_connected():
                 return GitHub(status_names=status_names)
         except ServiceNotConnectedError:
             return

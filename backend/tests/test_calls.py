@@ -20,10 +20,10 @@ from druks.chat.channels.calls.channel import CallsChannel
 from druks.chat.constants import PARKED_FOR_REVIEW_MESSAGE
 from druks.chat.enums import MessageState
 from druks.chat.models import Conversation
-from druks.core.apis.twilio import TwilioClient
-from druks.core.services import Twilio
 from druks.notifications.services import validate_in_app_answer
 from druks.secrets.models import VaultSecret
+from druks.services.twilio import Twilio
+from druks.services.twilio.client import TwilioClient
 from druks.teams.models import Team
 from druks.testing import seed_run
 from druks_field_notes.workflows import Summarize
@@ -55,7 +55,7 @@ def twilio(monkeypatch):
     for module in (
         "druks.chat.channels.calls.routes",
         "druks.chat.channels.calls.webhooks",
-        "druks.core.webhooks.twilio",
+        "druks.services.twilio.webhooks",
         "druks.mcp.inbound",
     ):
         monkeypatch.setattr(f"{module}.get_settings", lambda: settings)

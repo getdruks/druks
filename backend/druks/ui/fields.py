@@ -1,6 +1,6 @@
 from typing import Annotated, Literal
 
-from pydantic import Discriminator
+from pydantic import AwareDatetime, Discriminator
 
 from druks.schemas import Schema
 
@@ -41,6 +41,9 @@ class TextAreaField(PageField):
     rows: int = 4
     # The value is markdown source. The shell renders it as formatted text.
     is_markdown: bool = False
+    # Each line is one value. The shell sends the lines as a list, trimmed, with no
+    # blank line, and shows a ``value`` with one value on each line.
+    is_list: bool = False
 
 
 class NumberField(PageField):
@@ -49,6 +52,15 @@ class NumberField(PageField):
     minimum: float | None = None
     maximum: float | None = None
     step: float | None = None
+
+
+class DateTimeField(PageField):
+    """A date and a time. The operator picks them in their own time zone, and the
+    shell sends the time in UTC as ISO text. A ``value`` holds its offset, because
+    the browser would read a time with none in its own zone."""
+
+    field: Literal["date_time"] = "date_time"
+    value: AwareDatetime | None = None
 
 
 class SelectField(PageField):
@@ -103,10 +115,11 @@ class SecretField(PageField):
     field: Literal["secret"] = "secret"
 
 
-Field = Annotated[
+Cell = Annotated[
     TextField
     | TextAreaField
     | NumberField
+    | DateTimeField
     | SelectField
     | MultiSelectField
     | RadioField
@@ -116,3 +129,20 @@ Field = Annotated[
     | SecretField,
     Discriminator("field"),
 ]
+
+
+class RowsField(PageField):
+    """A table of rows that the operator fills, one column for each of ``fields``. The
+    shell sends a list of objects, each with the values of one row under the names of
+    its fields, and sends an empty cell as null. With ``is_many`` false the field
+    holds at most one row, and the shell sends that row as an object, or null when
+    there is none. A row holds no rows, so a column is never a ``RowsField``."""
+
+    field: Literal["rows"] = "rows"
+    fields: list[Cell]
+    value: list[dict] = []
+    max_rows: int | None = None
+    is_many: bool = True
+
+
+Field = Annotated[Cell | RowsField, Discriminator("field")]

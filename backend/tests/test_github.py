@@ -5,17 +5,17 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock, call
 
-import druks.core.apis.github as github_api
+import druks.services.github.client as github_api
 import pytest
 from conftest import connect_service
-from druks.core.apis.exceptions import (
+from druks.services import Connection, ServiceNotConnectedError
+from druks.services.github import Github
+from druks.services.github.client import GitHubAppClient, GitHubClient
+from druks.services.github.exceptions import (
     GitHubAppNotActiveError,
     GitHubAppNotInstalledError,
     GitHubRebaseError,
 )
-from druks.core.apis.github import GitHubAppClient, GitHubClient
-from druks.core.services import Github
-from druks.services import Connection, ServiceNotConnectedError
 from githubkit.exception import GraphQLFailed, RequestFailed, RequestTimeout
 from githubkit.retry import RETRY_SERVER_ERROR
 
@@ -565,7 +565,8 @@ async def test_github_prepares_a_box_with_the_bot_and_the_github_user(
         AsyncMock(return_value=("app[bot]", "1+app[bot]@users.noreply.github.com")),
     )
     sign_in = SimpleNamespace(
-        identity={"authority": "https://github.com", "subject": "42", "login": "octocat"}
+        id="sign-in-1",
+        identity={"authority": "https://github.com", "subject": "42", "login": "octocat"},
     )
 
     await Github.prepare_sandbox(
@@ -606,7 +607,7 @@ async def test_a_failed_bot_lookup_leaves_the_box_without_an_author(
 ):
     monkeypatch.setattr(Github, "get_bot_git_author", AsyncMock(side_effect=error))
     host = SimpleNamespace(id="sandbox-1", exec=AsyncMock())
-    sign_in = SimpleNamespace(identity={"subject": "42", "login": "octocat"})
+    sign_in = SimpleNamespace(id="sign-in-1", identity={"subject": "42", "login": "octocat"})
 
     await Github.prepare_sandbox(host, Connection(Github, sign_in))  # type: ignore[arg-type]
 

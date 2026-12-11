@@ -68,6 +68,11 @@ describe('API error messages', () => {
     expect(subjectApi.base('notes', 'file', id)).toBe('/api/notes/file/a%2520b%2Fc%3F%23%C3%A9')
     expect(subjectApi.stream('notes', 'file', id)).toBe('/api/notes/file/a%2520b%2Fc%3F%23%C3%A9/stream')
   })
+
+  it('reads the transcript of every call at one address', () => {
+    expect(subjectApi.transcriptBase('call-1')).toBe('/api/transcripts/call-1')
+    expect(subjectApi.transcriptFile('call-1', 'a b.md')).toBe('/api/transcripts/call-1/files/a%20b.md')
+  })
   it('surfaces the backend detail as the error message', async () => {
     failWith(409, 'Conflict', JSON.stringify({ error: 'HTTP_409', detail: 'Set DRUKS_ENDPOINT.' }))
     await expect(postJSON('/api/x', {})).rejects.toThrow('Set DRUKS_ENDPOINT.')
