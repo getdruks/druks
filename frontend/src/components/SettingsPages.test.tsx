@@ -12,6 +12,7 @@ import type {
   AppSettingChoices,
   PersonalSettings,
   AppsSettingsResponse,
+  SandboxTemplate,
   UpdateAppsSettingsRequest,
 } from '../api/types'
 
@@ -443,6 +444,9 @@ function stubFetch(
       }
       if (path === '/api/settings') {
         return new Response(JSON.stringify(savedSettings), { status: 200 })
+      }
+      if (path === '/api/settings/templates') {
+        return new Response('[]', { status: 200 })
       }
       if (path === '/api/notifications/channels') {
         return new Response(JSON.stringify([{ id: 'C1', name: 'alerts' }]), { status: 200 })
@@ -1766,6 +1770,59 @@ describe.each([
     expect([machine.value, machine.disabled]).toEqual(['standard', true])
     expect((screen.getByLabelText(other) as HTMLSelectElement).disabled).toBe(false)
     expect(screen.getAllByText('Managed by configuration')).toHaveLength(1)
+  })
+})
+
+describe('box templates', () => {
+  const toolchain: SandboxTemplate = {
+    box: 'agent', label: 'druks.workflows:toolchain', provider: 'exe', status: 'failed', error: 'apt-get exited 100',
+  }
+  const notes: SandboxTemplate = {
+    box: 'agent', label: 'notes:sandboxes/setup.sh', provider: 'exe', status: 'available', error: '',
+  }
+  const chat: SandboxTemplate = {
+    box: 'chat', label: 'druks.chat.bridge:sandboxes/chat.sh', provider: 'exe', status: 'missing', error: '',
+  }
+
+  it('shows the state of each template under its box', async () => {
+    stubFetch(false)
+    vi.spyOn(api, 'sandboxTemplates').mockResolvedValue([toolchain, notes, chat])
+    renderSettings('/settings/instructions')
+    const agent = (await screen.findByLabelText('Agent box machine')).closest('[data-setting]') as HTMLElement
+    const chatBox = screen.getByLabelText('Chat box machine').closest('[data-setting]') as HTMLElement
+    expect(await within(agent).findByText(': failed to build on exe: apt-get exited 100')).toBeTruthy()
+    expect(within(agent).getByText(': available on exe.')).toBeTruthy()
+    expect(within(chatBox).getByText(': not built yet on exe.')).toBeTruthy()
+    expect(screen.getAllByRole('button', { name: /^Build / }).map((button) => button.getAttribute('aria-label'))).toEqual([
+      'Build druks.workflows:toolchain',
+      'Build druks.chat.bridge:sandboxes/chat.sh',
+    ])
+  })
+
+  it('says when it cannot read the template state', async () => {
+    stubFetch(false)
+    vi.spyOn(api, 'sandboxTemplates').mockRejectedValue(new Error('Drukbox did not answer.'))
+    renderSettings('/settings/instructions')
+    expect(await screen.findAllByText('Could not read the template state. Drukbox did not answer.')).toHaveLength(1)
+  })
+
+  it('builds a failed template again and polls it until it is built', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    onTestFinished(() => {
+      vi.useRealTimers()
+    })
+    stubFetch(false)
+    const read = vi.spyOn(api, 'sandboxTemplates').mockResolvedValue([toolchain, notes])
+    const build = vi.spyOn(api, 'buildSandboxTemplate').mockResolvedValue({ ...toolchain, status: 'building', error: '' })
+    renderSettings('/settings/instructions')
+    fireEvent.click(await screen.findByRole('button', { name: 'Build druks.workflows:toolchain' }))
+    expect(await screen.findByText(': building on exe.')).toBeTruthy()
+    expect(build).toHaveBeenCalledWith('druks.workflows:toolchain')
+    expect(screen.queryByRole('button', { name: /^Build / })).toBeNull()
+
+    read.mockResolvedValue([{ ...toolchain, status: 'available', error: '' }, notes])
+    await act(() => vi.advanceTimersByTimeAsync(5_000))
+    expect(await screen.findAllByText(': available on exe.')).toHaveLength(2)
   })
 })
 

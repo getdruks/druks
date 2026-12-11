@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
 
-from druks.settings import get_settings
+from druks.settings import Machine, get_settings
 
 from .exceptions import SetupScriptError
 
@@ -108,23 +108,33 @@ class Sandbox:
             return ""
         return sandbox.image
 
-    async def build(self, *, label: str, box: str) -> "SandboxTemplate":
-        """The available template of this sandbox on the provider of the box's machine,
-        such as ``<app>.rig``. The same script builds once on each provider, because
-        Drukbox keys a template by its script and its provider. A build that fails raises
-        ``TemplateUnavailable``. Raises ``NoMachineFitsError`` when no machine fits the
-        sandbox's size."""
-        # The templates module imports this one.
-        from .templates import build_template  # noqa: PLC0415
-
-        machine = get_settings().sandbox.get_machine(
+    def get_machine(self, box: str, *, choice: str = "") -> Machine:
+        """The machine of the box that runs this sandbox, such as ``agent`` or ``<app>.rig``.
+        ``choice`` is the operator's pick for the box. The sandbox's own ``machine`` wins
+        over it. Raises ``NoMachineFitsError`` when no machine fits the sandbox's size."""
+        return get_settings().sandbox.get_machine(
             box,
             provider=self.provider,
             cpu=self.cpu,
             memory_gb=self.memory_gb,
-            choice=self.machine,
+            choice=self.machine or choice,
         )
-        return await build_template(self, label=label, provider=machine.provider)
+
+    async def build(
+        self, *, label: str, box: str, choice: str = "", until_built: bool = True
+    ) -> "SandboxTemplate":
+        """The template of this sandbox on the provider of the box's machine, such as
+        ``<app>.rig``. The same script builds once on each provider, because Drukbox keys a
+        template by its script and its provider. With ``until_built``, a build that fails
+        raises ``TemplateUnavailable``. Without it, the template comes back as the build
+        starts. Raises ``NoMachineFitsError`` when no machine fits the sandbox's size."""
+        # The templates module imports this one.
+        from .templates import build_template  # noqa: PLC0415
+
+        machine = self.get_machine(box, choice=choice)
+        return await build_template(
+            self, label=label, provider=machine.provider, until_built=until_built
+        )
 
 
 @dataclass(frozen=True)

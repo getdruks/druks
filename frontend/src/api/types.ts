@@ -944,6 +944,17 @@ export interface InstallationSettings {
   machines: { value: string; label: string }[]
 }
 
+// The template of a sandbox on the provider of its box's machine.
+export interface SandboxTemplate {
+  box: 'agent' | 'chat'
+  // The sandbox's module:setup.
+  label: string
+  provider: string
+  status: 'available' | 'building' | 'failed' | 'missing'
+  // Why the last build failed.
+  error: string
+}
+
 export interface UpdatePersonalSettingsRequest {
   timezone?: string
   theme?: PersonalSettings['theme']

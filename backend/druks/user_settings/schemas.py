@@ -76,6 +76,19 @@ class SettingsResponse(Schema):
         )
 
 
+class SandboxTemplateResponse(Schema):
+    """The template of a sandbox on the provider of its box's machine. Drukbox has none in
+    ``missing``."""
+
+    box: Literal["agent", "chat"]
+    # The sandbox's ``module:setup``.
+    label: str
+    provider: str
+    status: Literal["available", "building", "failed", "missing"]
+    # Why the last build failed.
+    error: str = ""
+
+
 class UpdatePersonalSettingsRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

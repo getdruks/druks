@@ -1386,6 +1386,15 @@ server of its own, such as Hetzner, a build takes minutes. To build before the
 first box starts, run `druks sandboxes build --provider <name>` after you add a
 provider.
 
+Settings → Instructions shows, below each box machine, the template of each
+sandbox that runs on that box, on the provider of the box's machine. The agent
+box lists the template of the agent toolchain alone, `druks.workflows:toolchain`,
+and the template of each workflow that declares its own sandbox. Chat's box
+lists Chat's template. Each template is available, building, failed with the
+build error, or not built yet. An admin starts a build of a failed or missing
+template there with **Build template**. Drukbox builds a failed template again.
+The page shows the state until the build ends.
+
 With no machines declared, Druks sends no provider, and Drukbox uses its default
 provider. A rig then gets its own `size`. Druks also does not check which
 provider built a template.
