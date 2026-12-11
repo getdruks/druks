@@ -8,3 +8,6 @@ OAUTH_CONNECT_STATE_TTL_SECONDS = 600
 # trip, then fail loudly.
 OAUTH_MINT_WAIT_INTERVAL_SECONDS = 0.2
 OAUTH_MINT_WAIT_ATTEMPTS = 150
+
+# A Disconnect waits this long for the provider to revoke the grant, then completes.
+OAUTH_REVOKE_TIMEOUT_SECONDS = 5.0

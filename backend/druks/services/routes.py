@@ -6,10 +6,12 @@ from druks.accounts.context import current_account_id
 from druks.accounts.dependencies import current_admin_account, current_session_account
 from druks.api.dependencies import SessionDep
 from druks.core.templates import render_page
+from druks.mcp import oauth as mcp_oauth
 from druks.registry import service_registry
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
+from druks.services.base import Connection
 from druks.services.exceptions import (
     OauthExchangeError,
     OauthPageError,
@@ -295,4 +297,10 @@ async def disconnect_connection(session: SessionDep, connection_id: str) -> None
         raise HTTPException(status_code=404, detail=f"No connection {connection_id!r}.")
     # Revoking is idempotent: a second delete finds the connection revoked.
     if row.is_live:
-        await OauthClient(provider=row.audience_name).disconnect(row, reason="user")
+        if row.audience.startswith("mcp:"):
+            await mcp_oauth.disconnect(session, row.audience_name, row.account_id)
+        elif service := service_registry.get(row.audience_name):
+            await Connection(service, row).disconnect()
+        else:
+            # A service that is off has no client to revoke the grant through.
+            await OauthClient(provider=row.audience_name).disconnect(row, reason="user")

@@ -3,6 +3,7 @@ import base64
 import functools
 import hashlib
 import json
+import logging
 import secrets
 from collections.abc import Callable
 from contextlib import AsyncExitStack
@@ -26,8 +27,11 @@ from .constants import (
     OAUTH_CONNECT_STATE_TTL_SECONDS,
     OAUTH_MINT_WAIT_ATTEMPTS,
     OAUTH_MINT_WAIT_INTERVAL_SECONDS,
+    OAUTH_REVOKE_TIMEOUT_SECONDS,
 )
 from .exceptions import OauthExchangeError, OauthRefreshError
+
+logger = logging.getLogger(__name__)
 
 
 def _http() -> httpx.AsyncClient:
@@ -98,6 +102,9 @@ class OauthClient:
     ``supports_narrow_tokens`` False says that the provider puts each scope of the
     grant into each token, as Microsoft does.
 
+    ``revocation_endpoint`` is where ``disconnect`` revokes the grant at the
+    provider (RFC 7009). Without it, ``disconnect`` ends the grant only in Druks.
+
     ``token_headers`` go on every token request, ``state_prefix`` begins every
     state, and ``redirect_uri`` fixes the callback; empty, the caller chooses it.
     """
@@ -108,6 +115,7 @@ class OauthClient:
         provider: str,
         authorization_endpoint: str = "",
         token_endpoint: str = "",
+        revocation_endpoint: str = "",
         client_id: str = "",
         client_secret: str = "",
         basic_auth: bool = False,
@@ -124,6 +132,7 @@ class OauthClient:
         self.provider = provider
         self.authorization_endpoint = authorization_endpoint
         self.token_endpoint = token_endpoint
+        self.revocation_endpoint = revocation_endpoint
         self.client_id = client_id
         self.client_secret = client_secret
         self.basic_auth = basic_auth
@@ -266,6 +275,23 @@ class OauthClient:
     async def _refresh(
         self, session: AsyncSession, connection: VaultSecret, requested: tuple[str, ...]
     ) -> tuple[str, datetime | None]:
+        """The exchange of the refresh token, run to its end even when the caller is
+        cancelled. A provider that rotates refresh tokens ends the old one when it
+        answers. So a cancelled caller waits until the new one is stored, and only then
+        raises the cancel and releases the refresh locks. The next refresher then
+        presents the new token."""
+        exchange = asyncio.ensure_future(
+            self._exchange_refresh_token(session, connection, requested)
+        )
+        try:
+            return await asyncio.shield(exchange)
+        except asyncio.CancelledError:
+            await asyncio.wait([exchange])
+            raise
+
+    async def _exchange_refresh_token(
+        self, session: AsyncSession, connection: VaultSecret, requested: tuple[str, ...]
+    ) -> tuple[str, datetime | None]:
         """A fresh access token from the grant, and its expiry. A grant without a
         refresh token is one access token that never expires."""
         grant = await connection.get_grant()
@@ -300,11 +326,14 @@ class OauthClient:
                 raise OauthRefreshError(self.provider, "the token endpoint returned malformed JSON")
             tokens = {}
         elif self.is_grant_revoked(response):
-            # Presenting the grant again can never succeed. The revoke commits on
-            # its own: the caller's step session rolls back when this error propagates.
+            # Presenting the grant again can never succeed, so the provider has
+            # nothing left to revoke. The revoke commits on its own: the caller's
+            # step session rolls back when this error propagates.
             async with get_session(session.bind) as own:
                 revoked = await own.get(VaultSecret, connection.id)
-                await self.disconnect(revoked, reason="invalid_grant")
+                await OauthClient(provider=self.provider).disconnect(
+                    revoked, reason="invalid_grant"
+                )
                 await own.commit()
             raise OauthRefreshError(
                 self.provider,
@@ -339,7 +368,11 @@ class OauthClient:
 
     async def disconnect(self, connection: VaultSecret, *, reason: str) -> None:
         """Revoke the grant and the access tokens kept for it, and publish
-        ``oauth.disconnected``."""
+        ``oauth.disconnected``. With a ``revocation_endpoint``, also revoke the refresh
+        token at the provider. A failed or slow call logs a warning and the
+        Disconnect completes: the grant has already ended in Druks."""
+        # A row that is already revoked holds no secrets, so a repeat call revokes nothing.
+        refresh_token = connection.secrets.get("refresh_token", "")
         await connection.revoke(reason)
         await self.evict_access_token(connection.session, connection.id)
         await publish(
@@ -348,6 +381,30 @@ class OauthClient:
             connection_id=connection.id,
             account_id=connection.account_id,
         )
+        if self.revocation_endpoint and refresh_token:
+            data = {"token": refresh_token, "token_type_hint": "refresh_token"}
+            try:
+                async with asyncio.timeout(OAUTH_REVOKE_TIMEOUT_SECONDS), _http() as http:
+                    response = await _post_token(
+                        http,
+                        self.revocation_endpoint,
+                        data,
+                        client_id=self.client_id,
+                        client_secret=self.client_secret,
+                        basic_auth=self.basic_auth,
+                        headers=self.token_headers,
+                    )
+            except (httpx.HTTPError, httpx.InvalidURL, TimeoutError) as error:
+                logger.warning(
+                    "%s: the provider did not revoke the grant: %r", self.provider, error
+                )
+            else:
+                if not response.is_success:
+                    logger.warning(
+                        "%s: the provider did not revoke the grant: HTTP %d",
+                        self.provider,
+                        response.status_code,
+                    )
 
 
 async def complete_connect(

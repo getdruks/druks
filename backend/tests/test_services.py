@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import html
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from urllib.parse import parse_qsl, urlparse
@@ -1233,6 +1234,51 @@ async def test_connections_list_and_revoke(tmp_path, acme, druks_db, oauth_event
         (
             "oauth.disconnected",
             {"provider": "acme", "connection_id": row.id, "account_id": me.id},
+        )
+    ]
+
+
+async def test_a_person_disconnect_revokes_the_grant_at_the_provider(
+    tmp_path, acme, druks_db, monkeypatch
+):
+    revocations = []
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        revocations.append((str(request.url), dict(parse_qsl(request.content.decode()))))
+        return httpx.Response(200)
+
+    monkeypatch.setattr(
+        "druks.services.oauth._http",
+        lambda: httpx.AsyncClient(transport=httpx.MockTransport(provider)),
+    )
+    monkeypatch.setattr(
+        acme.Authentication,
+        "sign_in",
+        replace(acme.Authentication.sign_in, revocation_endpoint="https://acme.test/revoke"),
+    )
+    await connect_service(
+        "acme", identity={"client_id": "id-1"}, secrets={"client_secret": "sec-1"}
+    )
+    me = await Account.get_or_create(druks_db, "op@example.com")
+    with TestClient(configure_app_for_test(settings=make_settings(tmp_path))) as client:
+        row = await VaultSecret.connect(
+            db_session(),
+            Audience.service("acme"),
+            account_id=me.id,
+            refresh_token="rt-1",
+            scopes=[],
+        )
+        assert client.delete(f"/api/oauth/connections/{row.id}").status_code == 204
+
+    assert revocations == [
+        (
+            "https://acme.test/revoke",
+            {
+                "token": "rt-1",
+                "token_type_hint": "refresh_token",
+                "client_id": "id-1",
+                "client_secret": "sec-1",
+            },
         )
     ]
 
