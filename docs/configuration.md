@@ -1549,7 +1549,8 @@ Druks keeps the pick. It applies again if the machine comes back.
 The box of an agent and the box of Chat take no size, so they skip the fourth
 rule. Druks does not start when a pin names a box that the installation does
 not have, or a machine that `[sandbox.machines]` does not declare. The error
-lists the boxes. When no machine fits the `size` of a rig, the rig tool refuses
+lists the boxes. A pin of the rig of an app that the installation does not have
+is the one exception: Druks logs a warning and ignores it. When no machine fits the `size` of a rig, the rig tool refuses
 the agent's request for the rig with an error that names the size and the
 machines. The agent call goes on without the rig, and `druks doctor` names the
 repository. Drukbox refuses a size that the provider cannot honor, such as `cpu` on Hetzner,
