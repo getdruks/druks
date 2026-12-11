@@ -1,3 +1,5 @@
+# Every rule but R27: a pull request body can say anything.
+rules: [R14, R28, rule-3, rule-2, rule-1, R21, R23, R5, R13, R11, R25, R16, R39]
 exclude: [uv.lock, frontend/package-lock.json, backend/druks/migrations/versions/**]
 
 R21:
