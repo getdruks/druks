@@ -62,6 +62,9 @@ class Client(Way):
     # An endpoint can name a field of the card in braces, filled from the stored card.
     authorization_endpoint: str
     token_endpoint: str
+    # Where a Disconnect revokes the grant at the provider (RFC 7009); empty, the
+    # grant ends only in Druks.
+    revocation_endpoint: str = ""
     # HTTP Basic on the token endpoint; False sends the secret in the body.
     basic_auth: bool = False
     # The provider's consent-query quirks — Google grants a refresh token

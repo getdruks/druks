@@ -60,6 +60,7 @@ class FakeAuthServer:
             "scope": "read",
         }
         self.token_requests: list[dict] = []
+        self.revoke_requests: list[dict] = []
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -83,6 +84,7 @@ class FakeAuthServer:
                 "issuer": self.issuer,
                 "authorization_endpoint": f"{_AUTH_BASE}/authorize",
                 "token_endpoint": f"{_AUTH_BASE}/token",
+                "revocation_endpoint": f"{_AUTH_BASE}/revoke",
                 "userinfo_endpoint": self.userinfo_endpoint,
                 "code_challenge_methods_supported": self.code_challenge_methods,
             }
@@ -98,6 +100,9 @@ class FakeAuthServer:
             if self.token_malformed:
                 return httpx.Response(200, content=b"not json")
             return httpx.Response(self.token_status, json=self.token_response)
+        if path == "/revoke":
+            self.revoke_requests.append(dict(parse_qsl(request.content.decode())))
+            return httpx.Response(200)
         return httpx.Response(404)
 
 
@@ -534,6 +539,25 @@ async def test_reconnect_after_disconnect_creates_a_new_grant(auth_server, druks
     assert grant.id != revoked.id
     assert grant.secrets["refresh_token"] == "rt-1"
     assert revoked.revoked_at
+
+
+async def test_disconnect_revokes_the_grant_at_the_discovered_endpoint(auth_server, druks_db):
+    url = await oauth.begin_connect(
+        _NAME,
+        _SERVER_URL,
+        _ENDPOINT,
+        account_id=None,
+        identity_mode=IdentityMode.SHARED,
+    )
+    state = dict(parse_qsl(urlparse(url).query))["state"]
+    await oauth.complete_connect(druks_db, state=state, code="code-1")
+
+    await oauth.disconnect(druks_db, _NAME, None)
+
+    # The registered client is public: its id travels in the form, with no secret.
+    assert auth_server.revoke_requests == [
+        {"token": "rt-1", "token_type_hint": "refresh_token", "client_id": "client-123"}
+    ]
 
 
 async def test_two_shared_connects_converge_on_one_grant(auth_server, druks_db):
@@ -1134,6 +1158,37 @@ async def test_per_user_disconnect_preserves_other_accounts_grant_and_token(tmp_
     assert (await McpServer.get_for_name(druks_db, _NAME)).is_enabled is True
     assert not await _kept(disconnected_token)
     assert (await _kept(connected_token))[0] == "connected-token"
+
+
+async def test_the_sign_ins_route_disconnects_a_grant_through_its_mcp_server(
+    tmp_path, auth_server, druks_db
+):
+    account = await Account.get_or_create(druks_db, "person@example.com")
+    url = await oauth.begin_connect(
+        _NAME,
+        _SERVER_URL,
+        _ENDPOINT,
+        account_id=account.id,
+        identity_mode=IdentityMode.PER_USER,
+    )
+    state = dict(parse_qsl(urlparse(url).query))["state"]
+    await oauth.complete_connect(druks_db, state=state, code="code-1")
+    grant = await oauth.get_connection(druks_db, _NAME, account.id)
+    kept = await _audience(account.id)
+    await _keep(kept, "at-kept")
+    # The connect flow's Redis client is bound to this test's loop; close it so the
+    # route dials its own.
+    await close_client()
+    settings = make_settings(tmp_path, identity={"mode": "header", "header": "X-Test-User"})
+
+    with TestClient(configure_app_for_test(settings=settings, authenticated=False)) as client:
+        response = client.delete(
+            f"/api/oauth/connections/{grant.id}", headers={"X-Test-User": account.username}
+        )
+        assert response.status_code == 204
+
+    assert [request["token"] for request in auth_server.revoke_requests] == ["rt-1"]
+    assert not await _kept(kept)
 
 
 async def test_per_user_last_disconnect_disables_and_reopens_the_mode(tmp_path, druks_db):

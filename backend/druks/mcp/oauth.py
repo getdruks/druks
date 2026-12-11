@@ -294,6 +294,7 @@ async def begin_connect(
                 "account_id": account_id,
                 "identity_mode": identity_mode,
                 "userinfo_endpoint": _same_origin_userinfo(identity_provider),
+                "revocation_endpoint": authorization_server.get("revocation_endpoint", ""),
                 "issuer": identity_provider["issuer"],
                 "nonce": nonce,
             },
@@ -435,6 +436,7 @@ async def complete_connect(session: AsyncSession, *, state: str, code: str) -> s
     # through it, so the client rides in the grant's secrets.
     client = {
         "token_endpoint": pending["token_endpoint"],
+        "revocation_endpoint": pending["revocation_endpoint"],
         "client_id": pending["client_id"],
         "client_secret": pending["client_secret"],
     }
@@ -477,7 +479,13 @@ async def disconnect(
     # The grant's secrets carry its client, so one revoke ends both.
     connection = await get_connection(session, name, account_id)
     if connection:
-        await OauthClient(provider=Audience.mcp(name)).disconnect(connection, reason=reason)
+        # A grant without a revocation endpoint ends only in Druks.
+        await OauthClient(
+            provider=Audience.mcp(name),
+            revocation_endpoint=connection.secrets.get("revocation_endpoint", ""),
+            client_id=connection.secrets.get("client_id", ""),
+            client_secret=connection.secrets.get("client_secret", ""),
+        ).disconnect(connection, reason=reason)
 
 
 async def get_access_token(

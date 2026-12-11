@@ -119,8 +119,15 @@ class Connection(Subject):
         )
         return token
 
-    async def disconnect(self) -> None:
-        await OauthClient(provider=self.service.slug).disconnect(self.row, reason="user")
+    async def disconnect(self, *, reason: str = "user") -> None:
+        """End the sign-in. When the service's client declares a revocation endpoint,
+        the provider also revokes the grant. A service without its card has no client
+        to revoke through, so the grant then ends only in Druks."""
+        try:
+            client = await self.service.get_oauth_client()
+        except ServiceNotConnectedError:
+            client = OauthClient(provider=self.service.slug)
+        await client.disconnect(self.row, reason=reason)
 
 
 @dataclass(frozen=True)
@@ -583,6 +590,7 @@ class Service:
             provider=cls.slug,
             authorization_endpoint=authorization_endpoint,
             token_endpoint=client.token_endpoint.format(**connected.identity),
+            revocation_endpoint=client.revocation_endpoint.format(**connected.identity),
             client_id=connected.identity["client_id"],
             client_secret=connected.secrets["client_secret"],
             basic_auth=client.basic_auth,
@@ -729,9 +737,8 @@ class Service:
         """Revoke the card, every account's sign-in, and the login its MCP servers derived.
         The provider keeps its application."""
         audience = Audience.service(cls.slug)
-        client = OauthClient(provider=cls.slug)
         for connection in await VaultSecret.list_connections(session, audience):
-            await client.disconnect(connection, reason="service_disconnected")
+            await Connection(cls, connection).disconnect(reason="service_disconnected")
         if row := await VaultSecret.lookup(session, cls.secret_kind, audience):
             await row.revoke("user")
         await McpServer.remove_login(session, cls.mcp_host)

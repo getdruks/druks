@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -17,6 +18,7 @@ from druks.services.oauth import complete_connect
 _PROVIDER = "acme"
 _AUTHORIZATION_ENDPOINT = "https://auth.acme.test/authorize"
 _TOKEN_ENDPOINT = "https://auth.acme.test/token"
+_REVOCATION_ENDPOINT = "https://auth.acme.test/revoke"
 _REDIRECT_URI = "https://druks.example/api/oauth/callback"
 
 
@@ -25,10 +27,12 @@ class FakeTokenEndpoint:
         self.status = 200
         self.response = {"access_token": "at-1", "refresh_token": "rt-1", "expires_in": 3600}
         self.requests: list[dict] = []
+        self.urls: list[str] = []
         self.authorizations: list[str] = []
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(dict(parse_qsl(request.content.decode())))
+        self.urls.append(str(request.url))
         self.authorizations.append(request.headers.get("Authorization", ""))
         return httpx.Response(self.status, json=self.response)
 
@@ -211,7 +215,10 @@ async def test_other_refresh_failures_leave_the_connection_live(
 
 async def test_a_service_reads_its_own_revoked_answer(token_endpoint, monkeypatch):
     token_endpoint.response = {"error": "bad_refresh_token", "error_description": "expired"}
-    client = _client(is_grant_revoked=Github.Authentication.is_grant_revoked)
+    client = _client(
+        is_grant_revoked=Github.Authentication.is_grant_revoked,
+        revocation_endpoint=_REVOCATION_ENDPOINT,
+    )
     published = []
 
     async def record(name, **kwargs):
@@ -225,6 +232,8 @@ async def test_a_service_reads_its_own_revoked_answer(token_endpoint, monkeypatc
 
     assert not await VaultSecret.reload(db_session(), connection.id)
     assert published == ["oauth.disconnected"]
+    # The provider already ended the grant, so Druks asks it to revoke nothing.
+    assert token_endpoint.urls == [_TOKEN_ENDPOINT]
 
 
 async def test_get_refresh_uses_basic_auth(token_endpoint):
@@ -257,6 +266,86 @@ async def test_disconnect_revokes_the_connection_and_its_kept_token(token_endpoi
     await revoked.revoke("client_replaced")
     assert revoked.revoked_at == first_stamp
     assert revoked.revoked_reason == "user"
+
+
+async def test_disconnect_revokes_the_refresh_token_at_the_provider(token_endpoint):
+    connection = await _connection()
+
+    await _client(revocation_endpoint=_REVOCATION_ENDPOINT).disconnect(connection, reason="user")
+
+    assert token_endpoint.urls == [_REVOCATION_ENDPOINT]
+    assert token_endpoint.requests == [
+        {
+            "token": "rt-old",
+            "token_type_hint": "refresh_token",
+            "client_id": "client-123",
+            "client_secret": "secret-123",
+        }
+    ]
+
+
+async def _refuse(request: httpx.Request) -> httpx.Response:
+    return httpx.Response(503)
+
+
+async def _unreachable(request: httpx.Request) -> httpx.Response:
+    raise httpx.ConnectError("connection refused")
+
+
+async def _malformed(request: httpx.Request) -> httpx.Response:
+    raise httpx.InvalidURL("invalid host")
+
+
+async def _hang(request: httpx.Request) -> httpx.Response:
+    await asyncio.sleep(1)
+    return httpx.Response(200)
+
+
+@pytest.mark.parametrize("provider", [_refuse, _unreachable, _malformed, _hang])
+async def test_disconnect_completes_when_the_provider_does_not_revoke(
+    token_endpoint, monkeypatch, caplog, provider
+):
+    monkeypatch.setattr("druks.services.oauth.OAUTH_REVOKE_TIMEOUT_SECONDS", 0.05)
+    token_endpoint.handler = provider
+    connection = await _connection()
+
+    await _client(revocation_endpoint=_REVOCATION_ENDPOINT).disconnect(connection, reason="user")
+
+    assert (await db_session().get(VaultSecret, connection.id)).revoked_at
+    assert "the provider did not revoke the grant" in caplog.text
+
+
+async def test_a_cancel_during_a_refresh_keeps_the_rotated_token(token_endpoint, monkeypatch):
+    token_endpoint.response = {"access_token": "at-2", "refresh_token": "rt-new", "expires_in": 900}
+    held_at_store = []
+    store = VaultSecret.update_refresh_token
+
+    async def store_then_read_the_lock(self: VaultSecret, rotated: str) -> None:
+        await store(self, rotated)
+        held_at_store.append(bool(await get_client().get(_lock_key(self))))
+
+    monkeypatch.setattr(VaultSecret, "update_refresh_token", store_then_read_the_lock)
+    connection = await _connection()
+    caller = asyncio.ensure_future(_client().get_access_token(db_session(), connection=connection))
+    answer = token_endpoint.handler
+
+    async def cancel_the_caller_then_rotate(request: httpx.Request) -> httpx.Response:
+        caller.cancel()
+        return answer(request)
+
+    token_endpoint.handler = cancel_the_caller_then_rotate
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+
+    # The cancelled caller held the refresh lock until the rotated token was stored.
+    assert held_at_store == [True]
+    assert not await get_client().get(_lock_key(connection))
+    # The next refresh presents the rotated token, never the one the provider ended.
+    token_endpoint.handler = answer
+    db_session().expunge_all()
+    connection = await db_session().get(VaultSecret, connection.id)
+    await _client().get_access_token(db_session(), connection=connection)
+    assert [request["refresh_token"] for request in token_endpoint.requests] == ["rt-old", "rt-new"]
 
 
 async def test_a_revoke_landing_mid_refresh_is_not_overwritten(token_endpoint):
