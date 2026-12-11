@@ -218,12 +218,19 @@ async def update_project_repo(
     repo_id: int,
     purpose: str | None = Body(default=None, embed=True),
     rig_machine: str | None = Body(default=None, embed=True, alias="rigMachine"),
+    account: Account = Depends(current_account),
 ) -> ProjectRepoSummary:
     row = await ProjectRepo.get_in_project(project_id=project_id, repo_id=repo_id)
     if not row:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "repo not found")
     # An empty string is a real value for both: it clears the field.
     if rig_machine is not None:
+        # Machines differ in cost, so the choice of one is an admin's.
+        if not account.is_admin:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                "Only an admin can change the machine of a rig. Ask an admin of this installation.",
+            )
         sandbox = get_settings().sandbox
         if pin := sandbox.pins.get(RIG_BOX):
             raise HTTPException(

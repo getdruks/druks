@@ -1339,8 +1339,8 @@ Druks takes the machine of a box from the first rule that applies:
 1. A provider that the box's sandbox names, such as the browser's `docker`. The
    box then runs on that provider, because its template comes from there.
 2. A pin of the box.
-3. The machine that a person picks. An admin picks it for an agent's box or Chat's
-   box. For the rig of a repository, pick it in **Software Factory → Projects**.
+3. The machine that an admin picks. For the rig of a repository, the admin picks
+   it in **Software Factory → Projects**.
 4. For a rig, the first machine in file order that fits the rig's `size`. List
    the cheaper machines first.
 5. The default machine.
@@ -1353,7 +1353,8 @@ box keeps its machine until Druks replaces the box. A pinned box shows its machi
 neither field shows.
 
 **Software Factory → Projects** shows the rig of each repository: its setup
-script, its size, and its machine. **Automatic** leaves the machine to the next
+script, its size, and its machine. Only an admin changes the machine. Another
+person sees it and cannot change it. **Automatic** leaves the machine to the next
 rules. A choice applies to the next rig that Druks creates. A pinned rig shows its
 machine as **Managed by configuration**, and Druks refuses a change. With no
 machines declared, the page shows no machine.
