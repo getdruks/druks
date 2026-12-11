@@ -84,5 +84,8 @@ NOTIFICATION_LOCK = "notifications:{run}:{notification}"
 # What a person reads when an ask names another account as its approver.
 APPROVER_ONLY_MESSAGE = "Only {approver} can answer this run."
 
+# What a person reads when a run with no subject asked another account.
+ACCOUNT_ONLY_MESSAGE = "Only {username} or an admin can answer this run."
+
 # What a person reads when the run works on a row that belongs to another account.
 OWNER_ONLY_MESSAGE = "Only the person who owns {key} can answer this run."

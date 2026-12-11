@@ -568,15 +568,8 @@ class WorkflowPart(Part):
         return self
 
     @model_validator(mode="after")
-    def refuse_an_ask_step_without_a_record(self) -> "WorkflowPart":
+    def refuse_an_actor_step_without_a_record(self) -> "WorkflowPart":
         for step in self.steps:
-            if step.ask and not self.record:
-                raise PydanticCustomError(
-                    "ask_without_record",
-                    "The step '{step}' asks a person, and the workflow has no 'record' "
-                    "to show the question on. Add 'record', or remove 'ask'.",
-                    {"step": step.name},
-                )
             # The run waits for a user who has not allowed the app on a sign-in yet.
             if step.actor and not self.record:
                 raise PydanticCustomError(
@@ -782,17 +775,8 @@ class Workflow(WorkflowPart, Manifest):
 
     @field_validator("steps")
     @classmethod
-    def refuse_an_ask_step(cls, steps: list[WorkflowStep]) -> list[WorkflowStep]:
+    def refuse_an_actor_step(cls, steps: list[WorkflowStep]) -> list[WorkflowStep]:
         for step in steps:
-            if step.ask:
-                raise PydanticCustomError(
-                    "ask_without_record",
-                    "The step '{step}' asks a person, and a Workflow file has no record "
-                    "to show the question on. Remove 'ask'. Give the App file that owns "
-                    "the record a workflow on the record with the 'ask' step, and name "
-                    "this file in a 'uses' step of it.",
-                    {"step": step.name},
-                )
             if step.actor:
                 raise PydanticCustomError(
                     "actor_without_app",

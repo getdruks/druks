@@ -921,7 +921,8 @@ class Installation:
 
     def check_saves(self, record, place, records, listers):
         """Check the ``saves`` of ``record``: each event finds one row by the key, and
-        the row belongs to no person and to no other row."""
+        the row belongs to no person and to no other row. The event of a watcher on a
+        sign-in needs one ``user`` field, which takes the person who signed in."""
         yield from self.check_events(record.saves.on_event, f"{place}.onEvent")
         key = find_key(record)
         if not key:
@@ -939,19 +940,30 @@ class Installation:
                     f"'{key.name}'. The next event with the old key then adds a second "
                     f"row. Remove 'editable' from '{key.name}'.",
                 )
+            users = [field.name for field in record.fields if field.type == "user"]
             for name in record.saves.on_event:
-                if watcher := self.sign_in_events.get(name):
+                watcher = self.sign_in_events.get(name)
+                if watcher and not users:
                     yield (
                         f"{place}.onEvent.{name}",
                         f"The record '{record.name}' has 'saves' on '{name}', the event "
                         f"of the watcher '{watcher.name}' on each sign-in to "
-                        f"'{watcher.watches}'. A row shows to each person who can use the "
-                        "app, and it would hold the items of one person. Remove the event "
-                        "from 'saves', and take it with 'onEvent' in a workflow with no "
-                        f"record and an input typed with '{watcher.watches}'.",
+                        f"'{watcher.watches}', and no field typed 'user'. Druks writes the "
+                        "person who signed in to such a field. Add a field typed 'user' "
+                        f"to '{record.name}', or remove the event from 'saves'.",
+                    )
+                elif watcher and len(users) > 1:
+                    yield (
+                        f"{place}.onEvent.{name}",
+                        f"The record '{record.name}' has 'saves' on '{name}', the event "
+                        f"of the watcher '{watcher.name}' on each sign-in to "
+                        f"'{watcher.watches}', and {len(users)} fields typed 'user': "
+                        f"{', '.join(users)}. Druks writes the person who signed in to one "
+                        "field, and it cannot tell which. Keep one field typed 'user', or "
+                        "remove the event from 'saves'.",
                     )
                 # An unknown event takes its own refusal.
-                elif name in self.events and key.name not in self.events[name]:
+                if name in self.events and key.name not in self.events[name]:
                     yield (
                         f"{place}.onEvent.{name}",
                         f"The event '{name}' has no field with the name of the key of "

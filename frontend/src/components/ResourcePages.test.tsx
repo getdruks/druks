@@ -175,6 +175,7 @@ describe('Account grant groups', () => {
         scopes: [],
         usedBy: ['inbox_manager'],
         signInApps: [],
+        sharedApps: [],
         connections: [account],
       },
     ])

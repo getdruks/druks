@@ -43,7 +43,7 @@ from druks.services.slack import Slack
 from druks.services.slack import webhooks as slack_webhooks
 from druks.settings import Settings, configure_settings, get_settings
 from druks.testing import configure_app_for_test, init_db, make_settings, worker_name
-from druks.workflows import Gate, OperatorReply, Run, Workflow
+from druks.workflows import Gate, OperatorReply, Run, Workflow, YesNo
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, Field
 from sqlalchemy import NullPool, create_engine, select, text
@@ -140,11 +140,6 @@ async def runtime():
         name = "park_note"
         action: str = ""
 
-        @classmethod
-        async def on_wait(cls, workflow: Workflow) -> None:
-            # The override allows a park with no subject.
-            return
-
     class InAppFlow(Workflow):
         subject = NotificationProbe
 
@@ -171,9 +166,7 @@ async def runtime():
 
     class SubjectlessFlow(Workflow):
         async def run_multistep(self) -> None:
-            await ParkNote.wait(
-                input_request={"presentation": "external", "label": "Answer on the ticket"}
-            )
+            await YesNo.wait(input_request={"presentation": "in_app", "label": "Send the reply?"})
 
     class ExternalUrlFlow(Workflow):
         subject = NotificationProbe
@@ -794,15 +787,51 @@ async def test_a_park_with_no_channel_is_delivered_with_no_message(runtime, deli
     assert not deliver_spy.calls
 
 
-async def test_subjectless_park_notifies_nothing(runtime, deliver_spy):
+async def test_a_subjectless_park_asks_the_account_of_the_run(runtime, deliver_spy):
     await _set_notification_channel(runtime, "C-inbox-nosubj")
 
     workflow_id = await runtime.SubjectlessFlow.start(subject=None)
-    await _wait_run(runtime, workflow_id, lambda run: run.state == RunState.PARKED)
+    run = await _wait_run(runtime, workflow_id, lambda run: run.state == RunState.PARKED)
 
-    await asyncio.sleep(1.0)  # room for a wrong notification to land
-    assert not await _notifications_for_run(runtime, workflow_id)
-    assert not deliver_spy.calls
+    notification = await _wait_notification(runtime, workflow_id, "delivered")
+    assert (notification.account_id, notification.reason) == (run.account_id, "gate.parked")
+    assert len(deliver_spy.calls) == 1
+
+
+async def test_a_slack_chat_s_run_with_no_subject_offers_its_buttons_in_its_thread(
+    runtime, deliver_spy
+):
+    async def create():
+        await _install_slack()
+        account = await Account.get_default(db_session())
+        conversation = Conversation(
+            account_id=account.id,
+            source=ConversationSource.SLACK,
+            user_id="U1",
+            thread_id="C9:1700000000.000400",
+        )
+        db_session().add(conversation)
+        await db_session().flush()
+        return conversation.id
+
+    conversation_id = await _seed(runtime, create)
+    reset = current_conversation_id.set(conversation_id)
+    try:
+        workflow_id = await runtime.SubjectlessFlow.start(subject=None)
+    finally:
+        current_conversation_id.reset(reset)
+
+    # The chat asks, so the run's account gets no second notification.
+    (in_thread,) = await _wait_notifications(
+        runtime,
+        workflow_id,
+        lambda rows: any(
+            row.conversation_id == conversation_id and row.state == "delivered" for row in rows
+        ),
+    )
+    assert [action["id"] for action in in_thread.actions] == ["yes", "no"]
+    (call,) = [call for call in deliver_spy.calls if call["token"] == in_thread.correlation_token]
+    assert (call["channel"], call["thread_ts"]) == ("C9", "1700000000.000400")
 
 
 async def test_failed_delivery_leaves_run_parked_and_resumable(runtime, deliver_spy, monkeypatch):

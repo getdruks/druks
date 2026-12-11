@@ -56,9 +56,17 @@ def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Ca
     async def tick(self: Workflow) -> list[dict]:
         """The sign-ins that the watcher polls, in the order of their creation, each with
         its id, how it shows itself and its account. The watcher polls a live sign-in
-        that lists an app with a workflow that takes the event. It starts nothing:
-        ``dispatch`` starts each run in its body."""
-        takers = set()
+        that lists an app with a workflow or a record that takes the event. It starts
+        nothing: ``dispatch`` starts each run in its body."""
+        takers = {
+            app.name
+            for app in registry.app_registry.all()
+            if app.has_app_file
+            and any(
+                record.saves and manifest.emits.name in record.saves.on_event
+                for record in app.manifest.records
+            )
+        }
         for listener in registry.iter_workflows():
             workflow = vars(listener).get("manifest")
             is_taker = workflow and manifest.emits.name in workflow.runs.on_event

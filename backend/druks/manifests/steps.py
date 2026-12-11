@@ -1624,26 +1624,40 @@ async def take_event(session: AsyncSession, name: str, published: dict) -> list[
     takes the event when its filters equal the values of ``published``.
 
     Each record with ``saves``, in the order of the records of its file, saves one row
-    as ``save_row`` says. A workflow with a record starts on each row whose key equals
-    the value of the event with the name of the key, in the order of the ids, so a
-    workflow finds the row that the same event saved. A value that does not fit the
-    key names no row. Each run of ``onEvent`` waits on its row, as the person of the
-    delivery.
+    as ``save_row`` says. The event of a watcher names its sign-in in ``sign_in``. Such an
+    event saves a row only for an app that the live sign-in lists and that the person who
+    signed in can use, and the row takes that person. A workflow with a record starts on
+    each row whose key equals the value of the event with the name of the key, in the
+    order of the ids, so a workflow finds the row that the same event saved. A value that
+    does not fit the key names no row. Each run of ``onEvent`` waits on its row, as the
+    person of the delivery.
 
     A workflow on a sign-in takes the event of a watcher, which names its sign-in in
     ``sign_in``. It starts on that sign-in, as the person who signed in, when the
     sign-in lists the app of the workflow. Its input typed with the service takes the
     sign-in, and each run waits on its sign-in."""
+    sign_in = published.get("sign_in")
+    connection = await Connection.get_or_none(sign_in) if sign_in else None
     listed = []
     for app in registry.app_registry.all():
-        if app.has_app_file:
-            for record in app.manifest.records:
-                if not record.saves or name not in record.saves.on_event:
-                    continue
-                filters = record.saves.on_event[name]
-                if any(published.get(field) != value for field, value in filters.items()):
-                    continue
-                listed += await save_row(session, app, record, name, published)
+        if not app.has_app_file:
+            continue
+        # A person lets an app save the items of a live sign-in of theirs in Settings, while
+        # the person can use the app.
+        if sign_in and not (
+            connection
+            and connection.row.is_live
+            and app.name in connection.row.apps
+            and await connection.row.account.can_use_app(app)
+        ):
+            continue
+        for record in app.manifest.records:
+            if not record.saves or name not in record.saves.on_event:
+                continue
+            filters = record.saves.on_event[name]
+            if any(published.get(field) != value for field, value in filters.items()):
+                continue
+            listed += await save_row(session, app, record, name, published, connection)
     for listener in registry.iter_workflows():
         manifest = vars(listener).get("manifest")
         if not manifest or name not in manifest.runs.on_event:
@@ -1652,8 +1666,6 @@ async def take_event(session: AsyncSession, name: str, published: dict) -> list[
         if any(published.get(field) != value for field, value in filters.items()):
             continue
         if listener.subject is Connection:
-            sign_in = published.get("sign_in")
-            connection = await Connection.get_or_none(sign_in) if sign_in else None
             # A person lets an app run on a sign-in of theirs in Settings.
             if connection and listener.app in connection.row.apps:
                 held = {
@@ -1712,7 +1724,12 @@ async def get_event_start(
 
 
 async def save_row(
-    session: AsyncSession, app: type[App], record: spec.Record, name: str, published: dict
+    session: AsyncSession,
+    app: type[App],
+    record: spec.Record,
+    name: str,
+    published: dict,
+    connection: Connection | None,
 ) -> list[dict]:
     """Save one row of ``record``, a record of the App file of ``app``, from the event
     ``name`` with the values ``published``, and list what the row starts, each start as
@@ -1721,7 +1738,9 @@ async def save_row(
     empty. A ``many`` field that lists a record and a ``user`` field take nothing. A row
     with the key of the
     event takes the values that differ. Else Druks adds the row, and two deliveries with
-    one new key make one row: the second one updates it.
+    one new key make one row: the second one updates it. ``connection`` is the sign-in of
+    the event of a watcher on a sign-in. A row that it adds, or a row whose one ``user``
+    field is empty, takes the person who signed in there.
 
     A new row starts each workflow that runs ``onRecordAdd`` on the record, as
     ``get_event_start`` says. A changed row starts the workflows that the change starts,
@@ -1764,6 +1783,12 @@ async def save_row(
     except HTTPException as error:
         logger.info("The event %s saved no %s: %s", name, record.name, error.detail)
         return []
+    # The check gives a record that saves the event of a watcher on a sign-in one ``user``
+    # field. It takes the person who signed in when it is empty.
+    user = next((field.name for field in record.fields if field.type == "user"), None)
+    person = connection.row.account if connection and user else None
+    if person:
+        columns[user] = person.id
     row_id = await session.scalar(
         pg_insert(table).values(columns).on_conflict_do_nothing().returning(table.c.id)
     )
@@ -1783,6 +1808,9 @@ async def save_row(
             if workflow.record == record.name and workflow.runs.on_record_add
         ]
     row_id = await session.scalar(select(table.c.id).where(table.c[key.name] == values[key.name]))
+    if person and not await session.scalar(select(table.c[user]).where(table.c.id == row_id)):
+        # ``update_row`` reads a ``user`` field as a username.
+        values[user] = person.username
     changed = await actions.update_row(
         session, module, manifest.workflows, record, records, row_id=row_id, values=values
     )

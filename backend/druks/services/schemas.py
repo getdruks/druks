@@ -60,6 +60,8 @@ class ServiceResponse(Schema):
     used_by: list[str]
     # The apps with a workflow that runs on a sign-in of the service.
     sign_in_apps: list[str]
+    # The apps of sign_in_apps that show the items of a sign-in to the people of the app.
+    shared_apps: list[str]
     connections: list[ConnectionResponse]
 
     @classmethod
@@ -91,5 +93,6 @@ class ServiceResponse(Schema):
             scopes=list(service.scopes()),
             used_by=[declaration.label for declaration in service.declarations()],
             sign_in_apps=service.list_sign_in_apps(),
+            shared_apps=service.list_shared_apps(),
             connections=connections or [],
         )
