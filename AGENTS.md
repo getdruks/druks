@@ -15,6 +15,8 @@ Start with `README.md`, then read only the material relevant to the task:
 - App, Workflow, Step, Service, or Watcher files: `docs/manifest-files.md`
 - App pages, blocks, values, fields, actions, and liveness: `docs/druks-ui.md`
 - Configuration or environment variables: `docs/configuration.md`
+- A service of Druks, its setup, and what its sign-in permits: `docs/services.md`
+  and the page of its provider in `docs/services/`
 - Local install and operations: `docs/full-local.md`
 - Remote deployment: `docs/deployment.md`
 - Failure diagnosis: `docs/troubleshooting.md`
@@ -120,8 +122,12 @@ For app-surface changes, inspect the proof app at
   shares and one package for each service of Druks, such as
   `backend/druks/services/github/`. A package holds the card of the service in
   `services.py`, its client in `client.py`, and its webhooks in `webhooks.py`.
-  Druks loads a package only when an enabled app imports it or `druks.toml`
-  names it. A library that only one service needs is an extra in `pyproject.toml`.
+  When a provider has more than one service, the package of the provider holds
+  what they share: the sign-in, the request, and the errors, as
+  `backend/druks/services/google/` does. A service package then holds only what
+  is its own. Druks loads a package only when an enabled app imports it or
+  `druks.toml` names it. A library that only one service needs is an extra in
+  `pyproject.toml`.
 - **Tests:** `backend/tests/` contains the pytest suite backed by real Postgres.
 - **Proof app:** `backend/tests/druks-field_notes/` contains the independently
   packaged proof app.
@@ -211,6 +217,12 @@ Do not add a second commit to squash later.
   contracts in the appropriate public guide. Keep this file limited to task
   routing, architectural boundaries, and contributor rules.
 - Link to one canonical explanation instead of copying it into multiple pages.
+- Document a service on the page of its provider in `docs/services/`, and give
+  it one row in `docs/services.md`. `configuration.md`, `manifest-files.md`, and
+  `writing-an-app.md` explain each mechanism once and link to the service pages.
+  Do not add a section, a list entry, or an example to them for one service.
+  Link to the reference of the provider's API. Do not describe that API again.
+  A manual check of a change goes in the pull request, not in the docs.
 - Make sure that behavioral claims match current source and focused tests. Distinguish
   framework capabilities from `software_factory` behavior and guarantees from policy.
 - If contributor routing, repository structure, commands, or an architectural

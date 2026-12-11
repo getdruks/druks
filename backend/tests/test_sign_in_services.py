@@ -23,7 +23,8 @@ workflows:
     ("slug", "name", "access"),
     [
         ("google_calendar", "GoogleCalendar", "google_calendar.events"),
-        ("google_sheets", "GoogleSheets", "google_sheets.files"),
+        ("google_sheets", "GoogleSheets", "google_sheets.read, google_sheets.write"),
+        ("google_docs", "GoogleDocs", "google_docs.read, google_docs.write"),
         # Zoom takes no scope at a refresh, so it gives no names.
         ("zoom", "Zoom", "zoom"),
     ],
