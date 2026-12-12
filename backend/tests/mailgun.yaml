@@ -1,7 +1,7 @@
 apiVersion: druks/v1
 kind: Service
-name: resend
-host: api.resend.com
+name: mailgun
+host: api.mailgun.net
 secrets:
   - name: api_key
     label: API key
