@@ -98,6 +98,7 @@
               "services/meta",
               "services/microsoft",
               "services/notion",
+              "services/postmark",
               "services/resend",
               "services/sentry",
               "services/supabase",
