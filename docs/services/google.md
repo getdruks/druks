@@ -1,12 +1,12 @@
 ---
 title: "Google"
-description: "Connect a Google Cloud OAuth client to Gmail, Google Calendar, Google Sheets, and Google Docs, and see what each sign-in permits."
+description: "Connect a Google Cloud OAuth client to Gmail, Google Calendar, Google Sheets, Google Docs, and Google Drive, and see what each sign-in permits."
 ---
 
-Druks has four Google services that people sign in to: `gmail`,
-`google_calendar`, `google_sheets`, and `google_docs`. Each is in an
-installation when an enabled app uses it or `druks.toml` turns it on, such as
-`[services.google_docs]`. See
+Druks has five Google services that people sign in to: `gmail`,
+`google_calendar`, `google_sheets`, `google_docs`, and `google_drive`. Each is
+in an installation when an enabled app uses it or `druks.toml` turns it on,
+such as `[services.google_docs]`. See
 [Services of Druks](/configuration#services-of-druks).
 
 A step of an App file names what the token of a sign-in can do. See
@@ -19,17 +19,26 @@ sign-in only to the host of its service. One Google Cloud OAuth client can
 serve each card:
 
 1. In Google Cloud Console, enable the API of the service: the Gmail API, the
-   Google Calendar API, the Google Sheets API, or the Google Docs API.
+   Google Calendar API, the Google Sheets API, the Google Docs API, or the
+   Google Drive API.
 2. Create an OAuth 2.0 Client ID of type Web application, with the authorized
    redirect URI `https://<dashboard-host>/api/oauth/callback`.
 3. Paste the client ID and the client secret on the card in **Settings →
    Connections → Services**.
 
-Google restricts the Gmail scopes, and the `drive` scope of `google_sheets.write`
-and `google_docs.write`. On the OAuth consent screen of the client, leave
-Publishing status as Testing, and add each person who signs in to Gmail, Google
-Sheets, or Google Docs as a Test user. Google refuses the sign-in of anyone
-else.
+Google restricts the Gmail scopes, the `drive` scope of `google_sheets.write`
+and `google_docs.write`, and the `drive.readonly` scope of `google_drive.read`.
+On the OAuth consent screen of the client, leave Publishing status as Testing,
+and add each person who signs in to Gmail, Google Sheets, Google Docs, or Google
+Drive as a Test user. Google refuses the sign-in of anyone else.
+
+To let anyone else sign in with a restricted scope, publish the client and let
+Google verify it. Druks receives the data of the person on its server, so the
+verification includes a security assessment each year. A client with the user
+type Internal needs no verification, but only the people of your Google
+Workspace organization can sign in to it. See
+[Restricted scope verification](https://developers.google.com/identity/protocols/oauth2/production-readiness/restricted-scope-verification).
+Google does not restrict `drive.file`, the scope of `google_drive.files`.
 
 ## What each sign-in permits
 
@@ -43,6 +52,8 @@ else.
 | `google_sheets` | `sheets.googleapis.com` | `google_sheets.write` | `spreadsheets`, `drive` | Make spreadsheets, read and edit each spreadsheet that the person can open, and see, edit, and delete each file in their Drive |
 | `google_docs` | `docs.googleapis.com` | `google_docs.read` | `documents.readonly` | Read each document that the person can open |
 | `google_docs` | `docs.googleapis.com` | `google_docs.write` | `documents`, `drive` | Make documents, read and edit each document that the person can open, and see, edit, and delete each file in their Drive |
+| `google_drive` | `www.googleapis.com` | `google_drive.read` | `drive.readonly` | See and download each file that the person can open |
+| `google_drive` | `www.googleapis.com` | `google_drive.files` | `drive.file` | Upload files, and see, edit, and delete the files that the OAuth client made. Not the other files of the person |
 
 A sign-in to `google_sheets` or `google_docs` reaches each spreadsheet or
 document that the person can open, not only the files that Druks made. Druks
@@ -51,6 +62,18 @@ already has. Each write name also asks for `drive`, as other integrations of
 Google Sheets and Google Docs do: copying, finding, and sharing a file go
 through the
 [Drive API](https://developers.google.com/workspace/drive/api/reference/rest/v3).
+
+`google_drive.read` reads each file that the person can open, in My Drive and
+in shared drives, and changes none. `google_drive.files` reaches only the files
+that the OAuth client made, or that the person opened with it. Druks offers no
+file picker, so these are the files that an app uploaded. A step that reads the
+files of the person and uploads a file names both.
+
+## When Google refuses a request
+
+When Google refuses a request, the client of each service raises
+`GoogleError`, from `druks.services.google`. Its message names the request, and
+Google's status and message.
 
 ## Google Docs in a Python app
 
@@ -68,6 +91,29 @@ call sends Google's JSON as it is, and returns Google's answer:
 interruption can make a second document, so make the document in a step of its
 own.
 
-When Google refuses a request, the client raises `GoogleError`, from
-`druks.services.google`. Its message names the request, and Google's status and
-message.
+## Google Drive in a Python app
+
+`GoogleDrive.get_client(connection)`, from `druks.services.google_drive`, gives
+the client of a sign-in. It makes these calls of the
+[Drive API](https://developers.google.com/workspace/drive/api/reference/rest/v3).
+Each call sends Google's JSON as it is, and returns Google's answer or the
+content of a file. Each call that takes `supportsAllDrives` sends it, so the
+calls reach files in shared drives too.
+
+- `list_files(params)`, which returns the files of each page of the list.
+  `params` holds Google's query parameters, such as `q`, `fields`, `corpora`,
+  and `driveId`. When `fields` does not name `nextPageToken`, the client adds
+  it.
+- `get_file(file_id, params)`, the metadata of a file, where `params` holds
+  Google's query parameters, such as `fields`
+- `download_file(file_id)`, the content of a file that is not a Google Docs,
+  Sheets, or Slides file
+- `export_file(file_id, mime_type)`, the content of a Google Docs, Sheets, or
+  Slides file in the format `mime_type`, such as `application/pdf`. Google
+  exports at most 10 MB.
+- `upload_file(metadata, content, mime_type)`, which makes the file that
+  `metadata` describes, such as `{"name": "summary.csv", "parents": [folder_id]}`,
+  in one request of at most 5 MB, and returns its metadata
+
+An upload that runs again after an interruption makes a second file, so upload
+in a step of its own.
