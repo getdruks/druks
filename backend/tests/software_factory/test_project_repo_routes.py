@@ -328,6 +328,123 @@ async def test_a_repo_that_the_app_cannot_reach_is_refused(client: TestClient, m
     assert not (await client.get("/api/software_factory/projects")).json()["projects"]
 
 
+MACHINES = {
+    "standard": {"provider": "exe"},
+    "big": {"provider": "exe", "cpu": 8, "memory_gb": 16},
+    "big-twin": {"provider": "exe", "cpu": 8, "memory_gb": 16},
+}
+
+
+def _machines_client(tmp_path: Path, **sandbox: object):
+    from druks.testing import asgi_client, configure_app_for_test, make_settings
+
+    settings = make_settings(
+        tmp_path, sandbox={"machines": MACHINES, "machine": "standard", **sandbox}
+    )
+    return asgi_client(configure_app_for_test(settings=settings))
+
+
+async def _rigged_repo(**fields):
+    from druks.contrib.software_factory.models import Project, ProjectRepo
+
+    project = await Project.create(name="Acme")
+    repo = await ProjectRepo.create(project_id=project.id, full_name="acme/widget", **fields)
+    rig = {"setup": ".druks/software_factory/rig.sh", "cpu": 4, "memory_gb": 8}
+    await repo.set_profile(baseline={}, effective={"rig": rig})
+    return repo
+
+
+@pytest.mark.parametrize(
+    ("rig_machine", "pins", "resolved"),
+    [
+        ("", {}, "big"),
+        ("standard", {}, "standard"),
+        ("big-twin", {}, "big-twin"),
+        ("standard", {"software_factory.rig": "big"}, "big"),
+    ],
+    ids=["first_that_fits", "chosen", "chosen_among_equals", "pinned"],
+)
+async def test_the_projects_list_shows_the_machine_of_each_rig(
+    tmp_path: Path, druks_db, rig_machine, pins, resolved
+):
+    await _rigged_repo(rig_machine=rig_machine)
+
+    async with _machines_client(tmp_path, pins=pins) as client:
+        body = (await client.get("/api/software_factory/projects")).json()
+
+    assert body["machines"] == [
+        {"value": "standard", "label": "standard (exe, no size)"},
+        {"value": "big", "label": "big (exe, 8 cpu, 16 GB)"},
+        {"value": "big-twin", "label": "big-twin (exe, 8 cpu, 16 GB)"},
+    ]
+    assert body["rigPin"] == pins.get("software_factory.rig", "")
+    (repo,) = body["projects"][0]["repos"]
+    assert (repo["rigMachine"], repo["resolvedRigMachine"]) == (rig_machine, resolved)
+
+
+async def test_a_rig_that_no_machine_fits_resolves_to_no_machine(tmp_path: Path, druks_db):
+    repo = await _rigged_repo()
+    await repo.set_profile(baseline={}, effective={"rig": {"setup": "rig.sh", "cpu": 32}})
+
+    async with _machines_client(tmp_path) as client:
+        body = (await client.get("/api/software_factory/projects")).json()
+
+    assert body["projects"][0]["repos"][0]["resolvedRigMachine"] == ""
+
+
+async def test_the_operator_chooses_the_machine_of_a_repo_s_rig(tmp_path: Path, druks_db):
+    from druks.contrib.software_factory.models import ProjectRepo
+
+    repo = await _rigged_repo()
+    url = f"/api/software_factory/projects/{repo.project_id}/repos/{repo.id}"
+
+    async with _machines_client(tmp_path) as client:
+        chosen = await client.patch(url, json={"rigMachine": "standard"})
+        unknown = await client.patch(url, json={"rigMachine": "huge"})
+
+    assert chosen.status_code == 200
+    assert (chosen.json()["rigMachine"], chosen.json()["resolvedRigMachine"]) == (
+        "standard",
+        "standard",
+    )
+    assert unknown.status_code == 400
+    assert unknown.json()["detail"] == (
+        "No machine is named 'huge'. The machines are: standard, big, big-twin. Name one of them."
+    )
+    db_session().expunge_all()
+    assert (await ProjectRepo.get_or_none(id=repo.id)).rig_machine == "standard"
+
+
+async def test_only_an_admin_chooses_the_machine_of_a_repo_s_rig(tmp_path: Path, druks_db):
+    from druks.accounts import Account
+    from druks.contrib.software_factory.models import ProjectRepo
+
+    await Account.get_or_create(db_session(), "admin@example.com")
+    repo = await _rigged_repo()
+    url = f"/api/software_factory/projects/{repo.project_id}/repos/{repo.id}"
+
+    async with _machines_client(tmp_path) as client:
+        refused = await client.patch(url, json={"rigMachine": "standard"})
+        purpose = await client.patch(url, json={"purpose": "The widget"})
+
+    assert refused.status_code == 403
+    assert purpose.status_code == 200
+    db_session().expunge_all()
+    row = await ProjectRepo.get_or_none(id=repo.id)
+    assert (row.rig_machine, row.purpose) == ("", "The widget")
+
+
+async def test_a_pinned_rig_refuses_the_operator_s_choice(tmp_path: Path, druks_db):
+    repo = await _rigged_repo()
+    url = f"/api/software_factory/projects/{repo.project_id}/repos/{repo.id}"
+
+    async with _machines_client(tmp_path, pins={"software_factory.rig": "big"}) as client:
+        refused = await client.patch(url, json={"rigMachine": "standard"})
+
+    assert refused.status_code == 409
+    assert "'big'" in refused.json()["detail"]
+
+
 @pytest.mark.parametrize(
     ("error", "message"),
     [

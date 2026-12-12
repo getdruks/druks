@@ -30,7 +30,7 @@ from pydantic_settings import (
 from sqlalchemy_encrypted_field import validate_keys
 
 from druks.core.utils.time import validate_timezone
-from druks.exceptions import SettingsNotConfiguredError
+from druks.exceptions import NoMachineFitsError, SettingsNotConfiguredError
 
 DEFAULT_DATA_DIR = Path("/var/lib/druks")
 
@@ -120,6 +120,12 @@ class _TomlSource(TomlConfigSettingsSource):
                 )
         if "managed_by" in document:
             raise ValueError("druks.toml: managed_by is now the [manager] table.")
+        if "provider" in document.get("sandbox", {}):
+            raise ValueError(
+                "druks.toml: [sandbox] provider is not a key. Run the installer, which moves "
+                "it to DEFAULT_HOST_PROVIDER in .env. Or declare [sandbox.machines.<name>] "
+                "with its provider, and name it in [sandbox] machine."
+            )
         for name, table in document.get("apps", {}).items():
             if set(table) - {"enabled"}:
                 raise ValueError(
@@ -304,13 +310,42 @@ class Urls(BaseModel):
         return self.endpoint.rstrip("/")
 
 
+class Machine(BaseModel):
+    """A provider and a size that a box runs on. A machine with an ``instance_type`` also
+    records that type's ``cpu`` and ``memory_gb``. They only match the size of a rig, and
+    Druks never sends them. A machine with no size gets the provider's default size."""
+
+    model_config = {"frozen": True, "extra": "forbid"}
+
+    provider: str
+    cpu: int | None = Field(default=None, ge=1)
+    memory_gb: int | None = Field(default=None, ge=1)
+    instance_type: str = ""
+
+    def __str__(self) -> str:
+        size = [
+            f"{value}{unit}"
+            for value, unit in (
+                (self.instance_type, ""),
+                (self.cpu, " cpu"),
+                (self.memory_gb, " GB"),
+            )
+            if value
+        ]
+        return ", ".join([self.provider, *size]) if size else f"{self.provider}, no size"
+
+
 class Sandbox(BaseModel):
     # The drukbox control plane. An empty service_url turns sandbox execution off.
     service_url: str = ""
     service_token: SecretStr = SecretStr("")
-    # The provider that every box and template of this installation runs on, unless a
-    # sandbox names its own. Empty → drukbox decides.
-    provider: str = ""
+    # The machines that the boxes run on, by name, the cheaper first. Empty → Druks sends no
+    # provider, and drukbox decides.
+    machines: dict[str, Machine] = {}
+    # The name of the default machine.
+    machine: str = ""
+    # The machine of a box, by the name of the box: ``agent``, ``chat`` or ``<app>.rig``.
+    pins: dict[str, str] = {}
     # Empty → drukbox decides.
     image: str = ""
     # The issuer base URL the secrets exchange dials: the web process on the
@@ -320,6 +355,82 @@ class Sandbox(BaseModel):
     proxy_url: str = ""
     # Sized for the slowest provisioner.
     timeout: float = 180.0
+
+    @model_validator(mode="after")
+    def _names_declared_machines(self) -> "Sandbox":
+        names = ", ".join(self.machines) or "none"
+        if (self.machines or self.machine) and self.machine not in self.machines:
+            raise ValueError(
+                f"[sandbox] machine is {self.machine!r}, and the machines are: {names}. "
+                "Name one of them."
+            )
+        for box, machine in self.pins.items():
+            if machine not in self.machines:
+                raise ValueError(
+                    f"[sandbox.pins] gives the box {box!r} the machine {machine!r}, and the "
+                    f"machines are: {names}. Name one of them."
+                )
+        return self
+
+    def list_machine_choices(self) -> list[dict[str, str]]:
+        """The machines as the choices of a settings field, in file order."""
+        return [
+            {"value": name, "label": f"{name} ({machine})"}
+            for name, machine in self.machines.items()
+        ]
+
+    @property
+    def default_machine(self) -> Machine:
+        """The machine of a box that nothing else picks. With no machines, it names no
+        provider."""
+        return self.machines.get(self.machine, Machine(provider=""))
+
+    def get_machine(
+        self,
+        box: str,
+        *,
+        provider: str | None = None,
+        cpu: int | None = None,
+        memory_gb: int | None = None,
+        choice: str = "",
+    ) -> Machine:
+        """The machine of the box: ``agent``, ``chat`` or ``<app>.rig``. The first layer
+        that answers wins: the box's pin, then a ``provider`` that the box's sandbox names,
+        then the operator's ``choice``, then for a rig the first machine that fits its
+        ``cpu`` and ``memory_gb``, then the default machine. A ``choice`` that names no
+        machine does not answer. With no machines, the box gets no provider and its own
+        size. Raises ``NoMachineFitsError`` for a size that no machine fits."""
+        # The pin comes first, so that an app's sandbox cannot leave the machine that the
+        # installation sets for the box.
+        if pin := self.pins.get(box):
+            return self.machines[pin]
+        if provider or not self.machines:
+            return Machine(provider=provider or "", cpu=cpu, memory_gb=memory_gb)
+        name = self.get_machine_name(box, cpu=cpu, memory_gb=memory_gb, choice=choice)
+        return self.machines[name]
+
+    def get_machine_name(
+        self,
+        box: str,
+        *,
+        cpu: int | None = None,
+        memory_gb: int | None = None,
+        choice: str = "",
+    ) -> str:
+        """The name of the declared machine that ``get_machine`` gives a box whose sandbox
+        names no provider. Empty with no machines."""
+        if pin := self.pins.get(box):
+            return pin
+        if choice in self.machines:
+            return choice
+        if self.machines and (cpu or memory_gb):
+            for name, machine in self.machines.items():
+                if (machine.cpu or 0) >= (cpu or 0) and (machine.memory_gb or 0) >= (
+                    memory_gb or 0
+                ):
+                    return name
+            raise NoMachineFitsError(box, cpu=cpu, memory_gb=memory_gb, machines=self.machines)
+        return self.machine
 
 
 class Browser(BaseModel):

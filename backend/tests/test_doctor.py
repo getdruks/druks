@@ -15,7 +15,7 @@ from druks.db import db_session
 from druks.sandbox import templates
 from druks.sandbox.exceptions import TemplateNotFound
 from druks.secrets.models import VaultSecret
-from druks.settings import get_settings
+from druks.settings import Machine, get_settings
 from druks.testing import make_settings
 
 
@@ -231,22 +231,25 @@ _SANDBOX = {"service_url": "https://sb.test", "service_token": "t"}
 
 
 @pytest.mark.parametrize(
-    ("provider", "detail"),
+    ("machines", "detail"),
     [
-        ("", "exe ok"),
-        ("exe", "exe ok"),
-        ("docker", "exe ok; boxes run on docker, from [sandbox].provider"),
+        ({}, "exe ok"),
+        ({"machines": {"standard": {"provider": "exe"}}, "machine": "standard"}, "exe ok"),
+        (
+            {"machines": {"standard": {"provider": "docker"}}, "machine": "standard"},
+            "exe ok; the default machine runs on docker",
+        ),
     ],
 )
-async def test_drukbox_names_the_provider_that_druks_toml_sends_boxes_to(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str, detail: str
+async def test_drukbox_names_the_provider_of_the_default_machine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, machines: dict, detail: str
 ) -> None:
     api = SimpleNamespace(
         doctor=AsyncMock(return_value=SimpleNamespace(ok=True, active_provider="exe")),
         aclose=AsyncMock(),
     )
     monkeypatch.setattr(doctor, "SandboxAPI", lambda **kwargs: api)
-    settings = make_settings(tmp_path, sandbox={**_SANDBOX, "provider": provider})
+    settings = make_settings(tmp_path, sandbox={**_SANDBOX, **machines})
 
     result = await doctor.check_drukbox(settings)
 
@@ -551,8 +554,8 @@ def _fake_sandbox_client(
 
     class _FakeClient:
         @asynccontextmanager
-        async def acquire(self, *, secrets):
-            calls.append(("acquire", secrets))
+        async def acquire(self, *, machine, secrets):
+            calls.append(("acquire", machine, secrets))
             yield _FakeSandbox("acquire")
 
         @asynccontextmanager
@@ -582,7 +585,14 @@ async def test_sandbox_e2e_exercises_dial_and_reattach(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls = _fake_sandbox_client(monkeypatch)
-    settings = make_settings(tmp_path, sandbox={"service_url": "http://127.0.0.1:8780"})
+    settings = make_settings(
+        tmp_path,
+        sandbox={
+            "service_url": "http://127.0.0.1:8780",
+            "machines": {"standard": {"provider": "exe"}},
+            "machine": "standard",
+        },
+    )
 
     results = await doctor.check_sandbox_e2e(settings)
 
@@ -604,8 +614,9 @@ async def test_sandbox_e2e_exercises_dial_and_reattach(
         auth_header="Authorization",
         auth_prefix="Bearer ",
     )
+    # The check's box is an agent's box.
     assert calls == [
-        ("acquire", {"druks_doctor": probe_key}),
+        ("acquire", Machine(provider="exe"), {"druks_doctor": probe_key}),
         ("acquire", ["echo", "doctor"], 30.0),
         ("acquire", ["sh", "-c", "command -v claude"], 30.0),
         ("acquire", ["sh", "-c", "command -v codex"], 30.0),

@@ -13,6 +13,8 @@ export interface RepoProfile {
     typecheck_commands?: { command: string; ci_check: string | null }[]
   }
   recommended_skills?: string[]
+  // The rig's setup script and its size, from the repo's config.yml.
+  rig?: { setup: string; cpu?: number; memory_gb?: number }
 }
 
 // Where a repo's profiling stands. Derived here from what the repo carries and
@@ -23,6 +25,10 @@ export interface ProjectRepo extends SubjectSummary {
   fullName: string
   purpose: string | null
   profile: RepoProfile
+  // The operator's machine for the rig ('' lets the size pick), and the machine that
+  // the rig runs on ('' with no machines declared, or none that fits).
+  rigMachine: string
+  resolvedRigMachine: string
   createdAt: string
 }
 
@@ -36,6 +42,10 @@ export interface Project {
 
 export interface ProjectsResponse {
   projects: Project[]
+  // The installation's machines, the cheaper first.
+  machines: { value: string; label: string }[]
+  // The machine that configuration pins for every rig, or ''.
+  rigPin: string
 }
 
 export interface CreateProjectRequest {
@@ -53,6 +63,7 @@ export interface AddProjectRepoRequest {
 
 export interface UpdateProjectRepoRequest {
   purpose?: string | null
+  rigMachine?: string
 }
 
 export interface GitHubRepo {

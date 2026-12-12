@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
 
-from druks.settings import get_settings
+from druks.settings import Machine, get_settings
 
 from .exceptions import SetupScriptError
 
@@ -38,16 +38,25 @@ class Sandbox:
     # Path of the setup script beside the module of the class that declares the
     # sandbox, by convention under ``sandboxes/``.
     setup: str
-    # None runs the sandbox on the installation's provider.
+    # A provider that the box runs on, such as the browser's docker, unless a pin of the box
+    # names its machine. None runs the box on its machine.
     provider: str | None = None
     # The setup script itself, for a script that is not a file beside a module, such as one
     # that a repository holds. ``setup`` then names where the script came from.
     script: str = ""
-    # The size of a rig, the second box that a workspace's ``get_rig`` returns. None gives
-    # the provider's default. A workflow's own sandbox takes no size, because the box of an
-    # agent has the same size for every workflow.
+    # The size of a rig, the second box that a workspace's ``get_rig`` returns. The rig runs
+    # on the first machine that fits it, or at this size when the installation declares no
+    # machines. None runs it on the default machine. A workflow's own sandbox takes no size,
+    # because the box of an agent has the same size for every workflow.
     cpu: int | None = None
     memory_gb: int | None = None
+    # The name of the machine that the operator chose for a rig. It wins over the size, and a
+    # pin on the rig's box wins over it. A name that no machine has does not count. A
+    # workflow's own sandbox takes no machine, for the same reason that it takes no size.
+    machine: str = ""
+    # Whether the agent toolchain runs before the setup. None lets Druks decide: a
+    # workflow's box and chat's box get it, and a rig runs only its own setup.
+    toolchain: bool | None = None
     # Set when the box boots. The values are not secrets.
     env: dict[str, str] = field(default_factory=dict, compare=False)
     module: str = field(init=False, compare=False, default="")
@@ -57,37 +66,75 @@ class Sandbox:
 
     def read_setup_script(self) -> bytes:
         if self.script:
-            return self.script.encode()
-        if not self.module:
+            script = self.script.encode()
+        elif not self.module:
             raise SetupScriptError(f"sandbox setup {self.setup!r} is not declared on a class")
-        path = Path(inspect.getfile(sys.modules[self.module])).parent / self.setup
-        try:
-            return path.read_bytes()
-        except OSError as error:
-            raise SetupScriptError(
-                f"sandbox setup {self.setup!r} cannot be read: {error}"
-            ) from error
+        else:
+            path = Path(inspect.getfile(sys.modules[self.module])).parent / self.setup
+            try:
+                script = path.read_bytes()
+            except OSError as error:
+                raise SetupScriptError(
+                    f"sandbox setup {self.setup!r} cannot be read: {error}"
+                ) from error
+        if self.toolchain:
+            # The toolchain runs in a shell of its own, so its ``set -eu`` stays out of the
+            # setup that follows. Its files link to deploy/sandbox, which the sandbox image
+            # builds from.
+            lines = [b"druks_toolchain=$(mktemp -d)\n"]
+            for name in ("toolchain.sh", "package.json", "package-lock.json"):
+                content = (Path(__file__).with_name("toolchain") / name).read_bytes().rstrip(b"\n")
+                lines.append(
+                    b"cat > \"$druks_toolchain/%s\" <<'DRUKS_TOOLCHAIN'\n%s\nDRUKS_TOOLCHAIN\n"
+                    % (name.encode(), content)
+                )
+            lines.append(b'sh "$druks_toolchain/toolchain.sh" || exit 1\n')
+            lines.append(b'rm -rf "$druks_toolchain"\n')
+            script = b"".join(lines) + script
+        return script
 
     @property
     def setup_script_hash(self) -> str:
-        # Drukbox keys a template by this hash, the provider, and the base image.
+        # Drukbox keys a template by this hash, the provider, and the base image. The
+        # script holds the toolchain, so a change to the toolchain builds a new template.
         return hashlib.sha256(self.read_setup_script()).hexdigest()
 
-    def get_base_image(self) -> str:
-        # The installation image belongs to the installation's provider. A sandbox
-        # that names its provider builds on that provider's default image.
-        if self.provider:
+    def get_base_image(self, provider: str) -> str:
+        # The installation image belongs to the default machine's provider. A template on
+        # another provider, or of a sandbox that names its provider, builds on that
+        # provider's default image.
+        sandbox = get_settings().sandbox
+        if self.provider or provider != sandbox.default_machine.provider:
             return ""
-        return get_settings().sandbox.image
+        return sandbox.image
 
-    async def build(self, *, label: str) -> "SandboxTemplate":
-        """The available template of this sandbox. The same script builds once, because
-        Drukbox keys a template by its script. A build that fails raises
-        ``TemplateUnavailable``."""
+    def get_machine(self, box: str, *, choice: str = "") -> Machine:
+        """The machine of the box that runs this sandbox, such as ``agent`` or ``<app>.rig``.
+        ``choice`` is the operator's pick for the box. The sandbox's own ``machine`` wins
+        over it. Raises ``NoMachineFitsError`` when no machine fits the sandbox's size."""
+        return get_settings().sandbox.get_machine(
+            box,
+            provider=self.provider,
+            cpu=self.cpu,
+            memory_gb=self.memory_gb,
+            choice=self.machine or choice,
+        )
+
+    async def build(
+        self, *, label: str, box: str, choice: str = "", until_built: bool = True
+    ) -> "SandboxTemplate":
+        """The template of this sandbox on the provider of the box's machine, such as
+        ``<app>.rig``. The same script builds once on each provider, because Drukbox keys a
+        template by its script and its provider. With ``until_built``, a build that fails
+        raises ``TemplateUnavailable``. Without it, the template comes back as the build
+        starts. Raises ``NoMachineFitsError`` when no machine fits the sandbox's size."""
         # The templates module imports this one.
         from .templates import build_template  # noqa: PLC0415
 
-        return await build_template(self, label=label)
+        machine = self.get_machine(box, choice=choice)
+        return await build_template(
+            self, label=label, provider=machine.provider, until_built=until_built
+        )
 
 
 @dataclass(frozen=True)

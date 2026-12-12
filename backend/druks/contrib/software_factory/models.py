@@ -1,4 +1,5 @@
 import logging
+from contextlib import suppress
 from datetime import datetime
 from typing import Any
 
@@ -9,6 +10,7 @@ from sqlalchemy.dialects.postgresql import CITEXT, JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship, selectinload
 
 from druks.accounts import Account
+from druks.contrib.software_factory.constants import RIG_BOX
 from druks.contrib.software_factory.contracts import ReviewWork
 from druks.contrib.software_factory.enums import Priority, Resolution, Status
 from druks.contrib.software_factory.exceptions import (
@@ -22,10 +24,12 @@ from druks.contrib.software_factory.policy import RepoPolicy
 from druks.contrib.software_factory.schemas import ProjectRepoSummary, WorkItemSummary
 from druks.contrib.software_factory.ticketing.enums import TicketStatus
 from druks.db import StoredSubject, atomic, db_session
+from druks.exceptions import NoMachineFitsError
 from druks.models import Base
 from druks.services.github import Github
 from druks.services.github.exceptions import GitHubAppNotInstalledError
 from druks.services.tickets import TicketTransitioned
+from druks.settings import get_settings
 from druks.workflows import FatalError
 
 logger = logging.getLogger(__name__)
@@ -123,6 +127,9 @@ class ProjectRepo(StoredSubject):
     # One line on what the repo owns. Build and review prompts list it beside the repo name.
     purpose: Mapped[str | None]
     profile: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+    # The name of the machine that the operator chose for the repo's rig. Empty lets the
+    # rig's size pick the machine.
+    rig_machine: Mapped[str] = mapped_column(default="", server_default=sa.text("''"))
 
     project: Mapped[Project] = relationship(back_populates="repos", lazy="joined")
 
@@ -215,6 +222,23 @@ class ProjectRepo(StoredSubject):
     def effective_profile(self) -> dict[str, Any]:
         # The profile is {} until the repo profiler runs. That is a normal state.
         return self.profile.get("effective") or {}
+
+    def get_rig_machine(self) -> str:
+        """The name of the machine of the repo's rig. Empty with no machines. Raises
+        ``NoMachineFitsError`` when no machine fits the rig's size."""
+        rig = self.effective_profile["rig"]
+        return get_settings().sandbox.get_machine_name(
+            RIG_BOX, cpu=rig.get("cpu"), memory_gb=rig.get("memory_gb"), choice=self.rig_machine
+        )
+
+    @property
+    def resolved_rig_machine(self) -> str:
+        """The name of the machine that the repo's rig runs on. Empty with no rig, with no
+        machines declared, or with no machine that fits the rig's size."""
+        if self.effective_profile.get("rig"):
+            with suppress(NoMachineFitsError):
+                return self.get_rig_machine()
+        return ""
 
     async def set_profile(self, *, baseline: dict[str, Any], effective: dict[str, Any]) -> None:
         self.profile = {"baseline": baseline, "effective": effective}

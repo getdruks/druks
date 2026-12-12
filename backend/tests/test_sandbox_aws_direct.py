@@ -9,6 +9,9 @@ import pytest
 from drukbox_sdk import SandboxHost as SandboxHostRecord
 from druks.sandbox import client as client_module
 from druks.sandbox.host import Host
+from druks.settings import Machine
+
+NO_MACHINE = Machine(provider="")
 
 
 def _tailscale_record() -> SandboxHostRecord:
@@ -128,7 +131,6 @@ def _stub_acquire_settings(
     tmp_path: Path,
     *,
     sandbox_image: str,
-    sandbox_provider: str = "",
 ):
     create_calls: list[dict[str, object]] = []
 
@@ -160,9 +162,7 @@ def _stub_acquire_settings(
             "_S",
             (),
             {
-                "sandbox": type(
-                    "_Sandbox", (), {"image": sandbox_image, "provider": sandbox_provider}
-                )(),
+                "sandbox": type("_Sandbox", (), {"image": sandbox_image})(),
                 "sandbox_keys_dir": tmp_path,
             },
         )(),
@@ -187,33 +187,35 @@ async def test_acquire_sends_the_installation_image(
     """An empty image passes image=None, which the SDK drops from the request —
     the VM is born unpinned."""
     sc, calls = _stub_acquire_settings(monkeypatch, tmp_path, sandbox_image=setting)
-    async with sc.acquire(idempotency_key="op"):
+    async with sc.acquire(machine=NO_MACHINE, idempotency_key="op"):
         pass
     assert calls[0]["image"] == expected
 
 
 @pytest.mark.parametrize(
-    ("setting", "requested", "expected"),
+    ("machine", "expected"),
     [
-        ("exe", None, "exe"),
-        ("", None, None),
-        ("exe", "docker", "docker"),
+        (Machine(provider=""), (None, None, None, None)),
+        (Machine(provider="exe"), ("exe", None, None, None)),
+        (Machine(provider="exe", cpu=8, memory_gb=16), ("exe", 8, 16, None)),
+        (
+            Machine(provider="hetzner", instance_type="cx53", cpu=16, memory_gb=32),
+            ("hetzner", None, None, "cx53"),
+        ),
     ],
-    ids=["installation_provider", "drukbox_default", "sandbox_provider_wins"],
+    ids=["drukbox_default", "provider_default_size", "sized", "instance_type"],
 )
-async def test_acquire_sends_the_installation_provider(
+async def test_acquire_creates_the_host_on_its_machine(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    setting: str,
-    requested: str | None,
-    expected: str | None,
+    machine: Machine,
+    expected: tuple,
 ):
-    sc, calls = _stub_acquire_settings(
-        monkeypatch, tmp_path, sandbox_image="", sandbox_provider=setting
-    )
-    async with sc.acquire(idempotency_key="op", provider=requested):
+    sc, calls = _stub_acquire_settings(monkeypatch, tmp_path, sandbox_image="")
+    async with sc.acquire(machine=machine, idempotency_key="op"):
         pass
-    assert calls[0]["provider"] == expected
+    [call] = calls
+    assert (call["provider"], call["cpu"], call["memory_gb"], call["instance_type"]) == expected
 
 
 async def test_acquire_persists_private_key_when_returned(
@@ -222,7 +224,7 @@ async def test_acquire_persists_private_key_when_returned(
 ):
     """AWS-shape records land at <keys_dir>/<host_id> with mode 0600."""
     sc, _ = _stub_acquire_settings(monkeypatch, tmp_path, sandbox_image="")
-    async with sc.acquire(idempotency_key="op"):
+    async with sc.acquire(machine=NO_MACHINE, idempotency_key="op"):
         pass
     key_path = tmp_path / "host-aws"
     assert key_path.read_text().startswith("-----BEGIN OPENSSH")
@@ -235,7 +237,7 @@ async def test_acquire_sends_a_template_without_the_installation_image(
 ):
     client, calls = _stub_acquire_settings(monkeypatch, tmp_path, sandbox_image="base")
 
-    async with client.acquire(idempotency_key="op", template="template-1"):
+    async with client.acquire(machine=NO_MACHINE, idempotency_key="op", template="template-1"):
         pass
 
     assert calls[0]["template"] == "template-1"
@@ -248,7 +250,7 @@ async def test_acquire_sends_no_template_by_default(
 ):
     client, calls = _stub_acquire_settings(monkeypatch, tmp_path, sandbox_image="base")
 
-    async with client.acquire(idempotency_key="op"):
+    async with client.acquire(machine=NO_MACHINE, idempotency_key="op"):
         pass
 
     assert calls[0]["template"] is None

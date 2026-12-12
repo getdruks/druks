@@ -92,8 +92,8 @@ The sandbox backend defaults to the local `docker` shape. On the first run, set
 Use another Drukbox provider name for the generic remote shape. Druks passes this
 name through without a provider registry.
 
-Later runs read `[sandbox].provider`
-from `druks.toml`. Thus, the environment flag only seeds a new installation.
+Later runs keep `DEFAULT_HOST_PROVIDER` in `.env`. Thus, the environment flag
+only seeds an installation whose `.env` names no provider.
 
 If you want another installation directory, set
 `DRUKS_INSTALL_DIR=/srv/druks`.
@@ -352,9 +352,14 @@ images:
 docker compose exec web druks sandboxes build
 ```
 
-The command asks Drukbox to prepare each declared sandbox. It always includes
-Chat. It includes the browser only when an installed app declares a browser
-session. It prints a label for each template. To build only some templates,
+The command asks Drukbox to prepare each declared sandbox on the provider of the
+default [machine](configuration.md#machines). A box on another provider builds
+its template when it first starts. To build on other providers now, name them:
+`druks sandboxes build --provider hetzner`. It always includes
+Chat, and the template of the agent toolchain alone,
+`druks.workflows:toolchain`, which every workflow without a sandbox shares. It
+includes the browser only when an installed app declares a browser session. It
+prints the label and the provider of each template. To build only some templates,
 give their labels: `druks sandboxes build druks.chat.bridge:sandboxes/chat.sh`.
 Drukbox pulls the base image and reuses a template only when its digest and
 setup script match. A changed digest starts a new template build. Docker

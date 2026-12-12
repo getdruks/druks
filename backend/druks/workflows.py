@@ -8,7 +8,7 @@ import subprocess
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager, nullcontext
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial, wraps
 from typing import (
@@ -156,7 +156,7 @@ from druks.tracing import record_gate_wait
 from druks.ui.blocks import Action, Block, Stack, iter_parts
 from druks.ui.fields import PageField
 from druks.usage.models import UsageScrape
-from druks.user_settings.models import SettingsOverride
+from druks.user_settings.models import InstallationSettings, SettingsOverride
 from druks.workspaces import Workspace
 
 # Authors import Workflow, Gate, step, task and the read contracts for authors from
@@ -1159,8 +1159,11 @@ class Workflow:
     # True holds one warm VM across the agent calls of the run. Druks releases it at gate
     # parks and sleeps. False gives each call a new VM.
     steps_reuse_sandbox: ClassVar[bool] = False
-    # The sandbox that this workflow's agents run in. None uses the platform base.
-    sandbox: ClassVar[Sandbox | None] = None
+    # The sandbox that this workflow's agents run in. Druks runs the agent toolchain before
+    # its setup. A workflow that declares none gets the toolchain alone.
+    sandbox: ClassVar[Sandbox] = Sandbox(
+        setup="toolchain", script="# The agent toolchain alone.\n", toolchain=True
+    )
     # The Workspace subclass that agents run in. An app sets it. The default is the bare VM.
     workspace_class: ClassVar[type[Workspace]] = Workspace
     # The Journal subclass that the run keeps. An app sets it for named projections.
@@ -1220,12 +1223,28 @@ class Workflow:
                 )
             cls.kind = f"{cls.app}.{local_kind}"
             registry = app.workflows
-        if (sandbox := cls.sandbox) and (sandbox.cpu or sandbox.memory_gb):
+        if "sandbox" in cls.__dict__ and not cls.__dict__["sandbox"]:
             raise WorkflowError(
-                f"{cls.__name__}.sandbox sets cpu or memory_gb. The box of an agent has the "
-                "same size for every workflow. Remove the size, or give it to the rig that "
-                "the workspace's get_rig() returns."
+                f"{cls.__name__}.sandbox is None. Every agent runs in a sandbox, and the "
+                "default one holds the agent toolchain alone. Remove sandbox = None."
             )
+        if cls.sandbox.cpu or cls.sandbox.memory_gb or cls.sandbox.machine:
+            raise WorkflowError(
+                f"{cls.__name__}.sandbox sets cpu, memory_gb or machine. The box of an agent "
+                "runs on the same machine for every workflow. Remove them, or give them to the "
+                "rig that the workspace's get_rig() returns."
+            )
+        if sandbox := cls.__dict__.get("sandbox"):
+            # None and False differ: None lets Druks decide, and False refuses the toolchain.
+            if sandbox.toolchain is False:
+                raise WorkflowError(
+                    f"{cls.__name__}.sandbox sets toolchain=False. The box of every agent "
+                    "runs the agent toolchain. Remove toolchain=False."
+                )
+            if sandbox.toolchain is None:
+                cls.sandbox = replace(sandbox, toolchain=True)
+                # replace() leaves the module unset, and the module locates the setup script.
+                cls.sandbox.__set_name__(cls, "sandbox")
         # This reads presence in ``cls.__dict__``, not the value. An explicit
         # ``subject = None`` declares nothing. The error that follows names it. It does not
         # let it pass.
@@ -1489,13 +1508,15 @@ class Workflow:
                 # The box of a crashed attempt still exists. Its identity finds it again.
                 vm = sandbox_client.resume(host_id=identity.host_id)
             else:
-                template = None
-                provider = None
-                if self.sandbox:
-                    template = await get_template_id(self.sandbox)
-                    provider = self.sandbox.provider
-                    env = {**self.sandbox.env, **env}
-                    await set_run_phase("provisioning_vm")
+                installation = await InstallationSettings.get_or_create(session)
+                machine = get_settings().sandbox.get_machine(
+                    "agent", provider=self.sandbox.provider, choice=installation.agent_machine
+                )
+                # A template build can take minutes. The session holds no connection meanwhile.
+                await session.commit()
+                template = await get_template_id(self.sandbox, provider=machine.provider)
+                env = {**self.sandbox.env, **env}
+                await set_run_phase("provisioning_vm")
                 # A box that fetches gets its own identity. The key names that identity. A
                 # replay then finds the box through the identity.
                 entries = {}
@@ -1511,10 +1532,10 @@ class Workflow:
                     )
                     key = identity.id
                 vm = sandbox_client.ephemeral(
+                    machine=machine,
                     idempotency_key=provisioning_key(self._workflow_id, step, key)
                     if self._workflow_id
                     else None,
-                    provider=provider,
                     secrets={**secrets, **entries},
                     template=template,
                     identity=identity,
@@ -1595,13 +1616,16 @@ class Workflow:
                     # Drukbox binds entries at creation.
                     await self._reap_run()
                 if not self._host:
-                    template = None
-                    provider = None
-                    if self.sandbox:
-                        template = await get_template_id(self.sandbox)
-                        provider = self.sandbox.provider
-                        env = {**self.sandbox.env, **env}
-                        await set_run_phase("provisioning_vm")
+                    installation = await InstallationSettings.get_or_create(session)
+                    machine = get_settings().sandbox.get_machine(
+                        "agent", provider=self.sandbox.provider, choice=installation.agent_machine
+                    )
+                    # A template build can take minutes. The session holds no connection
+                    # meanwhile.
+                    await session.commit()
+                    template = await get_template_id(self.sandbox, provider=machine.provider)
+                    env = {**self.sandbox.env, **env}
+                    await set_run_phase("provisioning_vm")
                     # The key names the pasted key that the VM holds. A replay then finds
                     # its VM. A box that fetches gets its own identity. The key names that
                     # identity instead. A replay finds that box through the identity.
@@ -1620,8 +1644,8 @@ class Workflow:
                         key = identity.id
                     await session.commit()
                     self._host = await sandbox_client.provision(
+                        machine=machine,
                         idempotency_key=provisioning_key(self._workflow_id, "workflow", key),
-                        provider=provider,
                         secrets={**config.secrets, **entries},
                         template=template,
                         identity=identity,
@@ -2572,6 +2596,7 @@ class Instruction:
         if rig_sandbox:
             rig_loan = AgentRig.lend(
                 rig_sandbox,
+                box=f"{workflow.app}.rig",
                 account_id=workflow.account_id,
                 run_id=workflow_id,
                 is_allowed=self.allow_rig,

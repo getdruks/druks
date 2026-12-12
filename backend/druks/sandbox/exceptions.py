@@ -77,6 +77,13 @@ class RigUnavailableError(AgentApiError):
         super().__init__("No rig is available now. Call provision_rig again in a few minutes.")
 
 
+class RigMachineError(AgentApiError):
+    """No machine of the installation fits the size of the rig."""
+
+    status_code = 409
+    code = "RIG_NO_MACHINE"
+
+
 class RigBindError(AgentApiError):
     """A step that binds a call's box to the rig failed on one of the two boxes."""
 

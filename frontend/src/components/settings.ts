@@ -19,6 +19,8 @@ export const SETTINGS_FIELDS = {
   billing: { section: 'instructions', label: 'Billing', field: 'billing', terms: 'subscription API key' },
   effort: { section: 'instructions', label: 'Effort', field: 'effort', terms: 'execution' },
   timeout: { section: 'instructions', label: 'Timeout', field: 'timeout', terms: 'execution' },
+  agentMachine: { section: 'instructions', label: 'Agent box machine', field: 'agent-machine', terms: 'execution sandbox size provider' },
+  chatMachine: { section: 'instructions', label: 'Chat box machine', field: 'chat-machine', terms: 'execution sandbox size provider' },
   unattendedAccount: { section: 'instructions', label: 'Unattended account', field: 'unattended-account', terms: 'execution' },
   fastMode: { section: 'instructions', label: 'Fast mode', field: 'fast', terms: 'execution' },
   includeApps: { section: 'instructions', label: 'Include apps', field: 'include-apps', terms: 'claude.ai connectors ChatGPT apps MCP sandbox' },
@@ -110,6 +112,8 @@ export type Defaults = Pick<
   | 'fastMode'
   | 'includeApps'
   | 'defaultTimeout'
+  | 'agentMachine'
+  | 'chatMachine'
 >
 
 export const defaultsOf = (settings: InstallationSettings): Defaults => ({
@@ -120,6 +124,8 @@ export const defaultsOf = (settings: InstallationSettings): Defaults => ({
   fastMode: settings.fastMode,
   includeApps: settings.includeApps,
   defaultTimeout: settings.defaultTimeout,
+  agentMachine: settings.agentMachine,
+  chatMachine: settings.chatMachine,
 })
 
 /** A field with live choices renders as a select that keeps its stored and edited values. */

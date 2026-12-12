@@ -20,6 +20,7 @@ import { ConnectSteps, useProviderConnect } from './ProviderConnectFlow'
 import {
   type Harness,
   type Account,
+  type InstallationSettings,
   type InstructionSetting,
   type AppSettingChoices,
   type AppSettings,
@@ -33,6 +34,7 @@ import {
   type ProviderDirectoryEntry,
   type ProviderKey,
   type ProviderSubscription,
+  type SandboxTemplate,
   type Connection,
   type Service,
   type SkillCollection,
@@ -459,9 +461,68 @@ export function PreferencesPane({
   )
 }
 
+const TEMPLATE_POLL_INTERVAL = 5_000
+
+const TEMPLATE_STATES: Record<SandboxTemplate['status'], string> = {
+  available: 'available',
+  building: 'building',
+  failed: 'failed to build',
+  missing: 'not built yet',
+}
+
+/** The state of a sandbox's template on the provider of its box's machine. An admin builds a
+ * failed or missing template again. */
+function BoxTemplate({ template }: { template: SandboxTemplate }) {
+  const queryClient = useQueryClient()
+  const [isStarting, setIsStarting] = useState(false)
+  const [error, setError] = useState('')
+  const provider = template.provider ? ` on ${template.provider}` : ''
+  const reason = template.status === 'failed' && template.error ? `: ${template.error}` : '.'
+
+  async function build() {
+    setIsStarting(true)
+    setError('')
+    try {
+      const started = await api.buildSandboxTemplate(template.label)
+      queryClient.setQueryData<SandboxTemplate[]>(['sandboxTemplates'], (current) =>
+        current?.map((entry) => (entry.label === started.label ? started : entry)),
+      )
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not start the build. Try again.')
+    } finally {
+      setIsStarting(false)
+    }
+  }
+
+  return (
+    <div className="settings-box-template" data-status={template.status}>
+      <span className="set-field-help">
+        <code>{template.label}</code>: {TEMPLATE_STATES[template.status]}
+        {provider}
+        {reason}
+      </span>
+      {(template.status === 'failed' || template.status === 'missing') && (
+        <button
+          type="button"
+          className="druks-button druks-button--compact"
+          onClick={() => void build()}
+          disabled={isStarting}
+          aria-label={`Build ${template.label}`}
+        >
+          Build template
+        </button>
+      )}
+      {error && <span className="mcp-error" role="alert">{error}</span>}
+    </div>
+  )
+}
+
 export function InstructionsPane({
   defaults,
   onDefaults,
+  machines,
+  agentMachineManaged,
+  chatMachineManaged,
   accounts,
   apps,
   harnessByName,
@@ -474,6 +535,9 @@ export function InstructionsPane({
 }: {
   defaults: Defaults
   onDefaults: (next: Defaults) => void
+  machines: InstallationSettings['machines']
+  agentMachineManaged: boolean
+  chatMachineManaged: boolean
   accounts: Account[]
   apps: AppSettings[]
   harnessByName: Record<string, Harness>
@@ -493,6 +557,17 @@ export function InstructionsPane({
     ? TIMEOUTS
     : [...TIMEOUTS, defaults.defaultTimeout].sort((a, b) => a - b)
   const set = (patch: Partial<Defaults>) => onDefaults({ ...defaults, ...patch })
+  const boxes = [
+    { box: 'agent', name: 'agentMachine', managed: agentMachineManaged, help: "The machine of every workflow's agent box." },
+    { box: 'chat', name: 'chatMachine', managed: chatMachineManaged, help: "The machine of Chat's box. A live box keeps its machine until Druks replaces it." },
+  ] as const
+  const templatesQuery = useQuery({
+    queryKey: ['sandboxTemplates'],
+    queryFn: api.sandboxTemplates,
+    enabled: machines.length > 0,
+    refetchInterval: (query) =>
+      query.state.data?.some((template) => template.status === 'building') ? TEMPLATE_POLL_INTERVAL : false,
+  })
   const setTriple = (harness: string, billing: Billing) => {
     const choices = catalog.modelsOf(harness, billing)
     const currentIsRunnable = choices.some(
@@ -607,6 +682,42 @@ export function InstructionsPane({
               ))}
             </Select>
           </div>
+          {machines.length > 0 && boxes.map(({ box, name, managed, help }) => {
+            const { label, field } = SETTINGS_FIELDS[name]
+            const value = defaults[name]
+            const templates = templatesQuery.data?.filter((entry) => entry.box === box) ?? []
+            return (
+              <div key={name} className="mcp-field" data-setting={field}>
+                <label className="mcp-label" htmlFor={id(field)}>
+                  {label}
+                </label>
+                <Select
+                  id={id(field)}
+                  value={value}
+                  onChange={(e) => set({ [name]: e.target.value })}
+                  disabled={busy || managed}
+                >
+                  <option value="">Default machine</option>
+                  {value && !machines.some((machine) => machine.value === value) && (
+                    <option value={value}>{value} (not available)</option>
+                  )}
+                  {machines.map((machine) => (
+                    <option key={machine.value} value={machine.value}>
+                      {machine.label}
+                    </option>
+                  ))}
+                </Select>
+                <span className="set-field-help">{managed ? 'Managed by configuration' : help}</span>
+                {templates.map((template) => (
+                  <BoxTemplate key={template.label} template={template} />
+                ))}
+                {/* One line for both boxes, which read their templates together. */}
+                {box === 'agent' && templatesQuery.isError && (
+                  <span className="set-field-help">Could not read the template state. {templatesQuery.error.message}</span>
+                )}
+              </div>
+            )
+          })}
           <div className="mcp-field" data-setting={SETTINGS_FIELDS.unattendedAccount.field}>
             <label className="mcp-label" htmlFor={id('unattended-account')}>Unattended runs use</label>
             <TextInput

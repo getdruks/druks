@@ -19,7 +19,7 @@ from druks.browser.sessions import BrowserSession, export_state, launch, seed_st
 from druks.redis import get_client
 from druks.sandbox.client import sandbox_client
 from druks.sandbox.templates import get_template_id
-from druks.settings import get_settings
+from druks.settings import Machine, get_settings
 
 
 class LoginWindow:
@@ -41,9 +41,11 @@ class LoginWindow:
         settings = get_settings()
         try:
             # A web request is not a run, so it does not wait for a template build.
-            template = await get_template_id(BrowserSession.sandbox, wait=False)
+            template = await get_template_id(
+                BrowserSession.sandbox, provider=BrowserSession.sandbox.provider, wait=False
+            )
             browser = await sandbox_client.provision(
-                provider=BrowserSession.sandbox.provider, template=template
+                machine=Machine(provider=BrowserSession.sandbox.provider), template=template
             )
         except Exception as error:
             raise exceptions.BrowserLaunchError(session.name, str(error)) from error
