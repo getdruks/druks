@@ -375,6 +375,23 @@ async def test_connect_roundtrip_exchanges_with_basic_auth(token_endpoint):
     assert token_endpoint.authorizations[0].startswith("Basic ")
 
 
+async def test_a_token_endpoint_that_answers_201_grants_the_code_and_the_refresh(token_endpoint):
+    # Zendesk answers each grant with 201 Created.
+    token_endpoint.status = 201
+    url = await _client().begin_connect(redirect_uri=_REDIRECT_URI)
+    state = dict(parse_qsl(urlparse(url).query))["state"]
+    tokens, _ = await complete_connect(state=state, code="code-1")
+    connection = await _connection(refresh_token=tokens["refresh_token"])
+
+    token, _ = await _client().get_access_token(db_session(), connection=connection)
+
+    assert token == "at-1"
+    assert [request["grant_type"] for request in token_endpoint.requests] == [
+        "authorization_code",
+        "refresh_token",
+    ]
+
+
 async def test_begin_connect_call_params_override_the_declared_ones():
     client = _client(extra_authorize_params={"access_type": "offline", "prompt": "consent"})
 
