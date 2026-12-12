@@ -256,7 +256,6 @@ async def test_a_replay_releases_no_rig_and_the_end_of_the_run_revokes_the_key(
 CLIENT_KEY = "nodekey:" + "ab" * 32
 AGENT_RIG = AgentRig(
     "druks_pat_1",
-    "secret-1",
     run_id="run-1",
     template="template-1",
     cpu=8,

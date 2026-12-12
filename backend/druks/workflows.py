@@ -2128,6 +2128,7 @@ async def _run_instance(cls: type[Workflow], subject: dict | None, input_: dict)
         current_workflow.reset(token)
         await instance._reap_run()
         if instance._rig:
+            # Not a step: DBOS starts no step in a cancelled run, and that run's key ends too.
             await instance._rig.revoke()
 
 

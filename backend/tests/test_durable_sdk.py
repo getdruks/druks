@@ -54,9 +54,11 @@ from druks.durable.models import AgentCall, Artifact
 from druks.events.models import Event
 from druks.exceptions import PermissionDenied, SessionNotBoundError
 from druks.harnesses.exceptions import HarnessTimeoutError
+from druks.mcp.constants import RIG_SERVER_NAME
 from druks.mcp.server import create_mcp_app
 from druks.models import StoredSubject
 from druks.registry import Registry, iter_apps
+from druks.sandbox import Sandbox
 from druks.sandbox.datastructures import AgentResult
 from druks.schedules.exceptions import ScheduleSkipped
 from druks.schedules.models import Schedule
@@ -66,7 +68,7 @@ from druks.schemas import InstructionOutput
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import IdentityStatus, SecretKind
 from druks.secrets.models import VaultSecret
-from druks.settings import Settings, configure_settings, get_settings
+from druks.settings import Settings, Urls, configure_settings, get_settings
 from druks.signals import subscribe
 from druks.teams.models import Team
 from druks.testing import asgi_client, init_db, worker_name
@@ -177,6 +179,12 @@ class Gadget(Subject):
     pass
 
 
+class RigWorkspace(Workspace):
+    @classmethod
+    async def get_rig(cls, subject):
+        return Sandbox(setup="setup.sh", script="apt-get install -y redis")
+
+
 @pytest.fixture(autouse=True)
 def sandbox_lease(monkeypatch):
     monkeypatch.setattr(
@@ -274,6 +282,14 @@ async def runtime():
             decision = await AgentFlow.DECIDER(body="x")
             assert self.journal.latest(Decision) is decision
             SINK.append(f"body-journal:{len(self.journal.filter(Decision))}:{decision.action}")
+
+    class RigFlow(Workflow):
+        workspace_class = RigWorkspace
+
+        async def run_multistep(self, ending: str) -> None:
+            await DurableSdk.decider(body="x")
+            if ending == RunState.FAILED:
+                raise FatalError("failed with its rig")
 
     class RecordFeedback(Workflow):
         @step
@@ -435,6 +451,7 @@ async def runtime():
             SampleFlow=SampleFlow,
             AgentFlow=AgentFlow,
             AgentBodyFlow=AgentBodyFlow,
+            RigFlow=RigFlow,
             RecordFeedback=RecordFeedback,
             SubjectFlow=SubjectFlow,
             ReplacingFlow=ReplacingFlow,
@@ -985,6 +1002,68 @@ async def test_a_cancel_stops_the_agent_call_that_is_running(runtime, monkeypatc
             await asyncio.sleep(0.1)
         await DBOS.cancel_workflow_async(workflow_id)
         while "agent:stopped" not in SINK:
+            await asyncio.sleep(0.1)
+
+
+@pytest.mark.parametrize("ending", [RunState.FINISHED, RunState.FAILED, RunState.CANCELLED])
+async def test_a_run_that_has_a_rig_keeps_its_ending_and_its_rig_key_ends(
+    runtime, monkeypatch, ending
+):
+    """The run revokes its rig key in the workflow body, where DBOS refuses a call of its
+    client and starts no step once a person cancelled the run."""
+
+    @contextlib.asynccontextmanager
+    async def _fake_ephemeral(self, **_kwargs):
+        async def _run_agent(_harness, _manifest, **kwargs):
+            if ending == RunState.CANCELLED:
+                SINK.append("rig-agent:started")
+                await asyncio.Event().wait()
+            return AgentResult(
+                output={"action": "go"},
+                run_id=kwargs["call_id"],
+                sandbox_host_id="host-test",
+                model="claude",
+                agent=kwargs["agent"],
+                status=AgentCallStatus.SUCCEEDED,
+                started_at=datetime.now(UTC),
+            )
+
+        yield SimpleNamespace(run_agent=_run_agent, id="host-test")
+
+    monkeypatch.setattr("druks.sandbox.client.Client.ephemeral", _fake_ephemeral)
+    monkeypatch.setattr("druks.workflows.get_template", _fake_template)
+    settings = get_settings().model_copy(update={"urls": Urls(mcp_url="http://100.64.0.5/mcp")})
+    monkeypatch.setattr("druks.mcp.inbound.get_settings", lambda: settings)
+    SINK.clear()
+
+    workflow_id = await runtime.RigFlow.start(subject=None, ending=ending.value)
+    if ending == RunState.CANCELLED:
+        async with asyncio.timeout(15):
+            while "rig-agent:started" not in SINK:
+                await asyncio.sleep(0.1)
+        async with session_scope(runtime.engine) as session:
+            await (await session.get(Run, workflow_id)).cancel()
+
+    await _wait_for_run(runtime.engine, workflow_id, lambda run: run.state == ending)
+    if ending == RunState.FAILED:
+        # DBOS holds the error of the run, not an error of the run's end.
+        handle = await DBOS.retrieve_workflow_async(workflow_id)
+        with pytest.raises(FatalError, match="failed with its rig"):
+            await asyncio.wait_for(handle.get_result(), timeout=15)
+    # A cancelled run has its state before its body ends.
+    async with asyncio.timeout(15):
+        while True:
+            async with get_session(runtime.engine) as session:
+                row = await session.scalar(
+                    select(VaultSecret).where(
+                        VaultSecret.audience == Audience.mcp(f"{RIG_SERVER_NAME} {workflow_id}")
+                    )
+                )
+                key = await PersonalAccessToken.get_for_prefix(
+                    session, row.identity["token_prefix"]
+                )
+            if row.revoked_at and key.status == "revoked":
+                break
             await asyncio.sleep(0.1)
 
 
