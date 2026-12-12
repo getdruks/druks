@@ -30,6 +30,7 @@ workflows:
         ("outlook_calendar", "OutlookCalendar", "outlook_calendar.read, outlook_calendar.write"),
         ("microsoft_excel", "MicrosoftExcel", "microsoft_excel.write, microsoft_excel.write_all"),
         ("microsoft_teams", "MicrosoftTeams", "microsoft_teams.read, microsoft_teams.send"),
+        ("sharepoint", "Sharepoint", "sharepoint.read, sharepoint.write"),
         # Zoom takes no scope at a refresh, so it gives no names.
         ("zoom", "Zoom", "zoom"),
     ],
