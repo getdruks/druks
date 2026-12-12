@@ -101,7 +101,8 @@
               "services/resend",
               "services/sentry",
               "services/supabase",
-              "services/tally"
+              "services/tally",
+              "services/telegram"
             ]
           },
           "connect-your-agent",
