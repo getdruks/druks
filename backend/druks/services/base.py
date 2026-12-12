@@ -704,7 +704,7 @@ class Service:
         proven_facts = await cls.verify(settings)
         # The grants end before the card changes: the provider revokes a grant only
         # for the client that the grant was made with.
-        if cls.Authentication.get_client() and (settings.client_id or None) != previous_client_id:
+        if cls.Authentication.get_client() and pasted.get("client_id") != previous_client_id:
             for connection in await VaultSecret.list_connections(
                 session, Audience.service(cls.slug)
             ):

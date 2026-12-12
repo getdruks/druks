@@ -277,10 +277,6 @@ async def begin_connect(
         raise OauthConnectError(name, f"{phase} timed out. Retry the connection.") from error
     else:
         nonce = secrets.token_urlsafe(32)
-        # The metadata is the server's own, so only a string is an endpoint.
-        revocation_endpoint = authorization_server.get("revocation_endpoint")
-        if not isinstance(revocation_endpoint, str):
-            revocation_endpoint = ""
         return await OauthClient(
             provider=Audience.mcp(name),
             authorization_endpoint=authorization_server["authorization_endpoint"],
@@ -298,7 +294,7 @@ async def begin_connect(
                 "account_id": account_id,
                 "identity_mode": identity_mode,
                 "userinfo_endpoint": _same_origin_userinfo(identity_provider),
-                "revocation_endpoint": revocation_endpoint,
+                "revocation_endpoint": authorization_server.get("revocation_endpoint", ""),
                 "issuer": identity_provider["issuer"],
                 "nonce": nonce,
             },
@@ -440,7 +436,7 @@ async def complete_connect(session: AsyncSession, *, state: str, code: str) -> s
     # through it, so the client rides in the grant's secrets.
     client = {
         "token_endpoint": pending["token_endpoint"],
-        "revocation_endpoint": pending.get("revocation_endpoint", ""),
+        "revocation_endpoint": pending["revocation_endpoint"],
         "client_id": pending["client_id"],
         "client_secret": pending["client_secret"],
     }
