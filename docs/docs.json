@@ -86,6 +86,7 @@
             "pages": [
               "services",
               "services/dropbox",
+              "services/exa",
               "services/google",
               "services/microsoft",
               "services/notion"
