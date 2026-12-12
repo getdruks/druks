@@ -15,6 +15,7 @@ from druks.mcp.constants import RIG_SERVER_NAME
 from druks.mcp.helpers import get_bearer_token_env_var
 from druks.mcp.inbound import get_druks_account_token, get_druks_mcp_server
 from druks.redis import get_client
+from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 
 from . import constants, exceptions
@@ -30,7 +31,6 @@ class AgentRig:
     """A run's rig and the run's key for the rig tool. Every call of the run holds the key."""
 
     key_prefix: str
-    key_id: str
     run_id: str
     cpu: int | None
     memory_gb: int | None
@@ -74,7 +74,6 @@ class AgentRig:
         )
         rig = cls(
             key_prefix,
-            key_id,
             run_id=run_id,
             cpu=sandbox.cpu,
             memory_gb=sandbox.memory_gb,
@@ -181,7 +180,9 @@ class AgentRig:
         """End the key, when the run ends."""
         async with session_scope() as db:
             await (await PersonalAccessToken.get_for_prefix(db, self.key_prefix)).revoke()
-            await (await VaultSecret.reload(db, self.key_id)).revoke("run ended")
+            # The run released its boxes first, so no sandbox holds the key. This revoke
+            # queues no refresh: the run ends in its workflow body, where DBOS refuses one.
+            await VaultSecret.revoke_tokens(db, Audience.mcp(f"{RIG_SERVER_NAME} {self.run_id}"))
 
     async def _renew(self) -> str:
         """Extend the run's rig to the end of this call's lease. The rig's id, or "" when the
