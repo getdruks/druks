@@ -294,5 +294,4 @@ async def disconnect_connection(session: SessionDep, connection_id: str) -> None
     if not row or row.kind != SecretKind.OAUTH or row.account_id != current_account_id.get():
         raise HTTPException(status_code=404, detail=f"No connection {connection_id!r}.")
     # Revoking is idempotent: a second delete finds the connection revoked.
-    if row.is_live:
-        await OauthClient(provider=row.audience_name).disconnect(row, reason="user")
+    await row.revoke("user")

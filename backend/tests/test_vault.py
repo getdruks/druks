@@ -6,6 +6,7 @@ from druks.db import db_session
 from druks.mcp import oauth
 from druks.registry import service_registry
 from druks.sandbox.constants import REFRESH_SANDBOX_SECRETS_WORKFLOW
+from druks.secrets.constants import REVOKE_GRANT_WORKFLOW
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
 from druks.secrets.exceptions import SecretRevokedError
@@ -127,6 +128,60 @@ async def test_a_change_to_a_stored_row_refreshes_its_sandbox_secrets(druks_db, 
         (REFRESH_SANDBOX_SECRETS_WORKFLOW, pasted.id),
         (REFRESH_SANDBOX_SECRETS_WORKFLOW, pasted.id),
     ]
+
+
+async def _revocable_grant() -> VaultSecret:
+    return await VaultSecret.connect(
+        db_session(),
+        "mcp:linear",
+        account_id=None,
+        refresh_token="rt",
+        scopes=[],
+        secrets={"revocation_endpoint": "https://auth.linear.test/revoke", "client_id": "id-1"},
+    )
+
+
+async def test_a_revoked_grant_keeps_what_the_provider_call_needs_and_queues_it(
+    druks_db, monkeypatch
+):
+    queued = _record_refreshes(monkeypatch)
+    grant = await _revocable_grant()
+
+    await grant.revoke("user")
+
+    db_session().expunge_all()
+    revoked = await db_session().get(VaultSecret, grant.id)
+    assert revoked.secrets == {
+        "revocation": {
+            "refresh_token": "rt",
+            "revocation_endpoint": "https://auth.linear.test/revoke",
+            "client_id": "id-1",
+            "client_secret": "",
+        }
+    }
+    assert queued == [
+        (REFRESH_SANDBOX_SECRETS_WORKFLOW, grant.id),
+        (REVOKE_GRANT_WORKFLOW, grant.id),
+    ]
+
+
+async def test_a_grant_that_the_provider_ended_queues_no_call(druks_db, monkeypatch):
+    queued = _record_refreshes(monkeypatch)
+    grant = await _revocable_grant()
+
+    await grant.revoke("invalid_grant")
+
+    assert grant.secrets == {}
+    assert queued == [(REFRESH_SANDBOX_SECRETS_WORKFLOW, grant.id)]
+
+
+async def test_a_new_consent_drops_what_the_revoke_kept(druks_db):
+    grant = await _revocable_grant()
+    await grant.revoke("user")
+
+    await grant.reconnect(refresh_token="rt-2", scopes=[], identity={})
+
+    assert grant.secrets == {"refresh_token": "rt-2"}
 
 
 async def test_a_write_queues_its_refresh_before_it_changes_the_row(druks_db, monkeypatch):

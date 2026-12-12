@@ -127,7 +127,7 @@ async def test_entra_refusing_a_refresh_at_the_tenant_revokes_the_sign_in(
     async def publish(name, **values):
         pass
 
-    monkeypatch.setattr("druks.services.oauth.publish", publish)
+    monkeypatch.setattr("druks.secrets.models.publish", publish)
     microsoft.answers = [httpx.Response(400, json={"error": "interaction_required"})]
 
     with pytest.raises(OauthRefreshError, match="revoked the grant"):

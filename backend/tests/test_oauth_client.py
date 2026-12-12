@@ -11,12 +11,14 @@ from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
 from druks.services import OauthClient, OauthRefreshError
+from druks.services.exceptions import OauthRevokeError
 from druks.services.github import Github
-from druks.services.oauth import complete_connect
+from druks.services.oauth import complete_connect, forget_revocation, post_revocation
 
 _PROVIDER = "acme"
 _AUTHORIZATION_ENDPOINT = "https://auth.acme.test/authorize"
 _TOKEN_ENDPOINT = "https://auth.acme.test/token"
+_REVOCATION_ENDPOINT = "https://auth.acme.test/revoke"
 _REDIRECT_URI = "https://druks.example/api/oauth/callback"
 
 
@@ -25,10 +27,12 @@ class FakeTokenEndpoint:
         self.status = 200
         self.response = {"access_token": "at-1", "refresh_token": "rt-1", "expires_in": 3600}
         self.requests: list[dict] = []
+        self.urls: list[str] = []
         self.authorizations: list[str] = []
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(dict(parse_qsl(request.content.decode())))
+        self.urls.append(str(request.url))
         self.authorizations.append(request.headers.get("Authorization", ""))
         return httpx.Response(self.status, json=self.response)
 
@@ -74,8 +78,8 @@ def _scope_hash(scopes: tuple[str, ...]) -> str:
 
 def _audience(connection: VaultSecret, scopes: tuple[str, ...] = ()) -> str:
     if scopes:
-        return Audience.oauth(_PROVIDER, connection.id, _scope_hash(scopes))
-    return Audience.oauth(_PROVIDER, connection.id)
+        return Audience.oauth(connection.id, _scope_hash(scopes))
+    return Audience.oauth(connection.id)
 
 
 async def _keep(
@@ -199,7 +203,7 @@ async def test_other_refresh_failures_leave_the_connection_live(
     async def record(name, **kwargs):
         published.append(name)
 
-    monkeypatch.setattr("druks.services.oauth.publish", record)
+    monkeypatch.setattr("druks.secrets.models.publish", record)
     connection = await _connection()
 
     with pytest.raises(OauthRefreshError, match=f"HTTP {status}"):
@@ -217,7 +221,7 @@ async def test_a_service_reads_its_own_revoked_answer(token_endpoint, monkeypatc
     async def record(name, **kwargs):
         published.append(name)
 
-    monkeypatch.setattr("druks.services.oauth.publish", record)
+    monkeypatch.setattr("druks.secrets.models.publish", record)
     connection = await _connection()
 
     with pytest.raises(OauthRefreshError, match="revoked the grant"):
@@ -242,7 +246,7 @@ async def test_disconnect_revokes_the_connection_and_its_kept_token(token_endpoi
     connection = await _connection()
     await _keep(connection, "at-kept")
 
-    await _client().disconnect(connection, reason="user")
+    await connection.revoke("user")
 
     revoked = await db_session().get(VaultSecret, connection.id)
     assert revoked.revoked_at
@@ -257,6 +261,59 @@ async def test_disconnect_revokes_the_connection_and_its_kept_token(token_endpoi
     await revoked.revoke("client_replaced")
     assert revoked.revoked_at == first_stamp
     assert revoked.revoked_reason == "user"
+
+
+async def test_revoke_grant_posts_the_refresh_token_to_the_revocation_endpoint(token_endpoint):
+    await _client(revocation_endpoint=_REVOCATION_ENDPOINT).revoke_grant("rt-old")
+
+    assert token_endpoint.urls == [_REVOCATION_ENDPOINT]
+    assert token_endpoint.requests == [
+        {
+            "token": "rt-old",
+            "token_type_hint": "refresh_token",
+            "client_id": "client-123",
+            "client_secret": "secret-123",
+        }
+    ]
+
+
+async def _refuse(request: httpx.Request) -> httpx.Response:
+    return httpx.Response(503)
+
+
+async def _unreachable(request: httpx.Request) -> httpx.Response:
+    raise httpx.ConnectError("connection refused")
+
+
+async def _malformed(request: httpx.Request) -> httpx.Response:
+    raise httpx.InvalidURL("invalid host")
+
+
+@pytest.mark.parametrize("provider", [_refuse, _unreachable, _malformed])
+async def test_revoke_grant_raises_when_the_provider_does_not_confirm(token_endpoint, provider):
+    token_endpoint.handler = provider
+
+    with pytest.raises(OauthRevokeError):
+        await _client(revocation_endpoint=_REVOCATION_ENDPOINT).revoke_grant("rt-old")
+
+
+async def test_the_task_posts_nothing_for_a_row_that_kept_nothing(token_endpoint):
+    connection = await _connection()
+    await connection.revoke("user")
+
+    await post_revocation(connection.id)
+
+    assert token_endpoint.requests == []
+
+
+async def test_the_task_clears_no_row_that_a_new_consent_made_live(token_endpoint):
+    connection = await _connection()
+
+    await forget_revocation(connection.id)
+
+    db_session().expunge_all()
+    live = await db_session().get(VaultSecret, connection.id)
+    assert live.secrets["refresh_token"] == "rt-old"
 
 
 async def test_a_revoke_landing_mid_refresh_is_not_overwritten(token_endpoint):
@@ -465,7 +522,7 @@ async def test_disconnect_revokes_the_scope_variants(token_endpoint):
     await _keep(connection, "at-full")
     await _keep(connection, "at-narrow", ("profile.read",))
 
-    await _client().disconnect(connection, reason="user")
+    await connection.revoke("user")
 
     assert not await _kept(connection)
     assert not await _kept(connection, ("profile.read",))

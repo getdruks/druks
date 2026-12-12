@@ -120,7 +120,7 @@ class Connection(Subject):
         return token
 
     async def disconnect(self) -> None:
-        await OauthClient(provider=self.service.slug).disconnect(self.row, reason="user")
+        await self.row.revoke("user")
 
 
 @dataclass(frozen=True)
@@ -583,6 +583,7 @@ class Service:
             provider=cls.slug,
             authorization_endpoint=authorization_endpoint,
             token_endpoint=client.token_endpoint.format(**connected.identity),
+            revocation_endpoint=client.revocation_endpoint.format(**connected.identity),
             client_id=connected.identity["client_id"],
             client_secret=connected.secrets["client_secret"],
             basic_auth=client.basic_auth,
@@ -600,7 +601,7 @@ class Service:
         if cls.Authentication.oauth:
             audience = Audience.service(cls.slug)
             if previous := await VaultSecret.get_service_grant(session, audience):
-                await OauthClient(provider=cls.slug).disconnect(previous, reason="reinstalled")
+                await previous.revoke("reinstalled")
             refresh_token = tokens.get("refresh_token", "")
             await VaultSecret.connect(
                 session,
@@ -703,15 +704,14 @@ class Service:
         except ValidationError as error:
             missing = ", ".join(labels[item["loc"][0]] for item in error.errors())
             raise ServiceConnectError(f"Enter {missing}.") from error
-        row = await cls._store(
-            session, settings, proven_facts=await cls.verify(settings), kept_secrets={}
-        )
-        client = OauthClient(provider=cls.slug)
-        if cls.Authentication.get_client() and row.identity.get("client_id") != previous_client_id:
+        proven_facts = await cls.verify(settings)
+        # The grants end before the card changes: the provider revokes a grant only
+        # for the client that the grant was made with.
+        if cls.Authentication.get_client() and (settings.client_id or None) != previous_client_id:
             for connection in await VaultSecret.list_connections(
                 session, Audience.service(cls.slug)
             ):
-                await client.disconnect(connection, reason="client_replaced")
+                await connection.revoke("client_replaced")
         pasted_key = any(
             payload.get(field_name)
             for name, way in cls.Authentication.get_acting_ways()
@@ -721,17 +721,16 @@ class Service:
         if pasted_key and (
             grant := await VaultSecret.get_service_grant(session, Audience.service(cls.slug))
         ):
-            await client.disconnect(grant, reason="key_pasted")
-        return row
+            await grant.revoke("key_pasted")
+        return await cls._store(session, settings, proven_facts=proven_facts, kept_secrets={})
 
     @classmethod
     async def disconnect(cls, session: AsyncSession) -> None:
         """Revoke the card, every account's sign-in, and the login its MCP servers derived.
         The provider keeps its application."""
         audience = Audience.service(cls.slug)
-        client = OauthClient(provider=cls.slug)
         for connection in await VaultSecret.list_connections(session, audience):
-            await client.disconnect(connection, reason="service_disconnected")
+            await connection.revoke("service_disconnected")
         if row := await VaultSecret.lookup(session, cls.secret_kind, audience):
             await row.revoke("user")
         await McpServer.remove_login(session, cls.mcp_host)

@@ -1609,6 +1609,13 @@ A connect requests every scope that the server advertises. A provider can
 refuse consent for a scope that the organization did not enable. Atlassian
 then shows an empty consent page.
 
+A Disconnect, or the removal of the server, ends the connection in Druks at
+once. When the server's authorization server publishes a `revocation_endpoint`,
+a background task then revokes the connection's refresh token there. The task
+tries again for about four minutes while the provider does not confirm. After
+that, the connection has ended only in Druks. A connection made before Druks
+kept that endpoint also ends only in Druks. Connect it again to change that.
+
 **Scopes** on the server's row reads the
 advertised list from the server. Untick the scopes that no agent needs and
 save. Druks then requests the ticked scopes at each connect. The row shows
