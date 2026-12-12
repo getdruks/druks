@@ -28,6 +28,7 @@ Services**. A service is in an installation when an enabled app uses it or
 | [OneDrive](/services/microsoft) | `onedrive` | People sign in | `graph.microsoft.com` |
 | [Outlook Calendar](/services/microsoft) | `outlook_calendar` | People sign in | `graph.microsoft.com` |
 | [Outlook Mail](/services/microsoft) | `outlook_mail` | People sign in | `graph.microsoft.com` |
+| [Sentry](/services/sentry) | `sentry` | An API token | `sentry.io` |
 | [SharePoint](/services/microsoft) | `sharepoint` | People sign in | `graph.microsoft.com` |
 | [Slack](/configuration#slack) | `slack` | A Slack app, and people sign in | `slack.com` |
 | [Speech to text](/configuration#speech-to-text) | `speech_to_text` | An API key | |
