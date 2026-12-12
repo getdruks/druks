@@ -36,6 +36,7 @@ Services**. A service is in an installation when an enabled app uses it or
 | [Slack](/configuration#slack) | `slack` | A Slack app, and people sign in | `slack.com` |
 | [Speech to text](/configuration#speech-to-text) | `speech_to_text` | An API key | |
 | [Stripe](/configuration#stripe) | `stripe` | A secret key | `api.stripe.com` |
+| [Supabase](/services/supabase) | `supabase` | A secret key | |
 | [Twilio](/configuration#calls) | `twilio` | An auth token | |
 | Umami | `umami` | An API key | |
 | [Voice](/configuration#calls) | `voice` | An API key | |
