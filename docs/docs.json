@@ -89,6 +89,7 @@
               "services/attio",
               "services/dropbox",
               "services/exa",
+              "services/firecrawl",
               "services/google",
               "services/intercom",
               "services/meta",
