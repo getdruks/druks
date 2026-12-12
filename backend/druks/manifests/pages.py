@@ -3,14 +3,16 @@
 import dataclasses
 import sys
 from types import ModuleType
+from urllib.parse import quote
 
 import pydantic
 import pydantic_core
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from sqlalchemy import func, inspect, select
 
 from druks import models, registry, ui
 from druks.accounts.context import current_account_id
+from druks.accounts.dependencies import current_account
 from druks.accounts.models import Account
 from druks.api.schemas import WorkflowFiles
 from druks.apps import App
@@ -19,8 +21,33 @@ from druks.db import db_session
 from druks.durable import Run
 from druks.exceptions import ObjectNotFound
 
-from . import actions, python_types, spec
+from . import actions, folder, python_types, spec
 from .datastructures import BodyEntry
+
+# What the Workflows page tells an admin about a workflow whose file differs from the
+# workflow that Druks runs, by the state of ``folder.list_files``. Druks loads a file only
+# when it starts.
+STATE_NOTES = {
+    "new": ui.Callout("Druks runs this workflow after its next start.", title="New", tone="info"),
+    "changed": ui.Callout(
+        "Druks runs the change after its next start. That start cancels the live runs of "
+        "this workflow.",
+        title="Changed",
+        tone="warning",
+    ),
+    "removed": ui.Callout(
+        "Druks stops this workflow at its next start. That start cancels the live runs of "
+        "this workflow.",
+        title="Removed",
+        tone="warning",
+    ),
+    "invalid": ui.Callout(
+        "This workflow does not pass the check, so Druks cannot start. Edit the workflow, "
+        "or remove it.",
+        title="Not valid",
+        tone="danger",
+    ),
+}
 
 
 async def get_home_page(app: type[App], manifest: spec.App) -> ui.Page:
@@ -73,14 +100,35 @@ def get_workflow_routes() -> APIRouter:
     operations = [
         Operation(id=route.operation_id, method="POST", path=route.path) for route in router.routes
     ]
+    # The remove of ``routes.router``, which the card of an admin calls.
+    remove = Operation(
+        id="remove_workflow", method="DELETE", path="/api/workflows/files/{file_name}"
+    )
 
     @router.get("/workflows", response_model=WorkflowFiles, response_model_by_alias=True)
-    async def read_workflow_files() -> WorkflowFiles:
+    async def read_workflow_files(account: Account = Depends(current_account)) -> WorkflowFiles:
         """Each Workflow file that runs ``onDemand``, with its newest run and a form that
-        starts it, as ``get_workflow_cards`` says."""
-        cards, signs_in = await get_workflow_cards(
-            None, {started.kind: manifest for started, manifest in files}, {}
-        )
+        starts it, as ``get_workflow_cards`` says. An admin gets each workflow of the
+        manifests folder, as ``get_admin_cards`` says, and a link that makes one."""
+        if account.is_admin:
+            cards, signs_in = await get_admin_cards(folder.list_files())
+            description = (
+                "Each workflow, with its latest run. A workflow that runs on demand has a "
+                "form that starts it."
+            )
+            controls = [ui.Link("New workflow", url="/workflows/new")]
+            empty = "No workflow yet."
+            page_operations = [*operations, remove]
+        else:
+            cards, signs_in = await get_workflow_cards(
+                None, {started.kind: manifest for started, manifest in files}, {}
+            )
+            description = (
+                "Each workflow that runs on demand, with its latest run and a form that starts it."
+            )
+            controls = []
+            empty = "No workflow runs on demand."
+            page_operations = operations
         # No app holds this page, so each sign-in link names its way back here.
         links = [
             ui.Link(
@@ -91,20 +139,68 @@ def get_workflow_routes() -> APIRouter:
         ]
         page = ui.Page(
             "Workflows",
-            description=(
-                "Each Workflow file that runs on demand, with its latest run and a form that "
-                "starts it."
-            ),
-            blocks=[*cards, *links] or [ui.EmptyState("No Workflow file runs on demand.")],
+            description=description,
+            controls=controls,
+            blocks=[*cards, *links] or [ui.EmptyState(empty)],
         )
-        return WorkflowFiles(page=page, operations=operations)
+        return WorkflowFiles(page=page, operations=page_operations)
 
     return router
 
 
+async def get_admin_cards(files: list[dict]) -> tuple[list[ui.Card], list]:
+    """The card of each file of ``folder.list_files``, for an admin, and the services of
+    ``get_workflow_cards``. A workflow that Druks runs has the blocks of its card of
+    ``get_workflow_cards``, after the note of its state. A file of the folder has the
+    controls that edit it and remove it."""
+    running = {
+        file["workflow"].name: file["workflow"]
+        for file in files
+        # Druks runs no new workflow, and an invalid file can name none.
+        if file["workflow"] and file["state"] != "new"
+    }
+    run_cards, signs_in = await get_workflow_cards(None, running, {})
+    run_blocks = {name: card.blocks for name, card in zip(running, run_cards, strict=True)}
+    cards = []
+    for file in files:
+        workflow = file["workflow"]
+        title = file["file"]
+        description = ""
+        blocks = []
+        if workflow:
+            title = spec.make_label(workflow.name)
+            description = workflow.description or ""
+            blocks = run_blocks.get(workflow.name, [])
+        if file["state"] in STATE_NOTES:
+            blocks = [STATE_NOTES[file["state"]], *blocks]
+        controls = []
+        if file["file"]:
+            confirm = f"Remove {title}?"
+            if workflow and workflow.name in running:
+                confirm = f"{confirm} {STATE_NOTES['removed'].text}"
+            # The name is an argument of the address, because a path does not hold each
+            # character of a file name.
+            edit = f"/workflows/edit?file={quote(file['file'], safe='')}"
+            controls = [
+                ui.Link("Edit", url=edit),
+                ui.Action(
+                    label="Remove",
+                    operation="remove_workflow",
+                    arguments={"file_name": file["file"]},
+                    tone="danger",
+                    confirm=confirm,
+                ),
+            ]
+        cards.append(
+            ui.Card(title=title, description=description, blocks=blocks, controls=controls)
+        )
+    return cards, signs_in
+
+
 async def get_workflow_cards(module, workflows: dict, records: dict) -> tuple[list[ui.Card], list]:
-    """A card for each of ``workflows``, a workflow with no record that runs
-    ``onDemand``, by the kind of its runs. A card has the
+    """A card for each of ``workflows``, a workflow with no record, by the kind of its
+    runs. A workflow that does not run ``onDemand`` has no form, and its card says so. A
+    card has the
     ``description`` of a Workflow file, the newest run of the workflow that the caller
     may see, and a form that starts it, with a field for each input, as
     ``get_form_field`` says. Its button is the ``label`` of the workflow. A form cannot
@@ -129,7 +225,9 @@ async def get_workflow_cards(module, workflows: dict, records: dict) -> tuple[li
             facts = [ui.Fact("Latest run", ui.TextValue("No runs yet."))]
         blocks = [ui.Facts(facts)]
         entries = actions.list_start_entries(workflow, records)
-        if holds_rows_in_a_row(entries):
+        if not workflow.runs.on_demand:
+            blocks.append(ui.Text("Druks starts it. It does not run on demand."))
+        elif holds_rows_in_a_row(entries):
             blocks.append(ui.Text("Start it from Chat: a form cannot hold its inputs."))
         else:
             fields = []

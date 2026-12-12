@@ -3494,6 +3494,8 @@ async def test_the_workflows_page_lists_each_workflow_file_that_runs_on_demand(
         return "run-1"
 
     monkeypatch.setattr(get_workflow("osv-scan-deps"), "start", start)
+    # The first account is an admin, and an admin sees each workflow of the folder.
+    await Account.get_or_create(druks_db, "admin@example.com")
 
     async with call_as(await Account.get_or_create(druks_db, "ana@example.com")) as client:
         files = (await client.get("/api/workflows")).json()

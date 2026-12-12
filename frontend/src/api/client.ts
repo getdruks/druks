@@ -296,6 +296,13 @@ export const api = {
   runSchedule: (kind: string) => postJSON<{ run: string }>(`/api/dashboard/schedules/${encodeURIComponent(kind)}/run`, undefined),
   listApps: () => getJSON<App[]>('/api/apps'),
   readWorkflowFiles: () => getJSON<WorkflowFiles>('/api/workflows'),
+  // The text of a workflow, and its save, for an admin. The server names the file of a
+  // new workflow.
+  readWorkflowFile: (file: string) =>
+    getJSON<{ text: string }>(`/api/workflows/files/${encodeURIComponent(file)}`),
+  createWorkflowFile: (text: string) => postJSON<{ file: string }>('/api/workflows/files', { text }),
+  updateWorkflowFile: (file: string, text: string) =>
+    postJSON<{ file: string }>(`/api/workflows/files/${encodeURIComponent(file)}`, { text }, 'PUT'),
   // ``path`` is the location under the app's own root: "" for the landing
   // page, "/notes/7" for a detail page.
   readPage: (app: string, path: string, search?: string) =>

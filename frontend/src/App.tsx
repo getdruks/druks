@@ -33,6 +33,7 @@ import { ChatPage } from './pages/ChatPage'
 import { LoginWindowPage } from './pages/LoginWindowPage'
 import { UsagePage } from './pages/UsagePage'
 import { SchedulesPage } from './pages/SchedulesPage'
+import { WorkflowEditPage, WorkflowEditorPage } from './pages/WorkflowEditorPage'
 import { WorkflowsPage } from './pages/WorkflowsPage'
 import { AgentPage } from './pages/AgentPage'
 import { AgentEditorPage } from './pages/AgentEditorPage'
@@ -373,7 +374,7 @@ function AppShell({
             <Link
               href="/workflows"
               className="sidebar-link"
-              aria-current={location === '/workflows' ? 'page' : undefined}
+              aria-current={location.startsWith('/workflows') ? 'page' : undefined}
             >
               <Workflow size={17} aria-hidden="true" />
               Workflows
@@ -575,6 +576,17 @@ function AppShell({
           <Route path="/workflows">
             <WorkflowsPage />
           </Route>
+          {/* Only an admin saves a workflow, so no other account gets the editor. */}
+          {account.role === 'admin' && (
+            <Route path="/workflows/new">
+              <WorkflowEditorPage />
+            </Route>
+          )}
+          {account.role === 'admin' && (
+            <Route path="/workflows/edit">
+              <WorkflowEditPage />
+            </Route>
+          )}
           <Route path="/browser-sessions/:name/login">
             {(params) => <LoginWindowPage name={params.name} />}
           </Route>

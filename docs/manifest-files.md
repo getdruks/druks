@@ -462,7 +462,7 @@ workflow with the kind of the file name, such as `osv-scan-dependencies`, and
 each of its instructions with the id `<file name>.<name>`. Every account can
 use the workflow and open its runs, agent calls and artifacts. No team rule of
 an app applies to it. Settings does not list it. The page Workflows lists it
-when it runs `onDemand`.
+for every account when it runs `onDemand`, and for an admin always.
 
 A Workflow file that runs `onDemand` has one start action, and a Workflow file
 with no `onDemand` has none. The action is the route
@@ -481,6 +481,45 @@ shows its `description`, its latest run that you may see, and a form that
 starts it, as [the home page of an App file](#the-home-page-of-an-app-file)
 shows a workflow with no record. The name of the file is its title, with each
 hyphen as a space: "Osv scan dependencies".
+
+An admin installs a Workflow file on the page Workflows. The page shows an
+admin every workflow of the folder `<DRUKS_DATA_DIR>/manifests/`, each as a
+card. It also shows a workflow that runs on a schedule, on an event, or only
+through a `uses` step. That card has no form.
+
+**New workflow** opens the YAML text of a small example, and **Edit** on a
+card opens the text of that workflow. **Save** checks the text together with
+the installed files, as `druks check manifest --no-lint` does. When the check
+refuses the text, the page shows each refusal with its key under the editor.
+It keeps the text, and the folder does not change.
+
+The page saves only a Workflow file. Druks gives a new file the name
+`<name>.yaml`, from the `name` of the workflow, and makes the folder when it
+is not there. An edit keeps the `name`, because each run has it as its kind. A
+workflow with another name is a new workflow. Druks replaces the file in one
+step, so the folder never holds a part of a file.
+
+**Remove** on a card removes the file of that workflow. Druks refuses when
+another file of the folder names it, in a `uses` step or in
+`onWorkflowFinished`. The card shows that file and the key.
+
+Druks loads a file when it starts. So a new workflow, an edit and a remove
+take effect at the next start of Druks. Until then, the card of the workflow
+says that it is new, changed or removed. The next start cancels the live runs
+of a changed workflow and of a removed workflow, as the fingerprint above
+decides. A change that changes no key, such as a comment, changes no
+fingerprint.
+
+A file that someone copied to the folder by hand can have the wrong shape.
+Its card says that it is not valid, and has the name of the file as its title
+when Druks runs no workflow from it. **Edit** opens its text, and **Remove**
+removes it.
+
+Only an admin reads the text of a workflow, saves it and removes it, and no
+token can. A member sees only the workflows that run on demand.
+
+You can also copy a Workflow file to `<DRUKS_DATA_DIR>/manifests/` by hand,
+and restart Druks. The page shows that workflow too.
 
 A Workflow file that runs `onSchedule` starts once at each tick of its cron, as
 the default account and with no inputs, as
