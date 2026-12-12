@@ -44,6 +44,7 @@ Services**. A service is in an installation when an enabled app uses it or
 | [Stripe](/configuration#stripe) | `stripe` | A secret key | `api.stripe.com` |
 | [Supabase](/services/supabase) | `supabase` | A secret key | |
 | [Tally](/services/tally) | `tally` | An API key | `api.tally.so` |
+| [Telegram](/services/telegram) | `telegram` | A bot token | |
 | [Twilio](/configuration#calls) | `twilio` | An auth token | |
 | Umami | `umami` | An API key | |
 | [Voice](/configuration#calls) | `voice` | An API key | |
