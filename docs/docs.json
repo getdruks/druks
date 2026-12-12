@@ -95,6 +95,7 @@
               "services/meta",
               "services/microsoft",
               "services/notion",
+              "services/resend",
               "services/sentry",
               "services/supabase"
             ]

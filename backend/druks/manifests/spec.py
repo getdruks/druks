@@ -876,7 +876,7 @@ class Service(Manifest):
         named(
             constants.HOST,
             "is not a host. Give the name of the host with no scheme, no port and no "
-            "path, such as api.resend.com.",
+            "path, such as api.mailgun.net.",
         ),
     ]
     secrets: Annotated[list[CardField], AfterValidator(refuse_a_name_twice)]

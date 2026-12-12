@@ -165,11 +165,11 @@ secrets: [cloudflare.api_token]
 run: |
   npx --yes wrangler@4 deploy
 """,
-    "resend.yaml": """
+    "mailgun.yaml": """
 apiVersion: druks/v1
 kind: Service
-name: resend
-host: api.resend.com
+name: mailgun
+host: api.mailgun.net
 secrets:
   - name: api_key
     label: API key
@@ -270,7 +270,7 @@ VENDOR_REVIEW = Path(__file__).parent / "vendor-review.yaml"
 
 
 def test_the_check_accepts_an_app_file_with_each_shape_of_the_format():
-    check_manifests([VENDOR_REVIEW, VENDOR_REVIEW.with_name("resend.yaml")])
+    check_manifests([VENDOR_REVIEW, VENDOR_REVIEW.with_name("mailgun.yaml")])
 
 
 @pytest.mark.skipif(
@@ -298,13 +298,13 @@ def fields(manifest):
     ("name", "change", "key", "reason"),
     [
         (
-            "resend.yaml",
+            "mailgun.yaml",
             lambda manifest: manifest.update(apiVersion="druks/v2"),
             "apiVersion",
             "druks/v1",
         ),
         (
-            "resend.yaml",
+            "mailgun.yaml",
             lambda manifest: manifest.update(kind="Skill"),
             "",
             "'kind'",
@@ -368,10 +368,10 @@ def fields(manifest):
             "The limit nan is no number that a value can reach.",
         ),
         (
-            "resend.yaml",
-            lambda manifest: manifest.update(host="https://api.resend.com"),
+            "mailgun.yaml",
+            lambda manifest: manifest.update(host="https://api.mailgun.net"),
             "host",
-            "'https://api.resend.com' is not a host",
+            "'https://api.mailgun.net' is not a host",
         ),
         (
             "gmail-watch-inbox.yaml",
@@ -477,7 +477,7 @@ def fields(manifest):
             "'wrangler-deploy' is not a pool name",
         ),
         (
-            "resend.yaml",
+            "mailgun.yaml",
             lambda manifest: manifest["secrets"][0].update(name="model_dump"),
             "secrets.0.name",
             "A pydantic model cannot take 'model_dump' as a field",
@@ -501,13 +501,13 @@ def fields(manifest):
             "People do not sign in to 'cloudflare', and only a sign-in has 'access'",
         ),
         (
-            "resend.yaml",
+            "mailgun.yaml",
             lambda manifest: manifest.update(facts=[{"name": "api_key"}]),
             "",
             "The name 'api_key' is here twice",
         ),
         (
-            "resend.yaml",
+            "mailgun.yaml",
             lambda manifest: manifest.update(secrets=[]),
             "secrets",
             "A Service file has no secret",
@@ -850,9 +850,9 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
         ),
         (
             "peer-tracker.yaml",
-            lambda manifest: fields(manifest)[3].update(type="resend"),
+            lambda manifest: fields(manifest)[3].update(type="mailgun"),
             "records.0.fields.3.type",
-            "'resend' is a service that nobody signs in to",
+            "'mailgun' is a service that nobody signs in to",
         ),
         (
             "peer-tracker.yaml",
@@ -1062,7 +1062,7 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
             "'Mailbox' hold a sign-in.",
         ),
         (
-            "resend.yaml",
+            "mailgun.yaml",
             lambda manifest: manifest.update(name="gmail"),
             "name",
             "Druks has a service with the slug 'gmail'",
@@ -2407,14 +2407,14 @@ def test_the_check_refuses_a_name_that_an_installed_file_has_taken(tmp_path):
     installation.mkdir()
     write_installation(installation)
     newcomer = tmp_path / "mail.yaml"
-    newcomer.write_text(EXAMPLES["resend.yaml"])
+    newcomer.write_text(EXAMPLES["mailgun.yaml"])
 
     check_manifests([newcomer])
     with pytest.raises(ManifestError) as refused:
         check_manifests([newcomer], installation=installation)
 
     assert str(refused.value) == (
-        f"{newcomer}: name: The name 'resend' is taken by {installation / 'resend.yaml'}. "
+        f"{newcomer}: name: The name 'mailgun' is taken by {installation / 'mailgun.yaml'}. "
         "An installation has one part of each name. Give this one another name."
     )
 
@@ -2435,7 +2435,7 @@ def test_a_given_file_replaces_the_installed_file_with_its_file_name(tmp_path):
 def test_the_check_refuses_an_installation_folder_that_does_not_exist(tmp_path):
     with pytest.raises(ManifestError) as refused:
         check_manifests(
-            [write_manifest(tmp_path, "resend.yaml")], installation=tmp_path / "manifests"
+            [write_manifest(tmp_path, "mailgun.yaml")], installation=tmp_path / "manifests"
         )
 
     assert str(refused.value) == f"{tmp_path / 'manifests'}: The folder does not exist."
@@ -2483,8 +2483,8 @@ def test_the_check_refuses_a_file_that_it_cannot_read(tmp_path, content, reason)
 
 
 def test_the_check_refuses_a_key_that_a_file_has_twice(tmp_path):
-    path = tmp_path / "resend.yaml"
-    path.write_text(EXAMPLES["resend.yaml"] + "host: api.example.com\n")
+    path = tmp_path / "mailgun.yaml"
+    path.write_text(EXAMPLES["mailgun.yaml"] + "host: api.example.com\n")
 
     with pytest.raises(ManifestError) as refused:
         check_manifests([path])
@@ -2495,10 +2495,10 @@ def test_the_check_refuses_a_key_that_a_file_has_twice(tmp_path):
 
 def test_the_check_reports_every_refusal_of_every_file(tmp_path):
     def break_twice(manifest):
-        manifest.update(name="Resend Mail")
+        manifest.update(name="Mailgun Mail")
         del manifest["host"]
 
-    service = write_manifest(tmp_path, "resend.yaml", break_twice)
+    service = write_manifest(tmp_path, "mailgun.yaml", break_twice)
     step_file = write_manifest(
         tmp_path, "wrangler-deploy-repo.yaml", lambda manifest: manifest.update(name="deploy")
     )
@@ -2523,7 +2523,7 @@ def test_the_command_prints_ok_for_each_file_and_exits_non_zero_on_a_refusal(
     # An author checks a file in a folder with no druks.toml, no .env and no secrets key.
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("DRUKS_SECRETS_KEY", raising=False)
-    good = write_manifest(tmp_path, "resend.yaml")
+    good = write_manifest(tmp_path, "mailgun.yaml")
     monkeypatch.setattr(sys, "argv", ["druks", "check", "manifest", str(good)])
     cli.main()
     assert capsys.readouterr().out == f"{good}: ok\n"
@@ -2536,13 +2536,13 @@ def test_the_command_prints_ok_for_each_file_and_exits_non_zero_on_a_refusal(
 
     installation = tmp_path / "manifests"
     installation.mkdir()
-    (installation / "mail.yaml").write_text(EXAMPLES["resend.yaml"])
+    (installation / "mail.yaml").write_text(EXAMPLES["mailgun.yaml"])
     monkeypatch.setattr(
         sys, "argv", ["druks", "check", "manifest", str(good), "--installation", str(installation)]
     )
     with pytest.raises(SystemExit) as exited:
         cli.main()
-    assert f"{good}: name: The name 'resend' is taken" in str(exited.value.code)
+    assert f"{good}: name: The name 'mailgun' is taken" in str(exited.value.code)
 
 
 def test_the_command_checks_an_installed_app_as_a_sub_command_of_check(monkeypatch, capsys):
@@ -2671,7 +2671,7 @@ def run_step(monkeypatch, *arguments):
 def test_the_command_runs_a_step_on_the_sample_as_the_person_and_prints_the_answer(
     tmp_path, monkeypatch, capsys, install
 ):
-    path = write_manifest(tmp_path, "resend.yaml")
+    path = write_manifest(tmp_path, "mailgun.yaml")
     sample = tmp_path / "sample.json"
     sample.write_text('{"workflow": {"repo": "getdruks/druks"}}')
     install.answer = {"answer": {"stars": 3}}
@@ -2683,7 +2683,7 @@ def test_the_command_runs_a_step_on_the_sample_as_the_person_and_prints_the_answ
 
 
 def test_the_command_prints_a_prompt_and_a_skipped_step(tmp_path, monkeypatch, capsys, install):
-    path = write_manifest(tmp_path, "resend.yaml")
+    path = write_manifest(tmp_path, "mailgun.yaml")
     install.answer = {"prompt": "Sum up <workspace.repo_path>.", "outputs": {"type": "object"}}
 
     run_step(monkeypatch, path, "--step", "sum.up", "--account", "ana")
@@ -2699,7 +2699,7 @@ def test_the_command_prints_a_prompt_and_a_skipped_step(tmp_path, monkeypatch, c
 
 
 def test_a_step_that_fails_exits_non_zero_with_the_reason_of_a_run(tmp_path, monkeypatch, install):
-    path = write_manifest(tmp_path, "resend.yaml")
+    path = write_manifest(tmp_path, "mailgun.yaml")
     error = FatalError("The step 'look' printed an answer that does not fit.")
     install.answer = error
 
@@ -2720,7 +2720,7 @@ def test_a_file_that_the_check_refuses_runs_no_step(tmp_path, monkeypatch, insta
 
 
 def test_the_step_needs_an_account(tmp_path, monkeypatch, install):
-    path = write_manifest(tmp_path, "resend.yaml")
+    path = write_manifest(tmp_path, "mailgun.yaml")
 
     with pytest.raises(SystemExit) as exited:
         run_step(monkeypatch, path, "--step", "a.b")
@@ -2732,7 +2732,7 @@ def test_the_step_needs_an_account(tmp_path, monkeypatch, install):
 def test_the_step_needs_a_configured_install(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("DRUKS_CONFIG", raising=False)
-    path = write_manifest(tmp_path, "resend.yaml")
+    path = write_manifest(tmp_path, "mailgun.yaml")
 
     with pytest.raises(SystemExit) as exited:
         run_step(monkeypatch, path, "--step", "a.b", "--account", "ana")

@@ -1047,7 +1047,7 @@ async def test_an_app_file_gives_its_action_tools_to_the_accounts_that_can_use_t
     # Each test takes an app name of its own, because Python keeps a class after the test.
     vendors = (Path(__file__).parent / "vendor-review.yaml").read_text()
     (manifests / "vendor-tools.yaml").write_text(vendors.replace("vendor_review", "vendor_tools"))
-    shutil.copy(Path(__file__).parent / "resend.yaml", manifests)
+    shutil.copy(Path(__file__).parent / "mailgun.yaml", manifests)
     loader.load_installed_apps()
     admin = await Account.get_or_create(druks_db, "admin@example.com")
     member = await Account.get_or_create(druks_db, "member@example.com")
@@ -1115,7 +1115,7 @@ async def test_an_agent_lists_the_rows_of_a_record_with_the_arguments_of_its_too
 ):
     vendors = (Path(__file__).parent / "vendor-review.yaml").read_text()
     (manifests / "vendor-lists.yaml").write_text(vendors.replace("vendor_review", "vendor_lists"))
-    shutil.copy(Path(__file__).parent / "resend.yaml", manifests)
+    shutil.copy(Path(__file__).parent / "mailgun.yaml", manifests)
     loader.load_installed_apps()
     await (await druks_db.connection()).run_sync(change_file_tables)
     table = sys.modules["druks_manifest_vendor_lists.manifest"].Vendor.__table__

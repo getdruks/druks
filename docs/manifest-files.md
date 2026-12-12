@@ -99,10 +99,10 @@ First the check decides what one file can decide by itself:
   so a Workflow file has no step with `actor`.
 - The `name` of a Step, Workflow or Watcher file is at least three lowercase
   words with hyphens between them, such as `wrangler-deploy-repo`. The `name`
-  of a Service file is a slug, such as `resend`. The `name` of an App file is
+  of a Service file is a slug, such as `mailgun`. The `name` of an App file is
   a slug too, such as `peer_tracker`.
 - The `host` of a Service file is the name of one host with no scheme, no
-  port and no path, such as `api.resend.com`.
+  port and no path, such as `api.mailgun.net`.
 - A Service file has at least one secret. The `name` of a secret is a slug,
   such as `api_key`, and is in the file once. The check refuses a name that a
   pydantic model cannot take as a field, such as `model_dump`.
@@ -533,13 +533,13 @@ slug of its `name`, and with its `host` and its `description`:
 ```yaml
 apiVersion: druks/v1
 kind: Service
-name: resend
+name: mailgun
 description: Sends the email of an app.
-host: api.resend.com
+host: api.mailgun.net
 secrets:
   - name: api_key
     label: API key
-    help: Create a key at resend.com/api-keys.
+    help: Create a key in the Mailgun dashboard.
 ```
 
 The service has a card on the Services page, with one secret field for each
@@ -793,7 +793,7 @@ inputs:
   - {name: branch, type: text, default: main}
 outputs:
   - {name: url, type: text}
-secrets: [resend.api_key]
+secrets: [mailgun.api_key]
 run: |
   ...
 
@@ -2278,7 +2278,7 @@ file watches. The app that takes the event asks for it, as
 give a token with less than the sign-in holds, Druks checks that the sign-in
 grants the `access` of the file, and the token is the token of the whole
 sign-in. A card is each secret
-field and each fact as `<SLUG>_<FIELD>`, such as `RESEND_API_KEY`. The values are the real
+field and each fact as `<SLUG>_<FIELD>`, such as `MAILGUN_API_KEY`. The values are the real
 ones. Write the script with bash and the standard library of Python. An operator
 installs a Watcher file and trusts it as a Python app: it can read what the
 user of Druks can read.

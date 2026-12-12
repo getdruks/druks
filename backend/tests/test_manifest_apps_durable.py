@@ -572,7 +572,7 @@ inputs:
   - {name: depth, type: number, default: 2}
 outputs:
   - {name: stars, type: number}
-secrets: [resend.api_key]
+secrets: [mailgun.api_key]
 shell: python
 run: |
   print('{"stars": 3}')
@@ -585,7 +585,7 @@ inputs:
   - {name: repo, type: text}
 outputs:
   - {name: summary, type: text}
-secrets: [resend.api_key]
+secrets: [mailgun.api_key]
 prompt: "Sum up {{ workflow.repo }}."
 skills: [alpha]
 """
@@ -1035,12 +1035,12 @@ workflows:
 BOUNCE_WATCHER_FILE = """
 apiVersion: druks/v1
 kind: Watcher
-name: resend-watch-bounces
-watches: resend
+name: mailgun-watch-bounces
+watches: mailgun
 runs:
   onSchedule: "0 0 1 1 *"
 emits:
-  name: resend.bounced
+  name: mailgun.bounced
   fields: [address, reason]
 run: |
   python3 SCRIPT
@@ -1056,12 +1056,12 @@ records:
       - {name: reason, type: text}
     saves:
       onEvent:
-        resend.bounced: {}
+        mailgun.bounced: {}
 workflows:
   - name: note_bounce
     runs:
       onEvent:
-        resend.bounced: {}
+        mailgun.bounced: {}
     inputs:
       - {name: address, type: text}
     steps:
@@ -1070,12 +1070,12 @@ workflows:
 IDLE_WATCHER_FILE = """
 apiVersion: druks/v1
 kind: Watcher
-name: resend-watch-idle
-watches: resend
+name: mailgun-watch-idle
+watches: mailgun
 runs:
   onSchedule: "0 0 1 1 *"
 emits:
-  name: resend.idled
+  name: mailgun.idled
 run: echo
 """
 
@@ -1129,13 +1129,13 @@ async def runtime(tmp_path_factory):
     (data_dir / "manifests" / "reply-mail.yaml").write_text(REPLY_APP_FILE)
     (data_dir / "manifests" / "review-a-reply.yaml").write_text(REVIEW_WORKFLOW_FILE)
     (data_dir / "manifests" / "meeting-notes.yaml").write_text(MEETING_APP_FILE)
-    (data_dir / "manifests" / "resend-watch-bounces.yaml").write_text(
-        BOUNCE_WATCHER_FILE.replace("SCRIPT", str(scripts / "resend.py"))
+    (data_dir / "manifests" / "mailgun-watch-bounces.yaml").write_text(
+        BOUNCE_WATCHER_FILE.replace("SCRIPT", str(scripts / "mailgun.py"))
     )
     (data_dir / "manifests" / "keep-bounces.yaml").write_text(BOUNCE_APP_FILE)
-    (data_dir / "manifests" / "resend-watch-idle.yaml").write_text(IDLE_WATCHER_FILE)
+    (data_dir / "manifests" / "mailgun-watch-idle.yaml").write_text(IDLE_WATCHER_FILE)
     shutil.copy(Path(__file__).parent / "vendor-review.yaml", data_dir / "manifests")
-    shutil.copy(Path(__file__).parent / "resend.yaml", data_dir / "manifests")
+    shutil.copy(Path(__file__).parent / "mailgun.yaml", data_dir / "manifests")
     webhooks = dict(webhook_registry._items)
     declared = dict(event_registry)
 
@@ -2256,7 +2256,7 @@ async def test_a_listed_skill_that_is_disabled_or_not_added_fails_the_step_befor
 
 
 async def test_a_uses_step_runs_the_script_of_its_step_file_on_its_inputs(
-    runtime, box, resend_card
+    runtime, box, mailgun_card
 ):
     check = get_workflow("run_peers.check_peer")
     peer = await add_row(runtime.engine, check.subject, repo="getdruks/uses", stars=1)
@@ -2273,14 +2273,14 @@ async def test_a_uses_step_runs_the_script_of_its_step_file_on_its_inputs(
         "workflow": {"repo": "getdruks/uses", "depth": 2} | await get_times(runtime.engine, run_id),
     }
     [secrets] = box.secrets
-    assert secrets["resend_api_key"].auth_variable == "RESEND_API_KEY"
+    assert secrets["mailgun_api_key"].auth_variable == "MAILGUN_API_KEY"
     table = check.subject.__table__
     async with get_session(runtime.engine) as session:
         assert await session.scalar(select(table.c.stars).where(table.c.id == peer.id)) == 3
 
 
 async def test_a_uses_step_calls_the_prompt_of_its_step_file_and_a_later_step_reads_its_answer(
-    runtime, box, resend_card
+    runtime, box, mailgun_card
 ):
     sum_up = get_workflow("run_peers.sum_up_peer")
     peer = await add_row(runtime.engine, sum_up.subject, repo="getdruks/prompt-file")
@@ -2295,12 +2295,12 @@ async def test_a_uses_step_calls_the_prompt_of_its_step_file_and_a_later_step_re
     assert box.run_agent.await_args.kwargs["prompt"] == "Sum up getdruks/prompt-file."
     _, manifest = box.run_agent.await_args.args
     assert manifest.skills == ("alpha",)
-    assert box.secrets[0]["resend_api_key"].auth_variable == "RESEND_API_KEY"
+    assert box.secrets[0]["mailgun_api_key"].auth_variable == "MAILGUN_API_KEY"
     assert json.loads(box.script.await_args.kwargs["stdin"])["workflow"]["summary"] == "A peer."
 
 
 async def test_two_workflows_on_one_step_file_keep_a_checkpoint_each_by_the_name_of_their_step(
-    runtime, box, resend_card
+    runtime, box, mailgun_card
 ):
     check = get_workflow("run_peers.check_peer")
     peer = await add_row(runtime.engine, check.subject, repo="getdruks/two")
@@ -2341,17 +2341,17 @@ async def test_a_uses_step_with_an_empty_required_input_fails_and_names_the_inpu
 
 
 @pytest.fixture
-async def resend_card(runtime):
-    """The card of the Service file resend with a pasted key, for one test."""
+async def mailgun_card(runtime):
+    """The card of the Service file mailgun with a pasted key, for one test."""
     async with session_scope(runtime.engine):
-        await connect_service("resend", identity={}, secrets={"api_key": "re-key"})
+        await connect_service("mailgun", identity={}, secrets={"api_key": "re-key"})
     yield
     async with session_scope(runtime.engine) as session:
-        await service_registry.get("resend").disconnect(session)
+        await service_registry.get("mailgun").disconnect(session)
 
 
 async def test_a_run_step_gets_the_secrets_that_it_lists_and_never_the_key(
-    runtime, box, resend_card
+    runtime, box, mailgun_card
 ):
     shortlist = get_workflow("vendor_review.shortlist")
     buyer = await add_row(runtime.engine, shortlist.subject, name="globex")
@@ -2361,8 +2361,8 @@ async def test_a_run_step_gets_the_secrets_that_it_lists_and_never_the_key(
 
     assert (run.state, run.failure) == (RunState.FINISHED, None)
     [secrets] = box.secrets
-    entry = secrets["resend_api_key"]
-    assert (entry.auth_variable, entry.host) == ("RESEND_API_KEY", "api.resend.com")
+    entry = secrets["mailgun_api_key"]
+    assert (entry.auth_variable, entry.host) == ("MAILGUN_API_KEY", "api.mailgun.net")
     assert "re-key" not in repr(secrets)
 
 
@@ -2376,7 +2376,7 @@ async def test_a_step_whose_card_is_not_filled_fails_before_a_box_and_names_the_
 
     assert (run.state, run.failure) == (
         RunState.FAILED,
-        "resend is not connected. Connect it in Settings → Connections → Services.",
+        "mailgun is not connected. Connect it in Settings → Connections → Services.",
     )
     assert box.log == []
 
@@ -2385,7 +2385,7 @@ async def test_a_step_of_a_service_that_configuration_turns_off_fails_before_a_b
     shortlist = get_workflow("vendor_review.shortlist")
     buyer = await add_row(runtime.engine, shortlist.subject, name="umbrella")
     settings = get_settings()
-    configure_settings(settings.model_copy(update={"services": {"resend": {"enabled": False}}}))
+    configure_settings(settings.model_copy(update={"services": {"mailgun": {"enabled": False}}}))
     try:
         run = await wait_for_the_end(runtime.engine, await shortlist.start(subject=buyer))
     finally:
@@ -2393,7 +2393,7 @@ async def test_a_step_of_a_service_that_configuration_turns_off_fails_before_a_b
 
     assert (run.state, run.failure) == (
         RunState.FAILED,
-        "Configuration disables resend. Remove [services.resend].",
+        "Configuration disables mailgun. Remove [services.mailgun].",
     )
     assert box.log == []
 
@@ -4956,7 +4956,7 @@ def test_a_service_lists_the_app_of_a_step_with_an_actor_for_a_sign_in(runtime):
 
 WATCH = "mailhost-watch-inbox"
 TRIAGE_MAIL = "triage_mail.triage"
-BOUNCES = "resend-watch-bounces"
+BOUNCES = "mailgun-watch-bounces"
 
 
 def watching(runtime, service, script):
@@ -5372,16 +5372,16 @@ async def test_a_watcher_that_fails_again_and_again_sends_one_notification_until
 
 
 async def test_a_watcher_on_a_card_runs_once_as_the_default_account_and_saves_and_starts(
-    runtime, box, resend_card
+    runtime, box, mailgun_card
 ):
     answering_scripts(box)
     watching(
         runtime,
-        "resend",
+        "mailgun",
         """
         import json, os
         bounce = {"address": "a@example.com", "reason": "full"}
-        print(json.dumps({"position": os.environ["RESEND_API_KEY"], "events": [bounce]}))
+        print(json.dumps({"position": os.environ["MAILGUN_API_KEY"], "events": [bounce]}))
         """,
     )
     bounces = get_workflow("keep_bounces.note_bounce")
@@ -5394,7 +5394,7 @@ async def test_a_watcher_on_a_card_runs_once_as_the_default_account_and_saves_an
         await get_default_account_id(runtime.engine),
     )
     async with session_scope(runtime.engine) as session:
-        card = await service_registry.get("resend").get()
+        card = await service_registry.get("mailgun").get()
         model = sys.modules["druks_manifest_keep_bounces.manifest"].Bounce
         table = model.__table__
         saved = (await session.execute(select(table.c.address, table.c.reason))).all()
@@ -5412,9 +5412,9 @@ async def test_a_watcher_whose_event_nothing_takes_is_not_declared_and_logs_one_
     with caplog.at_level(logging.INFO, logger="druks.manifests.loader"):
         manifest_loader.declare_watcher(manifest)
 
-    assert not get_workflow("resend-watch-idle")
+    assert not get_workflow("mailgun-watch-idle")
     assert caplog.messages == [
-        "Nothing takes the event resend.idled of the watcher resend-watch-idle, so Druks "
+        "Nothing takes the event mailgun.idled of the watcher mailgun-watch-idle, so Druks "
         "does not run it."
     ]
 
@@ -5534,14 +5534,14 @@ async def test_check_step_fills_value_outputs_with_no_box(runtime, box):
     assert box.log == []
 
 
-async def test_check_step_gives_a_box_the_card_secret_and_saves_no_run(runtime, box, resend_card):
+async def test_check_step_gives_a_box_the_card_secret_and_saves_no_run(runtime, box, mailgun_card):
     box.script = AsyncMock(return_value=printing({"stars": 3}))
     saved = await count_saved(runtime.engine, Run)
 
     tried = await check_step("check_peer.check", {"record": {"repo": "getdruks/card"}})
 
     assert tried == {"answer": {"stars": 3}}
-    assert box.secrets[0]["resend_api_key"].auth_variable == "RESEND_API_KEY"
+    assert box.secrets[0]["mailgun_api_key"].auth_variable == "MAILGUN_API_KEY"
     assert await count_saved(runtime.engine, Run) == saved
     async with get_session(runtime.engine) as session:
         identity = await session.scalar(
