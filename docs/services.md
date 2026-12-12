@@ -12,6 +12,7 @@ Services**. A service is in an installation when an enabled app uses it or
 
 | Service | Slug | How it connects | Host |
 | --- | --- | --- | --- |
+| [Apify](/services/apify) | `apify` | An API token | `api.apify.com` |
 | [Attio](/services/attio) | `attio` | An access token | `api.attio.com` |
 | Cloudflare | `cloudflare` | An API token | `api.cloudflare.com` |
 | [Dropbox](/services/dropbox) | `dropbox` | People sign in | |
