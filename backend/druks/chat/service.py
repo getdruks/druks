@@ -3,6 +3,7 @@ import base64
 import hashlib
 import json
 import logging
+import secrets
 import tempfile
 from collections.abc import Sequence
 from contextlib import suppress
@@ -79,6 +80,8 @@ from .constants import (
     NO_RESULT_MESSAGE,
     NO_RESULT_ON_SUBJECT_MESSAGE,
     ONBOARDING_PROMPT,
+    PERSON_BEGIN,
+    PERSON_END,
     POST_CANCEL_WORKFLOW,
     QUOTA_RESUMED_MESSAGE,
     QUOTA_WAIT_MESSAGE,
@@ -728,23 +731,24 @@ async def get_turn_content(
 ) -> list[dict]:
     """The ACP content blocks the agent reads: the time in the timezone of the
     conversation's account, then each message's text, with
-    the words of its voice note under a marker, then its file. An image travels in the
+    the words of its voice note under a marker, then its file. A person's text and file
+    sit between two markers with the turn's nonce. An image travels in the
     prompt. Audio adds nothing more. Any other file goes to the conversation's folder in
     the sandbox, and the agent gets a link to it."""
     now = Base.utc_now().astimezone(ZoneInfo(conversation.account.local_timezone))
     content = [
         {"type": "text", "text": TIME_MESSAGE.format(now=now.isoformat(), timezone=now.tzinfo)}
     ]
+    nonce = secrets.token_hex(8)
     for message in messages:
         parts = [message.body]
         if message.transcript:
             parts += [VOICE_NOTE_MARKER, message.transcript]
-        if text := "\n".join(part for part in parts if part):
-            content.append({"type": "text", "text": text})
+        blocks = []
         if file := message.file:
             if file.content_type.startswith("image/") and file.size <= MAX_UPLOAD_BYTES:
                 image = get_file_storage().open(file.id)
-                content.append(
+                blocks.append(
                     {
                         "type": "image",
                         "data": base64.b64encode(image).decode(),
@@ -756,7 +760,7 @@ async def get_turn_content(
                 name = PurePosixPath(file.name).name
                 remote = f"{conversation_root}/files/{file.id}/{name}"
                 await host.upload_file(local=get_file_storage().path(file.id), remote=remote)
-                content.append(
+                blocks.append(
                     {
                         "type": "resource_link",
                         "uri": PurePosixPath(remote).as_uri(),
@@ -764,6 +768,16 @@ async def get_turn_content(
                         "mimeType": file.content_type,
                     }
                 )
+        if not message.is_internal and (any(parts) or blocks):
+            parts.insert(0, PERSON_BEGIN.format(nonce=nonce))
+            end = PERSON_END.format(nonce=nonce)
+            if blocks:
+                blocks.append({"type": "text", "text": end})
+            else:
+                parts.append(end)
+        if text := "\n".join(part for part in parts if part):
+            content.append({"type": "text", "text": text})
+        content += blocks
     return content
 
 
