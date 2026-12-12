@@ -48,6 +48,8 @@ from druks.exceptions import ObjectNotFound, PermissionDenied, ValidationError
 from druks.files.routes import router as files_router
 from druks.harnesses.exceptions import AgentConfigError, CatalogError
 from druks.harnesses.routes import router as providers_router
+from druks.manifests.exceptions import ManifestError
+from druks.manifests.routes import router as workflow_files_router
 from druks.manifests.tables import check_file_tables
 from druks.mcp.catalog import load_mcp_catalog
 from druks.mcp.gateway import exceptions as gate_errors
@@ -224,6 +226,14 @@ async def _validation_error_handler(request: Request, error: ValidationError) ->
     return await _http_exception_handler(request, HTTPException(422, str(error)))
 
 
+# The refusals of a Workflow file that an admin saves or removes, one on each line. A
+# file of the manifests folder goes by its name, so no answer shows a path of the server.
+@app.exception_handler(ManifestError)
+async def _manifest_error_handler(request: Request, error: ManifestError) -> JSONResponse:
+    refusals = str(error).replace(f"{get_settings().manifests_dir}/", "")
+    return await _http_exception_handler(request, HTTPException(422, refusals))
+
+
 @app.exception_handler(PermissionDenied)
 async def _permission_denied_handler(request: Request, error: PermissionDenied) -> JSONResponse:
     return await _http_exception_handler(request, HTTPException(403, str(error)))
@@ -371,6 +381,7 @@ app.include_router(notifications_external_router)
 app.include_router(webhooks_router)
 app.include_router(auth_router)
 app.include_router(teams_router)
+app.include_router(workflow_files_router)
 app.include_router(agents_router)
 app.include_router(agents_media_router)
 app.include_router(providers_router)

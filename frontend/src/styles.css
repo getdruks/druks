@@ -1486,6 +1486,7 @@ textarea.set-textarea { background-image: none; height: auto; min-height: 96px; 
 .dui-section { margin-top: 32px; }
 .dui-section-head { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
 .dui-section-head .dui-links,
+.app-page-heading-actions .dui-links,
 .dui-page-head .dui-links { margin-top: 0; }
 .dui-section-title { font-size: 20px; line-height: 28px; color: var(--druks-color-text-primary); margin: 0; font-weight: 600; letter-spacing: -0.01em; text-wrap: balance; }
 .dui-decision { max-width: 76ch; padding: 20px; border: 1px solid color-mix(in oklch, var(--druks-color-status-warning) 30%, var(--druks-color-border-default)); border-radius: var(--dui-radius-large); background: color-mix(in oklch, var(--druks-color-status-warning) 6%, var(--druks-color-surface)); }
@@ -1683,6 +1684,10 @@ a.dui-status:hover { text-decoration: underline; }
 .dui-table tr > :last-child { padding-right: 16px; }
 .dui-table-empty { font-size: 13px; line-height: 18px; padding: 24px 0; }
 .dui-table-empty:empty { display: none; }
+
+.workflow-editor { display: flex; flex-direction: column; gap: 12px; }
+.workflow-editor textarea { width: 100%; min-height: 420px; font-family: var(--font-mono); font-size: 13px; }
+.workflow-refusals { margin: 0; padding-left: 28px; }
 
 .dui-list { margin: 12px 0; padding-left: 20px; font-size: 14px; line-height: 20px; }
 .dui-list li { padding: 3px 0; }

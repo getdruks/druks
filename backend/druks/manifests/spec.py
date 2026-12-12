@@ -2,6 +2,7 @@
 Watcher. A model decides only what one file can decide by itself. It does not resolve
 a name that points to another part."""
 
+import hashlib
 import math
 import re
 from typing import Annotated, Literal
@@ -591,6 +592,12 @@ class WorkflowPart(Part):
                 )
         return self
 
+    def get_fingerprint(self, step_files: dict[str, "Step"]) -> str:
+        """The fingerprint of the workflow together with each of ``step_files`` that it
+        uses, by name."""
+        used = [step_files[step.uses] for step in self.steps if step.uses in step_files]
+        return get_fingerprint([self, *used])
+
 
 class AppWorkflow(WorkflowPart):
     name: Slug
@@ -647,6 +654,14 @@ def list_user_sign_ins(workflow: "WorkflowPart") -> frozenset[str]:
     return frozenset(
         entry.partition(".")[0] for step in workflow.steps if step.actor for entry in step.access
     )
+
+
+def get_fingerprint(parts: list[Part]) -> str:
+    """The fingerprint of a workflow: of ``parts``, the workflow and each Step file that
+    it uses, which together decide the checkpoints of a run. It leaves out each key
+    that has its default, so a new key of the format changes no fingerprint."""
+    declared = "".join(part.model_dump_json(exclude_defaults=True) for part in parts)
+    return hashlib.sha256(declared.encode()).hexdigest()
 
 
 def find_declaration(entry: Entry, givers: list[Entry]) -> Entry | None:

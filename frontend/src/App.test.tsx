@@ -38,6 +38,10 @@ vi.mock('./pages/EventsPage', () => ({ EventsPage: () => <h1>Activity feed</h1> 
 vi.mock('./pages/UsagePage', () => ({ UsagePage: () => <h1>Usage report</h1> }))
 vi.mock('./pages/SchedulesPage', () => ({ SchedulesPage: () => <h1>Schedule list</h1> }))
 vi.mock('./pages/WorkflowsPage', () => ({ WorkflowsPage: () => <h1>Workflow list</h1> }))
+vi.mock('./pages/WorkflowEditorPage', () => ({
+  WorkflowEditorPage: () => <h1>Workflow editor</h1>,
+  WorkflowEditPage: () => <h1>Workflow editor</h1>,
+}))
 vi.mock('./druksui/AppPage', () => ({
   AppPage: ({ app }: { app: string }) => <h1>{app} home</h1>,
 }))
@@ -165,6 +169,24 @@ describe('command center navigation', () => {
     await screen.findByRole('heading', { name: 'Workflow list' })
     await within(await screen.findByRole('navigation', { name: 'Apps' })).findByRole('link', { name: 'External' })
     expect(document.querySelector('.command-app-title')).toBeNull()
+  })
+
+  it('gives the editor of a workflow to an admin and to no other account', async () => {
+    renderApp('/workflows/new')
+    await screen.findByRole('heading', { name: 'Workflow editor' })
+    cleanup()
+
+    window.history.replaceState(null, '', '/workflows/new')
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    client.setQueryData(['identity'], identity)
+    render(
+      <QueryClientProvider client={client}>
+        <App account={{ ...account, role: 'member' }} />
+      </QueryClientProvider>,
+    )
+
+    await screen.findByText(/No page matches this address/)
+    expect(screen.queryByRole('heading', { name: 'Workflow editor' })).toBeNull()
   })
 
   it('keeps app destinations stable on list and detail pages', async () => {

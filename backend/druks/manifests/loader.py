@@ -1,7 +1,6 @@
 """Make the Python classes of a manifest file: its tables, the contracts of its
 instructions, its workflows and its service."""
 
-import hashlib
 import importlib.util
 import logging
 import sys
@@ -29,14 +28,6 @@ from .datastructures import WatchedCard
 from .models import Number, Times
 
 logger = logging.getLogger(__name__)
-
-
-def get_fingerprint(parts: list[spec.Part]) -> str:
-    """The fingerprint of a workflow: of ``parts``, the workflow and each Step file that
-    it uses, which together decide the checkpoints of a run. It leaves out each key
-    that has its default, so a new key of the format changes no fingerprint."""
-    declared = "".join(part.model_dump_json(exclude_defaults=True) for part in parts)
-    return hashlib.sha256(declared.encode()).hexdigest()
 
 
 def list_scopes(
@@ -237,7 +228,7 @@ def declare_watcher(manifest: spec.Watcher) -> None:
             "watcher": manifest,
             "every": manifest.runs.on_schedule,
             "_tells_a_failure_once": True,
-            "_fingerprint": get_fingerprint([manifest]),
+            "_fingerprint": spec.get_fingerprint([manifest]),
         },
     )
     # A script prints the values of the fields, so they have no type.
@@ -533,12 +524,7 @@ def declare_workflow(
             ),
             "_runs_wait_in_line": "subject" in attributes,
             "_max_depth": constants.MAX_HOPS,
-            "_fingerprint": get_fingerprint(
-                [
-                    workflow,
-                    *(step_files[step.uses] for step in workflow.steps if step.uses in step_files),
-                ]
-            ),
+            "_fingerprint": workflow.get_fingerprint(step_files),
             "every": every,
         },
     )
