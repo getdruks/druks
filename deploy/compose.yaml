@@ -49,7 +49,7 @@ x-druks: &druks
 # build that Druks is tested with. Move both tags in one commit. Move them when
 # a drukbox-python-sdk upgrade needs a newer Drukbox.
 x-drukbox: &drukbox
-  image: ${DRUKS_SANDBOX_SERVICE_IMAGE:-ghcr.io/getdruks/drukbox:sha-8dfe209}
+  image: ${DRUKS_SANDBOX_SERVICE_IMAGE:-ghcr.io/getdruks/drukbox:sha-56b99b5}
   restart: unless-stopped
   network_mode: host
   # The docker provider uses the mounted socket: for sandboxes on the local
@@ -164,7 +164,7 @@ services:
   # CA lives in a volume. It survives a restart, so a sandbox that installed it
   # still trusts the proxy.
   drukbox-proxy:
-    image: ${DRUKS_SECRETS_PROXY_IMAGE:-ghcr.io/getdruks/drukbox/proxy:sha-8dfe209}
+    image: ${DRUKS_SECRETS_PROXY_IMAGE:-ghcr.io/getdruks/drukbox/proxy:sha-56b99b5}
     profiles: ["proxy"]
     restart: unless-stopped
     network_mode: host
