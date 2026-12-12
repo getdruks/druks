@@ -86,6 +86,7 @@
             "pages": [
               "services",
               "services/attio",
+              "services/cal-com",
               "services/dropbox",
               "services/exa",
               "services/google",

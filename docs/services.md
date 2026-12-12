@@ -14,6 +14,7 @@ Services**. A service is in an installation when an enabled app uses it or
 | --- | --- | --- | --- |
 | [Attio](/services/attio) | `attio` | An access token | `api.attio.com` |
 | Cloudflare | `cloudflare` | An API token | `api.cloudflare.com` |
+| [Cal.com](/services/cal-com) | `cal_com` | An API key | `api.cal.com` |
 | [Dropbox](/services/dropbox) | `dropbox` | People sign in | |
 | [Exa](/services/exa) | `exa` | An API key | `api.exa.ai` |
 | [GitHub](/configuration#github) | `github` | A GitHub App, and people sign in | `github.com` |
