@@ -6,6 +6,7 @@ import type {
   ArtifactContent,
   Automation,
   BrowserSession,
+  BrowserSessionSwitches,
   Call,
   CallLine,
   ConnectChallenge,
@@ -479,20 +480,30 @@ export const api = {
       `/api/chat/services/twilio/numbers/${encodeURIComponent(numberId)}/calls/${encodeURIComponent(callId)}`,
     ),
   browserSessions: () => getJSON<BrowserSession[]>('/api/browser-sessions'),
-  deleteBrowserSession: (name: string) =>
-    deleteRequest(`/api/browser-sessions/${encodeURIComponent(name)}`),
-  openBrowserSessionLoginWindow: (name: string) =>
-    postNoContent(`/api/browser-sessions/${encodeURIComponent(name)}/login-window`, undefined),
-  saveBrowserSessionLoginWindow: (name: string) =>
-    postNoContent(
-      `/api/browser-sessions/${encodeURIComponent(name)}/login-window/save`,
-      undefined,
+  lookupBrowserSession: (host: string) =>
+    getJSON<BrowserSession | null>(`/api/browser-sessions/lookup?host=${encodeURIComponent(host)}`),
+  allowBrowserAgent: (id: string, agentId: string | null) =>
+    postNoContent(`/api/browser-sessions/${encodeURIComponent(id)}/permissions`, { agentId }),
+  removeBrowserAgent: (id: string, permissionId: string) =>
+    deleteRequest(
+      `/api/browser-sessions/${encodeURIComponent(id)}/permissions/${encodeURIComponent(permissionId)}`,
     ),
-  cancelBrowserSessionLoginWindow: (name: string) =>
+  createBrowserSession: (site: string, switches: BrowserSessionSwitches) =>
+    postJSON<BrowserSession>('/api/browser-sessions', { site, ...switches }),
+  updateBrowserSession: (id: string, switches: BrowserSessionSwitches) =>
+    patchJSON<BrowserSession>(`/api/browser-sessions/${encodeURIComponent(id)}`, switches),
+  deleteBrowserSession: (id: string) =>
+    deleteRequest(`/api/browser-sessions/${encodeURIComponent(id)}`),
+  openBrowserSessionLoginWindow: (id: string) =>
+    postNoContent(`/api/browser-sessions/${encodeURIComponent(id)}/login-window`, undefined),
+  // messageId names the reply whose browser card opened the window: its agent goes on.
+  saveBrowserSessionLoginWindow: (id: string, messageId: string | null) =>
     postNoContent(
-      `/api/browser-sessions/${encodeURIComponent(name)}/login-window/cancel`,
-      undefined,
+      `/api/browser-sessions/${encodeURIComponent(id)}/login-window/save`,
+      messageId ? { messageId } : undefined,
     ),
+  cancelBrowserSessionLoginWindow: (id: string) =>
+    postNoContent(`/api/browser-sessions/${encodeURIComponent(id)}/login-window/cancel`, undefined),
   getAppSettings: () => getJSON<AppsSettingsResponse>('/api/settings/apps'),
   getAppSettingChoices: (name: string) =>
     getJSON<AppSettingChoices>(`/api/settings/apps/choices?app=${encodeURIComponent(name)}`),

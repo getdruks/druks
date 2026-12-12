@@ -154,7 +154,7 @@ async def test_delete_keeps_links_and_stops_runs_turns_schedules_and_reports(
             client.get(
                 "/api/chat/thread", headers={**headers, CONVERSATION_HEADER: conversations[0].id}
             ).status_code
-            == 403
+            == 404
         )
     await druks_db.refresh(agent)
     assert agent.deleted_at

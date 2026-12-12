@@ -1,49 +1,58 @@
 import { useEffect, useRef, useState } from 'react'
 import RFB from '@novnc/novnc'
+import { useQuery } from '@tanstack/react-query'
+import { useSearch } from 'wouter'
 
 import { api } from '../api/client'
 import { Page } from '../components/Page'
 
 type ConnectionState = 'opening' | 'connecting' | 'connected' | 'disconnected' | 'error'
 
-const CONNECTION_COPY: Record<ConnectionState, string> = {
-  opening: 'Opening browser…',
-  connecting: 'Connecting to browser…',
-  connected: 'Connected',
-  disconnected: 'Connection closed',
-  error: 'Could not connect',
+// Druks cannot tell whether the person signed in to the site, so the connected state
+// asks for the sign-in: Save stores whatever the browser holds.
+function connectionCopy(connection: ConnectionState, site = 'the site'): string {
+  return {
+    opening: 'Opening browser…',
+    connecting: 'Connecting to browser…',
+    connected: `Sign in to ${site} in the browser below, then click Save.`,
+    disconnected: 'Connection closed',
+    error: 'Could not connect',
+  }[connection]
 }
 
 interface Props {
-  name: string
+  id: string
 }
 
-export function LoginWindowPage({ name }: Props) {
+export function LoginWindowPage({ id }: Props) {
   const canvas = useRef<HTMLDivElement>(null)
   const rfb = useRef<RFB | null>(null)
-  const openingName = useRef(name)
+  const openingId = useRef(id)
   const opening = useRef<ReturnType<typeof api.openBrowserSessionLoginWindow> | null>(null)
   const [connection, setConnection] = useState<ConnectionState>('opening')
   const [windowOpen, setWindowOpen] = useState(false)
   const [action, setAction] = useState<'save' | 'cancel' | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const messageId = new URLSearchParams(useSearch()).get('message')
+  const profiles = useQuery({ queryKey: ['browserSessions'], queryFn: () => api.browserSessions() })
+  const site = profiles.data?.find((profile) => profile.id === id)?.site
 
   useEffect(() => {
     let active = true
 
     async function connect() {
       try {
-        if (openingName.current !== name) {
-          openingName.current = name
+        if (openingId.current !== id) {
+          openingId.current = id
           opening.current = null
         }
-        opening.current ??= api.openBrowserSessionLoginWindow(name)
+        opening.current ??= api.openBrowserSessionLoginWindow(id)
         await opening.current
         if (!active || !canvas.current) return
         setWindowOpen(true)
         setConnection('connecting')
         const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws'
-        const path = `/api/browser-sessions/${encodeURIComponent(name)}/login-window/ws`
+        const path = `/api/browser-sessions/${encodeURIComponent(id)}/login-window/ws`
         const socketUrl = `${scheme}://${window.location.host}${path}`
         const client = new RFB(canvas.current, socketUrl)
         client.scaleViewport = true
@@ -66,13 +75,13 @@ export function LoginWindowPage({ name }: Props) {
       rfb.current?.disconnect()
       rfb.current = null
     }
-  }, [name])
+  }, [id])
 
   async function save() {
     setAction('save')
     setError(null)
     try {
-      await api.saveBrowserSessionLoginWindow(name)
+      await api.saveBrowserSessionLoginWindow(id, messageId)
       window.history.back()
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught))
@@ -84,7 +93,7 @@ export function LoginWindowPage({ name }: Props) {
     setAction('cancel')
     setError(null)
     try {
-      await api.cancelBrowserSessionLoginWindow(name)
+      await api.cancelBrowserSessionLoginWindow(id)
       window.history.back()
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught))
@@ -99,9 +108,9 @@ export function LoginWindowPage({ name }: Props) {
       <header className="login-window-head">
         <div>
           <span className="login-window-kicker mono">browser profile</span>
-          <h1>{name}</h1>
+          <h1>{site}</h1>
           <p className={`login-window-connection is-${connection}`}>
-            {CONNECTION_COPY[connection]}
+            {connectionCopy(connection, site)}
           </p>
         </div>
         <div className="login-window-actions">

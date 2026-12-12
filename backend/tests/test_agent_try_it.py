@@ -89,12 +89,12 @@ async def test_a_real_turn_uses_the_draft_and_keeps_the_saved_agent_unchanged(
     assert started.status_code == 200
     conversation = await Conversation.get_or_none(druks_db, started.json()["id"])
     assert (conversation.agent.kind, conversation.agent.published_id) == ("draft", agent_id)
-    assert conversation.sandbox_scope == f"agent:{conversation.agent_id}"
+    assert conversation.scoped_to == f"agent:{conversation.agent_id}"
     identity, _ = await SandboxIdentity.create(
         druks_db,
         account_id=editor.id,
         run_id=None,
-        scoped_to=conversation.sandbox_scope,
+        scoped_to=conversation.scoped_to,
         secret_refs=[],
         secrets_hash="",
     )
@@ -265,7 +265,7 @@ async def test_clearing_a_preview_stops_its_active_runs(
         druks_db,
         account_id=editor.id,
         run_id=None,
-        scoped_to=old.sandbox_scope,
+        scoped_to=old.scoped_to,
         secret_refs=[],
         secrets_hash="",
     )
@@ -282,7 +282,7 @@ async def test_clearing_a_preview_stops_its_active_runs(
         assert fresh["id"] != old.id
         assert fresh["messages"] == []
         conversation = await Conversation.get_or_none(druks_db, fresh["id"])
-        assert conversation.sandbox_scope == old.sandbox_scope
+        assert conversation.scoped_to == old.scoped_to
         release.assert_not_awaited()
     else:
         assert (await client.delete(url)).status_code == 204

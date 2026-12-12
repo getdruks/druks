@@ -30,7 +30,7 @@ from druks.browser.constants import BROWSER_TOOLS
 from druks.chat.channels.whatsapp.constants import WAHA_AUDIENCE
 from druks.chat.constants import CONVERSATION_HEADER, REFUSED_MESSAGE
 from druks.chat.enums import ConversationSource, MessageRole
-from druks.chat.models import Conversation, Message
+from druks.chat.models import Conversation, Message, Reminder
 from druks.contrib.software_factory.app import SoftwareFactory
 from druks.contrib.software_factory.models import Project, ProjectRepo, Ticket
 from druks.contrib.software_factory.ticketing.base import Tracker
@@ -85,6 +85,14 @@ _WIRE_HEADERS = {
 
 # tools/list order is route declaration order: the subjects router mounts
 # between the runs and gateway routers.
+_BROWSER_TOOL_NAMES = [
+    "browser_navigate",
+    "browser_sign_in",
+    "browser_evaluate",
+    "browser_snapshot",
+    "browser_text",
+    "browser_action",
+]
 _TOOL_NAMES = [
     "cancel_run",
     "retry_run",
@@ -220,8 +228,9 @@ async def test_tools_list_pins_platform_and_app_tools(app, pat_token, mode):
             assert client.protocol_version == "2026-07-28"
         tools = {tool.name: tool for tool in await client.list_tools()}
 
-    assert list(tools)[:12] == _TOOL_NAMES
-    assert list(tools)[12:] == [
+    assert list(tools)[:6] == _BROWSER_TOOL_NAMES
+    assert list(tools)[6:18] == _TOOL_NAMES
+    assert list(tools)[18:] == [
         "chat_list_conversations",
         "chat_read_thread",
         "chat_read_file",
@@ -442,7 +451,8 @@ async def test_a_browser_key_lists_the_browser_tools_only(druks_db, app, account
         toolkit = {tool.name for tool in await client.list_tools()}
 
     assert names == set(BROWSER_TOOLS)
-    assert not toolkit & names
+    # A person's key lists them too, with the one that only a Chat turn calls.
+    assert toolkit & {*names, "browser_sign_in"} == {*names, "browser_sign_in"}
 
 
 @pytest.mark.parametrize(
@@ -977,6 +987,42 @@ async def test_a_schedule_whose_tool_refuses_the_call_says_why(app, account, dru
     async with live(app):
         with pytest.raises(ScheduleSkipped, match="no-such-run"):
             await call_tool(schedule.id)
+
+
+async def test_a_schedule_acts_only_in_the_chats_of_its_box(app, account, druks_db, monkeypatch):
+    _call_schedules_in_process(app, monkeypatch)
+    agent = await Agent.create(
+        druks_db,
+        owner=account,
+        name="Writer",
+        description="Writes.",
+        instructions="Write.",
+        skills=[],
+        services=[],
+        harness="claude",
+        model="anthropic/claude-opus-4-7",
+        is_private=True,
+    )
+    conversation = await Conversation.create(
+        druks_db, account_id=account.id, body="Nudge them", agent_id=agent.id
+    )
+    bot_chat = await Conversation.create(druks_db, account_id=account.id, body="Hi")
+    schedule = await Schedule.create(
+        druks_db,
+        account=account,
+        conversation_id=conversation.id,
+        tool="chat_create_reminder",
+        arguments={"body": "Planted", "delay_seconds": 60, "conversation_id": bot_chat.id},
+        cron="0 9 * * *",
+        tool_names=["chat_create_reminder"],
+    )
+    await druks_db.commit()
+
+    async with live(app):
+        with pytest.raises(ScheduleSkipped, match="Conversation not found"):
+            await call_tool(schedule.id)
+
+    assert not await Reminder.list_for_account(druks_db, account.id)
 
 
 async def test_a_schedule_whose_agent_no_longer_answers_its_owner_says_why(account, druks_db):

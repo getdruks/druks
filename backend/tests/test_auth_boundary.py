@@ -26,6 +26,15 @@ SESSION_ONLY_API_ROUTES = {
     ("POST", "/api/agents/previews"),
     ("POST", "/api/agents/previews/{agent_id}"),
     ("DELETE", "/api/agents/previews/{agent_id}"),
+    ("PATCH", "/api/browser-sessions/{profile_id}"),
+    ("DELETE", "/api/browser-sessions/{profile_id}"),
+    ("POST", "/api/browser-sessions"),
+    ("POST", "/api/browser-sessions/{profile_id}/login-window"),
+    ("POST", "/api/browser-sessions/{profile_id}/login-window/cancel"),
+    ("POST", "/api/browser-sessions/{profile_id}/login-window/save"),
+    ("PUT", "/api/browser-sessions/{profile_id}/state"),
+    ("POST", "/api/browser-sessions/{profile_id}/permissions"),
+    ("DELETE", "/api/browser-sessions/{profile_id}/permissions/{permission_id}"),
     ("POST", "/api/chat/conversations"),
     ("GET", "/api/chat/conversations/{conversation_id}"),
     ("GET", "/api/chat/conversations/{conversation_id}/active-runs"),
@@ -39,6 +48,7 @@ SESSION_ONLY_API_ROUTES = {
     ("POST", "/api/chat/onboarding/model/sign-ins/anthropic/token"),
     ("POST", "/api/chat/onboarding/model/sign-ins/openai"),
     ("POST", "/api/chat/onboarding/model/message"),
+    ("POST", "/api/chat/messages/{message_id}/browser-card"),
     ("DELETE", "/api/chat/onboarding/model/sign-ins/{provider_id}"),
     ("GET", "/api/agents"),
     ("POST", "/api/agents"),
@@ -92,11 +102,6 @@ ADMIN_API_ROUTES = {
     ("PUT", "/api/teams/{team_id}"),
     ("DELETE", "/api/teams/{team_id}"),
     ("PATCH", "/api/auth/accounts/{account_id}"),
-    ("DELETE", "/api/browser-sessions/{name}"),
-    ("POST", "/api/browser-sessions/{name}/login-window"),
-    ("POST", "/api/browser-sessions/{name}/login-window/cancel"),
-    ("POST", "/api/browser-sessions/{name}/login-window/save"),
-    ("PUT", "/api/browser-sessions/{name}/state"),
     ("POST", "/api/chat/services/twilio/numbers"),
     ("DELETE", "/api/chat/services/twilio/numbers/{number_id}"),
     ("POST", "/api/chat/services/mcp/connections"),
@@ -144,6 +149,7 @@ TOKEN_WRITE_API_ROUTES = {
     ("POST", "/api/browser/action"),
     ("POST", "/api/browser/evaluate"),
     ("POST", "/api/browser/navigate"),
+    ("POST", "/api/browser/sign-in"),
     ("POST", "/api/dashboard/schedules/{kind}/run"),
     ("POST", "/api/gates/{run}/answer"),
     ("DELETE", "/api/mcp-servers/{name}/grant/me"),
@@ -177,6 +183,7 @@ DUAL_GATED_API_PATHS = {
     "/api/chat/onboarding/model/sign-ins/anthropic/token",
     "/api/chat/onboarding/model/sign-ins/openai",
     "/api/chat/onboarding/model/message",
+    "/api/chat/messages/{message_id}/browser-card",
     "/api/chat/onboarding/model/sign-ins/{provider_id}",
     "/api/chat/services/waha/sessions",
     "/api/chat/services/twilio/numbers",
@@ -279,10 +286,7 @@ async def test_a_conversation_of_another_account_is_refused(druks_db, tmp_path):
             for path in ("/api/notifications", "/api/field_notes/notes")
         ]
 
-    refusal = {
-        "error": "HTTP_403",
-        "detail": f"Conversation {conversation.id} is not this account's.",
-    }
+    refusal = {"error": "HTTP_404", "detail": "Conversation not found."}
     assert refusals == [refusal] * 2
 
 

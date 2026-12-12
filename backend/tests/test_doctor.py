@@ -10,6 +10,7 @@ from conftest import connect_service
 from drukbox_sdk import Secret
 from druks import doctor
 from druks.apps import App
+from druks.browser.sessions import BrowserSession
 from druks.chat.bridge import Bridge
 from druks.db import db_session
 from druks.sandbox import templates
@@ -269,7 +270,7 @@ async def test_declared_sandboxes_pass_when_none_are_declared(
     )
 
 
-async def test_declared_sandboxes_skip_the_browser_when_no_app_declares_a_session(
+async def test_declared_sandboxes_include_the_browser_when_no_app_declares_a_session(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     declared_apps,
@@ -284,9 +285,10 @@ async def test_declared_sandboxes_skip_the_browser_when_no_app_declares_a_sessio
 
     await doctor.check_declared_sandboxes(settings)
 
-    lookup.assert_awaited_once_with(
-        provider=Bridge.sandbox.provider, setup_script_hash=Bridge.sandbox.setup_script_hash
-    )
+    assert [call.kwargs["setup_script_hash"] for call in lookup.await_args_list] == [
+        Bridge.sandbox.setup_script_hash,
+        BrowserSession.sandbox.setup_script_hash,
+    ]
 
 
 @pytest.mark.parametrize(

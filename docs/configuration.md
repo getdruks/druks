@@ -88,6 +88,7 @@ The installer keeps the secrets in the last section of `~/druks/.env`:
 | `SECRETS_KEY` | Drukbox | The installer. The Drukbox key |
 | `REGISTRY_PASSWORD` | Drukbox | You, for private sandbox images |
 | `DRUKS_BROWSER_PROXY` | Druks | You, for a browser egress proxy |
+| `DRUKS_BROWSER_PROXY_ADDRESS` | Drukbox | You, for a browser egress proxy on a private address. See [Browser profiles](#browser-profiles) |
 | `DRUKS_TRACES_HEADERS` | Druks | You, for the headers that your [trace collector](#traces) requires |
 | `DRUKS_DATABASE_URL`, `DRUKS_REDIS_URL` | Druks | You, only for a database or a Redis that Compose does not run |
 | A provider secret, for example `EXE_API_TOKEN` | Drukbox | You |
@@ -307,8 +308,9 @@ If it is a member, an admin adds it to a team that lists each scheduled app.
 The first account is also an admin. Each later person joins as a member when
 Druks first resolves their identity. An admin changes a person's role in
 **Settings → People**. Only an admin can change shared settings, app settings,
-installation connections, provider keys, browser profiles, MCP servers, and
-notification destinations. A member can change personal preferences,
+installation connections, provider keys, MCP servers, and notification
+destinations. Each person owns their
+[browser profiles](#browser-profiles). A member can change personal preferences,
 subscriptions, API tokens, and per-person connections and keys. A member can
 also pair a phone with a private Bot's number in **Settings → Phones**.
 
@@ -1452,6 +1454,79 @@ topology.
 
 ## Browser
 
+### Browser profiles
+
+A browser profile is the stored login of one person for one site. A profile for
+`atlas.example` serves `atlas.example` and each subdomain of it, for example
+`www.atlas.example`. A profile for `www.atlas.example` does not serve
+`atlas.example`. A person has at most one profile for a site.
+
+You manage your profiles in **Settings → Connections → Browser**. Each person
+makes profiles of their own and signs in to them.
+
+A browser reaches public addresses only. Drukbox loads rules into every browser
+container, the sign-in window and each borrow, before Druks gets the container.
+The rules block each IPv4 address that is not global, and multicast. It is the
+rule of the secrets proxy. They also block all IPv6. So a browser does not reach
+the Druks box, another sandbox, the cloud metadata address, or your private
+network. An app whose site is on a private address, for example an intranet
+page, cannot open it. DNS is not blocked, because the resolver of a container is
+often on a private address.
+
+The one exception is an egress proxy on a private address. Set
+`DRUKS_BROWSER_PROXY_ADDRESS` in `.env` to its address and port, for example
+`172.17.0.1:8080`, and run `docker compose up -d drukbox`. A browser that starts
+after that reaches that address at that port only. A proxy on a public address
+needs no entry.
+
+When Drukbox cannot load the rules, the browser does not start. See
+["nft could not load the ruleset"](troubleshooting.md#nft-could-not-load-the-ruleset).
+
+A profile has two switches:
+
+- **Everyone** shares the profile. A person who has no profile of their own for
+  the site uses it. A site has at most one shared profile.
+- **Read only** makes the browser drop each request that is not a GET. It is on
+  when you make the profile. A browser is also read only when the app declares
+  `read_only=True`.
+
+When a run of an app borrows a browser, Druks finds the login for the account of
+the run:
+
+1. The account's own profile for the site.
+2. With no own profile, the shared profile for the site.
+
+An own profile wins over a shared one in every state. Among profiles of the same
+kind that fit the site, the profile for the longer site wins. When the own
+profile is Stale or Needs login, the run stops with an error. It does not use the
+shared profile. The unattended account follows the same rule. Its scheduled runs
+use its own profile first, then the shared one.
+
+Only the owner sees a private profile. Each person sees a shared profile, with its
+owner and state. Only the owner signs in to a profile, turns its switches, and
+deletes it, also when it is shared. An admin has no part in another person's
+profile.
+
+A profile has one of three states:
+
+- **Needs login.** Nobody has signed in yet.
+- **Ready.** A run can borrow the login.
+- **Stale.** A run found that the site signed the login out. Druks marks the
+  profile that the run used. An agent in a chat also marks the person's own
+  profile. Sign in again with **Reconnect**.
+
+An agent in a chat uses a profile after the person allows it. Each profile lists
+the agents that you allowed. See [Browser](chat.md#browser).
+
+**Delete** removes the stored login and closes an open sign-in window. Druks
+keeps the row with a deleted mark. You can make a new profile for the same site.
+
+An upgrade to this version deletes each browser profile from before. Each person
+signs in again. To share a login with the team, the owner of a profile turns
+Everyone on.
+
+### Egress proxy
+
 | Key | Purpose |
 | --- | --- |
 | `browser.proxy` | Browser egress proxy. A [secret](#secrets). With no value, the browser uses the box IP |
@@ -1489,6 +1564,8 @@ are two common types.
 6. Set `TS_EXTRA_ARGS=--exit-node=<your-device>`.
 7. Add `DRUKS_BROWSER_PROXY=http://172.17.0.1:8080` to the secrets
    section of `.env`.
+8. Add `DRUKS_BROWSER_PROXY_ADDRESS=172.17.0.1:8080` to `.env`. The exit is on
+   a private address, so the browser needs this entry to reach it.
 
 The browser then leaves from your home connection. The box keeps its own IP for
 all other traffic. This exit needs no user name or password. With scope `all`,

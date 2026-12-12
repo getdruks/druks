@@ -475,14 +475,15 @@ afterEach(() => {
 describe('SettingsPages app fields', () => {
   it('hides shared settings destinations from a member', async () => {
     stubFetch()
-    renderSettings('/settings/connections?tab=browser', 'member')
+    renderSettings('/settings/connections', 'member')
 
     expect(await screen.findByRole('heading', { name: 'Services' })).toBeTruthy()
     expect(screen.getByRole('link', { name: 'Phones' })).toBeTruthy()
     expect(screen.queryByRole('link', { name: 'Instructions' })).toBeNull()
     expect(screen.queryByRole('link', { name: 'Skills' })).toBeNull()
     expect(screen.queryByRole('link', { name: 'Teams' })).toBeNull()
-    expect(screen.queryByRole('link', { name: 'Browser' })).toBeNull()
+    // A member makes browser profiles of their own.
+    expect(screen.getByRole('link', { name: 'Browser' })).toBeTruthy()
     fireEvent.change(screen.getByLabelText('Search settings'), {
       target: { value: 'Field Notes' },
     })

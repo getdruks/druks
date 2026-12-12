@@ -33,7 +33,7 @@
   .settings-pane :is(.set-thead, .set-trow) { display: grid; min-width: 760px; grid-template-columns: minmax(150px, 1.4fr) 100px minmax(140px, 1.2fr) 104px 86px 86px; gap: 8px; padding: 8px 12px; }
   .settings-pane .instructions-app { min-width: 760px; }
 }
-.settings-pane :is(.hr-conn-error, .hr-conn-step, .browser-session-times dt, .browser-session-times dd) { font-size: 13px; }
+.settings-pane :is(.hr-conn-error, .hr-conn-step, .browser-session-times dt, .browser-session-times dd, .browser-session-agents-label, .browser-session-agents li) { font-size: 13px; }
 .settings-pane .mcp-custom-summary { font-family: var(--font-sans); font-size: 15px; }
 .settings-tabs { margin-bottom: 28px; }
 .settings-error { color: var(--druks-color-status-danger); padding: 12px 0; }
@@ -72,7 +72,7 @@
 }
 
 .settings-pane .mcp-pane-sub { font-size: 15px; }
-.settings-pane :is(.mcp-help, .provider-state, .provider-save-note, .provider-directory-note, .provider-source, .provider-source p, .provider-account, .provider-key-details, .hr-quota, .hr-quota-reset, .svc-meta, .mcp-url, .mcp-tok, .browser-session-format, .browser-session-site, .browser-session-times, .browser-session-undeclared) { font-size: 13px; }
+.settings-pane :is(.mcp-help, .provider-state, .provider-save-note, .provider-directory-note, .provider-source, .provider-source p, .provider-account, .provider-key-details, .hr-quota, .hr-quota-reset, .svc-meta, .mcp-url, .mcp-tok, .browser-session-site, .browser-session-times, .browser-session-switch) { font-size: 13px; }
 .settings-pane :is(.mcp-h, .mcp-name, .mcp-conn, .provider-result-select strong, .provider-add-head label, .browser-session-name) { font-family: var(--font-sans); font-size: 15px; letter-spacing: 0; text-transform: none; }
 .settings-pane .provider-add-panel { width: 100%; padding: 20px; gap: 16px; }
 .settings-pane .provider-results { max-height: min(480px, 50dvh); }

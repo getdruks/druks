@@ -839,7 +839,7 @@ async def test_a_bot_tool_serves_only_the_callers_own_conversation(druks_db, tmp
             headers={**headers, CONVERSATION_HEADER: conversation.id},
         )
 
-    assert [outside.status_code, other.status_code] == [409, 403]
+    assert [outside.status_code, other.status_code] == [409, 404]
     assert own.json() == {"user": ANA, "ticket": "T-1"}
 
 

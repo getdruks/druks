@@ -139,14 +139,21 @@ container cannot reach `/mcp`, so that its agents would run without Druks tools.
 
 ## 4. Connect a browser profile
 
-Installed apps declare the browser profiles they use. To save a login:
+A browser profile is your stored login for one site.
+[Browser profiles](configuration.md#browser-profiles) describes who uses it. To
+save a login:
 
 1. Open **Settings → Connections → Browser**.
-2. Find the profile for the site.
-3. Choose **Log in**. Druks opens a headed browser in a disposable browser sandbox.
-4. Authenticate on the site.
-5. Choose **Save**. Druks closes the browser and stores its encrypted profile.
-   It marks the profile as ready.
+2. Under **Needed by apps**, find the site that an app states, and choose
+   **Log in**. For another site, choose **New profile**, type the site, and
+   choose **Create and log in**. Druks makes your profile and opens a headed
+   browser in a disposable browser sandbox.
+3. Authenticate on the site.
+4. Choose **Save**. Druks closes the browser and stores its encrypted profile.
+   It marks the profile as ready. Druks cannot tell whether you signed in, so
+   **Save** before the sign-in stores a signed-out browser. A run or an agent
+   that then finds the site signed out marks the profile stale.
+5. To let the runs of other people use this login, turn **Everyone** on.
 
 When a site expires the login, the profile becomes stale. Choose **Reconnect**.
 Druks creates a new login window from the saved state. Authenticate again. Then
