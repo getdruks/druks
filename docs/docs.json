@@ -90,6 +90,7 @@
               "services/exa",
               "services/google",
               "services/intercom",
+              "services/meta",
               "services/microsoft",
               "services/notion",
               "services/sentry"

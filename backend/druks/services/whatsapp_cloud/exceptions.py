@@ -1,0 +1,6 @@
+from druks.exceptions import DruksError
+
+
+class WhatsappCloudError(DruksError):
+    """Meta did not accept a request of the WhatsApp Cloud API. The message names the request,
+    and Meta's status, message and details."""

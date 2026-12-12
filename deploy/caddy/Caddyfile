@@ -27,7 +27,7 @@ http://:8000 {
 		reverse_proxy {$DRUKS_UPSTREAM}
 	}
 	@webhooks {
-		method POST
+		method GET POST
 		path /_external/*
 	}
 	handle @webhooks {
@@ -126,7 +126,7 @@ http://:8000 {
 		reverse_proxy {$DRUKS_UPSTREAM}
 	}
 	@webhooks {
-		method POST
+		method GET POST
 		path /_external/*
 	}
 	handle @webhooks {

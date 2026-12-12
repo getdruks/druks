@@ -16,7 +16,7 @@ from druks.webhooks.exceptions import EventNameTakenError
 from druks.webhooks.router import match_webhook
 from druks.webhooks.router import router as webhooks_router
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from fastapi.testclient import TestClient
 from sqlalchemy import NullPool, text
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -311,6 +311,19 @@ def test_trailing_slash_is_optional_on_request_url(settings):
     with _client_for(Hook, settings=settings) as client:
         response = client.post("/_external/loose/events", json={})
     assert response.status_code == 200
+
+
+def test_a_get_gets_the_answer_of_the_webhook_to_the_check_of_its_address(settings):
+    class Hook(Webhook):
+        provider = "checked"
+        category = "events"
+
+        async def respond_to_check(self):
+            return PlainTextResponse(self.request.query_params["challenge"])
+
+    with _client_for(Hook, settings=settings) as client:
+        response = client.get("/_external/checked/events/", params={"challenge": "1158201444"})
+    assert (response.status_code, response.text) == (200, "1158201444")
 
 
 # Deduplication

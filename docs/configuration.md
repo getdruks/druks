@@ -614,8 +614,9 @@ issuer listener serves only the `/api/secrets/*` route, which authenticates the
 sandbox's identity bearer. These routes do not resolve the header. A future
 public listener must keep the same isolation.
 
-Public `POST /_external/*` routes bypass the identity gate and use their own
-authentication. Webhooks use signature validation. The notification response
+Public `GET` and `POST /_external/*` routes bypass the identity gate and use
+their own authentication. Webhooks use signature validation. A webhook answers a
+`GET` only to the check of its address that its provider sends. The notification response
 route uses its correlation token. `GET /media/<file-id>` serves
 a file only while it is an agent's picture.
 
