@@ -15,6 +15,7 @@ class Hubspot(Service):
     """The installation's HubSpot connection. Its service key reaches each record of each
     object that its scopes name, in the whole HubSpot account."""
 
+    title = "HubSpot"
     description = (
         "A service key of your HubSpot account. A super admin, or a user with the Developer "
         "tools access permission, creates it in HubSpot under Development, then Keys, then "

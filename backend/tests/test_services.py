@@ -554,6 +554,20 @@ def test_a_service_names_its_settings_fields(declared_services):
     assert not Acme.fields.base_url.is_secret
 
 
+def test_a_service_keeps_the_title_that_it_declares(declared_services):
+    class Acmecorp(Service):
+        title = "AcmeCorp"
+
+        class Settings(BaseModel):
+            url: str
+
+    class Acme(Service):
+        class Settings(BaseModel):
+            url: str
+
+    assert (Acmecorp.title, Acme.title) == ("AcmeCorp", "Acme")
+
+
 async def test_a_service_secret_issues_under_its_field_name(declared_services, druks_db):
     class Acme(Service):
         class Settings(BaseModel):

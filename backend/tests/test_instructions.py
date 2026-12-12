@@ -433,7 +433,7 @@ async def test_a_call_as_an_agent_holds_the_sign_in_at_the_services_that_it_list
     [(host, connection)] = [args for args, _ in prepare_sandbox.await_args_list]
     assert (host, connection.id) == (sandbox, sign_in.id)
     assert (
-        "Github is connected as the person's own account (login: octocat)."
+        "GitHub is connected as the person's own account (login: octocat)."
         in (sandbox.run_agent.await_args.kwargs["prompt"])
     )
 

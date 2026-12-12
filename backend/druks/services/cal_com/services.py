@@ -15,6 +15,7 @@ class CalCom(Service):
     """The installation's Cal.com account. Its API key acts as the person who created it, on
     each event type and booking that the person can manage."""
 
+    title = "Cal.com"
     description = (
         "An API key of the Cal.com account whose event types your apps book. Sign in to "
         "Cal.com as that person. In Settings → Developer → API keys, click New, and pick an "

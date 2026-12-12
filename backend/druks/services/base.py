@@ -207,7 +207,8 @@ class Service:
     # Keys the service_identities row and the connect wire. Druks derives it
     # from the class name. Set it only to keep the key after a class rename.
     slug: ClassVar[str]
-    # The connect card's heading. Druks derives it from the slug.
+    # The connect card's heading. Druks derives it from the slug. Set it only when the
+    # provider writes its name another way, as ``GitHub`` does.
     title: ClassVar[str]
     description: ClassVar[str] = ""
     # Whether doctor fails when this service is not connected.
@@ -239,11 +240,6 @@ class Service:
             raise TypeError(
                 f"{cls.__name__} declares a `name`. A service keys by `slug`, "
                 "derived from the class name. Drop `name` or set `slug`."
-            )
-        if "title" in cls.__dict__:
-            raise TypeError(
-                f"{cls.__name__} declares a `title`. Druks derives the card "
-                "heading from the slug. Drop `title`."
             )
         if cls.__dict__.get("abstract"):
             if "slug" in cls.__dict__:
@@ -321,7 +317,8 @@ class Service:
         # A registered service is concrete even under an abstract base.
         cls.abstract = False
         cls.slug = slug
-        cls.title = slug.replace("_", " ").title()
+        if "title" not in cls.__dict__:
+            cls.title = slug.replace("_", " ").title()
         cls.settings_model = create_model(f"{cls.__name__}Settings", __base__=declared, **pieces)
         cls.fields = SimpleNamespace(
             **{name: ServiceField(cls, name) for name in cls.settings_model.model_fields}

@@ -2097,7 +2097,7 @@ async def test_only_the_operator_reaches_the_connected_mcp_servers_and_holds_the
         },
         {
             "name": "github",
-            "title": "Github",
+            "title": "GitHub",
             "host": "github.com",
             "credential": Credential.SERVICE_CONNECTION,
             "connected": True,
@@ -3173,7 +3173,7 @@ async def test_the_tools_card_lists_the_required_services_first_with_their_doors
     assert admin["title"] == "Connect your tools"
     assert get_rows(admin) == [
         (
-            "Github",
+            "GitHub",
             GITHUB_SERVICE["purpose"],
             dump(ui.ControlsValue([ui.Link("Connect", url="/api/core/services/github/manifest")])),
         ),
@@ -3191,7 +3191,7 @@ async def test_the_tools_card_lists_the_required_services_first_with_their_doors
     ]
     admin_connects = dump(ui.TextValue("An admin connects it."))
     assert get_rows(member) == [
-        ("Github", GITHUB_SERVICE["purpose"], admin_connects),
+        ("GitHub", GITHUB_SERVICE["purpose"], admin_connects),
         ("Slack", SLACK_SERVICE["purpose"], admin_connects),
         ("Jira", JIRA_SERVICE["purpose"], admin_connects),
         ("Linear", LINEAR_SERVICE["purpose"], connected),
@@ -3256,8 +3256,8 @@ async def test_the_tools_card_shows_the_viewer_s_own_sign_in_to_a_service(druks_
 
     connected = ui.StatusValue("Connected", tone="success").model_dump(mode="json", by_alias=True)
     assert [(row["cells"][0]["text"], row["cells"][1]) for row in rows] == [
-        ("Github", connected),
-        ("Your Github account", connected),
+        ("GitHub", connected),
+        ("Your GitHub account", connected),
         ("Jira", connected),
     ]
 

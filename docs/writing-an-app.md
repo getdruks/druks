@@ -2350,7 +2350,8 @@ default can stay empty on the card.
 The platform also reports the state through `druks doctor`. The class name is
 the identity. Druks derives the slug from it (`Gmail` → `gmail`,
 `GoogleCalendar` → `google_calendar`) and derives the card heading from the
-slug:
+slug. Set `title` only when the provider writes its name another way, such as
+`title = "GitHub"`:
 
 ```python
 from pydantic import BaseModel, Field, SecretStr

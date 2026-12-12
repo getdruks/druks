@@ -5,6 +5,7 @@ class GithubReviewer(GithubApp):
     """A second GitHub App. GitHub accepts its verdict reviews on pull requests
     the operator authored. Without it, reviews publish as operator comments."""
 
+    title = "GitHub Reviewer"
     required = False
 
     description = (
