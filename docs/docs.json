@@ -91,6 +91,7 @@
               "services/attio",
               "services/cal-com",
               "services/clickup",
+              "services/discord",
               "services/dropbox",
               "services/exa",
               "services/firecrawl",
