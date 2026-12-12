@@ -1059,7 +1059,7 @@ across repositories. In a URL path, encode its `#` as `%23`.
 
 ## WhatsApp
 
-**Waha** is the service identity that Druks reaches WhatsApp through.
+**WhatsApp** is the service identity that Druks reaches WhatsApp through.
 [WAHA](https://github.com/devlikeapro/waha) is an open source WhatsApp HTTP API
 that you run beside Druks. Connect it from **Settings → Connections → Services**
 with WAHA's address and a key.
