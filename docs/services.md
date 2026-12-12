@@ -25,6 +25,7 @@ Services**. A service is in an installation when an enabled app uses it or
 | [Microsoft Excel](/services/microsoft) | `microsoft_excel` | People sign in | `graph.microsoft.com` |
 | [Microsoft Teams](/services/microsoft) | `microsoft_teams` | People sign in | `graph.microsoft.com` |
 | [Notion](/services/notion) | `notion` | An API token | `api.notion.com` |
+| [OneDrive](/services/microsoft) | `onedrive` | People sign in | `graph.microsoft.com` |
 | [Outlook Calendar](/services/microsoft) | `outlook_calendar` | People sign in | `graph.microsoft.com` |
 | [Outlook Mail](/services/microsoft) | `outlook_mail` | People sign in | `graph.microsoft.com` |
 | [SharePoint](/services/microsoft) | `sharepoint` | People sign in | `graph.microsoft.com` |

@@ -31,6 +31,7 @@ workflows:
         ("microsoft_excel", "MicrosoftExcel", "microsoft_excel.write, microsoft_excel.write_all"),
         ("microsoft_teams", "MicrosoftTeams", "microsoft_teams.read, microsoft_teams.send"),
         ("sharepoint", "Sharepoint", "sharepoint.read, sharepoint.write"),
+        ("onedrive", "Onedrive", "onedrive.read, onedrive.write"),
         # Zoom takes no scope at a refresh, so it gives no names.
         ("zoom", "Zoom", "zoom"),
     ],

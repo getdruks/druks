@@ -1,10 +1,11 @@
 ---
 title: "Microsoft"
-description: "Connect a Microsoft Entra app registration to Outlook Mail, Outlook Calendar, Microsoft Excel, Microsoft Teams, and SharePoint, and see what each sign-in permits."
+description: "Connect a Microsoft Entra app registration to Outlook Mail, Outlook Calendar, Microsoft Excel, Microsoft Teams, SharePoint, and OneDrive, and see what each sign-in permits."
 ---
 
-Druks has five Microsoft services that people sign in to: `outlook_mail`,
-`outlook_calendar`, `microsoft_excel`, `microsoft_teams`, and `sharepoint`. Each
+Druks has six Microsoft services that people sign in to: `outlook_mail`,
+`outlook_calendar`, `microsoft_excel`, `microsoft_teams`, `sharepoint`, and
+`onedrive`. Each
 is in an
 installation when an enabled app uses it or `druks.toml` turns it on, such as
 `[services.microsoft_excel]`. See
@@ -42,6 +43,9 @@ serves two cards into each token of both, so a token of Excel could send mail.
    - SharePoint: `User.Read`, `offline_access`, and `Sites.Read.All`. Add
      `Sites.ReadWrite.All` only when an app makes or changes list items.
      Neither needs admin consent in a tenant that lets people consent to apps.
+   - OneDrive: `User.Read`, `offline_access`, and `Files.Read`. Add
+     `Files.ReadWrite` only when an app uploads files. Neither needs admin
+     consent.
 
    When your tenant does not let people consent to an app, an admin grants the
    consent for the tenant on the same page. Admin consent grants each
@@ -76,6 +80,8 @@ the sign-in. The person then signs in again in Settings.
 | `microsoft_teams` | `graph.microsoft.com` | `microsoft_teams.send` | `Team.ReadBasic.All`, `Channel.ReadBasic.All`, `ChannelMessage.Send` | List the teams and the channels of the person, and post messages and replies as the person |
 | `sharepoint` | `graph.microsoft.com` | `sharepoint.read` | `Sites.Read.All` | Read each site, list, list item, and file that the person can open, in SharePoint and OneDrive |
 | `sharepoint` | `graph.microsoft.com` | `sharepoint.write` | `Sites.ReadWrite.All` | Read, make, change, and delete each list item and file that the person can open, in SharePoint and OneDrive |
+| `onedrive` | `graph.microsoft.com` | `onedrive.read` | `Files.Read` | Read each file and folder in the OneDrive of the person |
+| `onedrive` | `graph.microsoft.com` | `onedrive.write` | `Files.ReadWrite` | Read, upload, change, and delete each file and folder in the OneDrive of the person |
 
 Entra gives no token with fewer permissions than the sign-in holds. Each token
 of a sign-in holds each Mail, Calendars, Files, Teams, or Sites permission that
@@ -87,7 +93,8 @@ reaches SharePoint when the sign-in consented to `Files.ReadWrite.All`. A step
 that names `microsoft_teams.send` gets a token that reads messages when the
 sign-in consented to `ChannelMessage.Read.All`. A step that names
 `sharepoint.read` gets a token that changes list items when the sign-in
-consented to `Sites.ReadWrite.All`.
+consented to `Sites.ReadWrite.All`. A step that names `onedrive.read` gets a
+token that writes files when the sign-in consented to `Files.ReadWrite`.
 
 Graph's workbook calls need `Files.ReadWrite`, also to read a range, so
 Microsoft Excel has no read-only name. Each Files permission reaches files of
@@ -104,6 +111,12 @@ administrator is not a member of.
 A token with a Sites permission reaches each site that the person can open,
 and each file that the person can open in OneDrive. The site and the list that
 an app names do not limit it.
+
+Each OneDrive name reaches the whole OneDrive of the person, not only a folder
+that an app uses. Neither reaches a file that another person shares with the
+person, or a file of a SharePoint site. Those need `Files.Read.All` or
+`Files.ReadWrite.All`. OneDrive asks for neither, because each of its calls
+stays in the OneDrive of the person.
 
 ## When Graph refuses a request
 
@@ -278,3 +291,39 @@ idempotency key, and a step that runs again after an interruption makes the
 item again. So make an item in a step of its own with no `retries`. When the
 step gets no answer, the item can be in the list: read the list before you
 make it again.
+
+## OneDrive in a Python app
+
+`Onedrive.get_client(connection)`, from `druks.services.onedrive`, gives the
+client of a sign-in. Each call names a file or a folder by its path in the
+OneDrive of the person, such as `/Reports/Q3 sales.csv`. The path `""` is the
+top folder. The client encodes each name of the path, such as a name with a
+space or a `#`.
+
+The client makes these calls of the
+[Graph OneDrive API](https://learn.microsoft.com/en-us/graph/api/resources/onedrive).
+Each call sends Graph's JSON as it is, and returns Graph's answer:
+
+- `list_children(path, params)`, one page of the files and folders in the
+  folder at `path`, where `params` holds Graph's query parameters, such as
+  `{"$top": 50}`
+- `get_next_page(next_link)`, which reads the page that the `@odata.nextLink`
+  of a page names. It refuses a link that leads elsewhere than
+  `https://graph.microsoft.com`, and sends no request with it.
+- `get_item(path)`
+- `download(path)`, which returns the content of the file. Graph answers with
+  a redirect to a preauthenticated URL on another host. The client follows it,
+  and sends the token of the sign-in to Graph only.
+- `upload(path, content, conflict_behavior="replace")`, which writes the file
+  in one request and returns its metadata. When a file is at `path`,
+  `"replace"` writes over it, `"fail"` refuses the upload, and `"rename"`
+  writes the file with a new name.
+
+[Upload](https://learn.microsoft.com/en-us/graph/api/driveitem-put-content)
+takes a file of at most 250 MB. A step that runs again after an interruption
+uploads again. With `"replace"`, the file then holds the same bytes, so a step
+that uploads can run again. With `"fail"`, Graph refuses the upload that runs
+again, and with `"rename"`, Graph writes a second file. So upload with either
+of them in a step of its own with no `retries`. When the upload gets no
+answer, the file can be in OneDrive: read it with `get_item` before you upload
+again.
