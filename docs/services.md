@@ -22,6 +22,7 @@ Services**. A service is in an installation when an enabled app uses it or
 | [Google Docs](/services/google) | `google_docs` | People sign in | `docs.googleapis.com` |
 | [Google Drive](/services/google) | `google_drive` | People sign in | `www.googleapis.com` |
 | [Google Sheets](/services/google) | `google_sheets` | People sign in | `sheets.googleapis.com` |
+| [HubSpot](/services/hubspot) | `hubspot` | A service key | `api.hubapi.com` |
 | [Intercom](/services/intercom) | `intercom` | An access token | `api.intercom.io` |
 | [Jira](/configuration#ticketing-integrations) | `jira` | An API key | |
 | [Linear](/configuration#ticketing-integrations) | `linear` | An API key or an OAuth app | |

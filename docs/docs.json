@@ -89,6 +89,7 @@
               "services/dropbox",
               "services/exa",
               "services/google",
+              "services/hubspot",
               "services/intercom",
               "services/microsoft",
               "services/notion",
