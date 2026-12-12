@@ -1,9 +1,8 @@
 from datetime import UTC, datetime
 
-from sqlalchemy import select
-
 from druks import ui
 from druks.accounts import Account, current_account_id
+from druks.browser.models import BrowserPermission, BrowserProfile
 from druks.db import db_session
 from druks.exceptions import ObjectNotFound
 from druks.harnesses import providers
@@ -11,7 +10,9 @@ from druks.harnesses.config import get_agent_execution, has_credential
 from druks.registry import app_registry, get_app, service_registry
 from druks.user_settings.models import InstallationSettings, SettingsOverride
 
+from .constants import BOT_NAME
 from .models import Conversation, Message
+from .service import get_browser_card
 
 # What the card calls a subscription at each provider.
 PLANS = {providers.AnthropicProvider.id: "Claude", providers.OpenAiProvider.id: "ChatGPT"}
@@ -218,16 +219,8 @@ async def tools_card(message_id: str):
                     ]
                 )
             )
-    newest = await session.scalar(
-        select(Message.id)
-        .where(Message.conversation_id == conversation.id)
-        # created_at holds whole seconds, so the id orders messages of the same second.
-        .order_by(Message.created_at.desc(), Message.id.desc())
-        .limit(1)
-    )
     controls = []
-    # The person answers the card once, so a later message ends its buttons.
-    if newest == message.id:
+    if await conversation.get_newest_message_id(session) == message.id:
         controls = [
             ui.Action(
                 label="Skip the rest",
@@ -259,6 +252,51 @@ async def tools_card(message_id: str):
                 controls=controls,
             )
         ],
+    )
+
+
+@ui.page("/browser/{message_id}")
+async def browser_card(message_id: str):
+    """The browser card of a reply. It asks the person to allow the agent of the chat on
+    the profile for the site of the agent's last page, or to sign in to it. It reads the
+    profile each time the web chat draws it."""
+    session = db_session()
+    account = await session.get(Account, current_account_id.get())
+    conversation, message = await get_browser_card(session, message_id, account)
+    name = conversation.agent.name if conversation.agent else BOT_NAME
+    host = message.browser_host
+    profile = await BrowserProfile.lookup(session, account_id=account.id, host=host)
+    site = profile.site if profile else BrowserProfile.get_site(host)
+    is_ready = bool(profile and profile.is_ready)
+    # The person signs in to a profile of their own, so only a shared profile that is
+    # ready is not theirs.
+    whose = "the shared" if is_ready and profile.is_shared else "your"
+    text = f"{name} wants to use {whose} browser profile for {site} in this chat."
+    controls = []
+    if is_ready and await BrowserPermission.exists(
+        session, conversation_id=conversation.id, profile_id=profile.id
+    ):
+        text = f"{name} can use {whose} browser profile for {site} in this chat."
+    # The agent can turn private after its reply.
+    elif conversation.agent and not account.can_talk_to(conversation.agent):
+        text = f"You can no longer talk to {name}, so it does not get a browser profile for {site}."
+    elif await conversation.get_newest_message_id(session) == message.id:
+        controls = [
+            ui.Action(
+                label="Not now",
+                operation="create_message",
+                arguments={"conversation_id": conversation.id, "body": "Not now"},
+            ),
+            ui.Action(
+                label="Allow" if is_ready else "Sign in",
+                operation="answer_browser_card",
+                arguments={"message_id": message.id},
+                tone="primary",
+            ),
+        ]
+    return ui.Page(
+        "Browser profile",
+        blocks=[ui.Card(title="Browser profile", description=text, controls=controls)],
     )
 
 

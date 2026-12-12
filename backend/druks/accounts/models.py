@@ -241,8 +241,16 @@ class Account(Model, Uuid7Pk, ordering=("created_at", "id")):
     @classmethod
     async def list_operators(cls, session: AsyncSession) -> list["Account"]:
         """The accounts that sign in. Bot and bot admin accounts never do."""
-        stmt = select(cls).where(cls.kind == AccountKind.OPERATOR).order_by(cls.created_at, cls.id)
-        return list(await session.scalars(stmt))
+        statement = (
+            select(cls).where(cls.kind == AccountKind.OPERATOR).order_by(cls.created_at, cls.id)
+        )
+        return list(await session.scalars(statement))
+
+    @classmethod
+    async def list_admins(cls, session: AsyncSession) -> list["Account"]:
+        """The admins of the installation."""
+        statement = select(cls).where(cls.role == Role.ADMIN).order_by(cls.created_at, cls.id)
+        return list(await session.scalars(statement))
 
 
 def _hash_token(token: str) -> bytes:
@@ -272,6 +280,9 @@ class PersonalAccessToken(Base, Uuid7Pk):
     # None allows the whole API of the account. A list allows only the agent tools
     # that it names by MCP name.
     allowed_tools: Mapped[list[str] | None] = mapped_column(JSONB, default=None)
+    # None acts in every chat of the account. A scope acts only in the account's chats of
+    # the box with that scope, as ``Conversation.scoped_to`` names it.
+    scoped_to: Mapped[str | None]
 
     @property
     def is_expired(self) -> bool:
@@ -297,8 +308,8 @@ class PersonalAccessToken(Base, Uuid7Pk):
     async def list_for_account(
         cls, session: AsyncSession, account_id: str
     ) -> list["PersonalAccessToken"]:
-        stmt = select(cls).where(cls.account_id == account_id).order_by(cls.created_at.desc())
-        return list(await session.scalars(stmt))
+        statement = select(cls).where(cls.account_id == account_id).order_by(cls.created_at.desc())
+        return list(await session.scalars(statement))
 
     @classmethod
     async def create(
@@ -308,6 +319,7 @@ class PersonalAccessToken(Base, Uuid7Pk):
         account_id: str,
         name: str,
         allowed_tools: list[str] | None = None,
+        scoped_to: str | None = None,
     ) -> "tuple[PersonalAccessToken, str]":
         """Mint a token for ``account_id`` and return (row, plaintext). The row
         keeps only the hash, so the plaintext shows once."""
@@ -326,6 +338,7 @@ class PersonalAccessToken(Base, Uuid7Pk):
             created_at=now,
             expires_at=now + PAT_LIFETIME,
             allowed_tools=allowed_tools,
+            scoped_to=scoped_to,
         )
         session.add(row)
         await session.flush()

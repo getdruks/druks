@@ -21,9 +21,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks import ui
 from druks.accounts.enums import AccountKind
+from druks.accounts.models import Account
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
+from druks.browser.exceptions import BrowserCardAnsweredError
+from druks.browser.models import BrowserPermission, BrowserProfile
 from druks.durable.engine import step_session
 from druks.durable.models import Run
+from druks.exceptions import ObjectNotFound
 from druks.files.constants import MAX_UPLOAD_BYTES
 from druks.files.datastructures import File
 from druks.files.storage import get_file_storage
@@ -66,6 +70,8 @@ from .bots.constants import ADMIN_PROMPT, ADMIN_TOOLS, THREAD_PROMPT, THREAD_TOO
 from .bridge import Bridge
 from .constants import (
     BRIDGE_SETTLED_STATUSES,
+    BROWSER_ALLOWED_MESSAGE,
+    BROWSER_CARD_PAGE,
     CANCEL_TURNS_WORKFLOW,
     CANCELLED_MESSAGE,
     CHAT_KEY_NAME,
@@ -237,7 +243,9 @@ async def get_sandbox(
     """The account's sandbox in this scope for a new turn: a live sandbox that holds
     the agent's current secrets, or a new one."""
     server = get_druks_mcp_server(allowed_tools=())
-    token = await get_druks_account_token(session, account_id, allowed_tools, name=CHAT_KEY_NAME)
+    token = await get_druks_account_token(
+        session, account_id, allowed_tools, name=CHAT_KEY_NAME, scoped_to=scoped_to
+    )
     refs = [
         *config.secret_refs,
         *secret_refs,
@@ -504,7 +512,7 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
             host, identity = await get_sandbox(
                 session,
                 conversation.account_id,
-                scoped_to=conversation.sandbox_scope,
+                scoped_to=conversation.scoped_to,
                 config=config,
                 allowed_tools=tools,
                 secret_refs=secret_refs,
@@ -540,7 +548,7 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
             continue
         try:
             host = await get_running_sandbox(
-                session, conversation.account_id, scoped_to=conversation.sandbox_scope
+                session, conversation.account_id, scoped_to=conversation.scoped_to
             )
         except ChatSandboxGone:
             await _interrupt_turn(session, conversation)
@@ -712,7 +720,7 @@ async def upload_file(
     """Put a thread file in the conversation's folder in the agent's sandbox, beside the
     files its messages carry. The path the agent opens."""
     host = await get_running_sandbox(
-        session, conversation.account_id, scoped_to=conversation.sandbox_scope
+        session, conversation.account_id, scoped_to=conversation.scoped_to
     )
     try:
         conversation_root = f"{get_work_root(host.ssh_username)}/chat/{conversation.id}"
@@ -964,6 +972,21 @@ async def finish_turn(
         and reply.task_services
     ):
         reply.shown_page = f"{TOOLS_CARD_PAGE}/{reply.id}"
+    elif state == MessageState.REPLIED and conversation.has_cards and reply.browser_host:
+        # The card asks the person for what the agent's last page needs, as the profile
+        # stands now: a browser_sign_in after the page can have signed it out.
+        profile = await BrowserProfile.lookup(
+            session, account_id=conversation.account_id, host=reply.browser_host
+        )
+        is_allowed = (
+            profile
+            and profile.is_ready
+            and await BrowserPermission.exists(
+                session, conversation_id=conversation.id, profile_id=profile.id
+            )
+        )
+        if not is_allowed:
+            reply.shown_page = f"{BROWSER_CARD_PAGE}/{reply.id}"
     if blocks and not is_stored:
         if reply.answer:
             reply.body += "\n\n"
@@ -1164,6 +1187,55 @@ async def report_outcome(session: AsyncSession, conversation_id: str, body: str)
     return
 
 
+async def get_browser_card(
+    session: AsyncSession, message_id: str, account: Account
+) -> tuple[Conversation, Message]:
+    """The reply that shows the browser card, with its conversation, which must be the
+    account's own."""
+    message = await session.get(Message, message_id)
+    conversation = None
+    if message and message.shown_page == f"{BROWSER_CARD_PAGE}/{message.id}":
+        conversation = await Conversation.get_for_account(session, message.conversation_id, account)
+    if not conversation:
+        raise ObjectNotFound("browser card", {"id": message_id})
+    return conversation, message
+
+
+async def accept_browser_card(
+    session: AsyncSession, message_id: str, account: Account
+) -> BrowserProfile:
+    """The person accepts the browser card of a reply. Returns the profile for the
+    card's site. When it is Ready, the agent of the chat now has it for this chat, and
+    the turn. Else it is the person's own profile, which the person signs in to: this
+    call makes it when the person has none. Raises when a later message answered the
+    card. Commits."""
+    conversation, message = await get_browser_card(session, message_id, account)
+    if conversation.agent and not account.can_talk_to(conversation.agent):
+        raise ObjectNotFound("agent", {"id": conversation.agent_id})
+    host = message.browser_host
+    # Under the lock, a card gives the turn back to the agent once.
+    async with lock(f"chat:{conversation.id}:browser-card"):
+        if await conversation.get_newest_message_id(session) != message.id:
+            raise BrowserCardAnsweredError
+        profile = await BrowserProfile.lookup(session, account_id=account.id, host=host)
+        if profile and profile.is_ready:
+            await BrowserPermission.allow(
+                session, conversation_id=conversation.id, profile_id=profile.id
+            )
+            await conversation.create_message(
+                session, BROWSER_ALLOWED_MESSAGE.format(site=profile.site), is_internal=True
+            )
+            await session.commit()
+            await DBOS.start_workflow_async(deliver, conversation.id)
+        elif not profile or profile.is_shared:
+            site = profile.site if profile else BrowserProfile.get_site(host)
+            profile = await BrowserProfile.create(
+                session, account=account, site=site, is_read_only=True
+            )
+            await session.commit()
+    return profile
+
+
 async def write_model_message(session: AsyncSession, account_id: str) -> str | None:
     """Tell the agent of the person's Set up Druks its model, once, when the Chat Bot has a
     credential for the person. Commits. Returns Set up Druks while the message waits."""
@@ -1250,7 +1322,7 @@ async def cancel_turn(session: AsyncSession, conversation: Conversation, message
         await session.commit()
         if message.state == MessageState.DELIVERED:
             host = await get_running_sandbox(
-                session, conversation.account_id, scoped_to=conversation.sandbox_scope
+                session, conversation.account_id, scoped_to=conversation.scoped_to
             )
             try:
                 await Bridge(host).request(

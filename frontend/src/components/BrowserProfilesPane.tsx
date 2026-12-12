@@ -1,50 +1,46 @@
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link, useLocation } from 'wouter'
 
 import { api } from '../api/client'
-import type {
-  BrowserSession,
-  BrowserSessionPayloadFormat,
-  BrowserSessionStatus,
-} from '../api/types'
-import { relTimeFromIso } from '../lib/format'
+import type { BrowserProfile, BrowserProfileStatus, NewBrowserProfile } from '../api/types'
+import { appLabel } from '../apps/registry'
+import { absDay, relTimeFromIso } from '../lib/format'
+import { Button, Field, TextInput } from './Control'
+import { Switch } from './SettingsPanes'
 
-const STATUS_LABELS: Record<BrowserSessionStatus, string> = {
+const STATUS_LABELS: Record<BrowserProfileStatus, string> = {
   needs_login: 'Needs login',
   ready: 'Ready',
   stale: 'Stale',
   anonymous: 'Anonymous — no login needed',
 }
 
-const FORMAT_LABELS: Record<BrowserSessionPayloadFormat, string> = {
-  storage_state: 'Storage state',
-  profile_dir: 'Profile directory',
-}
-
-const LOGIN_ACTION_LABELS: Record<Exclude<BrowserSessionStatus, 'anonymous'>, string> = {
+const LOGIN_ACTION_LABELS: Record<Exclude<BrowserProfileStatus, 'anonymous'>, string> = {
   needs_login: 'Log in',
   ready: 'Open window',
   stale: 'Reconnect',
 }
 
-export function BrowserProfilesPane() {
+type Change = (write: () => Promise<unknown>) => Promise<void>
+
+export function BrowserProfilesPane({ isAdmin = false }: { isAdmin?: boolean }) {
   const queryClient = useQueryClient()
+  const [, navigate] = useLocation()
   const query = useQuery({
-    queryKey: ['browserSessions'],
-    queryFn: () => api.browserSessions(),
+    queryKey: ['browserProfiles'],
+    queryFn: () => api.browserProfiles(),
   })
+  const [draft, setDraft] = useState<NewBrowserProfile | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  async function deleteSession(session: BrowserSession) {
-    if (!window.confirm(`Delete ${session.name}? Its saved browser state will be destroyed.`)) {
-      return
-    }
+  async function change(write: () => Promise<unknown>) {
     setBusy(true)
     setError(null)
     try {
-      await api.deleteBrowserSession(session.name)
-      await queryClient.invalidateQueries({ queryKey: ['browserSessions'] })
+      await write()
+      await queryClient.invalidateQueries({ queryKey: ['browserProfiles'] })
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught))
     } finally {
@@ -52,24 +48,51 @@ export function BrowserProfilesPane() {
     }
   }
 
-  const sessions = query.data ?? []
+  function createProfile(newProfile: NewBrowserProfile) {
+    void change(async () => {
+      const profile = await api.createBrowserProfile(newProfile)
+      navigate(`/browser-profiles/${encodeURIComponent(profile.id!)}/login`)
+    })
+  }
+
+  function deleteProfile(profile: BrowserProfile) {
+    const question = profile.isShared
+      ? `Delete the shared profile for ${profile.site}? Its saved login will be destroyed for everyone.`
+      : `Delete your profile for ${profile.site}? Its saved login will be destroyed.`
+    if (window.confirm(question)) {
+      void change(() => api.deleteBrowserProfile(profile.id!))
+    }
+  }
+
+  const entries = query.data ?? []
+  const ownProfiles = entries.filter((entry) => entry.isOwn)
+  const sharedProfiles = entries.filter((entry) => entry.isShared)
+  const neededSites = entries.filter((entry) => !entry.id)
 
   return (
-    <div className="set-pane mcp-pane browser-sessions-pane">
-      <header className="mcp-pane-head">
-        <h2 className="mcp-pane-title">Browser profiles</h2>
-        <p className="mcp-pane-sub">
-          Saved browser state for the sites your apps use.
-        </p>
+    <div className="set-pane mcp-pane browser-profiles-pane">
+      <header className="mcp-pane-head browser-profiles-head">
+        <div>
+          <h2 className="mcp-pane-title">Browser profiles</h2>
+          <p className="mcp-pane-sub">
+            Each profile keeps the state of a browser for one site, with a login. A run of an app
+            uses your own profile for its site, else the shared profile that an admin keeps.
+          </p>
+        </div>
+        <Button
+          variant="primary"
+          onClick={() => setDraft({ site: '', isShared: false, isReadOnly: true })}
+          disabled={busy || Boolean(draft)}
+        >
+          New profile
+        </Button>
       </header>
 
       {query.isPending && <p role="status">Loading browser profiles…</p>}
       {query.isError && (
         <p className="mcp-error" role="alert">
           Could not load browser profiles.{' '}
-          <button className="druks-button" onClick={() => void query.refetch()}>
-            Try again
-          </button>
+          <Button onClick={() => void query.refetch()}>Try again</Button>
         </p>
       )}
       {error && (
@@ -78,75 +101,281 @@ export function BrowserProfilesPane() {
         </div>
       )}
 
-      <section className="mcp-section">
-        <h3 className="mcp-h">
-          Profiles <span className="gl-count">{sessions.length}</span>
-        </h3>
-        {query.isSuccess && sessions.length === 0 && (
-          <div className="druks-empty-state">
-            <h3>No browser profiles</h3>
-            <p>Profiles will appear when an installed app needs browser access.</p>
+      {draft && (
+        <section className="druks-panel mcp-custom-body" aria-label="New profile">
+          <Field label="Site">
+            <TextInput
+              aria-label="Site"
+              placeholder="atlas.example"
+              value={draft.site}
+              onChange={(event) => setDraft({ ...draft, site: event.target.value })}
+              disabled={busy}
+            />
+          </Field>
+          <div className="browser-profile-switches">
+            {isAdmin && (
+              <ProfileSwitch
+                label="Shared"
+                help="People with no profile of their own for this site use this one. You cannot change this later."
+                on={draft.isShared}
+                onClick={() => setDraft({ ...draft, isShared: !draft.isShared })}
+                disabled={busy}
+              />
+            )}
+            <ReadOnlySwitch
+              on={draft.isReadOnly}
+              onClick={() => setDraft({ ...draft, isReadOnly: !draft.isReadOnly })}
+              disabled={busy}
+            />
           </div>
-        )}
-        {sessions.length > 0 && (
-          <div className="browser-session-list">
-            {sessions.map((session) => (
-              <div className="druks-panel browser-session-row" key={session.name}>
-                <div className="browser-session-identity">
-                  <span className="browser-session-name">{session.name}</span>
-                  {session.payloadFormat && (
-                    <span className="browser-session-format">
-                      {FORMAT_LABELS[session.payloadFormat]}
-                    </span>
-                  )}
-                  <span className="browser-session-site">{session.site}</span>
-                </div>
-                <SessionStatus status={session.status} />
-                <dl className="browser-session-times">
-                  <div>
-                    <dt>Last refreshed</dt>
-                    <dd>{relTimeFromIso(session.lastRefreshedAt)}</dd>
-                  </div>
-                  <div>
-                    <dt>Last used</dt>
-                    <dd>{relTimeFromIso(session.lastUsedAt)}</dd>
-                  </div>
-                </dl>
-                <div className="browser-session-actions">
-                  {session.isDeclared ? (
-                    session.status !== 'anonymous' && (
-                      <a
-                        className="druks-button druks-button--primary"
-                        href={`${import.meta.env.BASE_URL}browser-sessions/${encodeURIComponent(session.name)}/login`}
-                      >
-                        {LOGIN_ACTION_LABELS[session.status]}
-                      </a>
-                    )
-                  ) : (
-                    <span className="browser-session-undeclared">No longer declared</span>
-                  )}
-                  {session.createdAt && (
-                    <button
-                      className="druks-button druks-button--danger druks-button--quiet"
-                      onClick={() => void deleteSession(session)}
+          <div className="mcp-actions">
+            <Button onClick={() => setDraft(null)} disabled={busy}>
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              onClick={() => createProfile(draft)}
+              disabled={busy || !draft.site.trim()}
+            >
+              Create and log in
+            </Button>
+          </div>
+        </section>
+      )}
+
+      {query.isSuccess && entries.length === 0 && !draft && (
+        <div className="druks-empty-state">
+          <h3>No browser profiles</h3>
+          <p>Make a profile to save your login to a site.</p>
+        </div>
+      )}
+
+      {ownProfiles.length > 0 && (
+        <section className="mcp-section">
+          <h3 className="mcp-h">
+            Your profiles <span className="gl-count">{ownProfiles.length}</span>
+          </h3>
+          <div className="browser-profile-list">
+            {ownProfiles.map((profile) => (
+              <ProfileRow
+                key={profile.id}
+                profile={profile}
+                canChange
+                busy={busy}
+                change={change}
+                onDelete={() => deleteProfile(profile)}
+              />
+            ))}
+          </div>
+        </section>
+      )}
+
+      {sharedProfiles.length > 0 && (
+        <section className="mcp-section">
+          <h3 className="mcp-h">
+            Shared profiles <span className="gl-count">{sharedProfiles.length}</span>
+          </h3>
+          <div className="browser-profile-list">
+            {sharedProfiles.map((profile) => (
+              <ProfileRow
+                key={profile.id}
+                profile={profile}
+                canChange={isAdmin}
+                busy={busy}
+                change={change}
+                onDelete={() => deleteProfile(profile)}
+              />
+            ))}
+          </div>
+        </section>
+      )}
+
+      {neededSites.length > 0 && (
+        <section className="mcp-section">
+          <h3 className="mcp-h">
+            Needed by apps <span className="gl-count">{neededSites.length}</span>
+          </h3>
+          <div className="browser-profile-list">
+            {neededSites.map((entry) => (
+              <div className="druks-panel browser-profile-row" key={`${entry.site}:${entry.status}`}>
+                <ProfileIdentity entry={entry} />
+                <ProfileStatus status={entry.status} />
+                {entry.status !== 'anonymous' && (
+                  <div className="browser-profile-actions">
+                    <Button
+                      variant="primary"
+                      onClick={() =>
+                        createProfile({ site: entry.site, isShared: false, isReadOnly: true })
+                      }
                       disabled={busy}
                     >
-                      Delete
-                    </button>
-                  )}
-                </div>
+                      Log in
+                    </Button>
+                  </div>
+                )}
               </div>
             ))}
           </div>
-        )}
-      </section>
+        </section>
+      )}
     </div>
   )
 }
 
-function SessionStatus({ status }: { status: BrowserSessionStatus }) {
+/** A profile in the list. Its person changes a profile of their own, and an admin a
+ * shared one. Everyone else sees a shared profile and the chats that they allowed on it. */
+function ProfileRow({
+  profile,
+  canChange,
+  busy,
+  change,
+  onDelete,
+}: {
+  profile: BrowserProfile
+  canChange: boolean
+  busy: boolean
+  change: Change
+  onDelete: () => void
+}) {
   return (
-    <span className={`mcp-conn browser-session-status is-${status.replace('_', '-')}`}>
+    <div className="druks-panel browser-profile-row">
+      <ProfileIdentity entry={profile} />
+      <ProfileStatus status={profile.status} />
+      {canChange && (
+        <div className="browser-profile-switches">
+          <ReadOnlySwitch
+            on={profile.isReadOnly}
+            onClick={() =>
+              void change(() => api.updateBrowserProfile(profile.id!, !profile.isReadOnly))
+            }
+            disabled={busy}
+          />
+        </div>
+      )}
+      <AllowedChats profile={profile} busy={busy} change={change} />
+      {canChange && (
+        <>
+          <dl className="browser-profile-times">
+            <div>
+              <dt>Last refreshed</dt>
+              <dd>{relTimeFromIso(profile.lastRefreshedAt)}</dd>
+            </div>
+            <div>
+              <dt>Last used</dt>
+              <dd>{relTimeFromIso(profile.lastUsedAt)}</dd>
+            </div>
+          </dl>
+          <div className="browser-profile-actions">
+            {profile.status !== 'anonymous' && (
+              <a
+                className="druks-button druks-button--primary"
+                href={`${import.meta.env.BASE_URL}browser-profiles/${encodeURIComponent(profile.id!)}/login`}
+              >
+                {LOGIN_ACTION_LABELS[profile.status]}
+              </a>
+            )}
+            <button
+              className="druks-button druks-button--danger druks-button--quiet"
+              onClick={onDelete}
+              disabled={busy}
+            >
+              Delete
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
+
+/** The chats whose agent the person allowed on the profile. The card of a chat gives a
+ * permission, and this list takes one back. */
+function AllowedChats({
+  profile,
+  busy,
+  change,
+}: {
+  profile: BrowserProfile
+  busy: boolean
+  change: Change
+}) {
+  if (!profile.permissions.length) return null
+  return (
+    <div className="browser-profile-chats">
+      <span className="browser-profile-chats-label">Allowed in chats</span>
+      <ul aria-label={`Chats allowed on ${profile.site}`}>
+        {profile.permissions.map((permission) => (
+          <li key={permission.id}>
+            <Link href={`/chat/${encodeURIComponent(permission.conversationId)}`}>
+              {permission.title ?? 'New conversation'}
+            </Link>
+            <span>until {absDay(permission.expiresAt)}</span>
+            <button
+              className="druks-button druks-button--quiet druks-button--compact"
+              onClick={() =>
+                void change(() => api.removeBrowserPermission(profile.id!, permission.id))
+              }
+              disabled={busy}
+            >
+              Remove
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+function ProfileIdentity({ entry }: { entry: BrowserProfile }) {
+  return (
+    <div className="browser-profile-identity">
+      <span className="browser-profile-name">{entry.site}</span>
+      {entry.isShared && <span className="browser-profile-site">Shared</span>}
+      {entry.apps.length > 0 && (
+        <span className="browser-profile-site">{entry.apps.map(appLabel).join(', ')}</span>
+      )}
+    </div>
+  )
+}
+
+function ReadOnlySwitch(props: { on: boolean; onClick: () => void; disabled: boolean }) {
+  return (
+    <ProfileSwitch
+      label="Read only"
+      help="Agents and apps can only read pages. Sending a form, posting or submitting is blocked. This applies to everyone who uses this profile."
+      {...props}
+    />
+  )
+}
+
+// The help is outside the control, so a click on it does not turn the switch.
+function ProfileSwitch({
+  label,
+  help,
+  on,
+  onClick,
+  disabled,
+}: {
+  label: string
+  help: string
+  on: boolean
+  onClick: () => void
+  disabled: boolean
+}) {
+  return (
+    <div className="browser-profile-switch">
+      <Switch on={on} onClick={onClick} disabled={disabled} label={label} />
+      <span className="browser-profile-switch-text">
+        {label}
+        <span className="set-field-help">{help}</span>
+      </span>
+    </div>
+  )
+}
+
+function ProfileStatus({ status }: { status: BrowserProfileStatus }) {
+  return (
+    <span className={`mcp-conn browser-profile-status is-${status.replace('_', '-')}`}>
       <span className="mcp-conn-dot" />
       {STATUS_LABELS[status]}
     </span>

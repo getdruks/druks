@@ -321,4 +321,7 @@ async def test_a_call_from_inside_druks_is_no_key_that_drives_a_browser(tmp_path
         account_id=account.id,
     )
 
-    assert (response.status_code, response.json()["detail"]) == (409, "This key drives no browser.")
+    assert (response.status_code, response.json()["detail"]) == (
+        409,
+        "No browser is open. Open a page with browser_navigate first.",
+    )

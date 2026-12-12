@@ -1,80 +1,196 @@
-from datetime import datetime
+import re
+from collections.abc import Sequence
+from datetime import datetime, timedelta
 
-from sqlalchemy import CheckConstraint, String, select
+from sqlalchemy import (
+    CheckConstraint,
+    ColumnElement,
+    ForeignKey,
+    Index,
+    Row,
+    String,
+    delete,
+    func,
+    or_,
+    select,
+    text,
+)
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, defer, mapped_column
 from sqlalchemy_encrypted_field import EncryptedBytesField, SecretBytes
 
-from druks.browser.constants import (
-    BROWSER_SESSION_NAME_MAX_LENGTH,
-    SITE_MAX_LENGTH,
+from druks.accounts.models import Account
+from druks.browser.constants import PERMISSION_DAYS, SITE_MAX_LENGTH
+from druks.browser.enums import BrowserProfilePayloadFormat, BrowserSessionStatus
+from druks.browser.exceptions import (
+    BrowserProfileExistsError,
+    BrowserProfileSharedError,
+    BrowserSiteInvalidError,
 )
-from druks.browser.enums import BrowserSessionPayloadFormat, BrowserSessionStatus
-from druks.core.models import Uuid7Pk
+from druks.chat.models import Conversation
+from druks.core.models import SoftDelete, Uuid7Pk, uuid7_str
+from druks.exceptions import ObjectNotFound, PermissionDenied
 from druks.models import Base
 
+# A bare host: labels of letters, digits and hyphens, with at least one dot. The last
+# label starts with a letter, so an address of numbers is no site: a site also serves
+# its subdomains, and an address has none.
+SITE_RE = re.compile(r"^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z](?:[a-z0-9-]*[a-z0-9])?$")
 
-class StoredBrowserSession(Base, Uuid7Pk):
-    __tablename__ = "browser_sessions"
+
+class BrowserProfile(Base, Uuid7Pk, SoftDelete):
+    """A browser profile: the saved state of a browser for one site. It usually holds a
+    login. It belongs to one person, or to nobody: then it is the shared profile of the
+    installation for the site, and an admin keeps it. The site serves itself and its
+    subdomains."""
+
+    __tablename__ = "browser_profiles"
     __table_args__ = (
         CheckConstraint(
-            "status IN ('needs_login', 'ready', 'stale', 'anonymous')",
-            name="browser_sessions_status_check",
+            "status IN ('needs_login', 'ready', 'stale')",
+            name="browser_profiles_status_check",
         ),
         CheckConstraint(
             "payload_format IN ('storage_state', 'profile_dir')",
-            name="browser_sessions_payload_format_check",
+            name="browser_profiles_payload_format_check",
+        ),
+        CheckConstraint("site = lower(site)", name="browser_profiles_site_lower_check"),
+        Index(
+            "browser_profiles_account_site_key",
+            "account_id",
+            "site",
+            unique=True,
+            postgresql_where=text("deleted_at IS NULL"),
+        ),
+        Index(
+            "browser_profiles_shared_site_key",
+            "site",
+            unique=True,
+            postgresql_where=text("account_id IS NULL AND deleted_at IS NULL"),
         ),
     )
 
-    name: Mapped[str] = mapped_column(String(BROWSER_SESSION_NAME_MAX_LENGTH), unique=True)
-    status: Mapped[str] = mapped_column(String(16), default=BrowserSessionStatus.NEEDS_LOGIN.value)
-    payload_format: Mapped[str] = mapped_column(String(16))
-    payload: Mapped[SecretBytes] = EncryptedBytesField(default=b"")
+    # A shared profile has no account. A person with no profile of their own for the
+    # site uses it.
+    account_id: Mapped[str | None] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"))
     site: Mapped[str] = mapped_column(String(SITE_MAX_LENGTH))
+    # The browser drops each request that is not a GET.
+    is_read_only: Mapped[bool] = mapped_column(default=True)
+    status: Mapped[str] = mapped_column(String(16), default=BrowserSessionStatus.NEEDS_LOGIN.value)
+    payload_format: Mapped[str] = mapped_column(
+        String(16), default=BrowserProfilePayloadFormat.PROFILE_DIR.value
+    )
+    payload: Mapped[SecretBytes] = EncryptedBytesField(default=b"")
     created_at: Mapped[datetime] = mapped_column(default=Base.utc_now)
     last_refreshed_at: Mapped[datetime | None] = mapped_column(default=None)
     last_used_at: Mapped[datetime | None] = mapped_column(default=None)
 
+    @hybrid_property
+    def is_shared(self) -> bool:
+        return not self.account_id
+
+    @is_shared.inplace.expression
     @classmethod
-    async def get_or_create(
-        cls,
-        session: AsyncSession,
-        *,
-        name: str,
-        payload_format: BrowserSessionPayloadFormat,
-        site: str,
-        status: BrowserSessionStatus = BrowserSessionStatus.NEEDS_LOGIN,
-    ):
-        """Concurrency-safe lookup-or-create: two first actions racing on the
-        same session both INSERT with ON CONFLICT DO NOTHING, then converge on
-        the one row through the name lookup."""
-        browser_session = await cls.get_for_name(session, name)
-        if browser_session:
-            return browser_session
-        await session.execute(
-            insert(cls)
-            .values(name=name, payload_format=payload_format.value, site=site, status=status.value)
-            .on_conflict_do_nothing(index_elements=["name"])
-        )
-        return (await session.scalars(select(cls).where(cls.name == name))).one()
+    def _is_shared(cls) -> ColumnElement[bool]:
+        return cls.account_id.is_(None)
+
+    @property
+    def is_ready(self) -> bool:
+        return self.status == BrowserSessionStatus.READY
+
+    @staticmethod
+    def get_site(host: str) -> str:
+        """The site of a new profile that serves ``host``: the host with no www label, so
+        that the profile also serves the other hosts of the site."""
+        return host.removeprefix("www.")
 
     @classmethod
-    async def list_all(cls, session: AsyncSession):
+    async def create(
+        cls, session: AsyncSession, *, account: Account | None, site: str, is_read_only: bool
+    ) -> "BrowserProfile":
+        """Make a profile of ``account`` for the site. With no account, make the shared
+        profile of the installation."""
+        site = site.strip().lower()
+        if len(site) > SITE_MAX_LENGTH or not SITE_RE.match(site):
+            raise BrowserSiteInvalidError(site)
+        profile = cls(account_id=account and account.id, site=site, is_read_only=is_read_only)
+        try:
+            # The unique indexes decide a clash, so two calls at once get the same answer
+            # as two calls in a row. The savepoint flushes the profile when it closes, and
+            # the session lives on after a clash.
+            async with session.begin_nested():
+                session.add(profile)
+        except IntegrityError as error:
+            if account:
+                raise BrowserProfileExistsError(site) from error
+            raise BrowserProfileSharedError(site) from error
+        return profile
+
+    async def update(self, *, is_read_only: bool) -> None:
+        self.is_read_only = is_read_only
+        await self.session.flush()
+
+    @classmethod
+    async def lookup(
+        cls, session: AsyncSession, *, account_id: str, host: str
+    ) -> "BrowserProfile | None":
+        """The profile that serves ``host`` for the account: its own profile
+        first, in any state, else the shared one. When two sites fit, the longest
+        wins. The payload stays unloaded until a borrow reads it."""
+        labels = host.lower().split(".")
+        sites = [".".join(labels[index:]) for index in range(len(labels))]
+        is_own = cls.account_id == account_id
+        return await session.scalar(
+            select(cls)
+            .options(defer(cls.payload))
+            .where(cls.is_active, cls.site.in_(sites), or_(is_own, cls.is_shared))
+            # A shared profile has no account, so is_own is null for it, and a null
+            # comes first in a descending order.
+            .order_by(cls.is_shared, func.length(cls.site).desc())
+            .limit(1)
+        )
+
+    @classmethod
+    async def list_for_account(
+        cls, session: AsyncSession, account: Account
+    ) -> list["BrowserProfile"]:
+        """The account's own profiles and the shared ones. Another person's profile is in
+        no list."""
         return list(
-            await session.scalars(select(cls).options(defer(cls.payload)).order_by(cls.name))
+            await session.scalars(
+                select(cls)
+                .options(defer(cls.payload))
+                .where(cls.is_active, or_(cls.account_id == account.id, cls.is_shared))
+                .order_by(cls.site, cls.created_at)
+            )
         )
 
     @classmethod
-    async def get_for_name(cls, session: AsyncSession, name: str):
-        return await session.scalar(select(cls).where(cls.name == name))
-
-    @classmethod
-    async def get_status_for_name(cls, session: AsyncSession, name: str) -> str | None:
-        """The login word only. The payload is the profile; a status read
-        must not load it."""
-        return await session.scalar(select(cls.status).where(cls.name == name))
+    async def get_for_account(
+        cls, session: AsyncSession, profile_id: str, account: Account
+    ) -> "BrowserProfile":
+        """A profile that the account keeps: its own, or a shared one when the account is
+        an admin. Another person's profile does not exist for the account. A shared one is
+        refused to a person who is no admin."""
+        profile = await session.scalar(
+            select(cls)
+            .options(defer(cls.payload))
+            .where(
+                cls.id == profile_id,
+                cls.is_active,
+                or_(cls.account_id == account.id, cls.is_shared),
+            )
+        )
+        if not profile:
+            raise ObjectNotFound("browser profile", {"id": profile_id})
+        if profile.is_shared and not account.is_admin:
+            raise PermissionDenied(
+                f"Only an admin can change the shared browser profile for {profile.site!r}."
+            )
+        return profile
 
     async def mark_stale(self) -> None:
         self.status = BrowserSessionStatus.STALE.value
@@ -84,16 +200,113 @@ class StoredBrowserSession(Base, Uuid7Pk):
         self.last_used_at = Base.utc_now()
         await self.session.flush()
 
-    async def store_payload(self, payload: bytes) -> None:
-        self.payload = payload  # type: ignore[assignment] — the column takes plaintext in, hands SecretBytes back
-        self.status = BrowserSessionStatus.READY.value
-        self.last_refreshed_at = Base.utc_now()
-        await self.session.flush()
-        # Assignment holds the plaintext; a read must always hand back the
-        # encrypted column's SecretBytes, so reload the column now — an expired
-        # attribute can't lazy-load under the async session.
-        await self.session.refresh(self, ["payload"])
+    async def store_payload(
+        self, payload: bytes, *, payload_format: BrowserProfilePayloadFormat
+    ) -> None:
+        # A delete can land while a borrow or a sign-in window holds this row.
+        # The locked read sees it, so a deleted profile never gets its state back.
+        await self.session.refresh(self, ["deleted_at"], with_for_update=True)
+        if self.is_active:
+            self.payload = payload  # type: ignore[assignment] — the column takes plaintext in, hands SecretBytes back
+            self.payload_format = payload_format.value
+            self.status = BrowserSessionStatus.READY.value
+            self.last_refreshed_at = Base.utc_now()
+            await self.session.flush()
+            # Assignment holds the plaintext; a read must always hand back the
+            # encrypted column's SecretBytes, so reload the column now — an
+            # expired attribute can't lazy-load under the async session.
+            await self.session.refresh(self, ["payload"])
 
     async def delete(self) -> None:
-        await self.session.delete(self)
+        """Mark the profile deleted and drop its state and the permissions on it. The row
+        stays."""
+        self.deleted_at = Base.utc_now()
+        self.payload = b""  # type: ignore[assignment] — the column takes plaintext in, hands SecretBytes back
+        await self.session.execute(
+            delete(BrowserPermission).where(BrowserPermission.profile_id == self.id)
+        )
         await self.session.flush()
+
+
+class BrowserPermission(Base, Uuid7Pk):
+    """A person's leave for the agent of one chat to use a browser profile. It ends
+    PERMISSION_DAYS days after the person gives it."""
+
+    __tablename__ = "browser_permissions"
+    __table_args__ = (
+        Index("browser_permissions_key", "conversation_id", "profile_id", unique=True),
+    )
+
+    conversation_id: Mapped[str] = mapped_column(
+        ForeignKey("chat_conversations.id", ondelete="CASCADE")
+    )
+    profile_id: Mapped[str] = mapped_column(ForeignKey("browser_profiles.id", ondelete="CASCADE"))
+    created_at: Mapped[datetime] = mapped_column(default=Base.utc_now)
+    expires_at: Mapped[datetime]
+
+    @classmethod
+    async def allow(cls, session: AsyncSession, *, conversation_id: str, profile_id: str) -> None:
+        """Allow the agent of the conversation on the profile. A second call gives the
+        permission its full time again."""
+        expires_at = Base.utc_now() + timedelta(days=PERMISSION_DAYS)
+        await session.execute(
+            insert(cls)
+            .values(
+                id=uuid7_str(),
+                conversation_id=conversation_id,
+                profile_id=profile_id,
+                expires_at=expires_at,
+            )
+            .on_conflict_do_update(
+                index_elements=["conversation_id", "profile_id"],
+                set_={"expires_at": expires_at},
+            )
+        )
+
+    @classmethod
+    async def exists(cls, session: AsyncSession, *, conversation_id: str, profile_id: str) -> bool:
+        return bool(
+            await session.scalar(
+                select(cls.id).where(
+                    cls.conversation_id == conversation_id,
+                    cls.profile_id == profile_id,
+                    cls.expires_at > Base.utc_now(),
+                )
+            )
+        )
+
+    @classmethod
+    async def list_for_account(cls, session: AsyncSession, account: Account) -> Sequence[Row]:
+        """The permissions that the account gave and that still hold, each with the title
+        of its chat. A permission in a deleted chat is in no list."""
+        permissions = await session.execute(
+            select(cls.id, cls.profile_id, cls.conversation_id, cls.expires_at, Conversation.title)
+            .join(Conversation, cls.conversation_id == Conversation.id)
+            .where(
+                Conversation.account_id == account.id,
+                Conversation.is_active,
+                Conversation.in_current_scope(),
+                cls.expires_at > Base.utc_now(),
+            )
+            .order_by(cls.created_at)
+        )
+        return permissions.all()
+
+    @classmethod
+    async def remove(
+        cls, session: AsyncSession, *, account: Account, profile_id: str, permission_id: str
+    ) -> None:
+        """Take back a permission that the account gave. Another person's permission does
+        not exist."""
+        own_conversations = select(Conversation.id).where(Conversation.account_id == account.id)
+        removed = await session.scalar(
+            delete(cls)
+            .where(
+                cls.id == permission_id,
+                cls.profile_id == profile_id,
+                cls.conversation_id.in_(own_conversations),
+            )
+            .returning(cls.id)
+        )
+        if not removed:
+            raise ObjectNotFound("browser permission", {"id": permission_id})

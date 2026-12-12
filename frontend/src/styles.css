@@ -789,30 +789,37 @@ textarea.set-textarea { background-image: none; height: auto; min-height: 96px; 
 .svc-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .svc-alt { align-self: flex-start; }
 
-.browser-session-list { display: flex; flex-direction: column; gap: 8px; }
-.browser-session-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px 18px; padding: 13px 14px; }
-.browser-session-identity { display: flex; align-items: baseline; gap: 9px; min-width: 0; }
-.browser-session-name { font-family: var(--font-mono); font-size: 12.5px; color: var(--druks-color-text-primary); }
-.browser-session-format { font-size: 11.5px; color: var(--druks-color-text-tertiary); }
-.browser-session-site { font-family: var(--font-mono); font-size: 11.5px; color: var(--druks-color-text-tertiary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.browser-session-status { justify-self: end; }
-.browser-session-status.is-ready { color: var(--druks-color-status-success); }
-.browser-session-status.is-ready .mcp-conn-dot { box-shadow: 0 0 8px color-mix(in oklch, var(--druks-color-status-success) 60%, transparent); }
-.browser-session-status.is-needs-login { color: var(--druks-color-status-warning); }
-.browser-session-status.is-stale { color: var(--druks-color-status-danger); }
-.browser-session-times { display: flex; gap: 24px; margin: 0; }
-.browser-session-times div { display: flex; gap: 7px; }
-.browser-session-times dt { font-size: 11.5px; color: var(--druks-color-text-tertiary); }
-.browser-session-times dd { margin: 0; font-family: var(--font-mono); font-size: 11.5px; color: var(--druks-color-text-secondary); }
-.browser-session-actions { display: flex; justify-content: flex-end; gap: 8px; }
-.browser-session-undeclared { align-self: center; font-size: 11.5px; color: var(--druks-color-text-tertiary); }
+.browser-profile-list { display: flex; flex-direction: column; gap: 8px; }
+.browser-profile-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px 18px; padding: 13px 14px; }
+.browser-profile-identity { display: flex; align-items: baseline; gap: 9px; min-width: 0; }
+.browser-profile-name { font-family: var(--font-mono); font-size: 12.5px; color: var(--druks-color-text-primary); }
+.browser-profile-site { font-family: var(--font-mono); font-size: 11.5px; color: var(--druks-color-text-tertiary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.browser-profile-status { justify-self: end; }
+.browser-profile-status.is-ready { color: var(--druks-color-status-success); }
+.browser-profile-status.is-ready .mcp-conn-dot { box-shadow: 0 0 8px color-mix(in oklch, var(--druks-color-status-success) 60%, transparent); }
+.browser-profile-status.is-needs-login { color: var(--druks-color-status-warning); }
+.browser-profile-status.is-stale { color: var(--druks-color-status-danger); }
+.browser-profile-times { display: flex; gap: 24px; margin: 0; }
+.browser-profile-times div { display: flex; gap: 7px; }
+.browser-profile-times dt { font-size: 11.5px; color: var(--druks-color-text-tertiary); }
+.browser-profile-times dd { margin: 0; font-family: var(--font-mono); font-size: 11.5px; color: var(--druks-color-text-secondary); }
+.browser-profile-actions { grid-column: 1 / -1; display: flex; justify-content: flex-end; gap: 8px; }
+.browser-profiles-head { flex-direction: row; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.browser-profile-switches { display: flex; gap: 18px; }
+.browser-profile-switch { display: flex; align-items: flex-start; gap: 8px; max-width: 320px; font-size: 12.5px; color: var(--druks-color-text-secondary); }
+.browser-profile-switch-text { display: flex; flex-direction: column; gap: 2px; }
+.browser-profile-switch-text .set-field-help { margin-top: 0; }
+.browser-profile-chats { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.browser-profile-chats-label { font-size: 11.5px; color: var(--druks-color-text-tertiary); }
+.browser-profile-chats ul { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0; padding: 0; list-style: none; }
+.browser-profile-chats li { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--druks-color-text-primary); }
+.browser-profile-chats li span { color: var(--druks-color-text-tertiary); }
 
 .page-login-window .page-shell-body { flex: 1; min-height: 0; background: var(--druks-color-background); }
 .login-window-head { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 16px 20px; border-bottom: 1px solid var(--druks-color-border-default); background: var(--druks-color-surface); }
 .login-window-head h1 { margin: 3px 0 2px; font-family: var(--font-mono); font-size: 16px; font-weight: 500; }
 .login-window-kicker { color: var(--druks-color-text-tertiary); font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; }
 .login-window-connection { margin: 0; color: var(--druks-color-text-secondary); font-size: 12px; }
-.login-window-connection.is-connected { color: var(--druks-color-status-success); }
 .login-window-connection.is-error { color: var(--druks-color-status-danger); }
 .login-window-actions { display: flex; gap: 8px; }
 .login-window-error { padding: 10px 20px; border-bottom: 1px solid color-mix(in oklch, var(--druks-color-status-danger) 45%, transparent); color: var(--druks-color-status-danger); background: color-mix(in oklch, var(--druks-color-status-danger) 8%, var(--druks-color-background)); font-size: 12px; }
@@ -833,12 +840,12 @@ textarea.set-textarea { background-image: none; height: auto; min-height: 96px; 
   .mcp-pane .mcp-row { grid-template-columns: minmax(0, 1fr); }
   .mcp-conn { justify-self: start; }
   .mcp-form-grid { grid-template-columns: 1fr; }
-  .browser-session-row { grid-template-columns: 1fr; }
-  .browser-session-status, .browser-session-actions { justify-self: start; }
+  .browser-profile-row { grid-template-columns: 1fr; }
+  .browser-profile-status, .browser-profile-actions { justify-self: start; }
 }
 
 @media (max-width: 460px) {
-  .browser-session-times { flex-direction: column; gap: 5px; }
+  .browser-profile-times { flex-direction: column; gap: 5px; }
 }
 
 @keyframes pulse {

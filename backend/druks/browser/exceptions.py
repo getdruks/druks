@@ -1,8 +1,9 @@
 from typing import ClassVar
 
 from druks.browser.constants import SESSION_SIGNED_OUT_SIGNAL
+from druks.browser.enums import BrowserSessionStatus
 from druks.durable.exceptions import FatalError
-from druks.exceptions import DruksError
+from druks.exceptions import DruksError, ValidationError
 
 
 class BrowserApiError(DruksError):
@@ -11,58 +12,97 @@ class BrowserApiError(DruksError):
     status_code: ClassVar[int] = 500
 
 
-class BrowserSessionUnknownError(BrowserApiError):
-    status_code = 404
-
-    def __init__(self, name: str) -> None:
-        super().__init__(f"Browser session {name!r} does not exist.")
-
-
-class BrowserSessionAnonymousError(BrowserApiError):
+class BrowserProfileExistsError(BrowserApiError):
     status_code = 409
 
+    def __init__(self, site: str) -> None:
+        super().__init__(
+            f"You have a browser profile for {site!r}. Sign in to that profile, or delete it first."
+        )
+
+
+class BrowserProfileSharedError(BrowserApiError):
+    status_code = 409
+
+    def __init__(self, site: str) -> None:
+        super().__init__(
+            f"This installation has a shared browser profile for {site!r}. A site has one "
+            "shared profile. Sign in to that profile, or delete it first."
+        )
+
+
+class BrowserSiteInvalidError(ValidationError):
+    def __init__(self, site: str) -> None:
+        super().__init__(
+            f"{site!r} is not a site. Give a bare host with no scheme, port or path, "
+            "for example atlas.example."
+        )
+
+
+class BrowserSessionNoAccountError(DruksError):
     def __init__(self, name: str) -> None:
         super().__init__(
-            f"Browser session {name!r} is anonymous; it needs no login and "
-            "stores no state. Borrow it directly."
+            f"Browser session {name} has no account to borrow for. Its account picks the "
+            "browser profile, so borrow it inside a run or a request."
         )
 
 
 class BrowserSessionNotReadyError(DruksError):
-    def __init__(self, name: str, status: str) -> None:
-        super().__init__(f"Browser session {name!r} is {status}; log in before borrowing it.")
+    def __init__(self, site: str, status: str | None) -> None:
+        if status == BrowserSessionStatus.STALE:
+            message = (
+                f"The browser profile for {site!r} is stale. Its person signs in again at "
+                "Settings → Connections → Browser. An admin does so for a shared profile."
+            )
+        elif status:
+            message = (
+                f"Nobody has signed in to the browser profile for {site!r} yet. Its person "
+                "signs in at Settings → Connections → Browser. An admin does so for a shared "
+                "profile."
+            )
+        else:
+            message = (
+                f"No browser profile for {site!r} is ready: you have none, and this "
+                "installation has no shared one. Sign in at Settings → Connections → Browser, "
+                "or ask an admin to make a shared profile."
+            )
+        super().__init__(message)
 
 
 class BrowserSessionSignedOutError(FatalError):
     # Raised by app code inside a borrow when the site bounced the login.
-    # The door stamps which session; the run fails under this code and announces
-    # the bounce, and a subscriber marks the session stale. Nothing to catch.
+    # The door stamps which profile; the run fails under this code and announces
+    # the bounce, and a subscriber marks that profile stale. Nothing to catch.
     code = "browser_session_signed_out"
     broadcast_topic = SESSION_SIGNED_OUT_SIGNAL
-    session_name: str = ""
+    # An anonymous borrow has no profile, so its bounce stamps none.
+    profile_id: str = ""
 
     @property
     def broadcast_facts(self) -> dict[str, str]:
-        return {"session_name": self.session_name}
+        return {"profile_id": self.profile_id}
 
 
 class BrowserLaunchError(BrowserApiError):
     status_code = 502
 
-    def __init__(self, name: str, detail: str) -> None:
-        super().__init__(f"Browser session {name!r} did not open: {detail}")
+    def __init__(self, site: str, detail: str) -> None:
+        super().__init__(f"The browser for {site!r} did not open: {detail}")
 
 
 class BrowserExportError(BrowserApiError):
     status_code = 502
 
-    def __init__(self, name: str, detail: str) -> None:
-        super().__init__(f"Browser session {name!r} export failed: {detail}")
+    def __init__(self, site: str, detail: str) -> None:
+        super().__init__(f"The browser profile for {site!r} did not export: {detail}")
 
 
 class BrowserSessionWriterLockedError(DruksError):
-    def __init__(self, session_id: str) -> None:
-        super().__init__(f"Browser session {session_id!r} already has a persisting writer.")
+    def __init__(self, site: str) -> None:
+        super().__init__(
+            f"The browser profile for {site!r} already has a persisting writer. Another run "
+            "uses it now. Run again when that run ends."
+        )
 
 
 class BrowserClientMissingError(DruksError):
@@ -86,7 +126,63 @@ class AgentBrowserGoneError(BrowserApiError):
     status_code = 409
 
     def __init__(self) -> None:
-        super().__init__("This key drives no browser.")
+        super().__init__("No browser is open. Open a page with browser_navigate first.")
+
+
+class BrowserOutsideTurnError(BrowserApiError):
+    status_code = 409
+
+    def __init__(self) -> None:
+        super().__init__(
+            "No turn runs in this conversation. The browser tools work only during a turn "
+            "in a chat."
+        )
+
+
+class BrowserScheduleError(BrowserApiError):
+    status_code = 409
+
+    def __init__(self) -> None:
+        super().__init__("A schedule gets no browser. Use the browser tools in a chat turn.")
+
+
+class BrowserAddressInvalidError(ValidationError):
+    def __init__(self, url: str) -> None:
+        super().__init__(f"{url!r} is not a page. Give an http or https address with a host.")
+
+
+class BrowserProfileNotReadyError(BrowserApiError):
+    """``ending`` tells the agent how the person signs in."""
+
+    status_code = 409
+
+    def __init__(self, site: str, status: str | None, ending: str) -> None:
+        if status == BrowserSessionStatus.STALE:
+            reason = f"The browser profile for {site} is signed out."
+        elif status:
+            reason = f"Nobody has signed in to the browser profile for {site} yet."
+        else:
+            reason = f"The person has no browser profile for {site}."
+        super().__init__(f"{reason} {ending}")
+
+
+class BrowserNotAllowedError(BrowserApiError):
+    """``ending`` tells the agent how the person allows it."""
+
+    status_code = 403
+
+    def __init__(self, site: str, ending: str) -> None:
+        super().__init__(
+            "The person has not allowed you in this chat to use the browser profile for "
+            f"{site}. {ending}"
+        )
+
+
+class BrowserCardAnsweredError(BrowserApiError):
+    status_code = 409
+
+    def __init__(self) -> None:
+        super().__init__("A later message answered this card. Ask the agent again.")
 
 
 class BrowserLoginWindowGoneError(BrowserApiError):

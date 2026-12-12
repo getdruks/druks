@@ -855,14 +855,14 @@ wheels = [
 
 [[package]]
 name = "drukbox-python-sdk"
-version = "0.6.0"
+version = "0.7.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/04/f0/e2663cb058d83ea35a7b20a5e1002e594bb040a34b7750712bd54ace6ebe/drukbox_python_sdk-0.6.0.tar.gz", hash = "sha256:f99d9255bb97e8e7004883a3cc2e5fc14dc0720a3e0ed060558e87698bcfc0f4", size = 22439, upload-time = "2026-11-28T11:57:16.288Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/0c/a7/f9770d3bc15725949490b3634a8b4e680eb33ec93957c47417f15be20b92/drukbox_python_sdk-0.7.0.tar.gz", hash = "sha256:9f9740f6e5d82a9f9c178e72121a5ff1fd497eb2442bb201cba1c44816f25f8d", size = 22849, upload-time = "2026-12-12T09:28:33.92Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/bb/52/708348741e550a007cde0e2b00d067a0f26903a3d7ba439b6ec7806e4fdb/drukbox_python_sdk-0.6.0-py3-none-any.whl", hash = "sha256:f7fcb7874626ab7bcabedd02ed94d88d2455379f01fa5d68b3179a3b49548add", size = 14436, upload-time = "2026-11-28T11:57:15.081Z" },
+    { url = "https://files.pythonhosted.org/packages/e9/77/4c1ac294141f383f626eeae7b2cc86f30a1dd37f514d11ab0ed45ff8fc52/drukbox_python_sdk-0.7.0-py3-none-any.whl", hash = "sha256:fc3bf8d0ca027ba3cc6fa5a38a49774eeb169549bf665e164e9a6a8926be1e5d", size = 14602, upload-time = "2026-12-12T09:28:32.819Z" },
 ]
 
 [[package]]
@@ -938,7 +938,7 @@ requires-dist = [
     { name = "croniter", specifier = ">=7.0.0" },
     { name = "cryptography", specifier = ">=48.0.1" },
     { name = "dbos", specifier = ">=3.7.0,<4" },
-    { name = "drukbox-python-sdk", specifier = ">=0.6.0" },
+    { name = "drukbox-python-sdk", specifier = ">=0.7.0" },
     { name = "fastapi", specifier = ">=0.165.0" },
     { name = "fastmcp", specifier = ">=4.2.6,<5" },
     { name = "githubkit", extras = ["auth-app"], specifier = ">=0.17.1" },

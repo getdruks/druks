@@ -4,7 +4,7 @@ from zoneinfo import ZoneInfo
 
 from croniter import CroniterBadDateError, croniter
 from dbos import DBOS
-from sqlalchemy import ForeignKey, Index, select
+from sqlalchemy import ForeignKey, Index, and_, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -48,7 +48,7 @@ class Schedule(Base, Uuid7Pk, SoftDelete):
             select(cls).where(
                 cls.id == schedule_id,
                 cls.is_active,
-                cls.conversation.has(Conversation.is_active),
+                cls.conversation.has(and_(Conversation.is_active, Conversation.in_current_scope())),
             )
         )
 
@@ -119,7 +119,7 @@ class Schedule(Base, Uuid7Pk, SoftDelete):
             .where(
                 cls.account_id == account_id,
                 cls.is_active,
-                cls.conversation.has(Conversation.is_active),
+                cls.conversation.has(and_(Conversation.is_active, Conversation.in_current_scope())),
             )
             .order_by(cls.created_at.desc(), cls.id.desc())
         )
@@ -135,7 +135,7 @@ class Schedule(Base, Uuid7Pk, SoftDelete):
             cls.id == schedule_id,
             cls.account_id == account_id,
             cls.is_active,
-            cls.conversation.has(Conversation.is_active),
+            cls.conversation.has(and_(Conversation.is_active, Conversation.in_current_scope())),
         )
         if for_update:
             statement = statement.with_for_update(of=cls)

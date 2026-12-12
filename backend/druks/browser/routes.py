@@ -1,115 +1,208 @@
 import logging
+from contextlib import suppress
 from typing import Annotated
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, WebSocket
+from sqlalchemy import Row
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
+from druks.accounts.context import current_schedule_id
 from druks.accounts.dependencies import (
     current_account,
-    current_admin_account,
+    current_session_account,
     require_operator,
 )
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
 from druks.browser import exceptions
-from druks.browser.agent_browsers import AgentBrowser
-from druks.browser.constants import MAX_PAYLOAD_BYTES, PAYLOAD_WARNING_BYTES
-from druks.browser.enums import BrowserSessionPayloadFormat
+from druks.browser.agent_browsers import AgentBrowser, get_card_message
+from druks.browser.constants import (
+    MAX_PAYLOAD_BYTES,
+    PAYLOAD_WARNING_BYTES,
+    READ_ONLY_MESSAGE,
+    SIGNED_OUT_NOTICE_KEY_PREFIX,
+    SIGNED_OUT_NOTICE_SECONDS,
+    SIGNED_OUT_NOTIFICATION,
+    SIGNED_OUT_OWN_MESSAGE,
+    SIGNED_OUT_REASON,
+    SIGNED_OUT_SHARED_MESSAGE,
+)
+from druks.browser.enums import BrowserProfilePayloadFormat
 from druks.browser.login import LoginWindow, is_same_origin
-from druks.browser.models import StoredBrowserSession
-from druks.browser.schemas import BrowserSessionResponse
+from druks.browser.models import BrowserPermission, BrowserProfile
+from druks.browser.schemas import BrowserProfileResponse
+from druks.chat.dependencies import current_conversation, require_regular_conversation
+from druks.chat.enums import MessageState
+from druks.chat.models import Conversation
+from druks.chat.service import accept_browser_card
 from druks.database import session_scope
-from druks.registry import get_browser_session, iter_browser_sessions
+from druks.exceptions import ObjectNotFound, PermissionDenied
+from druks.notifications.outbox import notify_account
+from druks.redis import get_client
+from druks.registry import iter_browser_sessions
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/browser-sessions", tags=["browser-sessions"])
-# The browser tools of Druks' MCP server, which an agent call's key allows.
-# Docstrings are the tool descriptions and operation_id is the tool name.
-agent_browser_router = APIRouter(prefix="/api/browser", tags=["browser"])
+router = APIRouter(prefix="/api/browser-profiles", tags=["browser-profiles"])
+# The browser tools of Druks' MCP server: an agent call's key allows them, and a
+# person's agent uses them in a Chat turn. Docstrings are the tool descriptions and
+# operation_id is the tool name.
+agent_browser_router = APIRouter(
+    prefix="/api/browser", dependencies=[Depends(require_regular_conversation)]
+)
+BROWSER_TOOL_TAGS = ["agent", "browser"]
 
 
-@router.get("", response_model=list[BrowserSessionResponse])
-async def list_browser_sessions(session: SessionDep, account: Account = Depends(current_account)):
-    rows = {row.name: row for row in await StoredBrowserSession.list_all(session)}
-    sessions = []
+async def _list_permissions(session: AsyncSession, account: Account) -> dict[str, list[Row]]:
+    """The permissions that the account gave, by profile."""
+    permissions: dict[str, list[Row]] = {}
+    for permission in await BrowserPermission.list_for_account(session, account):
+        permissions.setdefault(permission.profile_id, []).append(permission)
+    return permissions
+
+
+def _profile_entry(
+    profile: BrowserProfile, account: Account, permissions: dict[str, list[Row]]
+) -> dict:
+    return {
+        "id": profile.id,
+        "site": profile.site,
+        "status": profile.status,
+        "is_own": profile.account_id == account.id,
+        "is_shared": profile.is_shared,
+        "is_read_only": profile.is_read_only,
+        "apps": [],
+        "permissions": permissions.get(profile.id, []),
+        "payload_format": profile.payload_format,
+        "created_at": profile.created_at,
+        "last_refreshed_at": profile.last_refreshed_at,
+        "last_used_at": profile.last_used_at,
+    }
+
+
+@router.get("", response_model=list[BrowserProfileResponse])
+async def list_browser_profiles(session: SessionDep, account: Account = Depends(current_account)):
+    permissions = await _list_permissions(session, account)
+    profiles = {
+        profile.id: _profile_entry(profile, account, permissions)
+        for profile in await BrowserProfile.list_for_account(session, account)
+    }
+    sites = {}
     for declaration in iter_browser_sessions():
-        try:
-            row = rows.pop(declaration.name)
-        except KeyError:
-            sessions.append(
-                {
-                    "name": declaration.name,
-                    "site": declaration.site,
-                    "is_declared": True,
-                    "status": declaration.initial_status,
-                }
+        profile = None
+        if not declaration.anonymous:
+            profile = await BrowserProfile.lookup(
+                session, account_id=account.id, host=declaration.site
             )
+        if profile:
+            entry = profiles[profile.id]
         else:
-            sessions.append(
-                {
-                    "name": declaration.name,
-                    "site": declaration.site,
-                    "is_declared": True,
-                    "status": row.status,
-                    "payload_format": row.payload_format,
-                    "created_at": row.created_at,
-                    "last_refreshed_at": row.last_refreshed_at,
-                    "last_used_at": row.last_used_at,
-                }
+            entry = sites.setdefault(
+                (declaration.site, declaration.initial_status),
+                {"site": declaration.site, "status": declaration.initial_status, "apps": []},
             )
-    sessions.extend(rows.values())
-    return sessions
+        if declaration.app not in entry["apps"]:
+            entry["apps"].append(declaration.app)
+    return [*profiles.values(), *sites.values()]
 
 
-@router.put("/{name}/state", status_code=204, dependencies=[Depends(current_admin_account)])
-async def upload_state(
-    name: str,
-    payload_format: Annotated[BrowserSessionPayloadFormat, Query(alias="payloadFormat")],
-    request: Request,
+@router.post("", status_code=201, response_model=BrowserProfileResponse)
+async def create_browser_profile(
+    session: SessionDep,
+    site: str = Body(...),
+    is_shared: bool = Body(False, alias="isShared"),
+    is_read_only: bool = Body(True, alias="isReadOnly"),
+    account: Account = Depends(current_session_account),
+):
+    """Make the caller's own profile for the site. With ``isShared``, an admin makes the
+    shared profile of the installation."""
+    if is_shared and not account.is_admin:
+        raise PermissionDenied("Only an admin can make a shared browser profile.")
+    profile = await BrowserProfile.create(
+        session, account=None if is_shared else account, site=site, is_read_only=is_read_only
+    )
+    return _profile_entry(profile, account, {})
+
+
+@router.patch("/{profile_id}", response_model=BrowserProfileResponse)
+async def update_browser_profile(
+    session: SessionDep,
+    profile_id: str,
+    is_read_only: bool = Body(..., alias="isReadOnly", embed=True),
+    account: Account = Depends(current_session_account),
+):
+    profile = await BrowserProfile.get_for_account(session, profile_id, account)
+    await profile.update(is_read_only=is_read_only)
+    return _profile_entry(profile, account, await _list_permissions(session, account))
+
+
+@router.delete("/{profile_id}", status_code=204)
+async def delete_browser_profile(
+    session: SessionDep, profile_id: str, account: Account = Depends(current_session_account)
 ) -> None:
-    if declaration := get_browser_session(name):
-        if declaration.anonymous:
-            raise exceptions.BrowserSessionAnonymousError(name)
-        row = await declaration.get_or_create_row()
-        payload = bytearray()
-        async for chunk in request.stream():
-            payload.extend(chunk)
-            if len(payload) > MAX_PAYLOAD_BYTES:
-                raise HTTPException(
-                    status_code=413,
-                    detail="Browser session payload exceeds the 256 MB limit.",
-                )
-        if len(payload) >= PAYLOAD_WARNING_BYTES:
-            logger.warning("Browser session %s received a %d-byte payload.", name, len(payload))
-        row.payload_format = payload_format.value
-        await row.store_payload(bytes(payload))
-        return
-    raise exceptions.BrowserSessionUnknownError(name)
+    profile = await BrowserProfile.get_for_account(session, profile_id, account)
+    await profile.delete()
+    await LoginWindow.close_for(profile.id)
 
 
-@router.post("/{name}/login-window", status_code=204, dependencies=[Depends(current_admin_account)])
-async def open_login_window(name: str) -> None:
-    if declaration := get_browser_session(name):
-        if declaration.anonymous:
-            raise exceptions.BrowserSessionAnonymousError(name)
-        await LoginWindow.open(await declaration.get_or_create_row())
-        return
-    raise exceptions.BrowserSessionUnknownError(name)
+@router.delete("/{profile_id}/permissions/{permission_id}", status_code=204)
+async def remove_browser_permission(
+    session: SessionDep,
+    profile_id: str,
+    permission_id: str,
+    account: Account = Depends(current_session_account),
+) -> None:
+    """Take back the permission that the caller gave the agent of one chat. The card of a
+    chat gives a permission; no route does."""
+    await BrowserPermission.remove(
+        session, account=account, profile_id=profile_id, permission_id=permission_id
+    )
 
 
-@router.websocket("/{name}/login-window/ws")
-async def login_window_socket(websocket: WebSocket, name: str) -> None:
+@router.put("/{profile_id}/state", status_code=204)
+async def upload_state(
+    session: SessionDep,
+    profile_id: str,
+    payload_format: Annotated[BrowserProfilePayloadFormat, Query(alias="payloadFormat")],
+    request: Request,
+    account: Account = Depends(current_session_account),
+) -> None:
+    profile = await BrowserProfile.get_for_account(session, profile_id, account)
+    payload = bytearray()
+    async for chunk in request.stream():
+        payload.extend(chunk)
+        if len(payload) > MAX_PAYLOAD_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail="Browser profile payload exceeds the 256 MB limit.",
+            )
+    if len(payload) >= PAYLOAD_WARNING_BYTES:
+        logger.warning("Browser profile %s received a %d-byte payload.", profile.id, len(payload))
+    await profile.store_payload(bytes(payload), payload_format=payload_format)
+
+
+@router.post("/{profile_id}/login-window", status_code=204)
+async def open_login_window(
+    session: SessionDep, profile_id: str, account: Account = Depends(current_session_account)
+) -> None:
+    await LoginWindow.open(await BrowserProfile.get_for_account(session, profile_id, account))
+
+
+@router.websocket("/{profile_id}/login-window/ws")
+async def login_window_socket(websocket: WebSocket, profile_id: str) -> None:
     if not is_same_origin(websocket):
         await websocket.close(code=1008)
         return
     try:
+        # A socket takes no route dependency, so it checks the account itself.
         async with session_scope(websocket.app.state.engine) as session:
             account = await require_operator(session, websocket)
-        window = await LoginWindow.get_for_session(name)
-    except (HTTPException, exceptions.BrowserApiError):
-        await websocket.close(code=1008)
-        return
-    if not account.is_admin:
+            await BrowserProfile.get_for_account(session, profile_id, account)
+        window = await LoginWindow.get_for_profile(profile_id)
+    except (HTTPException, ObjectNotFound, PermissionDenied, exceptions.BrowserApiError):
+        window = None
+    if not window:
         await websocket.close(code=1008)
         return
     try:
@@ -118,81 +211,178 @@ async def login_window_socket(websocket: WebSocket, name: str) -> None:
         await websocket.close(code=1011)
 
 
-@router.post(
-    "/{name}/login-window/save", status_code=204, dependencies=[Depends(current_admin_account)]
-)
-async def save_login_window(session: SessionDep, name: str) -> None:
-    window = await LoginWindow.get_for_session(name)
-    await window.save(session)
+@router.post("/{profile_id}/login-window/save", status_code=204)
+async def save_login_window(
+    session: SessionDep,
+    profile_id: str,
+    message_id: str | None = Body(None, alias="messageId", embed=True),
+    account: Account = Depends(current_session_account),
+) -> None:
+    """Store the window's state in the profile. ``messageId`` names the reply whose card
+    opened the window: the person then accepts that card again, now with a Ready
+    profile, so its agent goes on."""
+    profile = await BrowserProfile.get_for_account(session, profile_id, account)
+    window = await LoginWindow.get_for_profile(profile.id)
+    await window.save(profile)
+    if message_id:
+        # The save holds the row of the profile, and a card takes the lock of its chat
+        # before it reads the row. The commit lets the row go, so a save and a click at
+        # once never wait for each other.
+        await session.commit()
+        # The profile is saved. A card that is not the person's own, or that a later
+        # message answered, only gives no turn.
+        with suppress(ObjectNotFound, exceptions.BrowserCardAnsweredError):
+            await accept_browser_card(session, message_id, account)
 
 
-@router.post(
-    "/{name}/login-window/cancel", status_code=204, dependencies=[Depends(current_admin_account)]
-)
-async def cancel_login_window(name: str) -> None:
-    window = await LoginWindow.get_for_session(name)
+@router.post("/{profile_id}/login-window/cancel", status_code=204)
+async def cancel_login_window(
+    session: SessionDep, profile_id: str, account: Account = Depends(current_session_account)
+) -> None:
+    profile = await BrowserProfile.get_for_account(session, profile_id, account)
+    window = await LoginWindow.get_for_profile(profile.id)
     await window.cancel()
 
 
-@router.delete("/{name}", status_code=204, dependencies=[Depends(current_admin_account)])
-async def delete_browser_session(session: SessionDep, name: str) -> None:
-    if row := await StoredBrowserSession.get_for_name(session, name):
-        await row.delete()
-        return
-    raise exceptions.BrowserSessionUnknownError(name)
+async def current_turn(
+    request: Request,
+    session: SessionDep,
+    conversation: Conversation | None = Depends(current_conversation),
+) -> Conversation | None:
+    """The conversation of the Chat turn that a key with no tool list calls in. The key
+    of an agent call has none: it drives the browser of its call. A call with no key is
+    refused."""
+    pat = request.state.pat
+    if not pat:
+        raise exceptions.AgentBrowserGoneError
+    # No list is the person's toolkit, and an empty list allows no tool.
+    if pat.allowed_tools is not None:  # ast-grep-ignore: rule-2
+        return None
+    if current_schedule_id.get():
+        raise exceptions.BrowserScheduleError
+    message = conversation and await conversation.get_unanswered_message(session)
+    if not message or message.state != MessageState.DELIVERED:
+        raise exceptions.BrowserOutsideTurnError
+    return conversation
 
 
-async def current_agent_browser(request: Request) -> AgentBrowser:
-    """The browser that the calling key drives. The router's identity gate
-    authenticated the key."""
-    if pat := request.state.pat:
-        return await AgentBrowser.get_for_key(pat.token_prefix)
-    raise exceptions.AgentBrowserGoneError
+TurnDep = Annotated[Conversation | None, Depends(current_turn)]
+
+
+async def current_agent_browser(
+    request: Request, session: SessionDep, conversation: TurnDep
+) -> AgentBrowser:
+    """The browser that the calling key drives: its call's browser, or in a Chat
+    turn the browser of the chat's last browser_navigate."""
+    if conversation:
+        return await AgentBrowser.get_for_chat(session, conversation)
+    return await AgentBrowser.get_for_key(request.state.pat.token_prefix)
 
 
 AgentBrowserDep = Annotated[AgentBrowser, Depends(current_agent_browser)]
 
 
 @agent_browser_router.post(
-    "/navigate", operation_id="browser_navigate", openapi_extra={"x-destructive": False}
+    "/navigate",
+    operation_id="browser_navigate",
+    tags=BROWSER_TOOL_TAGS,
+    openapi_extra={"x-destructive": False},
 )
 async def browser_navigate(
-    browser: AgentBrowserDep, url: Annotated[str, Body(embed=True, description="The page to open.")]
+    request: Request,
+    session: SessionDep,
+    conversation: TurnDep,
+    url: Annotated[str, Body(embed=True, description="The page to open.")],
 ) -> dict:
-    """Open a page in the call's tab, signed in. Returns the tab and its URL."""
+    """Open a page in the browser's tab, signed in. Returns the tab and its URL. In a
+    chat, the page opens with the browser profile of the person who asks, and the chat
+    keeps one browser for each site, until 15 minutes after its last use. The other
+    browser tools act on the browser of the last page that this tool opened. When the
+    person has not allowed you or has no profile that is ready, the answer says what to
+    tell the person, and you end your turn. In a chat, when the profile is read only, the
+    answer says so in readOnly: tell the person before you try to act."""
+    if conversation:
+        browser = await AgentBrowser.navigate_in_chat(session, conversation=conversation, url=url)
+    else:
+        browser = await AgentBrowser.get_for_key(request.state.pat.token_prefix)
     async with browser.pinchtab() as pinchtab:
-        return await pinchtab.navigate(url)
+        page = await pinchtab.navigate(url)
+    if browser.is_read_only:
+        page["readOnly"] = READ_ONLY_MESSAGE
+    return page
 
 
 @agent_browser_router.post(
-    "/evaluate", operation_id="browser_evaluate", openapi_extra={"x-destructive": False}
+    "/sign-in",
+    operation_id="browser_sign_in",
+    tags=["agent"],
+    openapi_extra={"x-destructive": False},
+)
+async def browser_sign_in(session: SessionDep, conversation: TurnDep) -> dict:
+    """Report that the site signed out the profile of the browser that browser_navigate
+    opened last in this chat. The browser closes. The answer says what to tell the
+    person, and you end your turn."""
+    browser = await AgentBrowser.get_for_chat(session, conversation)
+    profile = await session.get(
+        BrowserProfile, browser.profile_id, options=[defer(BrowserProfile.payload)]
+    )
+    await AgentBrowser.close_in_chat(conversation.id, profile.site)
+    if not profile.is_shared:
+        await profile.mark_stale()
+        ending = get_card_message(conversation, button="Sign in", action="signs in")
+        return {"result": SIGNED_OUT_OWN_MESSAGE.format(site=profile.site, ending=ending)}
+    # The agent of one person does not mark the profile that everyone uses. The admins
+    # check it, and they hear of it once in SIGNED_OUT_NOTICE_SECONDS.
+    notice_key = f"{SIGNED_OUT_NOTICE_KEY_PREFIX}{profile.id}"
+    if await get_client().set(notice_key, 1, nx=True, ex=SIGNED_OUT_NOTICE_SECONDS):
+        for admin in await Account.list_admins(session):
+            await notify_account(
+                session,
+                admin.id,
+                reason=SIGNED_OUT_REASON,
+                body=SIGNED_OUT_NOTIFICATION.format(site=profile.site),
+                path="/settings/connections?tab=browser",
+            )
+    return {"result": SIGNED_OUT_SHARED_MESSAGE.format(site=profile.site)}
+
+
+@agent_browser_router.post(
+    "/evaluate",
+    operation_id="browser_evaluate",
+    tags=BROWSER_TOOL_TAGS,
+    openapi_extra={"x-destructive": False},
 )
 async def browser_evaluate(
     browser: AgentBrowserDep,
     expression: Annotated[str, Body(embed=True, description="JavaScript to run in the page.")],
 ) -> dict:
     """Run JavaScript in the page and return its JSON value as result. A promise
-    resolves first."""
+    resolves first. In a chat, the page is the one that browser_navigate opened last."""
     async with browser.pinchtab() as pinchtab:
         return {"result": await pinchtab.evaluate(expression)}
 
 
-@agent_browser_router.get("/snapshot", operation_id="browser_snapshot")
+@agent_browser_router.get("/snapshot", operation_id="browser_snapshot", tags=BROWSER_TOOL_TAGS)
 async def browser_snapshot(browser: AgentBrowserDep) -> dict:
-    """The page's accessibility tree. Its refs name elements for browser_action."""
+    """The page's accessibility tree. Its refs name elements for browser_action. In a
+    chat, the page is the one that browser_navigate opened last."""
     async with browser.pinchtab() as pinchtab:
         return await pinchtab.snapshot()
 
 
-@agent_browser_router.get("/text", operation_id="browser_text")
+@agent_browser_router.get("/text", operation_id="browser_text", tags=BROWSER_TOOL_TAGS)
 async def browser_text(browser: AgentBrowserDep) -> dict:
-    """The page's main text."""
+    """The page's main text. In a chat, the page is the one that browser_navigate
+    opened last."""
     async with browser.pinchtab() as pinchtab:
         return {"text": await pinchtab.text()}
 
 
 @agent_browser_router.post(
-    "/action", operation_id="browser_action", openapi_extra={"x-destructive": False}
+    "/action",
+    operation_id="browser_action",
+    tags=BROWSER_TOOL_TAGS,
+    openapi_extra={"x-destructive": False},
 )
 async def browser_action(
     browser: AgentBrowserDep,
@@ -202,6 +392,7 @@ async def browser_action(
         Body(description="The action's fields, such as a ref from browser_snapshot."),
     ],
 ) -> dict:
-    """One PinchTab action on the page, such as click with a ref."""
+    """One PinchTab action on the page, such as click with a ref. In a chat, the page
+    is the one that browser_navigate opened last."""
     async with browser.pinchtab() as pinchtab:
         return await pinchtab.action(kind, **fields)

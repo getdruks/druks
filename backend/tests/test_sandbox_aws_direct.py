@@ -33,6 +33,7 @@ def _tailscale_record() -> SandboxHostRecord:
         expires_at=None,
         instance_type=None,
         disk_gb=None,
+        egress="all",
     )
 
 
@@ -58,6 +59,7 @@ def _aws_direct_record() -> SandboxHostRecord:
         expires_at=None,
         instance_type=None,
         disk_gb=None,
+        egress="all",
     )
 
 

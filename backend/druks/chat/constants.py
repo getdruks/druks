@@ -53,6 +53,16 @@ TEAMMATE_WELCOME_MESSAGE = (
 MODEL_CARD_PAGE = "/chat/model"
 # The tools card of a reply. The id of the reply follows.
 TOOLS_CARD_PAGE = "/chat/tools"
+# The browser card of a reply, where the person allows the agent on a profile or signs in.
+# The id of the reply follows.
+BROWSER_CARD_PAGE = "/chat/browser"
+# What the browser card calls the Bot of a chat with no saved agent, as the web chat does.
+BOT_NAME = "Druks"
+# Druks writes this for the agent when the person answers its browser card.
+BROWSER_ALLOWED_MESSAGE = (
+    "[Internal: The person allowed you to use the browser profile for {site} in this chat. "
+    "Go on with what they asked.]"
+)
 # The tool whose call gives a reply its tools card.
 CONNECT_TOOL = "chat_connect"
 # Connect a model, choose a first job, connect its tools, and start a first run.

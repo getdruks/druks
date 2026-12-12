@@ -587,8 +587,8 @@ function AppShell({
               <WorkflowEditPage />
             </Route>
           )}
-          <Route path="/browser-sessions/:name/login">
-            {(params) => <LoginWindowPage name={params.name} />}
+          <Route path="/browser-profiles/:id/login">
+            {(params) => <LoginWindowPage id={params.id} />}
           </Route>
           {registered.flatMap((name) =>
             (getAppUI(name)?.routes ?? []).map((route) => (

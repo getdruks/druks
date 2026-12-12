@@ -2,9 +2,10 @@ import json
 from contextlib import suppress
 from datetime import datetime
 from typing import Annotated, Literal
+from urllib.parse import urlencode
 
 from dbos import DBOS
-from fastapi import APIRouter, Body, Depends, HTTPException, Path
+from fastapi import APIRouter, Body, Depends, HTTPException, Path, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import RedirectResponse
 from githubkit.exception import RequestFailed
@@ -34,6 +35,7 @@ from druks.registry import app_registry, service_registry
 from druks.sandbox.constants import SANDBOX_HOST_LEASE_SECONDS
 from druks.sandbox.exceptions import SandboxUploadError
 from druks.services.exceptions import OauthPageError
+from druks.settings import get_settings
 
 from .blocks import parse_blocks
 from .channels.whatsapp.exceptions import NumberNotOnWhatsAppError, WahaError
@@ -60,6 +62,7 @@ from .schemas import (
     TaskSetting,
 )
 from .service import (
+    accept_browser_card,
     blocks_key,
     cancel_turn,
     deliver,
@@ -881,6 +884,26 @@ async def save_task_setting(
         raise HTTPException(422, str(error)) from error
     if problems:
         raise HTTPException(422, problems)
+
+
+@router.post("/messages/{message_id}/browser-card", operation_id="answer_browser_card")
+async def answer_browser_card(
+    message_id: str,
+    request: Request,
+    session: SessionDep,
+    account: Account = Depends(current_session_account),
+) -> dict | None:
+    """Answer the browser card of a reply. With a Ready profile for the card's site, the
+    agent of the chat gets the profile for this chat and goes on at once. Else the answer
+    opens the sign-in window of the person's own profile, which the click makes when the
+    person has none, and the save of that window answers the card again."""
+    profile = await accept_browser_card(session, message_id, account)
+    if not profile.is_ready:
+        query = urlencode({"message": message_id})
+        # The person's browser reaches Druks at urls.endpoint. With none set, the Host
+        # of this request is its address, the rule of is_same_origin.
+        endpoint = get_settings().urls.endpoint.rstrip("/") or str(request.base_url).rstrip("/")
+        return {"url": f"{endpoint}/browser-profiles/{profile.id}/login?{query}"}
 
 
 def _refuse_field(name: str, message: str) -> RequestValidationError:

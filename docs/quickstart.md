@@ -122,7 +122,7 @@ dashboard actions. The exact paths are in
 
 - See where you answer a waiting run in [approvals](approvals.md).
 - Read [concepts and guarantees](concepts.md) before judging recovery behavior.
-- Follow [full local setup](full-local.md) for browser sessions, webhook ingress,
+- Follow [full local setup](full-local.md) for browser profiles, webhook ingress,
   and sandbox-image changes.
 - Build a separately packaged app with [writing an app](writing-an-app.md).
 - If the dashboard requires a durable public home, use [deployment](deployment.md).

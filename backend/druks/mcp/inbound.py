@@ -35,9 +35,14 @@ async def get_druks_account_token(
     allowed_tools: AllowedTools,
     *,
     name: str = constants.DRUKS_SERVER_NAME,
+    scoped_to: str | None = None,
 ) -> VaultSecret:
     """Get this account's key with this name, or mint it when the key is missing, no
-    longer active, or allows other tools. A replaced key is revoked."""
+    longer active, or allows other tools. A replaced key is revoked. A key
+    ``scoped_to`` a box acts only in the chats of that box. Its name ends with the
+    scope, so each box holds a key of its own."""
+    if scoped_to:
+        name = f"{name}.{scoped_to}"
     audience = Audience.mcp(name)
     # A key row with no tool list allows the whole API.
     allowed = None if allowed_tools is Toolkit.ALL else list(allowed_tools)
@@ -55,6 +60,7 @@ async def get_druks_account_token(
         account_id=account_id,
         name=f"{name} MCP",
         allowed_tools=allowed,
+        scoped_to=scoped_to,
     )
     return await VaultSecret.store(
         session,
