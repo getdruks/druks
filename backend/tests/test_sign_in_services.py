@@ -27,6 +27,7 @@ workflows:
         ("google_docs", "GoogleDocs", "google_docs.read, google_docs.write"),
         ("google_drive", "GoogleDrive", "google_drive.read, google_drive.files"),
         ("outlook_mail", "OutlookMail", "outlook_mail.read, outlook_mail.write, outlook_mail.send"),
+        ("outlook_calendar", "OutlookCalendar", "outlook_calendar.read, outlook_calendar.write"),
         ("microsoft_excel", "MicrosoftExcel", "microsoft_excel.write, microsoft_excel.write_all"),
         ("microsoft_teams", "MicrosoftTeams", "microsoft_teams.read, microsoft_teams.send"),
         # Zoom takes no scope at a refresh, so it gives no names.

@@ -1,11 +1,11 @@
 ---
 title: "Microsoft"
-description: "Connect a Microsoft Entra app registration to Outlook Mail, Microsoft Excel, and Microsoft Teams, and see what each sign-in permits."
+description: "Connect a Microsoft Entra app registration to Outlook Mail, Outlook Calendar, Microsoft Excel, and Microsoft Teams, and see what each sign-in permits."
 ---
 
-Druks has three Microsoft services that people sign in to: `outlook_mail`,
-`microsoft_excel`, and `microsoft_teams`. Each is in an installation when an
-enabled app uses it or `druks.toml` turns it on, such as
+Druks has four Microsoft services that people sign in to: `outlook_mail`,
+`outlook_calendar`, `microsoft_excel`, and `microsoft_teams`. Each is in an
+installation when an enabled app uses it or `druks.toml` turns it on, such as
 `[services.microsoft_excel]`. See
 [Services of Druks](/configuration#services-of-druks).
 
@@ -29,6 +29,8 @@ serves two cards into each token of both, so a token of Excel could send mail.
    the card:
    - Outlook Mail: `User.Read`, `offline_access`, `Mail.Read`,
      `Mail.ReadWrite`, and `Mail.Send`.
+   - Outlook Calendar: `User.Read`, `offline_access`, and `Calendars.Read`.
+     Add `Calendars.ReadWrite` only when an app makes or changes events.
    - Microsoft Excel: `User.Read`, `offline_access`, and `Files.ReadWrite`.
      Add `Files.ReadWrite.All` only when an app opens workbooks in SharePoint
      or workbooks that other people share.
@@ -62,15 +64,17 @@ the sign-in. The person then signs in again in Settings.
 | `outlook_mail` | `graph.microsoft.com` | `outlook_mail.read` | `Mail.Read` | Read the mail of the mailbox |
 | `outlook_mail` | `graph.microsoft.com` | `outlook_mail.write` | `Mail.ReadWrite` | Read, make, change, and delete mail and drafts. Not send |
 | `outlook_mail` | `graph.microsoft.com` | `outlook_mail.send` | `Mail.Send` | Send mail as the person |
+| `outlook_calendar` | `graph.microsoft.com` | `outlook_calendar.read` | `Calendars.Read` | Read the calendars and the events of the person, and the free and busy times of the people and the rooms of the tenant |
+| `outlook_calendar` | `graph.microsoft.com` | `outlook_calendar.write` | `Calendars.ReadWrite` | Read, make, change, and delete the events of the person, and send invitations and updates to their attendees |
 | `microsoft_excel` | `graph.microsoft.com` | `microsoft_excel.write` | `Files.ReadWrite` | Read, make, change, and delete each file in the OneDrive of the person, not only workbooks |
 | `microsoft_excel` | `graph.microsoft.com` | `microsoft_excel.write_all` | `Files.ReadWrite.All` | Read, make, change, and delete each file that the person can open, in OneDrive and SharePoint, not only workbooks |
 | `microsoft_teams` | `graph.microsoft.com` | `microsoft_teams.read` | `Team.ReadBasic.All`, `Channel.ReadBasic.All`, `ChannelMessage.Read.All` | List the teams and the channels of the person, and read the messages of each channel that the person can open |
 | `microsoft_teams` | `graph.microsoft.com` | `microsoft_teams.send` | `Team.ReadBasic.All`, `Channel.ReadBasic.All`, `ChannelMessage.Send` | List the teams and the channels of the person, and post messages and replies as the person |
 
 Entra gives no token with fewer permissions than the sign-in holds. Each token
-of a sign-in holds each Mail, Files, or Teams permission that the person
-consented to, whatever a step names. The names choose what the consent asks
-for and which sign-ins a step accepts. So a step that names
+of a sign-in holds each Mail, Calendars, Files, or Teams permission that the
+person consented to, whatever a step names. The names choose what the consent
+asks for and which sign-ins a step accepts. So a step that names
 `outlook_mail.read` gets a token that sends mail when the sign-in consented to
 `Mail.Send`. A step that names `microsoft_excel.write` gets a token that
 reaches SharePoint when the sign-in consented to `Files.ReadWrite.All`. A step
@@ -118,6 +122,41 @@ idempotency key, and a step that runs again after an interruption sends the
 request again. So make the draft in one step, and send it in a step of its own
 with no `retries`. When a send gets no answer, the mail can have gone out:
 check Sent Items before you send again.
+
+## Outlook Calendar in a Python app
+
+`OutlookCalendar.get_client(connection)`, from `druks.services.outlook_calendar`,
+gives the client of a sign-in. It makes these calls of the
+[Graph calendar API](https://learn.microsoft.com/en-us/graph/api/resources/calendar-overview)
+on the calendars of the signed-in person. A call names a calendar and an event
+by their ids. Each call sends Graph's JSON as it is, and returns Graph's answer:
+
+- `list_calendars()`. The calendar where Outlook makes new events has
+  `isDefaultCalendar` set to `true`.
+- `list_events(calendar_id, start, end, params)`, which reads one page of the
+  [calendar view](https://learn.microsoft.com/en-us/graph/api/calendar-list-calendarview):
+  each event from `start` to `end`, and each occurrence of a recurring event as
+  an event of its own. `start` and `end` are ISO 8601 times, such as
+  `2027-03-29T09:00:00+02:00`. Graph reads a time with no offset as UTC.
+  `params` holds Graph's query parameters, such as `{"$top": 100}`.
+- `get_next_page(next_link)`, which reads the next page, as for
+  [Outlook Mail](#outlook-mail-in-a-python-app)
+- `get_schedule(body)`, which reads the free and busy times of the people, the
+  distribution lists, and the rooms that `body` names in `schedules`
+- `create_event(calendar_id, body, transaction_id=...)`
+- `update_event(event_id, body)`, where `body` holds only the properties to
+  change
+
+The client sends no time zone preference, so Graph gives each time of
+`list_events` and `get_schedule` in UTC.
+
+[Create event](https://learn.microsoft.com/en-us/graph/api/calendar-post-events)
+sends an invitation to each attendee of the event. `create_event` puts
+`transaction_id` in the `transactionId` of the event, and Graph uses it to
+avoid a second event when the same create comes again. So give the same
+`transaction_id` each time that a step makes the same event, such as one made
+from the id of the record that the event is for. An update sets the same values
+each time that it runs, so a step that runs it again leaves the same event.
 
 ## Microsoft Excel in a Python app
 
