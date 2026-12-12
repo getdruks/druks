@@ -1,5 +1,6 @@
 import pytest
 from conftest import header_app
+from druks.accounts.context import current_account_id, current_scoped_to
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.agents.models import Agent
 from druks.chat.constants import CHAT_KEY_NAME, CONVERSATION_HEADER
@@ -13,17 +14,7 @@ from druks.schedules.models import Schedule
 from druks.testing import asgi_client
 
 BLOCKS = {"blocks": '[Facts([Fact("Planted by", "Writer")], title="Note")]'}
-
-
-def refusal(conversation: Conversation) -> dict:
-    return {
-        "error": "HTTP_403",
-        "detail": (
-            f"Conversation {conversation.id} is outside this key's chats. The key acts "
-            "only in the chats of its own agent, or only in the Bot's chats. Act in a chat of "
-            "your own."
-        ),
-    }
+NOT_FOUND = {"error": "HTTP_404", "detail": "Conversation not found."}
 
 
 async def make_agent(druks_db, owner: Account, name: str) -> Agent:
@@ -57,7 +48,7 @@ async def chat_key(druks_db, conversation: Conversation) -> dict:
         conversation.account_id,
         Toolkit.ALL,
         name=CHAT_KEY_NAME,
-        sandbox_scope=conversation.sandbox_scope,
+        scoped_to=conversation.scoped_to,
     )
     return {BEARER_HEADER: key.secrets["value"]}
 
@@ -88,24 +79,28 @@ async def test_a_chat_key_acts_only_in_the_chats_of_its_box(
     _, own_token = await PersonalAccessToken.create(druks_db, account_id=owner.id, name="mine")
     await druks_db.commit()
 
-    async def show(key: dict, conversation: Conversation):
+    async def show(key: dict, conversation_id: str):
         return await client.put(
-            "/api/chat/blocks", json=BLOCKS, headers={**key, CONVERSATION_HEADER: conversation.id}
+            "/api/chat/blocks", json=BLOCKS, headers={**key, CONVERSATION_HEADER: conversation_id}
         )
 
     async with asgi_client(header_app(tmp_path)) as client:
-        planted = await show(writer_key, shopper_chat)
+        planted = await show(writer_key, shopper_chat.id)
+        unknown = await show(writer_key, "no-such-chat")
         stored = await get_client().get(
             blocks_key(shopper_chat.id, (await shopper_chat.get_unanswered_message(druks_db)).id)
         )
-        in_the_same_box = await show(writer_key, second_writer_chat)
-        from_the_bot_box = [await show(bot_key, bot_chat), await show(bot_key, writer_chat)]
-        with_no_box = await show({"Authorization": f"Bearer {own_token}"}, shopper_chat)
+        in_the_same_box = await show(writer_key, second_writer_chat.id)
+        from_the_bot_box = [await show(bot_key, bot_chat.id), await show(bot_key, writer_chat.id)]
+        with_no_box = await show({"Authorization": f"Bearer {own_token}"}, shopper_chat.id)
 
-    assert (planted.status_code, planted.json()) == (403, refusal(shopper_chat))
+    # The chat of another box answers as a chat that does not exist.
+    assert [(response.status_code, response.json()) for response in (planted, unknown)] == [
+        (404, NOT_FOUND)
+    ] * 2
     assert not stored
     assert in_the_same_box.status_code == 204
-    assert [response.status_code for response in from_the_bot_box] == [204, 403]
+    assert [response.status_code for response in from_the_bot_box] == [204, 404]
     assert with_no_box.status_code == 204
 
 
@@ -149,15 +144,42 @@ async def test_a_chat_key_changes_no_reminder_or_schedule_of_another_box(
         )
         cancelled = await client.delete(f"/api/chat/reminders/{made.json()['id']}", headers=headers)
 
-    assert [(response.status_code, response.json()) for response in refusals] == [
-        (403, refusal(shopper_chat))
-    ] * 4
+    assert [response.status_code for response in refusals] == [404] * 4
     assert (made.status_code, cancelled.status_code) == (201, 204)
     assert [each.id for each in await Reminder.list_for_account(druks_db, owner.id)] == [
         reminder.id
     ]
     await druks_db.refresh(schedule)
     assert schedule.cron == "0 9 * * *"
+
+
+async def test_a_chat_key_lists_only_the_chats_of_its_box(
+    druks_db, tmp_path, owner, writer, shopper_chat
+):
+    writer_chat = await start_turn(druks_db, owner, writer)
+    Reminder.create(
+        druks_db, shopper_chat, owner, body="Buy milk", send_at=None, delay_seconds=300, cron=""
+    )
+    await Schedule.create(
+        druks_db,
+        account=owner,
+        conversation_id=shopper_chat.id,
+        tool="list_schedules",
+        arguments={},
+        cron="0 9 * * *",
+        tool_names=["list_schedules"],
+    )
+    headers = await chat_key(druks_db, writer_chat)
+    await druks_db.commit()
+
+    async with asgi_client(header_app(tmp_path)) as client:
+        conversations, reminders, schedules = [
+            (await client.get(path, headers=headers)).json()
+            for path in ("/api/chat/conversations", "/api/chat/reminders", "/api/schedules")
+        ]
+
+    assert [conversation["id"] for conversation in conversations] == [writer_chat.id]
+    assert (reminders, schedules) == ([], [])
 
 
 async def test_a_chat_key_does_not_limit_the_chats_of_another_account(druks_db, owner, writer):
@@ -167,8 +189,18 @@ async def test_a_chat_key_does_not_limit_the_chats_of_another_account(druks_db, 
     their_chat = await Conversation.create(
         druks_db, account_id=other.id, body="Hi", agent_id=writer.id
     )
-    key, _ = await PersonalAccessToken.create(
-        druks_db, account_id=owner.id, name="box", sandbox_scope="chat"
+    own_chat = await Conversation.create(
+        druks_db, account_id=owner.id, body="Hi", agent_id=writer.id
     )
+    # A request with the key of the owner's box for the Bot.
+    account_token = current_account_id.set(owner.id)
+    scoped_to_token = current_scoped_to.set("chat")
+    try:
+        found = [
+            await Conversation.get_or_none(druks_db, chat.id) for chat in (their_chat, own_chat)
+        ]
+    finally:
+        current_scoped_to.reset(scoped_to_token)
+        current_account_id.reset(account_token)
 
-    assert their_chat.is_open_to(key)
+    assert found == [their_chat, None]

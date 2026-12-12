@@ -44,12 +44,7 @@ from druks.chat.enums import (
     MessageState,
     PauseSignal,
 )
-from druks.chat.exceptions import (
-    ChannelHasNoThreadsError,
-    ChatOutsideKeyError,
-    ReminderError,
-    TranscriptionError,
-)
+from druks.chat.exceptions import ChannelHasNoThreadsError, ReminderError, TranscriptionError
 from druks.chat.models import Conversation, Reminder
 from druks.chat.routes import create_reminder, start_conversation
 from druks.chat.schemas import ConversationResponse, ReminderResponse
@@ -844,7 +839,7 @@ async def test_a_bot_tool_serves_only_the_callers_own_conversation(druks_db, tmp
             headers={**headers, CONVERSATION_HEADER: conversation.id},
         )
 
-    assert [outside.status_code, other.status_code] == [409, 403]
+    assert [outside.status_code, other.status_code] == [409, 404]
     assert own.json() == {"user": ANA, "ticket": "T-1"}
 
 
@@ -1298,23 +1293,10 @@ async def test_only_the_number_admin_answers_its_questions_or_resumes_its_chats(
         druks_db, run, account_id=admin.account_id, control="approve", answers={}, note=""
     )
     assert answer["action"] == "approve"
-    admin_account = await druks_db.get(Account, admin.account_id)
-    # The key of the admin's agent box, on the admin's own chat with the Bot.
-    other_box_key, _ = await PersonalAccessToken.create(
-        druks_db, account_id=admin_account.id, name="box", sandbox_scope="agent:writer"
-    )
-
-    def request(key: PersonalAccessToken | None = None) -> SimpleNamespace:
-        return SimpleNamespace(state=SimpleNamespace(pat=key))
-
     with pytest.raises(HTTPException):
-        await bot_routes.resume_conversation(request(), druks_db, conversation.id, account=operator)
-    with pytest.raises(ChatOutsideKeyError):
-        await bot_routes.resume_conversation(
-            request(other_box_key), druks_db, admin.id, account=admin_account
-        )
+        await bot_routes.resume_conversation(druks_db, conversation.id, account=operator)
     resumed = await bot_routes.resume_conversation(
-        request(), druks_db, conversation.id, account=admin_account
+        druks_db, conversation.id, account=await druks_db.get(Account, admin.account_id)
     )
     assert resumed.result == "not_paused"
 

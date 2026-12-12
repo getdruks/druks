@@ -272,9 +272,9 @@ class PersonalAccessToken(Base, Uuid7Pk):
     # None allows the whole API of the account. A list allows only the agent tools
     # that it names by MCP name.
     allowed_tools: Mapped[list[str] | None] = mapped_column(JSONB, default=None)
-    # None acts in every chat of the account. A scope acts only in the chats of one
-    # chat box, named as ``Conversation.sandbox_scope`` names it.
-    sandbox_scope: Mapped[str | None]
+    # None acts in every chat of the account. A scope acts only in the account's chats of
+    # the box with that scope, as ``Conversation.scoped_to`` names it.
+    scoped_to: Mapped[str | None]
 
     @property
     def is_expired(self) -> bool:
@@ -311,7 +311,7 @@ class PersonalAccessToken(Base, Uuid7Pk):
         account_id: str,
         name: str,
         allowed_tools: list[str] | None = None,
-        sandbox_scope: str | None = None,
+        scoped_to: str | None = None,
     ) -> "tuple[PersonalAccessToken, str]":
         """Mint a token for ``account_id`` and return (row, plaintext). The row
         keeps only the hash, so the plaintext shows once."""
@@ -330,7 +330,7 @@ class PersonalAccessToken(Base, Uuid7Pk):
             created_at=now,
             expires_at=now + PAT_LIFETIME,
             allowed_tools=allowed_tools,
-            sandbox_scope=sandbox_scope,
+            scoped_to=scoped_to,
         )
         session.add(row)
         await session.flush()

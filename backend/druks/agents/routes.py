@@ -58,9 +58,7 @@ async def delete_agent_preview(
     if conversation:
         await conversation.agent.delete()
         await session.commit()
-        await chat_service.release_sandbox(
-            session, account.id, scoped_to=conversation.sandbox_scope
-        )
+        await chat_service.release_sandbox(session, account.id, scoped_to=conversation.scoped_to)
 
 
 @router.post("/previews", response_model=ConversationDetailResponse)

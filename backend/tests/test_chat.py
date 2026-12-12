@@ -415,7 +415,7 @@ async def test_conversations_share_the_account_sandbox_until_its_secrets_change(
     assert release.await_args_list == [call(host_id=first_host.id), call(host_id=moved_host.id)]
 
 
-async def test_each_chat_box_holds_a_key_that_acts_only_in_its_chats(
+async def test_each_box_holds_a_key_that_acts_only_in_its_chats(
     druks_db, conversation, monkeypatch
 ):
     async def provision(**values):
@@ -444,7 +444,7 @@ async def test_each_chat_box_holds_a_key_that_acts_only_in_its_chats(
         )
 
     # The key of one box stays when another box gets its key.
-    assert {scope: (token.sandbox_scope, token.status) for scope, token in tokens.items()} == {
+    assert {scope: (token.scoped_to, token.status) for scope, token in tokens.items()} == {
         "chat": ("chat", "active"),
         "agent:reviewer": ("agent:reviewer", "active"),
     }

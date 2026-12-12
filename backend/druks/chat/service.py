@@ -240,7 +240,7 @@ async def get_sandbox(
     the agent's current secrets, or a new one."""
     server = get_druks_mcp_server(allowed_tools=())
     token = await get_druks_account_token(
-        session, account_id, allowed_tools, name=CHAT_KEY_NAME, sandbox_scope=scoped_to
+        session, account_id, allowed_tools, name=CHAT_KEY_NAME, scoped_to=scoped_to
     )
     refs = [
         *config.secret_refs,
@@ -508,7 +508,7 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
             host, identity = await get_sandbox(
                 session,
                 conversation.account_id,
-                scoped_to=conversation.sandbox_scope,
+                scoped_to=conversation.scoped_to,
                 config=config,
                 allowed_tools=tools,
                 secret_refs=secret_refs,
@@ -544,7 +544,7 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
             continue
         try:
             host = await get_running_sandbox(
-                session, conversation.account_id, scoped_to=conversation.sandbox_scope
+                session, conversation.account_id, scoped_to=conversation.scoped_to
             )
         except ChatSandboxGone:
             await _interrupt_turn(session, conversation)
@@ -716,7 +716,7 @@ async def upload_file(
     """Put a thread file in the conversation's folder in the agent's sandbox, beside the
     files its messages carry. The path the agent opens."""
     host = await get_running_sandbox(
-        session, conversation.account_id, scoped_to=conversation.sandbox_scope
+        session, conversation.account_id, scoped_to=conversation.scoped_to
     )
     try:
         conversation_root = f"{get_work_root(host.ssh_username)}/chat/{conversation.id}"
@@ -1270,7 +1270,7 @@ async def cancel_turn(session: AsyncSession, conversation: Conversation, message
         await session.commit()
         if message.state == MessageState.DELIVERED:
             host = await get_running_sandbox(
-                session, conversation.account_id, scoped_to=conversation.sandbox_scope
+                session, conversation.account_id, scoped_to=conversation.scoped_to
             )
             try:
                 await Bridge(host).request(

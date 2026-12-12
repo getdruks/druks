@@ -1,6 +1,6 @@
 """A browser profile belongs to one person, and its site is the key. The stored logins
 from before are deleted: each person signs in again. A person allows an agent to use a
-profile in their chats. A key can act in the chats of one chat box only."""
+profile in their chats. A key can act in the chats of one box only."""
 
 from collections.abc import Sequence
 
@@ -81,8 +81,8 @@ def upgrade() -> None:
         unique=True,
         postgresql_nulls_not_distinct=True,
     )
-    op.add_column("personal_access_tokens", sa.Column("sandbox_scope", sa.String(), nullable=True))
-    # A key with one of these names holds no chat box. Each box mints the key of its own
+    op.add_column("personal_access_tokens", sa.Column("scoped_to", sa.String(), nullable=True))
+    # A key with one of these names is scoped to no box. Each box mints the key of its own
     # name at its next turn, and each schedule at its next call.
     op.execute(
         "UPDATE personal_access_tokens SET revoked_at = now() "

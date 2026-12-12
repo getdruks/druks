@@ -286,10 +286,7 @@ async def test_a_conversation_of_another_account_is_refused(druks_db, tmp_path):
             for path in ("/api/notifications", "/api/field_notes/notes")
         ]
 
-    refusal = {
-        "error": "HTTP_403",
-        "detail": f"Conversation {conversation.id} is not this account's.",
-    }
+    refusal = {"error": "HTTP_404", "detail": "Conversation not found."}
     assert refusals == [refusal] * 2
 
 

@@ -167,15 +167,13 @@ failed, response 403` means that the secrets proxy refused the address. See
 [`urls.mcp_url`](configuration.md#public-urls-and-access-control) for the
 addresses that a sandbox reaches.
 
-### A tool answers "is outside this key's chats"
+### An agent does not find a chat, a reminder, or a schedule
 
-Each chat box holds its own key: one box for each agent of a person, and one for
-the Bot. The key acts only in the chats of its box. A tool call that names a chat,
-a reminder, or a schedule of another agent answers 403 with "Conversation <id> is
-outside this key's chats. The key acts only in the chats of its own agent, or only
-in the Bot's chats. Act in a chat of your own." A schedule's call follows the same
-rule. Ask the agent of that chat, or use a token from **Settings → API tokens**,
-which acts in every chat of its person.
+An agent finds only the chats of its own sandbox. See
+[Talk to an agent](chat.md#talk-to-an-agent). A tool call that names a chat, a
+reminder, or a schedule of another agent answers that it was not found. A schedule's
+call follows the same rule. Ask the agent of that chat, or use a token from
+**Settings → API tokens**, which acts in every chat of its person.
 
 ## An agent run will not start
 

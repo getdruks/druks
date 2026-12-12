@@ -407,6 +407,12 @@ person who asks. A public agent with neither fails its turn and says what to con
 public agent never loads the apps of the subscription that it runs on. Each person who
 talks to an agent gets a sandbox of their own for it.
 
+The key in that sandbox finds only the person's chats with that agent, and the
+reminders and schedules of those chats. The person's chats with the Bot share one
+sandbox, and its key finds only those chats. The key of a number's admin also finds
+the chats of the people who write to the number. To the agent, a chat of another
+agent is a chat that does not exist.
+
 A workflow that an agent starts runs as the person who asks. That person must be
 able to use the workflow's app.
 

@@ -10,11 +10,13 @@ from pydantic import ValidationError
 from sqlalchemy import ForeignKey, Index, func, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, column_property, mapped_column, relationship
 
 from druks import ui
+from druks.accounts.context import current_account_id, current_scoped_to
 from druks.accounts.enums import AccountKind
-from druks.accounts.models import Account, PersonalAccessToken
+from druks.accounts.models import Account
 from druks.core.models import SoftDelete, Uuid7Pk, uuid7_str
 from druks.durable.constants import TASK_QUEUE
 from druks.durable.dbos_state import workflow_status
@@ -287,20 +289,33 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
             ConversationKind.ONBOARDING,
         )
 
-    @property
-    def sandbox_scope(self) -> str:
-        """A conversation with an agent runs in the box for its person and that agent,
-        apart from their chat box."""
-        return f"agent:{self.agent_id}" if self.agent_id else "chat"
+    @hybrid_property
+    def scoped_to(self) -> str:
+        """The scope of the box that the conversation runs in. A person has one box for
+        each agent that they talk to, and one for their chats with the Bot."""
+        if self.agent_id:
+            return f"agent:{self.agent_id}"
+        return "chat"
 
-    def is_open_to(self, key: PersonalAccessToken | None) -> bool:
-        """Whether a request with this key can act in the conversation. The key of a
-        chat box acts in its account's chats of that box only. It does not limit the
-        chats of another account that its account can reach, such as those of a
-        number that the account administers."""
-        if key and key.sandbox_scope and key.account_id == self.account_id:
-            return key.sandbox_scope == self.sandbox_scope
-        return True
+    @scoped_to.inplace.expression
+    @classmethod
+    def _scoped_to(cls) -> sqlalchemy.ColumnElement[str]:
+        return sqlalchemy.case(
+            (cls.agent_id.is_(None), "chat"), else_=func.concat("agent:", cls.agent_id)
+        )
+
+    @classmethod
+    def in_current_scope(cls) -> sqlalchemy.ColumnElement[bool]:
+        """The conversations that the request can act in. A request with the key of a box
+        finds only its account's conversations in that box. It still finds those of
+        another account that its account reaches, such as the direct chats of a number
+        that it administers. A request with no such key finds every conversation."""
+        scoped_to = current_scoped_to.get()
+        if scoped_to:
+            return sqlalchemy.or_(
+                cls.account_id != current_account_id.get(), cls.scoped_to == scoped_to
+            )
+        return sqlalchemy.true()
 
     @property
     def admin_account_id(self) -> str | None:
@@ -322,8 +337,11 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
     async def get_or_none(
         cls, session: AsyncSession, conversation_id: str
     ) -> "Conversation | None":
-        """The active conversation with an id that a request gives, or None."""
-        return await session.scalar(select(cls).where(cls.id == conversation_id, cls.is_active))
+        """The active conversation with an id that a request gives, when the request can
+        act in it, or None."""
+        return await session.scalar(
+            select(cls).where(cls.id == conversation_id, cls.is_active, cls.in_current_scope())
+        )
 
     @classmethod
     async def get_locked(cls, session: AsyncSession, conversation_id: str) -> "Conversation":
@@ -690,7 +708,9 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
         *,
         include_deleted: bool = False,
     ) -> "Conversation | None":
-        statement = select(cls).where(cls.id == conversation_id, cls._for_account(account))
+        statement = select(cls).where(
+            cls.id == conversation_id, cls._for_account(account), cls.in_current_scope()
+        )
         if not include_deleted:
             statement = statement.where(cls.is_active)
         return await session.scalar(statement)
@@ -749,6 +769,7 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
                 .where(
                     cls._for_account(account),
                     cls.is_active,
+                    cls.in_current_scope(),
                     cls.kind != ConversationKind.PREVIEW,
                 )
                 .order_by(cls.last_message_at.desc(), cls.id.desc())
@@ -1019,7 +1040,9 @@ class Reminder(Base, Uuid7Pk):
                 select(cls)
                 .where(
                     cls.account_id == account_id,
-                    cls.conversation.has(Conversation.is_active),
+                    cls.conversation.has(
+                        sqlalchemy.and_(Conversation.is_active, Conversation.in_current_scope())
+                    ),
                 )
                 .order_by(cls.created_at.desc(), cls.id.desc())
             )
@@ -1033,7 +1056,9 @@ class Reminder(Base, Uuid7Pk):
             select(cls).where(
                 cls.id == reminder_id,
                 cls.account_id == account_id,
-                cls.conversation.has(Conversation.is_active),
+                cls.conversation.has(
+                    sqlalchemy.and_(Conversation.is_active, Conversation.in_current_scope())
+                ),
             )
         )
 

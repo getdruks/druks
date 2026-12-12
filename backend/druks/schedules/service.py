@@ -72,7 +72,7 @@ async def call_tool(schedule_id: str) -> None:
             schedule.account_id,
             chat_service.get_agent_tools(conversation),
             name=SCHEDULE_KEY_NAME,
-            sandbox_scope=conversation.sandbox_scope,
+            scoped_to=conversation.scoped_to,
         )
         bearer = key.secrets["value"].removeprefix(BEARER_PREFIX)
         tool, arguments, conversation_id = (

@@ -9,7 +9,6 @@ from druks.accounts.dependencies import current_account, current_session_account
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
 from druks.chat.dependencies import require_regular_conversation
-from druks.chat.exceptions import ChatOutsideKeyError
 from druks.chat.models import Conversation
 from druks.exceptions import PermissionDenied
 from druks.registry import channel_registry
@@ -24,16 +23,13 @@ router = APIRouter(prefix="/api/schedules", tags=["schedules"])
 async def require_schedule_stopper(
     request: Request, session: SessionDep, account: Account = Depends(current_account)
 ) -> None:
-    """The caller must be the schedule's owner or an admin, and a key of a chat box stops
-    only a schedule of its box. The route itself answers a request for an unknown
-    schedule."""
+    """The caller must be the schedule's owner or an admin. The route itself answers a
+    request for an unknown schedule."""
     schedule = await Schedule.get_or_none(session, request.path_params["schedule_id"])
     if schedule and not account.can_stop(schedule):
         raise PermissionDenied(
             "Only the schedule's owner or an admin can pause, resume, or stop it."
         )
-    if schedule and not schedule.conversation.is_open_to(request.state.pat):
-        raise ChatOutsideKeyError(schedule.conversation_id)
 
 
 async def _schedule_rows(schedules: list[Schedule]) -> list[dict]:
@@ -151,8 +147,6 @@ async def change_schedule(
     schedule = await Schedule.get_for_account(session, schedule_id, account.id, for_update=True)
     if not schedule:
         raise HTTPException(404, "Schedule not found. Choose one from list_schedules.")
-    if not schedule.conversation.is_open_to(request.state.pat):
-        raise ChatOutsideKeyError(schedule.conversation_id)
     schedule.change(
         tool=tool,
         arguments=arguments,

@@ -1019,7 +1019,7 @@ async def test_a_schedule_acts_only_in_the_chats_of_its_box(app, account, druks_
     await druks_db.commit()
 
     async with live(app):
-        with pytest.raises(ScheduleSkipped, match="outside this key's chats"):
+        with pytest.raises(ScheduleSkipped, match="Conversation not found"):
             await call_tool(schedule.id)
 
     assert not await Reminder.list_for_account(druks_db, account.id)

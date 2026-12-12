@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import HTTPConnection
 
 from druks.accounts.constants import ACCOUNT_SCOPE_KEY, SINGLE_OPERATOR_USERNAME
-from druks.accounts.context import current_account_id
+from druks.accounts.context import current_account_id, current_scoped_to
 from druks.accounts.exceptions import (
     AuthConfigurationError,
     InvalidAssertionError,
@@ -140,12 +140,17 @@ async def current_account(
         account = await resolve_pat_account(session, request, bearer)
     else:
         account = await _resolve_operator(session, request)
+    scoped_to = None
+    if request.state.pat:
+        scoped_to = request.state.pat.scoped_to
     token = current_account_id.set(account.id)
+    scoped_to_token = current_scoped_to.set(scoped_to)
     try:
         yield account
     finally:
         # The actor must not leak into whatever runs on this task next.
         current_account_id.reset(token)
+        current_scoped_to.reset(scoped_to_token)
 
 
 async def current_session_account(request: Request, session: SessionDep) -> AsyncIterator[Account]:

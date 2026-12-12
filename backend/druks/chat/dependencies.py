@@ -11,7 +11,6 @@ from druks.schedules.constants import SCHEDULE_HEADER
 
 from .constants import CONVERSATION_HEADER
 from .enums import ConversationKind
-from .exceptions import ChatOutsideKeyError
 from .models import Conversation
 
 
@@ -27,11 +26,7 @@ async def current_conversation(
     if conversation_id:
         conversation = await Conversation.get_for_account(session, conversation_id, account)
         if not conversation:
-            raise HTTPException(
-                status_code=403, detail=f"Conversation {conversation_id} is not this account's."
-            )
-        if not conversation.is_open_to(request.state.pat):
-            raise ChatOutsideKeyError(conversation_id)
+            raise HTTPException(status_code=404, detail="Conversation not found.")
     schedule_id = request.headers.get(SCHEDULE_HEADER)
     if schedule_id:
         schedule = await Schedule.get_for_account(session, schedule_id, account.id)
