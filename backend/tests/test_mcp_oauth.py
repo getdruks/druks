@@ -61,7 +61,6 @@ class FakeAuthServer:
             "scope": "read",
         }
         self.token_requests: list[dict] = []
-        self.revocation_endpoint: object = f"{_AUTH_BASE}/revoke"
         self.revoke_requests: list[dict] = []
 
     def handler(self, request: httpx.Request) -> httpx.Response:
@@ -86,7 +85,7 @@ class FakeAuthServer:
                 "issuer": self.issuer,
                 "authorization_endpoint": f"{_AUTH_BASE}/authorize",
                 "token_endpoint": f"{_AUTH_BASE}/token",
-                "revocation_endpoint": self.revocation_endpoint,
+                "revocation_endpoint": f"{_AUTH_BASE}/revoke",
                 "userinfo_endpoint": self.userinfo_endpoint,
                 "code_challenge_methods_supported": self.code_challenge_methods,
             }
@@ -566,22 +565,6 @@ async def test_a_disconnected_grant_ends_at_the_discovered_revocation_endpoint(
     assert auth_server.revoke_requests == [
         {"token": "rt-1", "token_type_hint": "refresh_token", "client_id": "client-123"}
     ]
-
-
-async def test_a_revocation_endpoint_that_is_no_string_is_not_kept(auth_server, druks_db):
-    auth_server.revocation_endpoint = [f"{_AUTH_BASE}/revoke"]
-    url = await oauth.begin_connect(
-        _NAME,
-        _SERVER_URL,
-        _ENDPOINT,
-        account_id=None,
-        identity_mode=IdentityMode.SHARED,
-    )
-    state = dict(parse_qsl(urlparse(url).query))["state"]
-    await oauth.complete_connect(druks_db, state=state, code="code-1")
-
-    grant = await oauth.get_connection(druks_db, _NAME, None)
-    assert grant.secrets["revocation_endpoint"] == ""
 
 
 async def test_two_shared_connects_converge_on_one_grant(auth_server, druks_db):

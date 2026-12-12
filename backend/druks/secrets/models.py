@@ -573,51 +573,30 @@ class VaultSecret(Base, Uuid7Pk):
         """A repeat revoke keeps the first stamp. The sandboxes that hold the row lose it.
 
         An OAuth grant also loses the access tokens minted from it, and publishes
-        ``oauth.disconnected``. When Druks knows where the provider revokes a grant
-        (RFC 7009), the row keeps under ``revocation`` what that call needs: the refresh
-        token, the endpoint and the client. A queued task makes the call after the
-        revoke commits, and then clears the row. The provider already ended a grant
-        that it answered with ``invalid_grant``, so that reason queues no call."""
+        ``oauth.disconnected``. When the provider can revoke the grant, the row keeps
+        what that call needs under ``revocation``, and a queued task makes the call
+        after the revoke commits. The provider already ended a grant that it answered
+        with ``invalid_grant``, so that reason queues no call."""
+        # The durable package imports the vault.
+        from druks.durable.constants import TASK_QUEUE
+        from druks.durable.engine import enqueue_in_transaction
+
         now = Base.utc_now()
+        kept = {}
         if self.is_live:
             await self.refresh_sandbox_secrets()
-        client = {}
-        if self.is_live and self.kind == SecretKind.OAUTH and reason != "invalid_grant":
-            service = service_registry.get(self.audience_name)
-            declared = service.Authentication.get_client() if service else None
-            if self.audience.startswith("mcp:"):
-                # Druks registered a client for the consent, and the grant holds it.
-                client = {
-                    "revocation_endpoint": self.secrets.get("revocation_endpoint"),
-                    "client_id": self.secrets.get("client_id"),
-                    "client_secret": self.secrets.get("client_secret", ""),
-                }
-            elif declared and declared.revocation_endpoint:
-                # The card can change before the task runs, so the row keeps the client.
-                oauth_client = await service.get_oauth_client()
-                client = {
-                    "revocation_endpoint": oauth_client.revocation_endpoint,
-                    "client_id": oauth_client.client_id,
-                    "client_secret": oauth_client.client_secret,
-                    "basic_auth": oauth_client.basic_auth,
-                }
-        kept = {}
-        if client.get("revocation_endpoint") and self.secrets.get("refresh_token"):
-            # The durable package imports the vault.
-            from druks.durable.constants import TASK_QUEUE
-            from druks.durable.engine import enqueue_in_transaction
-
-            kept = {"revocation": {"refresh_token": self.secrets["refresh_token"], **client}}
-            # The task is queued before the row changes, so the two commit together.
-            await enqueue_in_transaction(
-                self.session,
-                {
-                    "workflow_name": REVOKE_GRANT_WORKFLOW,
-                    "queue_name": TASK_QUEUE,
-                    "workflow_id": str(uuid7()),
-                },
-                self.id,
-            )
+            if reason != "invalid_grant" and (revocation := await self.get_revocation()):
+                kept = {"revocation": revocation}
+                # The task is queued before the row changes, so the two commit together.
+                await enqueue_in_transaction(
+                    self.session,
+                    {
+                        "workflow_name": REVOKE_GRANT_WORKFLOW,
+                        "queue_name": TASK_QUEUE,
+                        "workflow_id": str(uuid7()),
+                    },
+                    self.id,
+                )
         revoked = (
             await self.session.execute(
                 update(VaultSecret)
@@ -629,15 +608,44 @@ class VaultSecret(Base, Uuid7Pk):
         self.revoked_reason = self.revoked_reason or reason
         if revoked:
             self.secrets = kept
-        if revoked and self.kind == SecretKind.OAUTH:
-            await VaultSecret.revoke_tokens(self.session, Audience.oauth(self.id))
-            await publish(
-                "oauth.disconnected",
-                # A service goes by its slug. An MCP server keeps its namespace.
-                provider=self.audience.removeprefix(Audience.service("")),
-                connection_id=self.id,
-                account_id=self.account_id,
-            )
+            if self.kind == SecretKind.OAUTH:
+                await VaultSecret.revoke_tokens(self.session, Audience.oauth(self.id))
+                await publish(
+                    "oauth.disconnected",
+                    # A service goes by its slug. An MCP server keeps its namespace.
+                    provider=self.audience.removeprefix(Audience.service("")),
+                    connection_id=self.id,
+                    account_id=self.account_id,
+                )
+
+    async def get_revocation(self) -> dict:
+        """What the provider needs to revoke this grant (RFC 7009): the refresh token,
+        and the client with its revocation endpoint. Empty when the grant ends only in
+        Druks."""
+        # A grant that the vault migration made can hold no refresh token.
+        if self.kind != SecretKind.OAUTH or not self.secrets.get("refresh_token"):
+            return {}
+        service = service_registry.get(self.audience_name)
+        client = {}
+        if self.audience.startswith("mcp:"):
+            # Druks registered a client for the consent, and the grant holds it.
+            client = {
+                "revocation_endpoint": self.secrets.get("revocation_endpoint", ""),
+                "client_id": self.secrets.get("client_id", ""),
+                "client_secret": self.secrets.get("client_secret", ""),
+            }
+        elif service and service.Authentication.get_client().revocation_endpoint:
+            # The card can change before the task runs, so the grant keeps the client.
+            oauth_client = await service.get_oauth_client()
+            client = {
+                "revocation_endpoint": oauth_client.revocation_endpoint,
+                "client_id": oauth_client.client_id,
+                "client_secret": oauth_client.client_secret,
+                "basic_auth": oauth_client.basic_auth,
+            }
+        if client.get("revocation_endpoint"):
+            return {"refresh_token": self.secrets["refresh_token"], "client": client}
+        return {}
 
     async def refresh_sandbox_secrets(self) -> None:
         """Queue a refresh of this row's secret in the sandboxes that hold an older

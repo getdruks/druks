@@ -1314,7 +1314,7 @@ async def test_a_replaced_client_ends_its_grants_with_the_client_that_made_them(
 
     db_session().expunge_all()
     revoked = await db_session().get(VaultSecret, row.id)
-    assert revoked.secrets["revocation"]["client_id"] == "id-1"
+    assert revoked.secrets["revocation"]["client"]["client_id"] == "id-1"
 
 
 async def test_replacing_the_client_credentials_revokes_its_connections(

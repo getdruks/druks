@@ -469,10 +469,10 @@ async def post_revocation(grant_id: str) -> None:
     async with step_session() as session:
         grant = await session.get(VaultSecret, grant_id)
         provider = grant.audience
-        client = dict(grant.secrets.get("revocation", {}))
-    if client:
-        refresh_token = client.pop("refresh_token")
-        await OauthClient(provider=provider, **client).revoke_grant(refresh_token)
+        revocation = grant.secrets.get("revocation")
+    if revocation:
+        client = OauthClient(provider=provider, **revocation["client"])
+        await client.revoke_grant(revocation["refresh_token"])
 
 
 async def forget_revocation(grant_id: str) -> None:
