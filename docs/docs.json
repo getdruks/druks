@@ -87,6 +87,7 @@
               "services",
               "services/dropbox",
               "services/google",
+              "services/intercom",
               "services/microsoft",
               "services/notion"
             ]
