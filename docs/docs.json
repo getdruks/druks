@@ -91,7 +91,8 @@
               "services/google",
               "services/intercom",
               "services/microsoft",
-              "services/notion"
+              "services/notion",
+              "services/sentry"
             ]
           },
           "connect-your-agent",
