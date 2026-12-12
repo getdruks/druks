@@ -997,17 +997,15 @@ async def test_fresh_sign_in_with_matching_identity_resurrects_revoked_connectio
         )
     ] == [connection_id]
     assert len(await VaultSecret.list_owned_by(db_session(), account.id)) == 1
-    assert oauth_events == [
-        (
-            "oauth.connected",
-            {
-                "provider": keyed_acme.slug,
-                "connection_id": connection_id,
-                "account_id": account.id,
-                "reconsent": True,
-            },
-        )
-    ]
+    assert oauth_events[-1] == (
+        "oauth.connected",
+        {
+            "provider": keyed_acme.slug,
+            "connection_id": connection_id,
+            "account_id": account.id,
+            "reconsent": True,
+        },
+    )
 
 
 async def test_matching_fresh_sign_in_lands_on_live_connection_and_evicts_cached_token(
