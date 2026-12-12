@@ -96,7 +96,8 @@
               "services/microsoft",
               "services/notion",
               "services/sentry",
-              "services/supabase"
+              "services/supabase",
+              "services/tally"
             ]
           },
           "connect-your-agent",
