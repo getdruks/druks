@@ -1,10 +1,11 @@
 ---
 title: "Microsoft"
-description: "Connect a Microsoft Entra app registration to Outlook Mail, Outlook Calendar, Microsoft Excel, and Microsoft Teams, and see what each sign-in permits."
+description: "Connect a Microsoft Entra app registration to Outlook Mail, Outlook Calendar, Microsoft Excel, Microsoft Teams, and SharePoint, and see what each sign-in permits."
 ---
 
-Druks has four Microsoft services that people sign in to: `outlook_mail`,
-`outlook_calendar`, `microsoft_excel`, and `microsoft_teams`. Each is in an
+Druks has five Microsoft services that people sign in to: `outlook_mail`,
+`outlook_calendar`, `microsoft_excel`, `microsoft_teams`, and `sharepoint`. Each
+is in an
 installation when an enabled app uses it or `druks.toml` turns it on, such as
 `[services.microsoft_excel]`. See
 [Services of Druks](/configuration#services-of-druks).
@@ -38,6 +39,9 @@ serves two cards into each token of both, so a token of Excel could send mail.
      `Channel.ReadBasic.All`, and `ChannelMessage.Send`. Add
      `ChannelMessage.Read.All` only when an app reads messages. It always needs
      admin consent, also in a tenant that lets people consent to apps.
+   - SharePoint: `User.Read`, `offline_access`, and `Sites.Read.All`. Add
+     `Sites.ReadWrite.All` only when an app makes or changes list items.
+     Neither needs admin consent in a tenant that lets people consent to apps.
 
    When your tenant does not let people consent to an app, an admin grants the
    consent for the tenant on the same page. Admin consent grants each
@@ -70,16 +74,20 @@ the sign-in. The person then signs in again in Settings.
 | `microsoft_excel` | `graph.microsoft.com` | `microsoft_excel.write_all` | `Files.ReadWrite.All` | Read, make, change, and delete each file that the person can open, in OneDrive and SharePoint, not only workbooks |
 | `microsoft_teams` | `graph.microsoft.com` | `microsoft_teams.read` | `Team.ReadBasic.All`, `Channel.ReadBasic.All`, `ChannelMessage.Read.All` | List the teams and the channels of the person, and read the messages of each channel that the person can open |
 | `microsoft_teams` | `graph.microsoft.com` | `microsoft_teams.send` | `Team.ReadBasic.All`, `Channel.ReadBasic.All`, `ChannelMessage.Send` | List the teams and the channels of the person, and post messages and replies as the person |
+| `sharepoint` | `graph.microsoft.com` | `sharepoint.read` | `Sites.Read.All` | Read each site, list, list item, and file that the person can open, in SharePoint and OneDrive |
+| `sharepoint` | `graph.microsoft.com` | `sharepoint.write` | `Sites.ReadWrite.All` | Read, make, change, and delete each list item and file that the person can open, in SharePoint and OneDrive |
 
 Entra gives no token with fewer permissions than the sign-in holds. Each token
-of a sign-in holds each Mail, Calendars, Files, or Teams permission that the
-person consented to, whatever a step names. The names choose what the consent
-asks for and which sign-ins a step accepts. So a step that names
+of a sign-in holds each Mail, Calendars, Files, Teams, or Sites permission that
+the person consented to, whatever a step names. The names choose what the
+consent asks for and which sign-ins a step accepts. So a step that names
 `outlook_mail.read` gets a token that sends mail when the sign-in consented to
 `Mail.Send`. A step that names `microsoft_excel.write` gets a token that
 reaches SharePoint when the sign-in consented to `Files.ReadWrite.All`. A step
 that names `microsoft_teams.send` gets a token that reads messages when the
-sign-in consented to `ChannelMessage.Read.All`.
+sign-in consented to `ChannelMessage.Read.All`. A step that names
+`sharepoint.read` gets a token that changes list items when the sign-in
+consented to `Sites.ReadWrite.All`.
 
 Graph's workbook calls need `Files.ReadWrite`, also to read a range, so
 Microsoft Excel has no read-only name. Each Files permission reaches files of
@@ -92,6 +100,10 @@ channel that an app picked. These are the standard channels of the teams of
 the person, and the private and shared channels that the person is a member
 of. Graph also lets a Teams administrator list the channels of a team that the
 administrator is not a member of.
+
+A token with a Sites permission reaches each site that the person can open,
+and each file that the person can open in OneDrive. The site and the list that
+an app names do not limit it.
 
 ## When Graph refuses a request
 
@@ -221,3 +233,48 @@ Teams. See
 [Limits and specifications for Microsoft Teams](https://learn.microsoft.com/en-us/microsoftteams/limits-specifications-teams)
 and the
 [Teams limits of Graph](https://learn.microsoft.com/en-us/graph/throttling-limits#microsoft-teams-service-limits).
+
+## SharePoint in a Python app
+
+`Sharepoint.get_client(connection)`, from `druks.services.sharepoint`, gives
+the client of a sign-in. It makes these calls of the
+[Graph SharePoint API](https://learn.microsoft.com/en-us/graph/api/resources/sharepoint)
+on the lists of a site, as the signed-in person. A call names a site and a list
+by their ids, which the first two calls give. Each call sends Graph's JSON as it
+is, and returns Graph's answer:
+
+- `get_site(hostname, path)`, which reads the site at a path that you know.
+  For `https://contoso.sharepoint.com/sites/marketing`, call
+  `get_site("contoso.sharepoint.com", "/sites/marketing")`. The `id` of the
+  site names it in each other call.
+- `list_lists(site_id)`
+- `list_items(site_id, list_id, params)`, which reads one page of the items of
+  a list, each with its `fields`. `params` holds Graph's query parameters, such
+  as `{"$top": 50}`, or `{"$expand": "fields(select=Title,Status)"}` for some
+  fields only.
+- `get_next_page(next_link)`, which reads the page that the `@odata.nextLink`
+  of a page names. It refuses a link that leads elsewhere than
+  `https://graph.microsoft.com`, and sends no request with it.
+- `get_item(site_id, list_id, item_id)`, which reads an item with its `fields`
+  and its `eTag`
+- `create_item(site_id, list_id, body)`, where `body` is a listItem, such as
+  `{"fields": {"Title": "Order 1042"}}`
+- `update_item(site_id, list_id, item_id, body, etag)`, where `body` holds the
+  fields to change, such as `{"Status": "Shipped"}`, and `etag` is the `eTag`
+  of the item that the step read
+
+A field goes by the internal name of its column, as `get_item` gives it. The
+internal name can differ from the name that SharePoint shows.
+
+`update_item` sends `etag` in `If-Match`. When someone changed the item after
+the step read it, Graph refuses the
+[update](https://learn.microsoft.com/en-us/graph/api/listitem-update) with
+HTTP 412, and the client raises `MicrosoftError`. A step that runs again after
+its update went through also gets HTTP 412, because that update changed the
+`eTag`. So on HTTP 412, read the item again before you update it again.
+
+[Create](https://learn.microsoft.com/en-us/graph/api/listitem-create) takes no
+idempotency key, and a step that runs again after an interruption makes the
+item again. So make an item in a step of its own with no `retries`. When the
+step gets no answer, the item can be in the list: read the list before you
+make it again.
