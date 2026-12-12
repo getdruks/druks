@@ -70,6 +70,16 @@ class OauthRefreshError(DruksError):
         self.reason = reason
 
 
+class OauthRevokeError(DruksError):
+    """The provider did not confirm that it revoked a grant: it refused the call, or
+    Druks cannot get to the revocation endpoint. The grant has already ended in Druks."""
+
+    def __init__(self, provider: str, reason: str) -> None:
+        super().__init__(f"OAuth revocation for {provider!r} failed: {reason}.")
+        self.provider = provider
+        self.reason = reason
+
+
 class ResourceError(DruksError):
     """A step on a resource failed at the manager. ``status_code`` and ``reason``
     are the manager's answer. A step that got no answer has no status code. Its reason

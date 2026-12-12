@@ -2581,15 +2581,16 @@ class Acme(Service):
 `basic_auth=True` sends the client secret with HTTP Basic on the token
 endpoint. `basic_auth=False` sends the secret in the body.
 
-`revocation_endpoint` names the provider's RFC 7009 revocation endpoint. When a
-person disconnects a sign-in, or the operator disconnects the service, Druks
-sends the grant's refresh token there, with the same client authentication as
-the token endpoint. Druks waits 5 seconds at most for each grant. A failed call
-logs a warning, and the Disconnect completes. Without `revocation_endpoint`, the
-grant ends only in Druks, and the provider still accepts its refresh token. A
-managed service
-and a grant without a refresh token are not revoked at the provider. A reinstall,
-a new client and a pasted key also end the old grant only in Druks.
+`revocation_endpoint` names the provider's RFC 7009 revocation endpoint. A grant
+ends in Druks at once: when a person disconnects a sign-in, and when the
+operator disconnects the service, reinstalls its app, replaces its client or
+pastes a key in its place. A background task then sends the grant's refresh
+token to the endpoint, with the same client authentication as the token
+endpoint. The task tries again for about four minutes while the provider does
+not confirm. Without `revocation_endpoint`, the grant ends only in Druks, and
+the provider still accepts its refresh token. Druks sends nothing for a managed
+service, for a grant without a refresh token, and for a grant that the provider
+refused with `invalid_grant`.
 
 An endpoint can name a field of the card in braces, such as
 `https://login.acme.example/{tenant_id}/token`. Druks fills it from the stored

@@ -3,7 +3,6 @@ import base64
 import functools
 import hashlib
 import json
-import logging
 import secrets
 from collections.abc import Callable
 from contextlib import AsyncExitStack
@@ -12,26 +11,25 @@ from typing import Any
 from urllib.parse import urlencode
 
 import httpx
+from dbos import DBOS, StepOptions
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.database import get_session
+from druks.durable.engine import step_session
 from druks.exceptions import LockHeldError
 from druks.locks import lock
 from druks.redis import get_client
-from druks.secrets.constants import TOKEN_MIN_TTL_SECONDS
+from druks.secrets.constants import REVOKE_GRANT_WORKFLOW, TOKEN_MIN_TTL_SECONDS
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
-from druks.signals import publish
 
 from .constants import (
     OAUTH_CONNECT_STATE_TTL_SECONDS,
     OAUTH_MINT_WAIT_ATTEMPTS,
     OAUTH_MINT_WAIT_INTERVAL_SECONDS,
-    OAUTH_REVOKE_TIMEOUT_SECONDS,
 )
-from .exceptions import OauthExchangeError, OauthRefreshError
-
-logger = logging.getLogger(__name__)
+from .exceptions import OauthExchangeError, OauthRefreshError, OauthRevokeError
 
 
 def _http() -> httpx.AsyncClient:
@@ -102,8 +100,8 @@ class OauthClient:
     ``supports_narrow_tokens`` False says that the provider puts each scope of the
     grant into each token, as Microsoft does.
 
-    ``revocation_endpoint`` is where ``disconnect`` revokes the grant at the
-    provider (RFC 7009). Without it, ``disconnect`` ends the grant only in Druks.
+    ``revocation_endpoint`` is where the provider revokes a grant (RFC 7009).
+    ``revoke_grant`` posts a refresh token there.
 
     ``token_headers`` go on every token request, ``state_prefix`` begins every
     state, and ``redirect_uri`` fixes the callback; empty, the caller chooses it.
@@ -240,7 +238,8 @@ class OauthClient:
             )
         if not self.supports_narrow_tokens:
             requested = ()
-        parts = [self.provider, connection.id]
+        # The id of the grant alone keys its kept tokens, so the row can revoke them.
+        parts = [connection.id]
         lock_key = f"{self.provider}:refresh_lock:{connection.id}"
         if requested:
             # A down-scoped token must never serve a full-scope caller, or the reverse.
@@ -273,23 +272,6 @@ class OauthClient:
             )
 
     async def _refresh(
-        self, session: AsyncSession, connection: VaultSecret, requested: tuple[str, ...]
-    ) -> tuple[str, datetime | None]:
-        """The exchange of the refresh token, run to its end even when the caller is
-        cancelled. A provider that rotates refresh tokens ends the old one when it
-        answers. So a cancelled caller waits until the new one is stored, and only then
-        raises the cancel and releases the refresh locks. The next refresher then
-        presents the new token."""
-        exchange = asyncio.ensure_future(
-            self._exchange_refresh_token(session, connection, requested)
-        )
-        try:
-            return await asyncio.shield(exchange)
-        except asyncio.CancelledError:
-            await asyncio.wait([exchange])
-            raise
-
-    async def _exchange_refresh_token(
         self, session: AsyncSession, connection: VaultSecret, requested: tuple[str, ...]
     ) -> tuple[str, datetime | None]:
         """A fresh access token from the grant, and its expiry. A grant without a
@@ -326,14 +308,11 @@ class OauthClient:
                 raise OauthRefreshError(self.provider, "the token endpoint returned malformed JSON")
             tokens = {}
         elif self.is_grant_revoked(response):
-            # Presenting the grant again can never succeed, so the provider has
-            # nothing left to revoke. The revoke commits on its own: the caller's
-            # step session rolls back when this error propagates.
+            # Presenting the grant again can never succeed. The revoke commits on
+            # its own: the caller's step session rolls back when this error propagates.
             async with get_session(session.bind) as own:
                 revoked = await own.get(VaultSecret, connection.id)
-                await OauthClient(provider=self.provider).disconnect(
-                    revoked, reason="invalid_grant"
-                )
+                await revoked.revoke("invalid_grant")
                 await own.commit()
             raise OauthRefreshError(
                 self.provider,
@@ -364,47 +343,30 @@ class OauthClient:
 
     async def evict_access_token(self, session: AsyncSession, connection_id: str) -> None:
         """Revoke the access tokens kept for a connection, its scope variants included."""
-        await VaultSecret.revoke_tokens(session, Audience.oauth(self.provider, connection_id))
+        await VaultSecret.revoke_tokens(session, Audience.oauth(connection_id))
 
-    async def disconnect(self, connection: VaultSecret, *, reason: str) -> None:
-        """Revoke the grant and the access tokens kept for it, and publish
-        ``oauth.disconnected``. With a ``revocation_endpoint``, also revoke the refresh
-        token at the provider. A failed or slow call logs a warning and the
-        Disconnect completes: the grant has already ended in Druks."""
-        # A row that is already revoked holds no secrets, so a repeat call revokes nothing.
-        refresh_token = connection.secrets.get("refresh_token", "")
-        await connection.revoke(reason)
-        await self.evict_access_token(connection.session, connection.id)
-        await publish(
-            "oauth.disconnected",
-            provider=self.provider,
-            connection_id=connection.id,
-            account_id=connection.account_id,
-        )
-        if self.revocation_endpoint and refresh_token:
-            data = {"token": refresh_token, "token_type_hint": "refresh_token"}
+    async def revoke_grant(self, refresh_token: str) -> None:
+        """Ask the provider to revoke the grant of ``refresh_token`` (RFC 7009). The
+        client authenticates as it does on the token endpoint. Raises
+        ``OauthRevokeError`` when the provider does not confirm."""
+        data = {"token": refresh_token, "token_type_hint": "refresh_token"}
+        async with _http() as http:
             try:
-                async with asyncio.timeout(OAUTH_REVOKE_TIMEOUT_SECONDS), _http() as http:
-                    response = await _post_token(
-                        http,
-                        self.revocation_endpoint,
-                        data,
-                        client_id=self.client_id,
-                        client_secret=self.client_secret,
-                        basic_auth=self.basic_auth,
-                        headers=self.token_headers,
-                    )
-            except (httpx.HTTPError, httpx.InvalidURL, TimeoutError) as error:
-                logger.warning(
-                    "%s: the provider did not revoke the grant: %r", self.provider, error
+                response = await _post_token(
+                    http,
+                    self.revocation_endpoint,
+                    data,
+                    client_id=self.client_id,
+                    client_secret=self.client_secret,
+                    basic_auth=self.basic_auth,
+                    headers=self.token_headers,
                 )
-            else:
-                if not response.is_success:
-                    logger.warning(
-                        "%s: the provider did not revoke the grant: HTTP %d",
-                        self.provider,
-                        response.status_code,
-                    )
+            except (httpx.HTTPError, httpx.InvalidURL) as error:
+                raise OauthRevokeError(self.provider, str(error)) from error
+        if not response.is_success:
+            raise OauthRevokeError(
+                self.provider, f"HTTP {response.status_code} from the revocation endpoint"
+            )
 
 
 async def complete_connect(
@@ -476,3 +438,49 @@ async def fetch_identity(endpoint: str, access_token: str) -> dict:
         except (httpx.HTTPError, ValueError):
             return {}
     return payload if isinstance(payload, dict) else {}
+
+
+# Eight attempts, 2 seconds apart at first and then twice as long each time. The waits
+# add up to about four minutes, which outlasts a short outage of the provider.
+_REVOKE_RETRIES: StepOptions = {
+    "retries_allowed": True,
+    "max_attempts": 8,
+    "interval_seconds": 2.0,
+}
+
+
+@DBOS.workflow(name=REVOKE_GRANT_WORKFLOW)
+async def revoke_grant_at_provider(grant_id: str) -> None:
+    """End a revoked grant at its provider, after the revoke commits. The call runs
+    again while the provider does not confirm, and the workflow fails when its attempts
+    run out. In both cases the row then loses what it kept for the call."""
+    try:
+        await DBOS.run_step_async(_REVOKE_RETRIES, post_revocation, grant_id)
+    finally:
+        await DBOS.run_step_async(
+            StepOptions(name="forget_revocation"), forget_revocation, grant_id
+        )
+
+
+async def post_revocation(grant_id: str) -> None:
+    """Post what the row ``grant_id`` kept at its revoke to the provider. A row that
+    kept nothing is done: a new consent made it live again, or the call already ended.
+    No session is open while the provider answers."""
+    async with step_session() as session:
+        grant = await session.get(VaultSecret, grant_id)
+        provider = grant.audience
+        client = dict(grant.secrets.get("revocation", {}))
+    if client:
+        refresh_token = client.pop("refresh_token")
+        await OauthClient(provider=provider, **client).revoke_grant(refresh_token)
+
+
+async def forget_revocation(grant_id: str) -> None:
+    """Clear what the revoked row ``grant_id`` kept for the provider's call. A row that
+    a new consent made live again keeps its secrets."""
+    async with step_session() as session:
+        await session.execute(
+            update(VaultSecret)
+            .where(VaultSecret.id == grant_id, VaultSecret.revoked_at.is_not(None))
+            .values(secrets={})
+        )

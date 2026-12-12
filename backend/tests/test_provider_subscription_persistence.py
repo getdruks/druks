@@ -170,7 +170,7 @@ async def test_invalid_grant_refresh_revokes_past_the_callers_rollback(engine, m
     async def record(name, **kwargs):
         published.append((name, kwargs))
 
-    monkeypatch.setattr("druks.services.oauth.publish", record)
+    monkeypatch.setattr("druks.secrets.models.publish", record)
     client = OauthClient(
         provider="acme",
         authorization_endpoint="https://auth.acme.test/authorize",

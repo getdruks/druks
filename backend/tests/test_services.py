@@ -24,7 +24,7 @@ from druks.services.exceptions import ServiceNotConnectedError
 from druks.services.github import Github
 from druks.services.github.client import GitHubAppClient
 from druks.services.github.webhooks import GitHubEvents
-from druks.services.oauth import OauthClient
+from druks.services.oauth import OauthClient, forget_revocation, post_revocation
 from druks.settings import configure_settings
 from druks.testing import configure_app_for_test, make_settings
 from druks.workflows import Instruction
@@ -800,7 +800,7 @@ def oauth_events(monkeypatch):
         events.append((name, kwargs))
 
     monkeypatch.setattr("druks.services.routes.publish", record)
-    monkeypatch.setattr("druks.services.oauth.publish", record)
+    monkeypatch.setattr("druks.secrets.models.publish", record)
     return events
 
 
@@ -910,7 +910,7 @@ async def test_oauth_callback_creates_and_reconnects_a_connection(
 
         # Reconsent through the same connection replaces its tokens and
         # revokes the stale kept access token.
-        kept = Audience.oauth("acme", connection.id)
+        kept = Audience.oauth(connection.id)
         await VaultSecret.store(
             db_session(),
             SecretKind.STATIC,
@@ -1238,7 +1238,7 @@ async def test_connections_list_and_revoke(tmp_path, acme, druks_db, oauth_event
     ]
 
 
-async def test_a_person_disconnect_revokes_the_grant_at_the_provider(
+async def test_a_person_disconnect_ends_the_grant_at_the_provider(
     tmp_path, acme, druks_db, monkeypatch
 ):
     revocations = []
@@ -1270,6 +1270,9 @@ async def test_a_person_disconnect_revokes_the_grant_at_the_provider(
         )
         assert client.delete(f"/api/oauth/connections/{row.id}").status_code == 204
 
+    # The provider hears of it from the queued task, after the Disconnect commits.
+    assert revocations == []
+    await post_revocation(row.id)
     assert revocations == [
         (
             "https://acme.test/revoke",
@@ -1281,6 +1284,39 @@ async def test_a_person_disconnect_revokes_the_grant_at_the_provider(
             },
         )
     ]
+    await forget_revocation(row.id)
+    db_session().expunge_all()
+    assert (await db_session().get(VaultSecret, row.id)).secrets == {}
+
+
+async def test_a_replaced_client_ends_its_grants_with_the_client_that_made_them(
+    tmp_path, acme, druks_db, monkeypatch
+):
+    monkeypatch.setattr(
+        acme.Authentication,
+        "sign_in",
+        replace(acme.Authentication.sign_in, revocation_endpoint="https://acme.test/revoke"),
+    )
+    await connect_service(
+        "acme", identity={"client_id": "id-1"}, secrets={"client_secret": "sec-1"}
+    )
+    row = await VaultSecret.connect(
+        db_session(),
+        Audience.service("acme"),
+        account_id=None,
+        refresh_token="rt-old",
+        scopes=[],
+    )
+
+    with TestClient(configure_app_for_test(settings=make_settings(tmp_path))) as client:
+        response = client.post(
+            "/api/services/acme", json={"client_id": "id-2", "client_secret": "sec-2"}
+        )
+        assert response.status_code == 200
+
+    db_session().expunge_all()
+    revoked = await db_session().get(VaultSecret, row.id)
+    assert revoked.secrets["revocation"]["client_id"] == "id-1"
 
 
 async def test_replacing_the_client_credentials_revokes_its_connections(
