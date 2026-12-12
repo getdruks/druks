@@ -14,9 +14,9 @@ docker compose logs --tail=200 web
 ```
 
 `druks doctor` examines the full platform. It covers settings, secrets, service
-credentials, data-directory writes, Postgres, Redis, Drukbox, harnesses, app
-imports, capability modules, and app-owned checks. A failed check exits with a
-nonzero status.
+credentials, data-directory writes, Postgres, migration heads, Redis, Drukbox,
+harnesses, app imports, capability modules, and app-owned checks. A failed check
+exits with a nonzero status.
 
 If the normal Drukbox check passes but real execution fails, use the opt-in
 sandbox check:
@@ -67,6 +67,14 @@ docker compose up -d
 ```
 
 The installer runs the same commands in this order.
+
+`druks doctor` compares the database with the migrations of the image. The
+`migrations` check covers the migrations of Druks. An `<app>:migrations` check
+covers the migrations that one installed app ships. A check fails when the
+database is behind the image or has no migrations. Run `druks init-db` as shown
+above. When the database has a revision that the image does not know, the check
+passes and names the revision. A [rollback](deployment.md#rollback) to an older
+image leaves the database in this state.
 
 ### The tables of an App file do not match the file
 

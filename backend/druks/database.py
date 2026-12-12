@@ -3,6 +3,8 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from alembic import command
+from alembic.config import Config
 from sqlalchemy import MetaData, create_engine
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy_encrypted_field import configure
@@ -26,27 +28,28 @@ def run_migrations(database_url: str) -> None:
     external app owns an independent history, so this order is the contract,
     not a cross-repo revision link. Production schema is owned by Alembic. The
     tables of the App files come last, in one transaction."""
-    from alembic import command
-    from alembic.config import Config
-
     from druks.manifests.tables import change_file_tables
 
-    core = Config(str(_ALEMBIC_INI))
-    core.set_main_option("sqlalchemy.url", database_url)
-    command.upgrade(core, "head")
-    for name, migrations_dir in _app_migration_dirs():
-        # The app runs through the platform env (the shared ``alembic.ini``
-        # script_location); only its own revisions (version_locations) and version
-        # table belong to the app.
-        app_config = Config(str(_ALEMBIC_INI))
-        app_config.set_main_option("version_locations", str(migrations_dir / "versions"))
-        app_config.set_main_option("sqlalchemy.url", database_url)
-        # Own version table per history, else the app reads core's head from the
-        # shared default ``alembic_version`` and can't locate it in its own scripts.
-        app_config.attributes["version_table"] = f"alembic_version_{name}"
-        command.upgrade(app_config, "head")
+    for _, _, config in list_migration_histories(database_url):
+        command.upgrade(config, "head")
     with create_engine_from_url(database_url).begin() as connection:
         change_file_tables(connection)
+
+
+def list_migration_histories(database_url: str):
+    """Each history ``druks init-db`` upgrades: its app (None for core), version table, config."""
+    core = Config(str(_ALEMBIC_INI))
+    core.set_main_option("sqlalchemy.url", database_url)
+    histories = [(None, "alembic_version", core)]
+    for app in iter_apps():
+        if migrations_dir := app.migrations_dir():
+            config = Config(str(_ALEMBIC_INI))
+            config.set_main_option("version_locations", str(migrations_dir / "versions"))
+            config.set_main_option("sqlalchemy.url", database_url)
+            version_table = f"alembic_version_{app.name}"
+            config.attributes["version_table"] = version_table
+            histories.append((app.name, version_table, config))
+    return histories
 
 
 def make_app_migration(app_name: str, message: str, database_url: str) -> None:
@@ -54,9 +57,6 @@ def make_app_migration(app_name: str, message: str, database_url: str) -> None:
     diffing the tables that the app's package declares against the live DB. The dev DB must be
     at the app's head first (``druks init-db``) — Alembic diffs models against the
     database, not migration state."""
-    from alembic import command
-    from alembic.config import Config
-
     from druks.apps.loader import import_app_models
 
     import_app_models()
@@ -120,15 +120,6 @@ def get_app_metadata(app: "type[App]") -> MetaData:
     for table in linked[len(owned) :]:
         table.to_metadata(scoped).info[_MIGRATION_SUPPORT_ONLY] = True
     return scoped
-
-
-def _app_migration_dirs() -> list[tuple[str, Path]]:
-    found: list[tuple[str, Path]] = []
-    for app in iter_apps():
-        package_dir = app.package_dir()
-        if package_dir and (package_dir / "migrations" / "versions").is_dir():
-            found.append((app.name, package_dir / "migrations"))
-    return found
 
 
 # Every encrypted column reads its keys from the settings at each use. The
