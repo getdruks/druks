@@ -260,6 +260,7 @@ class Github(GithubApp):
     """The GitHub App that Druks acts as, and that people sign in to Druks through. A
     person's sign-in through it links their GitHub account to their Druks account."""
 
+    title = "GitHub"
     description = (
         "The GitHub App druks acts as. Create it from here, or paste an existing "
         "App's credentials from the GitHub developer settings page."

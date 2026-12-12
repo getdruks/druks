@@ -15,6 +15,7 @@ class WhatsappCloud(Service):
     """The installation's business phone number on the WhatsApp Cloud API of Meta. Its access
     token sends from each phone number of each WhatsApp Business account of its system user."""
 
+    title = "WhatsApp Cloud API"
     description = (
         "Meta's official WhatsApp Cloud API, for one business phone number. It is not the "
         "WhatsApp of Chat, which links a number through WAHA. In Meta's Business settings, add "

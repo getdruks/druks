@@ -821,12 +821,12 @@ of the repository.
 
 ### Review identity (optional)
 
-The bundled `software_factory` app declares an optional service, **Github
+The bundled `software_factory` app declares an optional service, **GitHub
 Reviewer**. GitHub does not let an App approve a pull request that it authored.
 Without a reviewer App, reviews publish as comments from the operator App.
 Connect a second App to let reviews approve pull requests and request changes.
 
-Open **Settings → Connections → Services → Github Reviewer** and select
+Open **Settings → Connections → Services → GitHub Reviewer** and select
 **Create App**. The flow is the same as for the operator App. Install the
 reviewer App on every repository that has the operator App. A build hands its
 pull request to a review that runs as the reviewer App. When that review fails,
@@ -845,7 +845,7 @@ To register the reviewer App manually:
    **Generate a private key**. Keep the downloaded PEM file.
 5. Select **Install App**. Install it on every repository that has the operator
    App.
-6. On the **Github Reviewer** card, select **Connect an existing App**. Paste the
+6. On the **GitHub Reviewer** card, select **Connect an existing App**. Paste the
    App ID and the full PEM private key. Druks encrypts the private key before
    storage.
 

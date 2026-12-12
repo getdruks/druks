@@ -6,6 +6,7 @@ from .client import SharepointClient
 
 
 class Sharepoint(MicrosoftOauth):
+    title = "SharePoint"
     description = (
         "A Microsoft Entra app registration that people sign in to their SharePoint sites "
         "through. In the Microsoft Entra admin center, register an app for the accounts in "

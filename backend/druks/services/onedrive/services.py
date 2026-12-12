@@ -6,6 +6,7 @@ from .client import OnedriveClient
 
 
 class Onedrive(MicrosoftOauth):
+    title = "OneDrive"
     description = (
         "A Microsoft Entra app registration that people sign in to their OneDrive through. "
         "In the Microsoft Entra admin center, register an app for the accounts in this "
