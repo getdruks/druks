@@ -20,6 +20,6 @@ current_conversation_id: ContextVar[str | None] = ContextVar(
     "current_conversation_id", default=None
 )
 current_schedule_id: ContextVar[str | None] = ContextVar("current_schedule_id", default=None)
-# The scope of the box whose key the request authenticated with, stamped by the auth
-# gate. A lookup of chats, reminders, and schedules then finds only the chats of that box.
-current_scoped_to: ContextVar[str | None] = ContextVar("current_scoped_to", default=None)
+# The scope of the key that the request authenticated with, stamped by the auth gate. A
+# lookup of chats, reminders, and schedules then finds only the chats of that scope's box.
+current_key_scope: ContextVar[str | None] = ContextVar("current_key_scope", default=None)

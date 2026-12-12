@@ -14,7 +14,7 @@ from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, column_property, mapped_column, relationship
 
 from druks import ui
-from druks.accounts.context import current_account_id, current_scoped_to
+from druks.accounts.context import current_account_id, current_key_scope
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.core.models import SoftDelete, Uuid7Pk, uuid7_str
@@ -310,10 +310,10 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
         finds only its account's conversations in that box. It still finds those of
         another account that its account reaches, such as the direct chats of a number
         that it administers. A request with no such key finds every conversation."""
-        scoped_to = current_scoped_to.get()
-        if scoped_to:
+        key_scope = current_key_scope.get()
+        if key_scope:
             return sqlalchemy.or_(
-                cls.account_id != current_account_id.get(), cls.scoped_to == scoped_to
+                cls.account_id != current_account_id.get(), cls.scoped_to == key_scope
             )
         return sqlalchemy.true()
 

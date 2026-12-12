@@ -1,6 +1,6 @@
 import pytest
 from conftest import header_app
-from druks.accounts.context import current_account_id, current_scoped_to
+from druks.accounts.context import current_account_id, current_key_scope
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.agents.models import Agent
 from druks.chat.constants import CHAT_KEY_NAME, CONVERSATION_HEADER
@@ -194,13 +194,13 @@ async def test_a_chat_key_does_not_limit_the_chats_of_another_account(druks_db, 
     )
     # A request with the key of the owner's box for the Bot.
     account_token = current_account_id.set(owner.id)
-    scoped_to_token = current_scoped_to.set("chat")
+    key_scope_token = current_key_scope.set("chat")
     try:
         found = [
             await Conversation.get_or_none(druks_db, chat.id) for chat in (their_chat, own_chat)
         ]
     finally:
-        current_scoped_to.reset(scoped_to_token)
+        current_key_scope.reset(key_scope_token)
         current_account_id.reset(account_token)
 
     assert found == [their_chat, None]
