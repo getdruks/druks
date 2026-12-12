@@ -15,8 +15,9 @@ Services**. A service is in an installation when an enabled app uses it or
 | [Airtable](/services/airtable) | `airtable` | A personal access token | `api.airtable.com` |
 | [Apify](/services/apify) | `apify` | An API token | `api.apify.com` |
 | [Attio](/services/attio) | `attio` | An access token | `api.attio.com` |
-| Cloudflare | `cloudflare` | An API token | `api.cloudflare.com` |
 | [Cal.com](/services/cal-com) | `cal_com` | An API key | `api.cal.com` |
+| [ClickUp](/services/clickup) | `clickup` | A personal API token | `api.clickup.com` |
+| Cloudflare | `cloudflare` | An API token | `api.cloudflare.com` |
 | [Dropbox](/services/dropbox) | `dropbox` | People sign in | |
 | [Exa](/services/exa) | `exa` | An API key | `api.exa.ai` |
 | [Firecrawl](/services/firecrawl) | `firecrawl` | An API key | `api.firecrawl.dev` |

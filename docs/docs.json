@@ -89,6 +89,7 @@
               "services/apify",
               "services/attio",
               "services/cal-com",
+              "services/clickup",
               "services/dropbox",
               "services/exa",
               "services/firecrawl",
