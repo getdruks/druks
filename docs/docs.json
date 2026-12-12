@@ -87,7 +87,8 @@
               "services",
               "services/dropbox",
               "services/google",
-              "services/microsoft"
+              "services/microsoft",
+              "services/notion"
             ]
           },
           "connect-your-agent",
