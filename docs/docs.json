@@ -93,7 +93,8 @@
               "services/meta",
               "services/microsoft",
               "services/notion",
-              "services/sentry"
+              "services/sentry",
+              "services/supabase"
             ]
           },
           "connect-your-agent",
