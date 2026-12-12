@@ -183,6 +183,7 @@ def _record(
         expires_at=None,
         instance_type=None,
         disk_gb=None,
+        egress="all",
     )
 
 
