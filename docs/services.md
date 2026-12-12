@@ -14,6 +14,7 @@ Services**. A service is in an installation when an enabled app uses it or
 | --- | --- | --- | --- |
 | Cloudflare | `cloudflare` | An API token | `api.cloudflare.com` |
 | [Dropbox](/services/dropbox) | `dropbox` | People sign in | |
+| [Exa](/services/exa) | `exa` | An API key | `api.exa.ai` |
 | [GitHub](/configuration#github) | `github` | A GitHub App, and people sign in | `github.com` |
 | [Gmail](/services/google) | `gmail` | People sign in | `gmail.googleapis.com` |
 | [Google Calendar](/services/google) | `google_calendar` | People sign in | `www.googleapis.com` |
