@@ -32,7 +32,7 @@ def match_webhook(path: str) -> tuple[type, dict[str, Any]]:
     raise InvalidWebhookError(f"{path!r} is not a registered webhook.")
 
 
-@router.post("/{hook_path:path}")
+@router.api_route("/{hook_path:path}", methods=["GET", "POST"])
 async def dispatch(
     hook_path: str, request: Request, settings: SettingsDep, session: SessionDep
 ) -> Response:
@@ -40,8 +40,11 @@ async def dispatch(
         WebhookCls, kwargs = match_webhook(hook_path)
     except InvalidWebhookError as exc:
         raise HTTPException(status_code=404, detail="Webhook doesn't exist.") from exc
+    webhook = WebhookCls(request, kwargs, settings)
     try:
-        return await WebhookCls(request, kwargs, settings).respond(session)
+        if request.method == "GET":
+            return await webhook.respond_to_check()
+        return await webhook.respond(session)
     except ClientDisconnect:
         # The sender hung up before the body arrived; it retries on its own.
         logger.info("webhook sender disconnected: %s", request.url.path)

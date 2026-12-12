@@ -181,7 +181,7 @@ Configure public webhook access:
 4. Run the installer again.
 
 Caddy provisions a Let's Encrypt certificate for that hostname. It serves only
-`POST /_external/*`, agents' pictures at `GET /media/*`, the PAT-authenticated
+`GET` and `POST /_external/*`, agents' pictures at `GET /media/*`, the PAT-authenticated
 `/mcp` endpoint, and the call streams at `/_calls/*`. It does not serve dashboard
 routes or the identity header. Thus, a public client cannot forge the SSO gate.
 
@@ -439,7 +439,7 @@ docker compose down
 exe.dev exposes one port. Caddy enforces access for each path. It uses the stock
 image, host network, port `:8000`, and the Caddyfile from the installer:
 
-- **Webhooks:** Druks exposes `POST /_external/*` publicly. The matching webhook
+- **Webhooks:** Druks exposes `GET` and `POST /_external/*` publicly. The matching webhook
   class authenticates each request. Per-provider paths land under
   `/_external/<provider>/<category>/`. App role-module discovery
   registers them at import time.

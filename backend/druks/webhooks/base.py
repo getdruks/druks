@@ -167,6 +167,14 @@ class Webhook:
             media_type="application/json",
         )
 
+    async def respond_to_check(self) -> Response:
+        """The answer to a GET of the address of the webhook. A provider such as Meta sends one
+        to check the address before it sends events. The default refuses it, because most
+        providers only send POST requests."""
+        raise HTTPException(
+            status.HTTP_405_METHOD_NOT_ALLOWED, "This webhook takes only POST requests."
+        )
+
     def log_ignored(self, *, event: str, reason: str, **extra) -> None:
         # Operators search for ``webhook_ignored_reason=`` to find the events that
         # arrived and fired no handler. Keep the shape of the message stable.
