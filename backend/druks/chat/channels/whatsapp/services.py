@@ -22,6 +22,7 @@ from .exceptions import WhatsAppLinkError
 class Waha(Service):
     """WAHA's sessions: one for each linked WhatsApp number."""
 
+    title = "WhatsApp"
     description = (
         "The WAHA server Druks reaches WhatsApp through. Druks uses this key only to "
         "create and delete a linked number's session and its session key."
