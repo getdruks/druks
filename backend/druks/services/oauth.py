@@ -304,7 +304,7 @@ class OauthClient:
         except ValueError:
             tokens = None
         if not isinstance(tokens, dict):
-            if response.status_code == 200:
+            if response.is_success:
                 raise OauthRefreshError(self.provider, "the token endpoint returned malformed JSON")
             tokens = {}
         elif self.is_grant_revoked(response):
@@ -318,7 +318,7 @@ class OauthClient:
                 self.provider,
                 "the provider revoked the grant; sign in again to restore the connection",
             )
-        if response.status_code != 200:
+        if not response.is_success:
             raise OauthRefreshError(
                 self.provider, f"HTTP {response.status_code} from the token endpoint"
             )
@@ -408,7 +408,7 @@ async def complete_connect(
             raise OauthExchangeError(
                 provider, f"code exchange failed: {error}", context=pending
             ) from error
-    if response.status_code != 200:
+    if not response.is_success:
         raise OauthExchangeError(
             provider,
             f"code exchange failed: HTTP {response.status_code}",

@@ -107,7 +107,8 @@
               "services/supabase",
               "services/tally",
               "services/tavily",
-              "services/telegram"
+              "services/telegram",
+              "services/zendesk"
             ]
           },
           "connect-your-agent",
