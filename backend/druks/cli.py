@@ -36,26 +36,17 @@ def main() -> None:
     )
     sandboxes_parser = subparsers.add_parser("sandboxes", help="Manage sandbox templates.")
     sandboxes_subparsers = sandboxes_parser.add_subparsers(dest="action", required=True)
-    build_parser = sandboxes_subparsers.add_parser(
+    sandboxes_subparsers.add_parser(
         "build",
         help=(
-            "Pull each declared sandbox's base image and build its template on the "
-            "provider of the default machine. Run after every deploy."
+            "Pull each declared sandbox's base image and build its template. "
+            "Run after every deploy."
         ),
-    )
-    build_parser.add_argument(
+    ).add_argument(
         "labels",
         nargs="*",
         metavar="label",
         help="Build only these templates, by the label the command prints.",
-    )
-    build_parser.add_argument(
-        "--provider",
-        action="append",
-        default=[],
-        dest="providers",
-        metavar="name",
-        help="Build on this provider instead of the default machine's. Repeat for more.",
     )
     setup_parser = subparsers.add_parser(
         "setup",
@@ -294,9 +285,7 @@ def main() -> None:
             app.discover()
         asyncio.run(
             prepare_sandbox_templates(
-                extra=(Bridge.sandbox, BrowserSession.sandbox),
-                labels=args.labels,
-                providers=args.providers,
+                extra=(Bridge.sandbox, BrowserSession.sandbox), labels=args.labels
             )
         )
         return

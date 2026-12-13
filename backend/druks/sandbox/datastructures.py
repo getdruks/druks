@@ -49,9 +49,9 @@ class Sandbox:
     # A workflow's own sandbox names none, because the box of an agent runs on the same
     # machine for every workflow.
     machine: str = ""
-    # Whether Druks installs the agent toolchain before the setup. None lets Druks decide:
-    # a workflow's box and chat's box get it, and a rig runs only its own setup.
-    install_toolchain: bool | None = None
+    # Whether Druks installs the agent toolchain before the setup. Druks turns it on for a
+    # workflow's box and for chat's box. A rig runs only its own setup unless it turns it on.
+    install_toolchain: bool = False
     # Set when the box boots. The values are not secrets.
     env: dict[str, str] = field(default_factory=dict, compare=False)
     module: str = field(init=False, compare=False, default="")
@@ -93,12 +93,12 @@ class Sandbox:
         # script holds the toolchain, so a change to the toolchain builds a new template.
         return hashlib.sha256(self.read_setup_script()).hexdigest()
 
-    def get_base_image(self, provider: str) -> str:
+    def get_base_image(self) -> str:
         # The installation image belongs to the default machine's provider. A sandbox that
-        # names its provider, or a template on another provider, builds on that provider's
+        # names its provider, or a machine on another provider, builds on that provider's
         # default image.
         sandbox = get_settings().sandbox
-        if self.provider or provider != sandbox.default_machine.provider:
+        if self.provider or self.get_machine().provider != sandbox.default_machine.provider:
             return ""
         return sandbox.image
 

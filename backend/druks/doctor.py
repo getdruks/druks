@@ -447,7 +447,7 @@ async def check_declared_sandboxes(settings: Settings) -> CheckResult | list[Che
         try:
             template = await sandbox_client.get_template(
                 provider=provider,
-                base_image=sandbox.get_base_image(provider),
+                base_image=sandbox.get_base_image(),
                 setup_script_hash=setup_script_hash,
             )
         except TemplateNotFound:

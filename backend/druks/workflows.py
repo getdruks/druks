@@ -1237,16 +1237,9 @@ class Workflow:
                 "give it to the rig that the workspace's get_rig() returns."
             )
         if sandbox := cls.__dict__.get("sandbox"):
-            # None and False differ: None lets Druks decide, and False refuses the toolchain.
-            if sandbox.install_toolchain is False:
-                raise WorkflowError(
-                    f"{cls.__name__}.sandbox sets install_toolchain=False. The box of every "
-                    "agent runs the agent toolchain. Remove install_toolchain=False."
-                )
-            if sandbox.install_toolchain is None:
-                cls.sandbox = replace(sandbox, install_toolchain=True)
-                # replace() leaves the module unset, and the module locates the setup script.
-                cls.sandbox.__set_name__(cls, "sandbox")
+            cls.sandbox = replace(sandbox, install_toolchain=True)
+            # replace() leaves the module unset, and the module locates the setup script.
+            cls.sandbox.__set_name__(cls, "sandbox")
         # This reads presence in ``cls.__dict__``, not the value. An explicit
         # ``subject = None`` declares nothing. The error that follows names it. It does not
         # let it pass.
