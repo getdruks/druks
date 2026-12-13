@@ -103,6 +103,7 @@
               "services/mailchimp",
               "services/meta",
               "services/microsoft",
+              "services/neon",
               "services/notion",
               "services/pipedrive",
               "services/postmark",
