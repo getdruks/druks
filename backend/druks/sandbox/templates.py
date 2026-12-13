@@ -82,10 +82,11 @@ async def wait_for_build(template: SandboxTemplate) -> SandboxTemplate:
     return template
 
 
-async def build_template(sandbox: Sandbox, *, label: str, provider: str) -> SandboxTemplate:
-    """The available template of the sandbox's script on the provider. Drukbox starts a
-    build when it has none or a failed one, and the call waits for the build. A build that
-    fails raises ``TemplateUnavailable``."""
+async def build_template(sandbox: Sandbox, *, label: str) -> SandboxTemplate:
+    """The available template of the sandbox's script on the provider of its machine.
+    Drukbox starts a build when it has none or a failed one, and the call waits for the
+    build. A build that fails raises ``TemplateUnavailable``."""
+    provider = sandbox.get_machine().provider
     template = await sandbox_client.create_template(
         setup_script=sandbox.read_setup_script().decode("utf-8"),
         provider=provider,
@@ -100,8 +101,9 @@ async def build_template(sandbox: Sandbox, *, label: str, provider: str) -> Sand
     raise TemplateUnavailable(f"sandbox template {label} failed to build: {template.last_error}")
 
 
-async def get_template_id(sandbox: Sandbox, *, provider: str, wait: bool = True) -> str:
-    """The id of the sandbox's available template on the provider of the box's machine."""
+async def get_template_id(sandbox: Sandbox, *, wait: bool = True) -> str:
+    """The id of the sandbox's available template on the provider of its machine."""
+    provider = sandbox.get_machine().provider
     setup_script_hash = sandbox.setup_script_hash
     try:
         template = await sandbox_client.get_template(

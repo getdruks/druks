@@ -419,7 +419,7 @@ async def check_sandbox_e2e(settings: Settings) -> CheckResult | list[CheckResul
     if not settings.sandbox.service_url:
         return CheckResult(name="sandbox_e2e", ok=True, detail="not configured")
     try:
-        return await _sandbox_e2e(settings)
+        return await _sandbox_e2e()
     except Exception as error:  # noqa: BLE001 — doctor reports, never raises
         return CheckResult(name="sandbox_e2e", ok=False, detail=f"{error}")
 
@@ -441,7 +441,7 @@ async def check_declared_sandboxes(settings: Settings) -> CheckResult | list[Che
     for setup_script_hash, sandbox in declared.items():
         name = f"sandbox:{setup_script_hash[:12]}"
         # A box boots the template of its machine's provider, so the check reads that one.
-        provider = settings.sandbox.get_machine(provider=sandbox.provider).provider
+        provider = sandbox.get_machine().provider
         where = f" on {provider}" if provider else ""
         detail = f"{sandbox.setup}{where}; hash {setup_script_hash}"
         try:
@@ -477,7 +477,7 @@ async def check_declared_sandboxes(settings: Settings) -> CheckResult | list[Che
     return results
 
 
-async def _sandbox_e2e(settings: Settings) -> list[CheckResult]:
+async def _sandbox_e2e() -> list[CheckResult]:
     start = time.monotonic()
     binary_results: list[CheckResult] = []
     mcp_url = get_druks_mcp_server(allowed_tools=()).url
@@ -492,8 +492,8 @@ async def _sandbox_e2e(settings: Settings) -> list[CheckResult]:
     )
     # The check's box is the box of an agent: the default machine, and the template that
     # holds the agent toolchain. The check does not wait for a build.
-    machine = settings.sandbox.default_machine
-    template = await get_template_id(Workflow.sandbox, provider=machine.provider, wait=False)
+    machine = Workflow.sandbox.get_machine()
+    template = await get_template_id(Workflow.sandbox, wait=False)
     where = f" on {machine.provider}" if machine.provider else ""
     # Once acquire yields, we own the release.
     async with sandbox_client.acquire(

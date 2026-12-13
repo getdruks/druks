@@ -15,7 +15,6 @@ from drukbox_sdk.exceptions import (
 )
 from druks.exceptions import ObjectNotFound
 from druks.harnesses.exceptions import HarnessSandboxProvisioningError, Retry
-from druks.sandbox import client as client_module
 from druks.sandbox import datastructures, templates
 from druks.sandbox.client import Client
 from druks.sandbox.constants import WORKFLOW_HOST_LEASE_SECONDS
@@ -294,7 +293,7 @@ async def test_get_template_id_uses_available_template(monkeypatch, use_settings
         SimpleNamespace(get_template=get_template),
     )
 
-    assert await templates.get_template_id(sandbox, provider="") == "template-1"
+    assert await templates.get_template_id(sandbox) == "template-1"
     get_template.assert_awaited_once_with(
         provider="", base_image="base", setup_script_hash=hashlib.sha256(b"setup").hexdigest()
     )
@@ -316,7 +315,7 @@ async def test_get_template_id_waits_with_visible_phase(monkeypatch, use_setting
     monkeypatch.setattr(templates, "set_run_phase", set_run_phase)
     monkeypatch.setattr(templates.asyncio, "sleep", sleep)
 
-    assert await templates.get_template_id(sandbox, provider="") == "template-1"
+    assert await templates.get_template_id(sandbox) == "template-1"
     set_run_phase.assert_awaited_once_with("sandbox_building")
     sleep.assert_awaited_once_with(templates._TEMPLATE_POLL_SECONDS)
     get_template.assert_awaited_once()
@@ -338,7 +337,7 @@ async def test_get_template_id_without_wait_refuses_a_building_template(monkeypa
     monkeypatch.setattr(templates, "set_run_phase", set_run_phase)
 
     with pytest.raises(TemplateUnavailable, match="building.*druks sandboxes build"):
-        await templates.get_template_id(sandbox, provider="", wait=False)
+        await templates.get_template_id(sandbox, wait=False)
     set_run_phase.assert_not_awaited()
 
 
@@ -358,7 +357,7 @@ async def test_get_template_id_rejects_missing_template(monkeypatch, use_setting
     )
 
     with pytest.raises(TemplateUnavailable, match="missing.*druks sandboxes build"):
-        await templates.get_template_id(sandbox, provider="", wait=wait)
+        await templates.get_template_id(sandbox, wait=wait)
     # A box starts no build. `druks sandboxes build` does.
     create_template.assert_not_awaited()
 
@@ -376,7 +375,7 @@ async def test_get_template_id_rejects_failed_template(monkeypatch, use_settings
     )
 
     with pytest.raises(TemplateUnavailable, match="failed.*druks sandboxes build"):
-        await templates.get_template_id(sandbox, provider="")
+        await templates.get_template_id(sandbox)
 
 
 MACHINES = {
@@ -436,8 +435,7 @@ async def test_warm_lease_uses_workflow_template(
         )
         == "host-1"
     )
-    # The box gets the template of its machine's provider. An agent's box takes no size.
-    resolve.assert_awaited_once_with(sandbox, provider=machine.provider)
+    resolve.assert_awaited_once_with(sandbox)
     provision.assert_awaited_once_with(
         machine=machine,
         idempotency_key="run-1:workflow",
@@ -484,7 +482,7 @@ async def test_ephemeral_lease_uses_workflow_template_and_env(druks_db, monkeypa
     ) as workspace:
         assert workspace.host is box
 
-    resolve.assert_awaited_once_with(sandbox, provider="exe")
+    resolve.assert_awaited_once_with(sandbox)
     assert calls == [
         {
             "machine": Machine(provider="exe"),
@@ -524,9 +522,7 @@ async def test_a_workflow_without_a_sandbox_boots_the_toolchain_template(monkeyp
     ):
         pass
 
-    resolve.assert_awaited_once_with(
-        Sandbox(setup="toolchain", script=ANY, install_toolchain=True), provider=""
-    )
+    resolve.assert_awaited_once_with(Sandbox(setup="toolchain", script=ANY, install_toolchain=True))
     assert calls[0]["template"] == "toolchain-template"
 
 
@@ -572,12 +568,12 @@ async def test_client_template_primitives_use_sdk_contract(monkeypatch):
         is created
     )
     assert (
-        await client.get_template(provider=None, base_image="base", setup_script_hash="hash-1")
+        await client.get_template(provider="", base_image="base", setup_script_hash="hash-1")
         is listed
     )
-    assert await client.get_template(provider=None, setup_script_hash="hash-1") is other_base
+    assert await client.get_template(provider="", setup_script_hash="hash-1") is other_base
     with pytest.raises(TemplateNotFound):
-        await client.get_template(provider=None, setup_script_hash="hash-2")
+        await client.get_template(provider="", setup_script_hash="hash-2")
     assert api.list_templates.await_count == 3
     assert await client.reload_template("template-1") is listed
     api.create_template.assert_awaited_once_with(
@@ -587,33 +583,11 @@ async def test_client_template_primitives_use_sdk_contract(monkeypatch):
     assert api.aclose.await_count == 5
 
 
-async def test_client_looks_up_templates_on_the_default_machine_s_provider(monkeypatch):
-    on_docker = SimpleNamespace(
-        id="template-docker", provider="docker", setup_script_hash="hash-1", base_image="base"
-    )
-    on_exe = SimpleNamespace(
-        id="template-exe", provider="exe", setup_script_hash="hash-1", base_image="base"
-    )
-    api = SimpleNamespace(
-        list_templates=AsyncMock(return_value=[on_docker, on_exe]), aclose=AsyncMock()
-    )
-    monkeypatch.setattr(Client, "_api", lambda self: api)
-    monkeypatch.setattr(
-        client_module,
-        "get_settings",
-        lambda: SimpleNamespace(sandbox=SimpleNamespace(default_machine=Machine(provider="exe"))),
-    )
-    client = Client()
-
-    assert await client.get_template(provider=None, setup_script_hash="hash-1") is on_exe
-    assert await client.get_template(provider="docker", setup_script_hash="hash-1") is on_docker
-
-
 async def test_client_finds_no_template_of_a_script_on_two_providers_when_druks_names_none(
     monkeypatch,
 ):
-    # With no machines, only Drukbox knows its default provider. The newest template of the
-    # script can be the one of another provider, which does not boot on the default one.
+    # With no provider in druks.toml, only Drukbox knows its default one. The newest template
+    # of the script can be the one of another provider, which does not boot on the default one.
     on_docker = SimpleNamespace(
         id="template-docker", provider="docker", setup_script_hash="hash-1", base_image="base"
     )
@@ -624,16 +598,12 @@ async def test_client_finds_no_template_of_a_script_on_two_providers_when_druks_
         list_templates=AsyncMock(return_value=[on_docker, on_exe]), aclose=AsyncMock()
     )
     monkeypatch.setattr(Client, "_api", lambda self: api)
-    monkeypatch.setattr(
-        client_module,
-        "get_settings",
-        lambda: SimpleNamespace(sandbox=SimpleNamespace(default_machine=Machine(provider=""))),
-    )
     client = Client()
 
     with pytest.raises(TemplateNotFound):
-        await client.get_template(provider=None, setup_script_hash="hash-1")
+        await client.get_template(provider="", setup_script_hash="hash-1")
     assert await client.get_template(provider="exe", setup_script_hash="hash-1") is on_exe
+    assert await client.get_template(provider="docker", setup_script_hash="hash-1") is on_docker
 
 
 @pytest.mark.parametrize(
@@ -661,7 +631,7 @@ async def test_a_transient_drukbox_error_in_a_template_call_is_retried(
     with pytest.raises(HarnessSandboxProvisioningError) as raised:
         if failing_call == "list_templates":
             # A box looks its template up in the list.
-            await templates.get_template_id(sandbox, provider="exe")
+            await templates.get_template_id(sandbox)
         else:
             # A build starts the template and follows it by its id.
             await sandbox.build(label="acme/widget:setup.sh")

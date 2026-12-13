@@ -223,11 +223,8 @@ class Client:
         finally:
             await api.aclose()
 
-    async def get_template(
-        self, *, provider: str | None, base_image: str = "", setup_script_hash: str
-    ):
+    async def get_template(self, *, provider: str, base_image: str = "", setup_script_hash: str):
         """The template of the script on the provider."""
-        provider = provider or get_settings().sandbox.default_machine.provider
         api = self._api()
         try:
             templates = await api.list_templates()

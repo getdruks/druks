@@ -104,19 +104,18 @@ class Sandbox:
 
     def get_machine(self) -> Machine:
         """The machine of the box that runs this sandbox. Raises ``UnknownMachineError``
-        when druks.toml declares no machine of the sandbox's ``machine``."""
+        when druks.toml does not declare the sandbox's ``machine``."""
         return get_settings().sandbox.get_machine(provider=self.provider, machine=self.machine)
 
     async def build(self, *, label: str) -> "SandboxTemplate":
         """The available template of this sandbox on the provider of its machine. The same
         script builds once on each provider, because Drukbox keys a template by its script
         and its provider. A build that fails raises ``TemplateUnavailable``. Raises
-        ``UnknownMachineError`` when druks.toml declares no machine of the sandbox's
-        ``machine``."""
+        ``UnknownMachineError`` when druks.toml does not declare the sandbox's ``machine``."""
         # The templates module imports this one.
         from .templates import build_template  # noqa: PLC0415
 
-        return await build_template(self, label=label, provider=self.get_machine().provider)
+        return await build_template(self, label=label)
 
 
 @dataclass(frozen=True)
