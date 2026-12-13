@@ -47,7 +47,6 @@ host-run development template for that environment plane.
 | `[paths]` | Host data and harness configuration paths |
 | `[sandbox]` | Default machine, Drukbox service URL, image override, registry host and user name, and the proxy and issuer addresses |
 | `[sandbox.machines.<name>]` | A [machine](#machines) that boxes run on: a provider and an optional size |
-| `[sandbox.pins]` | The machine of a box, by the name of the box |
 | `[sandbox.<provider>]` | Provider environment passed through to the remote stack |
 | `[browser]` | Browser egress proxy scope and timezone |
 | `[traces]` | The OTLP endpoint that takes the [traces](#traces) |
@@ -275,8 +274,6 @@ these defaults. Shared instruction overrides take priority. A declared
 instruction timeout also takes priority over the installation default. The one
 exception is what a person chooses for their own chats with Chat: see
 [Choose the model of your chats](chat.md#choose-the-model-of-your-chats).
-The same page sets the [machines](#machines) of the agent boxes and of Chat's box,
-which no instruction overrides.
 
 Effort is one of `low`, `medium`, `high`, `xhigh`, and `max`. Claude and Pi
 take the level as it is. Codex's scale ends at `xhigh`. It runs `max` as `xhigh`.
@@ -796,9 +793,7 @@ rig:
   start: .druks/software_factory/start.sh
   env:
     DATABASE_URL: postgres://localhost/test
-  size:
-    cpu: 8
-    memory_gb: 16
+  machine: big
 ```
 
 | Key | Meaning |
@@ -806,7 +801,7 @@ rig:
 | `setup` | Required. A script that installs what the repository's commands need, such as a database server or a toolchain. Druks builds an image from it. |
 | `start` | A script that the build agent runs on the rig before the commands. It starts the services that the commands need to find running. It also syncs the dependencies. The agent runs it each time that it asks for the rig. Make the script safe to run more than once. |
 | `env` | Variables that Druks sets when the rig boots. Druks reads them from the repository. Do not put a secret here. |
-| `size` | The `cpu` count and the `memory_gb` that the rig needs. The rig runs on the first [machine](#machines) that fits this size, unless a pin or the operator's choice names its machine. With no machines declared, Drukbox gets this size. Without it, the rig runs on the default machine. |
+| `machine` | The name of the [machine](#machines) that the rig runs on, such as `big`. `druks.toml` declares it. Without it, the rig runs on the default machine. |
 
 Druks creates the rig when the build agent asks for it. A run has one rig at
 most. The rig holds no credentials. The agent copies its work to the rig and
@@ -1463,13 +1458,7 @@ the key. Provider-specific credentials and host options live in
 
 A machine is a provider and an optional size. An installation that declares
 machines runs each box that Druks starts on one of them. The installer declares
-none. A box has a name:
-
-| Box | What runs on it |
-| --- | --- |
-| `agent` | The box of every workflow's agent call |
-| `chat` | The box of Chat |
-| `<app>.rig` | The rig of the app, for example `software_factory.rig` |
+none.
 
 ```toml
 [sandbox]
@@ -1482,14 +1471,6 @@ provider = "docker-sbx"
 provider = "docker-sbx"
 cpu = 8
 memory_gb = 16
-
-[sandbox.machines.huge]
-provider = "docker-sbx"
-cpu = 16
-memory_gb = 32
-
-[sandbox.pins]
-"software_factory.rig" = "huge"
 ```
 
 | Key | Purpose |
@@ -1497,46 +1478,27 @@ memory_gb = 32
 | `sandbox.machine` | The default machine. Required when `[sandbox.machines]` declares one |
 | `sandbox.machines.<name>.provider` | Required. The Drukbox provider |
 | `sandbox.machines.<name>.cpu`, `sandbox.machines.<name>.memory_gb` | The size of the machine. Without them, the box has the provider's default size |
-| `sandbox.machines.<name>.instance_type` | The provider's type of server, for a provider that sizes by type, such as Hetzner. Druks then sends this type and not `cpu` or `memory_gb`. Set `cpu` and `memory_gb` to the size of the type, so that a rig can match it |
-| `[sandbox.pins]` | The machine of a box, one `"<box>" = "<machine>"` line each |
+| `sandbox.machines.<name>.instance_type` | The provider's type of server, for a provider that sizes by type, such as Hetzner. A machine with a type takes no `cpu` or `memory_gb` |
 
-Druks takes the machine of a box from the first rule that applies:
+`druks.toml` is the only place that gives a box its size. Druks sends the
+provider and the size of a box's machine to Drukbox. A box gets its machine
+this way:
 
-1. A pin of the box.
-2. A provider that the box's sandbox names, such as the browser's `docker`. The
-   box then runs on that provider, because its template comes from there.
-3. The machine that an admin picks. For the rig of a repository, the admin picks
-   it in **Software Factory → Projects**.
-4. For a rig, the first machine in file order that fits the rig's `size`. List
-   the cheaper machines first.
-5. The default machine.
+- A box whose sandbox names a provider, such as the browser's `docker`, runs on
+  that provider at the provider's default size, because its template comes from
+  there.
+- A rig that names a machine runs on that machine. A repository names the
+  machine of its rig in its [configuration](#repository-configuration), as
+  `rig.machine`.
+- Every other box runs on the default machine: the box of every workflow's agent
+  call, Chat's box, and a rig that names no machine.
 
-An admin picks both machines under **Settings → Instructions**. **Agent box
-machine** is the machine of every workflow's agent box. **Chat box machine** is the
-machine of Chat's box. A pick applies to the next box that Druks starts. A live chat
-box keeps its machine until Druks replaces the box. A pinned box shows its machine as
-**Managed by configuration**, and Druks refuses a change. With no machines declared,
-neither field shows, and the page lists the templates of each box in its place.
-
-**Software Factory → Projects** shows the rig of each repository: its setup
-script, its size, and its machine. Only an admin changes the machine. Another
-person sees it and cannot change it. **Automatic** leaves the machine to the next
-rules. A choice applies to the next rig that Druks creates. A pinned rig shows its
-machine as **Managed by configuration**, and Druks refuses a change. With no
-machines declared, the page shows no machine.
-
-When `druks.toml` no longer declares a picked machine, the next rule applies.
-Druks keeps the pick. It applies again if the machine comes back.
-
-The box of an agent and the box of Chat take no size, so they skip the fourth
-rule. Druks does not start when a pin names a box that the installation does
-not have, or a machine that `[sandbox.machines]` does not declare. The error
-lists the boxes. A pin of the rig of an app that the installation does not have
-is the one exception: Druks logs a warning and ignores it. When no machine fits the `size` of a rig, the rig tool refuses
-the agent's request for the rig with an error that names the size and the
-machines. The agent call goes on without the rig, and `druks doctor` names the
-repository. Drukbox refuses a size that the provider cannot honor, such as `cpu` on Hetzner,
-when it creates the first box.
+Druks does not start when `sandbox.machine` names a machine that
+`[sandbox.machines]` does not declare. When a rig names such a machine, also with
+no machines declared, the rig tool refuses the agent's request for the rig with
+an error that lists the machines. The agent call goes on without the rig, and
+`druks doctor` names the repository. Drukbox refuses a size that the provider
+cannot honor when it creates the first box.
 
 A template boots only on the provider that built it. Machines on one provider
 share its template. `druks sandboxes build` builds each declared sandbox on the
@@ -1545,31 +1507,21 @@ that provider. `--provider <name>`, which you can repeat, builds on the named
 providers instead. A sandbox that names its provider builds only when
 `--provider` names that provider. `sandbox.image` is the base image on the provider of the
 default machine. On another provider, a template builds on that provider's
-default image. Drukbox's default docker image is the Druks sandbox image. A box whose provider has no template yet, for example a box on a
+default image. Drukbox's default docker image is the Druks sandbox image. A box whose provider has no template yet, for example a rig on a
 machine of another provider, builds the template when it first starts.
 Drukbox refuses a build on a provider that builds no templates. The run or the
-build then fails with Drukbox's answer, which names the provider, so an agent's
-box and Chat's box need a provider that builds templates.
+build then fails with Drukbox's answer, which names the provider, so the default
+machine needs a provider that builds templates.
 A run shows the phase `sandbox_building` while the build runs. Chat shows no
 phase, and its first answer waits for the build. On a provider that builds on a
 server of its own, a build takes minutes. To build before the
 first box starts, run `druks sandboxes build --provider <name>` after you add a
 provider.
 
-Settings → Instructions shows, below each box machine, the template of each
-sandbox that runs on that box, on the provider of the box's machine. The agent
-box lists the template of the agent toolchain alone, `druks.workflows:toolchain`,
-and the template of each workflow that declares its own sandbox. Chat's box
-lists Chat's template. Each template is available, building, failed with the
-build error, or not built yet. An admin starts a build of a failed or missing
-template there with **Build template**. Drukbox builds a failed template again.
-The page shows the state until the build ends. A build runs on the saved
-machine, so save a new pick of the machine before you build.
-
-With no machines declared, Druks sends no provider, and Drukbox uses its default
-provider. A rig then gets its own `size`. Druks then cannot tell which provider
-built a template. When two providers hold a template of one script, Druks asks
-Drukbox for the template of its default provider.
+With no machines declared, Druks sends no provider and no size, and Drukbox uses
+its default provider and size. Druks then cannot tell which provider built a
+template. When two providers hold a template of one script, Druks asks Drukbox
+for the template of its default provider.
 
 ## Browser
 

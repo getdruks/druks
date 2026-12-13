@@ -1,12 +1,11 @@
-import { Button, EmptyState, Page, PageHeader, Select, TextInput } from '@druks/ui'
+import { Button, EmptyState, Page, PageHeader, TextInput } from '@druks/ui'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronDown, MoreVertical, Pencil, Plus, RotateCw, Trash2, X } from 'lucide-react'
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 
-import { identityApi } from '../../../api/client'
 import { projectsApi } from './api'
 import { repoProfiling, useRepoRuns } from './profiling'
-import type { Project, ProjectRepo, ProjectsResponse, RepoProfile } from './types'
+import type { Project, ProjectRepo } from './types'
 import './projects.css'
 
 export function ProjectsPage() {
@@ -18,8 +17,6 @@ export function ProjectsPage() {
     // Completed profiler runs change the stored profile as well as the repo board.
     refetchInterval: anyProfiling ? 3_000 : 30_000,
   })
-  const identity = useQuery({ queryKey: ['identity'], queryFn: identityApi.me })
-  const isAdmin = identity.data?.account.role === 'admin'
   const [creating, setCreating] = useState(false)
 
   if (isLoading) {
@@ -57,7 +54,7 @@ export function ProjectsPage() {
       </div>}
       {data.projects.length ? (
         <div className="pj-list">
-          {data.projects.map((project) => <ProjectSection key={project.id} project={project} machines={data.machines} rigPin={data.rigPin} isAdmin={isAdmin} />)}
+          {data.projects.map((project) => <ProjectSection key={project.id} project={project} />)}
         </div>
       ) : (
         <EmptyState
@@ -155,7 +152,7 @@ function ProjectNameDialog({ project, onClose }: { project?: Project; onClose: (
   )
 }
 
-function ProjectSection({ project, machines, rigPin, isAdmin }: { project: Project; machines: ProjectsResponse['machines']; rigPin: string; isAdmin: boolean }) {
+function ProjectSection({ project }: { project: Project }) {
   const queryClient = useQueryClient()
   const actions = useRef<HTMLDetailsElement>(null)
   const [collapsed, setCollapsed] = useState(false)
@@ -224,7 +221,7 @@ function ProjectSection({ project, machines, rigPin, isAdmin }: { project: Proje
       <div id={reposId} hidden={collapsed}>
         {project.repos.length ? (
           <div className="pj-repos">
-            {project.repos.map((repo) => <RepoRow key={repo.id} projectId={project.id} repo={repo} machines={machines} rigPin={rigPin} isAdmin={isAdmin} />)}
+            {project.repos.map((repo) => <RepoRow key={repo.id} projectId={project.id} repo={repo} />)}
           </div>
         ) : (
           <div className="pj-empty-project">
@@ -243,7 +240,7 @@ function ProjectSection({ project, machines, rigPin, isAdmin }: { project: Proje
   )
 }
 
-function RepoRow({ projectId, repo, machines, rigPin, isAdmin }: { projectId: number; repo: ProjectRepo; machines: ProjectsResponse['machines']; rigPin: string; isAdmin: boolean }) {
+function RepoRow({ projectId, repo }: { projectId: number; repo: ProjectRepo }) {
   const queryClient = useQueryClient()
   const runs = useRepoRuns()
   const [open, setOpen] = useState(false)
@@ -274,10 +271,6 @@ function RepoRow({ projectId, repo, machines, rigPin, isAdmin }: { projectId: nu
       setEditing(false)
     },
   })
-  const chooseMachine = useMutation({
-    mutationFn: (rigMachine: string) => projectsApi.updateRepo(projectId, repo.id, { rigMachine }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['projects'] }),
-  })
 
   // The repo board has not seen the run yet in the moment after the request.
   const profileState = profile.isPending ? 'running' : profiling.state
@@ -301,10 +294,6 @@ function RepoRow({ projectId, repo, machines, rigPin, isAdmin }: { projectId: nu
   ].map((entry) => entry.command))]
   const skills = repo.profile.recommended_skills ?? []
   const summary = repo.profile.stack_summary ?? ''
-  const rig = repo.profile.rig
-  // Druks keeps a choice that configuration no longer declares, and runs the rig as Automatic does.
-  const isChoiceDeclared = machines.some((machine) => machine.value === repo.rigMachine)
-  const resolvedMachine = repo.resolvedRigMachine || 'no machine fits'
   const isLongSummary = summary.length > 280
 
   return (
@@ -394,38 +383,6 @@ function RepoRow({ projectId, repo, machines, rigPin, isAdmin }: { projectId: nu
               </div>
             )}
             {skills.length > 0 && <div className="pj-profile-line"><h3>Skills</h3><p className="mono">{skills.join(' · ')}</p></div>}
-            {rig && (
-              <div className="pj-profile-line">
-                <h3>Rig</h3>
-                <div className="pj-rig">
-                  <p className="mono">{rig.setup} · {describeSize(rig)}</p>
-                  {machines.length > 0 && (rigPin ? (
-                    <p className="mono">{rigPin} · Managed by configuration</p>
-                  ) : (
-                    <>
-                      <label className="pj-field">
-                        Machine
-                        <Select
-                          value={repo.rigMachine}
-                          disabled={!isAdmin || chooseMachine.isPending}
-                          onChange={(event) => chooseMachine.mutate(event.target.value)}
-                        >
-                          <option value="">{isChoiceDeclared ? 'Automatic' : `Automatic: ${resolvedMachine}`}</option>
-                          {repo.rigMachine && !isChoiceDeclared && (
-                            <option value={repo.rigMachine}>{repo.rigMachine} (not available): {resolvedMachine}</option>
-                          )}
-                          {machines.map((machine) => (
-                            <option key={machine.value} value={machine.value}>{machine.label}</option>
-                          ))}
-                        </Select>
-                      </label>
-                      {!isAdmin && <p className="mono">Only an admin changes the machine.</p>}
-                    </>
-                  ))}
-                  {chooseMachine.error && <p className="pj-error" role="alert">{String(chooseMachine.error)}</p>}
-                </div>
-              </div>
-            )}
           </div>
         </div>
       </div>
@@ -433,10 +390,6 @@ function RepoRow({ projectId, repo, machines, rigPin, isAdmin }: { projectId: nu
       {remove.error && <p className="pj-error" role="alert">{String(remove.error)}</p>}
     </div>
   )
-}
-
-function describeSize(rig: NonNullable<RepoProfile['rig']>) {
-  return rig.cpu ? `${rig.cpu} cpu, ${rig.memory_gb} GB` : 'default size'
 }
 
 function AddRepoDialog({ project, onClose }: { project: Project; onClose: () => void }) {

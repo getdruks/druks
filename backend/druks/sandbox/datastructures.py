@@ -38,21 +38,16 @@ class Sandbox:
     # Path of the setup script beside the module of the class that declares the
     # sandbox, by convention under ``sandboxes/``.
     setup: str
-    # A provider that the box runs on, such as the browser's docker, unless a pin of the box
-    # names its machine. None runs the box on its machine.
+    # A provider that the box runs on at the provider's default size, such as the browser's
+    # docker. None runs the box on its machine.
     provider: str | None = None
     # The setup script itself, for a script that is not a file beside a module, such as one
     # that a repository holds. ``setup`` then names where the script came from.
     script: str = ""
-    # The size of a rig, the second box that a workspace's ``get_rig`` returns. The rig runs
-    # on the first machine that fits it, or at this size when the installation declares no
-    # machines. None runs it on the default machine. A workflow's own sandbox takes no size,
-    # because the box of an agent has the same size for every workflow.
-    cpu: int | None = None
-    memory_gb: int | None = None
-    # The name of the machine that the operator chose for a rig. It wins over the size, and a
-    # pin on the rig's box wins over it. A name that no machine has does not count. A
-    # workflow's own sandbox takes no machine, for the same reason that it takes no size.
+    # The name of the machine of a rig, the second box that a workspace's ``get_rig``
+    # returns, in druks.toml's [sandbox.machines]. Empty runs the box on the default machine.
+    # A workflow's own sandbox names none, because the box of an agent runs on the same
+    # machine for every workflow.
     machine: str = ""
     # Whether the agent toolchain runs before the setup. None lets Druks decide: a
     # workflow's box and chat's box get it, and a rig runs only its own setup.
@@ -100,42 +95,29 @@ class Sandbox:
         return hashlib.sha256(self.read_setup_script()).hexdigest()
 
     def get_base_image(self, provider: str) -> str:
-        # The installation image belongs to the default machine's provider. A template on
-        # another provider, or on the provider that its sandbox names, builds on that
-        # provider's default image. A pin can move the box of such a sandbox to the default
-        # machine, where it builds on the installation image as every other box does.
+        # The installation image belongs to the default machine's provider. A sandbox that
+        # names its provider, or a template on another provider, builds on that provider's
+        # default image.
         sandbox = get_settings().sandbox
-        if provider == self.provider or provider != sandbox.default_machine.provider:
+        if self.provider or provider != sandbox.default_machine.provider:
             return ""
         return sandbox.image
 
-    def get_machine(self, box: str, *, choice: str = "") -> Machine:
-        """The machine of the box that runs this sandbox, such as ``agent`` or ``<app>.rig``.
-        ``choice`` is the operator's pick for the box. The sandbox's own ``machine`` wins
-        over it. Raises ``NoMachineFitsError`` when no machine fits the sandbox's size."""
-        return get_settings().sandbox.get_machine(
-            box,
-            provider=self.provider,
-            cpu=self.cpu,
-            memory_gb=self.memory_gb,
-            choice=self.machine or choice,
-        )
+    def get_machine(self) -> Machine:
+        """The machine of the box that runs this sandbox. Raises ``UnknownMachineError``
+        when druks.toml declares no machine of the sandbox's ``machine``."""
+        return get_settings().sandbox.get_machine(provider=self.provider, machine=self.machine)
 
-    async def build(
-        self, *, label: str, box: str, choice: str = "", until_built: bool = True
-    ) -> "SandboxTemplate":
-        """The template of this sandbox on the provider of the box's machine, such as
-        ``<app>.rig``. The same script builds once on each provider, because Drukbox keys a
-        template by its script and its provider. With ``until_built``, a build that fails
-        raises ``TemplateUnavailable``. Without it, the template comes back as the build
-        starts. Raises ``NoMachineFitsError`` when no machine fits the sandbox's size."""
+    async def build(self, *, label: str) -> "SandboxTemplate":
+        """The available template of this sandbox on the provider of its machine. The same
+        script builds once on each provider, because Drukbox keys a template by its script
+        and its provider. A build that fails raises ``TemplateUnavailable``. Raises
+        ``UnknownMachineError`` when druks.toml declares no machine of the sandbox's
+        ``machine``."""
         # The templates module imports this one.
         from .templates import build_template  # noqa: PLC0415
 
-        machine = self.get_machine(box, choice=choice)
-        return await build_template(
-            self, label=label, provider=machine.provider, until_built=until_built
-        )
+        return await build_template(self, label=label, provider=self.get_machine().provider)
 
 
 @dataclass(frozen=True)

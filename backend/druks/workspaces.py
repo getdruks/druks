@@ -92,7 +92,7 @@ class Workspace:
     async def get_rig(cls, subject) -> Sandbox | None:
         # The rig of the subject: a second, bigger box that an agent of an instruction
         # with ``allow_rig=True`` can ask for, to run heavy commands on. Its setup script
-        # installs what the commands need. Its cpu and memory_gb give its size. Base: none.
+        # installs what the commands need. Its machine gives its size. Base: none.
         return None
 
     @classmethod

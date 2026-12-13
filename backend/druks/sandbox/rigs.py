@@ -10,7 +10,7 @@ from drukbox_sdk.exceptions import SandboxNotFoundError
 
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.database import session_scope
-from druks.exceptions import NoMachineFitsError
+from druks.exceptions import UnknownMachineError
 from druks.locks import lock
 from druks.mcp.constants import RIG_SERVER_NAME
 from druks.mcp.helpers import get_bearer_token_env_var
@@ -34,16 +34,12 @@ class AgentRig:
 
     key_prefix: str
     run_id: str
-    cpu: int | None
-    memory_gb: int | None
     env: dict[str, str]
     lease_seconds: int
     # The provider that the rig's sandbox names, for its box and its template. None: the
     # rig's machine picks the box's provider.
     provider: str | None = None
-    # The name of the rig's box, which picks its machine.
-    box: str = ""
-    # The operator's choice of machine for the rig.
+    # The machine that the rig's sandbox names. Empty is the default machine.
     machine: str = ""
     # The image of the rig and the box of the call that can use the rig.
     template: str = ""
@@ -55,7 +51,6 @@ class AgentRig:
         cls,
         sandbox: Sandbox,
         *,
-        box: str,
         account_id: str | None,
         run_id: str,
         is_allowed: bool,
@@ -83,18 +78,15 @@ class AgentRig:
         rig = cls(
             key_prefix,
             run_id=run_id,
-            cpu=sandbox.cpu,
-            memory_gb=sandbox.memory_gb,
             env=sandbox.env,
             lease_seconds=lease_seconds,
             provider=sandbox.provider,
-            box=box,
             machine=sandbox.machine,
         )
         if is_allowed:
-            # The rig tool tells the agent when no machine fits the rig.
-            with suppress(NoMachineFitsError):
-                rig.template = (await sandbox.build(label=sandbox.setup, box=box)).id
+            # The rig tool tells the agent when druks.toml lacks the rig's machine.
+            with suppress(UnknownMachineError):
+                rig.template = (await sandbox.build(label=sandbox.setup)).id
             # A warm box that an earlier call bound can still reach the run's rig without the
             # tool. The rig thus lives on for this call.
             await rig._renew()
@@ -127,7 +119,7 @@ class AgentRig:
     async def provision(self) -> None:
         """Make the run's rig or find the one that it has. Then bind the call's box to it.
         A lock takes one request of a run at a time, so that a run never gets two rigs.
-        Raises ``NoMachineFitsError`` when no machine fits the rig."""
+        Raises ``UnknownMachineError`` when druks.toml lacks the rig's machine."""
         redis = get_client()
         async with lock(f"lock:{self.run_key}"):
             if not (rig_id := await self._renew()):
@@ -135,11 +127,7 @@ class AgentRig:
                 # same rig. The tool must answer in the time limit of the agent's CLI. Thus, it
                 # waits for no free machine.
                 machine = get_settings().sandbox.get_machine(
-                    self.box,
-                    provider=self.provider,
-                    cpu=self.cpu,
-                    memory_gb=self.memory_gb,
-                    choice=self.machine,
+                    provider=self.provider, machine=self.machine
                 )
                 host = await sandbox_client.provision(
                     machine=machine,

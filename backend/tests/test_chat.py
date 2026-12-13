@@ -86,6 +86,7 @@ from druks.notifications.models import Notification
 from druks.prompts import render_prompt
 from druks.redis import get_client
 from druks.registry import channel_registry, service_registry
+from druks.sandbox import datastructures
 from druks.sandbox.exceptions import IdentityDenied
 from druks.sandbox.host import Host
 from druks.sandbox.models import SandboxIdentity, SecretRef
@@ -343,20 +344,9 @@ async def test_chat_identity_authenticates_until_lease_expiry_and_is_not_an_orph
     )
 
 
-@pytest.mark.parametrize(
-    ("choice", "pins", "machine"),
-    [
-        ("big", {}, "big"),
-        ("big", {"chat": "standard"}, "standard"),
-        ("removed", {}, "standard"),
-    ],
-    ids=["choice", "pin_wins", "removed_choice"],
-)
-async def test_the_chat_box_runs_on_its_machine(
-    druks_db, conversation, monkeypatch, tmp_path, choice, pins, machine
+async def test_the_chat_box_runs_on_the_default_machine(
+    druks_db, conversation, monkeypatch, tmp_path
 ):
-    installation = await InstallationSettings.get_or_create(druks_db)
-    await installation.update(chat_machine=choice)
     settings = make_settings(
         tmp_path,
         urls={"webhook_host": "hooks.example.com"},
@@ -365,11 +355,11 @@ async def test_the_chat_box_runs_on_its_machine(
                 "standard": {"provider": "exe"},
                 "big": {"provider": "docker", "cpu": 8, "memory_gb": 16},
             },
-            "machine": "standard",
-            "pins": pins,
+            "machine": "big",
         },
     )
     monkeypatch.setattr(service, "get_settings", lambda: settings)
+    monkeypatch.setattr(datastructures, "get_settings", lambda: settings)
     provision = AsyncMock(return_value=SimpleNamespace(id="sandbox-1", aclose=AsyncMock()))
     sandboxes = []
 
@@ -392,7 +382,7 @@ async def test_the_chat_box_runs_on_its_machine(
         secret_refs=[],
     )
 
-    box_machine = settings.sandbox.machines[machine]
+    box_machine = settings.sandbox.machines["big"]
     assert provision.await_args.kwargs["machine"] == box_machine
     assert sandboxes == [(Bridge.sandbox, box_machine.provider)]
 

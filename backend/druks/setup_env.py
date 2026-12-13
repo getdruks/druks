@@ -104,7 +104,6 @@ _KNOWN_TOML_KEYS = {
     "sandbox": (
         "machine",
         "machines",
-        "pins",
         "service_url",
         "image",
         "registry_host",
@@ -360,10 +359,10 @@ def _canonical_config(raw: dict[str, Any]) -> dict[str, Any]:
                 # --set writes a string; drukbox reads a number.
                 table[key] = {name: int(count) for name, count in limits.items()}
                 continue
-            if (table_name, key) in (("sandbox", "machines"), ("sandbox", "pins")):
-                # Druks validates their entries when it starts.
+            if (table_name, key) == ("sandbox", "machines"):
+                # Druks validates its entries when it starts.
                 if not isinstance(table.setdefault(key, {}), dict):
-                    raise ValueError(f"druks.toml: [sandbox.{key}] must be a table")
+                    raise ValueError("druks.toml: [sandbox.machines] must be a table")
                 continue
             value = table.setdefault(key, "")
             if table_name == "sandbox" and key == "timeout":

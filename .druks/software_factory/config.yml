@@ -13,6 +13,4 @@ verification:
 rig:
   setup: .druks/software_factory/setup.sh
   start: .druks/software_factory/start.sh
-  size:
-    cpu: 8
-    memory_gb: 16
+  machine: big

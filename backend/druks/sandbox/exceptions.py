@@ -78,7 +78,7 @@ class RigUnavailableError(AgentApiError):
 
 
 class RigMachineError(AgentApiError):
-    """No machine of the installation fits the size of the rig."""
+    """The rig names a machine that druks.toml does not declare."""
 
     status_code = 409
     code = "RIG_NO_MACHINE"

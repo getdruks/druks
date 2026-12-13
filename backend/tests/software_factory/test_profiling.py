@@ -3,10 +3,10 @@ from types import SimpleNamespace
 import pytest
 from conftest import connect_service
 from druks.apps.exceptions import AppConfigError
-from druks.contrib.software_factory import models, workflows
+from druks.contrib.software_factory import workflows
 from druks.contrib.software_factory.app import SoftwareFactory, check_rig_machines
 from druks.contrib.software_factory.models import Project, ProjectRepo
-from druks.contrib.software_factory.policy import RepoPolicy, Rig, Size, VerificationProfile
+from druks.contrib.software_factory.policy import RepoPolicy, Rig, VerificationProfile
 from druks.contrib.software_factory.workflows import BuildWorkspace, Profile
 from druks.db import db_session
 from druks.durable.engine import configure_engine
@@ -246,11 +246,10 @@ class TestRefreshOnly:
 @pytest.mark.parametrize("has_setup_script", [True, False])
 async def test_a_profile_builds_the_image_of_the_rig(druks_db, monkeypatch, has_setup_script):
     """The profile builds the image from the setup script of the default branch, for the
-    machine that the operator chose. It keeps the rig that the build agent can ask for. A
-    setup script that the default branch lacks fails the profile before any build. The
-    agent runs the start script from its own work."""
+    machine that the rig names. It keeps the rig that the build agent can ask for. A setup
+    script that the default branch lacks fails the profile before any build. The agent runs
+    the start script from its own work."""
     repo = await _seed_repo()
-    repo.rig_machine = "hetzner-big"
     baseline = _profiled()["baseline"]
     await repo.set_profile(baseline=baseline, effective=baseline)
     folder = ".druks/software_factory"
@@ -258,7 +257,7 @@ async def test_a_profile_builds_the_image_of_the_rig(druks_db, monkeypatch, has_
         setup=f"{folder}/setup.sh",
         start=f"{folder}/start.sh",
         env={"DATABASE_URL": "postgres://localhost/test"},
-        size=Size(cpu=8, memory_gb=16),
+        machine="big",
     )
     scripts = {rig.setup: "apt-get install -y redis"} if has_setup_script else {}
     built = []
@@ -269,8 +268,8 @@ async def test_a_profile_builds_the_image_of_the_rig(druks_db, monkeypatch, has_
     async def _fetch_file(*, repo: str, path: str):
         return scripts.get(path)
 
-    async def _build(sandbox, *, label: str, box: str):
-        built.append((sandbox.script, sandbox.machine, label, box))
+    async def _build(sandbox, *, label: str):
+        built.append((sandbox.script, sandbox.machine, label))
         return SimpleNamespace(id="template-1")
 
     monkeypatch.setattr(RepoPolicy, "resolve", staticmethod(_policy))
@@ -280,20 +279,9 @@ async def test_a_profile_builds_the_image_of_the_rig(druks_db, monkeypatch, has_
     if has_setup_script:
         await Profile().run(repo_id=repo.id, refresh_only=True)
         await db_session().refresh(repo)
-        assert built == [
-            (
-                "apt-get install -y redis",
-                "hetzner-big",
-                f"acme/widget:{folder}/setup.sh",
-                "software_factory.rig",
-            )
-        ]
+        assert built == [("apt-get install -y redis", "big", f"acme/widget:{folder}/setup.sh")]
         assert await BuildWorkspace.get_rig(SimpleNamespace(repo=repo.full_name)) == Sandbox(
-            setup=f"{folder}/setup.sh",
-            script="apt-get install -y redis",
-            cpu=8,
-            memory_gb=16,
-            machine="hetzner-big",
+            setup=f"{folder}/setup.sh", script="apt-get install -y redis", machine="big"
         )
     else:
         with pytest.raises(AppConfigError, match="setup.sh"):
@@ -301,7 +289,7 @@ async def test_a_profile_builds_the_image_of_the_rig(druks_db, monkeypatch, has_
         assert not built
 
 
-async def test_a_rig_that_no_machine_fits_does_not_fail_the_profile(
+async def test_a_rig_whose_machine_druks_toml_lacks_does_not_fail_the_profile(
     druks_db, monkeypatch, tmp_path
 ):
     repo = await _seed_repo()
@@ -312,9 +300,7 @@ async def test_a_rig_that_no_machine_fits_does_not_fail_the_profile(
     )
 
     async def _policy(repo):
-        return RepoPolicy(
-            rig=Rig(setup=".druks/software_factory/setup.sh", size=Size(cpu=8, memory_gb=16))
-        )
+        return RepoPolicy(rig=Rig(setup=".druks/software_factory/setup.sh", machine="big"))
 
     async def _fetch_file(*, repo: str, path: str):
         return "apt-get install -y redis"
@@ -326,24 +312,18 @@ async def test_a_rig_that_no_machine_fits_does_not_fail_the_profile(
     await Profile().run(repo_id=repo.id, refresh_only=True)
 
     await db_session().refresh(repo)
-    assert repo.effective_profile["rig"]["cpu"] == 8
+    assert repo.effective_profile["rig"]["machine"] == "big"
 
 
-async def test_the_doctor_names_each_repo_whose_rig_no_machine_fits(
+async def test_the_doctor_names_each_repo_whose_rig_names_a_machine_druks_toml_lacks(
     druks_db, monkeypatch, tmp_path
 ):
     project = await Project.create(name="Acme")
-    for name, cpu, memory_gb, rig_machine in (
-        ("acme/small", 4, 8, ""),
-        ("acme/large", 32, 64, ""),
-        # The operator's choice runs the rig, whatever its size.
-        ("acme/chosen", 32, 64, "big"),
-    ):
-        repo = await ProjectRepo.create(
-            project_id=project.id, full_name=name, rig_machine=rig_machine
+    for name, machine in (("acme/default", ""), ("acme/big", "big"), ("acme/huge", "huge")):
+        repo = await ProjectRepo.create(project_id=project.id, full_name=name)
+        await repo.set_profile(
+            baseline={}, effective={"rig": {"setup": "setup.sh", "machine": machine}}
         )
-        rig = {"setup": "setup.sh", "cpu": cpu, "memory_gb": memory_gb}
-        await repo.set_profile(baseline={}, effective={"rig": rig})
     settings = make_settings(
         tmp_path,
         sandbox={
@@ -354,13 +334,12 @@ async def test_the_doctor_names_each_repo_whose_rig_no_machine_fits(
             "machine": "standard",
         },
     )
-    monkeypatch.setattr(models, "get_settings", lambda: settings)
+    monkeypatch.setattr(datastructures, "get_settings", lambda: settings)
 
     result = await check_rig_machines()
 
     assert not result.ok
     assert result.detail == (
-        "acme/large: No machine fits the box software_factory.rig at 32 cpu and 64 GB. The "
-        "machines are: standard (exe, no size), big (exe, 8 cpu, 16 GB). Ask for a smaller "
-        "size, or add a machine that fits."
+        "acme/huge: druks.toml declares no machine 'huge'. The machines are: standard, big. "
+        "Declare it in [sandbox.machines], or name one of them."
     )

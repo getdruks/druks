@@ -550,10 +550,9 @@ def test_the_provider_of_an_older_druks_toml_moves_to_env(tmp_path, monkeypatch)
     assert values["DEFAULT_HOST_PROVIDER"] == "exe"
     monkeypatch.setenv("DRUKS_CONFIG", str(toml_path))
     monkeypatch.setenv("DRUKS_SECRETS_KEY", values["DRUKS_SECRETS_KEY"])
-    # A self-hosted install declares no machines: a rig gets its own size.
-    assert Settings().sandbox.get_machine("software_factory.rig", cpu=4, memory_gb=8) == Machine(
-        provider="", cpu=4, memory_gb=8
-    )
+    # A self-hosted install declares no machines: every box gets Drukbox's default provider
+    # and size.
+    assert Settings().sandbox.get_machine() == Machine(provider="")
 
 
 def test_a_written_druks_toml_takes_the_provider_until_env_names_one(tmp_path):

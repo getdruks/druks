@@ -18,16 +18,11 @@ from druks.secrets.models import VaultSecret
 from druks.settings import Machine
 from druks.testing import configure_app_for_test, make_settings
 
-SANDBOX = Sandbox(setup="setup.sh", script="apt-get install -y redis", cpu=4, memory_gb=8)
+SANDBOX = Sandbox(setup="setup.sh", script="apt-get install -y redis")
 MACHINES = {
     "standard": {"provider": "exe"},
     "big": {"provider": "exe", "cpu": 8, "memory_gb": 16},
-    "hetzner-big": {
-        "provider": "hetzner",
-        "instance_type": "cx53",
-        "cpu": 16,
-        "memory_gb": 32,
-    },
+    "hetzner-big": {"provider": "hetzner", "instance_type": "cx53"},
 }
 
 
@@ -50,7 +45,7 @@ def drukbox(druks_db, tmp_path, monkeypatch):
     monkeypatch.setattr("druks.mcp.inbound.get_settings", lambda: settings)
     calls = SimpleNamespace(built=[], provisioned=[], bound=[], released=[], renewed=[], gone=set())
 
-    async def build_template(sandbox, *, label, provider, until_built=True):
+    async def build_template(sandbox, *, label, provider):
         calls.built.append(provider)
         return SimpleNamespace(id="template-1")
 
@@ -102,7 +97,6 @@ async def wire(tmp_path, druks_db):
 def lend(account, *, is_allowed=True, sandbox=SANDBOX):
     return AgentRig.lend(
         sandbox,
-        box="software_factory.rig",
         account_id=account.id,
         run_id="run-1",
         is_allowed=is_allowed,
@@ -153,65 +147,30 @@ async def test_the_tool_makes_one_rig_for_the_run_and_binds_the_call_s_box(
     assert (first.status_code, again.status_code) == (200, 200)
     assert first.json()["host"] == "rig"
     [made] = drukbox.provisioned
-    # With no machines, Drukbox gets the rig's own size on its default provider.
-    assert (made["template"], made["machine"]) == (
-        "template-1",
-        Machine(provider="", cpu=4, memory_gb=8),
-    )
+    # With no machines, Drukbox gets no provider and no size, and decides.
+    assert (made["template"], made["machine"]) == ("template-1", Machine(provider=""))
     # The tool answers in the time limit of the agent's CLI. It waits for no free machine.
     assert (made["idempotency_key"], made["wait_seconds"]) == ("run-1:rig", 0)
     assert drukbox.bound == [("box-1", "rig-1"), ("box-1", "rig-1")]
 
 
 @pytest.mark.parametrize(
-    ("sandbox", "pins", "machine"),
+    ("sandbox", "machine"),
     [
-        (SANDBOX, {}, Machine(provider="exe", cpu=8, memory_gb=16)),
-        (
-            SANDBOX,
-            {"software_factory.rig": "hetzner-big"},
-            Machine(provider="hetzner", instance_type="cx53", cpu=16, memory_gb=32),
-        ),
-        (replace(SANDBOX, provider="docker"), {}, Machine(provider="docker", cpu=4, memory_gb=8)),
-        (
-            replace(SANDBOX, provider="docker"),
-            {"software_factory.rig": "hetzner-big"},
-            Machine(provider="hetzner", instance_type="cx53", cpu=16, memory_gb=32),
-        ),
+        (SANDBOX, Machine(provider="exe")),
+        (replace(SANDBOX, machine="big"), Machine(provider="exe", cpu=8, memory_gb=16)),
         (
             replace(SANDBOX, machine="hetzner-big"),
-            {},
-            Machine(provider="hetzner", instance_type="cx53", cpu=16, memory_gb=32),
+            Machine(provider="hetzner", instance_type="cx53"),
         ),
-        (
-            replace(SANDBOX, cpu=32, memory_gb=64, machine="hetzner-big"),
-            {},
-            Machine(provider="hetzner", instance_type="cx53", cpu=16, memory_gb=32),
-        ),
-        (
-            replace(SANDBOX, machine="standard"),
-            {"software_factory.rig": "hetzner-big"},
-            Machine(provider="hetzner", instance_type="cx53", cpu=16, memory_gb=32),
-        ),
-        (replace(SANDBOX, machine="gone"), {}, Machine(provider="exe", cpu=8, memory_gb=16)),
+        (replace(SANDBOX, provider="docker"), Machine(provider="docker")),
     ],
-    ids=[
-        "first_that_fits",
-        "pinned",
-        "sandbox_provider_wins",
-        "pin_wins_over_the_sandbox_provider",
-        "choice_wins_over_the_first_that_fits",
-        "choice_answers_when_no_machine_fits",
-        "pin_wins_over_the_choice",
-        "unknown_choice_falls_through",
-    ],
+    ids=["default", "named", "named_by_type", "sandbox_provider"],
 )
 async def test_the_rig_runs_on_its_machine(
-    druks_db, drukbox, account, wire, tmp_path, monkeypatch, sandbox, pins, machine
+    druks_db, drukbox, account, wire, tmp_path, monkeypatch, sandbox, machine
 ):
-    settings = make_settings(
-        tmp_path, sandbox={"machines": MACHINES, "machine": "standard", "pins": pins}
-    )
+    settings = make_settings(tmp_path, sandbox={"machines": MACHINES, "machine": "standard"})
     monkeypatch.setattr(rigs, "get_settings", lambda: settings)
     monkeypatch.setattr(datastructures, "get_settings", lambda: settings)
     async with lend(account, sandbox=sandbox) as (_, secret, rig):
@@ -224,18 +183,23 @@ async def test_the_rig_runs_on_its_machine(
     assert drukbox.built == [machine.provider]
 
 
-async def test_a_rig_that_no_machine_fits_fails_only_the_rig_tool(
-    druks_db, drukbox, account, wire, tmp_path, monkeypatch
+@pytest.mark.parametrize(
+    ("sandbox", "machines"),
+    [({"machines": MACHINES, "machine": "standard"}, "standard, big, hetzner-big"), ({}, "none")],
+    ids=["declared", "none_declared"],
+)
+async def test_a_rig_whose_machine_druks_toml_lacks_fails_only_the_rig_tool(
+    druks_db, drukbox, account, wire, tmp_path, monkeypatch, sandbox, machines
 ):
-    settings = make_settings(tmp_path, sandbox={"machines": MACHINES, "machine": "standard"})
+    settings = make_settings(tmp_path, sandbox=sandbox)
     monkeypatch.setattr(rigs, "get_settings", lambda: settings)
     monkeypatch.setattr(datastructures, "get_settings", lambda: settings)
-    too_big = replace(SANDBOX, cpu=32, memory_gb=64)
+    huge = replace(SANDBOX, machine="huge")
 
     # A call that cannot use the rig never asks for its machine.
-    async with lend(account, sandbox=too_big, is_allowed=False):
+    async with lend(account, sandbox=huge, is_allowed=False):
         pass
-    async with lend(account, sandbox=too_big) as (_, secret, rig):
+    async with lend(account, sandbox=huge) as (_, secret, rig):
         await rig.save("box-1")
         refused = await wire.post("/api/rig/provision", headers=await bearer_of(druks_db, secret))
 
@@ -243,9 +207,8 @@ async def test_a_rig_that_no_machine_fits_fails_only_the_rig_tool(
     assert refused.json() == {
         "code": "RIG_NO_MACHINE",
         "message": (
-            "No machine fits the box software_factory.rig at 32 cpu and 64 GB. The machines "
-            "are: standard (exe, no size), big (exe, 8 cpu, 16 GB), hetzner-big (hetzner, "
-            "cx53, 16 cpu, 32 GB). Ask for a smaller size, or add a machine that fits."
+            f"druks.toml declares no machine 'huge'. The machines are: {machines}. Declare it "
+            "in [sandbox.machines], or name one of them."
         ),
         "retryable": False,
     }
@@ -366,8 +329,6 @@ AGENT_RIG = AgentRig(
     "druks_pat_1",
     run_id="run-1",
     template="template-1",
-    cpu=8,
-    memory_gb=16,
     env={},
     lease_seconds=600,
     host_id="box-1",

@@ -174,16 +174,15 @@ def test_druks_toml_refuses_a_secret_and_a_setting_of_the_environment(
         ({"machine": "standard"}, "[sandbox] machine is 'standard', and the machines are: none"),
         (
             {
-                "machines": {"standard": {"provider": "exe"}},
-                "machine": "standard",
-                "pins": {"agent": "big"},
+                "machines": {"big": {"provider": "hetzner", "instance_type": "cx53", "cpu": 16}},
+                "machine": "big",
             },
-            "[sandbox.pins] gives the box 'agent' the machine 'big'",
+            "A machine with an instance_type takes no cpu or memory_gb",
         ),
     ],
-    ids=["no_default", "default_without_machines", "pin_to_unknown_machine"],
+    ids=["no_default", "default_without_machines", "instance_type_and_size"],
 )
-def test_sandbox_refuses_a_name_that_names_no_machine(tmp_path, sandbox, message):
+def test_sandbox_refuses_a_machine_that_it_cannot_send(tmp_path, sandbox, message):
     with pytest.raises(ValidationError, match=re.escape(message)):
         make_settings(tmp_path, sandbox=sandbox)
 

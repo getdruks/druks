@@ -156,7 +156,7 @@ from druks.tracing import record_gate_wait
 from druks.ui.blocks import Action, Block, Stack, iter_parts
 from druks.ui.fields import PageField
 from druks.usage.models import UsageScrape
-from druks.user_settings.models import InstallationSettings, SettingsOverride
+from druks.user_settings.models import SettingsOverride
 from druks.workspaces import Workspace
 
 # Authors import Workflow, Gate, step, task and the read contracts for authors from
@@ -1228,11 +1228,11 @@ class Workflow:
                 f"{cls.__name__}.sandbox is None. Every agent runs in a sandbox, and the "
                 "default one holds the agent toolchain alone. Remove sandbox = None."
             )
-        if cls.sandbox.cpu or cls.sandbox.memory_gb or cls.sandbox.machine:
+        if cls.sandbox.machine:
             raise WorkflowError(
-                f"{cls.__name__}.sandbox sets cpu, memory_gb or machine. The box of an agent "
-                "runs on the same machine for every workflow. Remove them, or give them to the "
-                "rig that the workspace's get_rig() returns."
+                f"{cls.__name__}.sandbox names the machine {cls.sandbox.machine!r}. The box of "
+                "an agent runs on the default machine for every workflow. Remove machine, or "
+                "give it to the rig that the workspace's get_rig() returns."
             )
         if sandbox := cls.__dict__.get("sandbox"):
             # None and False differ: None lets Druks decide, and False refuses the toolchain.
@@ -1508,10 +1508,7 @@ class Workflow:
                 # The box of a crashed attempt still exists. Its identity finds it again.
                 vm = sandbox_client.resume(host_id=identity.host_id)
             else:
-                installation = await InstallationSettings.get_or_create(session)
-                machine = get_settings().sandbox.get_machine(
-                    "agent", provider=self.sandbox.provider, choice=installation.agent_machine
-                )
+                machine = self.sandbox.get_machine()
                 # A template build can take minutes. The session holds no connection meanwhile.
                 await session.commit()
                 template = await get_template_id(self.sandbox, provider=machine.provider)
@@ -1616,10 +1613,7 @@ class Workflow:
                     # Drukbox binds entries at creation.
                     await self._reap_run()
                 if not self._host:
-                    installation = await InstallationSettings.get_or_create(session)
-                    machine = get_settings().sandbox.get_machine(
-                        "agent", provider=self.sandbox.provider, choice=installation.agent_machine
-                    )
+                    machine = self.sandbox.get_machine()
                     # A template build can take minutes. The session holds no connection
                     # meanwhile.
                     await session.commit()
@@ -2597,7 +2591,6 @@ class Instruction:
         if rig_sandbox:
             rig_loan = AgentRig.lend(
                 rig_sandbox,
-                box=f"{workflow.app}.rig",
                 account_id=workflow.account_id,
                 run_id=workflow_id,
                 is_allowed=self.allow_rig,

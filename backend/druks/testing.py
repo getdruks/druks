@@ -15,7 +15,6 @@ import psycopg.sql
 import pytest
 import redis.asyncio as aioredis
 from dbos import run_dbos_database_migrations
-from fastapi import Request
 from sqlalchemy import NullPool, text, update
 from sqlalchemy.engine import URL, Engine, make_url
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
@@ -272,10 +271,7 @@ async def druks_db(_druks_schema: None) -> AsyncIterator[AsyncSession]:
         await engine.dispose()
 
 
-async def _operator_account(request: Request, session: SessionDep):
-    # ``current_account`` says on each request whether a key made it. The stand-in is a
-    # signed-in person, who has none.
-    request.state.pat = None
+async def _operator_account(session: SessionDep):
     account = await Account.get_or_create(session, "op@example.com")
     current_account_id.set(account.id)
     return account

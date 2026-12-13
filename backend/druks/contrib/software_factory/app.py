@@ -20,7 +20,8 @@ from druks.contrib.software_factory.ticketing.github import GitHub
 from druks.contrib.software_factory.ticketing.jira import Jira
 from druks.contrib.software_factory.ticketing.linear import Linear
 from druks.doctor import CheckResult
-from druks.exceptions import NoMachineFitsError
+from druks.exceptions import UnknownMachineError
+from druks.sandbox import Sandbox
 from druks.services import OauthRefreshError, ServiceNotConnectedError
 from druks.services.github import Github
 from druks.services.jira import Jira as JiraService
@@ -59,17 +60,19 @@ async def check_tracker_identity() -> CheckResult:
 
 
 async def check_rig_machines() -> CheckResult:
-    """Whether a machine of the installation fits the rig of each repo."""
-    misfits = []
+    """Whether druks.toml declares the machine that the rig of each repo names."""
+    unknown = []
     for project_repo in await ProjectRepo.list_all():
-        if project_repo.effective_profile.get("rig"):
+        if rig := project_repo.effective_profile.get("rig"):
             try:
-                project_repo.get_rig_machine()
-            except NoMachineFitsError as error:
-                misfits.append(f"{project_repo.full_name}: {error}")
-    if misfits:
-        return CheckResult(name="rig_machines", ok=False, detail=" ".join(misfits))
-    return CheckResult(name="rig_machines", ok=True, detail="a machine fits each rig")
+                Sandbox(**rig).get_machine()
+            except UnknownMachineError as error:
+                unknown.append(f"{project_repo.full_name}: {error}")
+    if unknown:
+        return CheckResult(name="rig_machines", ok=False, detail=" ".join(unknown))
+    return CheckResult(
+        name="rig_machines", ok=True, detail="druks.toml declares the machine of each rig"
+    )
 
 
 async def list_tracker_status_choices() -> list[dict[str, str]]:

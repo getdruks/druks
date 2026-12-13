@@ -24,13 +24,6 @@ class Gates(BaseModel):
     implementation_approval: GateValue | None = None
 
 
-class Size(BaseModel):
-    model_config = {"frozen": True, "extra": "forbid"}
-
-    cpu: int = Field(ge=1)
-    memory_gb: int = Field(ge=1)
-
-
 class Rig(BaseModel):
     """The rig of a repo: the second, bigger box that the build agent runs the repo's
     heavy commands on."""
@@ -47,8 +40,9 @@ class Rig(BaseModel):
     # Druks sets these when the rig boots. They are not secrets, because Druks reads them
     # from the repo.
     env: dict[VariableName, str] = Field(default_factory=dict)
-    # The size picks the rig's machine. None runs the rig on the default machine.
-    size: Size | None = None
+    # The name of the rig's machine in the installation's [sandbox.machines]. Empty runs the
+    # rig on the default machine.
+    machine: str = ""
 
 
 class VerificationProfile(BaseModel):
