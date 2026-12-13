@@ -1,5 +1,6 @@
 import html
 import json
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -18,6 +19,7 @@ from druks.contrib.software_factory.models import Project, ProjectRepo
 from druks.contrib.software_factory.services import GithubReviewer
 from druks.contrib.software_factory.workflows import PullRequestReview
 from druks.harnesses.exceptions import HarnessRateLimitError
+from druks.harnesses.providers import AnthropicProvider
 from druks.prompts import render_prompt
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
@@ -26,6 +28,7 @@ from druks.services.github import Github
 from druks.services.github.client import GITHUB_AUTHORITY
 from druks.settings import configure_settings
 from druks.testing import configure_app_for_test, make_settings, seed_run
+from druks.usage.models import UsageScrape
 from druks.workflows import Instruction, _bind_instance, current_workflow
 from fastapi.testclient import TestClient
 
@@ -107,6 +110,17 @@ async def test_a_review_that_meets_a_usage_limit_waits_and_finishes(
         Instruction, "_run", AsyncMock(side_effect=[HarnessRateLimitError("quota"), report])
     )
     await connect_anthropic_subscription("dev@example.com")
+
+    async def poll_usage(provider, session, subscription):
+        # The scrape shows the five-hour window of the account exhausted for half an hour.
+        await UsageScrape(
+            provider="anthropic",
+            account_id=subscription.account_id,
+            five_hour_percent_left=0,
+            five_hour_resets_at=UsageScrape.utc_now() + timedelta(minutes=30),
+        ).save(session)
+
+    monkeypatch.setattr(AnthropicProvider, "poll_usage", poll_usage)
     dev = await Account.get_or_create(druks_db, "dev@example.com")
     review, _ = _bind_instance(
         PullRequestReview, PullRequest(id="acme/app#7").identity, {}, account=dev

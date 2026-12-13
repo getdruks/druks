@@ -1149,10 +1149,11 @@ async def test_body_level_invalid_output_retries_once_then_reraises(
     assert all(call.status == "failed" for call in calls)
 
 
-def _patch_quota(monkeypatch, tmp_path, current_run, failures, *, now, scrape=None):
-    """An agent whose calls fail with ``failures`` in turn (None succeeds), on a clock stopped
-    at ``now``. ``scrape`` is the latest Anthropic scrape of the run's account. By default,
-    its binding window resets an hour later."""
+def _patch_quota(monkeypatch, tmp_path, current_run, failures, *, now, scrapes=()):
+    """An agent whose calls fail with ``failures`` in turn (None succeeds), on a clock that
+    starts at ``now``. Each sleep of the run moves the clock on by its seconds. Each usage
+    scrape that Druks takes of the Anthropic subscription of the run's account holds the
+    next of ``scrapes``, the facts of a ``UsageScrape``. Return the sandbox and the clock."""
     sandbox = _patch_runtime(monkeypatch, tmp_path, {"ok": True})
     sandbox.run_agent = AsyncMock(
         side_effect=[
@@ -1166,38 +1167,52 @@ def _patch_quota(monkeypatch, tmp_path, current_run, failures, *, now, scrape=No
     clock = MagicMock()
     clock.now.return_value = now
     monkeypatch.setattr(workflows, "datetime", clock)
-    scrape = scrape or UsageScrape(
-        five_hour_resets_at=now + timedelta(hours=2),
-        weeks=[
-            {
-                "percent_left": 0,
-                "resets_at": (now + timedelta(hours=1)).isoformat(),
-                "model": "Fable",
-            },
-            {
-                "percent_left": 20,
-                "resets_at": (now + timedelta(days=1)).isoformat(),
-                "model": None,
-            },
-        ],
-    )
+    next_scrapes = iter(scrapes)
 
-    async def latest_for(cls, session, provider_id, account_id):
-        if (provider_id, account_id) == ("anthropic", current_run.account_id):
-            return scrape
+    async def poll_usage(provider, session, subscription):
+        await UsageScrape(
+            provider="anthropic",
+            account_id=subscription.account_id,
+            scraped_at=clock.now.return_value,
+            **next(next_scrapes),
+        ).save(session)
 
-    monkeypatch.setattr(workflows.UsageScrape, "latest_for", classmethod(latest_for))
-    monkeypatch.setattr(workflows.random, "uniform", MagicMock(return_value=90.0))
+    monkeypatch.setattr(AnthropicProvider, "poll_usage", poll_usage)
+
+    async def sleep(seconds, **_kwargs):
+        clock.now.return_value += timedelta(seconds=seconds)
+        return False
+
+    current_run.sleep = AsyncMock(side_effect=sleep)
+    monkeypatch.setattr(workflows.random, "uniform", MagicMock(return_value=30.0))
     current_run._reap_run = AsyncMock()
-    return sandbox
+    return sandbox, clock
 
 
-async def test_body_level_quota_waits_for_the_reset_once(
+def _exhausted(resets_at: datetime) -> dict:
+    """A scrape in which the five-hour window of the account is exhausted until ``resets_at``."""
+    return {"five_hour_percent_left": 0, "five_hour_resets_at": resets_at}
+
+
+async def test_a_refused_call_waits_for_the_reset_that_a_new_scrape_gives(
     druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps
 ):
     now = datetime(2026, 8, 1, 10, tzinfo=UTC)
-    failures = [HarnessRateLimitError(f"quota {attempt}") for attempt in range(2)]
-    _patch_quota(monkeypatch, tmp_path, current_run, failures, now=now)
+    # The saved scrape is five minutes old. It shows no exhausted window.
+    await UsageScrape(
+        provider="anthropic",
+        account_id=current_run.account_id,
+        scraped_at=now - timedelta(minutes=5),
+        five_hour_percent_left=16,
+    ).save(druks_db)
+    _patch_quota(
+        monkeypatch,
+        tmp_path,
+        current_run,
+        [HarnessRateLimitError("quota"), None],
+        now=now,
+        scrapes=[_exhausted(now + timedelta(minutes=20))],
+    )
     set_run_phase = AsyncMock()
     monkeypatch.setattr(workflows, "set_run_phase", set_run_phase)
     posts = []
@@ -1207,7 +1222,279 @@ async def test_body_level_quota_waits_for_the_reset_once(
 
     monkeypatch.setattr(workflows, "_post_to_chat", post_to_chat)
     current_run.conversation_id = "conversation-1"
-    current_run.sleep = AsyncMock(return_value=False)
+    checkpoints, _sleep = _inline_agent_steps
+
+    assert await DUMMY_INSTRUCTION() == DummyOutput(ok=True)
+
+    # The run tells the minute after the reset, and sleeps the jitter longer.
+    current_run.sleep.assert_awaited_once_with(
+        21 * 60 + 30.0, label="waiting_for_quota", until="agents.quota"
+    )
+    [wait, resume] = posts
+    assert (wait[:2], wait[2].func, wait[2].keywords) == (
+        ("wf-9", "chat.report_quota_wait"),
+        report_quota_wait,
+        {"resumes_at": now + timedelta(minutes=21)},
+    )
+    assert resume == ("wf-9", "chat.report_quota_resume", report_quota_resume)
+    set_run_phase.assert_any_await(
+        "waiting_for_quota",
+        ends_at=now + timedelta(minutes=21),
+    )
+    assert [options["name"] for options in checkpoints] == [
+        f"test.agent.{DUMMY_INSTRUCTION.id}",
+        f"test.agent.{DUMMY_INSTRUCTION.id}.retry_wait",
+        f"test.agent.{DUMMY_INSTRUCTION.id}",
+    ]
+
+
+async def test_a_refused_call_takes_no_new_scrape_when_one_is_under_a_minute_old(
+    druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps
+):
+    now = datetime(2026, 8, 1, 10, tzinfo=UTC)
+    reset = now + timedelta(minutes=40)
+    await UsageScrape(
+        provider="anthropic",
+        account_id=current_run.account_id,
+        scraped_at=now - timedelta(seconds=30),
+        weeks=[{"percent_left": 0, "resets_at": reset.isoformat(), "model": None}],
+        **_exhausted(now + timedelta(minutes=20)),
+    ).save(druks_db)
+    # The helper has no scrape to give, so a new scrape fails the test.
+    _patch_quota(
+        monkeypatch, tmp_path, current_run, [HarnessRateLimitError("quota"), None], now=now
+    )
+
+    await DUMMY_INSTRUCTION()
+
+    assert current_run.sleep.await_args.args == (41 * 60 + 30.0,)
+
+
+async def test_a_call_that_is_refused_again_after_its_wait_waits_again(
+    druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps
+):
+    now = datetime(2026, 8, 1, 10, tzinfo=UTC)
+    failures = [HarnessUsageLimitError("limit"), HarnessUsageLimitError("limit"), None]
+    scrapes = [_exhausted(now + timedelta(minutes=30)), _exhausted(now + timedelta(minutes=75))]
+    sandbox, _clock = _patch_quota(
+        monkeypatch, tmp_path, current_run, failures, now=now, scrapes=scrapes
+    )
+
+    assert await DUMMY_INSTRUCTION() == DummyOutput(ok=True)
+
+    slept = [awaited.args[0] for awaited in current_run.sleep.await_args_list]
+    assert slept == [31 * 60 + 30.0, 45 * 60.0]
+    assert sandbox.run_agent.await_count == 3
+
+
+async def test_a_wait_reads_the_usage_each_hour_and_tells_its_time_once(
+    druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps
+):
+    now = datetime(2026, 8, 1, 10, tzinfo=UTC)
+    reset = now + timedelta(hours=2, minutes=30)
+    # A provider gives a reset that differs a little in each scrape, before and after its
+    # whole minute.
+    scrapes = [
+        _exhausted(reset - timedelta(seconds=0.6)),
+        _exhausted(reset + timedelta(seconds=0.9)),
+        _exhausted(reset + timedelta(seconds=1.6)),
+    ]
+    _patch_quota(
+        monkeypatch,
+        tmp_path,
+        current_run,
+        [HarnessRateLimitError("quota"), None],
+        now=now,
+        scrapes=scrapes,
+    )
+    posts = []
+
+    async def post_to_chat(workflow_id, name, post):
+        posts.append(name)
+
+    monkeypatch.setattr(workflows, "_post_to_chat", post_to_chat)
+    current_run.conversation_id = "conversation-1"
+    checkpoints, _sleep = _inline_agent_steps
+
+    await DUMMY_INSTRUCTION()
+
+    slept = [awaited.args[0] for awaited in current_run.sleep.await_args_list]
+    assert slept == [60 * 60, 60 * 60, 31 * 60 + 30.0]
+    assert posts == ["chat.report_quota_wait", "chat.report_quota_resume"]
+    assert [options["name"] for options in checkpoints] == [
+        f"test.agent.{DUMMY_INSTRUCTION.id}",
+        f"test.agent.{DUMMY_INSTRUCTION.id}.retry_wait",
+        f"test.agent.{DUMMY_INSTRUCTION.id}.wait_remaining",
+        f"test.agent.{DUMMY_INSTRUCTION.id}.wait_remaining",
+        f"test.agent.{DUMMY_INSTRUCTION.id}",
+    ]
+
+
+async def test_a_wait_tells_the_time_again_when_a_later_scrape_changes_it(
+    druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps
+):
+    now = datetime(2026, 8, 1, 10, tzinfo=UTC)
+    five_hours = _exhausted(now + timedelta(hours=1, minutes=30))
+    week = {"percent_left": 0, "resets_at": (now + timedelta(hours=3)).isoformat(), "model": None}
+    # The provider opens the week window before its reset. The five-hour window stays exhausted.
+    scrapes = [
+        {**five_hours, "weeks": [week]},
+        {**five_hours, "weeks": [{**week, "percent_left": 40}]},
+    ]
+    _patch_quota(
+        monkeypatch,
+        tmp_path,
+        current_run,
+        [HarnessRateLimitError("quota"), None],
+        now=now,
+        scrapes=scrapes,
+    )
+    told_times = []
+
+    async def post_to_chat(workflow_id, name, post):
+        if name == "chat.report_quota_wait":
+            told_times.append(post.keywords["resumes_at"])
+
+    monkeypatch.setattr(workflows, "_post_to_chat", post_to_chat)
+    current_run.conversation_id = "conversation-1"
+
+    await DUMMY_INSTRUCTION()
+
+    slept = [awaited.args[0] for awaited in current_run.sleep.await_args_list]
+    assert slept == [60 * 60, 31 * 60 + 30.0]
+    assert told_times == [
+        now + timedelta(hours=3, minutes=1),
+        now + timedelta(hours=1, minutes=31),
+    ]
+
+
+async def test_a_waiting_call_runs_when_a_later_scrape_shows_no_exhausted_window(
+    druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps
+):
+    now = datetime(2026, 8, 1, 10, tzinfo=UTC)
+    scrapes = [_exhausted(now + timedelta(hours=3)), {"five_hour_percent_left": 60}]
+    sandbox, _clock = _patch_quota(
+        monkeypatch,
+        tmp_path,
+        current_run,
+        [HarnessRateLimitError("quota"), None],
+        now=now,
+        scrapes=scrapes,
+    )
+
+    assert await DUMMY_INSTRUCTION() == DummyOutput(ok=True)
+
+    current_run.sleep.assert_awaited_once_with(
+        60 * 60, label="waiting_for_quota", until="agents.quota"
+    )
+    assert sandbox.run_agent.await_count == 2
+
+
+async def test_a_scrape_that_fails_during_a_wait_keeps_the_wait(
+    druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps
+):
+    now = datetime(2026, 8, 1, 10, tzinfo=UTC)
+    scrapes = [
+        _exhausted(now + timedelta(hours=1, minutes=30)),
+        {"parse_ok": False, "error": "timeout"},
+    ]
+    _patch_quota(
+        monkeypatch,
+        tmp_path,
+        current_run,
+        [HarnessRateLimitError("quota"), None],
+        now=now,
+        scrapes=scrapes,
+    )
+
+    await DUMMY_INSTRUCTION()
+
+    slept = [awaited.args[0] for awaited in current_run.sleep.await_args_list]
+    assert slept == [60 * 60, 31 * 60 + 30.0]
+
+
+async def test_a_subscription_revoked_during_a_wait_keeps_the_wait(
+    druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps
+):
+    now = datetime(2026, 8, 1, 10, tzinfo=UTC)
+    sandbox, clock = _patch_quota(
+        monkeypatch,
+        tmp_path,
+        current_run,
+        [HarnessRateLimitError("quota"), None],
+        now=now,
+        scrapes=[_exhausted(now + timedelta(hours=1, minutes=30))],
+    )
+
+    async def sleep(seconds, **_kwargs):
+        clock.now.return_value += timedelta(seconds=seconds)
+        if current_run.sleep.await_count == 1:
+            # The subscription of the run ends in the first hour of the wait.
+            subscription = await VaultSecret.lookup(
+                db_session(),
+                SecretKind.SUBSCRIPTION,
+                Audience.provider("anthropic"),
+                account_id=current_run.account_id,
+            )
+            await subscription.revoke("user")
+        else:
+            # The person connects it again before the wait is over.
+            await connect_provider(
+                AnthropicProvider, {"claudeAiOauth": {"accessToken": "test-token"}}
+            )
+        return False
+
+    current_run.sleep = AsyncMock(side_effect=sleep)
+
+    assert await DUMMY_INSTRUCTION() == DummyOutput(ok=True)
+
+    slept = [awaited.args[0] for awaited in current_run.sleep.await_args_list]
+    assert slept == [60 * 60, 31 * 60 + 30.0]
+    assert sandbox.run_agent.await_count == 2
+
+
+async def test_a_wait_of_more_than_six_hours_notifies_the_account_of_the_run(
+    druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps
+):
+    now = datetime(2026, 8, 1, 10, tzinfo=UTC)
+    week = {"percent_left": 0, "resets_at": (now + timedelta(days=2)).isoformat(), "model": None}
+    _patch_quota(
+        monkeypatch,
+        tmp_path,
+        current_run,
+        [HarnessUsageLimitError("limit"), None],
+        now=now,
+        scrapes=[{"weeks": [week]}, {"weeks": [{**week, "percent_left": 40}]}],
+    )
+    enqueue = AsyncMock()
+    monkeypatch.setattr(workflows.DBOS, "enqueue_workflow_async", enqueue)
+    account = await Account.get_default(druks_db)
+    account.timezone = "Europe/Madrid"
+    await druks_db.flush()
+
+    await DUMMY_INSTRUCTION()
+
+    [notification] = await workflows.Notification.list_for_account(
+        druks_db, account.id, reason="run.quota_wait"
+    )
+    assert notification.run_id == "wf-9"
+    assert "It continues on 03 Aug at 12:01 CEST." in notification.body
+    enqueue.assert_awaited_once_with(
+        workflows.NOTIFICATIONS_QUEUE, workflows.send_notification, notification.id
+    )
+
+
+@pytest.mark.parametrize(
+    "scrape",
+    [{"five_hour_percent_left": 60}, {"parse_ok": False, "error": "timeout"}],
+    ids=["no_exhausted_window", "failed_scrape"],
+)
+async def test_a_refusal_that_no_scrape_explains_looks_again_and_runs_once_more(
+    druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps, scrape
+):
+    now = datetime(2026, 8, 1, 10, tzinfo=UTC)
+    failures = [HarnessRateLimitError(f"quota {attempt}") for attempt in range(2)]
+    _patch_quota(monkeypatch, tmp_path, current_run, failures, now=now, scrapes=[scrape, scrape])
     checkpoints, _sleep = _inline_agent_steps
 
     with pytest.raises(HarnessRateLimitError) as raised:
@@ -1215,27 +1502,99 @@ async def test_body_level_quota_waits_for_the_reset_once(
 
     assert raised.value is failures[-1]
     current_run.sleep.assert_awaited_once_with(
-        60 * 60 + 90.0, label="waiting_for_quota", until="agents.quota"
-    )
-    [wait, resume] = posts
-    assert (wait[:2], wait[2].func, wait[2].keywords) == (
-        ("wf-9", "chat.report_quota_wait"),
-        report_quota_wait,
-        {"resumes_at": now + timedelta(hours=1, seconds=90)},
-    )
-    assert resume == ("wf-9", "chat.report_quota_resume", report_quota_resume)
-    set_run_phase.assert_any_await(
-        "waiting_for_quota",
-        ends_at=now + timedelta(hours=1, seconds=90),
+        5 * 60, label="waiting_for_quota", until="agents.quota"
     )
     assert [options["name"] for options in checkpoints] == [
         f"test.agent.{DUMMY_INSTRUCTION.id}",
         f"test.agent.{DUMMY_INSTRUCTION.id}.retry_wait",
+        f"test.agent.{DUMMY_INSTRUCTION.id}.wait_remaining",
         f"test.agent.{DUMMY_INSTRUCTION.id}",
+        f"test.agent.{DUMMY_INSTRUCTION.id}.retry_wait",
     ]
     calls = await AgentCall.list_for_run(db_session(), "wf-9")
-    assert len(calls) == 2
-    assert all(call.failure_code == "rate_limited" for call in calls)
+    assert [call.failure_code for call in calls] == ["rate_limited", "rate_limited"]
+
+
+async def test_a_second_look_that_shows_an_exhausted_window_waits_for_its_reset(
+    druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps
+):
+    now = datetime(2026, 8, 1, 10, tzinfo=UTC)
+    scrapes = [{"five_hour_percent_left": 1}, _exhausted(now + timedelta(hours=1))]
+    _patch_quota(
+        monkeypatch,
+        tmp_path,
+        current_run,
+        [HarnessRateLimitError("quota"), None],
+        now=now,
+        scrapes=scrapes,
+    )
+
+    assert await DUMMY_INSTRUCTION() == DummyOutput(ok=True)
+
+    slept = [awaited.args[0] for awaited in current_run.sleep.await_args_list]
+    assert slept == [5 * 60, 56 * 60 + 30.0]
+
+
+async def test_a_wait_without_a_reset_shows_when_the_run_looks_again(
+    druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps
+):
+    now = datetime(2026, 8, 1, 10, tzinfo=UTC)
+    scrape = {"five_hour_percent_left": 60}
+    _patch_quota(
+        monkeypatch,
+        tmp_path,
+        current_run,
+        [HarnessRateLimitError("quota"), None],
+        now=now,
+        scrapes=[scrape, scrape],
+    )
+    set_run_phase = AsyncMock()
+    monkeypatch.setattr(workflows, "set_run_phase", set_run_phase)
+
+    await DUMMY_INSTRUCTION()
+
+    set_run_phase.assert_any_await("waiting_for_quota", ends_at=now + timedelta(minutes=5))
+
+
+async def test_a_refused_call_on_a_subscription_without_usage_fails_at_once(
+    druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps
+):
+    # A setup token carries the inference scope only, so Druks reads no usage of it.
+    await connect_provider(
+        AnthropicProvider, {"claudeAiOauth": {"accessToken": "oat", "scopes": ["user:inference"]}}
+    )
+    sandbox, _clock = _patch_quota(
+        monkeypatch,
+        tmp_path,
+        current_run,
+        [HarnessUsageLimitError("limit")],
+        now=datetime(2026, 8, 1, 10, tzinfo=UTC),
+    )
+
+    with pytest.raises(HarnessUsageLimitError, match="Druks cannot read the usage"):
+        await DUMMY_INSTRUCTION()
+
+    current_run.sleep.assert_not_awaited()
+    sandbox.run_agent.assert_awaited_once()
+
+
+async def test_a_refused_call_on_an_api_key_waits_five_minutes_and_runs_once_more(
+    druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps
+):
+    await installation_key()
+    await SettingsOverride.set_agent_billing(druks_db, name=DUMMY_INSTRUCTION.id, billing="api_key")
+    failures = [HarnessRateLimitError(f"quota {attempt}") for attempt in range(2)]
+    _patch_quota(
+        monkeypatch, tmp_path, current_run, failures, now=datetime(2026, 8, 1, 10, tzinfo=UTC)
+    )
+
+    with pytest.raises(HarnessRateLimitError) as raised:
+        await DUMMY_INSTRUCTION()
+
+    assert raised.value is failures[-1]
+    current_run.sleep.assert_awaited_once_with(
+        5 * 60, label="waiting_for_quota", until="agents.quota"
+    )
 
 
 async def test_a_quota_wait_as_an_agent_reads_the_agents_model(
@@ -1243,20 +1602,38 @@ async def test_a_quota_wait_as_an_agent_reads_the_agents_model(
 ):
     now = datetime(2026, 8, 1, 10, tzinfo=UTC)
     failures = [HarnessRateLimitError("quota"), None]
-    _patch_quota(monkeypatch, tmp_path, current_run, failures, now=now)
-    quotas = []
+    _patch_quota(
+        monkeypatch,
+        tmp_path,
+        current_run,
+        failures,
+        now=now,
+        scrapes=[_exhausted(now + timedelta(hours=1))],
+    )
+    waits = []
 
-    async def wait_out_quota(self, workflow, quota, agent_id, checkpoint):
-        quotas.append(quota)
-        return False
+    async def wait_out_quota(self, workflow, wait, agent_id, checkpoint):
+        waits.append(wait)
+        return True
 
     monkeypatch.setattr(workflows.Instruction, "_wait_out_quota", wait_out_quota)
     agent = await _create_agent(skills=[])
 
     await DUMMY_INSTRUCTION(agent_id=agent.id)
 
-    [quota] = quotas
-    assert quota["model"] == "anthropic/claude-sonnet-4-6"
+    [wait] = waits
+    assert wait["model"] == "anthropic/claude-sonnet-4-6"
+
+
+def _wake_the_first_sleep(current_run, clock, *, after_seconds):
+    """The first sleep of the run ends early, ``after_seconds`` in, with a wake."""
+
+    async def sleep(seconds, **_kwargs):
+        is_first = current_run.sleep.await_count == 1
+        clock.now.return_value += timedelta(seconds=after_seconds if is_first else seconds)
+        return is_first
+
+    current_run.sleep = AsyncMock(side_effect=sleep)
 
 
 @pytest.mark.parametrize("has_agent", [False, True], ids=["instruction", "agent"])
@@ -1264,95 +1641,120 @@ async def test_a_quota_wait_woken_without_a_switch_waits_out_its_reset(
     druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps, has_agent
 ):
     now = datetime(2026, 8, 1, 10, tzinfo=UTC)
-    sandbox = _patch_quota(
-        monkeypatch, tmp_path, current_run, [HarnessRateLimitError("quota"), None], now=now
-    )
-    current_run.sleep = AsyncMock(side_effect=[True, False])
-    agent_id = (await _create_agent(skills=[])).id if has_agent else None
-
-    assert await DUMMY_INSTRUCTION(agent_id=agent_id) == DummyOutput(ok=True)
-
-    assert current_run.sleep.await_count == 2
-    assert current_run.sleep.await_args.args == (60 * 60 + 90.0,)
-    assert sandbox.run_agent.await_count == 2
-
-
-@pytest.mark.parametrize(
-    ("week_percent_left", "wait_seconds"),
-    [(0, 3 * 60 * 60 + 90.0), (20, 30 * 60 + 90.0)],
-    ids=["exhausted_week", "no_exhausted_window"],
-)
-async def test_a_quota_wait_ignores_the_reset_of_a_window_with_capacity(
-    druks_db,
-    tmp_path,
-    monkeypatch,
-    current_run,
-    _inline_agent_steps,
-    week_percent_left,
-    wait_seconds,
-):
-    now = datetime(2026, 8, 1, 10, tzinfo=UTC)
-    _patch_quota(
+    scrape = _exhausted(now + timedelta(hours=1))
+    sandbox, clock = _patch_quota(
         monkeypatch,
         tmp_path,
         current_run,
         [HarnessRateLimitError("quota"), None],
         now=now,
-        scrape=UsageScrape(
-            five_hour_percent_left=84,
-            five_hour_resets_at=now + timedelta(hours=1),
-            weeks=[
-                {
-                    "percent_left": week_percent_left,
-                    "resets_at": (now + timedelta(hours=3)).isoformat(),
-                    "model": None,
-                }
-            ],
-        ),
+        scrapes=[scrape, scrape],
     )
-    current_run.sleep = AsyncMock(return_value=False)
+    _wake_the_first_sleep(current_run, clock, after_seconds=10 * 60)
+    agent_id = (await _create_agent(skills=[])).id if has_agent else None
 
-    await DUMMY_INSTRUCTION()
+    assert await DUMMY_INSTRUCTION(agent_id=agent_id) == DummyOutput(ok=True)
 
-    assert current_run.sleep.await_args.args == (wait_seconds,)
+    assert current_run.sleep.await_count == 2
+    assert current_run.sleep.await_args.args == (51 * 60 + 30.0,)
+    assert sandbox.run_agent.await_count == 2
 
 
-async def test_a_switched_account_retries_now_and_waits_out_its_own_limit_once(
+async def test_a_wait_without_a_reset_woken_without_a_switch_waits_out_its_five_minutes(
     druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps
 ):
     now = datetime(2026, 8, 1, 10, tzinfo=UTC)
-    failures = [HarnessRateLimitError(f"quota {attempt}") for attempt in range(3)]
-    sandbox = _patch_quota(monkeypatch, tmp_path, current_run, failures, now=now)
+    scrape = {"five_hour_percent_left": 60}
+    _sandbox, clock = _patch_quota(
+        monkeypatch,
+        tmp_path,
+        current_run,
+        [HarnessRateLimitError("quota"), None],
+        now=now,
+        scrapes=[scrape, scrape],
+    )
+    _wake_the_first_sleep(current_run, clock, after_seconds=10)
 
-    async def switch_on_the_first_sleep(*_args, **_kwargs):
-        if current_run.sleep.await_count == 1:
-            # The run's account connects another Claude account in place of the limited one.
-            await VaultSecret.store(
-                db_session(),
-                SecretKind.SUBSCRIPTION,
-                Audience.provider("anthropic"),
-                account_id=current_run.account_id,
-                secrets={"claudeAiOauth": {"accessToken": "second@example.com"}},
-                identity={"email": "second@example.com"},
-            )
-            return True
-        return False
+    assert await DUMMY_INSTRUCTION() == DummyOutput(ok=True)
 
-    current_run.sleep = AsyncMock(side_effect=switch_on_the_first_sleep)
+    slept = [awaited.args[0] for awaited in current_run.sleep.await_args_list]
+    assert slept == [5 * 60, 290.0]
+
+
+async def test_a_wake_after_the_reset_keeps_the_time_of_a_scrape_from_before_it(
+    druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps
+):
+    now = datetime(2026, 8, 1, 10, tzinfo=UTC)
+    reset = now + timedelta(minutes=20)
+    _sandbox, clock = _patch_quota(
+        monkeypatch,
+        tmp_path,
+        current_run,
+        [HarnessRateLimitError("quota"), None],
+        now=now,
+        scrapes=[_exhausted(reset)],
+    )
+
+    async def sleep(seconds, **_kwargs):
+        if current_run.sleep.await_count > 1:
+            clock.now.return_value += timedelta(seconds=seconds)
+            return False
+        # Another run takes a scrape ten seconds before the reset. A wake comes ten seconds
+        # after the reset. The helper has no scrape to give, so a new scrape fails the test.
+        await UsageScrape(
+            provider="anthropic",
+            account_id=current_run.account_id,
+            scraped_at=reset - timedelta(seconds=10),
+            **_exhausted(reset),
+        ).save(db_session())
+        clock.now.return_value = reset + timedelta(seconds=10)
+        return True
+
+    current_run.sleep = AsyncMock(side_effect=sleep)
+
+    assert await DUMMY_INSTRUCTION() == DummyOutput(ok=True)
+
+    # The run still waits for the minute after the reset.
+    slept = [awaited.args[0] for awaited in current_run.sleep.await_args_list]
+    assert slept == [21 * 60 + 30.0, 50 + 30.0]
+
+
+async def test_a_switched_account_runs_the_call_at_once(
+    druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps
+):
+    now = datetime(2026, 8, 1, 10, tzinfo=UTC)
+    sandbox, _clock = _patch_quota(
+        monkeypatch,
+        tmp_path,
+        current_run,
+        [HarnessRateLimitError("quota"), None],
+        now=now,
+        scrapes=[_exhausted(now + timedelta(hours=1))],
+    )
+
+    async def switch_in_the_sleep(*_args, **_kwargs):
+        # The run's account connects another Claude account in place of the limited one.
+        await VaultSecret.store(
+            db_session(),
+            SecretKind.SUBSCRIPTION,
+            Audience.provider("anthropic"),
+            account_id=current_run.account_id,
+            secrets={"claudeAiOauth": {"accessToken": "second@example.com"}},
+            identity={"email": "second@example.com"},
+        )
+        return True
+
+    current_run.sleep = AsyncMock(side_effect=switch_in_the_sleep)
     checkpoints, _sleep = _inline_agent_steps
 
-    with pytest.raises(HarnessRateLimitError) as raised:
-        await DUMMY_INSTRUCTION()
+    assert await DUMMY_INSTRUCTION() == DummyOutput(ok=True)
 
-    assert raised.value is failures[-1]
-    assert current_run.sleep.await_count == 2
-    assert sandbox.run_agent.await_count == 3
+    current_run.sleep.assert_awaited_once()
+    assert sandbox.run_agent.await_count == 2
     assert [options["name"] for options in checkpoints] == [
         f"test.agent.{DUMMY_INSTRUCTION.id}",
         f"test.agent.{DUMMY_INSTRUCTION.id}.retry_wait",
         f"test.agent.{DUMMY_INSTRUCTION.id}.wait_remaining",
-        f"test.agent.{DUMMY_INSTRUCTION.id}",
-        f"test.agent.{DUMMY_INSTRUCTION.id}.retry_wait",
         f"test.agent.{DUMMY_INSTRUCTION.id}",
     ]
 
@@ -1361,10 +1763,17 @@ async def test_a_call_with_a_step_names_its_three_checkpoints_after_the_step(
     druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps
 ):
     now = datetime(2026, 8, 1, 10, tzinfo=UTC)
-    failures = [HarnessRateLimitError("quota"), None]
-    _patch_quota(monkeypatch, tmp_path, current_run, failures, now=now)
+    scrape = _exhausted(now + timedelta(hours=1))
+    _sandbox, clock = _patch_quota(
+        monkeypatch,
+        tmp_path,
+        current_run,
+        [HarnessRateLimitError("quota"), None],
+        now=now,
+        scrapes=[scrape, scrape],
+    )
     # The first sleep ends early, so the call reads how long it still waits.
-    current_run.sleep = AsyncMock(side_effect=[True, False])
+    _wake_the_first_sleep(current_run, clock, after_seconds=10 * 60)
     checkpoints, _sleep = _inline_agent_steps
 
     await DUMMY_INSTRUCTION(step="enrich")
@@ -1389,41 +1798,6 @@ async def test_a_call_with_a_step_inside_a_step_is_refused_before_the_agent_runs
         await DUMMY_INSTRUCTION(step="enrich")
 
     sandbox.run_agent.assert_not_awaited()
-
-
-async def test_body_level_quota_reset_over_six_hours_reraises_without_sleeping(
-    druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps
-):
-    now = datetime(2026, 8, 1, 10, tzinfo=UTC)
-    failure = HarnessUsageLimitError("weekly quota")
-    _patch_quota(
-        monkeypatch,
-        tmp_path,
-        current_run,
-        [failure],
-        now=now,
-        scrape=UsageScrape(
-            five_hour_percent_left=84,
-            five_hour_resets_at=now + timedelta(hours=1),
-            weeks=[
-                {
-                    "percent_left": 0,
-                    "resets_at": (now + timedelta(days=1)).isoformat(),
-                    "model": None,
-                }
-            ],
-        ),
-    )
-    current_run.sleep = AsyncMock(return_value=False)
-
-    with pytest.raises(HarnessUsageLimitError) as raised:
-        await DUMMY_INSTRUCTION()
-
-    assert raised.value is failure
-    current_run.sleep.assert_not_awaited()
-    current_run._reap_run.assert_not_awaited()
-    [call] = await AgentCall.list_for_run(db_session(), "wf-9")
-    assert call.failure_code == "usage_limit"
 
 
 @pytest.mark.parametrize("error_class", [HarnessError, HarnessAuthError])

@@ -5,6 +5,14 @@ CLOSED_MESSAGE = "This question is closed."
 # reports it.
 RUN_FAILED_MESSAGE = "Failed: {failure}"
 
+# What the run's account reads under the card of the run when the run waits a long time
+# for a usage limit and no chat reports it.
+RUN_QUOTA_WAIT_MESSAGE = (
+    "The run waits for the provider's usage limit. It continues on {resumes_at:%d %b} at "
+    "{resumes_at:%H:%M %Z}. To continue sooner, change the agent's model or billing, or "
+    "sign in to another account of the provider."
+)
+
 # The names of a run's inputs: a question's id after the prefix, and the note's own name.
 QUESTION_FIELD_PREFIX = "question:"
 NOTE_FIELD = "note"

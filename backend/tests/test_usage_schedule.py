@@ -187,6 +187,68 @@ async def test_soonest_exhausted_reset_controls_polling(subscription) -> None:
     assert await UsageScrape.is_due(db_session(), subscription, now=NOW + timedelta(hours=1))
 
 
+def _unsaved_scrape(**facts) -> UsageScrape:
+    """A scrape that Druks took at NOW and that no test saves. The database gives a saved
+    scrape its empty weeks and models."""
+    return UsageScrape(**({"scraped_at": NOW, "weeks": [], "unavailable_models": {}} | facts))
+
+
+def _week(percent_left: int, *, hours: int, model: str | None = None) -> dict:
+    reset = NOW + timedelta(hours=hours)
+    return {"model": model, "percent_left": percent_left, "resets_at": reset.isoformat()}
+
+
+@pytest.mark.parametrize(
+    ("model", "hours"),
+    [("anthropic/claude-fable-5-2", 72), ("anthropic/claude-sonnet-5-5", 5)],
+    ids=["the_model_of_the_window", "another_model"],
+)
+def test_an_exhausted_window_of_one_model_stops_only_that_model(model, hours) -> None:
+    """A call waits for the latest reset among the exhausted windows that stop its model."""
+    scrape = _unsaved_scrape(
+        five_hour_percent_left=0,
+        five_hour_resets_at=NOW + timedelta(hours=5),
+        weeks=[_week(0, hours=2), _week(0, hours=72, model="Fable")],
+    )
+
+    assert scrape.get_limit_resets_at(model) == NOW + timedelta(hours=hours)
+
+
+def test_a_window_with_capacity_stops_no_model() -> None:
+    scrape = _unsaved_scrape(
+        five_hour_percent_left=30,
+        five_hour_resets_at=NOW + timedelta(hours=1),
+        weeks=[_week(20, hours=48), _week(1, hours=72, model="Fable")],
+    )
+
+    assert not scrape.get_limit_resets_at("anthropic/claude-fable-5-2")
+
+
+@pytest.mark.parametrize("reset", [NOW - timedelta(seconds=1), NOW])
+def test_an_exhausted_window_whose_reset_passed_stops_no_model(reset) -> None:
+    scrape = _unsaved_scrape(five_hour_percent_left=0, five_hour_resets_at=reset)
+
+    assert not scrape.get_limit_resets_at("anthropic/claude-sonnet-5-5")
+
+
+@pytest.mark.parametrize(
+    ("model", "reset"),
+    [("openai/gpt-6-astra", NOW + timedelta(hours=3)), ("openai/gpt-6.1-sol", None)],
+    ids=["the_unavailable_model", "another_model"],
+)
+def test_an_allowed_account_waits_only_for_its_unavailable_model(model, reset) -> None:
+    """The provider's own answer decides. An exhausted window does not stop an account
+    that the provider allows."""
+    scrape = _unsaved_scrape(
+        main_limit_reached=False,
+        five_hour_percent_left=0,
+        five_hour_resets_at=NOW + timedelta(hours=5),
+        unavailable_models={"gpt-6-astra": (NOW + timedelta(hours=3)).isoformat()},
+    )
+
+    assert scrape.get_limit_resets_at(model) == reset
+
+
 @pytest.mark.parametrize("reset", [None, NOW - timedelta(seconds=1), NOW])
 async def test_zero_without_a_future_reset_uses_normal_interval(subscription, reset) -> None:
     """An unknown or expired reset cannot block polling indefinitely."""

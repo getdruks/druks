@@ -1,5 +1,6 @@
 import gc
 import json
+from datetime import UTC, datetime
 
 import pytest
 from druks.db import db_session
@@ -173,6 +174,21 @@ async def test_snapshot_persists_unlimited_flag(druks_db) -> None:
     row = await UsageScrape.latest_for(druks_db, "openai", (await _connection()).account_id)
     assert row is not None
     assert row.unlimited is True
+
+
+async def test_snapshot_persists_when_an_unavailable_model_is_available_again(druks_db) -> None:
+    usage = ParsedUsage(
+        ok=True,
+        five_hour=_metric(0),
+        unavailable_models={"gpt-6-astra": datetime(2026, 12, 7, 17, 29, 18, tzinfo=UTC)},
+        raw="{}",
+    )
+
+    await _poll(_provider("openai", lambda: usage))
+    await druks_db.flush()
+
+    row = await UsageScrape.latest_for(druks_db, "openai", (await _connection()).account_id)
+    assert row.unavailable_models == {"gpt-6-astra": "2026-12-07T17:29:18+00:00"}
 
 
 async def test_two_accounts_of_one_provider_snapshot_independently(druks_db) -> None:

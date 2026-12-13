@@ -1133,7 +1133,7 @@ async def report_quota_wait(session: AsyncSession, run: Run, *, resumes_at: date
     local_time = resumes_at.astimezone(ZoneInfo(get_settings().timezone))
     notice = await conversation.create_message(
         session,
-        QUOTA_WAIT_MESSAGE.format(resumes_at=local_time.strftime("%H:%M %Z")),
+        QUOTA_WAIT_MESSAGE.format(resumes_at=local_time),
         role=MessageRole.ASSISTANT,
     )
     await session.commit()
