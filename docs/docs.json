@@ -102,6 +102,7 @@
               "services/sentry",
               "services/supabase",
               "services/tally",
+              "services/tavily",
               "services/telegram"
             ]
           },
