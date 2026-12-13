@@ -87,6 +87,7 @@
               "services",
               "services/airtable",
               "services/apify",
+              "services/asana",
               "services/attio",
               "services/cal-com",
               "services/dropbox",
