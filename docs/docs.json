@@ -120,6 +120,7 @@
               "services/tavily",
               "services/telegram",
               "services/typeform",
+              "services/vercel",
               "services/webflow",
               "services/zendesk"
             ]
