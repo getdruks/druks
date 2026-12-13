@@ -98,10 +98,10 @@ def test_a_workflow_outside_every_app_fails_at_class_definition():
 def test_a_workflow_sandbox_that_names_a_machine_fails_at_class_definition():
     # The box of an agent runs on the default machine for every workflow. Only a rig names
     # a machine.
-    _app("sized", "sized_pkg")
+    _app("machined", "machined_pkg")
 
     with pytest.raises(WorkflowError, match="names the machine 'big'"):
-        _workflow("Big", "sized_pkg.workflows", sandbox=Sandbox(setup="setup.sh", machine="big"))
+        _workflow("Big", "machined_pkg.workflows", sandbox=Sandbox(setup="setup.sh", machine="big"))
 
 
 def test_a_workflow_sandbox_runs_the_toolchain_before_its_setup():

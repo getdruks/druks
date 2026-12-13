@@ -350,9 +350,10 @@ _SANDBOX = {"service_url": "https://sb.test", "service_token": "t"}
 
 
 @pytest.mark.parametrize(
-    ("machines", "detail"),
+    ("sandbox", "detail"),
     [
         ({}, "exe ok"),
+        ({"provider": "docker"}, "exe ok; the default machine runs on docker"),
         ({"machines": {"standard": {"provider": "exe"}}, "machine": "standard"}, "exe ok"),
         (
             {"machines": {"standard": {"provider": "docker"}}, "machine": "standard"},
@@ -361,14 +362,14 @@ _SANDBOX = {"service_url": "https://sb.test", "service_token": "t"}
     ],
 )
 async def test_drukbox_names_the_provider_of_the_default_machine(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, machines: dict, detail: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sandbox: dict, detail: str
 ) -> None:
     api = SimpleNamespace(
         doctor=AsyncMock(return_value=SimpleNamespace(ok=True, active_provider="exe")),
         aclose=AsyncMock(),
     )
     monkeypatch.setattr(doctor, "SandboxAPI", lambda **kwargs: api)
-    settings = make_settings(tmp_path, sandbox={**_SANDBOX, **machines})
+    settings = make_settings(tmp_path, sandbox={**_SANDBOX, **sandbox})
 
     result = await doctor.check_drukbox(settings)
 
