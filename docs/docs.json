@@ -87,6 +87,7 @@
               "services",
               "services/airtable",
               "services/apify",
+              "services/apollo",
               "services/asana",
               "services/attio",
               "services/brevo",
