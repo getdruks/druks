@@ -18,7 +18,8 @@ serve each card:
 
 1. In Google Cloud Console, enable the API of the service: the Gmail API, the
    Google Calendar API, the Google Sheets API, the Google Docs API, the Google
-   Drive API, the Google Slides API, or the Google Analytics Data API.
+   Drive API, the Google Slides API, the Google Analytics Data API, or the Google
+   Search Console API.
 2. Create an OAuth 2.0 Client ID of type Web application, with the authorized
    redirect URI `https://<dashboard-host>/api/oauth/callback`.
 3. Paste the client ID and the client secret on the card in **Settings →
@@ -53,6 +54,7 @@ Google does not restrict `drive.file`, the scope of `google_drive.files`.
 | `google_docs` | `docs.googleapis.com` | `google_docs.write` | `documents`, `drive` | Make documents, read and edit each document that the person can open, and see, edit, and delete each file in their Drive |
 | `google_drive` | `www.googleapis.com` | `google_drive.read` | `drive.readonly` | See and download each file that the person can open |
 | `google_drive` | `www.googleapis.com` | `google_drive.files` | `drive.file` | Upload files, and see, edit, and delete the files that the OAuth client made. Not the other files of the person |
+| `google_search_console` | `searchconsole.googleapis.com` | `google_search_console.read` | `webmasters.readonly` | Read the Search Console data of each property that the person can open |
 | `google_slides` | `slides.googleapis.com` | `google_slides.read` | `presentations.readonly` | Read each presentation that the person can open |
 | `google_slides` | `slides.googleapis.com` | `google_slides.write` | `presentations` | Make presentations, and read and edit each presentation that the person can open |
 
@@ -152,6 +154,48 @@ calls reach files in shared drives too.
 
 An upload that runs again after an interruption makes a second file, so upload
 in a step of its own.
+
+## Google Search Console in a Python app
+
+`GoogleSearchConsole.get_client(connection)`, from
+`druks.services.google_search_console`, gives the client of a sign-in. It
+makes these calls of the
+[Search Console API](https://developers.google.com/webmaster-tools/v1/api_reference_index).
+Google answers only for the properties that the person can open in Search
+Console.
+
+- `list_sites()`, the properties of the person. Each holds its `siteUrl` and
+  the `permissionLevel` of the person. Google gives no data of a property
+  whose `permissionLevel` is `siteUnverifiedUser`.
+- `query_search_analytics(site_url, body)`, the rows of a
+  [Search Analytics query](https://developers.google.com/webmaster-tools/v1/searchanalytics/query).
+  `site_url` is the `siteUrl` of a property as `list_sites()` gives it: a
+  URL-prefix property, such as `https://example.com/`, or a domain property,
+  such as `sc-domain:example.com`. `body` holds Google's request fields, such
+  as `startDate`, `endDate`, `dimensions`, `dimensionFilterGroups`,
+  `rowLimit`, and `startRow`.
+
+`rowLimit` must be positive. The client raises `GoogleError` before it sends
+a request if the limit is zero or negative.
+
+`query_search_analytics` returns at most `rowLimit` rows from
+`startRow`, or at most 1,000 when `body` names no `rowLimit`. Google answers
+one request with at most 25,000 rows. For a larger `rowLimit`, the client reads
+the rows in pages with `startRow`, and stops at a page that holds fewer rows
+than it asked for. A query that finds no row returns an empty list.
+
+The rows are the top rows of the query, not a complete log of the searches.
+Google says: "The API is bounded by internal limitations of Search Console
+and does not guarantee to return all data rows but rather top ones."
+
+Each call goes to `searchconsole.googleapis.com`. Google's reference pages
+write `https://www.googleapis.com/webmasters/v3`, but a box sends the sign-in
+only to `searchconsole.googleapis.com`. So a step of an App file calls that
+host, such as `https://searchconsole.googleapis.com/webmasters/v3/sites`.
+
+The client sends each request once. Google limits the queries of each
+property, person, and project, and a query over a limit raises `GoogleError`.
+See [Usage limits](https://developers.google.com/webmaster-tools/limits).
 
 ## Google Slides in a Python app
 
