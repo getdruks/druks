@@ -1,14 +1,8 @@
-import logging
-
-import httpx
 from pydantic import BaseModel
 
-from druks.services import Service, ServiceConnectError, auth
+from druks.services import Service, auth
 
 from .client import FirecrawlClient
-from .exceptions import FirecrawlError
-
-logger = logging.getLogger(__name__)
 
 
 class Firecrawl(Service):
@@ -32,14 +26,8 @@ class Firecrawl(Service):
         """Check the key with ``GET /v2/team/credit-usage``. Firecrawl names no team, so the
         card keeps no fact."""
         client = FirecrawlClient(cls.host, settings.api_key.get_secret_value())
-        try:
+        with client.connecting():
             await client.request("GET", "/v2/team/credit-usage")
-        except FirecrawlError as error:
-            raise ServiceConnectError(str(error)) from error
-        except httpx.HTTPError as error:
-            # The message of a transport error can quote a header, and so the API key.
-            logger.warning("Druks could not reach Firecrawl: %s", type(error).__name__)
-            raise ServiceConnectError("Druks could not reach Firecrawl. Try again.") from error
         return {}
 
     @classmethod

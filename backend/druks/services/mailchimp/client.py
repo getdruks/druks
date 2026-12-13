@@ -3,6 +3,8 @@ from urllib.parse import quote
 
 import httpx
 
+from druks.services.client import ServiceClient
+
 from .exceptions import MailchimpError
 
 # The most audiences that Mailchimp gives in one page.
@@ -16,36 +18,21 @@ def member_path(list_id: str, email_address: str) -> str:
     return f"/lists/{quote(list_id, safe='')}/members/{subscriber_hash}"
 
 
-class MailchimpClient:
+class MailchimpClient(ServiceClient):
     """Mailchimp's Marketing API, as one API key. Each call sends Mailchimp's JSON as it is, and
     returns Mailchimp's answer. Mailchimp's API calls an audience a list, and its id
     ``list_id``."""
+
+    name = "Mailchimp"
+    error = MailchimpError
 
     def __init__(self, host: str, api_key: str) -> None:
         self.url = f"https://{host}/3.0"
         self.headers = {"Authorization": f"Bearer {api_key}"}
 
-    async def send(self, method: str, path: str, **values) -> httpx.Response:
-        """Mailchimp's answer to one request. A refusal raises MailchimpError."""
-        async with httpx.AsyncClient(
-            headers=self.headers, timeout=httpx.Timeout(30.0, connect=5.0)
-        ) as http:
-            response = await http.request(method, f"{self.url}{path}", **values)
-        if response.is_success:
-            return response
-        try:
-            error = response.json()
-            message = f"{error['title']}: {error['detail']}"
-        except (ValueError, KeyError):
-            # Mailchimp's CDN answers a request that timed out with an HTML page.
-            message = response.reason_phrase
-        raise MailchimpError(
-            f"Mailchimp answered {method} {self.url}{path} with HTTP {response.status_code}: "
-            f"{message}"
-        )
-
-    async def request(self, method: str, path: str, **values) -> dict:
-        return (await self.send(method, path, **values)).json()
+    def get_error_message(self, response: httpx.Response) -> str:
+        error = response.json()
+        return f"{error['title']}: {error['detail']}"
 
     async def list_audiences(self, params: dict | None = None) -> list[dict]:
         """The audiences of the account that ``params``, Mailchimp's query parameters, find,

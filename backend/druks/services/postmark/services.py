@@ -1,14 +1,8 @@
-import logging
-
-import httpx
 from pydantic import BaseModel
 
-from druks.services import Service, ServiceConnectError, auth
+from druks.services import Service, auth
 
 from .client import PostmarkClient
-from .exceptions import PostmarkError
-
-logger = logging.getLogger(__name__)
 
 
 class Postmark(Service):
@@ -34,14 +28,8 @@ class Postmark(Service):
         """The name of the server of the token, and its delivery type, ``Live`` or
         ``Sandbox``, from ``GET /server``."""
         client = PostmarkClient(cls.host, settings.api_key.get_secret_value())
-        try:
+        with client.connecting():
             server = await client.request("GET", "/server")
-        except PostmarkError as error:
-            raise ServiceConnectError(str(error)) from error
-        except httpx.HTTPError as error:
-            # The message of a transport error can quote a header, and so the token.
-            logger.warning("Druks could not reach Postmark: %s", type(error).__name__)
-            raise ServiceConnectError("Druks could not reach Postmark. Try again.") from error
         # The answer also lists the API tokens of the server, and the card keeps none of them.
         return {"server_name": server["Name"], "delivery_type": server["DeliveryType"]}
 

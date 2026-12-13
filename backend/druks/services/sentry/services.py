@@ -1,14 +1,8 @@
-import logging
-
-import httpx
 from pydantic import BaseModel
 
-from druks.services import Service, ServiceConnectError, auth
+from druks.services import Service, auth
 
 from .client import SentryClient
-from .exceptions import SentryError
-
-logger = logging.getLogger(__name__)
 
 
 class Sentry(Service):
@@ -33,14 +27,8 @@ class Sentry(Service):
         """The slugs of the organizations that the token reaches, from
         ``GET /api/0/organizations/``."""
         client = SentryClient(cls.host, settings.api_key.get_secret_value())
-        try:
+        with client.connecting():
             organizations = await client.list_results("/organizations/")
-        except SentryError as error:
-            raise ServiceConnectError(str(error)) from error
-        except httpx.HTTPError as error:
-            # The message of a transport error can quote a header, and so the API token.
-            logger.warning("Druks could not reach Sentry: %s", type(error).__name__)
-            raise ServiceConnectError("Druks could not reach Sentry. Try again.") from error
         return {"organizations": ", ".join(organization["slug"] for organization in organizations)}
 
     @classmethod

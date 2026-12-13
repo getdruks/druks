@@ -1,14 +1,8 @@
-import logging
-
-import httpx
 from pydantic import BaseModel
 
-from druks.services import Service, ServiceConnectError, auth
+from druks.services import Service, auth
 
 from .client import OBJECTS, HubspotClient
-from .exceptions import HubspotError
-
-logger = logging.getLogger(__name__)
 
 
 class Hubspot(Service):
@@ -36,14 +30,8 @@ class Hubspot(Service):
         """Check the pasted key with a read of one contact, which needs
         crm.objects.contacts.read: ``GET /crm/objects/2026-09/contacts``."""
         client = HubspotClient(cls.host, settings.api_key.get_secret_value())
-        try:
+        with client.connecting():
             await client.request("GET", f"{OBJECTS}/contacts", params={"limit": 1})
-        except HubspotError as error:
-            raise ServiceConnectError(str(error)) from error
-        except httpx.HTTPError as error:
-            # The message of a transport error can quote a header, and so the service key.
-            logger.warning("Druks could not reach HubSpot: %s", type(error).__name__)
-            raise ServiceConnectError("Druks could not reach HubSpot. Try again.") from error
         return {}
 
     @classmethod

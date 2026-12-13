@@ -1,14 +1,8 @@
-import logging
-
-import httpx
 from pydantic import BaseModel
 
-from druks.services import Service, ServiceConnectError, auth
+from druks.services import Service, auth
 
 from .client import MailchimpClient
-from .exceptions import MailchimpError
-
-logger = logging.getLogger(__name__)
 
 
 class Mailchimp(Service):
@@ -33,14 +27,8 @@ class Mailchimp(Service):
         """The name of the account of the API key, and the role of the user who created the
         key, from ``GET /3.0/``."""
         client = MailchimpClient(cls.host, settings.api_key.get_secret_value())
-        try:
+        with client.connecting():
             account = await client.request("GET", "/")
-        except MailchimpError as error:
-            raise ServiceConnectError(str(error)) from error
-        except httpx.HTTPError as error:
-            # The message of a transport error can quote a header, and so the API key.
-            logger.warning("Druks could not reach Mailchimp: %s", type(error).__name__)
-            raise ServiceConnectError("Druks could not reach Mailchimp. Try again.") from error
         return {"account_name": account["account_name"], "role": account["role"]}
 
     @classmethod

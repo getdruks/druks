@@ -1,36 +1,30 @@
 import httpx
 
+from druks.services.client import ServiceClient
+
 from .exceptions import TavilyError
 
-# Tavily answers an extract within its timeout option, at most 60 seconds.
-TIMEOUT = httpx.Timeout(70.0, connect=5.0)
 
-
-class TavilyClient:
+class TavilyClient(ServiceClient):
     """Tavily's API, as one API key. Each call sends Tavily's JSON as it is, and returns
     Tavily's answer. The ``options`` of a call are the other fields of Tavily's request, such
     as ``include_domains``."""
+
+    name = "Tavily"
+    error = TavilyError
+    # Tavily answers an extract within its timeout option, at most 60 seconds.
+    timeout = httpx.Timeout(70.0, connect=5.0)
 
     def __init__(self, host: str, api_key: str) -> None:
         self.url = f"https://{host}"
         self.headers = {"Authorization": f"Bearer {api_key}"}
 
-    async def request(self, method: str, path: str, **values) -> dict:
-        async with httpx.AsyncClient(headers=self.headers, timeout=TIMEOUT) as http:
-            response = await http.request(method, f"{self.url}{path}", **values)
-        if response.is_success:
-            return response.json()
+    def get_error_message(self, response: httpx.Response) -> str:
         try:
-            message = response.json()["detail"]["error"]
-        except ValueError:
-            # A proxy in front of Tavily answers some failures with no JSON.
-            message = response.reason_phrase
+            return response.json()["detail"]["error"]
         except (KeyError, TypeError):
             # Tavily refuses a field of the wrong type with HTTP 422 and a list of errors.
-            message = response.text
-        raise TavilyError(
-            f"Tavily answered {method} {self.url}{path} with HTTP {response.status_code}: {message}"
-        )
+            return response.text
 
     async def search(
         self, query: str, options: dict | None = None, *, max_results: int, search_depth: str

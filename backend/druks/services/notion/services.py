@@ -1,14 +1,8 @@
-import logging
-
-import httpx
 from pydantic import BaseModel
 
-from druks.services import Service, ServiceConnectError, auth
+from druks.services import Service, auth
 
 from .client import NotionClient
-from .exceptions import NotionError
-
-logger = logging.getLogger(__name__)
 
 
 class Notion(Service):
@@ -33,14 +27,8 @@ class Notion(Service):
     async def verify(cls, settings: BaseModel) -> dict:
         """The name of the workspace of the connection, from ``GET /v1/users/me``."""
         client = NotionClient(cls.host, settings.api_key.get_secret_value())
-        try:
+        with client.connecting():
             bot_user = await client.request("GET", "/v1/users/me")
-        except NotionError as error:
-            raise ServiceConnectError(str(error)) from error
-        except httpx.HTTPError as error:
-            # The message of a transport error can quote a header, and so the API token.
-            logger.warning("Druks could not reach Notion: %s", type(error).__name__)
-            raise ServiceConnectError("Druks could not reach Notion. Try again.") from error
         # Notion can answer with no name of the workspace, and the card shows a fact as text.
         return {"workspace_name": bot_user["bot"]["workspace_name"] or ""}
 

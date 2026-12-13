@@ -2,6 +2,8 @@ from urllib.parse import quote
 
 import httpx
 
+from druks.services.client import ServiceClient
+
 from .exceptions import SupabaseError
 
 # The fields of an error of the Data API, of Storage, and of the gateway in front of them.
@@ -20,10 +22,13 @@ def object_path(bucket: str, path: str) -> str:
     return f"/storage/v1/object/{quote(bucket, safe='')}/{quote(path, safe='/')}"
 
 
-class SupabaseClient:
+class SupabaseClient(ServiceClient):
     """The Data API and Storage of one Supabase project, with a secret key of the project. Each
     call sends Supabase's JSON or the bytes of an object as they are, and returns Supabase's
     answer."""
+
+    name = "Supabase"
+    error = SupabaseError
 
     def __init__(self, url: str, api_key: str) -> None:
         self.url = url
@@ -31,28 +36,10 @@ class SupabaseClient:
         # takes a secret key as the bearer token only when the apikey header holds the same key.
         self.headers = {"apikey": api_key, "Authorization": f"Bearer {api_key}"}
 
-    async def send(self, method: str, path: str, **values) -> httpx.Response:
-        """Supabase's answer to one request, such as the bytes of an object. A refusal raises
-        SupabaseError."""
-        async with httpx.AsyncClient(
-            headers=self.headers, timeout=httpx.Timeout(30.0, connect=5.0)
-        ) as http:
-            response = await http.request(method, f"{self.url}{path}", **values)
-        if response.is_success:
-            return response
-        try:
-            error = response.json()
-        except ValueError:
-            # The gateway in front of Supabase answers some failures with no JSON.
-            error = {}
+    def get_error_message(self, response: httpx.Response) -> str:
+        error = response.json()
         message = ": ".join(error[name] for name in ERROR_FIELDS if error.get(name))
-        raise SupabaseError(
-            f"Supabase answered {method} {self.url}{path} with HTTP {response.status_code}: "
-            f"{message or response.reason_phrase}"
-        )
-
-    async def request(self, method: str, path: str, **values) -> list[dict] | dict:
-        return (await self.send(method, path, **values)).json()
+        return message or response.reason_phrase
 
     async def select(self, table: str, params: dict | None = None) -> list[dict]:
         """The rows of ``table`` that ``params``, PostgREST's query parameters, find, such as

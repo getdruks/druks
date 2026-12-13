@@ -1,14 +1,8 @@
-import logging
-
-import httpx
 from pydantic import BaseModel
 
-from druks.services import Service, ServiceConnectError, auth
+from druks.services import Service, auth
 
 from .client import DiscordClient
-from .exceptions import DiscordError
-
-logger = logging.getLogger(__name__)
 
 
 class Discord(Service):
@@ -33,14 +27,8 @@ class Discord(Service):
     async def verify(cls, settings: BaseModel) -> dict:
         """The username of the bot, from ``GET /users/@me``."""
         client = DiscordClient(cls.host, settings.api_key.get_secret_value())
-        try:
+        with client.connecting():
             bot = await client.request("GET", "/users/@me")
-        except DiscordError as error:
-            raise ServiceConnectError(str(error)) from error
-        except httpx.HTTPError as error:
-            # The message of a transport error can quote a header, and so the token.
-            logger.warning("Druks could not reach Discord: %s", type(error).__name__)
-            raise ServiceConnectError("Druks could not reach Discord. Try again.") from error
         return {"username": bot["username"]}
 
     @classmethod

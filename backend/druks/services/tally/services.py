@@ -1,14 +1,8 @@
-import logging
-
-import httpx
 from pydantic import BaseModel, Field, SecretStr
 
-from druks.services import Service, ServiceConnectError, auth
+from druks.services import Service, auth
 
 from .client import TallyClient
-from .exceptions import TallyError
-
-logger = logging.getLogger(__name__)
 
 
 class Tally(Service):
@@ -46,14 +40,8 @@ class Tally(Service):
             settings.api_key.get_secret_value(),
             settings.webhook_secret.get_secret_value(),
         )
-        try:
+        with client.connecting():
             user = await client.request("GET", "/users/me")
-        except TallyError as error:
-            raise ServiceConnectError(str(error)) from error
-        except httpx.HTTPError as error:
-            # The message of a transport error can quote a header, and so the API key.
-            logger.warning("Druks could not reach Tally: %s", type(error).__name__)
-            raise ServiceConnectError("Druks could not reach Tally. Try again.") from error
         return {"email": user["email"]}
 
     @classmethod

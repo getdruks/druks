@@ -1,14 +1,8 @@
-import logging
-
-import httpx
 from pydantic import BaseModel, Field, SecretStr
 
-from druks.services import Service, ServiceConnectError, auth
+from druks.services import Service, auth
 
 from .client import CalComClient
-from .exceptions import CalComError
-
-logger = logging.getLogger(__name__)
 
 
 class CalCom(Service):
@@ -44,14 +38,8 @@ class CalCom(Service):
     async def verify(cls, settings: BaseModel) -> dict:
         """The username and the email of the account of the API key, from ``GET /v2/me``."""
         client = CalComClient(cls.host, settings.api_key.get_secret_value())
-        try:
+        with client.connecting():
             account = await client.request("GET", "/v2/me")
-        except CalComError as error:
-            raise ServiceConnectError(str(error)) from error
-        except httpx.HTTPError as error:
-            # The message of a transport error can quote a header, and so the API key.
-            logger.warning("Druks could not reach Cal.com: %s", type(error).__name__)
-            raise ServiceConnectError("Druks could not reach Cal.com. Try again.") from error
         return {"username": account["username"], "email": account["email"]}
 
     @classmethod

@@ -2,38 +2,28 @@ from urllib.parse import quote
 
 import httpx
 
+from druks.services.client import ServiceClient
+
 from .exceptions import PipedriveError
 
 # The most items that Pipedrive gives in one page of a search.
 SEARCH_PAGE_SIZE = 100
 
 
-class PipedriveClient:
+class PipedriveClient(ServiceClient):
     """Version 2 of the Pipedrive API, at the company domain of one company, as the API token
     of one user. Each call sends Pipedrive's JSON as it is, and returns the ``data`` of
     Pipedrive's answer. A search returns the items of each page, in order."""
+
+    name = "Pipedrive"
+    error = PipedriveError
 
     def __init__(self, company_domain: str, api_key: str) -> None:
         self.url = f"https://{company_domain}.pipedrive.com"
         self.headers = {"x-api-token": api_key}
 
-    async def request(self, method: str, path: str, **values) -> dict:
-        async with httpx.AsyncClient(
-            headers=self.headers, timeout=httpx.Timeout(30.0, connect=5.0)
-        ) as http:
-            response = await http.request(method, f"{self.url}{path}", **values)
-        if response.is_success:
-            return response.json()
-        try:
-            message = response.json()["error"]
-        except (ValueError, KeyError):
-            # Cloudflare in front of Pipedrive answers some refusals with an HTML page, such as
-            # the requests of a client that goes on after HTTP 429.
-            message = response.reason_phrase
-        raise PipedriveError(
-            f"Pipedrive answered {method} {self.url}{path} with HTTP {response.status_code}: "
-            f"{message}"
-        )
+    def get_error_message(self, response: httpx.Response) -> str:
+        return response.json()["error"]
 
     async def list_items(self, path: str, term: str, params: dict | None) -> list[dict]:
         """The items of each page of the search at ``path`` for ``term``, in order. Each item

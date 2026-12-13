@@ -2,6 +2,7 @@ from urllib.parse import quote
 
 import httpx
 
+from druks.services.client import ServiceClient
 from druks.settings import get_settings
 
 from .exceptions import CalendlyError
@@ -10,44 +11,33 @@ from .exceptions import CalendlyError
 PAGE_SIZE = 100
 
 
-class CalendlyClient:
+class CalendlyClient(ServiceClient):
     """Calendly's API v2, as one personal access token. Each call sends Calendly's JSON as it
     is, and returns Calendly's answer. Calendly names each resource by its URI, such as
     ``https://api.calendly.com/users/AAAAAAAAAAAAAAAA``, and a call takes a resource by that
     URI. A list call returns the items of each page of the list, in order."""
+
+    name = "Calendly"
+    error = CalendlyError
 
     def __init__(self, host: str, api_key: str, webhook_secret: str) -> None:
         self.url = f"https://{host}"
         self.headers = {"Authorization": f"Bearer {api_key}"}
         self.webhook_secret = webhook_secret
 
-    async def request(self, method: str, path: str, **values) -> dict:
-        async with httpx.AsyncClient(
-            headers=self.headers, timeout=httpx.Timeout(30.0, connect=5.0)
-        ) as http:
-            response = await http.request(method, f"{self.url}{path}", **values)
-        if response.is_success:
-            # Calendly answers a delete with no body.
-            return response.json() if response.content else {}
-        try:
-            error = response.json()
-            message = f"{error['title']}: {error['message']}"
-            # Calendly gives the reason of each refused parameter in details, and the scopes
-            # that the token lacks in required_scopes.
-            for detail in error.get("details", []):
-                if parameter := detail.get("parameter"):
-                    message += f" {parameter}: {detail['message']}"
-                else:
-                    message += f" {detail['message']}"
-            if scopes := error.get("required_scopes"):
-                message += f" Required scopes: {', '.join(scopes)}."
-        except (ValueError, KeyError):
-            # A proxy in front of Calendly answers some failures with no JSON.
-            message = response.reason_phrase
-        raise CalendlyError(
-            f"Calendly answered {method} {self.url}{path} with HTTP {response.status_code}: "
-            f"{message}"
-        )
+    def get_error_message(self, response: httpx.Response) -> str:
+        error = response.json()
+        message = f"{error['title']}: {error['message']}"
+        # Calendly gives the reason of each refused parameter in details, and the scopes
+        # that the token lacks in required_scopes.
+        for detail in error.get("details", []):
+            if parameter := detail.get("parameter"):
+                message += f" {parameter}: {detail['message']}"
+            else:
+                message += f" {detail['message']}"
+        if scopes := error.get("required_scopes"):
+            message += f" Required scopes: {', '.join(scopes)}."
+        return message
 
     async def list_collection(self, path: str, params: dict) -> list[dict]:
         """The items of each page of the collection at ``path``, in order. The client sets

@@ -2,38 +2,33 @@ from urllib.parse import quote
 
 import httpx
 
+from druks.services.client import ServiceClient
+
 from .exceptions import PostmarkError
 
 
-class PostmarkClient:
+class PostmarkClient(ServiceClient):
     """Postmark's API, as the server API token of one server. Each call sends Postmark's JSON
     as it is, and returns Postmark's answer. A send names its message stream, because
     Postmark sends a body with no ``MessageStream`` through the stream ``outbound``."""
+
+    name = "Postmark"
+    error = PostmarkError
 
     def __init__(self, host: str, api_key: str) -> None:
         self.url = f"https://{host}"
         self.headers = {"Accept": "application/json", "X-Postmark-Server-Token": api_key}
 
-    async def request(self, method: str, path: str, **values) -> dict:
-        async with httpx.AsyncClient(
-            headers=self.headers, timeout=httpx.Timeout(30.0, connect=5.0)
-        ) as http:
-            response = await http.request(method, f"{self.url}{path}", **values)
-        if response.is_success:
-            return response.json()
+    def get_error_message(self, response: httpx.Response) -> str:
+        error = response.json()
+        return f"ErrorCode {error['ErrorCode']}: {error['Message']}"
+
+    def get_error(self, response: httpx.Response, message: str) -> PostmarkError:
         try:
-            error = response.json()
-            error_code = error["ErrorCode"]
-            message = f"ErrorCode {error_code}: {error['Message']}"
+            error_code = response.json()["ErrorCode"]
         except (ValueError, KeyError):
-            # A proxy in front of Postmark answers some failures with no JSON.
-            error_code, message = None, response.reason_phrase
-        raise PostmarkError(
-            f"Postmark answered {method} {self.url}{path} with HTTP {response.status_code}: "
-            f"{message}",
-            status_code=response.status_code,
-            error_code=error_code,
-        )
+            error_code = None
+        return PostmarkError(message, status_code=response.status_code, error_code=error_code)
 
     async def send_email(self, body: dict, *, message_stream: str) -> dict:
         """Send the email ``body`` through the message stream ``message_stream``, such as

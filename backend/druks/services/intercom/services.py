@@ -1,14 +1,8 @@
-import logging
-
-import httpx
 from pydantic import BaseModel
 
-from druks.services import Service, ServiceConnectError, auth
+from druks.services import Service, auth
 
 from .client import IntercomClient
-from .exceptions import IntercomError
-
-logger = logging.getLogger(__name__)
 
 
 class Intercom(Service):
@@ -37,14 +31,8 @@ class Intercom(Service):
     async def verify(cls, settings: BaseModel) -> dict:
         """The name and the region of the workspace of the access token, from ``GET /me``."""
         client = IntercomClient(cls.host, settings.api_key.get_secret_value())
-        try:
+        with client.connecting():
             admin = await client.request("GET", "/me")
-        except IntercomError as error:
-            raise ServiceConnectError(str(error)) from error
-        except httpx.HTTPError as error:
-            # The message of a transport error can quote a header, and so the access token.
-            logger.warning("Druks could not reach Intercom: %s", type(error).__name__)
-            raise ServiceConnectError("Druks could not reach Intercom. Try again.") from error
         return {"workspace_name": admin["app"]["name"], "region": admin["app"]["region"]}
 
     @classmethod

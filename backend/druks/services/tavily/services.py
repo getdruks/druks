@@ -1,14 +1,8 @@
-import logging
-
-import httpx
 from pydantic import BaseModel
 
-from druks.services import Service, ServiceConnectError, auth
+from druks.services import Service, auth
 
 from .client import TavilyClient
-from .exceptions import TavilyError
-
-logger = logging.getLogger(__name__)
 
 
 class Tavily(Service):
@@ -32,14 +26,8 @@ class Tavily(Service):
     async def verify(cls, settings: BaseModel) -> dict:
         """The plan of the account of the key, from ``GET /usage``."""
         client = TavilyClient(cls.host, settings.api_key.get_secret_value())
-        try:
+        with client.connecting():
             usage = await client.request("GET", "/usage")
-        except TavilyError as error:
-            raise ServiceConnectError(str(error)) from error
-        except httpx.HTTPError as error:
-            # The message of a transport error can quote a header, and so the API key.
-            logger.warning("Druks could not reach Tavily: %s", type(error).__name__)
-            raise ServiceConnectError("Druks could not reach Tavily. Try again.") from error
         return {"plan": usage["account"]["current_plan"]}
 
     @classmethod
