@@ -1,12 +1,12 @@
 ---
 title: "Google"
-description: "Connect a Google Cloud OAuth client to Gmail, Google Calendar, Google Sheets, Google Docs, and Google Drive, and see what each sign-in permits."
+description: "Connect a Google Cloud OAuth client to Gmail, Google Calendar, Google Sheets, Google Docs, Google Drive, and Google Slides, and see what each sign-in permits."
 ---
 
-Druks has five Google services that people sign in to: `gmail`,
-`google_calendar`, `google_sheets`, `google_docs`, and `google_drive`. Each is
-in an installation when an enabled app uses it or `druks.toml` turns it on,
-such as `[services.google_docs]`. See
+Druks has six Google services that people sign in to: `gmail`,
+`google_calendar`, `google_sheets`, `google_docs`, `google_drive`, and
+`google_slides`. Each is in an installation when an enabled app uses it or
+`druks.toml` turns it on, such as `[services.google_docs]`. See
 [Services of Druks](/configuration#services-of-druks).
 
 A step of an App file names what the token of a sign-in can do. See
@@ -19,8 +19,8 @@ sign-in only to the host of its service. One Google Cloud OAuth client can
 serve each card:
 
 1. In Google Cloud Console, enable the API of the service: the Gmail API, the
-   Google Calendar API, the Google Sheets API, the Google Docs API, or the
-   Google Drive API.
+   Google Calendar API, the Google Sheets API, the Google Docs API, the Google
+   Drive API, or the Google Slides API.
 2. Create an OAuth 2.0 Client ID of type Web application, with the authorized
    redirect URI `https://<dashboard-host>/api/oauth/callback`.
 3. Paste the client ID and the client secret on the card in **Settings →
@@ -54,6 +54,8 @@ Google does not restrict `drive.file`, the scope of `google_drive.files`.
 | `google_docs` | `docs.googleapis.com` | `google_docs.write` | `documents`, `drive` | Make documents, read and edit each document that the person can open, and see, edit, and delete each file in their Drive |
 | `google_drive` | `www.googleapis.com` | `google_drive.read` | `drive.readonly` | See and download each file that the person can open |
 | `google_drive` | `www.googleapis.com` | `google_drive.files` | `drive.file` | Upload files, and see, edit, and delete the files that the OAuth client made. Not the other files of the person |
+| `google_slides` | `slides.googleapis.com` | `google_slides.read` | `presentations.readonly` | Read each presentation that the person can open |
+| `google_slides` | `slides.googleapis.com` | `google_slides.write` | `presentations` | Make presentations, and read and edit each presentation that the person can open |
 
 A sign-in to `google_sheets` or `google_docs` reaches each spreadsheet or
 document that the person can open, not only the files that Druks made. Druks
@@ -68,6 +70,12 @@ in shared drives, and changes none. `google_drive.files` reaches only the files
 that the OAuth client made, or that the person opened with it. Druks offers no
 file picker, so these are the files that an app uploaded. A step that reads the
 files of the person and uploads a file names both.
+
+A sign-in to `google_slides` reaches each presentation that the person can
+open, not only the presentations that Druks made. Druks offers no file
+selection, so a step reads or edits a presentation by an ID that it already
+has. `google_slides` asks for no Drive scope: find a presentation and export it
+with [Google Drive](#google-drive-in-a-python-app).
 
 ## When Google refuses a request
 
@@ -117,3 +125,33 @@ calls reach files in shared drives too.
 
 An upload that runs again after an interruption makes a second file, so upload
 in a step of its own.
+
+## Google Slides in a Python app
+
+`GoogleSlides.get_client(connection)`, from `druks.services.google_slides`,
+gives the client of a sign-in. It makes three calls of the
+[Google Slides API](https://developers.google.com/workspace/slides/api/reference/rest).
+Each call sends Google's JSON as it is, and returns Google's answer:
+
+- `get_presentation(presentation_id)`
+- `create_presentation(title)`, which makes a blank presentation
+- `batch_update(presentation_id, body)`, where `body` holds Google's
+  [requests](https://developers.google.com/workspace/slides/api/reference/rest/v1/presentations/request),
+  such as `createSlide`, `insertText`, `createImage`, and `replaceAllText`,
+  and, if you need it, `writeControl`
+
+`presentations.create` takes no idempotency key. A step that runs again after
+an interruption can make a second presentation, so make the presentation in a
+step of its own.
+
+Google applies the requests of a batch in order, and applies all of them or
+none. A batch that runs again after an interruption applies its requests
+again. So give each object that a request makes an `objectId` of your own,
+such as the slide of a `createSlide`. Google refuses an `objectId` that the
+presentation already holds, so a batch that runs again raises `GoogleError`
+and changes nothing.
+
+With `writeControl`, Google also refuses a batch whose `requiredRevisionId` is
+no longer the revision of the presentation. Read that revision in an earlier
+step. A step that reads the presentation and sends the batch reads the new
+revision when it runs again, so Google applies the batch again.
