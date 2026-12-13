@@ -89,6 +89,7 @@
               "services/apify",
               "services/asana",
               "services/attio",
+              "services/brave-search",
               "services/brevo",
               "services/cal-com",
               "services/calendly",

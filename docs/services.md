@@ -16,6 +16,7 @@ Services**. A service is in an installation when an enabled app uses it or
 | [Apify](/services/apify) | `apify` | An API token | `api.apify.com` |
 | [Asana](/services/asana) | `asana` | A personal access token | `app.asana.com` |
 | [Attio](/services/attio) | `attio` | An access token | `api.attio.com` |
+| [Brave Search](/services/brave-search) | `brave_search` | An API key | `api.search.brave.com` |
 | [Brevo](/services/brevo) | `brevo` | An API key | `api.brevo.com` |
 | [Cal.com](/services/cal-com) | `cal_com` | An API key | `api.cal.com` |
 | [Calendly](/services/calendly) | `calendly` | A personal access token | `api.calendly.com` |
