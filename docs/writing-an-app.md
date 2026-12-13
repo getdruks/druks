@@ -260,15 +260,16 @@ template. App authors do not name provider images.
 A script that is not a file beside a module, such as one that a repository
 holds, goes in `script`: `Sandbox(setup=".druks/night_watch/setup.sh",
 script=text)`. `setup` then names where the script came from.
-`await sandbox.build(label=..., box="night_watch.rig")` returns the template on
-the provider of that box's [machine](configuration.md#machines). The run waits in
-the sandbox-building phase while Drukbox builds it. A build that fails raises
-`TemplateUnavailable`. A size that no machine fits raises `NoMachineFitsError`.
+`await sandbox.build(label=...)` returns the template on the provider of the
+sandbox's [machine](configuration.md#machines). The run waits in the
+sandbox-building phase while Drukbox builds it. A build that fails raises
+`TemplateUnavailable`. A `machine` that the installation does not declare raises
+`UnknownMachineError`.
 
 `env` sets variables when the box boots, as in `Sandbox(setup="sandboxes/build.sh",
-env={"NODE_ENV": "test"})`. Its values are not secrets. The agent's box runs on the same
-machine for every workflow. Thus, Druks refuses a workflow whose sandbox sets `cpu`,
-`memory_gb`, or `machine`. Only a [rig](#give-an-instruction-a-rig) takes them.
+env={"NODE_ENV": "test"})`. Its values are not secrets. The agent's box runs on the
+default machine for every workflow. Thus, Druks refuses a workflow whose sandbox sets
+`machine`. Only a [rig](#give-an-instruction-a-rig) names its machine.
 
 Use provider idempotency keys for writes. An interrupted operation can run again.
 DBOS reuses completed checkpoints on recovery. Keep decisions in replayable
@@ -1363,7 +1364,7 @@ class Fix(InstructionOutput):
 
 
 class NightWatchWorkspace(RepoWorkspace):
-    rig = Sandbox(setup="sandboxes/rig.sh", cpu=8, memory_gb=16)
+    rig = Sandbox(setup="sandboxes/rig.sh")
 
     @classmethod
     async def get_rig(cls, subject):
@@ -1378,10 +1379,12 @@ class NightWatch(App):
 
 `get_rig` returns a `Sandbox`, or `None` for a subject with no rig. `setup`, `script`, and
 `env` work as they do for a workflow's sandbox. Druks builds the image when a call with
-`allow_rig=True` starts, once for each version of the script. `cpu` and `memory_gb` set
-the size of the rig. `machine` names the [machine](configuration.md#machines) that the
-operator chose for the rig, when the app stores such a choice. Do not write a machine's
-name in code, because each installation names its own machines.
+`allow_rig=True` starts, once for each version of the script. `machine` names the
+[machine](configuration.md#machines) of the rig, which gives its size. Without it, the rig
+runs on the default machine. Each installation names its own machines, so read the name
+from configuration, as Software Factory reads `rig.machine` from a repository. Do not
+write it in code. For a name that the installation does not declare, the rig tool refuses
+the agent's request with an error that lists the machines.
 
 The call gets the tool `provision_rig`. Druks creates the rig when the agent calls the
 tool, not before. A run has one rig at most. One call of a run can use it at a time.
@@ -3366,7 +3369,7 @@ Import from concern namespaces, not from `druks.durable` or internal modules:
 | `druks.workspaces` | `Workspace`, `RepoWorkspace` |
 | `druks.db` | `Model`, `StoredSubject`, `atomic`, `db_session` |
 | `druks.db.fields` | `EncryptedJsonField`, `EncryptedTextField`, `Secret`, `SecretsMapping` |
-| `druks.exceptions` | `DruksError`, `NoMachineFitsError`, `ObjectNotFound` |
+| `druks.exceptions` | `DruksError`, `ObjectNotFound`, `UnknownMachineError` |
 | `druks.schemas` | `Schema`, `InstructionOutput` |
 | `druks.ui` | `Action`, `Block`, `Callout`, `Card`, `Cards`, `Chart`, `ChartSeries`, `CheckboxField`, `Columns`, `ControlsValue`, `Divider`, `EmptyState`, `Fact`, `Facts`, `Field`, `FileSummary`, `Files`, `Follows`, `Form`, `GateControls`, `Image`, `ImageGallery`, `Link`, `List`, `Markdown`, `Metric`, `Metrics`, `MultiSelectField`, `MultiUploadField`, `NumberField`, `NumberValue`, `Option`, `Page`, `Progress`, `ProgressStep`, `Quote`, `RadioField`, `Section`, `SecretField`, `SelectField`, `Stack`, `StatusValue`, `SubjectStatus`, `Table`, `TableColumn`, `TableRow`, `Text`, `TextAreaField`, `TextField`, `TextValue`, `TimeValue`, `Timeline`, `TimelineItem`, `UploadField`, `Value`, `page` |
 | `druks.signals` | `subscribe` |

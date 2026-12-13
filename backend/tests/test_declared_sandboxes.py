@@ -25,7 +25,6 @@ from druks.sandbox.exceptions import TemplateNotFound, TemplateUnavailable
 from druks.sandbox.models import SecretRef
 from druks.settings import Machine
 from druks.testing import make_settings
-from druks.user_settings.models import InstallationSettings
 from druks.workflows import Workflow
 from druks.workspaces import Workspace
 
@@ -432,37 +431,18 @@ def test_the_installation_image_is_the_base_on_the_default_machine_s_provider(us
     assert sandbox.get_base_image("exe") == "base"
     assert sandbox.get_base_image("hetzner") == ""
     assert names_hetzner.get_base_image("hetzner") == ""
-    # A pin moved the box to the default machine, off the provider that its sandbox names.
-    assert names_hetzner.get_base_image("exe") == "base"
 
 
 @pytest.mark.parametrize(
-    ("provider", "choice", "pins", "machine"),
-    [
-        (None, "", {}, Machine(provider="exe")),
-        (None, "hetzner", {}, Machine(provider="hetzner")),
-        (None, "removed", {}, Machine(provider="exe")),
-        (None, "big", {"agent": "hetzner"}, Machine(provider="hetzner")),
-        ("docker", "big", {}, Machine(provider="docker")),
-        ("docker", "big", {"agent": "hetzner"}, Machine(provider="hetzner")),
-    ],
-    ids=[
-        "default_machine",
-        "choice",
-        "removed_choice",
-        "pin_wins",
-        "sandbox_provider_wins",
-        "pin_wins_over_the_sandbox_provider",
-    ],
+    ("provider", "machine"),
+    [(None, Machine(provider="exe")), ("docker", Machine(provider="docker"))],
+    ids=["default_machine", "sandbox_provider_wins"],
 )
 async def test_warm_lease_uses_workflow_template(
-    druks_db, monkeypatch, tmp_path, provider, choice, pins, machine
+    druks_db, monkeypatch, use_settings, provider, machine
 ):
-    installation = await InstallationSettings.get_or_create(druks_db)
-    await installation.update(agent_machine=choice)
-    await druks_db.commit()
     sandbox = Sandbox(setup="sandboxes/setup.sh", provider=provider)
-    settings = make_settings(tmp_path, sandbox={**MACHINES, "pins": pins})
+    use_settings(**MACHINES)
     host = SimpleNamespace(
         id="host-1",
         expires_at=datetime.now(UTC) + timedelta(hours=1),
@@ -483,7 +463,6 @@ async def test_warm_lease_uses_workflow_template(
     )
     monkeypatch.setattr(workflow_module, "get_template_id", resolve)
     monkeypatch.setattr(workflow_module, "set_run_phase", AsyncMock())
-    monkeypatch.setattr(workflow_module, "get_settings", lambda: settings)
 
     assert (
         await workflow._lease_host(
@@ -504,12 +483,11 @@ async def test_warm_lease_uses_workflow_template(
     )
 
 
-async def test_ephemeral_lease_uses_workflow_template_and_env(druks_db, monkeypatch, tmp_path):
-    installation = await InstallationSettings.get_or_create(druks_db)
-    await installation.update(agent_machine="hetzner")
-    await druks_db.commit()
+async def test_ephemeral_lease_uses_workflow_template_and_env(
+    druks_db, monkeypatch, use_settings
+):
     sandbox = Sandbox(setup="sandboxes/setup.sh", env={"DATABASE_URL": "postgres://localhost"})
-    settings = make_settings(tmp_path, sandbox=MACHINES)
+    use_settings(**MACHINES)
     calls = []
     box = SimpleNamespace(id="host-1")
 
@@ -530,7 +508,6 @@ async def test_ephemeral_lease_uses_workflow_template_and_env(druks_db, monkeypa
     )
     monkeypatch.setattr(workflow_module, "get_template_id", resolve)
     monkeypatch.setattr(workflow_module, "set_run_phase", AsyncMock())
-    monkeypatch.setattr(workflow_module, "get_settings", lambda: settings)
 
     async with workflow._workspace(
         None,
@@ -543,10 +520,10 @@ async def test_ephemeral_lease_uses_workflow_template_and_env(druks_db, monkeypa
     ) as workspace:
         assert workspace.host is box
 
-    resolve.assert_awaited_once_with(sandbox, provider="hetzner")
+    resolve.assert_awaited_once_with(sandbox, provider="exe")
     assert calls == [
         {
-            "machine": Machine(provider="hetzner"),
+            "machine": Machine(provider="exe"),
             "idempotency_key": "run-1:summarize",
             "secrets": {},
             "template": "template-1",
@@ -675,13 +652,6 @@ async def test_client_template_primitives_use_sdk_contract(monkeypatch):
     assert await client.get_template(provider=None, setup_script_hash="hash-1") is other_base
     with pytest.raises(TemplateNotFound):
         await client.get_template(provider=None, setup_script_hash="hash-2")
-    # A caller that holds the list reads no second one.
-    assert (
-        await client.get_template(
-            provider=None, base_image="base", setup_script_hash="hash-1", templates=[previous]
-        )
-        is previous
-    )
     assert api.list_templates.await_count == 3
     assert await client.reload_template("template-1") is listed
     api.create_template.assert_awaited_once_with(
@@ -786,7 +756,7 @@ async def test_a_template_that_drukbox_refuses_to_build_is_unavailable(monkeypat
 async def test_a_sandbox_builds_its_template_and_reports_a_failure(
     monkeypatch, use_settings, status
 ):
-    sandbox = Sandbox(setup="setup.sh", script="apt-get install -y redis")
+    sandbox = Sandbox(setup="setup.sh", script="apt-get install -y redis", machine="hetzner")
     built = SimpleNamespace(status=status, id="template-1", last_error="OSError: no disk")
     create_template = AsyncMock(return_value=SimpleNamespace(id="template-1", status="building"))
     phases = []
@@ -794,7 +764,7 @@ async def test_a_sandbox_builds_its_template_and_reports_a_failure(
     async def set_run_phase(phase):
         phases.append(phase)
 
-    use_settings(image="base", pins={"software_factory.rig": "hetzner"}, **MACHINES)
+    use_settings(image="base", **MACHINES)
     monkeypatch.setattr(
         templates,
         "sandbox_client",
@@ -806,14 +776,12 @@ async def test_a_sandbox_builds_its_template_and_reports_a_failure(
     monkeypatch.setattr(templates.asyncio, "sleep", AsyncMock())
 
     if status == "available":
-        assert (
-            await sandbox.build(label="acme/widget:setup.sh", box="software_factory.rig") == built
-        )
+        assert await sandbox.build(label="acme/widget:setup.sh") == built
     else:
         with pytest.raises(TemplateUnavailable, match="setup.sh failed to build: OSError"):
-            await sandbox.build(label="acme/widget:setup.sh", box="software_factory.rig")
+            await sandbox.build(label="acme/widget:setup.sh")
 
-    # The template builds on the provider of the box's machine.
+    # The template builds on the provider of the sandbox's machine.
     assert phases == ["sandbox_building"]
     create_template.assert_awaited_once_with(
         setup_script="apt-get install -y redis",

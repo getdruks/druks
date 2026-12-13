@@ -1,8 +1,5 @@
 import copyreg
-from typing import TYPE_CHECKING, Any
-
-if TYPE_CHECKING:
-    from druks.settings import Machine
+from typing import Any
 
 
 class DruksError(Exception):
@@ -60,29 +57,14 @@ class SettingsNotConfiguredError(DruksError):
         super().__init__("Settings are not configured. Configure them when the process starts.")
 
 
-class NoMachineFitsError(DruksError):
-    """No machine of the installation fits the size that a rig asks for."""
+class UnknownMachineError(DruksError):
+    """A sandbox names a machine that druks.toml does not declare."""
 
-    def __init__(
-        self, box: str, *, cpu: int | None, memory_gb: int | None, machines: dict[str, "Machine"]
-    ) -> None:
-        size = " and ".join(
-            f"{value}{unit}" for value, unit in ((cpu, " cpu"), (memory_gb, " GB")) if value
-        )
-        listed = ", ".join(f"{name} ({machine})" for name, machine in machines.items())
+    def __init__(self, machine: str, machines: list[str]) -> None:
         super().__init__(
-            f"No machine fits the box {box} at {size}. The machines are: {listed}. Ask for "
-            "a smaller size, or add a machine that fits."
-        )
-
-
-class UnknownBoxError(DruksError):
-    """``[sandbox.pins]`` names a box that the installation does not have."""
-
-    def __init__(self, unknown: list[str], boxes: list[str]) -> None:
-        super().__init__(
-            f"druks.toml: [sandbox.pins] names the box {', '.join(unknown)}, which this "
-            f"installation does not have. The boxes are: {', '.join(boxes)}. Fix the name."
+            f"druks.toml declares no machine {machine!r}. The machines are: "
+            f"{', '.join(machines) or 'none'}. Declare it in [sandbox.machines], or name "
+            "one of them."
         )
 
 

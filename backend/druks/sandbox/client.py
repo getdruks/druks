@@ -9,7 +9,7 @@ from pathlib import Path
 
 import asyncssh
 from dbos import DBOS, StepOptions
-from drukbox_sdk import Issuer, SandboxAPI, SandboxHost, SandboxTemplate, Secret
+from drukbox_sdk import Issuer, SandboxAPI, SandboxHost, Secret
 from drukbox_sdk.exceptions import (
     SandboxAPIError,
     SandboxCapacityError,
@@ -127,15 +127,14 @@ class Client:
             try:
                 while True:
                     try:
-                        # A provider that sizes by type, such as Hetzner, refuses a cpu.
                         record = await api.create_host(
-                            cpu=None if machine.instance_type else machine.cpu,
+                            cpu=machine.cpu,
                             env=env,
                             expires_at=datetime.now(UTC) + lease,
                             idempotency_key=key,
                             image=image or None,
                             instance_type=machine.instance_type or None,
-                            memory_gb=None if machine.instance_type else machine.memory_gb,
+                            memory_gb=machine.memory_gb,
                             provider=machine.provider or None,
                             secrets=secrets,
                             template=template,
@@ -224,32 +223,20 @@ class Client:
         finally:
             await api.aclose()
 
-    async def list_templates(self) -> list[SandboxTemplate]:
-        """Every template that Drukbox has, the newest first."""
+    async def get_template(
+        self, *, provider: str | None, base_image: str = "", setup_script_hash: str
+    ):
+        """The template of the script on the provider."""
+        provider = provider or get_settings().sandbox.default_machine.provider
         api = self._api()
         try:
-            return await api.list_templates()
+            templates = await api.list_templates()
         except (SandboxProvisioningError, SandboxUnavailableError) as error:
             raise HarnessSandboxProvisioningError(
                 f"sandbox template lookup failed: {error}"
             ) from error
         finally:
             await api.aclose()
-
-    async def get_template(
-        self,
-        *,
-        provider: str | None,
-        base_image: str = "",
-        setup_script_hash: str,
-        templates: list[SandboxTemplate] | None = None,
-    ):
-        """The template of the script on the provider. A caller that looks up more than one
-        template reads ``list_templates`` once and passes it as ``templates``."""
-        provider = provider or get_settings().sandbox.default_machine.provider
-        # ast-grep-ignore: rule-2 -- An empty list is what Drukbox has; None means none was read.
-        if templates is None:
-            templates = await self.list_templates()
         # A template built on another provider does not boot on this one.
         matches = [
             template

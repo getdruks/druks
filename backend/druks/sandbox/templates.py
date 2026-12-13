@@ -83,21 +83,16 @@ async def wait_for_build(template: SandboxTemplate) -> SandboxTemplate:
     return template
 
 
-async def build_template(
-    sandbox: Sandbox, *, label: str, provider: str, until_built: bool = True
-) -> SandboxTemplate:
-    """The template of the sandbox's script on the provider. Drukbox starts a build when it
-    has none or a failed one. With ``until_built``, the call waits for the build and raises
-    ``TemplateUnavailable`` unless the template is available. Without it, the template
-    comes back as the build starts."""
+async def build_template(sandbox: Sandbox, *, label: str, provider: str) -> SandboxTemplate:
+    """The available template of the sandbox's script on the provider. Drukbox starts a
+    build when it has none or a failed one, and the call waits for the build. A build that
+    fails raises ``TemplateUnavailable``."""
     template = await sandbox_client.create_template(
         setup_script=sandbox.read_setup_script().decode("utf-8"),
         provider=provider,
         base_image=sandbox.get_base_image(provider) or None,
         label=label,
     )
-    if not until_built:
-        return template
     if template.status == "building":
         await set_run_phase("sandbox_building")
         template = await wait_for_build(template)

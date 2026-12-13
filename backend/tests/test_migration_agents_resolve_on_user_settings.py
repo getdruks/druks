@@ -29,8 +29,7 @@ async def test_the_defaults_come_from_the_first_harness_row(druks_db):
         "ALTER TABLE settings RENAME TO user_settings",
         "ALTER TABLE user_settings ADD COLUMN timezone varchar NOT NULL DEFAULT 'UTC'",
         "ALTER TABLE user_settings DROP COLUMN default_harness, DROP COLUMN default_billing, "
-        "DROP COLUMN default_effort, DROP COLUMN fast_mode, DROP COLUMN default_timeout, "
-        "DROP COLUMN agent_machine, DROP COLUMN chat_machine",
+        "DROP COLUMN default_effort, DROP COLUMN fast_mode, DROP COLUMN default_timeout",
         "CREATE TABLE harnesses (name varchar PRIMARY KEY, fast_mode boolean NOT NULL, "
         "effort varchar NOT NULL, timeout integer NOT NULL, updated_at timestamptz NOT NULL)",
         "INSERT INTO harnesses VALUES ('codex', false, 'high', 1800, now()), "

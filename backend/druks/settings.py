@@ -30,7 +30,7 @@ from pydantic_settings import (
 from sqlalchemy_encrypted_field import validate_keys
 
 from druks.core.utils.time import validate_timezone
-from druks.exceptions import NoMachineFitsError, SettingsNotConfiguredError
+from druks.exceptions import SettingsNotConfiguredError, UnknownMachineError
 
 DEFAULT_DATA_DIR = Path("/var/lib/druks")
 
@@ -311,9 +311,9 @@ class Urls(BaseModel):
 
 
 class Machine(BaseModel):
-    """A provider and a size that a box runs on. A machine with an ``instance_type`` also
-    records that type's ``cpu`` and ``memory_gb``. They only match the size of a rig, and
-    Druks never sends them. A machine with no size gets the provider's default size."""
+    """A provider and the size of a box on it: a ``cpu`` and a ``memory_gb``, or the
+    ``instance_type`` of a provider that sizes by type. Druks sends them to Drukbox as they
+    are. A machine with no size gets the provider's default size."""
 
     model_config = {"frozen": True, "extra": "forbid"}
 
@@ -322,30 +322,25 @@ class Machine(BaseModel):
     memory_gb: int | None = Field(default=None, ge=1)
     instance_type: str = ""
 
-    def __str__(self) -> str:
-        size = [
-            f"{value}{unit}"
-            for value, unit in (
-                (self.instance_type, ""),
-                (self.cpu, " cpu"),
-                (self.memory_gb, " GB"),
+    @model_validator(mode="after")
+    def _sizes_one_way(self) -> "Machine":
+        if self.instance_type and (self.cpu or self.memory_gb):
+            raise ValueError(
+                "A machine with an instance_type takes no cpu or memory_gb, because the type "
+                "gives the size. Remove them."
             )
-            if value
-        ]
-        return ", ".join([self.provider, *size]) if size else f"{self.provider}, no size"
+        return self
 
 
 class Sandbox(BaseModel):
     # The drukbox control plane. An empty service_url turns sandbox execution off.
     service_url: str = ""
     service_token: SecretStr = SecretStr("")
-    # The machines that the boxes run on, by name, the cheaper first. Empty → Druks sends no
-    # provider, and drukbox decides.
+    # The machines that the boxes run on, by name. Empty → Druks sends no provider and no
+    # size, and drukbox decides.
     machines: dict[str, Machine] = {}
     # The name of the default machine.
     machine: str = ""
-    # The machine of a box, by the name of the box: ``agent``, ``chat`` or ``<app>.rig``.
-    pins: dict[str, str] = {}
     # Empty → drukbox decides.
     image: str = ""
     # The issuer base URL the secrets exchange dials: the web process on the
@@ -358,79 +353,31 @@ class Sandbox(BaseModel):
 
     @model_validator(mode="after")
     def _names_declared_machines(self) -> "Sandbox":
-        names = ", ".join(self.machines) or "none"
         if (self.machines or self.machine) and self.machine not in self.machines:
             raise ValueError(
-                f"[sandbox] machine is {self.machine!r}, and the machines are: {names}. "
-                "Name one of them."
+                f"[sandbox] machine is {self.machine!r}, and the machines are: "
+                f"{', '.join(self.machines) or 'none'}. Name one of them."
             )
-        for box, machine in self.pins.items():
-            if machine not in self.machines:
-                raise ValueError(
-                    f"[sandbox.pins] gives the box {box!r} the machine {machine!r}, and the "
-                    f"machines are: {names}. Name one of them."
-                )
         return self
-
-    def list_machine_choices(self) -> list[dict[str, str]]:
-        """The machines as the choices of a settings field, in file order."""
-        return [
-            {"value": name, "label": f"{name} ({machine})"}
-            for name, machine in self.machines.items()
-        ]
 
     @property
     def default_machine(self) -> Machine:
-        """The machine of a box that nothing else picks. With no machines, it names no
+        """The machine of a box whose sandbox names none. With no machines, it names no
         provider."""
         return self.machines.get(self.machine, Machine(provider=""))
 
-    def get_machine(
-        self,
-        box: str,
-        *,
-        provider: str | None = None,
-        cpu: int | None = None,
-        memory_gb: int | None = None,
-        choice: str = "",
-    ) -> Machine:
-        """The machine of the box: ``agent``, ``chat`` or ``<app>.rig``. The first layer
-        that answers wins: the box's pin, then a ``provider`` that the box's sandbox names,
-        then the operator's ``choice``, then for a rig the first machine that fits its
-        ``cpu`` and ``memory_gb``, then the default machine. A ``choice`` that names no
-        machine does not answer. With no machines, the box gets no provider and its own
-        size. Raises ``NoMachineFitsError`` for a size that no machine fits."""
-        # The pin comes first, so that an app's sandbox cannot leave the machine that the
-        # installation sets for the box.
-        if pin := self.pins.get(box):
-            return self.machines[pin]
-        if provider or not self.machines:
-            return Machine(provider=provider or "", cpu=cpu, memory_gb=memory_gb)
-        name = self.get_machine_name(box, cpu=cpu, memory_gb=memory_gb, choice=choice)
-        return self.machines[name]
-
-    def get_machine_name(
-        self,
-        box: str,
-        *,
-        cpu: int | None = None,
-        memory_gb: int | None = None,
-        choice: str = "",
-    ) -> str:
-        """The name of the declared machine that ``get_machine`` gives a box whose sandbox
-        names no provider. Empty with no machines."""
-        if pin := self.pins.get(box):
-            return pin
-        if choice in self.machines:
-            return choice
-        if self.machines and (cpu or memory_gb):
-            for name, machine in self.machines.items():
-                if (machine.cpu or 0) >= (cpu or 0) and (machine.memory_gb or 0) >= (
-                    memory_gb or 0
-                ):
-                    return name
-            raise NoMachineFitsError(box, cpu=cpu, memory_gb=memory_gb, machines=self.machines)
-        return self.machine
+    def get_machine(self, *, provider: str | None = None, machine: str = "") -> Machine:
+        """The machine of a box whose sandbox names ``provider`` or ``machine``. A provider
+        wins: the box runs there at the provider's default size. A ``machine`` names one of
+        ``machines``, and an empty one gives the default machine. Raises
+        ``UnknownMachineError`` for a name that no machine has, also with no machines."""
+        if provider:
+            return Machine(provider=provider)
+        if not machine:
+            return self.default_machine
+        if machine not in self.machines:
+            raise UnknownMachineError(machine, list(self.machines))
+        return self.machines[machine]
 
 
 class Browser(BaseModel):

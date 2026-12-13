@@ -95,16 +95,13 @@ def test_a_workflow_outside_every_app_fails_at_class_definition():
         _workflow("Orphan", "nowhere.workflows")
 
 
-@pytest.mark.parametrize(
-    "sandbox", [Sandbox(setup="setup.sh", cpu=8), Sandbox(setup="setup.sh", machine="big")]
-)
-def test_a_workflow_sandbox_with_a_size_or_a_machine_fails_at_class_definition(sandbox):
-    # The box of an agent runs on the same machine for every workflow. Only a rig takes a
-    # size or a machine.
+def test_a_workflow_sandbox_that_names_a_machine_fails_at_class_definition():
+    # The box of an agent runs on the default machine for every workflow. Only a rig names
+    # a machine.
     _app("sized", "sized_pkg")
 
-    with pytest.raises(WorkflowError, match="sets cpu, memory_gb or machine"):
-        _workflow("Big", "sized_pkg.workflows", sandbox=sandbox)
+    with pytest.raises(WorkflowError, match="names the machine 'big'"):
+        _workflow("Big", "sized_pkg.workflows", sandbox=Sandbox(setup="setup.sh", machine="big"))
 
 
 def test_a_workflow_sandbox_runs_the_toolchain_before_its_setup():

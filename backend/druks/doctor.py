@@ -55,7 +55,6 @@ from .services import Service, ServiceNotConnectedError
 from .services.github import Github
 from .settings import Settings, configure_settings, load_settings
 from .skills.models import Skill
-from .user_settings.models import InstallationSettings
 from .user_settings.reads import list_live_choices
 from .webhooks.base import Webhook
 from .workflows import Workflow, _Task
@@ -425,17 +424,9 @@ async def check_sandbox_e2e(settings: Settings) -> CheckResult | list[CheckResul
         return CheckResult(name="sandbox_e2e", ok=False, detail=f"{error}")
 
 
-async def _get_box_machines(settings: Settings) -> dict[str, str]:
-    """The machine that an admin picked for the agent box and for Chat's box."""
-    async with _check_engine(settings) as engine, session_scope(engine) as session:
-        installation = await InstallationSettings.get_or_create(session)
-        return {"agent": installation.agent_machine, "chat": installation.chat_machine}
-
-
 async def check_declared_sandboxes(settings: Settings) -> CheckResult | list[CheckResult]:
     try:
         declared = get_declared_sandboxes(extra=(Bridge.sandbox, BrowserSession.sandbox))
-        choices = await _get_box_machines(settings)
     except Exception as error:  # noqa: BLE001 — doctor reports, never raises
         return CheckResult(
             name="sandbox_templates",
@@ -450,14 +441,7 @@ async def check_declared_sandboxes(settings: Settings) -> CheckResult | list[Che
     for setup_script_hash, sandbox in declared.items():
         name = f"sandbox:{setup_script_hash[:12]}"
         # A box boots the template of its machine's provider, so the check reads that one.
-        # The browser has no box. It runs on the provider that its sandbox names.
-        if sandbox is BrowserSession.sandbox:
-            provider = sandbox.provider
-        else:
-            box = "chat" if sandbox is Bridge.sandbox else "agent"
-            provider = settings.sandbox.get_machine(
-                box, provider=sandbox.provider, choice=choices[box]
-            ).provider
+        provider = settings.sandbox.get_machine(provider=sandbox.provider).provider
         where = f" on {provider}" if provider else ""
         detail = f"{sandbox.setup}{where}; hash {setup_script_hash}"
         try:
@@ -506,11 +490,9 @@ async def _sandbox_e2e(settings: Settings) -> list[CheckResult]:
         auth_header=BEARER_HEADER,
         auth_prefix=BEARER_PREFIX,
     )
-    # The check's box is the box of an agent: the machine that an agent gets, and the
-    # template that holds the agent toolchain. The check does not wait for a build.
-    machine = settings.sandbox.get_machine(
-        "agent", choice=(await _get_box_machines(settings))["agent"]
-    )
+    # The check's box is the box of an agent: the default machine, and the template that
+    # holds the agent toolchain. The check does not wait for a build.
+    machine = settings.sandbox.default_machine
     template = await get_template_id(Workflow.sandbox, provider=machine.provider, wait=False)
     where = f" on {machine.provider}" if machine.provider else ""
     # Once acquire yields, we own the release.

@@ -42,7 +42,7 @@ class Summarize(Workflow):
 class SurveyWorkspace(RepoWorkspace):
     """The repository, and a rig for its heavy commands."""
 
-    rig = Sandbox(setup="sandboxes/setup.sh", cpu=4, memory_gb=8)
+    rig = Sandbox(setup="sandboxes/setup.sh")
 
     @classmethod
     async def get_rig(cls, subject):

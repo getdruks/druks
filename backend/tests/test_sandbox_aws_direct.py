@@ -200,10 +200,7 @@ async def test_acquire_sends_the_installation_image(
         (Machine(provider=""), (None, None, None, None)),
         (Machine(provider="exe"), ("exe", None, None, None)),
         (Machine(provider="exe", cpu=8, memory_gb=16), ("exe", 8, 16, None)),
-        (
-            Machine(provider="hetzner", instance_type="cx53", cpu=16, memory_gb=32),
-            ("hetzner", None, None, "cx53"),
-        ),
+        (Machine(provider="hetzner", instance_type="cx53"), ("hetzner", None, None, "cx53")),
     ],
     ids=["drukbox_default", "provider_default_size", "sized", "instance_type"],
 )
