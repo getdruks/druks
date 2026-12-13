@@ -28,12 +28,11 @@ from druks.workspaces import Workspace
 
 @pytest.fixture
 def use_settings(monkeypatch, tmp_path):
-    """Give the sandbox and template modules settings with this ``[sandbox]`` table."""
+    """Give the sandbox module settings with this ``[sandbox]`` table."""
 
     def use(**sandbox):
         settings = make_settings(tmp_path, sandbox=sandbox)
-        for module in (datastructures, templates):
-            monkeypatch.setattr(module, "get_settings", lambda: settings)
+        monkeypatch.setattr(datastructures, "get_settings", lambda: settings)
 
     return use
 
