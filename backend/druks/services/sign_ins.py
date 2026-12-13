@@ -43,7 +43,8 @@ async def list_sign_ins(
             sign_ins[service.slug] = {
                 "name": service.slug,
                 "title": service.title,
-                "host": service.host,
+                # With no sign-in, the card that fills the host may not exist.
+                "host": await service.get_host() if rows else service.host,
                 "credential": Credential.SERVICE_CONNECTION,
                 "connected": bool(rows),
                 "profile": service.get_profile(rows[0].identity) if rows else {},

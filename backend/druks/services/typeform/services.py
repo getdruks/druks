@@ -13,7 +13,6 @@ class Typeform(Service):
     """The installation's Typeform user. Its personal access token acts as that user, with
     each scope of the token."""
 
-    # No host: an account of Typeform's EU Responses Data Center has a host of its own.
     description = (
         "A personal access token of a Typeform user. In Typeform, click Account in the menu "
         "next to your name, then Personal tokens, then Generate a new token. Select the scope "
@@ -23,6 +22,7 @@ class Typeform(Service):
         "`openssl rand -hex 32`. Change the API host only when your account keeps its "
         "responses in Typeform's EU Responses Data Center."
     )
+    host = "{api_host}"
     required = False
 
     class Settings(BaseModel):

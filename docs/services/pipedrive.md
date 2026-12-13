@@ -46,9 +46,13 @@ an app, a step, or a request, because Pipedrive gives no token with less. So
 `pipedrive` gives no names for `access`. Paste the token of a user who sees and
 changes only what your apps need.
 
-The API token stays on the app server. Each company has a host of its own, so
-`pipedrive` declares no host. The check refuses `pipedrive.api_key` in the
-`secrets` of a step, and no box gets the token. A Python app uses it.
+A step of an App file that lists `pipedrive.api_key` in `secrets` holds the
+whole reach of the token. Each company has a host of its own, so the secrets
+proxy puts in the token only on requests to the company domain of the card
+under `pipedrive.com`, such as `acme.pipedrive.com`. The token never enters the
+box. The box also holds the company domain in `PIPEDRIVE_COMPANY_DOMAIN`. The
+step sends the token in the `x-api-token` header, as
+`-H "x-api-token: $PIPEDRIVE_API_KEY"`.
 
 ## Pipedrive in a Python app
 

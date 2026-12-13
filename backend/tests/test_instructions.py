@@ -553,6 +553,32 @@ async def test_an_instruction_holds_its_declared_service_secrets(
     assert await ref.secret.issue_token(tuple(ref.resources), name=ref.name) == ("key-1", None)
 
 
+async def test_an_instruction_sends_a_secret_to_the_host_that_the_card_names(
+    druks_db, tmp_path, monkeypatch, current_run, declared_services
+):
+    class Acme(Service):
+        host = "{region}.acme.test"
+
+        class Settings(BaseModel):
+            api_key: SecretStr
+            region: str
+
+    await connect_service("acme", identity={"region": "eu"}, secrets={"api_key": "key-1"})
+    agent = declare(prompt="dummy/agent.md", contract=DummyOutput, secrets=(Acme.fields.api_key,))
+    sandbox = _patch_runtime(monkeypatch, tmp_path, {"ok": True})
+    _patch_ephemeral(monkeypatch, sandbox)
+
+    await agent._run(workflow_id="wf-9")
+
+    [identity] = await _identities("wf-9")
+    ref = await db_session().scalar(
+        select(SecretRef).where(
+            SecretRef.identity_id == identity.id, SecretRef.name == "acme_api_key"
+        )
+    )
+    assert ref.host == "eu.acme.test"
+
+
 async def test_a_secret_of_the_instruction_and_of_the_call_is_one_entry_with_the_facts_of_its_card(
     druks_db, tmp_path, monkeypatch, current_run, declared_services
 ):

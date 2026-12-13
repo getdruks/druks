@@ -6,12 +6,13 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from druks.manifests.check import check_manifests
 from druks.registry import service_registry
 from druks.services import ServiceConnectError
 from pydantic import ValidationError
 
-POSTHOG = "https://eu.posthog.com"
-API = f"{POSTHOG}/api/projects/12345"
+HOST = "eu.posthog.com"
+API = f"https://{HOST}/api/projects/12345"
 KEY = "phx_secret-posthog-key"
 QUERY_ID = "2fbd4b19413342a4ad08c307155187bc"
 PROJECT = {"id": 12345, "name": "Acme web", "timezone": "Europe/Berlin"}
@@ -34,6 +35,22 @@ ROWS = {
     ],
     "results": [["$pageview", 1520, "pro"], ["signed_up", 37, None]],
 }
+APP_FILE = """
+apiVersion: druks/v1
+kind: App
+name: metrics
+workflows:
+  - name: count_events
+    runs: {onDemand: true}
+    steps:
+      - name: count
+        run: |
+          curl -s "https://$POSTHOG_API_HOST/api/projects/$POSTHOG_PROJECT_ID/query/" \\
+            -H "Authorization: Bearer $POSTHOG_API_KEY" \\
+            -H "Content-Type: application/json" \\
+            -d '{"query": {"kind": "HogQLQuery", "query": "select count() from events"}}'
+        secrets: [posthog.api_key]
+"""
 
 
 def listed(*insights, offset: int = 0) -> httpx.Response:
@@ -72,45 +89,38 @@ def posthog_api(monkeypatch):
 
 @pytest.fixture
 def settings(posthog):
-    return posthog.Posthog.settings_model(url=POSTHOG, project_id="12345", api_key=KEY)
+    return posthog.Posthog.settings_model(api_host=HOST, project_id="12345", api_key=KEY)
 
 
 @pytest.fixture
 async def client(posthog, monkeypatch):
     card = SimpleNamespace(
-        identity={"url": POSTHOG, "project_id": "12345", "project_name": "Acme web"},
+        identity={"api_host": HOST, "project_id": "12345", "project_name": "Acme web"},
         secrets={"api_key": KEY},
     )
     monkeypatch.setattr(posthog.Posthog, "get", AsyncMock(return_value=card))
     return await posthog.Posthog.get_client()
 
 
-def test_the_card_keeps_the_address_of_the_cloud(posthog):
-    settings = posthog.Posthog.settings_model(url=f"{POSTHOG}/", project_id="12345", api_key=KEY)
-
-    assert settings.url == POSTHOG
-    assert settings.project_id == "12345"
-
-
 @pytest.mark.parametrize("project_id", ["0", "-1"])
 def test_the_card_requires_a_positive_project_id(posthog, project_id):
     with pytest.raises(ValidationError, match="project_id"):
-        posthog.Posthog.settings_model(url=POSTHOG, project_id=project_id, api_key=KEY)
+        posthog.Posthog.settings_model(api_host=HOST, project_id=project_id, api_key=KEY)
 
 
 @pytest.mark.parametrize(
-    "url",
+    "api_host",
     [
-        "https://eu.i.posthog.com",
-        "https://posthog.acme.example",
-        f"{POSTHOG}/project/12345",
-        "http://eu.posthog.com",
+        "https://eu.posthog.com",
+        "eu.posthog.com/project/12345",
+        "eu.posthog.com:8000",
+        "eu.posthog.com#",
     ],
-    ids=["ingestion host", "self-hosted", "path", "http"],
+    ids=["address", "path", "port", "fragment"],
 )
-def test_the_card_refuses_an_address_that_is_not_one_of_the_two_clouds(posthog, url):
-    with pytest.raises(ValidationError, match="The PostHog URL must be https://us.posthog.com"):
-        posthog.Posthog.settings_model(url=url, project_id="12345", api_key=KEY)
+def test_the_card_takes_only_a_host_name(posthog, api_host):
+    with pytest.raises(ValidationError, match="The API host must be a host name"):
+        posthog.Posthog.settings_model(api_host=api_host, project_id="12345", api_key=KEY)
 
 
 async def test_the_card_names_the_project_of_the_key(posthog, settings, posthog_api):
@@ -315,3 +325,10 @@ async def test_a_refused_call_raises_the_error_of_posthog(
         await call(client)
 
     assert str(raised.value) == f"PostHog answered {request_line} with {reason}"
+
+
+def test_a_step_of_an_app_file_takes_the_key_of_posthog(posthog, tmp_path):
+    app_file = tmp_path / "metrics.yaml"
+    app_file.write_text(APP_FILE)
+
+    check_manifests([app_file])

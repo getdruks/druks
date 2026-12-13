@@ -59,6 +59,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from githubkit.exception import RequestFailed
 from githubkit.response import Response
+from pydantic import BaseModel
 from sqlalchemy import insert, inspect, select, text, update
 
 
@@ -1500,7 +1501,10 @@ async def test_a_box_gets_the_token_of_the_app_that_a_service_installed(
     declared_services, druks_db
 ):
     class Pager(Service):
-        host = "api.pager.example"
+        host = "{subdomain}.pager.example"
+
+        class Settings(BaseModel):
+            subdomain: str
 
         class Authentication(auth.Authentication):
             oauth = auth.Oauth(
@@ -1508,6 +1512,13 @@ async def test_a_box_gets_the_token_of_the_app_that_a_service_installed(
                 token_endpoint="https://pager.example/oauth/token",
             )
 
+    await VaultSecret.store(
+        druks_db,
+        Pager.secret_kind,
+        Audience.service("pager"),
+        identity={"subdomain": "acme"},
+        secrets={},
+    )
     grant = await VaultSecret.connect(
         druks_db,
         Audience.service("pager"),
@@ -1522,7 +1533,7 @@ async def test_a_box_gets_the_token_of_the_app_that_a_service_installed(
     secrets = await get_box_secrets(step, {})
 
     assert secrets == (
-        SandboxSecret(name="pager_access_token", secret_id=grant.id, host="api.pager.example"),
+        SandboxSecret(name="pager_access_token", secret_id=grant.id, host="acme.pager.example"),
     )
 
 
@@ -1540,6 +1551,37 @@ async def test_a_box_gets_no_token_of_a_service_with_no_installed_app(declared_s
 
     with pytest.raises(ServiceNotConnectedError, match="pager is not connected"):
         await get_box_secrets(step, {})
+
+
+async def test_a_box_sends_a_sign_in_to_the_host_that_the_card_names(declared_services, druks_db):
+    class Pager(Service):
+        host = "{subdomain}.pager.example"
+
+        class Settings(BaseModel):
+            subdomain: str
+
+        class Authentication(auth.Authentication):
+            sign_in = auth.SignIn(
+                authorization_endpoint="https://pager.example/oauth/authorize",
+                token_endpoint="https://pager.example/oauth/token",
+                identity_endpoint="https://pager.example/me",
+                identity_key="id",
+            )
+
+    await VaultSecret.store(
+        druks_db,
+        Pager.secret_kind,
+        Audience.service("pager"),
+        identity={"subdomain": "acme"},
+        secrets={},
+    )
+    step = SimpleNamespace(secrets=[], access={})
+
+    secrets = await get_box_secrets(step, {"pager": "sign-in-1"})
+
+    assert secrets == (
+        SandboxSecret(name="pager", secret_id="sign-in-1", host="acme.pager.example"),
+    )
 
 
 async def test_a_start_keeps_the_sign_in_of_the_caller_that_an_input_names(

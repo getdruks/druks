@@ -468,12 +468,14 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
                 )
                 connections = await list_connections(session, conversation.account_id, services)
                 secret_refs.extend(
-                    SecretRef(
-                        name=connection.service.slug,
-                        secret_id=connection.id,
-                        host=connection.service.host,
-                    )
-                    for connection in connections
+                    [
+                        SecretRef(
+                            name=connection.service.slug,
+                            secret_id=connection.id,
+                            host=await connection.service.get_host(),
+                        )
+                        for connection in connections
+                    ]
                 )
                 sign_ins = await list_sign_ins(session, conversation.account_id, services)
             bot_id, prompt, tools = await get_agent(session, conversation, sign_ins=sign_ins)

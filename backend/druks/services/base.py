@@ -225,7 +225,9 @@ class Service:
     fields: ClassVar[SimpleNamespace]
     resources: ClassVar[dict[str, type[Resource]]]
     # The one host a sandbox may send this service's secrets to. The secrets
-    # proxy swaps a placeholder for the secret on requests to it only.
+    # proxy swaps a placeholder for the secret on requests to it only. A host that
+    # depends on the card names the fields of the card in braces, as
+    # ``{company_domain}.pipedrive.com`` does, and ``get_host`` fills them.
     host: ClassVar[str] = ""
     # The host of the MCP server that this identity also signs in to. That
     # server uses the service's credential instead of registering its own client.
@@ -384,6 +386,15 @@ class Service:
         ):
             return row
         raise ServiceNotConnectedError(cls.slug)
+
+    @classmethod
+    async def get_host(cls) -> str:
+        """``host``, with the value of each field of the card that it names in braces.
+        ``ServiceNotConnectedError`` when the host names a field and nobody connected the
+        service."""
+        if "{" not in cls.host:
+            return cls.host
+        return cls.host.format(**(await cls.get()).identity)
 
     @classmethod
     def is_enabled(cls) -> bool:

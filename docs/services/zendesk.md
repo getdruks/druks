@@ -61,9 +61,11 @@ which reads each record that the user can read, not only tickets.
 `tickets:write` creates and changes tickets. Druks cannot narrow the grant for
 an app, a step, or a request. So `zendesk` gives no names for `access`.
 
-The grant stays on the app server. Each Zendesk account has a host of its own,
-so `zendesk` declares no host. The check refuses `zendesk.access_token` in the
-`secrets` of a step, and no box gets the grant. A Python app uses it.
+A step of an App file that lists `zendesk.access_token` in `secrets` holds the
+whole reach of the grant. The secrets proxy puts in the access token only on
+requests to the subdomain of the card under `zendesk.com`, such as
+`acme.zendesk.com`, so the token never enters the box. The step sends the token
+as `-H "Authorization: Bearer $ZENDESK_ACCESS_TOKEN"`.
 
 ## Zendesk in a Python app
 

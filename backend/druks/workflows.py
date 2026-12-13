@@ -1134,7 +1134,9 @@ async def _get_secret_refs(
                 f"The card of {service.slug} has no '{secret.name}'. Enter it in Settings → "
                 "Connections → Services.",
             )
-        refs.append(SecretRef(name=secret.secret_name, secret_id=card.id, host=service.host))
+        refs.append(
+            SecretRef(name=secret.secret_name, secret_id=card.id, host=await service.get_host())
+        )
         for name, fact in vars(service.fields).items():
             if not fact.is_secret and name in card.identity:
                 env[f"{service.slug}_{name}".upper()] = str(card.identity[name])
@@ -2633,14 +2635,14 @@ class Instruction:
                 refs = [
                     *config.secret_refs,
                     *service_refs,
-                    *(
+                    *[
                         SecretRef(
                             name=connection.service.slug,
                             secret_id=connection.id,
-                            host=connection.service.host,
+                            host=await connection.service.get_host(),
                         )
                         for connection in connections
-                    ),
+                    ],
                     *(await workspace_class.get_secret_refs(subject)),
                     *mcp_secret_refs,
                 ]

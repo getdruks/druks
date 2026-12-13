@@ -706,6 +706,13 @@ proxy puts the key in an `Authorization: Bearer` header only on requests to
 `host`. The sandbox never holds the key. Nor does it hold `webhook_secret`,
 which no instruction lists.
 
+When the host depends on the card, `host` names the fields of the card in
+braces, such as `host = "{region}.acme.example"` for a card with the field
+`region`. The secrets proxy then puts in each secret of the service, a sign-in
+too, only on requests to that host with the values of the card, such as
+`eu.acme.example`. Druks puts the value of the field in the host as it is, so
+give the field a validator that refuses a scheme, a path and a port.
+
 Druks refuses to load an instruction that lists a field that is not a secret.
 It also refuses a field of a service with no `host`, or of a service that
 declares `jwt`. If a service with `required = False` is not connected, the

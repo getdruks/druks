@@ -1310,15 +1310,16 @@ async def get_box_secrets(
             # The check lets a name that is no field of the card name only this token.
             async with step_session():
                 grant = await service.get_grant()
-            if not grant:
-                raise ServiceNotConnectedError(slug)
-            secrets.append(
-                SandboxSecret(name=f"{slug}_{field}", secret_id=grant.id, host=service.host)
-            )
+                if not grant:
+                    raise ServiceNotConnectedError(slug)
+                host = await service.get_host()
+            secrets.append(SandboxSecret(name=f"{slug}_{field}", secret_id=grant.id, host=host))
     for slug, sign_in in held.items():
         service = registry.service_registry.get(slug)
         if not service:
             raise ServiceDisabledError(slug)
+        async with step_session():
+            host = await service.get_host()
         secrets.append(
             SandboxSecret(
                 name=slug,
@@ -1326,7 +1327,7 @@ async def get_box_secrets(
                 resources=service.Authentication.get_client().get_scopes(
                     entry for entry in holder.access if entry.startswith(f"{slug}.")
                 ),
-                host=service.host,
+                host=host,
             )
         )
     return tuple(secrets)
