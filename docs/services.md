@@ -14,6 +14,7 @@ Services**. A service is in an installation when an enabled app uses it or
 | --- | --- | --- | --- |
 | [Airtable](/services/airtable) | `airtable` | A personal access token | `api.airtable.com` |
 | [Apify](/services/apify) | `apify` | An API token | `api.apify.com` |
+| [Apollo](/services/apollo) | `apollo` | An API key | `api.apollo.io` |
 | [Asana](/services/asana) | `asana` | A personal access token | `app.asana.com` |
 | [Attio](/services/attio) | `attio` | An access token | `api.attio.com` |
 | [Brave Search](/services/brave-search) | `brave_search` | An API key | `api.search.brave.com` |
