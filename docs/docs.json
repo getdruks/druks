@@ -104,6 +104,7 @@
               "services/mailchimp",
               "services/meta",
               "services/microsoft",
+              "services/neon",
               "services/notion",
               "services/people-data-labs",
               "services/pipedrive",
