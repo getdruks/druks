@@ -99,6 +99,7 @@
               "services/dropbox",
               "services/exa",
               "services/firecrawl",
+              "services/gitlab",
               "services/google",
               "services/hubspot",
               "services/hunter",
