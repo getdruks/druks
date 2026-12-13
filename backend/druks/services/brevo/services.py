@@ -1,14 +1,8 @@
-import logging
-
-import httpx
 from pydantic import BaseModel
 
-from druks.services import Service, ServiceConnectError, auth
+from druks.services import Service, auth
 
 from .client import BrevoClient
-from .exceptions import BrevoError
-
-logger = logging.getLogger(__name__)
 
 
 class Brevo(Service):
@@ -35,14 +29,8 @@ class Brevo(Service):
         """The name of the company and the login email of the account, from
         ``GET /v3/account``."""
         client = BrevoClient(cls.host, settings.api_key.get_secret_value())
-        try:
+        with client.connecting():
             account = await client.request("GET", "/v3/account")
-        except BrevoError as error:
-            raise ServiceConnectError(str(error)) from error
-        except httpx.HTTPError as error:
-            # The message of a transport error can quote a header, and so the API key.
-            logger.warning("Druks could not reach Brevo: %s", type(error).__name__)
-            raise ServiceConnectError("Druks could not reach Brevo. Try again.") from error
         return {"company_name": account["companyName"], "email": account["email"]}
 
     @classmethod

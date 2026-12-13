@@ -2,6 +2,8 @@ from urllib.parse import quote
 
 import httpx
 
+from druks.services.client import ServiceClient
+
 from .exceptions import IntercomError
 
 # Without the header, Intercom answers in the version that the app sets in the Developer Hub.
@@ -10,9 +12,12 @@ INTERCOM_VERSION = "2.18"
 PAGE_SIZE = 150
 
 
-class IntercomClient:
+class IntercomClient(ServiceClient):
     """Intercom's REST API, as the access token of one app. Each call sends Intercom's JSON as
     it is, and returns Intercom's answer."""
+
+    name = "Intercom"
+    error = IntercomError
 
     def __init__(self, host: str, access_token: str) -> None:
         self.url = f"https://{host}"
@@ -21,23 +26,9 @@ class IntercomClient:
             "Intercom-Version": INTERCOM_VERSION,
         }
 
-    async def request(self, method: str, path: str, **values) -> dict:
-        async with httpx.AsyncClient(
-            headers=self.headers, timeout=httpx.Timeout(30.0, connect=5.0)
-        ) as http:
-            response = await http.request(method, f"{self.url}{path}", **values)
-        if response.is_success:
-            return response.json()
-        try:
-            message = "; ".join(
-                f"{error['code']}: {error['message']}" for error in response.json()["errors"]
-            )
-        except (ValueError, KeyError):
-            # A proxy in front of Intercom answers some failures with no JSON.
-            message = response.reason_phrase
-        raise IntercomError(
-            f"Intercom answered {method} {self.url}{path} with HTTP {response.status_code}: "
-            f"{message}"
+    def get_error_message(self, response: httpx.Response) -> str:
+        return "; ".join(
+            f"{error['code']}: {error['message']}" for error in response.json()["errors"]
         )
 
     async def search_conversations(self, body: dict) -> list[dict]:

@@ -2,6 +2,8 @@ from urllib.parse import quote
 
 import httpx
 
+from druks.services.client import ServiceClient
+
 from .exceptions import AirtableError
 
 
@@ -10,33 +12,24 @@ def table_path(base_id: str, table: str) -> str:
     return f"/v0/{quote(base_id, safe='')}/{quote(table, safe='')}"
 
 
-class AirtableClient:
+class AirtableClient(ServiceClient):
     """Airtable's Web API, as one personal access token. Each call sends Airtable's JSON as it
     is, and returns Airtable's answer. A list call returns the items of each page of the list,
     in order."""
+
+    name = "Airtable"
+    error = AirtableError
 
     def __init__(self, host: str, api_key: str) -> None:
         self.url = f"https://{host}"
         self.headers = {"Authorization": f"Bearer {api_key}"}
 
-    async def request(self, method: str, path: str, **values) -> dict:
-        async with httpx.AsyncClient(
-            headers=self.headers, timeout=httpx.Timeout(30.0, connect=5.0)
-        ) as http:
-            response = await http.request(method, f"{self.url}{path}", **values)
-        if response.is_success:
-            return response.json()
-        try:
-            error = response.json()["error"]
-        except (ValueError, KeyError):
-            # A proxy in front of Airtable answers some failures with no JSON.
-            error = response.reason_phrase
+    def get_error_message(self, response: httpx.Response) -> str:
+        error = response.json()["error"]
         if isinstance(error, dict):
             # Airtable names an error by a string, or by a type and most often a message.
             error = ": ".join(error[key] for key in ("type", "message") if key in error)
-        raise AirtableError(
-            f"Airtable answered {method} {self.url}{path} with HTTP {response.status_code}: {error}"
-        )
+        return error
 
     async def list_items(self, method: str, path: str, key: str, **values) -> list[dict]:
         """The ``key`` items of each page of the list that ``method`` reads at ``path``, in

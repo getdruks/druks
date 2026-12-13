@@ -1,14 +1,8 @@
-import logging
-
-import httpx
 from pydantic import BaseModel
 
-from druks.services import Service, ServiceConnectError, auth
+from druks.services import Service, auth
 
 from .client import ExaClient
-from .exceptions import ExaError
-
-logger = logging.getLogger(__name__)
 
 
 class Exa(Service):
@@ -32,14 +26,8 @@ class Exa(Service):
     async def verify(cls, settings: BaseModel) -> dict:
         """The name of the team of the key, from ``GET /websets/v0/teams/me``."""
         client = ExaClient(cls.host, settings.api_key.get_secret_value())
-        try:
+        with client.connecting():
             team = await client.request("GET", "/websets/v0/teams/me")
-        except ExaError as error:
-            raise ServiceConnectError(str(error)) from error
-        except httpx.HTTPError as error:
-            # The message of a transport error can quote a header, and so the API key.
-            logger.warning("Druks could not reach Exa: %s", type(error).__name__)
-            raise ServiceConnectError("Druks could not reach Exa. Try again.") from error
         return {"team_name": team["name"]}
 
     @classmethod

@@ -1,14 +1,8 @@
-import logging
-
-import httpx
 from pydantic import BaseModel, Field, SecretStr
 
-from druks.services import Service, ServiceConnectError, auth
+from druks.services import Service, auth
 
 from .client import WhatsappCloudClient
-from .exceptions import WhatsappCloudError
-
-logger = logging.getLogger(__name__)
 
 
 class WhatsappCloud(Service):
@@ -63,16 +57,10 @@ class WhatsappCloud(Service):
         client = WhatsappCloudClient(
             cls.host, settings.api_key.get_secret_value(), settings.phone_number_id
         )
-        try:
+        with client.connecting():
             phone_number = await client.request(
                 "GET", "", params={"fields": "display_phone_number,verified_name"}
             )
-        except WhatsappCloudError as error:
-            raise ServiceConnectError(str(error)) from error
-        except httpx.HTTPError as error:
-            # The message of a transport error can quote a header, and so the access token.
-            logger.warning("Druks could not reach WhatsApp Cloud: %s", type(error).__name__)
-            raise ServiceConnectError("Druks could not reach WhatsApp Cloud. Try again.") from error
         return {
             "display_phone_number": phone_number["display_phone_number"],
             "verified_name": phone_number["verified_name"],

@@ -2,39 +2,34 @@ from collections.abc import Sequence
 
 import httpx
 
+from druks.services.client import ServiceClient
+
 from .exceptions import NotionError
 
 NOTION_VERSION = "2026-12-01"
 PAGE_SIZE = 100
 
 
-class NotionClient:
+class NotionClient(ServiceClient):
     """Notion's API, as one connection. Each call sends Notion's JSON as it is, and returns
     Notion's answer. A list call returns the results of each page of the list, in order."""
+
+    name = "Notion"
+    error = NotionError
 
     def __init__(self, host: str, api_key: str) -> None:
         self.url = f"https://{host}"
         self.headers = {"Authorization": f"Bearer {api_key}", "Notion-Version": NOTION_VERSION}
 
-    async def request(self, method: str, path: str, **values) -> dict:
-        async with httpx.AsyncClient(
-            headers=self.headers, timeout=httpx.Timeout(30.0, connect=5.0)
-        ) as http:
-            response = await http.request(method, f"{self.url}{path}", **values)
-        if response.is_success:
-            return response.json()
-        try:
-            error = response.json()
-            message = f"{error['code']}: {error['message']}"
-        except (ValueError, KeyError):
-            # A proxy in front of Notion answers some failures with no JSON.
-            message = response.reason_phrase
+    def get_error_message(self, response: httpx.Response) -> str:
+        error = response.json()
+        return f"{error['code']}: {error['message']}"
+
+    def get_error(self, response: httpx.Response, message: str) -> NotionError:
         if response.status_code == 401:
             # Notion refuses an expired token as it refuses a wrong one.
             message += " Paste the current API token of the connection on the Notion card."
-        raise NotionError(
-            f"Notion answered {method} {self.url}{path} with HTTP {response.status_code}: {message}"
-        )
+        return NotionError(message)
 
     async def list_results(self, method: str, path: str, **values) -> list[dict]:
         """The results of each page of the list that ``method`` reads at ``path``, in order.

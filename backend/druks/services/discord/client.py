@@ -5,6 +5,8 @@ from urllib.parse import quote
 
 import httpx
 
+from druks.services.client import ServiceClient
+
 from .exceptions import DiscordError
 
 # Discord asks each client for a User-Agent of this form, and can block a request without it.
@@ -13,29 +15,19 @@ USER_AGENT = f"DiscordBot (https://druks.ai, {version('druks')})"
 NO_MENTIONS = {"parse": []}
 
 
-class DiscordClient:
+class DiscordClient(ServiceClient):
     """Discord's HTTP API, as one bot. Each call sends Discord's JSON as it is, and returns
     Discord's answer. A message that names no ``allowed_mentions`` notifies no one."""
+
+    name = "Discord"
+    error = DiscordError
 
     def __init__(self, host: str, api_key: str) -> None:
         self.url = f"https://{host}/api/v10"
         self.headers = {"Authorization": f"Bot {api_key}", "User-Agent": USER_AGENT}
 
-    async def request(self, method: str, path: str, **values):
-        async with httpx.AsyncClient(
-            headers=self.headers, timeout=httpx.Timeout(30.0, connect=5.0)
-        ) as http:
-            response = await http.request(method, f"{self.url}{path}", **values)
-        if response.is_success:
-            return response.json()
-        try:
-            reason = json.dumps(response.json())
-        except ValueError:
-            # Cloudflare in front of Discord answers some failures with no JSON.
-            reason = response.reason_phrase
-        raise DiscordError(
-            f"Discord answered {method} {self.url}{path} with HTTP {response.status_code}: {reason}"
-        )
+    def get_error_message(self, response: httpx.Response) -> str:
+        return json.dumps(response.json())
 
     async def list_messages(self, channel_id: str, params: dict | None = None) -> list[dict]:
         """At most 100 messages of the channel ``channel_id``, the newest first:

@@ -2,37 +2,31 @@ from urllib.parse import quote
 
 import httpx
 
+from druks.services.client import ServiceClient
+
 from .exceptions import ApifyError
 
 
-class ApifyClient:
+class ApifyClient(ServiceClient):
     """Apify's API, as one API token. Each call sends Apify's JSON as it is, and returns
     Apify's answer: a run, or a page of the items of a dataset."""
+
+    name = "Apify"
+    error = ApifyError
 
     def __init__(self, host: str, api_key: str) -> None:
         self.url = f"https://{host}"
         self.headers = {"Authorization": f"Bearer {api_key}"}
 
-    async def send(self, method: str, path: str, **values) -> httpx.Response:
-        """Apify's answer to one request. A refusal raises ApifyError."""
-        async with httpx.AsyncClient(
-            headers=self.headers, timeout=httpx.Timeout(30.0, connect=5.0)
-        ) as http:
-            response = await http.request(method, f"{self.url}{path}", **values)
-        if response.is_success:
-            return response
-        try:
-            error = response.json()["error"]
-            message = f"{error['type']}: {error['message']}"
-        except (ValueError, KeyError):
-            # A proxy in front of Apify answers some failures with no JSON.
-            message = response.reason_phrase
+    def get_error_message(self, response: httpx.Response) -> str:
+        error = response.json()["error"]
+        return f"{error['type']}: {error['message']}"
+
+    def get_error(self, response: httpx.Response, message: str) -> ApifyError:
         if response.status_code == 401:
             # A new token expires after 90 days, unless its creator picks another expiration.
             message += ". Paste the current API token on the Apify card."
-        raise ApifyError(
-            f"Apify answered {method} {self.url}{path} with HTTP {response.status_code}: {message}"
-        )
+        return ApifyError(message)
 
     async def request(self, method: str, path: str, **values) -> dict:
         """The ``data`` of Apify's answer, such as a run."""

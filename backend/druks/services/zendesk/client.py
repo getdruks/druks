@@ -2,6 +2,8 @@ from urllib.parse import quote
 
 import httpx
 
+from druks.services.client import ServiceClient
+
 from .exceptions import ZendeskError
 
 # The most tickets that an export of a search gives in one page.
@@ -27,22 +29,19 @@ def check_comment(body: dict) -> None:
         )
 
 
-class ZendeskClient:
+class ZendeskClient(ServiceClient):
     """Zendesk's Ticketing API at one account, as the user who approved the install. Each call
     sends Zendesk's JSON as it is, and returns Zendesk's answer. A search and a list return the
     items of each page, in order."""
+
+    name = "Zendesk"
+    error = ZendeskError
 
     def __init__(self, subdomain: str, access_token: str) -> None:
         self.url = f"https://{subdomain}.zendesk.com"
         self.headers = {"Authorization": f"Bearer {access_token}"}
 
-    async def request(self, method: str, path: str, **values) -> dict:
-        async with httpx.AsyncClient(
-            headers=self.headers, timeout=httpx.Timeout(30.0, connect=5.0)
-        ) as http:
-            response = await http.request(method, f"{self.url}{path}", **values)
-        if response.is_success:
-            return response.json()
+    def get_error_message(self, response: httpx.Response) -> str:
         try:
             error = response.json()
             reasons = [error["error"], error.get("description", "")]
@@ -51,14 +50,10 @@ class ZendeskClient:
                 for field, problems in error.get("details", {}).items()
                 for problem in problems
             ]
-            message = ": ".join(reason for reason in reasons if reason)
-        except (ValueError, KeyError, TypeError):
-            # Zendesk answers an error of its API layer, not of a record, in plain text.
-            message = response.reason_phrase
-        raise ZendeskError(
-            f"Zendesk answered {method} {self.url}{path} with HTTP {response.status_code}: "
-            f"{message}"
-        )
+            return ": ".join(reason for reason in reasons if reason)
+        except TypeError:
+            # An error of Zendesk's API layer, not of a record, does not have this shape.
+            return response.reason_phrase
 
     async def list_pages(self, path: str, key: str, params: dict) -> list[dict]:
         """The items under ``key`` of each page at ``path``, in order. The client asks the host

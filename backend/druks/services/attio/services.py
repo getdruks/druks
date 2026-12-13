@@ -1,14 +1,8 @@
-import logging
-
-import httpx
 from pydantic import BaseModel
 
 from druks.services import Service, ServiceConnectError, auth
 
 from .client import AttioClient
-from .exceptions import AttioError
-
-logger = logging.getLogger(__name__)
 
 
 class Attio(Service):
@@ -34,14 +28,8 @@ class Attio(Service):
     async def verify(cls, settings: BaseModel) -> dict:
         """The name of the workspace of the access token, from ``GET /v2/self``."""
         client = AttioClient(cls.host, settings.api_key.get_secret_value())
-        try:
+        with client.connecting():
             token = await client.request("GET", "/v2/self")
-        except AttioError as error:
-            raise ServiceConnectError(str(error)) from error
-        except httpx.HTTPError as error:
-            # The message of a transport error can quote a header, and so the access token.
-            logger.warning("Druks could not reach Attio: %s", type(error).__name__)
-            raise ServiceConnectError("Druks could not reach Attio. Try again.") from error
         # Attio answers an unknown, a revoked or a deleted token with HTTP 200.
         if not token["active"]:
             raise ServiceConnectError(

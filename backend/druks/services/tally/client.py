@@ -1,7 +1,6 @@
 from urllib.parse import quote
 
-import httpx
-
+from druks.services.client import ServiceClient
 from druks.settings import get_settings
 
 from .exceptions import TallyError
@@ -12,28 +11,17 @@ TALLY_VERSION = "2025-02-01"
 PAGE_SIZE = 500
 
 
-class TallyClient:
+class TallyClient(ServiceClient):
     """Tally's API, as one API key. Each call sends Tally's JSON as it is, and returns Tally's
     answer."""
+
+    name = "Tally"
+    error = TallyError
 
     def __init__(self, host: str, api_key: str, webhook_secret: str) -> None:
         self.url = f"https://{host}"
         self.headers = {"Authorization": f"Bearer {api_key}", "tally-version": TALLY_VERSION}
         self.webhook_secret = webhook_secret
-
-    async def request(self, method: str, path: str, **values) -> dict:
-        async with httpx.AsyncClient(
-            headers=self.headers, timeout=httpx.Timeout(30.0, connect=5.0)
-        ) as http:
-            response = await http.request(method, f"{self.url}{path}", **values)
-        if response.is_success:
-            # Tally answers a delete with no body.
-            return response.json() if response.content else {}
-        # Tally documents no shape of its error body, so the message quotes the body as it is.
-        reason = response.text or response.reason_phrase
-        raise TallyError(
-            f"Tally answered {method} {self.url}{path} with HTTP {response.status_code}: {reason}"
-        )
 
     async def list_forms(self) -> list[dict]:
         """Each form that the API key reaches: ``GET /forms``, page after page."""

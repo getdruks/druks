@@ -2,6 +2,8 @@ from urllib.parse import quote
 
 import httpx
 
+from druks.services.client import ServiceClient
+
 from .exceptions import SentryError
 
 
@@ -10,39 +12,25 @@ def issue_path(organization: str, issue_id: str) -> str:
     return f"/organizations/{quote(organization, safe='')}/issues/{quote(issue_id, safe='')}/"
 
 
-class SentryClient:
+class SentryClient(ServiceClient):
     """Sentry's API, as one API token. Each call names the organization by its slug, sends
     Sentry's JSON as it is, and returns Sentry's answer. A list call returns the items of each
     page of the list, in order."""
+
+    name = "Sentry"
+    error = SentryError
 
     def __init__(self, host: str, api_key: str) -> None:
         self.url = f"https://{host}/api/0"
         self.headers = {"Authorization": f"Bearer {api_key}"}
 
-    async def request(self, method: str, path: str, **values) -> dict:
-        return (await self.send(method, path, **values)).json()
-
-    async def send(self, method: str, path: str, **values) -> httpx.Response:
-        """Sentry's answer to one request. A list reads the cursor of its next page here,
-        because ``request`` reads only the JSON of the answer."""
-        async with httpx.AsyncClient(
-            headers=self.headers, timeout=httpx.Timeout(30.0, connect=5.0)
-        ) as http:
-            response = await http.request(method, f"{self.url}{path}", **values)
-        if response.is_success:
-            return response
+    def get_error_message(self, response: httpx.Response) -> str:
         try:
-            message = response.json()["detail"]
-        except ValueError:
-            # A proxy in front of Sentry answers some failures with no JSON.
-            message = response.reason_phrase
+            return response.json()["detail"]
         except (KeyError, TypeError):
             # Sentry refuses a field of a write under the name of the field, as in
             # {"status": [...]}, and some requests with a list of messages.
-            message = response.text
-        raise SentryError(
-            f"Sentry answered {method} {self.url}{path} with HTTP {response.status_code}: {message}"
-        )
+            return response.text
 
     async def list_results(self, path: str, params: dict | None = None) -> list[dict]:
         """The items of each page of the list at ``path``, in order. The ``Link`` header of a

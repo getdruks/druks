@@ -2,36 +2,28 @@ from urllib.parse import quote
 
 import httpx
 
+from druks.services.client import ServiceClient
+
 from .exceptions import AsanaError
 
 # The most objects that Asana gives in one page of a list.
 PAGE_SIZE = 100
 
 
-class AsanaClient:
+class AsanaClient(ServiceClient):
     """Asana's API, as one personal access token. Each call sends Asana's JSON as it is, and
     returns Asana's answer. A list call returns the objects of each page of the list, in
     order."""
+
+    name = "Asana"
+    error = AsanaError
 
     def __init__(self, host: str, api_key: str) -> None:
         self.url = f"https://{host}/api/1.0"
         self.headers = {"Authorization": f"Bearer {api_key}"}
 
-    async def request(self, method: str, path: str, **values) -> dict:
-        async with httpx.AsyncClient(
-            headers=self.headers, timeout=httpx.Timeout(30.0, connect=5.0)
-        ) as http:
-            response = await http.request(method, f"{self.url}{path}", **values)
-        if response.is_success:
-            return response.json()
-        try:
-            message = "; ".join(error["message"] for error in response.json()["errors"])
-        except (ValueError, KeyError):
-            # A proxy in front of Asana answers some failures with no JSON.
-            message = response.reason_phrase
-        raise AsanaError(
-            f"Asana answered {method} {self.url}{path} with HTTP {response.status_code}: {message}"
-        )
+    def get_error_message(self, response: httpx.Response) -> str:
+        return "; ".join(error["message"] for error in response.json()["errors"])
 
     async def list_results(self, path: str, params: dict | None = None) -> list[dict]:
         """The objects of each page of the list at ``path``, in order. Without a ``limit``,

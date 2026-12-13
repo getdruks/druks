@@ -3,35 +3,26 @@ from urllib.parse import quote
 
 import httpx
 
+from druks.services.client import ServiceClient
+
 from .exceptions import ClickupError
 
 
-class ClickupClient:
+class ClickupClient(ServiceClient):
     """ClickUp's API v2, as one personal API token. Each call sends ClickUp's JSON as it is,
     and returns ClickUp's answer. ``list_tasks`` returns the tasks of each page, in order."""
+
+    name = "ClickUp"
+    error = ClickupError
 
     def __init__(self, host: str, api_key: str) -> None:
         self.url = f"https://{host}/api/v2"
         # ClickUp takes a personal token as it is, with no scheme such as Bearer.
         self.headers = {"Authorization": api_key}
 
-    async def request(self, method: str, path: str, **values) -> dict:
-        async with httpx.AsyncClient(
-            headers=self.headers, timeout=httpx.Timeout(30.0, connect=5.0)
-        ) as http:
-            response = await http.request(method, f"{self.url}{path}", **values)
-        if response.is_success:
-            return response.json()
-        try:
-            error = response.json()
-            message = f"{error['ECODE']}: {error['err']}"
-        except (ValueError, KeyError):
-            # A proxy in front of ClickUp answers some failures with no JSON.
-            message = response.reason_phrase
-        raise ClickupError(
-            f"ClickUp answered {method} {self.url}{path} with HTTP {response.status_code}: "
-            f"{message}"
-        )
+    def get_error_message(self, response: httpx.Response) -> str:
+        error = response.json()
+        return f"{error['ECODE']}: {error['err']}"
 
     async def list_workspaces(self) -> list[dict]:
         """The workspaces of the person of the token: ``GET /api/v2/team``. ClickUp's API v2

@@ -2,6 +2,8 @@ from urllib.parse import quote
 
 import httpx
 
+from druks.services.client import ServiceClient
+
 from .exceptions import CalComError
 
 # Cal.com versions each endpoint on its own. Without its version, an endpoint answers as an
@@ -11,36 +13,31 @@ SLOTS_VERSION = "2024-09-04"
 BOOKINGS_VERSION = "2026-02-25"
 
 
-class CalComClient:
+class CalComClient(ServiceClient):
     """Cal.com's API v2, as the account of one API key. Each call sends Cal.com's JSON as it
     is, with the ``cal-api-version`` of its endpoint, and returns the ``data`` of Cal.com's
     answer."""
+
+    name = "Cal.com"
+    error = CalComError
 
     def __init__(self, host: str, api_key: str) -> None:
         self.url = f"https://{host}"
         self.headers = {"Authorization": f"Bearer {api_key}"}
 
-    async def request(self, method: str, path: str, *, version: str = "", **values) -> dict | list:
-        headers = {**self.headers, "cal-api-version": version} if version else self.headers
-        async with httpx.AsyncClient(
-            headers=headers, timeout=httpx.Timeout(30.0, connect=5.0)
-        ) as http:
-            response = await http.request(method, f"{self.url}{path}", **values)
-        if response.is_success:
-            return response.json()["data"]
-        try:
-            error = response.json()["error"]
-            message = f"{error['code']}: {error['message']}"
-        except (ValueError, KeyError):
-            # A proxy in front of Cal.com answers some failures with no JSON.
-            message = response.reason_phrase
+    def get_error_message(self, response: httpx.Response) -> str:
+        error = response.json()["error"]
+        return f"{error['code']}: {error['message']}"
+
+    def get_error(self, response: httpx.Response, message: str) -> CalComError:
         if response.status_code == 401:
             # Cal.com refuses an expired API key as it refuses a wrong one.
             message += " Paste a current API key on the Cal.com card."
-        raise CalComError(
-            f"Cal.com answered {method} {self.url}{path} with HTTP {response.status_code}: "
-            f"{message}"
-        )
+        return CalComError(message)
+
+    async def request(self, method: str, path: str, *, version: str = "", **values) -> dict | list:
+        headers = {"cal-api-version": version} if version else {}
+        return (await self.send(method, path, headers=headers, **values)).json()["data"]
 
     async def list_event_types(self, params: dict | None = None) -> list[dict]:
         """The event types that ``params`` finds, Cal.com's query parameters such as

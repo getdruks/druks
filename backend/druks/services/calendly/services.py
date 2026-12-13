@@ -1,14 +1,8 @@
-import logging
-
-import httpx
 from pydantic import BaseModel, Field, SecretStr
 
-from druks.services import Service, ServiceConnectError, auth
+from druks.services import Service, auth
 
 from .client import CalendlyClient
-from .exceptions import CalendlyError
-
-logger = logging.getLogger(__name__)
 
 
 class Calendly(Service):
@@ -50,14 +44,8 @@ class Calendly(Service):
             settings.api_key.get_secret_value(),
             settings.webhook_secret.get_secret_value(),
         )
-        try:
+        with client.connecting():
             user = await client.get_current_user()
-        except CalendlyError as error:
-            raise ServiceConnectError(str(error)) from error
-        except httpx.HTTPError as error:
-            # The message of a transport error can quote a header, and so the token.
-            logger.warning("Druks could not reach Calendly: %s", type(error).__name__)
-            raise ServiceConnectError("Druks could not reach Calendly. Try again.") from error
         return {"email": user["email"]}
 
     @classmethod

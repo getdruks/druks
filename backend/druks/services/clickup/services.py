@@ -1,14 +1,8 @@
-import logging
-
-import httpx
 from pydantic import BaseModel
 
-from druks.services import Service, ServiceConnectError, auth
+from druks.services import Service, auth
 
 from .client import ClickupClient
-from .exceptions import ClickupError
-
-logger = logging.getLogger(__name__)
 
 
 class Clickup(Service):
@@ -34,14 +28,8 @@ class Clickup(Service):
     async def verify(cls, settings: BaseModel) -> dict:
         """The username and the email of the person of the token, from ``GET /api/v2/user``."""
         client = ClickupClient(cls.host, settings.api_key.get_secret_value())
-        try:
+        with client.connecting():
             answer = await client.request("GET", "/user")
-        except ClickupError as error:
-            raise ServiceConnectError(str(error)) from error
-        except httpx.HTTPError as error:
-            # The message of a transport error can quote a header, and so the token.
-            logger.warning("Druks could not reach ClickUp: %s", type(error).__name__)
-            raise ServiceConnectError("Druks could not reach ClickUp. Try again.") from error
         return {"username": answer["user"]["username"], "email": answer["user"]["email"]}
 
     @classmethod

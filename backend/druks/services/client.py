@@ -1,0 +1,71 @@
+import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
+
+import httpx
+
+from druks.exceptions import DruksError
+
+from .exceptions import ServiceConnectError
+
+logger = logging.getLogger(__name__)
+
+
+class ServiceClient:
+    """The requests of the client of one service. A client names its provider in ``name`` and
+    the error of a refusal in ``error``, and sets ``url`` and ``headers`` when it is made. It
+    reads the provider's error body in ``get_error_message``."""
+
+    name: str
+    error: type[DruksError]
+    url: str
+    headers: dict[str, str]
+    timeout = httpx.Timeout(30.0, connect=5.0)
+
+    async def send(self, method: str, path: str, **values) -> httpx.Response:
+        """The provider's answer to one request, such as the bytes of a file. A refusal raises
+        ``error``."""
+        async with httpx.AsyncClient(headers=self.headers, timeout=self.timeout) as http:
+            response = await http.request(method, f"{self.url}{path}", **values)
+        if response.is_success:
+            return response
+        try:
+            reason = self.get_error_message(response)
+        except (ValueError, KeyError):
+            # A proxy in front of a provider answers some failures with no JSON, and a
+            # provider can leave a field out of its error.
+            reason = response.reason_phrase
+        raise self.get_error(
+            response,
+            f"{self.name} answered {method} {self.url}{path} with HTTP {response.status_code}: "
+            f"{reason}",
+        )
+
+    async def request(self, method: str, path: str, **values):
+        """The JSON of the provider's answer to one request."""
+        response = await self.send(method, path, **values)
+        # A provider answers some calls, such as a delete, with no body.
+        return response.json() if response.content else {}
+
+    def get_error_message(self, response: httpx.Response) -> str:
+        """What the error body of ``response`` says. A client reads the fields of its
+        provider's error here. Without them, the message quotes the body as it is."""
+        return response.text or response.reason_phrase
+
+    def get_error(self, response: httpx.Response, message: str) -> DruksError:
+        """The error of the refusal ``response``. A client whose error keeps more than its
+        message makes the error here."""
+        return self.error(message)
+
+    @contextmanager
+    def connecting(self) -> Iterator[None]:
+        """Around the calls that check what an operator pasted on the card. A refusal of the
+        provider, and a provider that gives no answer, raise ServiceConnectError."""
+        try:
+            yield
+        except self.error as error:
+            raise ServiceConnectError(str(error)) from error
+        except httpx.HTTPError as error:
+            # The message of a transport error can quote a header, and so the credential.
+            logger.warning("Druks could not reach %s: %s", self.name, type(error).__name__)
+            raise ServiceConnectError(f"Druks could not reach {self.name}. Try again.") from error

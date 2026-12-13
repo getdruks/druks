@@ -2,35 +2,27 @@ from urllib.parse import quote
 
 import httpx
 
+from druks.services.client import ServiceClient
+
 from .exceptions import AttioError
 
 PAGE_SIZE = 500
 
 
-class AttioClient:
+class AttioClient(ServiceClient):
     """Attio's REST API, as one access token of a workspace. Each call sends Attio's JSON as it
     is, and returns Attio's answer. A query returns the records of each page, in order."""
+
+    name = "Attio"
+    error = AttioError
 
     def __init__(self, host: str, api_key: str) -> None:
         self.url = f"https://{host}"
         self.headers = {"Authorization": f"Bearer {api_key}"}
 
-    async def request(self, method: str, path: str, **values) -> dict:
-        async with httpx.AsyncClient(
-            headers=self.headers, timeout=httpx.Timeout(30.0, connect=5.0)
-        ) as http:
-            response = await http.request(method, f"{self.url}{path}", **values)
-        if response.is_success:
-            return response.json()
-        try:
-            error = response.json()
-            message = f"{error['code']}: {error['message']}"
-        except (ValueError, KeyError):
-            # A proxy in front of Attio answers some failures with no JSON.
-            message = response.reason_phrase
-        raise AttioError(
-            f"Attio answered {method} {self.url}{path} with HTTP {response.status_code}: {message}"
-        )
+    def get_error_message(self, response: httpx.Response) -> str:
+        error = response.json()
+        return f"{error['code']}: {error['message']}"
 
     async def query_records(self, object_id: str, body: dict | None = None) -> list[dict]:
         """The records of the object ``object_id`` that ``body`` finds, from each page:

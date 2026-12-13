@@ -2,10 +2,9 @@ from urllib.parse import quote
 
 import httpx
 
-from .exceptions import FirecrawlError
+from druks.services.client import ServiceClient
 
-# Firecrawl answers a scrape within its ``timeout`` option, at most 300 seconds.
-TIMEOUT = httpx.Timeout(310.0, connect=5.0)
+from .exceptions import FirecrawlError
 
 
 def crawl_path(crawl_id: str) -> str:
@@ -13,29 +12,22 @@ def crawl_path(crawl_id: str) -> str:
     return f"/v2/crawl/{quote(crawl_id, safe='')}"
 
 
-class FirecrawlClient:
+class FirecrawlClient(ServiceClient):
     """Firecrawl's API, version 2, as one team. Each call sends Firecrawl's JSON as it is, and
     returns Firecrawl's answer. The ``options`` of a call are the other fields of Firecrawl's
     request, such as ``formats``."""
+
+    name = "Firecrawl"
+    error = FirecrawlError
+    # Firecrawl answers a scrape within its ``timeout`` option, at most 300 seconds.
+    timeout = httpx.Timeout(310.0, connect=5.0)
 
     def __init__(self, host: str, api_key: str) -> None:
         self.url = f"https://{host}"
         self.headers = {"Authorization": f"Bearer {api_key}"}
 
-    async def request(self, method: str, path: str, **values) -> dict:
-        async with httpx.AsyncClient(headers=self.headers, timeout=TIMEOUT) as http:
-            response = await http.request(method, f"{self.url}{path}", **values)
-        if response.is_success:
-            return response.json()
-        try:
-            message = response.json()["error"]
-        except (ValueError, KeyError):
-            # A proxy in front of Firecrawl answers some failures with no JSON.
-            message = response.reason_phrase
-        raise FirecrawlError(
-            f"Firecrawl answered {method} {self.url}{path} with HTTP {response.status_code}: "
-            f"{message}"
-        )
+    def get_error_message(self, response: httpx.Response) -> str:
+        return response.json()["error"]
 
     async def scrape(self, url: str, options: dict | None = None) -> dict:
         """The content of the page at ``url``, in each format of ``options``, Markdown by

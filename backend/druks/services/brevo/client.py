@@ -3,38 +3,34 @@ from uuid import UUID
 
 import httpx
 
+from druks.services.client import ServiceClient
+
 from .exceptions import BrevoError
 
 
-class BrevoClient:
+class BrevoClient(ServiceClient):
     """Brevo's API, as one API key of an account. Each call sends Brevo's JSON as it is, and
     returns Brevo's answer. A call names a contact by its email or its id."""
+
+    name = "Brevo"
+    error = BrevoError
 
     def __init__(self, host: str, api_key: str) -> None:
         self.url = f"https://{host}"
         self.headers = {"api-key": api_key}
 
-    async def request(self, method: str, path: str, **values) -> dict:
-        async with httpx.AsyncClient(
-            headers=self.headers, timeout=httpx.Timeout(30.0, connect=5.0)
-        ) as http:
-            response = await http.request(method, f"{self.url}{path}", **values)
-        if response.is_success:
-            # Brevo answers an update with HTTP 204 and no body.
-            return response.json() if response.content else {}
+    def get_error_message(self, response: httpx.Response) -> str:
+        error = response.json()
+        # Brevo leaves the code out of some errors, such as a 404.
+        code = error.get("code", "")
+        return f"{code}: {error['message']}" if code else error["message"]
+
+    def get_error(self, response: httpx.Response, message: str) -> BrevoError:
         try:
-            error = response.json()
-            # Brevo leaves the code out of some errors, such as a 404.
-            code = error.get("code", "")
-            message = f"{code}: {error['message']}" if code else error["message"]
-        except (ValueError, KeyError):
-            # A proxy in front of Brevo answers some failures with no JSON.
-            code, message = "", response.reason_phrase
-        raise BrevoError(
-            f"Brevo answered {method} {self.url}{path} with HTTP {response.status_code}: {message}",
-            status_code=response.status_code,
-            code=code,
-        )
+            code = response.json().get("code", "")
+        except ValueError:
+            code = ""
+        return BrevoError(message, status_code=response.status_code, code=code)
 
     async def get_contact(self, identifier: str | int) -> dict:
         """The contact ``identifier``, with its attributes, its lists and its blocklist state:

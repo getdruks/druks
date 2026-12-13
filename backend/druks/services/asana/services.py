@@ -1,14 +1,8 @@
-import logging
-
-import httpx
 from pydantic import BaseModel
 
-from druks.services import Service, ServiceConnectError, auth
+from druks.services import Service, auth
 
 from .client import AsanaClient
-from .exceptions import AsanaError
-
-logger = logging.getLogger(__name__)
 
 
 class Asana(Service):
@@ -34,16 +28,10 @@ class Asana(Service):
         """The email of the user of the token and the names of the user's workspaces, from
         ``GET /users/me``."""
         client = AsanaClient(cls.host, settings.api_key.get_secret_value())
-        try:
+        with client.connecting():
             answer = await client.request(
                 "GET", "/users/me", params={"opt_fields": "email,workspaces.name"}
             )
-        except AsanaError as error:
-            raise ServiceConnectError(str(error)) from error
-        except httpx.HTTPError as error:
-            # The message of a transport error can quote a header, and so the token.
-            logger.warning("Druks could not reach Asana: %s", type(error).__name__)
-            raise ServiceConnectError("Druks could not reach Asana. Try again.") from error
         user = answer["data"]
         return {
             "email": user["email"],

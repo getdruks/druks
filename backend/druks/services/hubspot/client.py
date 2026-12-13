@@ -3,6 +3,8 @@ from urllib.parse import quote
 
 import httpx
 
+from druks.services.client import ServiceClient
+
 from .exceptions import HubspotError
 
 # HubSpot names the version of its API in the path.
@@ -11,35 +13,26 @@ OBJECTS = "/crm/objects/2026-09"
 PAGE_SIZE = 200
 
 
-class HubspotClient:
+class HubspotClient(ServiceClient):
     """HubSpot's CRM API, as one service key. Each call sends HubSpot's JSON as it is, and
     returns HubSpot's answer. A search returns the records of each page, in order."""
+
+    name = "HubSpot"
+    error = HubspotError
 
     def __init__(self, host: str, api_key: str) -> None:
         self.url = f"https://{host}"
         self.headers = {"Authorization": f"Bearer {api_key}"}
 
-    async def request(self, method: str, path: str, **values) -> dict:
-        async with httpx.AsyncClient(
-            headers=self.headers, timeout=httpx.Timeout(30.0, connect=5.0)
-        ) as http:
-            response = await http.request(method, f"{self.url}{path}", **values)
-        if response.is_success:
-            return response.json()
-        try:
-            message = response.json()["message"]
-        except (ValueError, KeyError):
-            # HubSpot can leave any field out of its error, and a proxy in front of HubSpot
-            # answers some failures with no JSON.
-            message = response.reason_phrase
+    def get_error_message(self, response: httpx.Response) -> str:
+        return response.json()["message"]
+
+    def get_error(self, response: httpx.Response, message: str) -> HubspotError:
         if response.status_code == 401:
             # HubSpot answers 401 to each key that it does not accept, such as the old key of
             # a rotation once it expires.
             message += " Paste the current service key on the HubSpot card."
-        raise HubspotError(
-            f"HubSpot answered {method} {self.url}{path} with HTTP {response.status_code}: "
-            f"{message}"
-        )
+        return HubspotError(message)
 
     async def list_results(self, path: str, body: dict) -> list[dict]:
         """The records of each page of the search at ``path``, in order. HubSpot finds at
