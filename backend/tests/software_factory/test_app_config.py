@@ -188,7 +188,7 @@ class TestPolicyKeysParsing:
                     "  setup: .druks/software_factory/setup.sh\n"
                     "  start: .druks/software_factory/start.sh\n"
                     "  env: {DATABASE_URL: postgres://localhost/test}\n"
-                    "  size: {cpu: 8, memory_gb: 16}\n"
+                    "  machine: big\n"
                 ),
             },
         )
@@ -197,7 +197,7 @@ class TestPolicyKeysParsing:
             "setup": ".druks/software_factory/setup.sh",
             "start": ".druks/software_factory/start.sh",
             "env": {"DATABASE_URL": "postgres://localhost/test"},
-            "size": {"cpu": 8, "memory_gb": 16},
+            "machine": "big",
         }
         assert policy.gates.plan_approval == "machine"
         assert policy.gates.implementation_approval == "none"
@@ -276,7 +276,8 @@ class TestPolicyKeysParsing:
         {"setup": "scripts/setup.sh"},
         {"setup": ".druks/software_factory/../../setup.sh"},
         {"setup": ".druks/software_factory/setup.sh", "env": {"NOT-A-NAME": "1"}},
-        {"setup": ".druks/software_factory/setup.sh", "size": {"cpu": 8}},
+        # A rig names its machine and takes no size.
+        {"setup": ".druks/software_factory/setup.sh", "size": {"cpu": 8, "memory_gb": 16}},
     ],
 )
 def test_a_rig_that_druks_cannot_build_is_refused(rig):
