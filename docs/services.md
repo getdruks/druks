@@ -47,8 +47,8 @@ Services**. A service is in an installation when an enabled app uses it or
 | [Outlook Calendar](/services/microsoft) | `outlook_calendar` | People sign in | `graph.microsoft.com` |
 | [Outlook Mail](/services/microsoft) | `outlook_mail` | People sign in | `graph.microsoft.com` |
 | [People Data Labs](/services/people-data-labs) | `people_data_labs` | An API key | `api.peopledatalabs.com` |
-| [Pipedrive](/services/pipedrive) | `pipedrive` | An API token | |
-| [PostHog](/services/posthog) | `posthog` | A personal API key | |
+| [Pipedrive](/services/pipedrive) | `pipedrive` | An API token | `<company domain>.pipedrive.com` |
+| [PostHog](/services/posthog) | `posthog` | A personal API key | `<API host>` |
 | [Postmark](/services/postmark) | `postmark` | A server API token | `api.postmarkapp.com` |
 | [Replicate](/services/replicate) | `replicate` | An API token | `api.replicate.com` |
 | [Resend](/services/resend) | `resend` | An API key | `api.resend.com` |
@@ -62,14 +62,14 @@ Services**. A service is in an installation when an enabled app uses it or
 | [Tavily](/services/tavily) | `tavily` | An API key | `api.tavily.com` |
 | [Telegram](/services/telegram) | `telegram` | A bot token | |
 | [Twilio](/configuration#calls) | `twilio` | An auth token | |
-| [Typeform](/services/typeform) | `typeform` | A personal access token | |
+| [Typeform](/services/typeform) | `typeform` | A personal access token | `<API host>` |
 | Umami | `umami` | An API key | |
 | [Vercel](/services/vercel) | `vercel` | An access token | `api.vercel.com` |
 | [Voice](/configuration#calls) | `voice` | An API key | |
 | [Webflow](/services/webflow) | `webflow` | A site token | `api.webflow.com` |
 | [WhatsApp](/configuration#whatsapp) | `waha` | An API key | |
 | [WhatsApp Cloud API](/services/meta) | `whatsapp_cloud` | An access token | `graph.facebook.com` |
-| [Zendesk](/services/zendesk) | `zendesk` | An OAuth client | |
+| [Zendesk](/services/zendesk) | `zendesk` | An OAuth client | `<subdomain>.zendesk.com` |
 | [Zoom](/configuration#zoom) | `zoom` | People sign in | `api.zoom.us` |
 
 A sandbox sends the secrets and the sign-ins of a service only to the host of

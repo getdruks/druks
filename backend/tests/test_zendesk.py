@@ -6,6 +6,8 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from druks.manifests.check import check_manifests
+from druks.registry import service_registry
 from druks.services import OauthExchangeError
 from pydantic import ValidationError
 
@@ -30,6 +32,20 @@ INVALID = {
     "description": "Record validation errors",
     "details": {"status": [{"type": "invalid", "description": CLOSED}]},
 }
+APP_FILE = """
+apiVersion: druks/v1
+kind: App
+name: support
+workflows:
+  - name: read_ticket
+    runs: {onDemand: true}
+    steps:
+      - name: read
+        run: |
+          curl -s https://acme.zendesk.com/api/v2/tickets/35436 \\
+            -H "Authorization: Bearer $ZENDESK_ACCESS_TOKEN"
+        secrets: [zendesk.access_token]
+"""
 
 
 def page(key: str, *items, after_cursor: str = "") -> httpx.Response:
@@ -46,7 +62,9 @@ def page(key: str, *items, after_cursor: str = "") -> httpx.Response:
 @pytest.fixture
 def zendesk(declared_services):
     # No app of the suite uses Zendesk, so only the tests that need it declare it.
-    return import_module("druks.services.zendesk")
+    module = import_module("druks.services.zendesk")
+    service_registry.register(module.Zendesk)
+    return module
 
 
 @pytest.fixture
@@ -258,3 +276,10 @@ async def test_a_refused_call_raises_the_error_of_zendesk(
         await client.update_ticket(35436, NOTE, updated_stamp=STAMP)
 
     assert str(raised.value) == f"Zendesk answered PUT {TICKET_URL} with {reason}"
+
+
+def test_a_step_of_an_app_file_takes_the_access_token_of_zendesk(zendesk, tmp_path):
+    app_file = tmp_path / "support.yaml"
+    app_file.write_text(APP_FILE)
+
+    check_manifests([app_file])

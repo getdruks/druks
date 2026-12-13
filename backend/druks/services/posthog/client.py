@@ -16,8 +16,8 @@ class PosthogClient(ServiceClient):
     # project.
     timeout = httpx.Timeout(60.0, connect=5.0)
 
-    def __init__(self, url: str, project_id: str, api_key: str) -> None:
-        self.url = f"{url}/api/projects/{project_id}"
+    def __init__(self, api_host: str, project_id: str, api_key: str) -> None:
+        self.url = f"https://{api_host}/api/projects/{project_id}"
         self.headers = {"Authorization": f"Bearer {api_key}"}
 
     def get_error_message(self, response: httpx.Response) -> str:

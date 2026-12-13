@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from conftest import set_endpoint
+from druks.manifests.check import check_manifests
 from druks.registry import service_registry
 from druks.services import ServiceConnectError
 from pydantic import ValidationError
@@ -17,6 +18,20 @@ EU_API = "https://api.typeform.eu"
 RESPONSES = f"{EU_API}/forms/lT4Z3j/responses"
 TOKEN = "tfp_secret-typeform-token"
 SECRET = "webhook-signing-secret"
+APP_FILE = """
+apiVersion: druks/v1
+kind: App
+name: surveys
+workflows:
+  - name: read_form
+    runs: {onDemand: true}
+    steps:
+      - name: read
+        run: |
+          curl -s "https://$TYPEFORM_API_HOST/forms/lT4Z3j" \\
+            -H "Authorization: Bearer $TYPEFORM_API_KEY"
+        secrets: [typeform.api_key]
+"""
 FORM = {
     "id": "lT4Z3j",
     "title": "Leads",
@@ -248,3 +263,10 @@ async def test_a_refused_call_raises_the_error_of_typeform(
         await client.get_form("lT4Z3j")
 
     assert str(raised.value) == f"Typeform answered GET {EU_API}/forms/lT4Z3j with {reason}"
+
+
+def test_a_step_of_an_app_file_takes_the_token_of_typeform(typeform, tmp_path):
+    app_file = tmp_path / "surveys.yaml"
+    app_file.write_text(APP_FILE)
+
+    check_manifests([app_file])

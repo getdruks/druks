@@ -56,10 +56,11 @@ The token acts as the user who made it, with each of its scopes. Druks cannot
 narrow the token for an app, a step, or a request, so `typeform` gives no names
 for `access`. Give the token only the scopes that your apps need.
 
-The token stays on the app server. An account of the EU Responses Data Center
-has a host of its own, so `typeform` declares no host. The check refuses
-`typeform.api_key` in the `secrets` of a step, and no box gets the token. A
-Python app uses it.
+A step of an App file that lists `typeform.api_key` in `secrets` holds the
+whole reach of the token. The secrets proxy puts in the token only on requests
+to the API host of the card, so the token never enters the box. The box also
+holds the API host in `TYPEFORM_API_HOST`. The step sends the token as
+`-H "Authorization: Bearer $TYPEFORM_API_KEY"`.
 
 ## Receive responses
 

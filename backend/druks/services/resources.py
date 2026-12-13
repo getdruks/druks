@@ -86,7 +86,7 @@ class Resource:
                 name=f"{self.service.slug}_api_token",
                 secret_id=(await self.service.get()).id,
                 resources=(f"{self.slug}/{self.key}",),
-                host=self.service.host,
+                host=await self.service.get_host(),
             )
         ]
 

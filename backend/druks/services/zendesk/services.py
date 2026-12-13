@@ -16,7 +16,6 @@ class Zendesk(Service):
     """The installation's Zendesk account. Its grant acts as the Zendesk user who approved the
     install, with Zendesk's scopes read and tickets:write."""
 
-    # No host: each Zendesk account has a host of its own.
     description = (
         "An OAuth client of your Zendesk account. A Zendesk admin creates it in Admin Center: "
         "Apps and integrations, then APIs, then OAuth clients. Choose the client kind "
@@ -27,6 +26,7 @@ class Zendesk(Service):
         "acts as. Druks reads and changes what that user can reach. Zendesk no longer creates "
         "API tokens, so the card takes none."
     )
+    host = "{subdomain}.zendesk.com"
     required = False
 
     class Settings(BaseModel):

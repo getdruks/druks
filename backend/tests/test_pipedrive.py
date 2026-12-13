@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from druks.manifests.check import check_manifests
 from druks.registry import service_registry
 from druks.services import ServiceConnectError
 from pydantic import ValidationError
@@ -33,6 +34,20 @@ PERSON = {
 ORGANIZATION = {"id": 201, "name": "Acme", "owner_id": 7}
 DEAL = {"id": 301, "title": "Acme renewal", "person_id": 101, "org_id": 201, "stage_id": 2}
 ACTIVITY = {"id": 401, "subject": "Intro call", "type": "call", "deal_id": 301}
+APP_FILE = """
+apiVersion: druks/v1
+kind: App
+name: pipeline
+workflows:
+  - name: read_deal
+    runs: {onDemand: true}
+    steps:
+      - name: read
+        run: |
+          curl -s "https://$PIPEDRIVE_COMPANY_DOMAIN.pipedrive.com/api/v2/deals/301" \\
+            -H "x-api-token: $PIPEDRIVE_API_KEY"
+        secrets: [pipedrive.api_key]
+"""
 
 
 def found(*items, next_cursor=None) -> httpx.Response:
@@ -257,3 +272,10 @@ async def test_a_refused_call_raises_the_error_of_pipedrive(
         await client.update_deal(301, {"stage_id": 999})
 
     assert str(raised.value) == f"Pipedrive answered PATCH {API}/deals/301 with {reason}"
+
+
+def test_a_step_of_an_app_file_takes_the_api_token_of_pipedrive(pipedrive, tmp_path):
+    app_file = tmp_path / "pipeline.yaml"
+    app_file.write_text(APP_FILE)
+
+    check_manifests([app_file])

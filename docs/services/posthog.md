@@ -23,16 +23,17 @@ your apps act as.
    [Personal API keys](https://posthog.com/docs/api/personal-api-keys) and
    [API scopes](https://posthog.com/docs/api/scopes).
 3. Copy the key. PostHog shows it only once.
-4. Find the PostHog URL and the project ID in the address of the project in
-   your browser. In `https://us.posthog.com/project/12345/insights`, the PostHog
-   URL is `https://us.posthog.com` and the project ID is `12345`. See
+4. Find the API host and the project ID in the address of the project in your
+   browser. In `https://us.posthog.com/project/12345/insights`, the API host is
+   `us.posthog.com` and the project ID is `12345`. See
    [Finding your IDs](https://posthog.com/docs/api/state-dependent-requests#finding-your-ids).
-5. Paste the PostHog URL, the project ID, and the key as the API key on the
+5. Paste the API host, the project ID, and the key as the API key on the
    PostHog card in **Settings → Connections → Services**.
 
-The card takes only `https://us.posthog.com`, for US Cloud, and
-`https://eu.posthog.com`, for EU Cloud. Each call of Druks goes to
-`/api/projects/<project ID>/` there. Druks checks the key with
+The API host is `us.posthog.com` for US Cloud, `eu.posthog.com` for EU Cloud,
+or the host of a PostHog that you run yourself. The card takes only the name of
+the host, with no `https://`, path or port. Each call of Druks goes to
+`https://<API host>/api/projects/<project ID>/`. Druks checks the key with
 `GET /api/projects/<project ID>/`, which needs `project:read`, and the card
 shows the project ID and name. PostHog refuses a key that does not reach the
 project, or that does not have the scope, with HTTP 403.
@@ -51,10 +52,11 @@ It changes nothing. Druks cannot narrow the key for an app, a step, or a
 request, so `posthog` gives no names for `access`. Give the key only the
 project and the scopes that your apps need.
 
-The key stays on the app server. A project is on US Cloud or on EU Cloud, each
-with a host of its own, so `posthog` declares no host. The check refuses
-`posthog.api_key` in the `secrets` of a step, and no box gets the key. A Python
-app uses it.
+A step of an App file that lists `posthog.api_key` in `secrets` holds the
+whole reach of the key. The secrets proxy puts in the key only on requests to
+the API host of the card, so the key never enters the box. The box also holds
+the API host in `POSTHOG_API_HOST` and the project ID in `POSTHOG_PROJECT_ID`.
+The step sends the key as `-H "Authorization: Bearer $POSTHOG_API_KEY"`.
 
 ## PostHog in a Python app
 
