@@ -352,12 +352,11 @@ images:
 docker compose exec web druks sandboxes build
 ```
 
-The command asks Drukbox to prepare each declared sandbox on the provider of the
-default [machine](configuration.md#machines). To build on other providers, name
-them: `druks sandboxes build --provider exe`. It always includes Chat, the
-browser, and the template of the agent toolchain alone,
-`druks.workflows:toolchain`, which every workflow without a sandbox shares. It
-prints the label and the provider of each template. To build only some templates,
+The command asks Drukbox to prepare each declared sandbox on the provider of its
+[machine](configuration.md#machines). It always includes Chat, the browser, and
+the template of the agent toolchain alone, `druks.workflows:toolchain`, which
+every workflow without a sandbox shares. It prints the label and the provider of
+each template. To build only some templates,
 give their labels: `druks sandboxes build druks.chat.bridge:sandboxes/chat.sh`.
 Drukbox pulls the base image and reuses a template only when its digest and
 setup script match. A changed digest starts a new template build. Docker

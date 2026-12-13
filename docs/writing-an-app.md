@@ -248,11 +248,9 @@ the adapter install at the versions in the `package-lock.json` beside the script
 When only the adapter is missing, the toolchain installs the adapter alone. Node
 22 and gh come from their apt repositories.
 
-`install_toolchain` on `Sandbox` says whether Druks installs the toolchain before
-the script. The default, `None`, lets Druks decide. A workflow's sandbox gets the
-toolchain, and Druks refuses a workflow whose sandbox sets
-`install_toolchain=False`. A [rig](#give-an-instruction-a-rig) runs only its own
-script unless it sets `install_toolchain=True`.
+Druks installs the toolchain before the script of every workflow's sandbox. A
+[rig](#give-an-instruction-a-rig) runs only its own script unless it sets
+`install_toolchain=True`.
 
 The content hash of the base, the toolchain, and the script identifies the
 template. App authors do not name provider images.

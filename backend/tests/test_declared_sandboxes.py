@@ -114,7 +114,7 @@ async def test_prepare_sandbox_templates_requests_each_declaration(
 
     await templates.prepare_sandbox_templates()
 
-    # With no machines, Druks names no provider, and Drukbox builds on its default one.
+    # With no provider in druks.toml, Druks names none, and Drukbox builds on its default one.
     create_template.assert_awaited_once_with(
         setup_script="setup",
         provider="",
@@ -166,7 +166,7 @@ async def test_prepare_templates_labels_each_module_and_script(monkeypatch, use_
         )
 
 
-async def test_templates_build_on_the_default_machine_or_the_named_providers(
+async def test_each_template_builds_on_the_provider_of_its_sandbox_s_machine(
     monkeypatch, use_settings, capsys
 ):
     chat = Sandbox(setup="sandboxes/chat.sh")
@@ -198,46 +198,20 @@ async def test_templates_build_on_the_default_machine_or_the_named_providers(
         templates, "sandbox_client", SimpleNamespace(create_template=create_template)
     )
 
-    def builds():
-        return [
-            (call.kwargs["label"], call.kwargs["provider"], call.kwargs["base_image"])
-            for call in create_template.await_args_list
-        ]
-
     await templates.prepare_sandbox_templates()
 
-    # A box on another machine's provider builds its template on first use. The
-    # installation image belongs to the default machine's provider. A sandbox that names
-    # its provider builds only there.
-    assert builds() == [
+    # The installation image belongs to the default machine's provider. A sandbox that names
+    # its provider builds there, on that provider's default image.
+    assert [
+        (call.kwargs["label"], call.kwargs["provider"], call.kwargs["base_image"])
+        for call in create_template.await_args_list
+    ] == [
         ("druks.chat.bridge:sandboxes/chat.sh", "exe", "base"),
         ("druks.browser.sessions:sandboxes/browser.sh", "docker", None),
     ]
-    assert capsys.readouterr().out.splitlines()[0] == (
-        "druks.chat.bridge:sandboxes/chat.sh on exe: already built"
-    )
-
-    create_template.reset_mock()
-    await templates.prepare_sandbox_templates(providers=["hetzner", "exe", "hetzner"])
-
-    assert builds() == [
-        ("druks.chat.bridge:sandboxes/chat.sh", "hetzner", None),
-        ("druks.chat.bridge:sandboxes/chat.sh", "exe", "base"),
-    ]
-    assert capsys.readouterr().out.splitlines()[-1] == (
-        "druks.browser.sessions:sandboxes/browser.sh: runs only on docker, skipped"
-    )
-    with pytest.raises(TemplateUnavailable, match="runs only on docker"):
-        await templates.prepare_sandbox_templates(
-            labels=["druks.browser.sessions:sandboxes/browser.sh"], providers=["hetzner"]
-        )
-
-    create_template.reset_mock()
-    await templates.prepare_sandbox_templates(providers=["docker"])
-
-    assert builds() == [
-        ("druks.chat.bridge:sandboxes/chat.sh", "docker", None),
-        ("druks.browser.sessions:sandboxes/browser.sh", "docker", None),
+    assert capsys.readouterr().out.splitlines() == [
+        "druks.chat.bridge:sandboxes/chat.sh on exe: already built",
+        "druks.browser.sessions:sandboxes/browser.sh on docker: already built",
     ]
 
 
@@ -390,12 +364,10 @@ MACHINES = {
 
 def test_the_installation_image_is_the_base_on_the_default_machine_s_provider(use_settings):
     use_settings(image="base", **MACHINES)
-    sandbox = Sandbox(setup="sandboxes/setup.sh")
-    names_hetzner = Sandbox(setup="sandboxes/setup.sh", provider="hetzner")
 
-    assert sandbox.get_base_image("exe") == "base"
-    assert sandbox.get_base_image("hetzner") == ""
-    assert names_hetzner.get_base_image("hetzner") == ""
+    assert Sandbox(setup="sandboxes/setup.sh").get_base_image() == "base"
+    assert Sandbox(setup="sandboxes/setup.sh", machine="hetzner").get_base_image() == ""
+    assert Sandbox(setup="sandboxes/setup.sh", provider="exe").get_base_image() == ""
 
 
 @pytest.mark.parametrize(

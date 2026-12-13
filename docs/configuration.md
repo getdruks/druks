@@ -1502,21 +1502,17 @@ cannot honor when it creates the first box.
 
 A template boots only on the provider that built it. Machines on one provider
 share its template. `druks sandboxes build` builds each declared sandbox on the
-provider of the default machine, and a sandbox that names its provider only on
-that provider. `--provider <name>`, which you can repeat, builds on the named
-providers instead. A sandbox that names its provider builds only when
-`--provider` names that provider. `sandbox.image` is the base image on the
-provider of the default machine. On another provider, a template builds on that
-provider's default image. Drukbox's default docker image is the Druks sandbox
-image.
+provider of the default machine, and a sandbox that names its provider on that
+provider. `sandbox.image` is the base image on the provider of the default
+machine. On another provider, a template builds on that provider's default
+image. Drukbox's default docker image is the Druks sandbox image.
 
 A box starts no build. When its template is missing, its run fails with an error
-that names `druks sandboxes build`. Before you move the default machine to
-another provider, run `druks sandboxes build --provider <name>`. A rig differs:
-Druks builds the template of a rig on the provider of the rig's machine. Drukbox
-refuses a build on a provider that builds no templates. The build then fails
-with Drukbox's answer, which names the provider, so the default machine needs a
-provider that builds templates.
+that names `druks sandboxes build`, so run the command after the default machine
+moves to another provider. A rig differs: Druks builds the template of a rig on
+the provider of the rig's machine. Drukbox refuses a build on a provider that
+builds no templates. The build then fails with Drukbox's answer, which names the
+provider, so the default machine needs a provider that builds templates.
 
 ## Browser
 
