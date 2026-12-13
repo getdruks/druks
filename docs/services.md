@@ -62,6 +62,7 @@ Services**. A service is in an installation when an enabled app uses it or
 | [Tavily](/services/tavily) | `tavily` | An API key | `api.tavily.com` |
 | [Telegram](/services/telegram) | `telegram` | A bot token | |
 | [Twilio](/configuration#calls) | `twilio` | An auth token | |
+| [Typeform](/services/typeform) | `typeform` | A personal access token | |
 | Umami | `umami` | An API key | |
 | [Voice](/configuration#calls) | `voice` | An API key | |
 | [Webflow](/services/webflow) | `webflow` | A site token | `api.webflow.com` |

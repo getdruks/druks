@@ -119,6 +119,7 @@
               "services/tally",
               "services/tavily",
               "services/telegram",
+              "services/typeform",
               "services/webflow",
               "services/zendesk"
             ]
