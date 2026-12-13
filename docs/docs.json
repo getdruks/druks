@@ -106,6 +106,7 @@
               "services/notion",
               "services/pipedrive",
               "services/postmark",
+              "services/replicate",
               "services/resend",
               "services/sentry",
               "services/supabase",
