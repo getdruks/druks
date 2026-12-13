@@ -56,8 +56,9 @@ See
 
 A step of an App file that lists `discord.api_key` in `secrets` holds the whole
 reach of the token. The secrets proxy puts in the token only on requests to
-`discord.com`, so the token never enters the box. The step sends the token in
-the header `Authorization: Bot $DISCORD_API_KEY`, and a `User-Agent` such as
+`discord.com`, so the token never enters the box. The step sends
+`Authorization: $DISCORD_API_KEY`, and the proxy puts `Bot` before the token.
+The step also sends a `User-Agent` such as
 `DiscordBot (https://example.com, 1.0)`. Discord can block a request without
 one. See [User Agent](https://docs.discord.com/developers/reference#user-agent).
 

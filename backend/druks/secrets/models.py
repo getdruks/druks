@@ -556,6 +556,15 @@ class VaultSecret(Base, Uuid7Pk):
         secrets = json.dumps(dict(self.secrets), sort_keys=True)
         return hmac.new(key, f"{self.id}:{secrets}".encode(), hashlib.sha256).hexdigest()
 
+    def get_auth(self, name: str) -> tuple[str, str]:
+        """The request header that a box's secrets proxy puts the value under ``name`` in, and
+        the word before the value there, both empty for ``Authorization: Bearer``. A header row
+        names its own header, and the card of a service the header and the prefix of its
+        pasted key."""
+        if self.audience == Audience.service(self.audience_name) and self.kind != SecretKind.OAUTH:
+            return service_registry.get(self.audience_name).Authentication.get_auth(name)
+        return self.header, ""
+
     async def update_secrets(self, secrets: dict, *, expires_at: datetime | None) -> None:
         """A rotation's write, on the live row only, so an earlier revoke keeps
         its cleared secrets. The rotation refreshes the sandboxes itself, before its
