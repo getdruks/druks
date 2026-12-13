@@ -64,6 +64,7 @@ Services**. A service is in an installation when an enabled app uses it or
 | [Twilio](/configuration#calls) | `twilio` | An auth token | |
 | Umami | `umami` | An API key | |
 | [Voice](/configuration#calls) | `voice` | An API key | |
+| [Webflow](/services/webflow) | `webflow` | A site token | `api.webflow.com` |
 | [WhatsApp](/configuration#whatsapp) | `waha` | An API key | |
 | [WhatsApp Cloud API](/services/meta) | `whatsapp_cloud` | An access token | `graph.facebook.com` |
 | [Zendesk](/services/zendesk) | `zendesk` | An OAuth client | |
