@@ -245,10 +245,8 @@ class Client:
             and (not provider or template.provider == provider)
             and (not base_image or template.base_image == base_image)
         ]
-        # With no machines, Druks names no provider, and only Drukbox knows its default one.
-        # Templates of one script on two providers then give no answer here. A box that
-        # waits asks Drukbox to build, and Drukbox answers with the template that its
-        # default provider has.
+        # With no provider in druks.toml, Druks names none, and only Drukbox knows its
+        # default one. Templates of one script on two providers then give no answer here.
         if matches and (provider or len({template.provider for template in matches}) == 1):
             return matches[0]
         raise TemplateNotFound(f"sandbox template {setup_script_hash} does not exist")

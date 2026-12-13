@@ -18,9 +18,8 @@ and Drukbox consume this build artifact. Edit `druks.toml`. Then run the
 installer again to apply changes. `druks setup` creates `.env` but does not
 restart services.
 
-Do not edit `.env`, with two exceptions. Its last section holds the
-[secrets](#secrets). The installer keeps that section. `DEFAULT_HOST_PROVIDER`
-names Drukbox's [default provider](#sandboxes). The installer keeps it too.
+Do not edit `.env`, with one exception. Its last section holds the
+[secrets](#secrets). The installer keeps that section.
 
 The file location determines its format. Repository files such as
 `.druks/software_factory/config.yml` use YAML. Operator files on the host use
@@ -45,7 +44,7 @@ host-run development template for that environment plane.
 | `[apps.<name>]` | An app switched off in this installation |
 | `[services.<slug>]` | Service credentials managed by deployment configuration, or a service switched on or off |
 | `[paths]` | Host data and harness configuration paths |
-| `[sandbox]` | Default machine, Drukbox service URL, image override, registry host and user name, and the proxy and issuer addresses |
+| `[sandbox]` | Drukbox provider, default machine, service URL, image override, registry host and user name, and the proxy and issuer addresses |
 | `[sandbox.machines.<name>]` | A [machine](#machines) that boxes run on: a provider and an optional size |
 | `[sandbox.<provider>]` | Provider environment passed through to the remote stack |
 | `[browser]` | Browser egress proxy scope and timezone |
@@ -63,7 +62,7 @@ gap. It keeps the canonical value.
 providers. `docker` and `exe` select shape-specific first-write templates. Every
 other provider name selects the generic remote shape. Drukbox validates it.
 
-The installer renders the table of the default provider and the table of each
+The installer renders the table of `[sandbox].provider` and the table of each
 provider that a [machine](#machines) names. It reports every other provider
 table as a configuration gap. It never renders `[sandbox.docker]`: Drukbox's
 docker provider gets its environment from the defaults in `deploy/compose.yaml`.
@@ -1444,28 +1443,27 @@ Druks provisions a VM.
 `DRUKS_SANDBOX_KEYS_DIR` sets the per-host SSH private-key directory. It has
 no `druks.toml` key.
 
-The installer keeps Drukbox's default provider in `.env` as
-`DEFAULT_HOST_PROVIDER`. It takes the value from `DRUKS_PROVIDER` when `.env`
-names no provider, and keeps it on later runs. To change the provider of an
-installation, edit `DEFAULT_HOST_PROVIDER` in `.env`, then run the installer
-again. `docker` selects the local install shape, `exe` selects the exe.dev +
-tailnet shape, and every other name selects the generic remote shape. Druks refuses `[sandbox].provider`. When the installer finds that
-key in `druks.toml`, it moves the value to `DEFAULT_HOST_PROVIDER` and removes
-the key. Provider-specific credentials and host options live in
-`[sandbox.<provider>]`. Drukbox interprets them. See [deployment](deployment.md) or
-[full local setup](full-local.md) for the topology.
+`[sandbox].provider` accepts each Drukbox provider name. `docker` selects the
+local install shape, `exe` selects the exe.dev + tailnet shape, and every other
+name selects the generic remote shape. Druks creates each box and each sandbox
+template on this provider, except a box on a [machine](#machines) and a sandbox
+that names its own provider. The browser runs on `docker`. Druks does not reuse a
+template built on another provider, so run `druks sandboxes build` after the
+provider changes. With no value, Drukbox uses its default provider, and Druks
+cannot tell which provider built a template. When two providers then hold a
+template of one script, Druks uses neither. Provider-specific credentials and
+host options live in `[sandbox.<provider>]`. Drukbox interprets them. See
+[deployment](deployment.md) or [full local setup](full-local.md) for the
+topology.
 
 ### Machines
 
-A machine is a provider and an optional size. An installation that declares
-machines runs each box that Druks starts on one of them. The installer declares
-none.
+A machine is a provider and an optional size. Declare one to give a box a size,
+or to run it on another provider than `[sandbox].provider`. The installer
+declares none.
 
 ```toml
 [sandbox]
-machine = "standard"
-
-[sandbox.machines.standard]
 provider = "docker-sbx"
 
 [sandbox.machines.big]
@@ -1476,7 +1474,7 @@ memory_gb = 16
 
 | Key | Purpose |
 | --- | --- |
-| `sandbox.machine` | The default machine. Required when `[sandbox.machines]` declares one |
+| `sandbox.machine` | The name of the default machine. Without it, the default machine is `sandbox.provider` at the provider's default size |
 | `sandbox.machines.<name>.provider` | Required. The Drukbox provider |
 | `sandbox.machines.<name>.cpu`, `sandbox.machines.<name>.memory_gb` | The size of the machine. Without them, the box has the provider's default size |
 | `sandbox.machines.<name>.instance_type` | The provider's type of server, for a provider that sizes by type, such as Hetzner. A machine with a type takes no `cpu` or `memory_gb` |
@@ -1519,11 +1517,6 @@ Druks builds the template of a rig on the provider of the rig's machine. Drukbox
 refuses a build on a provider that builds no templates. The build then fails
 with Drukbox's answer, which names the provider, so the default machine needs a
 provider that builds templates.
-
-With no machines declared, Druks sends no provider and no size, and Drukbox uses
-its default provider and size. Druks then cannot tell which provider built a
-template. When two providers hold a template of one script, Druks asks Drukbox
-for the template of its default provider.
 
 ## Browser
 

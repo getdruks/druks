@@ -13,7 +13,7 @@ from druks.apps import loader
 from druks.durable import engine as durable_engine
 from druks.exceptions import SessionNotBoundError
 from druks.harnesses.exceptions import HarnessNotConnectedError
-from druks.settings import Settings, ensure_data_dirs, setup_logging
+from druks.settings import Machine, Settings, ensure_data_dirs, setup_logging
 from druks.testing import TEST_DATABASE_URL, make_settings
 from fastmcp.utilities.logging import configure_logging as configure_fastmcp_logging
 from opentelemetry import trace
@@ -150,10 +150,6 @@ timeout = 180
         ('[sandbox]\nservice_token = "token"', "sandbox.service_token is a secret"),
         ('[traces]\nheaders = "x-api-key=key"', "traces.headers is a secret"),
         ('data_dir = "/home/op/druks-data"', "data_dir is not a druks.toml key"),
-        (
-            '[sandbox]\nprovider = "exe"',
-            re.escape("[sandbox] provider is not a key. Run the installer"),
-        ),
     ],
 )
 def test_druks_toml_refuses_a_secret_and_a_setting_of_the_environment(
@@ -170,7 +166,6 @@ def test_druks_toml_refuses_a_secret_and_a_setting_of_the_environment(
 @pytest.mark.parametrize(
     ("sandbox", "message"),
     [
-        ({"machines": {"standard": {"provider": "exe"}}}, "[sandbox] machine is ''"),
         ({"machine": "standard"}, "[sandbox] machine is 'standard', and the machines are: none"),
         (
             {
@@ -180,11 +175,33 @@ def test_druks_toml_refuses_a_secret_and_a_setting_of_the_environment(
             "A machine with an instance_type takes no cpu or memory_gb",
         ),
     ],
-    ids=["no_default", "default_without_machines", "instance_type_and_size"],
+    ids=["default_without_machines", "instance_type_and_size"],
 )
 def test_sandbox_refuses_a_machine_that_it_cannot_send(tmp_path, sandbox, message):
     with pytest.raises(ValidationError, match=re.escape(message)):
         make_settings(tmp_path, sandbox=sandbox)
+
+
+@pytest.mark.parametrize(
+    ("sandbox", "machine"),
+    [
+        ({}, Machine(provider="")),
+        ({"provider": "exe"}, Machine(provider="exe")),
+        (
+            {"provider": "exe", "machines": {"big": {"provider": "hetzner"}}},
+            Machine(provider="exe"),
+        ),
+        (
+            {"provider": "exe", "machines": {"big": {"provider": "hetzner"}}, "machine": "big"},
+            Machine(provider="hetzner"),
+        ),
+    ],
+    ids=["nothing", "provider", "machines_without_a_default", "default_machine"],
+)
+def test_a_box_that_names_no_machine_runs_on_the_default_machine_or_the_provider(
+    tmp_path, sandbox, machine
+):
+    assert make_settings(tmp_path, sandbox=sandbox).sandbox.get_machine() == machine
 
 
 def test_the_environment_sets_a_secret_under_its_prefixed_name(tmp_path, monkeypatch):

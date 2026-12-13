@@ -40,7 +40,7 @@ async def prepare_sandbox_templates(
     }
     if unknown := set(labels) - declared.keys():
         raise ObjectNotFound("sandbox", {"label": ", ".join(sorted(unknown))})
-    # With no machines, Druks names no provider, and Drukbox builds on its default one.
+    # With no provider in druks.toml, Druks names none, and Drukbox builds on its default one.
     targets = list(dict.fromkeys(providers)) or [get_settings().sandbox.default_machine.provider]
     for label in labels or declared:
         sandbox = declared[label]
