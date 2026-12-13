@@ -198,7 +198,8 @@ user plus Git, GitHub CLI, Node, and the supported agent CLIs.
 If you change the sandbox, build the image from the repository:
 
 ```bash
-docker build -t druks-sandbox deploy/sandbox
+docker build -t druks-sandbox \
+  --build-context agent-toolchain=backend/druks/sandbox/toolchain deploy/sandbox
 ```
 
 Set the image in `~/druks/druks.toml`, then re-run the installer:

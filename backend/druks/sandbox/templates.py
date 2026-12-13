@@ -33,8 +33,7 @@ async def prepare_sandbox_templates(
     """Build the declared templates that ``labels`` names, or all of them. Each builds on
     the named ``providers``, or on the provider of the default machine. A sandbox that
     names its provider builds only there. When ``providers`` leaves that provider out, the
-    sandbox is skipped, and a sandbox that ``labels`` names raises. A box on another
-    provider builds its template on first use."""
+    sandbox is skipped, and a sandbox that ``labels`` names raises."""
     declared = {
         f"{sandbox.module}:{sandbox.setup}": sandbox
         for sandbox in get_declared_sandboxes(extra=extra).values()
@@ -102,8 +101,7 @@ async def build_template(sandbox: Sandbox, *, label: str, provider: str) -> Sand
 
 
 async def get_template_id(sandbox: Sandbox, *, provider: str, wait: bool = True) -> str:
-    """The id of the sandbox's available template on the provider of the box's machine.
-    A box that waits gets a template that does not exist yet built on first use."""
+    """The id of the sandbox's available template on the provider of the box's machine."""
     setup_script_hash = sandbox.setup_script_hash
     try:
         template = await sandbox_client.get_template(
@@ -112,9 +110,6 @@ async def get_template_id(sandbox: Sandbox, *, provider: str, wait: bool = True)
             setup_script_hash=setup_script_hash,
         )
     except TemplateNotFound as error:
-        if wait:
-            label = f"{sandbox.module}:{sandbox.setup}"
-            return (await build_template(sandbox, label=label, provider=provider)).id
         raise TemplateUnavailable(
             f"sandbox template {setup_script_hash} is missing. Run `druks sandboxes build`."
         ) from error

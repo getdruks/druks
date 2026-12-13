@@ -42,7 +42,7 @@ updates:
         update-types: ["version-update:semver-major"]
 
   - package-ecosystem: npm
-    directory: /deploy/sandbox
+    directory: /backend/druks/sandbox/toolchain
     schedule:
       interval: daily
     cooldown:

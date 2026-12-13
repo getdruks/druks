@@ -10,6 +10,7 @@ from druks.contrib.software_factory.policy import RepoPolicy, Rig, VerificationP
 from druks.contrib.software_factory.workflows import BuildWorkspace, Profile
 from druks.db import db_session
 from druks.durable.engine import configure_engine
+from druks.exceptions import UnknownMachineError
 from druks.sandbox import Sandbox, datastructures
 from druks.services.exceptions import ServiceNotConnectedError
 from druks.skills.datastructures import InstalledSkill
@@ -289,7 +290,7 @@ async def test_a_profile_builds_the_image_of_the_rig(druks_db, monkeypatch, has_
         assert not built
 
 
-async def test_a_rig_whose_machine_druks_toml_lacks_does_not_fail_the_profile(
+async def test_a_rig_whose_machine_druks_toml_lacks_fails_the_profile(
     druks_db, monkeypatch, tmp_path
 ):
     repo = await _seed_repo()
@@ -309,10 +310,12 @@ async def test_a_rig_whose_machine_druks_toml_lacks_does_not_fail_the_profile(
     monkeypatch.setattr(workflows, "fetch_file", _fetch_file)
     monkeypatch.setattr(datastructures, "get_settings", lambda: settings)
 
-    await Profile().run(repo_id=repo.id, refresh_only=True)
+    with pytest.raises(UnknownMachineError, match="no machine 'big'. The machines are: standard."):
+        await Profile().run(repo_id=repo.id, refresh_only=True)
 
+    # The repo keeps the profile that it had.
     await db_session().refresh(repo)
-    assert repo.effective_profile["rig"]["machine"] == "big"
+    assert "rig" not in repo.effective_profile
 
 
 async def test_the_doctor_names_each_repo_whose_rig_names_a_machine_druks_toml_lacks(

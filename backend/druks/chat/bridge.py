@@ -16,7 +16,7 @@ from .exceptions import ChatBridgeError, ChatBridgeUnavailable
 
 
 class Bridge:
-    sandbox = Sandbox(setup="sandboxes/chat.sh", toolchain=True)
+    sandbox = Sandbox(setup="sandboxes/chat.sh", install_toolchain=True)
 
     def __init__(self, host: Host) -> None:
         self.host = host

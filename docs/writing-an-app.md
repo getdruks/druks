@@ -240,19 +240,19 @@ toolchain, and the script. A run waits in a visible phase while Drukbox builds
 that template. A workflow with no declaration gets a template of the toolchain
 alone.
 
-The agent toolchain is `deploy/sandbox/toolchain.sh`, which the sandbox image
-runs too. It installs git, gh, Node, Claude Code, Codex, opencode, pi, and pi's
-MCP adapter. Each step checks for its tools first and runs only when one is
-missing, so a base that carries a tool keeps its own version. The CLIs and the
-adapter install at the versions in `deploy/sandbox/package-lock.json`. When
-only the adapter is missing, the toolchain installs the adapter alone. Node 22
-and gh come from their apt repositories.
+The agent toolchain is `backend/druks/sandbox/toolchain/toolchain.sh`, which the
+sandbox image runs too. It installs git, gh, Node, Claude Code, Codex, opencode,
+pi, and pi's MCP adapter. Each step checks for its tools first and runs only when
+one is missing, so a base that carries a tool keeps its own version. The CLIs and
+the adapter install at the versions in the `package-lock.json` beside the script.
+When only the adapter is missing, the toolchain installs the adapter alone. Node
+22 and gh come from their apt repositories.
 
-`toolchain` on `Sandbox` says whether the toolchain runs before the script. The
-default, `None`, lets Druks decide. A workflow's sandbox gets the toolchain, and
-Druks refuses a workflow whose sandbox sets `toolchain=False`. A
-[rig](#give-an-instruction-a-rig) runs only its own script unless it sets
-`toolchain=True`.
+`install_toolchain` on `Sandbox` says whether Druks installs the toolchain before
+the script. The default, `None`, lets Druks decide. A workflow's sandbox gets the
+toolchain, and Druks refuses a workflow whose sandbox sets
+`install_toolchain=False`. A [rig](#give-an-instruction-a-rig) runs only its own
+script unless it sets `install_toolchain=True`.
 
 The content hash of the base, the toolchain, and the script identifies the
 template. App authors do not name provider images.
@@ -1376,8 +1376,8 @@ class NightWatch(App):
 [machine](configuration.md#machines) of the rig, which gives its size. Without it, the rig
 runs on the default machine. Each installation names its own machines, so read the name
 from configuration, as Software Factory reads `rig.machine` from a repository. Do not
-write it in code. For a name that the installation does not declare, the rig tool refuses
-the agent's request with an error that lists the machines.
+write it in code. For a name that the installation does not declare, a call with
+`allow_rig=True` fails with `UnknownMachineError`, which lists the machines.
 
 The call gets the tool `provision_rig`. Druks creates the rig when the agent calls the
 tool, not before. A run has one rig at most. One call of a run can use it at a time.

@@ -9,6 +9,7 @@ on:
     tags: ["v*"]
     paths:
       - "deploy/sandbox/**"
+      - "backend/druks/sandbox/toolchain/**"
       - ".github/workflows/publish-sandbox-image.yml"
 
 concurrency:
@@ -47,6 +48,7 @@ jobs:
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: deploy/sandbox
+          build-contexts: agent-toolchain=backend/druks/sandbox/toolchain
           target: sandbox
           platforms: linux/amd64,linux/arm64
           push: true
@@ -86,6 +88,7 @@ jobs:
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: deploy/sandbox
+          build-contexts: agent-toolchain=backend/druks/sandbox/toolchain
           target: sbx
           build-args: BASE=sbx-base
           platforms: linux/amd64,linux/arm64

@@ -109,15 +109,19 @@ def test_a_workflow_sandbox_runs_the_toolchain_before_its_setup():
 
     built = _workflow("Built", "built_pkg.workflows", sandbox=Sandbox(setup="setup.sh"))
 
-    assert built.sandbox == Sandbox(setup="setup.sh", toolchain=True)
+    assert built.sandbox == Sandbox(setup="setup.sh", install_toolchain=True)
     assert built.sandbox.module == "built_pkg.workflows"
 
 
 def test_a_workflow_sandbox_without_the_toolchain_fails_at_class_definition():
     _app("bare", "bare_pkg")
 
-    with pytest.raises(WorkflowError, match="sets toolchain=False"):
-        _workflow("Bare", "bare_pkg.workflows", sandbox=Sandbox(setup="setup.sh", toolchain=False))
+    with pytest.raises(WorkflowError, match="sets install_toolchain=False"):
+        _workflow(
+            "Bare",
+            "bare_pkg.workflows",
+            sandbox=Sandbox(setup="setup.sh", install_toolchain=False),
+        )
 
 
 def test_a_workflow_without_a_sandbox_fails_at_class_definition():
