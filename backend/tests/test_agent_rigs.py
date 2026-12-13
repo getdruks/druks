@@ -46,8 +46,8 @@ def drukbox(druks_db, tmp_path, monkeypatch):
     monkeypatch.setattr("druks.mcp.inbound.get_settings", lambda: settings)
     calls = SimpleNamespace(built=[], provisioned=[], bound=[], released=[], renewed=[], gone=set())
 
-    async def build_template(sandbox, *, label, provider):
-        calls.built.append(provider)
+    async def build_template(sandbox, *, label):
+        calls.built.append(sandbox.get_machine().provider)
         return SimpleNamespace(id="template-1")
 
     async def provision(**kwargs):

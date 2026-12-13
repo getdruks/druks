@@ -1510,8 +1510,7 @@ class Workflow:
                 # The box of a crashed attempt still exists. Its identity finds it again.
                 vm = sandbox_client.resume(host_id=identity.host_id)
             else:
-                machine = self.sandbox.get_machine()
-                template = await get_template_id(self.sandbox, provider=machine.provider)
+                template = await get_template_id(self.sandbox)
                 env = {**self.sandbox.env, **env}
                 await set_run_phase("provisioning_vm")
                 # A box that fetches gets its own identity. The key names that identity. A
@@ -1529,7 +1528,7 @@ class Workflow:
                     )
                     key = identity.id
                 vm = sandbox_client.ephemeral(
-                    machine=machine,
+                    machine=self.sandbox.get_machine(),
                     idempotency_key=provisioning_key(self._workflow_id, step, key)
                     if self._workflow_id
                     else None,
@@ -1613,8 +1612,7 @@ class Workflow:
                     # Drukbox binds entries at creation.
                     await self._reap_run()
                 if not self._host:
-                    machine = self.sandbox.get_machine()
-                    template = await get_template_id(self.sandbox, provider=machine.provider)
+                    template = await get_template_id(self.sandbox)
                     env = {**self.sandbox.env, **env}
                     await set_run_phase("provisioning_vm")
                     # The key names the pasted key that the VM holds. A replay then finds
@@ -1635,7 +1633,7 @@ class Workflow:
                         key = identity.id
                     await session.commit()
                     self._host = await sandbox_client.provision(
-                        machine=machine,
+                        machine=self.sandbox.get_machine(),
                         idempotency_key=provisioning_key(self._workflow_id, "workflow", key),
                         secrets={**config.secrets, **entries},
                         template=template,

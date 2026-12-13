@@ -498,6 +498,7 @@ async def test_declared_sandboxes_read_the_template_of_each_box_s_machine(
             "machine": "remote",
         },
     )
+    monkeypatch.setattr("druks.sandbox.datastructures.get_settings", lambda: settings)
 
     results = await doctor.check_declared_sandboxes(settings)
 
@@ -749,6 +750,7 @@ async def test_sandbox_e2e_exercises_dial_and_reattach(
             "machine": "remote",
         },
     )
+    monkeypatch.setattr("druks.sandbox.datastructures.get_settings", lambda: settings)
 
     results = await doctor.check_sandbox_e2e(settings)
 
@@ -772,7 +774,7 @@ async def test_sandbox_e2e_exercises_dial_and_reattach(
     )
     # The check's box is an agent's box: the default machine, and the template of the agent
     # toolchain.
-    doctor.get_template_id.assert_awaited_once_with(Workflow.sandbox, provider="e2b", wait=False)
+    doctor.get_template_id.assert_awaited_once_with(Workflow.sandbox, wait=False)
     assert _named(results, "sandbox_e2e").detail.endswith("host host-doc on e2b")
     assert calls == [
         ("acquire", Machine(provider="e2b"), "toolchain-template", {"druks_doctor": probe_key}),

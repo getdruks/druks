@@ -363,8 +363,8 @@ async def test_the_chat_box_runs_on_the_default_machine(
     provision = AsyncMock(return_value=SimpleNamespace(id="sandbox-1", aclose=AsyncMock()))
     sandboxes = []
 
-    async def get_template_id(sandbox, *, provider):
-        sandboxes.append((sandbox, provider))
+    async def get_template_id(sandbox):
+        sandboxes.append(sandbox)
         return "chat-template"
 
     monkeypatch.setattr(service, "sandbox_client", SimpleNamespace(provision=provision))
@@ -382,7 +382,7 @@ async def test_the_chat_box_runs_on_the_default_machine(
 
     box_machine = settings.sandbox.machines["big"]
     assert provision.await_args.kwargs["machine"] == box_machine
-    assert sandboxes == [(Bridge.sandbox, box_machine.provider)]
+    assert sandboxes == [Bridge.sandbox]
 
 
 async def test_conversations_share_the_account_sandbox_until_its_secrets_change(
