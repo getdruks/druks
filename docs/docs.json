@@ -99,6 +99,7 @@
               "services/firecrawl",
               "services/google",
               "services/hubspot",
+              "services/hunter",
               "services/intercom",
               "services/mailchimp",
               "services/meta",
