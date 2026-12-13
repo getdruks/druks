@@ -1,7 +1,6 @@
 import logging
 import time
 from collections.abc import Sequence
-from contextlib import suppress
 
 from pydantic import BaseModel, Field
 
@@ -19,7 +18,6 @@ from druks.contrib.software_factory.enums import HumanFeedbackAction, Resolution
 from druks.contrib.software_factory.models import ProjectRepo, WorkItem
 from druks.contrib.software_factory.ticketing.enums import TicketStatus
 from druks.db import db_session
-from druks.exceptions import UnknownMachineError
 from druks.mcp.inbound import get_druks_mcp_server
 from druks.sandbox import Sandbox, SandboxMcpServer, SandboxSecret
 from druks.sandbox.layout import get_related_root, get_work_root
@@ -784,9 +782,7 @@ class Profile(Workflow):
                 "env": dict(rig.env),
                 "machine": rig.machine,
             }
-            # The doctor names a rig whose machine druks.toml lacks, and the rig tool refuses it.
-            with suppress(UnknownMachineError):
-                await Sandbox(**sandbox).build(label=f"{repo}:{rig.setup}")
+            await Sandbox(**sandbox).build(label=f"{repo}:{rig.setup}")
             effective["rig"] = sandbox
         await project_repo.set_profile(baseline=baseline, effective=effective)
 

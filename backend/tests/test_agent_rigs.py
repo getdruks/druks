@@ -8,6 +8,7 @@ import pytest
 from drukbox_sdk.exceptions import SandboxNotFoundError
 from druks import workflows
 from druks.accounts.models import Account, PersonalAccessToken
+from druks.exceptions import UnknownMachineError
 from druks.harnesses.exceptions import HarnessSandboxProvisioningError
 from druks.redis import get_client
 from druks.sandbox import Sandbox, datastructures, rigs, templates
@@ -188,8 +189,8 @@ async def test_the_rig_runs_on_its_machine(
     [({"machines": MACHINES, "machine": "standard"}, "standard, big, hetzner-big"), ({}, "none")],
     ids=["declared", "none_declared"],
 )
-async def test_a_rig_whose_machine_druks_toml_lacks_fails_only_the_rig_tool(
-    druks_db, drukbox, account, wire, tmp_path, monkeypatch, sandbox, machines
+async def test_a_rig_whose_machine_druks_toml_lacks_fails_the_call_that_can_use_it(
+    druks_db, drukbox, account, tmp_path, monkeypatch, sandbox, machines
 ):
     settings = make_settings(tmp_path, sandbox=sandbox)
     monkeypatch.setattr(rigs, "get_settings", lambda: settings)
@@ -199,19 +200,14 @@ async def test_a_rig_whose_machine_druks_toml_lacks_fails_only_the_rig_tool(
     # A call that cannot use the rig never asks for its machine.
     async with lend(account, sandbox=huge, is_allowed=False):
         pass
-    async with lend(account, sandbox=huge) as (_, secret, rig):
-        await rig.save("box-1")
-        refused = await wire.post("/api/rig/provision", headers=await bearer_of(druks_db, secret))
+    with pytest.raises(UnknownMachineError) as raised:
+        async with lend(account, sandbox=huge):
+            pass
 
-    assert refused.status_code == 409
-    assert refused.json() == {
-        "code": "RIG_NO_MACHINE",
-        "message": (
-            f"druks.toml declares no machine 'huge'. The machines are: {machines}. Declare it "
-            "in [sandbox.machines], or name one of them."
-        ),
-        "retryable": False,
-    }
+    assert str(raised.value) == (
+        f"druks.toml declares no machine 'huge'. The machines are: {machines}. Declare it in "
+        "[sandbox.machines], or name one of them."
+    )
     assert not drukbox.built
     assert not drukbox.provisioned
 

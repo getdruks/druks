@@ -49,9 +49,9 @@ class Sandbox:
     # A workflow's own sandbox names none, because the box of an agent runs on the same
     # machine for every workflow.
     machine: str = ""
-    # Whether the agent toolchain runs before the setup. None lets Druks decide: a
-    # workflow's box and chat's box get it, and a rig runs only its own setup.
-    toolchain: bool | None = None
+    # Whether Druks installs the agent toolchain before the setup. None lets Druks decide:
+    # a workflow's box and chat's box get it, and a rig runs only its own setup.
+    install_toolchain: bool | None = None
     # Set when the box boots. The values are not secrets.
     env: dict[str, str] = field(default_factory=dict, compare=False)
     module: str = field(init=False, compare=False, default="")
@@ -72,10 +72,9 @@ class Sandbox:
                 raise SetupScriptError(
                     f"sandbox setup {self.setup!r} cannot be read: {error}"
                 ) from error
-        if self.toolchain:
+        if self.install_toolchain:
             # The toolchain runs in a shell of its own, so its ``set -eu`` stays out of the
-            # setup that follows. Its files link to deploy/sandbox, which the sandbox image
-            # builds from.
+            # setup that follows. The sandbox image builds from the same files.
             lines = [b"druks_toolchain=$(mktemp -d)\n"]
             for name in ("toolchain.sh", "package.json", "package-lock.json"):
                 content = (Path(__file__).with_name("toolchain") / name).read_bytes().rstrip(b"\n")

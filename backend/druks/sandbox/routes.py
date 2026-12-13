@@ -6,7 +6,6 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from druks.api.dependencies import SessionDep
 from druks.api.exceptions import agent_error_responses
-from druks.exceptions import UnknownMachineError
 from druks.harnesses.exceptions import HarnessSandboxProvisioningError
 from druks.secrets.exceptions import MissingSecretError
 
@@ -84,10 +83,6 @@ agent_rig_router = APIRouter(prefix="/api/rig", tags=["rig"])
         exceptions.AgentRigGoneError(),
         exceptions.RigBindError("Binding to the rig failed: the rig gave no tailcat address."),
         exceptions.RigUnavailableError(),
-        exceptions.RigMachineError(
-            "druks.toml declares no machine 'big'. The machines are: standard. Declare it in "
-            "[sandbox.machines], or name one of them."
-        ),
     ),
 )
 async def provision_rig(request: Request) -> dict:
@@ -102,8 +97,6 @@ async def provision_rig(request: Request) -> dict:
         await rig.provision()
     except HarnessSandboxProvisioningError as error:
         raise exceptions.RigUnavailableError from error
-    except UnknownMachineError as error:
-        raise exceptions.RigMachineError(str(error)) from error
     return {
         "host": "rig",
         "usage": (

@@ -42,8 +42,9 @@ jobs:
           setup=()
           # The image of this pull request takes a tag that no registry has, because the
           # docker provider pulls a sandbox image first.
-          if ! git diff --quiet HEAD^ -- deploy/sandbox; then
-            docker build --load --target sandbox --tag druks-sandbox:e2e deploy/sandbox
+          if ! git diff --quiet HEAD^ -- deploy/sandbox backend/druks/sandbox/toolchain; then
+            docker build --load --target sandbox --tag druks-sandbox:e2e \
+              --build-context agent-toolchain=backend/druks/sandbox/toolchain deploy/sandbox
             setup=(--set sandbox.image=druks-sandbox:e2e)
           fi
           bash frontend/e2e/install-stack.sh "${setup[@]}"

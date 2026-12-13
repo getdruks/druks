@@ -1164,7 +1164,7 @@ class Workflow:
     # The sandbox that this workflow's agents run in. Druks runs the agent toolchain before
     # its setup. A workflow that declares none gets the toolchain alone.
     sandbox: ClassVar[Sandbox] = Sandbox(
-        setup="toolchain", script="# The agent toolchain alone.\n", toolchain=True
+        setup="toolchain", script="# The agent toolchain alone.\n", install_toolchain=True
     )
     # The Workspace subclass that agents run in. An app sets it. The default is the bare VM.
     workspace_class: ClassVar[type[Workspace]] = Workspace
@@ -1238,13 +1238,13 @@ class Workflow:
             )
         if sandbox := cls.__dict__.get("sandbox"):
             # None and False differ: None lets Druks decide, and False refuses the toolchain.
-            if sandbox.toolchain is False:
+            if sandbox.install_toolchain is False:
                 raise WorkflowError(
-                    f"{cls.__name__}.sandbox sets toolchain=False. The box of every agent "
-                    "runs the agent toolchain. Remove toolchain=False."
+                    f"{cls.__name__}.sandbox sets install_toolchain=False. The box of every "
+                    "agent runs the agent toolchain. Remove install_toolchain=False."
                 )
-            if sandbox.toolchain is None:
-                cls.sandbox = replace(sandbox, toolchain=True)
+            if sandbox.install_toolchain is None:
+                cls.sandbox = replace(sandbox, install_toolchain=True)
                 # replace() leaves the module unset, and the module locates the setup script.
                 cls.sandbox.__set_name__(cls, "sandbox")
         # This reads presence in ``cls.__dict__``, not the value. An explicit
@@ -1511,8 +1511,6 @@ class Workflow:
                 vm = sandbox_client.resume(host_id=identity.host_id)
             else:
                 machine = self.sandbox.get_machine()
-                # A template build can take minutes. The session holds no connection meanwhile.
-                await session.commit()
                 template = await get_template_id(self.sandbox, provider=machine.provider)
                 env = {**self.sandbox.env, **env}
                 await set_run_phase("provisioning_vm")
@@ -1616,9 +1614,6 @@ class Workflow:
                     await self._reap_run()
                 if not self._host:
                     machine = self.sandbox.get_machine()
-                    # A template build can take minutes. The session holds no connection
-                    # meanwhile.
-                    await session.commit()
                     template = await get_template_id(self.sandbox, provider=machine.provider)
                     env = {**self.sandbox.env, **env}
                     await set_run_phase("provisioning_vm")

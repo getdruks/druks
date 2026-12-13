@@ -275,8 +275,6 @@ async def get_sandbox(
         ):
             await sandbox_client.release(host_id=previous.host_id)
         machine = Bridge.sandbox.get_machine()
-        # A template build can take minutes. The session holds no connection meanwhile.
-        await session.commit()
         template = await get_template_id(Bridge.sandbox, provider=machine.provider)
         identity, entries = await SandboxIdentity.create(
             session,

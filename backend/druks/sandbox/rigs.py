@@ -1,5 +1,5 @@
 import json
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -10,7 +10,6 @@ from drukbox_sdk.exceptions import SandboxNotFoundError
 
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.database import session_scope
-from druks.exceptions import UnknownMachineError
 from druks.locks import lock
 from druks.mcp.constants import RIG_SERVER_NAME
 from druks.mcp.helpers import get_bearer_token_env_var
@@ -84,9 +83,7 @@ class AgentRig:
             machine=sandbox.machine,
         )
         if is_allowed:
-            # The rig tool tells the agent when druks.toml lacks the rig's machine.
-            with suppress(UnknownMachineError):
-                rig.template = (await sandbox.build(label=sandbox.setup)).id
+            rig.template = (await sandbox.build(label=sandbox.setup)).id
             # A warm box that an earlier call bound can still reach the run's rig without the
             # tool. The rig thus lives on for this call.
             await rig._renew()
@@ -118,8 +115,7 @@ class AgentRig:
 
     async def provision(self) -> None:
         """Make the run's rig or find the one that it has. Then bind the call's box to it.
-        A lock takes one request of a run at a time, so that a run never gets two rigs.
-        Raises ``UnknownMachineError`` when druks.toml lacks the rig's machine."""
+        A lock takes one request of a run at a time, so that a run never gets two rigs."""
         redis = get_client()
         async with lock(f"lock:{self.run_key}"):
             if not (rig_id := await self._renew()):

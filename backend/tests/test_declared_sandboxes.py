@@ -13,7 +13,6 @@ from drukbox_sdk.exceptions import (
     SandboxResponseError,
     SandboxUnavailableError,
 )
-from druks.db import db_session
 from druks.exceptions import ObjectNotFound
 from druks.harnesses.exceptions import HarnessSandboxProvisioningError, Retry
 from druks.sandbox import client as client_module
@@ -22,7 +21,6 @@ from druks.sandbox.client import Client
 from druks.sandbox.constants import WORKFLOW_HOST_LEASE_SECONDS
 from druks.sandbox.datastructures import Sandbox
 from druks.sandbox.exceptions import TemplateNotFound, TemplateUnavailable
-from druks.sandbox.models import SecretRef
 from druks.settings import Machine
 from druks.testing import make_settings
 from druks.workflows import Workflow
@@ -63,7 +61,9 @@ def test_sandbox_reads_the_script_beside_its_class_module(monkeypatch, tmp_path)
 def test_a_toolchain_sandbox_runs_the_toolchain_before_its_setup():
     toolchain = Path(datastructures.__file__).with_name("toolchain")
 
-    script = Sandbox(setup="setup.sh", script="install-tool\n", toolchain=True).read_setup_script()
+    script = Sandbox(
+        setup="setup.sh", script="install-tool\n", install_toolchain=True
+    ).read_setup_script()
 
     # The script holds the toolchain and its lock, so the hash changes when either does.
     for name in ("toolchain.sh", "package-lock.json"):
@@ -342,59 +342,25 @@ async def test_get_template_id_without_wait_refuses_a_building_template(monkeypa
     set_run_phase.assert_not_awaited()
 
 
-async def test_a_box_on_a_provider_without_the_template_builds_it_on_first_use(
-    monkeypatch, use_settings
-):
-    sandbox = Sandbox(setup="sandboxes/chat.sh")
-    object.__setattr__(sandbox, "module", "druks.chat.bridge")
-    create_template = AsyncMock(return_value=SimpleNamespace(id="template-2", status="building"))
-    get_template = AsyncMock(side_effect=TemplateNotFound("missing"))
-    reload_template = AsyncMock(return_value=SimpleNamespace(id="template-2", status="available"))
-    set_run_phase = AsyncMock()
-    monkeypatch.setattr(Sandbox, "read_setup_script", lambda self: b"setup")
-    use_settings(
-        image="base",
-        machines={"standard": {"provider": "exe"}, "hetzner": {"provider": "hetzner"}},
-        machine="standard",
-    )
-    monkeypatch.setattr(
-        templates,
-        "sandbox_client",
-        SimpleNamespace(
-            create_template=create_template,
-            get_template=get_template,
-            reload_template=reload_template,
-        ),
-    )
-    monkeypatch.setattr(templates, "set_run_phase", set_run_phase)
-    monkeypatch.setattr(templates.asyncio, "sleep", AsyncMock())
-
-    assert await templates.get_template_id(sandbox, provider="hetzner") == "template-2"
-    set_run_phase.assert_awaited_once_with("sandbox_building")
-    create_template.assert_awaited_once_with(
-        setup_script="setup",
-        provider="hetzner",
-        base_image=None,
-        label="druks.chat.bridge:sandboxes/chat.sh",
-    )
-    get_template.assert_awaited_once_with(
-        provider="hetzner", base_image="", setup_script_hash=hashlib.sha256(b"setup").hexdigest()
-    )
-    reload_template.assert_awaited_once_with("template-2")
-
-
-async def test_get_template_id_without_wait_refuses_a_missing_template(monkeypatch, use_settings):
+@pytest.mark.parametrize("wait", [True, False], ids=["wait", "no_wait"])
+async def test_get_template_id_rejects_missing_template(monkeypatch, use_settings, wait):
     sandbox = Sandbox(setup="sandboxes/setup.sh")
+    create_template = AsyncMock()
     monkeypatch.setattr(Sandbox, "read_setup_script", lambda self: b"setup")
     use_settings(image="base")
     monkeypatch.setattr(
         templates,
         "sandbox_client",
-        SimpleNamespace(get_template=AsyncMock(side_effect=TemplateNotFound("missing"))),
+        SimpleNamespace(
+            create_template=create_template,
+            get_template=AsyncMock(side_effect=TemplateNotFound("missing")),
+        ),
     )
 
     with pytest.raises(TemplateUnavailable, match="missing.*druks sandboxes build"):
-        await templates.get_template_id(sandbox, provider="", wait=False)
+        await templates.get_template_id(sandbox, provider="", wait=wait)
+    # A box starts no build. `druks sandboxes build` does.
+    create_template.assert_not_awaited()
 
 
 async def test_get_template_id_rejects_failed_template(monkeypatch, use_settings):
@@ -532,44 +498,6 @@ async def test_ephemeral_lease_uses_workflow_template_and_env(druks_db, monkeypa
     ]
 
 
-@pytest.mark.parametrize("is_warm", [True, False], ids=["warm", "ephemeral"])
-async def test_a_box_holds_no_transaction_while_its_template_builds(monkeypatch, is_warm):
-    in_transaction = []
-
-    async def lookup(session, **kwargs):
-        await session.begin()
-
-    async def get_template_id(sandbox, *, provider):
-        in_transaction.append(db_session().in_transaction())
-        raise TemplateUnavailable("stop before the box")
-
-    workflow = Workflow.__new__(Workflow)
-    workflow.steps_reuse_sandbox = is_warm
-    workflow._workflow_id = "run-1"
-    workflow._host = None
-    workflow.account_id = None
-    monkeypatch.setattr(workflow_module.SandboxIdentity, "lookup", lookup)
-    monkeypatch.setattr(workflow_module, "get_template_id", get_template_id)
-    refs = [SecretRef(name="github", secret_id="secret-1", host="github.com")]
-
-    with pytest.raises(TemplateUnavailable, match="stop before the box"):
-        if is_warm:
-            await workflow._lease_host(SimpleNamespace(secrets={}, secrets_hash=""), refs, {})
-        else:
-            async with workflow._workspace(
-                None,
-                "summarize",
-                refs,
-                workspace=Workspace(None),
-                secrets={},
-                secrets_hash="",
-                env={},
-            ):
-                pass
-
-    assert in_transaction == [False]
-
-
 async def test_a_workflow_without_a_sandbox_boots_the_toolchain_template(monkeypatch):
     calls = []
     box = SimpleNamespace(id="host-1")
@@ -597,7 +525,7 @@ async def test_a_workflow_without_a_sandbox_boots_the_toolchain_template(monkeyp
         pass
 
     resolve.assert_awaited_once_with(
-        Sandbox(setup="toolchain", script=ANY, toolchain=True), provider=""
+        Sandbox(setup="toolchain", script=ANY, install_toolchain=True), provider=""
     )
     assert calls[0]["template"] == "toolchain-template"
 
@@ -714,11 +642,9 @@ async def test_client_finds_no_template_of_a_script_on_two_providers_when_druks_
     ids=["provisioning", "unavailable"],
 )
 @pytest.mark.parametrize("failing_call", ["create_template", "get_template", "list_templates"])
-async def test_a_transient_drukbox_error_in_a_template_build_is_retried(
+async def test_a_transient_drukbox_error_in_a_template_call_is_retried(
     monkeypatch, use_settings, failing_call, sdk_error
 ):
-    # A box that has no template looks it up in the list, starts its build, and follows the
-    # build by its id.
     api = SimpleNamespace(
         create_template=AsyncMock(return_value=SimpleNamespace(id="template-1", status="building")),
         get_template=AsyncMock(),
@@ -730,9 +656,15 @@ async def test_a_transient_drukbox_error_in_a_template_build_is_retried(
     monkeypatch.setattr(Client, "_api", lambda self: api)
     monkeypatch.setattr(templates, "set_run_phase", AsyncMock())
     monkeypatch.setattr(templates.asyncio, "sleep", AsyncMock())
+    sandbox = Sandbox(setup="setup.sh", script="true")
 
     with pytest.raises(HarnessSandboxProvisioningError) as raised:
-        await templates.get_template_id(Sandbox(setup="setup.sh", script="true"), provider="exe")
+        if failing_call == "list_templates":
+            # A box looks its template up in the list.
+            await templates.get_template_id(sandbox, provider="exe")
+        else:
+            # A build starts the template and follows it by its id.
+            await sandbox.build(label="acme/widget:setup.sh")
 
     assert raised.value.retry is Retry.TRANSIENT
     assert raised.value.__cause__ is sdk_error

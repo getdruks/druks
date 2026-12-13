@@ -814,8 +814,9 @@ own build uses. The agent runs `start` from its own work, as it runs the tests.
 Druks builds the image when it profiles the repository. It builds the image
 again after a push to the default branch that changes a file in that folder. The
 run shows **Building sandbox** while the image builds. The profile fails when the
-default branch lacks the `setup` script, or when the image does not build. The
-repository then keeps its last profile.
+default branch lacks the `setup` script, when `druks.toml` does not declare the
+rig's `machine`, or when the image does not build. The repository then keeps its
+last profile.
 
 The same folder holds `review.md`, the repository's rules for the implementer
 and the reviewer. The build and review prompts read it when the checkout has
@@ -1495,8 +1496,9 @@ this way:
 
 Druks does not start when `sandbox.machine` names a machine that
 `[sandbox.machines]` does not declare. When a rig names such a machine, also with
-no machines declared, the rig tool refuses the agent's request for the rig with
-an error that lists the machines. The agent call goes on without the rig, and
+no machines declared, the profile of its repository fails with an error that
+lists the machines. When `druks.toml` loses a machine that a profiled rig names,
+each agent call that can use the rig fails with the same error, and
 `druks doctor` names the repository. Drukbox refuses a size that the provider
 cannot honor when it creates the first box.
 
@@ -1505,18 +1507,18 @@ share its template. `druks sandboxes build` builds each declared sandbox on the
 provider of the default machine, and a sandbox that names its provider only on
 that provider. `--provider <name>`, which you can repeat, builds on the named
 providers instead. A sandbox that names its provider builds only when
-`--provider` names that provider. `sandbox.image` is the base image on the provider of the
-default machine. On another provider, a template builds on that provider's
-default image. Drukbox's default docker image is the Druks sandbox image. A box whose provider has no template yet, for example a rig on a
-machine of another provider, builds the template when it first starts.
-Drukbox refuses a build on a provider that builds no templates. The run or the
-build then fails with Drukbox's answer, which names the provider, so the default
-machine needs a provider that builds templates.
-A run shows the phase `sandbox_building` while the build runs. Chat shows no
-phase, and its first answer waits for the build. On a provider that builds on a
-server of its own, a build takes minutes. To build before the
-first box starts, run `druks sandboxes build --provider <name>` after you add a
-provider.
+`--provider` names that provider. `sandbox.image` is the base image on the
+provider of the default machine. On another provider, a template builds on that
+provider's default image. Drukbox's default docker image is the Druks sandbox
+image.
+
+A box starts no build. When its template is missing, its run fails with an error
+that names `druks sandboxes build`. Before you move the default machine to
+another provider, run `druks sandboxes build --provider <name>`. A rig differs:
+Druks builds the template of a rig on the provider of the rig's machine. Drukbox
+refuses a build on a provider that builds no templates. The build then fails
+with Drukbox's answer, which names the provider, so the default machine needs a
+provider that builds templates.
 
 With no machines declared, Druks sends no provider and no size, and Drukbox uses
 its default provider and size. Druks then cannot tell which provider built a

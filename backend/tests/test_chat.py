@@ -364,8 +364,6 @@ async def test_the_chat_box_runs_on_the_default_machine(
     sandboxes = []
 
     async def get_template_id(sandbox, *, provider):
-        # A template build can take minutes, so the session holds no connection.
-        assert not druks_db.in_transaction()
         sandboxes.append((sandbox, provider))
         return "chat-template"
 

@@ -19,6 +19,11 @@
 #     the exec channel after boot. Select the image with drukbox's
 #     DOCKER_SBX_DEFAULT_IMAGE or the per-host image field.
 #
+# toolchain.sh and its lock belong to the druks package, so every build names
+# their folder as the ``agent-toolchain`` context:
+#
+#   docker build --build-context agent-toolchain=backend/druks/sandbox/toolchain deploy/sandbox
+#
 # Both targets are published by .github/workflows/publish-sandbox-image.yml.
 ARG BASE=docker-base
 
@@ -27,7 +32,7 @@ FROM ghcr.io/getdruks/drukbox/sbx-sandbox:latest@sha256:4b090213f6b1a1b52dcf85fd
 
 FROM ${BASE} AS toolchain
 
-COPY toolchain.sh package.json package-lock.json /tmp/druks-toolchain/
+COPY --from=agent-toolchain toolchain.sh package.json package-lock.json /tmp/druks-toolchain/
 
 RUN sh /tmp/druks-toolchain/toolchain.sh && rm -rf /tmp/druks-toolchain /var/lib/apt/lists/*
 
@@ -37,6 +42,6 @@ RUN useradd --create-home --shell /bin/bash druks
 # untouched. Only valid with ``--build-arg BASE=sbx-base``.
 FROM toolchain AS sbx
 
-# Docker provider image, the default target: ``docker build deploy/sandbox``
-# builds this one. The toolchain as is: the base entrypoint boots it.
+# Docker provider image, the default target: the build command above builds
+# this one. The toolchain as is: the base entrypoint boots it.
 FROM toolchain AS sandbox
