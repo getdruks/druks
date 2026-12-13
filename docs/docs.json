@@ -104,6 +104,7 @@
               "services/meta",
               "services/microsoft",
               "services/notion",
+              "services/people-data-labs",
               "services/pipedrive",
               "services/postmark",
               "services/resend",

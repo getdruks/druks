@@ -42,6 +42,7 @@ Services**. A service is in an installation when an enabled app uses it or
 | [OneDrive](/services/microsoft) | `onedrive` | People sign in | `graph.microsoft.com` |
 | [Outlook Calendar](/services/microsoft) | `outlook_calendar` | People sign in | `graph.microsoft.com` |
 | [Outlook Mail](/services/microsoft) | `outlook_mail` | People sign in | `graph.microsoft.com` |
+| [People Data Labs](/services/people-data-labs) | `people_data_labs` | An API key | `api.peopledatalabs.com` |
 | [Pipedrive](/services/pipedrive) | `pipedrive` | An API token | |
 | [Postmark](/services/postmark) | `postmark` | A server API token | `api.postmarkapp.com` |
 | [Resend](/services/resend) | `resend` | An API key | `api.resend.com` |
