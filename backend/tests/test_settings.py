@@ -177,7 +177,9 @@ def test_druks_toml_refuses_a_secret_and_a_setting_of_the_environment(
     ],
     ids=["default_without_machines", "instance_type_and_size"],
 )
-def test_sandbox_refuses_a_machine_that_it_cannot_send(tmp_path, sandbox, message):
+def test_sandbox_refuses_an_undeclared_default_machine_and_a_sized_instance_type(
+    tmp_path, sandbox, message
+):
     with pytest.raises(ValidationError, match=re.escape(message)):
         make_settings(tmp_path, sandbox=sandbox)
 

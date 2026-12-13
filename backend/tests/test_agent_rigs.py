@@ -148,7 +148,7 @@ async def test_the_tool_makes_one_rig_for_the_run_and_binds_the_call_s_box(
     assert (first.status_code, again.status_code) == (200, 200)
     assert first.json()["host"] == "rig"
     [made] = drukbox.provisioned
-    # With no machines, Drukbox gets no provider and no size, and decides.
+    # With no provider and no machine in druks.toml, Drukbox gets neither and decides.
     assert (made["template"], made["machine"]) == ("template-1", Machine(provider=""))
     # The tool answers in the time limit of the agent's CLI. It waits for no free machine.
     assert (made["idempotency_key"], made["wait_seconds"]) == ("run-1:rig", 0)

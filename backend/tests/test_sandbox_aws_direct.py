@@ -197,7 +197,7 @@ async def test_acquire_sends_the_installation_image(
 @pytest.mark.parametrize(
     ("machine", "expected"),
     [
-        (Machine(provider=""), (None, None, None, None)),
+        (NO_MACHINE, (None, None, None, None)),
         (Machine(provider="exe"), ("exe", None, None, None)),
         (Machine(provider="exe", cpu=8, memory_gb=16), ("exe", 8, 16, None)),
         (Machine(provider="hetzner", instance_type="cx53"), ("hetzner", None, None, "cx53")),

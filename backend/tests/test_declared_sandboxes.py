@@ -25,6 +25,15 @@ from druks.testing import make_settings
 from druks.workflows import Workflow
 from druks.workspaces import Workspace
 
+MACHINES = {
+    "machines": {
+        "standard": {"provider": "exe"},
+        "big": {"provider": "exe", "cpu": 8, "memory_gb": 16},
+        "hetzner": {"provider": "hetzner"},
+    },
+    "machine": "standard",
+}
+
 
 @pytest.fixture
 def use_settings(monkeypatch, tmp_path):
@@ -178,16 +187,7 @@ async def test_each_template_builds_on_the_provider_of_its_sandbox_s_machine(
 
     create_template = AsyncMock(side_effect=create_template)
     monkeypatch.setattr(Sandbox, "read_setup_script", lambda self: self.setup.encode())
-    use_settings(
-        image="base",
-        machines={
-            "standard": {"provider": "exe"},
-            "big": {"provider": "exe", "cpu": 8, "memory_gb": 16},
-            "local": {"provider": "docker"},
-            "hetzner-big": {"provider": "hetzner", "instance_type": "cx53"},
-        },
-        machine="standard",
-    )
+    use_settings(image="base", **MACHINES)
     monkeypatch.setattr(
         templates,
         "get_declared_sandboxes",
@@ -349,16 +349,6 @@ async def test_get_template_id_rejects_failed_template(monkeypatch, use_settings
 
     with pytest.raises(TemplateUnavailable, match="failed.*druks sandboxes build"):
         await templates.get_template_id(sandbox)
-
-
-MACHINES = {
-    "machines": {
-        "standard": {"provider": "exe"},
-        "big": {"provider": "exe", "cpu": 8, "memory_gb": 16},
-        "hetzner": {"provider": "hetzner"},
-    },
-    "machine": "standard",
-}
 
 
 def test_the_installation_image_is_the_base_on_the_default_machine_s_provider(use_settings):
@@ -652,8 +642,8 @@ async def test_a_sandbox_builds_its_template_and_reports_a_failure(
         with pytest.raises(TemplateUnavailable, match="setup.sh failed to build: OSError"):
             await sandbox.build(label="acme/widget:setup.sh")
 
-    # The template builds on the provider of the sandbox's machine.
     assert phases == ["sandbox_building"]
+    # The template builds on the provider of the sandbox's machine.
     create_template.assert_awaited_once_with(
         setup_script="apt-get install -y redis",
         provider="hetzner",
