@@ -483,9 +483,7 @@ async def test_warm_lease_uses_workflow_template(
     )
 
 
-async def test_ephemeral_lease_uses_workflow_template_and_env(
-    druks_db, monkeypatch, use_settings
-):
+async def test_ephemeral_lease_uses_workflow_template_and_env(druks_db, monkeypatch, use_settings):
     sandbox = Sandbox(setup="sandboxes/setup.sh", env={"DATABASE_URL": "postgres://localhost"})
     use_settings(**MACHINES)
     calls = []
