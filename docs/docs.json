@@ -105,6 +105,7 @@
               "services/microsoft",
               "services/notion",
               "services/pipedrive",
+              "services/posthog",
               "services/postmark",
               "services/resend",
               "services/sentry",

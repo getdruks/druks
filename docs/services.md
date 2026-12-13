@@ -43,6 +43,7 @@ Services**. A service is in an installation when an enabled app uses it or
 | [Outlook Calendar](/services/microsoft) | `outlook_calendar` | People sign in | `graph.microsoft.com` |
 | [Outlook Mail](/services/microsoft) | `outlook_mail` | People sign in | `graph.microsoft.com` |
 | [Pipedrive](/services/pipedrive) | `pipedrive` | An API token | |
+| [PostHog](/services/posthog) | `posthog` | A personal API key | |
 | [Postmark](/services/postmark) | `postmark` | A server API token | `api.postmarkapp.com` |
 | [Resend](/services/resend) | `resend` | An API key | `api.resend.com` |
 | [Sentry](/services/sentry) | `sentry` | An API token | `sentry.io` |
