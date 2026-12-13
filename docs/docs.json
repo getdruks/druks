@@ -97,6 +97,7 @@
               "services/google",
               "services/hubspot",
               "services/intercom",
+              "services/mailchimp",
               "services/meta",
               "services/microsoft",
               "services/notion",
