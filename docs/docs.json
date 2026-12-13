@@ -110,6 +110,7 @@
               "services/notion",
               "services/people-data-labs",
               "services/pipedrive",
+              "services/posthog",
               "services/postmark",
               "services/replicate",
               "services/resend",
