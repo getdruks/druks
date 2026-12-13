@@ -102,6 +102,7 @@ _KNOWN_TOML_KEYS = {
     "urls": ("endpoint", "webhook_host", "mcp_url"),
     "paths": ("data_dir", "harness_config_root"),
     "sandbox": (
+        "provider",
         "machine",
         "machines",
         "service_url",
@@ -172,20 +173,13 @@ def run_setup(
     is_changed = _move_secrets(document, secrets) or is_changed
     _generate_secrets(secrets)
 
-    # .env keeps drukbox's default provider. ``provider`` only seeds an installation whose
-    # .env names none. Druks refuses [sandbox] provider, so setup moves that key there.
-    provider = _parse_env(existing_env).get("DEFAULT_HOST_PROVIDER") or provider.strip()
-    sandbox = document.get("sandbox", {})
-    if "provider" in sandbox:
-        provider = _get_string(sandbox, ("provider",)) or provider
-        del sandbox["provider"]
-        is_changed = True
+    provider = _get_string(document, ("sandbox", "provider"))
     print_fn(_shape_message(provider))
 
     toml_text = tomlkit.dumps(document)
     config = _canonical_config(tomllib.loads(toml_text))
     extras = {key: value for key, value in read_env(env_path).items() if key in _COMPOSE_ENV_KEYS}
-    env_text = _render_env(config, provider=provider, extras=extras, secrets=secrets)
+    env_text = _render_env(config, extras=extras, secrets=secrets)
     # .env holds the secrets. Replace it in one step, and before druks.toml loses
     # a secret that this run moves.
     partial_env_path = env_path.with_name(f"{env_path.name}.tmp")
@@ -199,7 +193,7 @@ def run_setup(
     if existing_env and existing_env != env_text:
         print_fn("Rendered .env changed. Apply it with: docker compose up -d")
 
-    gaps = _collect_gaps(config, secrets, provider=provider)
+    gaps = _collect_gaps(config, secrets)
     _print_outcome(print_fn, env_path=env_path, provider=provider, gaps=gaps)
     return GAPS_EXIT_CODE if gaps else 0
 
@@ -236,10 +230,9 @@ mcp_url = ""
 data_dir = ""
 harness_config_root = ""
 
-# Drukbox's default provider is DEFAULT_HOST_PROVIDER in .env, from the first
-# run of the installer. Any drukbox provider name; docker and exe select install
-# shapes.
+# Any drukbox provider name; docker and exe select install shapes.
 [sandbox]
+provider = ""
 service_url = ""
 image = ""
 # Access to private sandbox images on one registry host, for example ghcr.io.
@@ -324,6 +317,7 @@ def _fresh_values(*, provider: str, home: str) -> tuple[tuple[tuple[str, ...], s
         )
 
     return (
+        (("sandbox", "provider"), provider),
         (("paths", "data_dir"), f"{home.rstrip('/')}/druks-data"),
         (("paths", "harness_config_root"), f"{home.rstrip('/')}/.config/druks/harnesses"),
         *shape,
@@ -509,10 +503,10 @@ def _parse_assignment(assignment: str) -> tuple[tuple[str, ...], str]:
 def _render_env(
     config: dict[str, Any],
     *,
-    provider: str,
     extras: dict[str, str],
     secrets: dict[str, str],
 ) -> str:
+    provider = _get_string(config, ("sandbox", "provider"))
     proxy_url = _get_string(config, ("sandbox", "proxy_url"))
     issuer_url = _get_string(config, ("sandbox", "issuer_url"))
     limits = config["sandbox"]["host_limits"]
@@ -643,20 +637,16 @@ def _is_reserved_env_key(key: str) -> bool:
     return key.startswith("DRUKS_") or key in _OWNED_ENV_KEYS
 
 
-def _collect_gaps(config: dict[str, Any], secrets: dict[str, str], *, provider: str) -> list[str]:
+def _collect_gaps(config: dict[str, Any], secrets: dict[str, str]) -> list[str]:
     gaps = [
         f"{'.'.join(path)} is empty"
         for path in (
             ("identity", "mode"),
+            ("sandbox", "provider"),
             ("sandbox", "service_url"),
         )
         if not _get_string(config, path)
     ]
-    if not provider:
-        gaps.append(
-            "DEFAULT_HOST_PROVIDER is empty. Run the installer with DRUKS_PROVIDER, or set it "
-            "in .env."
-        )
 
     identity_mode = _get_string(config, ("identity", "mode"))
     if identity_mode not in {"none", "header", "jwt"}:
@@ -673,6 +663,7 @@ def _collect_gaps(config: dict[str, Any], secrets: dict[str, str], *, provider: 
             if not _get_string(config, path):
                 gaps.append(f"{'.'.join(path)} is empty")
 
+    provider = _get_string(config, ("sandbox", "provider"))
     provider_tables = _provider_tables(config["sandbox"])
     used_tables = _used_provider_tables(config["sandbox"], provider=provider)
     for provider_name, provider_environment in provider_tables.items():

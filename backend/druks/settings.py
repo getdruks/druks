@@ -120,12 +120,6 @@ class _TomlSource(TomlConfigSettingsSource):
                 )
         if "managed_by" in document:
             raise ValueError("druks.toml: managed_by is now the [manager] table.")
-        if "provider" in document.get("sandbox", {}):
-            raise ValueError(
-                "druks.toml: [sandbox] provider is not a key. Run the installer, which moves "
-                "it to DEFAULT_HOST_PROVIDER in .env. Or declare [sandbox.machines.<name>] "
-                "with its provider, and name it in [sandbox] machine."
-            )
         for name, table in document.get("apps", {}).items():
             if set(table) - {"enabled"}:
                 raise ValueError(
@@ -336,10 +330,13 @@ class Sandbox(BaseModel):
     # The drukbox control plane. An empty service_url turns sandbox execution off.
     service_url: str = ""
     service_token: SecretStr = SecretStr("")
-    # The machines that the boxes run on, by name. Empty → Druks sends no provider and no
-    # size, and drukbox decides.
+    # The provider of every box and template that no machine and no sandbox names. Empty →
+    # drukbox decides.
+    provider: str = ""
+    # The machines that a box can run on, by name.
     machines: dict[str, Machine] = {}
-    # The name of the default machine.
+    # The name of the default machine. Empty → a box that names no machine runs on
+    # ``provider``, at the provider's default size.
     machine: str = ""
     # Empty → drukbox decides.
     image: str = ""
@@ -353,7 +350,7 @@ class Sandbox(BaseModel):
 
     @model_validator(mode="after")
     def _names_declared_machines(self) -> "Sandbox":
-        if (self.machines or self.machine) and self.machine not in self.machines:
+        if self.machine and self.machine not in self.machines:
             raise ValueError(
                 f"[sandbox] machine is {self.machine!r}, and the machines are: "
                 f"{', '.join(self.machines) or 'none'}. Name one of them."
@@ -362,15 +359,15 @@ class Sandbox(BaseModel):
 
     @property
     def default_machine(self) -> Machine:
-        """The machine of a box whose sandbox names none. With no machines, it names no
-        provider."""
-        return self.machines.get(self.machine, Machine(provider=""))
+        """The machine of a box whose sandbox names none: the machine that ``machine``
+        names, else ``provider`` at its default size."""
+        return self.machines.get(self.machine, Machine(provider=self.provider))
 
     def get_machine(self, *, provider: str | None = None, machine: str = "") -> Machine:
         """The machine of a box whose sandbox names ``provider`` or ``machine``. A provider
         wins: the box runs there at the provider's default size. A ``machine`` names one of
         ``machines``, and an empty one gives the default machine. Raises
-        ``UnknownMachineError`` for a name that no machine has, also with no machines."""
+        ``UnknownMachineError`` for a name that no machine declares."""
         if provider:
             return Machine(provider=provider)
         if not machine:
