@@ -30,6 +30,7 @@ Services**. A service is in an installation when an enabled app uses it or
 | [Firecrawl](/services/firecrawl) | `firecrawl` | An API key | `api.firecrawl.dev` |
 | [GitHub](/configuration#github) | `github` | A GitHub App, and people sign in | `github.com` |
 | [Gmail](/services/google) | `gmail` | People sign in | `gmail.googleapis.com` |
+| [Google Analytics](/services/google) | `google_analytics` | People sign in | `analyticsdata.googleapis.com` |
 | [Google Calendar](/services/google) | `google_calendar` | People sign in | `www.googleapis.com` |
 | [Google Docs](/services/google) | `google_docs` | People sign in | `docs.googleapis.com` |
 | [Google Drive](/services/google) | `google_drive` | People sign in | `www.googleapis.com` |

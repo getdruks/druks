@@ -1,13 +1,11 @@
 ---
 title: "Google"
-description: "Connect a Google Cloud OAuth client to Gmail, Google Calendar, Google Sheets, Google Docs, Google Drive, and Google Slides, and see what each sign-in permits."
+description: "Connect Google services with a Google Cloud OAuth client and check what each sign-in permits."
 ---
 
-Druks has six Google services that people sign in to: `gmail`,
-`google_calendar`, `google_sheets`, `google_docs`, `google_drive`, and
-`google_slides`. Each is in an installation when an enabled app uses it or
-`druks.toml` turns it on, such as `[services.google_docs]`. See
-[Services of Druks](/configuration#services-of-druks).
+Druks loads a Google service when an enabled app uses it or when you enable
+it in `druks.toml`, for example with `[services.google_docs]`.
+See [Services of Druks](/configuration#services-of-druks).
 
 A step of an App file names what the token of a sign-in can do. See
 [The access of a step](/manifest-files#the-access-of-a-step).
@@ -20,7 +18,7 @@ serve each card:
 
 1. In Google Cloud Console, enable the API of the service: the Gmail API, the
    Google Calendar API, the Google Sheets API, the Google Docs API, the Google
-   Drive API, or the Google Slides API.
+   Drive API, the Google Slides API, or the Google Analytics Data API.
 2. Create an OAuth 2.0 Client ID of type Web application, with the authorized
    redirect URI `https://<dashboard-host>/api/oauth/callback`.
 3. Paste the client ID and the client secret on the card in **Settings →
@@ -47,6 +45,7 @@ Google does not restrict `drive.file`, the scope of `google_drive.files`.
 | `gmail` | `gmail.googleapis.com` | `gmail.read` | `gmail.readonly` | Read the mail and the settings of the mailbox |
 | `gmail` | `gmail.googleapis.com` | `gmail.compose` | `gmail.compose` | Make a draft and send mail |
 | `gmail` | `gmail.googleapis.com` | `gmail.modify` | `gmail.modify` | Read, label, make a draft, and send mail. Not delete mail for good |
+| `google_analytics` | `analyticsdata.googleapis.com` | `google_analytics.read` | `analytics.readonly` | See and download the Google Analytics data of each property that the person can open |
 | `google_calendar` | `www.googleapis.com` | `google_calendar.events` | `calendar.events.owned` | Make and change events on the calendars that the person owns |
 | `google_sheets` | `sheets.googleapis.com` | `google_sheets.read` | `spreadsheets.readonly` | Read each spreadsheet that the person can open |
 | `google_sheets` | `sheets.googleapis.com` | `google_sheets.write` | `spreadsheets`, `drive` | Make spreadsheets, read and edit each spreadsheet that the person can open, and see, edit, and delete each file in their Drive |
@@ -82,6 +81,34 @@ with [Google Drive](#google-drive-in-a-python-app).
 When Google refuses a request, the client of each service raises
 `GoogleError`, from `druks.services.google`. Its message names the request, and
 Google's status and message.
+
+## Google Analytics in a Python app
+
+`GoogleAnalytics.get_client(connection)`, from
+`druks.services.google_analytics`, gives the client of a sign-in. It makes
+three calls of the
+[Google Analytics Data API](https://developers.google.com/analytics/devguides/reporting/data/v1/rest).
+Each call names a property by its numeric ID, such as `"123456789"`. See
+[Property ID](https://developers.google.com/analytics/devguides/reporting/data/v1/property-id).
+Google refuses a property that the person who signed in cannot open. Each call
+sends Google's JSON as it is, and returns Google's answer:
+
+- `run_report(property_id, body)`, where `body` holds Google's request fields,
+  such as `dateRanges`, `dimensions`, `metrics`, `dimensionFilter`,
+  `orderBys`, `limit`, and `offset`. With `limit`, the client makes one
+  request, and Google gives at most 250,000 rows. Without `limit`, the client
+  reads pages of 250,000 rows from `offset` until it has all remaining rows
+  or receives an empty page.
+- `run_realtime_report(property_id, body)`, where `body` holds Google's
+  request fields, such as `dimensions`, `metrics`, and `minuteRanges`. A
+  realtime report takes no `offset`, so the client makes one request.
+- `get_metadata(property_id)`, the dimensions and the metrics that a report of
+  the property can name, its custom ones included. The property `"0"` gives
+  the ones that every property has.
+
+A report that the client reads in pages is Google's answer to the last page,
+with the rows of each page. So with `"returnPropertyQuota": True` in `body`,
+its `propertyQuota` is the quota of the property after the last request.
 
 ## Google Docs in a Python app
 
