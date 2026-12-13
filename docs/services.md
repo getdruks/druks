@@ -18,6 +18,7 @@ Services**. A service is in an installation when an enabled app uses it or
 | [Attio](/services/attio) | `attio` | An access token | `api.attio.com` |
 | [Brevo](/services/brevo) | `brevo` | An API key | `api.brevo.com` |
 | [Cal.com](/services/cal-com) | `cal_com` | An API key | `api.cal.com` |
+| [Calendly](/services/calendly) | `calendly` | A personal access token | `api.calendly.com` |
 | [ClickUp](/services/clickup) | `clickup` | A personal API token | `api.clickup.com` |
 | Cloudflare | `cloudflare` | An API token | `api.cloudflare.com` |
 | [Discord](/services/discord) | `discord` | A bot token | `discord.com` |

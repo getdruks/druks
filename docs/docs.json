@@ -91,6 +91,7 @@
               "services/attio",
               "services/brevo",
               "services/cal-com",
+              "services/calendly",
               "services/clickup",
               "services/discord",
               "services/dropbox",
