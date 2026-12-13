@@ -38,6 +38,7 @@ Services**. A service is in an installation when an enabled app uses it or
 | [OneDrive](/services/microsoft) | `onedrive` | People sign in | `graph.microsoft.com` |
 | [Outlook Calendar](/services/microsoft) | `outlook_calendar` | People sign in | `graph.microsoft.com` |
 | [Outlook Mail](/services/microsoft) | `outlook_mail` | People sign in | `graph.microsoft.com` |
+| [Postmark](/services/postmark) | `postmark` | A server API token | `api.postmarkapp.com` |
 | [Resend](/services/resend) | `resend` | An API key | `api.resend.com` |
 | [Sentry](/services/sentry) | `sentry` | An API token | `sentry.io` |
 | [SharePoint](/services/microsoft) | `sharepoint` | People sign in | `graph.microsoft.com` |
