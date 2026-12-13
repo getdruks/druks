@@ -89,6 +89,7 @@
               "services/apify",
               "services/asana",
               "services/attio",
+              "services/brevo",
               "services/cal-com",
               "services/clickup",
               "services/dropbox",
