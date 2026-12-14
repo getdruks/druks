@@ -92,6 +92,7 @@
               "services/attio",
               "services/brave-search",
               "services/brevo",
+              "services/browserbase",
               "services/cal-com",
               "services/calendly",
               "services/clickup",
