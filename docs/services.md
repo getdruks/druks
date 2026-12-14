@@ -33,6 +33,7 @@ Services**. A service is in an installation when an enabled app uses it or
 | [Google Docs](/services/google) | `google_docs` | People sign in | `docs.googleapis.com` |
 | [Google Drive](/services/google) | `google_drive` | People sign in | `www.googleapis.com` |
 | [Google Sheets](/services/google) | `google_sheets` | People sign in | `sheets.googleapis.com` |
+| [Google Slides](/services/google) | `google_slides` | People sign in | `slides.googleapis.com` |
 | [HubSpot](/services/hubspot) | `hubspot` | A service key | `api.hubapi.com` |
 | [Hunter](/services/hunter) | `hunter` | An API key | `api.hunter.io` |
 | [Intercom](/services/intercom) | `intercom` | An access token | `api.intercom.io` |
