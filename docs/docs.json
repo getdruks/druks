@@ -99,6 +99,7 @@
               "services/deepgram",
               "services/discord",
               "services/dropbox",
+              "services/elevenlabs",
               "services/exa",
               "services/fal",
               "services/firecrawl",
