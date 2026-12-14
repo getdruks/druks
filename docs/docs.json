@@ -128,6 +128,7 @@
               "services/typeform",
               "services/vercel",
               "services/webflow",
+              "services/wordpress",
               "services/zendesk"
             ]
           },
