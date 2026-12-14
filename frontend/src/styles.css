@@ -1832,11 +1832,9 @@ a.dui-status:hover { text-decoration: underline; }
   background: transparent; border: none; outline: none;
 }
 .dui-form-prose :is(input, textarea).dui-input:focus { box-shadow: 0 1px 0 var(--druks-color-accent); }
-.dui-markdown-field {
-  display: block; overflow: auto;
-}
-.dui-markdown-field .tiptap { min-height: inherit; }
-.dui-markdown-editor { outline: none; min-height: inherit; max-width: none; }
+.dui-markdown-field, .dui-markdown-field > div { display: grid; grid-template-columns: minmax(0, 1fr); }
+.dui-markdown-field { overflow: auto; }
+.dui-markdown-editor { outline: none; max-width: none; }
 .dui-markdown-editor p.is-empty:first-child::before {
   color: var(--druks-color-text-tertiary); content: attr(data-placeholder); float: left; height: 0; pointer-events: none;
 }
