@@ -1,5 +1,6 @@
 import type { Editor, JSONContent } from '@tiptap/core'
-import type { Node } from '@tiptap/pm/model'
+import { Slice, type Node, type ResolvedPos } from '@tiptap/pm/model'
+import type { EditorState } from '@tiptap/pm/state'
 
 /**
  * Serializes edits while keeping the original source of unchanged blocks and undone edits.
@@ -134,6 +135,31 @@ export class MarkdownSource {
       markdown = markdown.slice(0, change.start) + change.text + markdown.slice(change.end)
     }
     return markdown
+  }
+
+  /** Reads pasted text as Markdown. The slice is empty when the formatted editor cannot show the text. */
+  parsePaste(text: string, context: ResolvedPos): Slice {
+    try {
+      const { content } = new MarkdownSource(this.editor, text).document
+      const followsText = context.depth === 1 && context.parentOffset > 0
+      return followsText && content.firstChild!.type.name !== 'paragraph' ? new Slice(content, 0, 0) : Slice.maxOpen(content)
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error
+      return Slice.empty
+    }
+  }
+
+  /** Serializes the document with Markdown text as blocks of its own in place of a range. */
+  replaceRange(document: Node, from: number, to: number, text: string): string {
+    const before = this.serialize(document.cut(0, from)).trimEnd()
+    const after = this.serialize(document.cut(to)).replace(/^\s*\n/, '')
+    return [before, text, after].filter((part) => part.trim()).join('\n\n')
+  }
+
+  /** Serializes the document with text in place of the selection, as written. */
+  insertLiteral(state: EditorState, text: string): string {
+    const placeholder = '\uE000'
+    return this.serialize(state.tr.insertText(placeholder).doc).replace(placeholder, () => text)
   }
 
   isLiteralParagraph(node: JSONContent): boolean {

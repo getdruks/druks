@@ -28,7 +28,7 @@ it.each([
   act(() => { textbox.editor!.commands.selectAll() })
   fireEvent.click(within(screen.getByRole('toolbar', { name: 'Formatting' })).getByRole('button', { name: label }))
   await waitFor(() => expect(onChange).toHaveBeenLastCalledWith('instructions', markdown))
-  expect(within(screen.getByRole('toolbar', { name: 'Formatting' })).getByRole('button', { name: label }).getAttribute('aria-pressed')).toBe('true')
+  await waitFor(() => expect(within(screen.getByRole('toolbar', { name: 'Formatting' })).getByRole('button', { name: label }).getAttribute('aria-pressed')).toBe('true'))
 })
 
 const cases: Record<string, string> = {
@@ -431,12 +431,39 @@ it.each(['- one', '+ one', '* one', '# not a heading', '## not a heading', '> no
 
 it.each([1, 2, 3, 4, 5, 6])('turns heading %s into a paragraph with the Heading button', (level) => {
   const { editor, onChange } = renderEditor(`${'#'.repeat(level)} Title`)
+  fireEvent.focus(editor.view.dom)
   act(() => { editor.commands.setTextSelection(1) })
   const heading = within(screen.getByRole('toolbar', { name: 'Formatting' })).getByRole('button', { name: 'Heading' })
   expect(heading.getAttribute('aria-pressed')).toBe('true')
   fireEvent.click(heading)
   expect(onChange).toHaveBeenLastCalledWith('instructions', 'Title')
   expect(heading.getAttribute('aria-pressed')).toBe('false')
+})
+
+it('shows no format until the cursor is in the text', () => {
+  const { editor } = renderEditor('Intro.\n\n- one')
+  const list = within(screen.getByRole('toolbar', { name: 'Formatting' })).getByRole('button', { name: 'List' })
+  expect(list.getAttribute('aria-pressed')).toBe('false')
+  fireEvent.focus(editor.view.dom)
+  expect(list.getAttribute('aria-pressed')).toBe('true')
+})
+
+const vscodeMarkdown = { 'text/html': '<div><span>- one</span></div>', 'vscode-editor-data': '{"mode":"markdown"}' }
+
+it.each([
+  ['Markdown over all the text', 'Old.', '', '# Release\n\nUse **short** answers.\n\n- one\n- two', {}, '# Release\n\nUse **short** answers.\n\n- one\n- two'],
+  ['a list after text', 'Steps:\n\nEnd.', 'Steps:', '- one\n- two', {}, 'Steps:\n\n- one\n- two\n\nEnd.'],
+  ['Markdown from VS Code', 'Steps:', 'Steps:', '- one', vscodeMarkdown, 'Steps:\n\n- one'],
+  ['a list in an XML section', '<rules>\n- one\n</rules>', 'one', '\n- **two**', {}, '<rules>\n- one\n- **two**\n</rules>'],
+  ['a blank line in an XML section', '<rules>\n- one\n</rules>', 'one', '\n\n- two', {}, '<rules>\n- one\n\n- two\n</rules>'],
+  ['a table between two words', 'One two.\n\n* a\n', 'One', '| a |\n|---|\n| 1 |', {}, 'One\n\n| a |\n|---|\n| 1 |\n\ntwo.\n\n* a\n'],
+])('pastes %s as written', (_, value, before, text, types, expected) => {
+  const { editor, onChange } = renderEditor(value)
+  const clipboard: Record<string, string> = { 'text/plain': text, ...types }
+  if (before) act(() => { editor.commands.setTextSelection(1 + editor.state.doc.textContent.indexOf(before) + before.length) })
+  else act(() => { editor.commands.selectAll() })
+  fireEvent.paste(editor.view.dom, { clipboardData: { getData: (type: string) => clipboard[type] ?? '' } })
+  expect(onChange).toHaveBeenLastCalledWith('instructions', expected)
 })
 
 it('inserts a linked URL when Link has no selected text', () => {

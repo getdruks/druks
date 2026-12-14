@@ -12,6 +12,7 @@ import {
   Strikethrough,
 } from 'lucide-react'
 import { Markdown } from '@tiptap/markdown'
+import type { ResolvedPos } from '@tiptap/pm/model'
 import CodeBlock from '@tiptap/extension-code-block'
 import { OrderedList } from '@tiptap/extension-list'
 import Placeholder from '@tiptap/extension-placeholder'
@@ -102,6 +103,8 @@ export function MarkdownEditor({
   const onChangeRef = useRef(onChange)
   const onBlurRef = useRef(onBlur)
   const valueRef = useRef(value)
+  // Tiptap puts the cursor at the end of the text that it loads, before a person is in the editor.
+  const hasCursorRef = useRef(false)
   useEffect(() => {
     onChangeRef.current = onChange
     onBlurRef.current = onBlur
@@ -138,6 +141,10 @@ export function MarkdownEditor({
         ...(field.isRequired ? { 'aria-required': 'true' } : {}),
       },
       handleDOMEvents: {
+        focus: () => {
+          hasCursorRef.current = true
+          return false
+        },
         blur: () => {
           onBlurRef.current?.()
           return false
@@ -154,6 +161,35 @@ export function MarkdownEditor({
       handleKeyDown: (view, event) => {
         if (event.key === 'Enter' && sourceRef.current?.isLiteralParagraph(view.state.selection.$from.parent.toJSON())) {
           view.dispatch(view.state.tr.insertText('\n').scrollIntoView())
+          return true
+        }
+        return false
+      },
+      ...(toolbar ? { clipboardTextParser: (text: string, context: ResolvedPos) => sourceRef.current!.parsePaste(text, context) } : {}),
+      handlePaste: (view, event, slice) => {
+        const source = sourceRef.current
+        const clipboard = event.clipboardData
+        const text = clipboard?.getData('text/plain').replace(/\r\n?/g, '\n')
+        const { $from, from, to } = view.state.selection
+        if (!source || !text?.trim() || $from.parent.type.spec.code) return false
+        if (source.isLiteralParagraph($from.parent.toJSON())) {
+          // A blank line ends the section for Markdown, so only a new read of the source keeps the text as written.
+          if (/\n[ \t]*\n/.test(text)) onChangeRef.current(field.name, source.insertLiteral(view.state, text))
+          else view.dispatch(view.state.tr.insertText(text).scrollIntoView())
+          return true
+        }
+        // Tiptap pastes all text from VS Code as a code block in the language of its file.
+        const { mode } = JSON.parse(clipboard!.getData('vscode-editor-data') || '{}')
+        const isProse = mode === 'markdown' || mode === 'plaintext'
+        const isMarkdown = isProse || !clipboard!.getData('text/html')
+        const pasted = isMarkdown ? source.parsePaste(text, $from) : slice
+        if (!pasted.size) {
+          onChangeRef.current(field.name, source.replaceRange(view.state.doc, from, to, text))
+          return true
+        }
+        // ProseMirror opens each slice of plain text, which joins a pasted heading to the line before it.
+        if (isProse || (isMarkdown && !pasted.openStart)) {
+          view.dispatch(view.state.tr.replaceSelection(pasted).scrollIntoView())
           return true
         }
         return false
@@ -182,6 +218,7 @@ export function MarkdownEditor({
 
   useEffect(() => {
     if (toolbar && editor && (!sourceRef.current || value !== valueRef.current)) {
+      hasCursorRef.current = editor.isFocused
       try {
         const source = new MarkdownSource(editor, value)
         sourceRef.current = source
@@ -208,6 +245,7 @@ export function MarkdownEditor({
         if (node.type.name === 'paragraph' && sourceRef.current?.isLiteralParagraph(node.toJSON())) literal = true
       })
       return {
+        hasCursor: hasCursorRef.current,
         canFormat: !toolbar || !!sourceRef.current,
         literal,
         bold: current.isActive('bold'),
@@ -256,11 +294,11 @@ export function MarkdownEditor({
       {toolbar && editor && marks && (
         <div className="dui-markdown-bar">
           <div className="dui-markdown-tools" role="toolbar" aria-label="Formatting">
-            <MarkButton disabled={disabled || showSource || marks.literal} pressed={marks.heading} label="Heading" onClick={() => marks.heading ? editor.chain().focus().setParagraph().run() : editor.chain().focus().setHeading({ level: 2 }).run()}><Heading size={16} aria-hidden="true" /></MarkButton>
-            <MarkButton disabled={disabled || showSource || marks.literal} pressed={marks.bold} label="Bold" onClick={() => editor.chain().focus().toggleBold().run()}><Bold size={16} aria-hidden="true" /></MarkButton>
-            <MarkButton disabled={disabled || showSource || marks.literal} pressed={marks.bullet} label="List" onClick={() => editor.chain().focus().toggleBulletList().run()}><List size={16} aria-hidden="true" /></MarkButton>
-            <MarkButton disabled={disabled || showSource || marks.literal} pressed={marks.code} label="Code" onClick={() => editor.chain().focus().toggleCode().run()}><Code size={16} aria-hidden="true" /></MarkButton>
-            <MarkButton disabled={disabled || showSource || marks.literal} pressed={marks.link} label="Link" onClick={toggleLink}><LinkIcon size={16} aria-hidden="true" /></MarkButton>
+            <MarkButton disabled={disabled || showSource || marks.literal} pressed={marks.hasCursor && marks.heading} label="Heading" onClick={() => marks.heading ? editor.chain().focus().setParagraph().run() : editor.chain().focus().setHeading({ level: 2 }).run()}><Heading size={16} aria-hidden="true" /></MarkButton>
+            <MarkButton disabled={disabled || showSource || marks.literal} pressed={marks.hasCursor && marks.bold} label="Bold" onClick={() => editor.chain().focus().toggleBold().run()}><Bold size={16} aria-hidden="true" /></MarkButton>
+            <MarkButton disabled={disabled || showSource || marks.literal} pressed={marks.hasCursor && marks.bullet} label="List" onClick={() => editor.chain().focus().toggleBulletList().run()}><List size={16} aria-hidden="true" /></MarkButton>
+            <MarkButton disabled={disabled || showSource || marks.literal} pressed={marks.hasCursor && marks.code} label="Code" onClick={() => editor.chain().focus().toggleCode().run()}><Code size={16} aria-hidden="true" /></MarkButton>
+            <MarkButton disabled={disabled || showSource || marks.literal} pressed={marks.hasCursor && marks.link} label="Link" onClick={toggleLink}><LinkIcon size={16} aria-hidden="true" /></MarkButton>
           </div>
           <Button variant="quiet" size="compact" aria-pressed={showSource} aria-describedby={!marks.canFormat ? `${id}-markdown-help` : undefined} disabled={disabled || !marks.canFormat} onClick={() => setIsSource(!showSource)}><FileCode size={16} aria-hidden="true" />Markdown</Button>
         </div>
