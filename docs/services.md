@@ -27,6 +27,7 @@ Services**. A service is in an installation when an enabled app uses it or
 | [ClickUp](/services/clickup) | `clickup` | A personal API token | `api.clickup.com` |
 | Cloudflare | `cloudflare` | An API token | `api.cloudflare.com` |
 | [Cloudinary](/services/cloudinary) | `cloudinary` | An API key and its secret | `<API host>` |
+| [Confluence](/services/atlassian) | `confluence` | An API token with scopes | `api.atlassian.com` |
 | [DataForSEO](/services/dataforseo) | `dataforseo` | An API login and an API password | `api.dataforseo.com` |
 | [Deepgram](/services/deepgram) | `deepgram` | An API key | `api.deepgram.com` |
 | [Discord](/services/discord) | `discord` | A bot token | `discord.com` |

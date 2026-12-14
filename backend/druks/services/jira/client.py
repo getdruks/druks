@@ -13,7 +13,6 @@ _GATEWAY = "https://api.atlassian.com/ex/jira"
 # The authority of a Jira person: the issuer of Atlassian's MCP server, where each person
 # connects their own grant.
 JIRA_AUTHORITY = "https://auth.atlassian.com"
-SERVICE_ACCOUNT_DOMAIN = "serviceaccount.atlassian.com"
 
 
 class JiraClient:

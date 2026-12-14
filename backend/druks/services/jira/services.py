@@ -1,21 +1,21 @@
-import base64
 import logging
 from typing import Any
 
 import httpx
 from pydantic import BaseModel, Field, SecretStr
 
-from druks.secrets.models import VaultSecret
-from druks.services import Service, ServiceConnectError, auth
+from druks.services import ServiceConnectError
+from druks.services.atlassian import Atlassian
+from druks.services.atlassian.constants import SERVICE_ACCOUNT_DOMAIN
 
-from .client import JIRA_AUTHORITY, SERVICE_ACCOUNT_DOMAIN, JiraClient
+from .client import JIRA_AUTHORITY, JiraClient
 
 logger = logging.getLogger(__name__)
 
 _VERIFY_TIMEOUT = 10.0
 
 
-class Jira(Service):
+class Jira(Atlassian):
     description = (
         "The Jira Cloud identity druks reads and updates tickets as; its webhook "
         "secret authenticates Automation deliveries. The API key is an Atlassian API token."
@@ -34,23 +34,11 @@ class Jira(Service):
         )
         webhook_secret: SecretStr = Field(title="Webhook secret")
 
-    class Authentication(auth.Authentication):
-        api_key = auth.ApiKey()
-
+    class Authentication(Atlassian.Authentication):
         @classmethod
         def get_authority(cls) -> str:
             # Each person connects a grant at Atlassian's MCP server, under this issuer.
             return JIRA_AUTHORITY
-
-        @classmethod
-        def get_authorization(cls, login: VaultSecret) -> str:
-            # Atlassian's MCP server takes a person's token as Basic auth and a service
-            # account's key as a bearer token.
-            email = login.identity["email"]
-            token = login.secrets["api_key"]
-            if email.endswith(f"@{SERVICE_ACCOUNT_DOMAIN}"):
-                return f"Bearer {token}"
-            return f"Basic {base64.b64encode(f'{email}:{token}'.encode()).decode()}"
 
     @classmethod
     async def verify(cls, settings: BaseModel) -> dict[str, Any]:
