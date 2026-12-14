@@ -126,21 +126,23 @@ export function initials(name: string): string {
 /**
  * Compact absolute timestamp for use *next to* a relative one. Drops
  * redundant context: today shows ``HH:MM``, this year shows ``MMM DD
- * HH:MM``, older shows ``YYYY-MM-DD``. The relative time sells freshness;
+ * HH:MM``, older shows ``YYYY-MM-DD``. A time to come in another year
+ * keeps its hour, as ``MMM DD HH:MM``. The relative time sells freshness;
  * this sells precision — together they let the operator both scan and
  * cross-reference without picking a tooltip up.
  */
 export function absTimeCompact(iso: string, timeZone: string = 'UTC'): string {
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return ''
+  const now = new Date()
   const dp = zonedParts(d, timeZone)
-  const np = zonedParts(new Date(), timeZone)
+  const np = zonedParts(now, timeZone)
   const hh = String(dp.hour).padStart(2, '0')
   const mm = String(dp.minute).padStart(2, '0')
   if (dp.year === np.year && dp.month === np.month && dp.day === np.day) {
     return `${hh}:${mm}`
   }
-  if (dp.year === np.year) {
+  if (dp.year === np.year || d.getTime() > now.getTime()) {
     return `${_MONTHS[dp.month - 1]} ${dp.day} ${hh}:${mm}`
   }
   const mo = String(dp.month).padStart(2, '0')

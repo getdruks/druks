@@ -768,8 +768,9 @@ that the run waits and what it waits for. The Slack message also has an input fo
 each of the question's own questions. The input is a menu of its options or a box
 for your own words. A last box takes your note. A click sends them with your choice and answers
 the run. The agent does not ask for them. When the run waits for the provider's
-usage limit to reset, Druks itself posts a line. The line gives the time the run
-continues, in the installation's timezone. The agent shares the run's login. Its own turn fails
+usage limit to reset, Druks itself posts a line. The line gives the day and the time the run
+continues, in the installation's timezone. Druks posts the line again when that time changes.
+The agent shares the run's login. Its own turn fails
 on the same limit. When the run continues, Druks adds an internal message that
 says so. When the run fails, Druks adds an internal message with the failure to that
 conversation. When someone cancels the run, Druks adds an internal message with the

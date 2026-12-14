@@ -130,6 +130,9 @@ class ParsedUsage:
     plan_tier: str | None = None
     five_hour: ParsedMetric | None = None
     weeks: tuple[ParsedMetric, ...] = ()
+    # The models that the provider reports as unavailable, each with the time that it is
+    # available again.
+    unavailable_models: dict[str, datetime] = field(default_factory=dict)
     # Unmetered plan (e.g. Codex business with unlimited credits). The
     # windows above are synthesized permanently-full buckets; consumers
     # should render "unmetered" rather than a quota that never moves.

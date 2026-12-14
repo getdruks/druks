@@ -1375,13 +1375,35 @@ while values stay unchanged. An exhausted window waits for its reset unless an
 agent call finishes on the subscription. Manual refresh keeps a 60-second
 minimum between polls.
 
-An agent call that hits a usage limit waits for the exhausted window's reset, up
-to six hours, and then retries once. A reset more than six hours away fails the
-call with no wait. If the latest usage reading shows no exhausted window, the
-wait is half an hour. If you sign in to another account for the agent's
-provider during the wait, the call retries at once. A change to the agent's
-model or billing during the wait does the same. If the new account is also
-limited, the call waits once more, for that account's reset.
+When a provider refuses an agent call for a usage limit, Druks takes a new usage
+reading of the subscription, unless it has one from the last minute. An exhausted
+window of the whole account stops every model. An exhausted window of one model
+stops only that model. The call waits for the latest reset among the exhausted
+windows that stop its model, however far that reset is. It runs again in the
+minute after that reset, and the run shows that time. For OpenAI, the provider's
+own answer decides: whether the account is allowed, and when a model is
+available again. A call that the provider refuses again waits in the same way.
+
+While a call waits, Druks reads the usage again each hour. Each reading gives
+the time again. When the time changes, the run shows the new time, and the call
+waits for it. The call runs at once when a reading shows no exhausted window
+that stops its model. If you sign in to another account for the agent's provider
+during the wait, the call runs at once. A change to the agent's model or billing
+during the wait does the same. A sign-in that stops working during the wait does
+not end the wait. Sign in again before the time that the run shows. If the
+sign-in still does not work at that time, the call fails. A run that a chat
+started reports the wait in that chat, and reports each new time. When the time
+is more than six hours away, Druks sends the **Run waits for a usage limit**
+[notification](#notifications).
+
+When the reading shows no exhausted window that stops the model, or the reading
+fails, Druks looks again after five minutes, and the run shows that time. If the
+second reading shows none either, the call runs one more time. A second refusal
+in a row that no reading explains fails the call. A call that an API key bills
+has no usage reading, so it also waits five minutes and runs one more time. A
+subscription that signs in with a setup token has no usage reading either, so
+Druks cannot know when its limit resets. A call that the provider refuses on
+such a subscription fails at once.
 
 The `claude` and `codex` CLIs run on their own vendor's subscription or key.
 `pi` runs on an Anthropic or OpenAI key only. `opencode` runs on an API key only,
@@ -1673,6 +1695,12 @@ Druks sends these notifications:
   or someone deleted its chat. Druks notifies the run's owner and links to the
   run's page. A run with an active chat reports its failure in that chat. A run
   that a schedule started in a chat does both.
+- **Run waits for a usage limit.** A run with no active chat waits more than six
+  hours for a provider's [usage limit](#harnesses). The notification gives the
+  day and the time that the run continues, in your timezone, and links to the
+  run's page. Druks sends it again when that time changes and is still more than
+  six hours away. A run with an active chat reports the wait in that chat. A run
+  that a schedule started in a chat does both.
 - **Run waits for an answer.** A run with a subject, which no chat started, parked
   on a gate. For a gate that you answer in Druks, the notification has buttons
   and a link to the run. A run that a chat started asks in that chat. A question
@@ -1686,10 +1714,10 @@ Druks sends these notifications:
   [browser profile](#browser-profiles) of a site signed out. Each admin gets the
   notification, at most once a day for each profile.
 
-The notification of a run's question or of its failure opens with a card. The
-card shows the app, then what the run is about, such as a repository or an
-email. A run with no subject shows its app alone. When nobody answers a question
-in time, the run fails. Its notification says
+The notification of a run's question, of its failure, or of its wait for a usage
+limit opens with a card. The card shows the app, then what the run is about, such
+as a repository or an email. A run with no subject shows its app alone. When
+nobody answers a question in time, the run fails. Its notification says
 `Failed: Nobody answered the question in time.`
 
 **Settings → Preferences → Notifications** chooses where the bot sends your

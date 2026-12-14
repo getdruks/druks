@@ -1,4 +1,4 @@
-import { clockTime } from './format'
+import { absTimeCompact } from './format'
 
 // The phases a run pushes while it starts, in words. A running agent call names
 // itself. Any other phase is the label of a wait, shown as it is.
@@ -16,7 +16,7 @@ export function phaseLine(
 ): string | null {
   if (!phase || phase === 'agent_running') return null
   if (phase === 'waiting_for_quota' && endsAt) {
-    return `Waiting for the usage window, tries again at ${clockTime(endsAt, timezone)}`
+    return `Waiting for the usage window, tries again at ${absTimeCompact(endsAt, timezone)}`
   }
   return PHASE_LINES[phase] ?? phase
 }

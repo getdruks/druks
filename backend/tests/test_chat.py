@@ -3816,7 +3816,7 @@ async def test_a_quota_wait_tells_the_person_when_the_run_continues_without_a_tu
     assert not await service.report_quota_wait(druks_db, run, resumes_at=resumes_at)
 
     *_, notice = await list_messages(druks_db, conversation)
-    assert (notice.role, notice.is_internal, "12:31 CEST" in notice.body) == (
+    assert (notice.role, notice.is_internal, "on 01 Aug at 12:31 CEST" in notice.body) == (
         MessageRole.ASSISTANT,
         False,
         True,

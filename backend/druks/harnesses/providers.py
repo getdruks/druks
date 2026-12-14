@@ -580,6 +580,10 @@ class Provider:
             snapshot.five_hour_percent_left = parsed.five_hour.percent_left
             snapshot.five_hour_resets_at = parsed.five_hour.resets_at
         snapshot.weeks = _WEEKLY_WINDOWS.dump_python(parsed.weeks, mode="json")
+        snapshot.unavailable_models = {
+            model: available_at.isoformat()
+            for model, available_at in parsed.unavailable_models.items()
+        }
         await snapshot.save(session)
         return {
             "provider": cls.id,
@@ -1333,6 +1337,11 @@ class OpenAiProvider(Provider):
                         resets_at=datetime.fromtimestamp(spend["reset_at"], tz=UTC),
                     ),
                 )
+            unavailable_models = {
+                model: ensure_utc(datetime.fromisoformat(usage["available_at"]))
+                for model, usage in (data.get("model_usage") or {}).items()
+                if not usage["available"] and usage["available_at"]
+            }
         except (AttributeError, KeyError, TypeError, ValueError):
             return ParsedUsage(ok=False, error="unexpected_payload", plan_tier=plan, raw=raw)
         if not five_hour and not weeks:
@@ -1347,6 +1356,7 @@ class OpenAiProvider(Provider):
                     plan_tier=plan,
                     five_hour=full,
                     weeks=(full,),
+                    unavailable_models=unavailable_models,
                     unlimited=True,
                     raw=raw,
                 )
@@ -1362,6 +1372,7 @@ class OpenAiProvider(Provider):
             plan_tier=plan,
             five_hour=five_hour,
             weeks=weeks,
+            unavailable_models=unavailable_models,
             raw=raw,
         )
 

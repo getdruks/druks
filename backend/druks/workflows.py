@@ -21,6 +21,7 @@ from typing import (
     get_type_hints,
     overload,
 )
+from zoneinfo import ZoneInfo
 
 import pydantic
 from croniter import croniter
@@ -119,10 +120,12 @@ from druks.harnesses.exceptions import (
     HarnessError,
     HarnessInvalidOutputError,
     HarnessSandboxProvisioningError,
+    HarnessUsageLimitError,
     Retry,
 )
+from druks.harnesses.providers import get_provider
 from druks.models import StoredSubject, snake_name
-from druks.notifications.constants import RUN_FAILED_MESSAGE, STATUS_REASON
+from druks.notifications.constants import RUN_FAILED_MESSAGE, RUN_QUOTA_WAIT_MESSAGE, STATUS_REASON
 from druks.notifications.models import Notification
 from druks.notifications.outbox import queue_status_send, send_notification
 from druks.notifications.services import create_park_notification, get_run_card
@@ -208,8 +211,14 @@ current_workflow: ContextVar["Workflow"] = ContextVar("current_workflow")
 # a run does not wrap itself again. Outside a step, an agent run wraps itself in a step.
 _in_step: ContextVar[bool] = ContextVar("_in_step", default=False)
 
-_QUOTA_FALLBACK_WAIT_SECONDS = 30 * 60
-_QUOTA_MAX_WAIT_SECONDS = 6 * 60 * 60
+# A usage scrape can show an exhausted window some time after the provider refuses a call.
+_QUOTA_LOOK_AGAIN_SECONDS = 5 * 60
+# The end of a usage limit can move during a wait.
+_QUOTA_READ_AGAIN_SECONDS = 60 * 60
+# The run's account gets a notification of a wait that is longer than this.
+_QUOTA_LONG_WAIT_SECONDS = 6 * 60 * 60
+# Runs that one usage limit refuses at the same time must not hammer the provider.
+_USAGE_FRESH_SECONDS = 60
 _REAP_BEFORE_WAIT_SECONDS = 120
 # The length of a value of an answer that does not fit, in the failure that names it.
 _ANSWER_LENGTH = 80
@@ -681,6 +690,47 @@ async def _create_failure_notification(
             session,
             account_id=run.account_id,
             reason="run.failed",
+            body=ui.Stack(blocks).to_markdown(),
+            blocks=[block.model_dump(mode="json", by_alias=True) for block in blocks],
+            subject=subject,
+            run_id=run.id,
+            deep_link=run.get_link(),
+        )
+        return notification.id
+
+
+async def _notify_quota_wait(workflow_id: str, subject: dict | None, resumes_at: datetime) -> None:
+    notification_id = await DBOS.run_step_async(
+        StepOptions(name="notifications.quota_wait", **_IO_RETRIES),
+        _create_quota_wait_notification,
+        workflow_id,
+        subject,
+        resumes_at,
+    )
+    if notification_id:
+        await DBOS.enqueue_workflow_async(NOTIFICATIONS_QUEUE, send_notification, notification_id)
+
+
+async def _create_quota_wait_notification(
+    workflow_id: str, subject: dict | None, resumes_at: datetime
+) -> str | None:
+    async with step_session() as session:
+        run = await session.get(Run, workflow_id)
+        # A run whose chat is still active reported the wait there. Nobody reads the chat
+        # when a schedule starts the run.
+        if run.conversation_id and not run.schedule_id:
+            conversation = await session.get(Conversation, run.conversation_id)
+            if conversation.is_active:
+                return
+        local_time = resumes_at.astimezone(ZoneInfo(run.account.local_timezone))
+        blocks = [
+            await get_run_card(run),
+            ui.Markdown(RUN_QUOTA_WAIT_MESSAGE.format(resumes_at=local_time)),
+        ]
+        notification = await Notification.create(
+            session,
+            account_id=run.account_id,
+            reason="run.quota_wait",
             body=ui.Stack(blocks).to_markdown(),
             blocks=[block.model_dump(mode="json", by_alias=True) for block in blocks],
             subject=subject,
@@ -2372,7 +2422,7 @@ class Instruction:
                     await asyncio.sleep(delay * random.uniform(0.9, 1.1))
 
         transient_retry_index = 0
-        has_retried_quota = False
+        has_waited_without_reset = False
         while True:
             try:
                 result = await DBOS.run_step_async(
@@ -2394,38 +2444,21 @@ class Instruction:
                     # same time.
                     wait_seconds = delay * random.uniform(0.9, 1.1)
                 elif error.retry is Retry.QUOTA:
-                    if has_retried_quota:
-                        raise
-                    # Wait until the exhausted window of the provider resets. The latest usage
-                    # scrape gives the time.
-                    quota = await DBOS.run_step_async(
+                    # A usage scrape of the subscription says when the limit is over.
+                    wait = await DBOS.run_step_async(
                         StepOptions(name=f"{checkpoint}.retry_wait"),
-                        _quota_retry_wait,
+                        _quota_wait,
                         self,
                         workflow.account_id,
                         agent_id,
                     )
-                    # Druks does not wait for a reset that is too far in the future, such as
-                    # the reset of an exhausted weekly window. The call fails immediately.
-                    if quota["wait_seconds"] > _QUOTA_MAX_WAIT_SECONDS:
+                    # When no scrape says when the limit is over, the call runs only one
+                    # more time.
+                    if has_waited_without_reset and not wait["resumes_at"]:
                         raise
-                    await set_run_phase("waiting_for_quota", ends_at=quota["resumes_at"])
-                    if workflow.conversation_id:
-                        await _post_to_chat(
-                            workflow.workflow_id,
-                            name="chat.report_quota_wait",
-                            post=partial(report_quota_wait, resumes_at=quota["resumes_at"]),
-                        )
-                    # A wait that a switch ends does not use the retry.
-                    has_retried_quota = await self._wait_out_quota(
-                        workflow=workflow, quota=quota, agent_id=agent_id, checkpoint=checkpoint
+                    has_waited_without_reset = not await self._wait_out_quota(
+                        workflow=workflow, wait=wait, agent_id=agent_id, checkpoint=checkpoint
                     )
-                    if workflow.conversation_id:
-                        await _post_to_chat(
-                            workflow.workflow_id,
-                            name="chat.report_quota_resume",
-                            post=report_quota_resume,
-                        )
                     continue
                 else:
                     # The error is permanent or unclassified. Druks never retries it.
@@ -2445,28 +2478,53 @@ class Instruction:
                 return result
 
     async def _wait_out_quota(
-        self, workflow, quota: dict, agent_id: str | None, checkpoint: str
+        self, workflow, wait: dict, agent_id: str | None, checkpoint: str
     ) -> bool:
-        """Sleep until the quota resets. When the agent switches to another account,
-        model, or billing, return False early. ``checkpoint`` is the name of the
-        checkpoint of the call."""
-        wait_seconds = quota["wait_seconds"]
-        while wait_seconds > 0:
-            if not await workflow.sleep(
-                wait_seconds, label="waiting_for_quota", until=_QUOTA_TOPIC
-            ):
-                return True
+        """Sleep until the usage limit that refused the call is over. Return whether a usage
+        scrape said when that is. During the sleep, the run reads the usage again each hour,
+        and when an account, a model, or a billing changes. The run tells each time that
+        differs from the last one. The call runs at once when the limit is over, or when the
+        agent switched. ``checkpoint`` is the name of the checkpoint of the call."""
+        told_time = None
+        while wait["wait_seconds"] > 0:
+            if wait["resumes_at"] and wait["resumes_at"] != told_time:
+                told_time = wait["resumes_at"]
+                await set_run_phase("waiting_for_quota", ends_at=told_time)
+                if workflow.conversation_id:
+                    await _post_to_chat(
+                        workflow.workflow_id,
+                        name="chat.report_quota_wait",
+                        post=partial(report_quota_wait, resumes_at=told_time),
+                    )
+                if wait["wait_seconds"] > _QUOTA_LONG_WAIT_SECONDS:
+                    await _notify_quota_wait(workflow.workflow_id, workflow._subject, told_time)
+            elif wait["looks_again_at"]:
+                # No scrape says when the limit is over, so the run page shows when the run
+                # looks again.
+                await set_run_phase("waiting_for_quota", ends_at=wait["looks_again_at"])
+            is_woken = await workflow.sleep(
+                min(wait["wait_seconds"], _QUOTA_READ_AGAIN_SECONDS),
+                label="waiting_for_quota",
+                until=_QUOTA_TOPIC,
+            )
+            # The sleep reached the time that the run told, so the call runs.
+            if told_time and not is_woken and wait["wait_seconds"] <= _QUOTA_READ_AGAIN_SECONDS:
+                break
             # Every run that waits gets the wake. The step says how long this run still waits.
             # A replay then waits in the same way.
-            wait_seconds = await DBOS.run_step_async(
+            wait = await DBOS.run_step_async(
                 StepOptions(name=f"{checkpoint}.wait_remaining"),
-                _quota_wait_remaining,
+                _quota_wait,
                 self,
                 workflow.account_id,
                 agent_id,
-                quota,
+                wait,
             )
-        return False
+        if told_time and workflow.conversation_id:
+            await _post_to_chat(
+                workflow.workflow_id, name="chat.report_quota_resume", post=report_quota_resume
+            )
+        return bool(told_time)
 
     async def _get_config(
         self, session: AsyncSession, account_id: str | None, agent_id: str | None
@@ -2936,46 +2994,85 @@ class Instruction:
         return harness.get_after_agent_reply("\n\n".join(text for text in texts if text))
 
 
-async def _quota_retry_wait(
-    instruction: Instruction, account_id: str | None, agent_id: str | None
+async def _quota_wait(
+    instruction: Instruction,
+    account_id: str | None,
+    agent_id: str | None,
+    previous_wait: dict | None = None,
 ) -> dict:
-    # It runs as its own step. A replay reuses the recorded wait and does not read the
-    # scrape again.
-    async with step_session() as session:
-        config = await instruction._get_config(session, account_id=account_id, agent_id=agent_id)
-        provider_id = config.model.partition("/")[0]
-        scrape = await UsageScrape.latest_for(
-            session, provider_id=provider_id, account_id=config.charged_account_id
-        )
+    """How long a call that a usage limit refused waits before it runs again, and the time
+    that the run tells for it. Each usage scrape of its subscription gives that time: one
+    minute after the limit resets. ``previous_wait`` is the wait so far, when the run looks
+    again during it. A scrape that shows no exhausted window that stops the model ends the
+    wait. With no time, the run looks again once, five minutes after the refusal. It runs
+    as a step of its own, so that a replay waits in the same way and does not poll the usage
+    again."""
     now = datetime.now(UTC)
-    # With no scrape yet, or no exhausted window that resets after the current time, the wait
-    # is a fixed half hour.
-    wait_seconds = _QUOTA_FALLBACK_WAIT_SECONDS
-    if scrape:
-        reset = scrape.soonest_reset_after(now, exhausted_only=True)
-        if reset:
-            wait_seconds = (reset - now).total_seconds()
-    # Druks adds jitter, so that the reset of one window does not wake every run at the same time.
-    wait_seconds += random.uniform(60, 120)
-    return {
-        "model": config.model,
-        "billing": config.billing,
-        "identity": config.identity,
-        "wait_seconds": wait_seconds,
-        "resumes_at": now + timedelta(seconds=wait_seconds),
-    }
-
-
-async def _quota_wait_remaining(
-    instruction: Instruction, account_id: str | None, agent_id: str | None, quota: dict
-) -> float:
     async with step_session() as session:
-        config = await instruction._get_config(session, account_id=account_id, agent_id=agent_id)
-    # Another account, model, or billing retries immediately.
-    if (
-        config.model != quota["model"]
-        or config.billing != quota["billing"]
-        or config.identity != quota["identity"]
-    ):
-        return 0
-    return (quota["resumes_at"] - datetime.now(UTC)).total_seconds()
+        try:
+            config = await instruction._get_config(
+                session, account_id=account_id, agent_id=agent_id
+            )
+        except HarnessError:
+            if not previous_wait:
+                raise
+            # A configuration that Druks cannot read says nothing, so the wait so far holds.
+            # The call at the end of the wait fails when Druks still cannot read it.
+            config = None
+            wait = {fact: previous_wait[fact] for fact in ("model", "billing", "identity")}
+        else:
+            wait = {"model": config.model, "billing": config.billing, "identity": config.identity}
+            # Another account, model, or billing calls at once.
+            if previous_wait and any(previous_wait[fact] != wait[fact] for fact in wait):
+                return {**wait, "wait_seconds": 0, "resumes_at": None, "looks_again_at": None}
+        resumes_at = previous_wait["resumes_at"] if previous_wait else None
+        if config and config.subscription:
+            provider_id = config.model.partition("/")[0]
+            provider = get_provider(provider_id)
+            if not provider.has_usage(config.subscription):
+                raise HarnessUsageLimitError(
+                    f"A usage limit of the {provider.label} subscription refused the call. "
+                    "Druks cannot read the usage of this subscription, so it does not know "
+                    "when the limit resets. Start the run again after the reset."
+                )
+            scrape = await UsageScrape.latest_for(
+                session, provider_id=provider_id, account_id=config.charged_account_id
+            )
+            if not scrape or (now - scrape.scraped_at).total_seconds() >= _USAGE_FRESH_SECONDS:
+                await provider.poll_usage(session, config.subscription)
+                scrape = await UsageScrape.latest_for(
+                    session, provider_id=provider_id, account_id=config.charged_account_id
+                )
+            # A scrape that failed says nothing, so the wait so far holds.
+            if scrape.parse_ok:
+                limit_resets_at = scrape.get_limit_resets_at(config.model)
+                if limit_resets_at:
+                    # Anthropic gives the reset of a window up to two seconds away from its
+                    # whole minute, differently in each scrape. The nearest minute is the same
+                    # in each scrape. It can come before the reset, so the call runs one
+                    # minute after it.
+                    reset_minute = (limit_resets_at + timedelta(seconds=30)).replace(
+                        second=0, microsecond=0
+                    )
+                    resumes_at = reset_minute + timedelta(minutes=1)
+                else:
+                    resumes_at = None
+    wait_seconds = 0
+    looks_again_at = None
+    if resumes_at:
+        # Druks adds jitter, so that the reset of one window does not start every call at the
+        # same time.
+        wait_seconds = max(0, (resumes_at - now).total_seconds()) + random.uniform(0, 60)
+    elif not previous_wait:
+        looks_again_at = now + timedelta(seconds=_QUOTA_LOOK_AGAIN_SECONDS)
+        wait_seconds = _QUOTA_LOOK_AGAIN_SECONDS
+    elif not previous_wait["resumes_at"]:
+        # A wake that changes nothing for this run does not end its five minutes.
+        looks_again_at = previous_wait["looks_again_at"]
+        wait_seconds = max(0, (looks_again_at - now).total_seconds())
+    return {
+        **wait,
+        "wait_seconds": wait_seconds,
+        "resumes_at": resumes_at,
+        "looks_again_at": looks_again_at,
+    }

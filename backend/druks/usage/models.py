@@ -44,6 +44,11 @@ class UsageScrape(Base):
     five_hour_resets_at: Mapped[datetime | None]
     # Weekly windows in provider order, including separately metered models.
     weeks: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list)
+    # The models that the provider reports as unavailable, each with the time that it is
+    # available again.
+    unavailable_models: Mapped[dict[str, str]] = mapped_column(
+        JSONB, default=dict, server_default="{}"
+    )
     # Unmetered plan (Codex business/enterprise with unlimited credits).
     # The window percentages above are synthesized permanently-full
     # buckets when this is set — the UI renders "unmetered" instead of
@@ -170,6 +175,33 @@ class UsageScrape(Base):
                     resets.append(reset)
         if resets:
             return min(resets)
+
+    def get_limit_resets_at(self, model: str) -> datetime | None:
+        """When the usage limit that stops ``model`` resets: the latest reset among the
+        exhausted windows that stop the model. A window of the whole account stops every
+        model. A window of one model stops only that model. None when no exhausted window
+        stops the model."""
+        # When the provider says that the account is allowed, no window of the account
+        # stops a model. Anthropic gives no such answer.
+        is_account_limited = self.main_limit_reached is not False
+        resets = []
+        if is_account_limited and self.five_hour_percent_left == 0 and self.five_hour_resets_at:
+            resets.append(self.five_hour_resets_at)
+        for week in self.capacity_weeks:
+            if week["model"]:
+                # The provider names the model of a window in its own words, such as "Fable".
+                is_for_model = week["model"].lower() in model.lower()
+            else:
+                is_for_model = is_account_limited
+            if is_for_model and week["percent_left"] == 0 and week["resets_at"]:
+                resets.append(datetime.fromisoformat(week["resets_at"]))
+        if available_at := self.unavailable_models.get(model.partition("/")[2]):
+            resets.append(datetime.fromisoformat(available_at))
+        # A provider can still show a window as exhausted after its reset. Such a window
+        # does not say when the limit is over, and a wait for it would end at once.
+        upcoming_resets = [reset for reset in resets if reset > self.scraped_at]
+        if upcoming_resets:
+            return max(upcoming_resets)
 
     async def save(self, session: AsyncSession) -> None:
         if not self.scraped_at:

@@ -202,6 +202,57 @@ def test_codex_parse_rejects_an_unreadable_window() -> None:
     assert parsed.error == "unexpected_payload"
 
 
+def _codex_usage(model_usage: dict) -> str:
+    """The answer of an account at its five-hour limit, with ``model_usage``."""
+    return json.dumps(
+        {
+            "plan_type": "pro",
+            "rate_limit": {
+                "allowed": False,
+                "limit_reached": True,
+                "primary_window": {
+                    "used_percent": 100,
+                    "limit_window_seconds": 18000,
+                    "reset_at": 1796664558,
+                },
+                "secondary_window": None,
+            },
+            "model_usage": model_usage,
+        }
+    )
+
+
+def test_codex_parse_keeps_when_an_unavailable_model_is_available_again() -> None:
+    parsed = OpenAiProvider._parse_usage(
+        _codex_usage(
+            {
+                "gpt-6-astra": {
+                    "available": False,
+                    "available_at": "2026-12-07T17:29:18.739556Z",
+                    "credits_would_enable": False,
+                },
+                "gpt-6.1-sol": {
+                    "available": True,
+                    "available_at": None,
+                    "credits_would_enable": False,
+                },
+            }
+        )
+    )
+
+    assert parsed.ok
+    assert parsed.unavailable_models == {
+        "gpt-6-astra": datetime(2026, 12, 7, 17, 29, 18, 739556, tzinfo=UTC)
+    }
+
+
+def test_codex_parse_rejects_an_unreadable_model_usage() -> None:
+    parsed = OpenAiProvider._parse_usage(_codex_usage({"gpt-6-astra": {"available": False}}))
+
+    assert not parsed.ok
+    assert parsed.error == "unexpected_payload"
+
+
 def test_codex_parse_still_fails_without_windows_or_unlimited() -> None:
     parsed = OpenAiProvider._parse_usage(
         json.dumps({"plan_type": "plus", "rate_limit": None, "credits": {"unlimited": False}})

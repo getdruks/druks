@@ -170,7 +170,10 @@ USAGE_LIMIT_INTERRUPTED_MESSAGE = (
 )
 # Druks sends this line itself: the chat's agent shares the run's login, so its turn
 # would fail on the same limit.
-QUOTA_WAIT_MESSAGE = "The run hit the provider's usage limit. It continues at about {resumes_at}."
+QUOTA_WAIT_MESSAGE = (
+    "The run waits for the provider's usage limit. It continues on {resumes_at:%d %b} at "
+    "{resumes_at:%H:%M %Z}."
+)
 TRANSCRIPTION_FAILED_MESSAGE = (
     "[Internal: Druks could not turn the person's voice note into text. Tell the person "
     "in one short line to write it instead.]"

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import type { AgentCallSummary, RunSummary, SubjectStatus } from '../../api/types'
 import { runSubLine, statusLine } from './statusLine'
@@ -122,10 +122,22 @@ describe('runSubLine', () => {
     expect(runSubLine(run(), 'agent_running', true)).toBe('running')
   })
 
-  it('names a quota wait and its end in the account timezone', () => {
-    expect(runSubLine(run(), 'waiting_for_quota', true, '2026-08-01T14:19:00Z', 'UTC')).toBe(
-      'Waiting for the usage window, tries again at 14:19',
-    )
+  it('names a quota wait and its end in the account timezone, with the day when it is not today', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-08-01T10:00:00Z'))
+    try {
+      expect(runSubLine(run(), 'waiting_for_quota', true, '2026-08-01T14:19:00Z', 'UTC')).toBe(
+        'Waiting for the usage window, tries again at 14:19',
+      )
+      expect(runSubLine(run(), 'waiting_for_quota', true, '2026-08-04T14:19:00Z', 'UTC')).toBe(
+        'Waiting for the usage window, tries again at Aug 4 14:19',
+      )
+      expect(runSubLine(run(), 'waiting_for_quota', true, '2027-01-02T14:19:00Z', 'UTC')).toBe(
+        'Waiting for the usage window, tries again at Jan 2 14:19',
+      )
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('falls back to the state when nothing is running yet', () => {
