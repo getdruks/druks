@@ -559,9 +559,10 @@ class VaultSecret(Base, Uuid7Pk):
     def get_auth(self, name: str) -> tuple[str, str]:
         """The request header that a box's secrets proxy puts the value under ``name`` in, and
         the word before the value there, both empty for ``Authorization: Bearer``. A header row
-        names its own header, and the card of a service the header of its pasted key and the
-        word that the service puts before it."""
-        if self.audience == Audience.service(self.audience_name) and self.kind != SecretKind.OAUTH:
+        names its own header. The rows that a service holds itself, its card and the grant of
+        its installed app, take the header and the word that the service gives. A person's
+        sign-in is a bearer token."""
+        if self.audience == Audience.service(self.audience_name) and not self.account_id:
             return service_registry.get(self.audience_name).Authentication.get_auth(name, self)
         return self.header, ""
 

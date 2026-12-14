@@ -121,6 +121,7 @@
               "services/replicate",
               "services/resend",
               "services/sentry",
+              "services/shopify",
               "services/supabase",
               "services/tally",
               "services/tavily",

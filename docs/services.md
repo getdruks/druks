@@ -63,6 +63,7 @@ Services**. A service is in an installation when an enabled app uses it or
 | [Resend](/services/resend) | `resend` | An API key | `api.resend.com` |
 | [Sentry](/services/sentry) | `sentry` | An API token | `sentry.io` |
 | [SharePoint](/services/microsoft) | `sharepoint` | People sign in | `graph.microsoft.com` |
+| [Shopify](/services/shopify) | `shopify` | A Dev Dashboard app | `<shop>.myshopify.com` |
 | [Slack](/configuration#slack) | `slack` | A Slack app, and people sign in | `slack.com` |
 | [Speech to text](/configuration#speech-to-text) | `speech_to_text` | An API key | |
 | [Stripe](/configuration#stripe) | `stripe` | A secret key | `api.stripe.com` |

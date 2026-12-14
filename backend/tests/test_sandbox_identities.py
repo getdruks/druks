@@ -756,6 +756,36 @@ async def test_a_card_key_entry_sends_the_authorization_value_that_its_service_m
     )
 
 
+async def test_an_installed_app_entry_fills_the_header_that_its_service_names(
+    druks_db, declared_services
+):
+    class Acme(Service):
+        host = "api.acme.test"
+
+        class Authentication(auth.Authentication):
+            oauth = auth.Oauth(
+                authorization_endpoint="https://acme.test/oauth/authorize",
+                token_endpoint="https://acme.test/oauth/token",
+                header="x-acme-token",
+            )
+
+    await seed_run(db_session(), kind=Summarize.kind, run_id="run-1")
+    grant = await VaultSecret.connect(
+        db_session(), Audience.service("acme"), account_id=None, refresh_token="rt", scopes=[]
+    )
+    _, entries = await SandboxIdentity.create(
+        db_session(),
+        account_id=(await Account.get_for_run(db_session(), None)).id,
+        run_id="run-1",
+        scoped_to="workflow",
+        secret_refs=[SecretRef(name="acme_access_token", secret_id=grant.id, host="api.acme.test")],
+        secrets_hash="",
+    )
+
+    entry = entries["acme_access_token"].entry()
+    assert (entry["auth_header"], entry["auth_prefix"]) == ("x-acme-token", "")
+
+
 async def test_the_gateway_key_entry_sends_its_bearer_verbatim(druks_db):
     # Druks' own server: the account's key row is the Authorization header
     # spelled out, so the entry adds no prefix and /mcp still reads "Bearer ".

@@ -107,10 +107,14 @@ class Client(Way):
 
 @dataclass(frozen=True, kw_only=True)
 class Oauth(Client):
-    """The service's OAuth app. Druks acts with the grant its install returns."""
+    """The service's OAuth app. Druks acts with the grant its install returns. A box's secrets
+    proxy sends the access token of the grant as ``Authorization: Bearer <token>``, unless the
+    card names ``header``, another request header that the provider reads the token from:
+    ``header="x-api-key"`` sends the token alone in ``x-api-key``."""
 
     # Query parameters of the install request, such as Slack's bot scope.
     install_params: dict[str, str] = field(default_factory=dict)
+    header: str = ""
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -249,11 +253,15 @@ class Authentication:
         """The request header that a box's secrets proxy puts the secret under ``name`` in, and
         the word before the secret there, both empty for ``Authorization: Bearer``. A pasted
         key goes alone in the header that ``api_key`` names, else in ``Authorization`` after
-        the word that starts the ``get_authorization`` value of ``row``."""
+        the word that starts the ``get_authorization`` value of ``row``. The token of the
+        installed app goes alone in the header that ``oauth`` names."""
         field_name = name.removeprefix(f"{cls.service.slug}_")
         if cls.api_key and field_name in cls.api_key.fields:
             if cls.api_key.header:
                 return cls.api_key.header, ""
             if field_name in row.secrets:
                 return BEARER_HEADER, cls.get_authorization(row).rpartition(" ")[0]
+        if cls.oauth and field_name not in vars(cls.service.fields):
+            # Under a name that is no field of the card, a box holds the installed app's token.
+            return cls.oauth.header, ""
         return "", ""

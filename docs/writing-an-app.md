@@ -725,8 +725,9 @@ value that `Authentication.get_authorization` makes of the key, by default
 [Declare a service](#declare-a-service) shows. When the provider reads its key
 alone from another header, the service names it, such as
 `api_key = auth.ApiKey(header="x-api-key")`, and the proxy puts the key alone in
-that header. The sandbox never holds the key. Nor does it hold
-`webhook_secret`, which no instruction lists.
+that header. The service names the header of the token of its installed app the
+same way, with `header` on `auth.Oauth`. The sandbox never holds the key. Nor
+does it hold `webhook_secret`, which no instruction lists.
 
 When the host depends on the card, `host` names the fields of the card in
 braces, such as `host = "{region}.acme.example"` for a card with the field
@@ -1108,7 +1109,8 @@ is a custom entry. The sandbox holds a placeholder in `BILLING_TOKEN`, the name
 in upper case. The secrets proxy puts the value in a request header only for
 that host. A header row supplies its own header. The key of a service goes in
 the header that its `auth.ApiKey` names, else in `Authorization` as its
-`get_authorization` makes it. The proxy sends any other row as
+`get_authorization` makes it. The token of its installed app goes alone in the
+header that its `auth.Oauth` names. The proxy sends any other row as
 `Authorization: Bearer <token>`.
 
 An entry for `github.com` is Drukbox's GitHub
