@@ -175,9 +175,12 @@ class SlackChannel(Channel):
             # thread.
             if is_addressed:
                 room, _, thread_ts = thread_id.partition(":")
+                owner = await session.get(Account, agent.owner_id)
                 client = SlackClient(token=await Slack.get_bot_token())
                 await client.post_markdown(
-                    room or message["user"], PRIVATE_AGENT_MESSAGE, thread_ts=thread_ts
+                    room or message["user"],
+                    PRIVATE_AGENT_MESSAGE.format(owner=owner.username),
+                    thread_ts=thread_ts,
                 )
             return
         return await cls.save_message(

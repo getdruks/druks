@@ -33,7 +33,8 @@ class RunTask(Workflow):
             raise FatalError("The conversation was deleted.")
         # The agent can change owner or turn private after the conversation began.
         if conversation.agent and not conversation.account.can_talk_to(conversation.agent):
-            raise PermissionDenied(PRIVATE_AGENT_MESSAGE)
+            owner = await db_session().get(Account, conversation.agent.owner_id)
+            raise PermissionDenied(PRIVATE_AGENT_MESSAGE.format(owner=owner.username))
         output = await Chat.run_task(agent_id=conversation.agent_id, task=task)
         if output.is_done:
             # A schedule starts the run outside any turn, so the chat holds no call that
