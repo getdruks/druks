@@ -26,34 +26,36 @@ def get_declared_sandboxes(*, extra: tuple[Sandbox, ...] = ()) -> dict[str, Sand
 async def prepare_sandbox_templates(
     *, extra: tuple[Sandbox, ...] = (), labels: Sequence[str] = ()
 ) -> None:
-    """Build the declared templates that ``labels`` names, or all of them, each on the
-    provider of its machine."""
+    """Build the declared templates that ``labels`` names, or all of them, at the same
+    time, each on the provider of its machine."""
     declared = {
         f"{sandbox.module}:{sandbox.setup}": sandbox
         for sandbox in get_declared_sandboxes(extra=extra).values()
     }
     if unknown := set(labels) - declared.keys():
         raise ObjectNotFound("sandbox", {"label": ", ".join(sorted(unknown))})
-    for label in labels or declared:
-        sandbox = declared[label]
-        template = await sandbox_client.create_template(
-            setup_script=sandbox.read_setup_script().decode("utf-8"),
-            provider=sandbox.get_machine().provider,
-            base_image=sandbox.get_base_image() or None,
-            label=label,
-        )
-        name = f"{label} on {template.provider}"
-        if template.status == "available":
-            print(f"{name}: already built")
-            continue
-        print(f"{name}: building on {template.base_image}")
-        started = time.monotonic()
-        template = await wait_for_build(template)
-        if template.status != "available":
-            raise TemplateUnavailable(
-                f"sandbox template {name} failed to build: {template.last_error}"
-            )
-        print(f"{name}: available after {time.monotonic() - started:.0f}s")
+    await asyncio.gather(
+        *(prepare_template(declared[label], label=label) for label in labels or declared)
+    )
+
+
+async def prepare_template(sandbox: Sandbox, *, label: str) -> None:
+    template = await sandbox_client.create_template(
+        setup_script=sandbox.read_setup_script().decode("utf-8"),
+        provider=sandbox.get_machine().provider,
+        base_image=sandbox.get_base_image() or None,
+        label=label,
+    )
+    name = f"{label} on {template.provider}"
+    if template.status == "available":
+        print(f"{name}: already built")
+        return
+    print(f"{name}: building on {template.base_image}")
+    started = time.monotonic()
+    template = await wait_for_build(template)
+    if template.status != "available":
+        raise TemplateUnavailable(f"sandbox template {name} failed to build: {template.last_error}")
+    print(f"{name}: available after {time.monotonic() - started:.0f}s")
 
 
 async def wait_for_build(template: SandboxTemplate) -> SandboxTemplate:

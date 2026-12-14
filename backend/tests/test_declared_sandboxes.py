@@ -254,6 +254,39 @@ async def test_prepare_sandbox_templates_waits_for_each_build_and_reports_a_fail
     assert reload_template.await_args_list == [call("template-1"), call("template-1")]
 
 
+async def test_prepare_sandbox_templates_starts_every_build_before_one_ends(
+    monkeypatch, use_settings
+):
+    sandboxes = [Sandbox(setup="sandboxes/build.sh"), Sandbox(setup="sandboxes/preview.sh")]
+    started = []
+
+    async def create_template(**kwargs):
+        started.append(kwargs["label"])
+        return SimpleNamespace(
+            id=kwargs["label"], status="building", provider="exe", base_image="base"
+        )
+
+    async def reload_template(template_id):
+        assert len(started) == len(sandboxes)
+        return SimpleNamespace(id=template_id, status="available")
+
+    monkeypatch.setattr(Sandbox, "read_setup_script", lambda self: self.setup.encode())
+    use_settings(image="base")
+    monkeypatch.setattr(
+        templates,
+        "get_declared_sandboxes",
+        lambda extra: {sandbox.setup_script_hash: sandbox for sandbox in sandboxes},
+    )
+    monkeypatch.setattr(
+        templates,
+        "sandbox_client",
+        SimpleNamespace(create_template=create_template, reload_template=reload_template),
+    )
+    monkeypatch.setattr(templates, "_TEMPLATE_POLL_SECONDS", 0)
+
+    await templates.prepare_sandbox_templates()
+
+
 async def test_get_template_id_uses_available_template(monkeypatch, use_settings):
     sandbox = Sandbox(setup="sandboxes/setup.sh")
     template = SimpleNamespace(id="template-1", status="available")
