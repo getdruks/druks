@@ -462,6 +462,41 @@ async def test_a_call_as_an_agent_that_lists_no_service_holds_no_sign_in(
     assert list(refs) == []
 
 
+@pytest.mark.parametrize("giver", ["workspace", "step"])
+async def test_a_call_as_an_agent_holds_the_token_of_its_workflow_and_not_the_sign_in(
+    druks_db, tmp_path, monkeypatch, current_run, giver
+):
+    sandbox = _patch_runtime(monkeypatch, tmp_path, {"ok": True})
+    _patch_ephemeral(monkeypatch, sandbox)
+    card = await connect_service("github", identity={}, secrets={"private_key": "pem"})
+    await VaultSecret.connect(
+        druks_db,
+        Audience.service("github"),
+        account_id=current_run.account_id,
+        refresh_token="ghr_one",
+        scopes=[],
+        identity={"authority": "https://github.com", "subject": "1", "login": "octocat"},
+    )
+    agent = await _create_agent(skills=[], services=["github"])
+    secrets = (
+        SandboxSecret(
+            name="github", secret_id=card.id, resources=("acme/widgets",), host="github.com"
+        ),
+    )
+    if giver == "workspace":
+        monkeypatch.setattr(Workspace, "get_secrets", AsyncMock(return_value=secrets))
+        secrets = ()
+
+    await DUMMY_INSTRUCTION._run(workflow_id="wf-9", agent_id=agent.id, secrets=secrets)
+
+    [identity] = await _identities("wf-9")
+    [ref] = await db_session().scalars(
+        select(SecretRef).where(SecretRef.identity_id == identity.id, SecretRef.name == "github")
+    )
+    assert (ref.secret_id, ref.resources) == (card.id, ["acme/widgets"])
+    assert "octocat" not in sandbox.run_agent.await_args.kwargs["prompt"]
+
+
 async def test_a_call_as_an_agent_with_no_skills_gets_none(
     druks_db, tmp_path, monkeypatch, current_run
 ):
