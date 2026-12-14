@@ -110,7 +110,8 @@ async def create_conversation(
     if agent_id:
         agent = await Agent.get_for_account(session, agent_id, account)
         if not account.can_talk_to(agent):
-            raise PermissionDenied(PRIVATE_AGENT_MESSAGE)
+            owner = await session.get(Account, agent.owner_id)
+            raise PermissionDenied(PRIVATE_AGENT_MESSAGE.format(owner=owner.username))
     conversation = await Conversation.create(
         session, account_id=account.id, body=body, agent_id=agent_id
     )

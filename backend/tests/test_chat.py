@@ -3860,8 +3860,9 @@ async def test_a_run_tells_the_person_itself_once_the_agent_no_longer_answers_th
 
     messages = await list_messages(druks_db, conversation)
     *_, notice = messages
+    refusal = PRIVATE_AGENT_MESSAGE.format(owner="owner@example.com")
     assert notice.body == (
-        f"Your run test finished. The agent does not tell you itself: {PRIVATE_AGENT_MESSAGE} "
+        f"Your run test finished. The agent does not tell you itself: {refusal} "
         f"Open https://druks.example.com/runs/{run.id}"
     )
     assert not any(message.is_internal for message in messages)
@@ -4470,6 +4471,7 @@ async def test_anyone_talks_to_a_public_agent_and_only_its_owner_to_a_private_on
     assert (await druks_db.get(Conversation, started.json()["id"])).agent_id == private.id
     assert stranger.status_code == 404
     assert admin.status_code == 403
+    assert PRIVATE_AGENT_MESSAGE.format(owner="owner@example.com") in admin.text
     assert public_started.status_code == 201
     assert (await druks_db.get(Conversation, public_started.json()["id"])).agent_id == public.id
 
@@ -4547,7 +4549,8 @@ async def test_a_task_run_refuses_once_a_public_agent_turns_private(druks_db, mo
     run_task = AsyncMock()
     monkeypatch.setattr(Chat, "run_task", run_task)
 
-    with pytest.raises(PermissionDenied, match=re.escape(PRIVATE_AGENT_MESSAGE)):
+    refusal = PRIVATE_AGENT_MESSAGE.format(owner="owner@example.com")
+    with pytest.raises(PermissionDenied, match=re.escape(refusal)):
         await run_workflow(
             RunTask,
             account_id=other.id,

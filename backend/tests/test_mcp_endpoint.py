@@ -1052,17 +1052,16 @@ async def test_a_schedule_whose_agent_no_longer_answers_its_owner_says_why(accou
         tool_names=["chat_create_reminder"],
     )
     await druks_db.commit()
+    refusal = PRIVATE_AGENT_MESSAGE.format(owner="ana@example.com")
 
-    assert not await report_skip(schedule.id, PRIVATE_AGENT_MESSAGE)
+    assert not await report_skip(schedule.id, refusal)
     notice = await druks_db.scalar(
         select(Message).where(
             Message.conversation_id == conversation.id, Message.role == MessageRole.ASSISTANT
         )
     )
-    assert notice.body == REFUSED_MESSAGE.format(
-        tool="chat_create_reminder", reason=PRIVATE_AGENT_MESSAGE
-    )
-    with pytest.raises(ScheduleSkipped, match=re.escape(PRIVATE_AGENT_MESSAGE)):
+    assert notice.body == REFUSED_MESSAGE.format(tool="chat_create_reminder", reason=refusal)
+    with pytest.raises(ScheduleSkipped, match=re.escape(refusal)):
         await call_tool(schedule.id)
 
 

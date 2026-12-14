@@ -944,7 +944,7 @@ async def test_a_tag_naming_someone_elses_private_agent_is_refused_in_the_thread
     delivery.assert_not_awaited()
     [(method, sent)] = slack
     assert (method, sent["channel"], sent["thread_ts"]) == ("chat.postMessage", "C1", "10.0")
-    assert PRIVATE_AGENT_MESSAGE in json.dumps(sent)
+    assert PRIVATE_AGENT_MESSAGE.format(owner="ana@example.com") in json.dumps(sent)
 
 
 async def test_a_tag_naming_no_agent_is_refused_when_the_threads_agent_is_private(
@@ -964,7 +964,7 @@ async def test_a_tag_naming_no_agent_is_refused_when_the_threads_agent_is_privat
     delivery.assert_awaited_once()
     [(method, sent)] = slack
     assert (method, sent["channel"], sent["thread_ts"]) == ("chat.postMessage", "C1", "10.0")
-    assert PRIVATE_AGENT_MESSAGE in json.dumps(sent)
+    assert PRIVATE_AGENT_MESSAGE.format(owner="ana@example.com") in json.dumps(sent)
 
 
 async def test_an_untagged_reply_for_a_private_agent_is_dropped_with_no_refusal(
@@ -1050,7 +1050,7 @@ async def test_a_held_message_for_a_private_agent_is_refused_once_the_person_con
     delivery.assert_not_awaited()
     (method, refusal) = slack[-1]
     assert (method, refusal["channel"], refusal["thread_ts"]) == ("chat.postMessage", "C1", "10.0")
-    assert PRIVATE_AGENT_MESSAGE in json.dumps(refusal)
+    assert PRIVATE_AGENT_MESSAGE.format(owner="ben@example.com") in json.dumps(refusal)
     assert (await druks_client.get(link, follow_redirects=False)).status_code == 410
 
 
@@ -1191,7 +1191,7 @@ async def test_an_automations_tag_naming_a_private_agent_is_refused_in_the_threa
     delivery.assert_not_awaited()
     [(method, sent)] = slack
     assert (method, sent["channel"], sent["thread_ts"]) == ("chat.postMessage", "C1", "10.0")
-    assert PRIVATE_AGENT_MESSAGE in json.dumps(sent)
+    assert PRIVATE_AGENT_MESSAGE.format(owner="ben@example.com") in json.dumps(sent)
 
 
 async def test_a_person_hears_the_welcome_once_before_their_first_link(

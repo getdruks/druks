@@ -346,7 +346,8 @@ class Agent(Model, Uuid7Pk, SoftDelete):
                 if not editor.can_edit(published):
                     raise PermissionDenied("Only the agent's owner or an admin can preview it.")
                 if not editor.can_talk_to(published):
-                    raise PermissionDenied(PRIVATE_AGENT_MESSAGE)
+                    owner = await session.get(Account, published.owner_id)
+                    raise PermissionDenied(PRIVATE_AGENT_MESSAGE.format(owner=owner.username))
         await cls.check_owner(
             session,
             editor=editor,
@@ -368,7 +369,8 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         draft.model = model
         draft.is_private = is_private
         if not editor.can_talk_to(draft):
-            raise PermissionDenied(PRIVATE_AGENT_MESSAGE)
+            owner = await session.get(Account, owner_id)
+            raise PermissionDenied(PRIVATE_AGENT_MESSAGE.format(owner=owner.username))
         if not start_over:
             await cls.check_harness(session, harness, model, is_private)
             draft.skills = await cls.get_skills(session, skills)

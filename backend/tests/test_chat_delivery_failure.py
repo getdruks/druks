@@ -238,7 +238,10 @@ async def test_a_turn_fails_without_a_retry_once_a_public_agent_turns_private(
     assert message.state == MessageState.FAILED
     assert publish.await_args.args[1] == {
         "type": "error",
-        "detail": "The agent cannot answer: Only the agent's owner can talk to a private agent.",
+        "detail": (
+            "The agent cannot answer: "
+            "Only the agent's owner, owner@example.com, can talk to a private agent."
+        ),
     }
 
 

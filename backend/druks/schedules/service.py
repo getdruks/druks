@@ -4,6 +4,7 @@ from dbos import DBOS, StepOptions
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 
+from druks.accounts.models import Account
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.chat import service as chat_service
 from druks.chat.constants import CONVERSATION_HEADER, REFUSED_MESSAGE, SKIPPED_MESSAGE
@@ -64,7 +65,8 @@ async def call_tool(schedule_id: str) -> None:
         conversation = schedule.conversation
         # The agent can change owner or turn private after the schedule was made.
         if conversation.agent and not conversation.account.can_talk_to(conversation.agent):
-            raise ScheduleSkipped(PRIVATE_AGENT_MESSAGE)
+            owner = await session.get(Account, conversation.agent.owner_id)
+            raise ScheduleSkipped(PRIVATE_AGENT_MESSAGE.format(owner=owner.username))
         # The agent chose the tool and its arguments, so the call acts only where the
         # agent acts: in the chats of its box.
         key = await get_druks_account_token(

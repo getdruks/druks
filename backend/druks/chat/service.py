@@ -482,7 +482,10 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
             bot_id, prompt, tools = await get_agent(session, conversation, sign_ins=sign_ins)
             # The agent can change owner or turn private after the conversation began.
             if conversation.agent and not conversation.account.can_talk_to(conversation.agent):
-                raise ChatAgentRefusedError(f"The agent cannot answer: {PRIVATE_AGENT_MESSAGE}")
+                owner = await session.get(Account, conversation.agent.owner_id)
+                raise ChatAgentRefusedError(
+                    f"The agent cannot answer: {PRIVATE_AGENT_MESSAGE.format(owner=owner.username)}"
+                )
             try:
                 if conversation.agent:
                     config = await conversation.agent.get_config(session)
@@ -1164,8 +1167,11 @@ async def report_run(session: AsyncSession, run: Run, body: str, *, outcome: str
         return
     # The agent can change owner or turn private after the conversation began.
     if conversation.agent and not conversation.account.can_talk_to(conversation.agent):
+        owner = await session.get(Account, conversation.agent.owner_id)
         text = REFUSED_RUN_MESSAGE.format(
-            run=run.subject_key or run.kind, outcome=outcome, reason=PRIVATE_AGENT_MESSAGE
+            run=run.subject_key or run.kind,
+            outcome=outcome,
+            reason=PRIVATE_AGENT_MESSAGE.format(owner=owner.username),
         )
         if link := run.get_link():
             text += f" Open {link}"
