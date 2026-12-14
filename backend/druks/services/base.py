@@ -45,7 +45,8 @@ _CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 @dataclass(frozen=True, slots=True, init=False)
 class Connection(Subject):
     """One signed-in provider account. ``get_access_token`` and ``disconnect``
-    act on this sign-in only.
+    act on this sign-in only. ``prepare_sandbox`` also gets the service's own row as
+    one, with no account.
 
     A sign-in is also what a run can be about, as ``subject = Connection`` says. Its id
     is the id of its vault row, and it shows itself by its login. It belongs to the
@@ -563,8 +564,10 @@ class Service:
 
     @classmethod
     async def prepare_sandbox(cls, host: "Host", connection: Connection) -> None:
-        """Put on a sandbox what this service's sign-in needs there. Chat calls it for
-        each sign-in that the sandbox holds, before each turn."""
+        """Put on a sandbox what this service's credential needs there. Druks calls it
+        before each chat turn for each sign-in that the sandbox holds. Before an agent
+        call starts, it calls it for each row of the service that the workspace gives,
+        then for each sign-in."""
 
     @classmethod
     async def get_oauth_client(cls) -> OauthClient:

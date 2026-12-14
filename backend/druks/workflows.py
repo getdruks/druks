@@ -133,6 +133,7 @@ from druks.registry import (
     get_app_by_module,
     get_app_name,
     get_instruction,
+    service_registry,
     workflow_registry,
 )
 from druks.sandbox import gate as sandbox_gate
@@ -144,8 +145,10 @@ from druks.sandbox.models import SandboxIdentity, SecretRef
 from druks.sandbox.rigs import AgentRig
 from druks.sandbox.templates import get_template_id
 from druks.schemas import InstructionOutput
+from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
+from druks.services.base import Connection
 from druks.services.exceptions import ServiceNotConnectedError
 from druks.services.sign_ins import list_connections, list_sign_ins
 from druks.settings import get_settings
@@ -2624,14 +2627,22 @@ class Instruction:
                 ]
                 service_refs, env = await _get_secret_refs((*declared, *secrets))
                 env = {**env, **config.env}
+                workspace_secrets = await workspace_class.get_secrets(subject)
                 refs = [
                     *config.secret_refs,
                     *service_refs,
-                    *(await workspace_class.get_secret_refs(subject)),
+                    *(SecretRef.from_secret(secret) for secret in workspace_secrets),
                     *mcp_secret_refs,
                 ]
                 agent_prompt = ""
+                # The workspace's own credentials prepare the box before any sign-in does, so
+                # that the co-author line of a sign-in is the one that stays.
                 connections = []
+                for secret in workspace_secrets:
+                    row = await session.get(VaultSecret, secret.secret_id)
+                    service = service_registry.get(row.audience_name)
+                    if service and row.audience == Audience.service(service.slug):
+                        connections.append(Connection(service, row))
                 if agent:
                     agent_prompt = agent.prompt
                     account = await session.get(Account, workflow.account_id)
@@ -2641,7 +2652,7 @@ class Instruction:
                         # sign-in of the person, so it stays.
                         held = {ref.name for ref in refs}
                         services = [name for name in agent.services if name not in held]
-                        connections = await list_connections(session, account.id, services)
+                        sign_in_connections = await list_connections(session, account.id, services)
                         refs.extend(
                             [
                                 SecretRef(
@@ -2649,9 +2660,10 @@ class Instruction:
                                     secret_id=connection.id,
                                     host=await connection.service.get_host(),
                                 )
-                                for connection in connections
+                                for connection in sign_in_connections
                             ]
                         )
+                        connections.extend(sign_in_connections)
                         sign_ins = await list_sign_ins(session, account.id, services)
                         if sign_ins:
                             facts = await render_prompt("chat/_sign_ins.md", sign_ins=sign_ins)

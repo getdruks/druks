@@ -9,7 +9,7 @@ import druks.services.github.client as github_api
 import pytest
 from conftest import connect_service
 from druks.services import Connection, ServiceNotConnectedError
-from druks.services.github import Github
+from druks.services.github import Github, GithubApp
 from druks.services.github.client import GitHubAppClient, GitHubClient
 from druks.services.github.exceptions import (
     GitHubAppNotActiveError,
@@ -550,7 +550,7 @@ async def test_the_app_row_keeps_the_bot_user_id(druks_db, monkeypatch: pytest.M
     app.get_bot_user_id.assert_awaited_once()
 
 
-async def test_github_prepares_a_box_with_the_bot_and_the_github_user(
+async def test_the_app_row_makes_the_bot_the_author_and_a_sign_in_after_it_credits_its_user(
     monkeypatch: pytest.MonkeyPatch, tmp_path
 ):
     env = {**os.environ, "HOME": str(tmp_path), "GIT_CONFIG_GLOBAL": str(tmp_path / ".gitconfig")}
@@ -559,38 +559,47 @@ async def test_github_prepares_a_box_with_the_bot_and_the_github_user(
         result = subprocess.run(command, env=env, check=False, capture_output=True, text=True)
         return SimpleNamespace(returncode=result.returncode, stderr=result.stderr)
 
+    def commit_message(repo_name: str) -> str:
+        # The agent clones its repos after Druks writes the identity.
+        repo = tmp_path / repo_name
+        subprocess.run(["git", "init", "-q", str(repo)], env=env, check=True)
+        message = tmp_path / f"{repo_name}.msg"
+        message.write_text("Change\n")
+        hook = repo / ".git" / "hooks" / "prepare-commit-msg"
+        if hook.exists():
+            subprocess.run([str(hook), str(message)], cwd=repo, env=env, check=True)
+        return message.read_text()
+
+    # Each GitHub App prepares the box, the review App too.
     monkeypatch.setattr(
-        Github,
+        GithubApp,
         "get_bot_git_author",
         AsyncMock(return_value=("app[bot]", "1+app[bot]@users.noreply.github.com")),
     )
+    host = SimpleNamespace(id="sandbox-1", exec=exec)
+    app_row = SimpleNamespace(id="app-1", account_id=None, identity={"slug": "app"})
     sign_in = SimpleNamespace(
         id="sign-in-1",
+        account_id="account-1",
         identity={"authority": "https://github.com", "subject": "42", "login": "octocat"},
     )
 
-    await Github.prepare_sandbox(
-        SimpleNamespace(id="sandbox-1", exec=exec),  # type: ignore[arg-type]
-        Connection(Github, sign_in),  # type: ignore[arg-type]
-    )
-    # The agent clones its repos after Druks writes the identity.
-    repo = tmp_path / "repo"
-    subprocess.run(["git", "init", "-q", str(repo)], env=env, check=True)
-    hook = repo / ".git" / "hooks" / "prepare-commit-msg"
-    message = tmp_path / "COMMIT_EDITMSG"
-    message.write_text("Change\n")
-    subprocess.run([str(hook), str(message)], cwd=repo, env=env, check=True)
+    await GithubApp.prepare_sandbox(host, Connection(GithubApp, app_row))  # type: ignore[arg-type]
     email = subprocess.run(
-        ["git", "-C", str(repo), "config", "user.email"],
+        ["git", "config", "--global", "user.email"],
         env=env,
         check=True,
         capture_output=True,
         text=True,
     )
-
     assert email.stdout.strip() == "1+app[bot]@users.noreply.github.com"
-    assert "Co-Authored-By: octocat <42+octocat@users.noreply.github.com>" in message.read_text()
-    assert (repo / ".git" / "info" / "exclude").exists()
+    assert commit_message("first") == "Change\n"
+    assert (tmp_path / "first" / ".git" / "info" / "exclude").exists()
+
+    await GithubApp.prepare_sandbox(host, Connection(GithubApp, sign_in))  # type: ignore[arg-type]
+    assert "Co-Authored-By: octocat <42+octocat@users.noreply.github.com>" in commit_message(
+        "second"
+    )
 
 
 @pytest.mark.parametrize(

@@ -2589,17 +2589,21 @@ When the row holds a credential that no sandbox must get, override
 `issue_token`. Return the token and its expiry. When the row cannot give a token until a
 person acts, raise `MissingSecretError`.
 
-Before each chat turn, Druks asks the service to prepare an operator's sandbox,
-once for each sign-in that the sandbox holds:
+Druks asks the service to prepare a sandbox. Before each chat turn, it asks
+once for each sign-in that the sandbox holds. Before an agent call starts, it
+asks once for each row of the service that the workspace gives the sandbox,
+then once for each sign-in:
 
 ```python
 @classmethod
 async def prepare_sandbox(cls, host: Host, connection: Connection) -> None:
 ```
 
-The default does nothing. `Github` overrides it to set the git author of the
-sandbox's commits. Catch each failure that the sandbox can survive. Log
-it. Anything that `prepare_sandbox` raises makes the turn fail.
+For a row that the workspace gives, `connection` holds that row. The service's
+own row has no account, so its `account_id` is None. The default does nothing.
+`GithubApp` overrides it to set the git author of the sandbox's commits. Catch
+each failure that the sandbox can survive. Log it. Anything that
+`prepare_sandbox` raises makes the turn or the call fail.
 
 ## Connect provider accounts (OAuth)
 
