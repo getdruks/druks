@@ -24,6 +24,7 @@ Services**. A service is in an installation when an enabled app uses it or
 | [Calendly](/services/calendly) | `calendly` | A personal access token | `api.calendly.com` |
 | [ClickUp](/services/clickup) | `clickup` | A personal API token | `api.clickup.com` |
 | Cloudflare | `cloudflare` | An API token | `api.cloudflare.com` |
+| [Cloudinary](/services/cloudinary) | `cloudinary` | An API key and its secret | `<API host>` |
 | [Deepgram](/services/deepgram) | `deepgram` | An API key | `api.deepgram.com` |
 | [Discord](/services/discord) | `discord` | A bot token | `discord.com` |
 | [Dropbox](/services/dropbox) | `dropbox` | People sign in | |
