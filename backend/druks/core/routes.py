@@ -3,7 +3,7 @@ from urllib.parse import quote, urlencode
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from druks.accounts.dependencies import current_admin_account
 from druks.core.templates import render_page
@@ -23,6 +23,26 @@ router = APIRouter(prefix="/services", tags=["services"])
 async def create_slack_app() -> RedirectResponse:
     query = urlencode({"new_app": 1, "manifest_json": json.dumps(Slack.get_manifest())})
     return RedirectResponse(f"{SLACK_CREATE_APP_URL}?{query}")
+
+
+@router.get("/microsoft_teams/package", dependencies=[Depends(current_admin_account)])
+async def download_teams_app() -> Response:
+    # druks.toml can turn the card off.
+    service = service_registry.get("microsoft_teams")
+    if not service:
+        raise HTTPException(status_code=404, detail="No service 'microsoft_teams'.")
+    endpoint = get_settings().urls.endpoint.rstrip("/")
+    if not endpoint:
+        raise HTTPException(
+            status_code=409,
+            detail="Set urls.endpoint to the base URL the operator's browser reaches druks "
+            "at, to download the Teams app.",
+        )
+    return Response(
+        await service.read_package(endpoint),
+        media_type="application/zip",
+        headers={"Content-Disposition": 'attachment; filename="druks-teams-app.zip"'},
+    )
 
 
 def get_manifest_service(slug: str) -> type[GithubApp]:

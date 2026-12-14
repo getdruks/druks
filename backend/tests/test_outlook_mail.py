@@ -66,11 +66,12 @@ async def sign_in(http: httpx.AsyncClient) -> httpx.Response:
     return await http.get("/api/oauth/callback", params={"state": state, "code": "code-1"})
 
 
-async def test_the_card_takes_the_id_of_one_tenant(outlook_mail, druks_db):
+async def test_the_card_takes_the_id_of_one_tenant(outlook_mail, druks_db, microsoft):
     fields = {"client_id": "client-1", "client_secret": "secret-1"}
     with pytest.raises(ServiceConnectError, match=r"Directory \(tenant\) ID"):
         await outlook_mail.connect({"tenant_id": "common", **fields})
 
+    microsoft.answers = [httpx.Response(200, json={"access_token": "at-app"})]
     card = await outlook_mail.connect({"tenant_id": TENANT.upper(), **fields})
 
     assert card.identity == {"tenant_id": TENANT, "client_id": "client-1"}
