@@ -116,6 +116,7 @@
               "services/people-data-labs",
               "services/pipedrive",
               "services/posthog",
+              "services/postiz",
               "services/postmark",
               "services/replicate",
               "services/resend",
