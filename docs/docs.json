@@ -95,6 +95,7 @@
               "services/browserbase",
               "services/cal-com",
               "services/calendly",
+              "services/canva",
               "services/clickup",
               "services/deepgram",
               "services/discord",
