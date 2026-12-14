@@ -2603,18 +2603,6 @@ class Instruction:
                         # A saved agent reaches only the services that it lists.
                         services=agent.services if agent else None,
                     )
-                agent_prompt = ""
-                connections = []
-                if agent:
-                    agent_prompt = agent.prompt
-                    account = await session.get(Account, workflow.account_id)
-                    # Only an operator holds sign-ins of their own.
-                    if account.kind == AccountKind.OPERATOR:
-                        connections = await list_connections(session, account.id, agent.services)
-                        sign_ins = await list_sign_ins(session, account.id, agent.services)
-                        if sign_ins:
-                            facts = await render_prompt("chat/_sign_ins.md", sign_ins=sign_ins)
-                            agent_prompt = f"{agent_prompt}\n\n{facts.rstrip()}"
                 if lent_browser:
                     server, secret = lent_browser
                     mcp_servers = (*mcp_servers, server)
@@ -2639,17 +2627,35 @@ class Instruction:
                 refs = [
                     *config.secret_refs,
                     *service_refs,
-                    *[
-                        SecretRef(
-                            name=connection.service.slug,
-                            secret_id=connection.id,
-                            host=await connection.service.get_host(),
-                        )
-                        for connection in connections
-                    ],
                     *(await workspace_class.get_secret_refs(subject)),
                     *mcp_secret_refs,
                 ]
+                agent_prompt = ""
+                connections = []
+                if agent:
+                    agent_prompt = agent.prompt
+                    account = await session.get(Account, workflow.account_id)
+                    # Only an operator holds sign-ins of their own.
+                    if account.kind == AccountKind.OPERATOR:
+                        # The token that the workflow gives the box reaches less than the
+                        # sign-in of the person, so it stays.
+                        held = {ref.name for ref in refs}
+                        services = [name for name in agent.services if name not in held]
+                        connections = await list_connections(session, account.id, services)
+                        refs.extend(
+                            [
+                                SecretRef(
+                                    name=connection.service.slug,
+                                    secret_id=connection.id,
+                                    host=await connection.service.get_host(),
+                                )
+                                for connection in connections
+                            ]
+                        )
+                        sign_ins = await list_sign_ins(session, account.id, services)
+                        if sign_ins:
+                            facts = await render_prompt("chat/_sign_ins.md", sign_ins=sign_ins)
+                            agent_prompt = f"{agent_prompt}\n\n{facts.rstrip()}"
                 # A File argument that someone deleted, or that does not exist, stops the call
                 # before the box exists. The workspace ships the rest when the box runs. The
                 # template reads each file as its path in the VM.
