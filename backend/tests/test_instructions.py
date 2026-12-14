@@ -25,6 +25,7 @@ from druks.files import File
 from druks.harnesses.artifacts import write_cost
 from druks.harnesses.claude import ClaudeHarness
 from druks.harnesses.config import get_config
+from druks.harnesses.constants import USAGE_LIMIT_RETRY_PROMPT
 from druks.harnesses.exceptions import (
     HarnessAuthError,
     HarnessError,
@@ -932,6 +933,52 @@ async def test_a_later_call_continues_the_session_of_the_call_before_it(
     assert sandbox.run_agent.await_args.kwargs["prompt"] == "PROMPT:dummy/agent.md:repo=None"
 
 
+async def test_the_attempt_after_a_stopped_retry_continues_the_session_that_the_limit_stopped(
+    druks_db, tmp_path, monkeypatch, current_run
+):
+    """A stopped process left the retry after a usage limit running. The attempt after it
+    continues the session of the call that the limit stopped."""
+    sandbox = _patch_runtime(monkeypatch, tmp_path, {"ok": True})
+    _patch_ephemeral(monkeypatch, sandbox)
+    config = await get_config(
+        db_session(), agent_name=DUMMY_INSTRUCTION.id, account_id=current_run.account_id
+    )
+    for call_id, error in [
+        ("call-0", None),
+        ("call-1", HarnessUsageLimitError("limit")),
+        ("call-2", "running"),
+    ]:
+        await AgentCall.start(
+            _step_engine(),
+            call_id=call_id,
+            run_id="wf-9",
+            model=config.model,
+            agent=DUMMY_INSTRUCTION.id,
+            host_id="host-gone",
+            subscription_id=config.subscription.id,
+            api_key_id=None,
+        )
+        session = tmp_path / "run-wf-9" / call_id / ClaudeHarness.session_filename
+        session.parent.mkdir(parents=True)
+        session.write_text("")
+        if error != "running":
+            await AgentCall.finish(
+                _step_engine(),
+                call_id=call_id,
+                result=make_agent_result(None, agent=DUMMY_INSTRUCTION.id, error=error),
+            )
+
+    await DUMMY_INSTRUCTION._run(workflow_id="wf-9", last_failure="limit")
+
+    harness = sandbox.run_agent.await_args.args[0]
+    assert harness.continued_session == (
+        tmp_path / "run-wf-9" / "call-1" / ClaudeHarness.session_filename
+    )
+    assert sandbox.run_agent.await_args.kwargs["prompt"] == (
+        f"PROMPT:dummy/agent.md:repo=None\n\n{USAGE_LIMIT_RETRY_PROMPT}"
+    )
+
+
 async def test_provisioning_failure_records_no_call(druks_db, tmp_path, monkeypatch, current_run):
     """A failure before the agent starts, such as no VM capacity, records no agent call.
     The row exists only once the call has a host to run on."""
@@ -1320,6 +1367,41 @@ async def test_a_call_that_is_refused_again_after_its_wait_waits_again(
     slept = [awaited.args[0] for awaited in current_run.sleep.await_args_list]
     assert slept == [31 * 60 + 30.0, 45 * 60.0]
     assert sandbox.run_agent.await_count == 3
+
+
+async def test_the_retry_after_a_usage_limit_continues_the_session_of_the_refused_call(
+    druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps
+):
+    now = datetime(2026, 8, 1, 10, tzinfo=UTC)
+    sandbox, _clock = _patch_quota(
+        monkeypatch,
+        tmp_path,
+        current_run,
+        [HarnessUsageLimitError("limit"), None],
+        now=now,
+        scrapes=[_exhausted(now + timedelta(minutes=30))],
+    )
+    outcomes = sandbox.run_agent.side_effect
+
+    async def run_agent(*_args, artifact_dir, call_id, **_kwargs):
+        # The host downloads the session of a call however the call ends.
+        session = artifact_dir / call_id / ClaudeHarness.session_filename
+        session.parent.mkdir(parents=True)
+        session.write_text("")
+        return next(outcomes)
+
+    sandbox.run_agent.side_effect = run_agent
+
+    assert await DUMMY_INSTRUCTION() == DummyOutput(ok=True)
+
+    refused, retry = sandbox.run_agent.await_args_list
+    assert refused.args[0].continued_session is None
+    assert retry.args[0].continued_session == (
+        refused.kwargs["artifact_dir"] / refused.kwargs["call_id"] / ClaudeHarness.session_filename
+    )
+    assert retry.kwargs["prompt"] == (
+        f"PROMPT:dummy/agent.md:repo=None\n\n{USAGE_LIMIT_RETRY_PROMPT}"
+    )
 
 
 async def test_a_wait_reads_the_usage_each_hour_and_tells_its_time_once(

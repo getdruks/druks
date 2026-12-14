@@ -44,10 +44,21 @@ CLAUDE_DISALLOWED_TOOLS = (
     "ScheduleWakeup",
 )
 
-# Appended to the prompt of an agent call that Druks retries. The retry is a new session.
+# Appended to the prompt of an agent call that Druks retries. The retry continues the session
+# of the last call that succeeded, if there is one.
 # Without this, the agent reads the changes of its last attempt as the work of another run.
 RETRY_PROMPT = (
     "This is a retry. Your last attempt at this task failed: {failure}\n\n"
     "That attempt can have changed the workspace and other services. Those changes are your "
     "own work, not the work of another run. Continue from them."
+)
+
+# Appended in place of RETRY_PROMPT when the retry continues the session of a call that a
+# usage limit stopped. The wait released the box, so the session holds work that the new
+# workspace does not.
+USAGE_LIMIT_RETRY_PROMPT = (
+    "This is a retry. A usage or rate limit of the provider stopped your last attempt at "
+    "this task.\n\n"
+    "This session holds your work up to the limit. The workspace is new: a change that you "
+    "did not push is gone. Do the rest of the task, and do not repeat work that you pushed."
 )
