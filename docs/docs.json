@@ -95,6 +95,7 @@
               "services/cal-com",
               "services/calendly",
               "services/clickup",
+              "services/deepgram",
               "services/discord",
               "services/dropbox",
               "services/exa",
