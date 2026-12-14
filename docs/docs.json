@@ -90,6 +90,7 @@
               "services/apollo",
               "services/asana",
               "services/attio",
+              "services/aws",
               "services/brave-search",
               "services/brevo",
               "services/browserbase",

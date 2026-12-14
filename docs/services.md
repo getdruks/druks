@@ -13,6 +13,7 @@ Services**. A service is in an installation when an enabled app uses it or
 | Service | Slug | How it connects | Host |
 | --- | --- | --- | --- |
 | [Airtable](/services/airtable) | `airtable` | A personal access token | `api.airtable.com` |
+| [Amazon S3](/services/aws) | `amazon_s3` | An access key | |
 | [Apify](/services/apify) | `apify` | An API token | `api.apify.com` |
 | [Apollo](/services/apollo) | `apollo` | An API key | `api.apollo.io` |
 | [Asana](/services/asana) | `asana` | A personal access token | `app.asana.com` |
