@@ -99,6 +99,7 @@
               "services/discord",
               "services/dropbox",
               "services/exa",
+              "services/fal",
               "services/firecrawl",
               "services/google",
               "services/hubspot",

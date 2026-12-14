@@ -27,6 +27,7 @@ Services**. A service is in an installation when an enabled app uses it or
 | [Discord](/services/discord) | `discord` | A bot token | `discord.com` |
 | [Dropbox](/services/dropbox) | `dropbox` | People sign in | |
 | [Exa](/services/exa) | `exa` | An API key | `api.exa.ai` |
+| [fal](/services/fal) | `fal` | An API key | `queue.fal.run` |
 | [Firecrawl](/services/firecrawl) | `firecrawl` | An API key | `api.firecrawl.dev` |
 | [GitHub](/configuration#github) | `github` | A GitHub App, and people sign in | `github.com` |
 | [Gmail](/services/google) | `gmail` | People sign in | `gmail.googleapis.com` |
