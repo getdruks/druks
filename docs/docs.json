@@ -99,6 +99,7 @@
               "services/canva",
               "services/clickup",
               "services/cloudinary",
+              "services/dataforseo",
               "services/deepgram",
               "services/discord",
               "services/docusign",
