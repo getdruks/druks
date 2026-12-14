@@ -118,6 +118,7 @@
               "services/posthog",
               "services/postiz",
               "services/postmark",
+              "services/quickbooks",
               "services/replicate",
               "services/resend",
               "services/sentry",
