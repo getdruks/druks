@@ -1,4 +1,5 @@
 import json
+import logging
 import time
 from unittest.mock import AsyncMock
 
@@ -16,11 +17,12 @@ from druks.chat.channels.msteams.channel import MsteamsChannel
 from druks.chat.channels.msteams.constants import LINK_KEY
 from druks.chat.enums import ConversationSource, MessageRole
 from druks.chat.models import Conversation
+from druks.files.storage import get_file_storage
 from druks.redis import get_client
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.services.microsoft_teams import MicrosoftTeams
-from druks.services.microsoft_teams.webhooks import KEYS_KEY
+from druks.services.microsoft_teams.webhooks import FILE_DOWNLOAD_INFO, KEYS_KEY
 
 TENANT = "0f3c5b2a-1111-4222-8333-444455556666"
 CLIENT = "6731de76-14a6-49ae-97bc-6eba6914391e"
@@ -128,6 +130,19 @@ def channel_activity(text: str = "Read my runs", **activity) -> dict:
     )
 
 
+def shared_file(name: str = "plan.pdf") -> dict:
+    """A file that a person attached to a message in Teams."""
+    return {
+        "contentType": FILE_DOWNLOAD_INFO,
+        "name": name,
+        "content": {
+            "downloadUrl": f"https://contoso-my.sharepoint.com/download/{name}?tempauth=v1",
+            "uniqueId": "1150D938-8870-4044-9F2C-5BBDEBA70C8C",
+            "fileType": name.rpartition(".")[2],
+        },
+    }
+
+
 async def link_person(session, account, object_id=ANA_OBJECT_ID):
     await VaultSecret.connect(
         session,
@@ -189,9 +204,10 @@ async def test_a_linked_persons_message_reaches_their_own_conversation(
         {"from": {"id": f"28:{CLIENT}", "name": "Druks"}},
         {"type": "messageReaction"},
         {"text": ""},
+        {"text": "", "attachments": [{"contentType": "text/html", "content": "<p></p>"}]},
     ],
 )
-async def test_the_webhook_drops_what_is_not_a_persons_message_with_text(
+async def test_the_webhook_drops_what_is_not_a_persons_message_with_text_or_a_file(
     card, druks_db, druks_client, teams, delivery, activity
 ):
     ana = await Account.get_or_create(druks_db, "ana@example.com")
@@ -294,6 +310,93 @@ async def test_a_message_that_teams_sends_twice_reaches_the_agent_once(
     delivery.assert_awaited_once()
 
 
+@pytest.mark.usefixtures("tmp_data_dir")
+async def test_a_file_a_linked_person_sends_is_a_druks_file_on_their_message(
+    card, druks_db, druks_client, teams, delivery, microsoft
+):
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    await link_person(druks_db, ana)
+    microsoft.answers = [
+        httpx.Response(200, content=body) for body in (b"%PDF-1", b"%PDF-2", b"x,y")
+    ]
+
+    file_only = message_activity(attachments=[shared_file()])
+    del file_only["text"]
+    await druks_client.post(WEBHOOK, json=file_only, headers=sign())
+    await druks_client.post(
+        WEBHOOK,
+        json=message_activity(
+            id="1700000000002",
+            text="both of these",
+            attachments=[shared_file("a.pdf"), shared_file("b.csv")],
+        ),
+        headers=sign(),
+    )
+
+    [conversation] = await Conversation.list_for_account(druks_db, ana)
+    await druks_db.refresh(conversation, ["messages"])
+    assert [
+        (message.body, message.source_id, message.file.name, message.file.content_type)
+        for message in conversation.messages
+    ] == [
+        ("", f"{CHAT}:1700000000001", "plan.pdf", "application/pdf"),
+        ("both of these", f"{CHAT}:1700000000002", "a.pdf", "application/pdf"),
+        ("", f"{CHAT}:1700000000002;file=1", "b.csv", "text/csv"),
+    ]
+    assert get_file_storage().open(conversation.messages[2].file.id) == b"x,y"
+    assert [request.url.path for request in microsoft.requests] == [
+        "/download/plan.pdf",
+        "/download/a.pdf",
+        "/download/b.csv",
+    ]
+    assert delivery.await_count == 2
+
+
+async def test_a_file_that_teams_does_not_give_saves_nothing_and_the_bot_says_so(
+    card, druks_db, druks_client, teams, delivery, microsoft, caplog
+):
+    caplog.set_level(logging.WARNING)
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    await link_person(druks_db, ana)
+    microsoft.answers = [httpx.Response(401)]
+
+    await druks_client.post(
+        WEBHOOK,
+        json=message_activity(text="Read this", attachments=[shared_file()]),
+        headers=sign(),
+    )
+
+    assert not await Conversation.list_for_account(druks_db, ana)
+    assert read_posts(teams) == [
+        (
+            f"/emea/v3/conversations/{CHAT}/activities",
+            "I could not download plan.pdf from Teams. Send it again. "
+            "If it fails again, ask your Druks admin.",
+        )
+    ]
+    delivery.assert_not_awaited()
+    assert "Teams answered the download of plan.pdf with HTTP 401" in caplog.text
+    assert "tempauth" not in caplog.text
+
+
+async def test_the_bot_takes_no_file_from_a_team_channel(
+    card, druks_db, druks_client, teams, delivery, microsoft
+):
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    await link_person(druks_db, ana)
+
+    await druks_client.post(
+        WEBHOOK, json=channel_activity(attachments=[shared_file()]), headers=sign()
+    )
+
+    [conversation] = await Conversation.list_for_account(druks_db, ana)
+    await druks_db.refresh(conversation, ["messages"])
+    assert [(message.body, message.file) for message in conversation.messages] == [
+        ("Read my runs", None)
+    ]
+    assert not microsoft.requests
+
+
 async def test_an_unlinked_person_gets_a_link_that_answers_their_message_once_they_connect(
     card, druks_db, druks_client, teams, delivery
 ):
@@ -392,14 +495,17 @@ async def test_delivery_reacts_with_eyes_to_the_persons_message(card, druks_db, 
     ana = await Account.get_or_create(druks_db, "ana@example.com")
     conversation = await create_conversation(druks_db, card, ana)
     await conversation.create_message(druks_db, "Hi", source_id=f"{CHAT}:1700000000001")
+    # The second file of the same Teams message.
+    await conversation.create_message(druks_db, "", source_id=f"{CHAT}:1700000000001;file=1")
 
     await service.acknowledge_pending(druks_db, conversation)
 
-    [request] = teams
-    assert (request.method, request.url.path) == (
-        "PUT",
-        f"/teams/v3/conversations/{CHAT}/activities/1700000000001/reactions/1f440_eyes",
-    )
+    assert [(request.method, request.url.path) for request in teams] == [
+        (
+            "PUT",
+            f"/teams/v3/conversations/{CHAT}/activities/1700000000001/reactions/1f440_eyes",
+        )
+    ] * 2
 
 
 async def create_agent(session, owner, name, *, is_private=False):

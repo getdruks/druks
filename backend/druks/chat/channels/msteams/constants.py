@@ -12,6 +12,10 @@ UNLINKED_REPLY = (
     "{name}, your Microsoft account is not connected to Druks yet. "
     "Connect it with the link in our personal chat."
 )
+FILE_NOT_DOWNLOADED = (
+    "I could not download {name} from Teams. Send it again. "
+    "If it fails again, ask your Druks admin."
+)
 WELCOME_TEMPLATE = "chat/channels/msteams/welcome.md"
 # A Teams message holds about 100 KB. A character takes 4 bytes at most.
 MESSAGE_TEXT_LIMIT = 20_000

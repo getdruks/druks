@@ -1466,8 +1466,14 @@ You have one conversation with the Bot in your personal chat. The bot reacts
 to your message with 👀 when the agent has it. The agent writes Markdown, and
 Teams shows its tables and its code blocks. Druks posts each reply in the
 chat, in pieces of at most 20,000 characters. Druks drops a repeated message
-by its Teams ID. Druks ignores a message with no text, an edit, a delete, a
-reaction, and a message from another tenant.
+by its Teams ID. Druks ignores a message with no text and no file, an edit, a
+delete, a reaction, and a message from another tenant.
+
+You can send files to the bot, with or without text. The agent gets each file
+of the message. This works until 1 March 2027: see
+[Set up the Microsoft Teams bot](services/microsoft.md#set-up-the-microsoft-teams-bot).
+When Teams does not give Druks a file, the bot says so, saves nothing of the
+message, and you send the message again.
 
 ### Team channels
 
@@ -1487,8 +1493,8 @@ Microsoft Graph.
 
 ### Not in Microsoft Teams yet
 
-The bot does not answer in a group chat. It reads no file that you send, in a
-personal chat or in a team channel. No agent belongs to a Teams channel. It shows no buttons and sends no notifications. A
+The bot does not answer in a group chat. It reads no file of a team channel,
+and no picture that you paste in a message. No agent belongs to a Teams channel. It shows no buttons and sends no notifications. A
 [block](#blocks) or a [question](#questions) of the agent reaches you as text,
 and you answer a question in a message.
 

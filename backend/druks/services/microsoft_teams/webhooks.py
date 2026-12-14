@@ -22,6 +22,8 @@ KEYS_KEY = "msteams:keys"
 KEYS_TTL_SECONDS = 60 * 60
 # The name of Teams among the channels of an Azure Bot.
 TEAMS = "msteams"
+# The kind of an attachment that is a file that a person uploaded.
+FILE_DOWNLOAD_INFO = "application/vnd.microsoft.teams.file.download.info"
 
 
 async def get_endorsements(key_id: str) -> list[str]:
@@ -37,6 +39,19 @@ async def get_endorsements(key_id: str) -> list[str]:
         endorsements = {key["kid"]: key.get("endorsements", []) for key in response.json()["keys"]}
         await get_client().set(KEYS_KEY, json.dumps(endorsements), ex=KEYS_TTL_SECONDS)
     return endorsements.get(key_id, [])
+
+
+def list_files(activity: dict) -> list[dict]:
+    """The files that a person attached to the message ``activity``. Druks takes files from
+    a personal chat only, the one place where Microsoft gives a bot files. Other
+    attachments, such as the HTML of the text or a pasted picture, are not files."""
+    if activity["conversation"]["conversationType"] != "personal":
+        return []
+    return [
+        attachment
+        for attachment in activity.get("attachments", [])
+        if attachment["contentType"] == FILE_DOWNLOAD_INFO
+    ]
 
 
 class MsteamsMessage(WebhookEvent):
@@ -106,17 +121,17 @@ class MsteamsMessages(Webhook):
 
     async def on_message(self) -> Response:
         """Publish a message with text that a person of the card's tenant wrote in a
-        personal chat or a team channel. A person has a Microsoft user ID. The bot itself,
-        another bot and a connector have none, so their messages are not facts for anyone.
-        Nor is a message of a group chat, of another tenant, or of another channel of the
-        Azure Bot."""
+        personal chat or a team channel, and one with a file in a personal chat. A person
+        has a Microsoft user ID. The bot itself, another bot and a connector have none, so
+        their messages are not facts for anyone. Nor is a message of a group chat, of
+        another tenant, or of another channel of the Azure Bot."""
         activity = self.data
         card = await MicrosoftTeams.get()
         is_fact = (
             self.is_from_tenant(card)
             and activity["conversation"].get("conversationType") in ("personal", "channel")
             and activity["from"].get("aadObjectId")
-            and activity.get("text")
+            and (activity.get("text") or list_files(activity))
         )
         if is_fact:
             self.keep_service_url(card)

@@ -144,6 +144,7 @@ async def test_an_admin_downloads_the_teams_app_of_the_card(druks_client):
     manifest = json.loads(package.read("manifest.json"))
     assert manifest["id"] == CLIENT
     assert manifest["bots"][0]["botId"] == CLIENT
+    assert manifest["bots"][0]["supportsFiles"] is True
     assert manifest["webApplicationInfo"] == {"id": CLIENT}
     assert manifest["developer"]["websiteUrl"] == "https://druks.example"
 
@@ -245,3 +246,34 @@ async def test_a_failure_on_entras_side_does_not_ask_for_a_new_secret(druks_db, 
 
     with pytest.raises(httpx.HTTPStatusError):
         await MicrosoftTeams.get_bot_token()
+
+
+async def test_the_bot_follows_the_file_address_to_where_teams_keeps_the_file(microsoft):
+    stored = "https://contoso-my.sharepoint.com/personal/ana/plan.pdf"
+    microsoft.answers = [
+        httpx.Response(302, headers={"location": stored}),
+        httpx.Response(200, content=b"%PDF"),
+    ]
+
+    content = await MicrosoftTeams.download_file(
+        {"name": "plan.pdf", "content": {"downloadUrl": "https://teams.example/plan?tempauth=v1"}}
+    )
+
+    assert content == b"%PDF"
+    assert str(microsoft.requests[1].url) == stored
+
+
+async def test_a_file_that_teams_does_not_answer_for_names_the_file_and_not_its_address(
+    monkeypatch,
+):
+    async def fail(self, request):
+        raise httpx.ConnectError("Name or service not known")
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", fail)
+
+    with pytest.raises(MicrosoftError) as raised:
+        await MicrosoftTeams.download_file(
+            {"name": "plan.pdf", "content": {"downloadUrl": "https://teams.example/p?tempauth=v1"}}
+        )
+
+    assert str(raised.value) == "Druks could not reach Teams to download plan.pdf: ConnectError"

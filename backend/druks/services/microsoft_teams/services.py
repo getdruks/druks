@@ -6,12 +6,14 @@ from datetime import datetime, timedelta
 from io import BytesIO
 from pathlib import Path
 
+import httpx
 from microsoft_teams.api import ApiClient
 from microsoft_teams.common import ClientOptions
 
 from druks.models import Base
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
+from druks.services.client import ServiceClient
 from druks.services.microsoft import MicrosoftError, MicrosoftOauth
 from druks.services.microsoft.services import GRAPH_SCOPE_PREFIX
 
@@ -129,6 +131,25 @@ class MicrosoftTeams(MicrosoftOauth):
         )
 
     @classmethod
+    async def download_file(cls, file: dict) -> bytes:
+        """The bytes of ``file``, a file that a person attached to a message to the bot. The
+        address of the file grants the download, so no error names it."""
+        # Until 1 March 2027 the address holds a tempauth grant and takes no token. From that
+        # day Microsoft takes only a token that a certificate made, and the card has none.
+        try:
+            async with httpx.AsyncClient(timeout=ServiceClient.timeout) as http:
+                response = await http.get(file["content"]["downloadUrl"], follow_redirects=True)
+        except httpx.HTTPError as error:
+            raise MicrosoftError(
+                f"Druks could not reach Teams to download {file['name']}: {type(error).__name__}"
+            ) from error
+        if not response.is_success:
+            raise MicrosoftError(
+                f"Teams answered the download of {file['name']} with HTTP {response.status_code}"
+            )
+        return response.content
+
+    @classmethod
     async def read_package(cls, endpoint: str) -> bytes:
         """The Teams app package of the Druks bot, as a zip: its manifest and its two icons.
         The bot is the app registration of the card. ``endpoint``, the address of the
@@ -151,7 +172,8 @@ class MicrosoftTeams(MicrosoftOauth):
             },
             "icons": {"color": "color.png", "outline": "outline.png"},
             "accentColor": "#4DD4F4",
-            "bots": [{"botId": client_id, "scopes": ["personal", "team"]}],
+            # Without supportsFiles, Teams shows no way to attach a file in the personal chat.
+            "bots": [{"botId": client_id, "scopes": ["personal", "team"], "supportsFiles": True}],
             "webApplicationInfo": {"id": client_id},
             # Teams asks a team owner for this permission when the owner adds the bot. It
             # lets the bot read the messages of the team's channels.

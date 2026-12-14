@@ -1,5 +1,7 @@
 import html
 import json
+import logging
+import mimetypes
 import re
 import secrets
 
@@ -16,15 +18,20 @@ from druks.chat.enums import ConversationSource
 from druks.chat.exceptions import ChannelHasNoThreadsError
 from druks.chat.models import Conversation, Message
 from druks.chat.service import deliver
+from druks.files.datastructures import File
 from druks.prompts import render_prompt
 from druks.redis import get_client
 from druks.registry import iter_apps
 from druks.secrets.models import VaultSecret
+from druks.services.microsoft import MicrosoftError
 from druks.services.microsoft_teams import MicrosoftTeams
 from druks.services.microsoft_teams.client import MicrosoftTeamsClient
+from druks.services.microsoft_teams.webhooks import list_files
 from druks.settings import get_settings
 
 from . import constants
+
+logger = logging.getLogger(__name__)
 
 
 def get_thread_id(activity: dict) -> str:
@@ -115,10 +122,35 @@ class MsteamsChannel(Channel):
         activity: dict,
         *,
         agent_id: str | None,
-    ) -> Conversation:
+    ) -> Conversation | None:
         """Save the message in the account's conversation with the agent, or with the Bot,
-        for its place, and start its turn. A tag with nothing else gives the agent nothing
-        to read."""
+        for its place, and start its turn. Each file that the message carries is a Druks
+        file: the first on the message, each further one on a message of its own. A file
+        that Teams does not give saves nothing, and the bot tells the person. A tag with
+        nothing else gives the agent nothing to read."""
+        shares = list_files(activity)
+        # Every download first: a failed one then leaves no file on disk.
+        contents = []
+        for shared in shares:
+            try:
+                contents.append(await MicrosoftTeams.download_file(shared))
+            except MicrosoftError as error:
+                logger.warning("Chat could not save Teams message %s: %s", activity["id"], error)
+                await cls.post(
+                    activity["conversation"]["id"],
+                    constants.FILE_NOT_DOWNLOADED.format(name=shared["name"]),
+                )
+                return
+        files = [
+            await File.create(
+                name=shared["name"],
+                content_type=mimetypes.guess_type(shared["name"])[0] or "application/octet-stream",
+                content=content,
+                app="chat",
+                uploaded_by=account.id,
+            )
+            for shared, content in zip(shares, contents, strict=True)
+        ]
         person = activity["from"]
         conversation = await Conversation.get_or_create_for_user(
             session,
@@ -131,14 +163,23 @@ class MsteamsChannel(Channel):
             thread_id=get_thread_id(activity),
             agent_id=agent_id,
         )
-        # Else the agent takes the bot's own tag for the person that it answers.
-        text = activity["text"].replace(get_tag(activity), "").strip()
-        if text:
-            await conversation.create_message(
-                session, text, source_id=f"{activity['conversation']['id']}:{activity['id']}"
-            )
-            await session.commit()
-            await DBOS.start_workflow_async(deliver, conversation.id)
+        # Else the agent takes the bot's own tag for the person that it answers. A message
+        # with only a file may come with no text.
+        text = activity.get("text", "").replace(get_tag(activity), "").strip()
+        source_id = f"{activity['conversation']['id']}:{activity['id']}"
+        if files:
+            await conversation.create_message(session, text, source_id=source_id, file=files[0])
+            # A Teams chat ID holds ":", so acknowledge reads the Teams message before ";".
+            for place, file in enumerate(files[1:], start=1):
+                await conversation.create_message(
+                    session, body="", source_id=f"{source_id};file={place}", file=file
+                )
+        elif text:
+            await conversation.create_message(session, text, source_id=source_id)
+        else:
+            return conversation
+        await session.commit()
+        await DBOS.start_workflow_async(deliver, conversation.id)
         return conversation
 
     @classmethod
@@ -240,8 +281,9 @@ class MsteamsChannel(Channel):
     async def acknowledge(
         cls, session: AsyncSession, conversation: Conversation, message: Message
     ) -> None:
-        """React to the person's message."""
-        chat_id, _, activity_id = message.source_id.rpartition(":")
+        """React to the person's message. Each file of one Teams message is a message of its
+        own, and each reacts to that Teams message."""
+        chat_id, _, activity_id = message.source_id.partition(";file=")[0].rpartition(":")
         client = await MicrosoftTeams.get_bot_client()
         await client.conversations.add_reaction(chat_id, activity_id, cls.reaction_ack)
 

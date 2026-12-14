@@ -97,6 +97,12 @@ read the messages of the channels of a team. A team owner accepts it when the
 owner adds the bot to the team. An admin policy of the tenant can block it. A
 private channel and a shared channel need the bot added to that channel too.
 
+The app lets a person send files to the bot in a personal chat. From 1 March
+2027, Microsoft refuses the download of a file to a bot that signs in with a
+client secret. Druks does not support a certificate yet, so the bot gets no
+files from that day. See
+[Send and receive files](https://learn.microsoft.com/en-us/microsoftteams/platform/bots/how-to/bots-filesv4).
+
 A person who never installed the app cannot get a message from the bot. To
 install it for each person, a Teams admin adds it to a setup policy, under
 **Teams apps → Setup policies**.
@@ -191,8 +197,17 @@ An expired secret is refused too.
 - **The bot sent a link and no answer.** Your Microsoft account is not
   connected to Druks: see
   [Link your account](/chat#link-your-microsoft-account).
-- **The message does not tag the bot.** The bot answers a message with text in
-  a personal chat, and a message in a team channel that tags it.
+- **The message does not tag the bot.** The bot answers a message with text or
+  a file in a personal chat, and a message in a team channel that tags it.
+- **The bot could not download a file.** The bot says:
+
+  > I could not download *name* from Teams. Send it again. If it fails again,
+  > ask your Druks admin.
+
+  The address of a file works for a short time. Send the file again. From
+  1 March 2027 Microsoft refuses each download, and the log of Druks says that
+  Teams answered the download with HTTP 401. See
+  [Set up the Microsoft Teams bot](#set-up-the-microsoft-teams-bot).
 - **The agent cannot read the thread.** Graph refuses to read the channel when
   the team owner did not accept the read permission of the bot, or when a
   private or a shared channel does not have the bot. Add the bot to the team
