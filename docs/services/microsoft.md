@@ -101,6 +101,9 @@ A person who never installed the app cannot get a message from the bot. To
 install it for each person, a Teams admin adds it to a setup policy, under
 **Teams apps → Setup policies**.
 
+People then write to the bot in a personal chat: see
+[Microsoft Teams](/chat#microsoft-teams) in the Chat guide.
+
 ## What each sign-in permits
 
 | Service | Host | Name in `access` | Graph permission | What it permits |
@@ -163,6 +166,33 @@ When Entra refuses the three values, the card stores nothing and says:
 > registration. Paste the Value of the client secret, not its Secret ID.
 
 An expired secret is refused too.
+
+## When the bot does not answer in Teams
+
+- **The message does not reach Druks.** The messaging endpoint of the Azure Bot
+  must be `https://<webhook-host>/_external/msteams/messages/`, and Teams must
+  reach that address from the internet.
+- **Druks refuses the message.** Druks answers 401 when Microsoft did not sign
+  the request for the app registration of the card:
+
+  > Microsoft did not sign this request for the app registration of the
+  > Microsoft Teams card. Make sure that the Azure Bot uses the client ID of
+  > the card.
+
+  The Azure Bot shows the refused requests in the health status of its
+  Microsoft Teams channel. Create the Azure Bot on the app registration of the
+  card, as step 2 of
+  [Set up the Microsoft Teams bot](#set-up-the-microsoft-teams-bot) says.
+- **The client secret expired.** Druks cannot post, and its log says:
+
+  > Microsoft Entra gave the bot no token: invalid_client. Add a new client
+  > secret to the app registration, and paste it on the Microsoft Teams card.
+
+- **The bot sent a link and no answer.** Your Microsoft account is not
+  connected to Druks: see
+  [Link your account](/chat#link-your-microsoft-account).
+- **The message is not in a personal chat, or it has no text.** The bot answers
+  only a message with text in a personal chat.
 
 ## When Graph refuses a request
 
