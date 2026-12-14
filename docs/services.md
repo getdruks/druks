@@ -40,7 +40,7 @@ Services**. A service is in an installation when an enabled app uses it or
 | [Linear](/configuration#ticketing-integrations) | `linear` | An API key or an OAuth app | |
 | [Mailchimp](/services/mailchimp) | `mailchimp` | An API key | `api.mailchimp.com` |
 | [Microsoft Excel](/services/microsoft) | `microsoft_excel` | People sign in | `graph.microsoft.com` |
-| [Microsoft Teams](/services/microsoft) | `microsoft_teams` | People sign in | `graph.microsoft.com` |
+| [Microsoft Teams](/services/microsoft#set-up-the-microsoft-teams-bot) | `microsoft_teams` | People sign in, and the Druks bot | `graph.microsoft.com` |
 | [Neon](/services/neon) | `neon` | An API key | `console.neon.tech` |
 | [Notion](/services/notion) | `notion` | An API token | `api.notion.com` |
 | [OneDrive](/services/microsoft) | `onedrive` | People sign in | `graph.microsoft.com` |

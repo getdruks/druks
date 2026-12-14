@@ -994,6 +994,11 @@ function ServiceDetail({
                 </a>
               )}
               {service.slug === 'slack' && !service.managed && createSlackApp}
+              {service.slug === 'microsoft_teams' && (
+                <a className="druks-button" href="/api/core/services/microsoft_teams/package">
+                  Download Teams app
+                </a>
+              )}
               <button className="druks-button" onClick={() => setFormOpen(true)} disabled={busy || service.managed}>
                 Replace connection
               </button>

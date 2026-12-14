@@ -122,6 +122,7 @@ ADMIN_API_ROUTES = {
     ("POST", "/api/chat/onboarding/model/keys"),
     ("PUT", "/api/chat/onboarding/tools/{message_id}/settings"),
     ("GET", "/api/core/services/{slug}/manifest/callback"),
+    ("GET", "/api/core/services/microsoft_teams/package"),
     ("DELETE", "/api/mcp-servers/{name}"),
     ("DELETE", "/api/mcp-servers/{name}/grant"),
     ("DELETE", "/api/mcp-servers/{name}/headers"),
