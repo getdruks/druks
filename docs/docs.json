@@ -103,6 +103,7 @@
               "services/exa",
               "services/fal",
               "services/firecrawl",
+              "services/gitlab",
               "services/google",
               "services/hubspot",
               "services/hunter",

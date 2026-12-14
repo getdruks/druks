@@ -1819,12 +1819,13 @@ async def test_connect_names_the_services_when_a_slug_names_none(
     onboarding, _ = onboarding_turn
 
     response = await put_services(
-        tmp_path, [GITHUB_SERVICE, {**JIRA_SERVICE, "slug": "gitlab"}], onboarding.id
+        tmp_path, [GITHUB_SERVICE, {**JIRA_SERVICE, "slug": "bitbucket"}], onboarding.id
     )
 
     assert (response.status_code, response.json()["detail"]) == (
         422,
-        "These slugs name no service: gitlab. Name each service by its slug in your instruction.",
+        "These slugs name no service: bitbucket. Name each service by its slug in your "
+        "instruction.",
     )
 
 
@@ -3215,11 +3216,11 @@ async def test_the_tools_card_lists_the_required_services_first_with_their_doors
             await Conversation.create_onboarding(
                 druks_db, account_id=(await Account.get_or_create(druks_db, username)).id
             ),
-            # No service of the installation has the slug gitlab, so the card leaves it out.
+            # No service of the installation has the slug bitbucket, so the card leaves it out.
             [
                 JIRA_SERVICE,
                 GITHUB_SERVICE,
-                {**GITHUB_SERVICE, "slug": "gitlab"},
+                {**GITHUB_SERVICE, "slug": "bitbucket"},
                 LINEAR_SERVICE,
                 SLACK_SERVICE,
             ],
