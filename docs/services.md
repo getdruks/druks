@@ -57,6 +57,7 @@ Services**. A service is in an installation when an enabled app uses it or
 | [People Data Labs](/services/people-data-labs) | `people_data_labs` | An API key | `api.peopledatalabs.com` |
 | [Pipedrive](/services/pipedrive) | `pipedrive` | An API token | `<company domain>.pipedrive.com` |
 | [PostHog](/services/posthog) | `posthog` | A personal API key | `<API host>` |
+| [Postiz](/services/postiz) | `postiz` | An API key | The host of the API URL |
 | [Postmark](/services/postmark) | `postmark` | A server API token | `api.postmarkapp.com` |
 | [Replicate](/services/replicate) | `replicate` | An API token | `api.replicate.com` |
 | [Resend](/services/resend) | `resend` | An API key | `api.resend.com` |
