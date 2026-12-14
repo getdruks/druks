@@ -124,6 +124,21 @@ Found a security problem? Follow the [security policy](SECURITY.md). Do not open
 | Understand restarts and approvals | [Concepts](https://docs.druks.ai/concepts) |
 | Fix a problem | [Troubleshooting](https://docs.druks.ai/troubleshooting) |
 
+Your coding agent can read these docs too. [`llms.txt`](https://docs.druks.ai/llms.txt) lists the pages. [`llms-full.txt`](https://docs.druks.ai/llms-full.txt) holds all of them in one file. The docs also have an MCP server that searches them. It needs no sign-in. Add it to Claude Code:
+
+```bash
+claude mcp add --transport http druks-docs https://docs.druks.ai/mcp
+```
+
+For Codex, add this to `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.druks-docs]
+url = "https://docs.druks.ai/mcp"
+```
+
+This server is not the `/mcp` endpoint of your own Druks. To let an agent work in your Druks, see [Connect your agent](https://docs.druks.ai/connect-your-agent).
+
 ## Status
 
 Druks is **pre-1.0**. Breaking changes can happen. `main` and `latest` are edge builds, not stable releases. Run the installer again to upgrade. For a fixed version, see [installing an immutable version](https://docs.druks.ai/releasing#install-an-immutable-version).
