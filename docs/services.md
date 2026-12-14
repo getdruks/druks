@@ -61,6 +61,7 @@ Services**. A service is in an installation when an enabled app uses it or
 | [Postmark](/services/postmark) | `postmark` | A server API token | `api.postmarkapp.com` |
 | [Replicate](/services/replicate) | `replicate` | An API token | `api.replicate.com` |
 | [Resend](/services/resend) | `resend` | An API key | `api.resend.com` |
+| [Salesforce](/services/salesforce) | `salesforce` | People sign in | `<My Domain>.my.salesforce.com` |
 | [Sentry](/services/sentry) | `sentry` | An API token | `sentry.io` |
 | [SharePoint](/services/microsoft) | `sharepoint` | People sign in | `graph.microsoft.com` |
 | [Slack](/configuration#slack) | `slack` | A Slack app, and people sign in | `slack.com` |
