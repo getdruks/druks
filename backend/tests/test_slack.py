@@ -1692,7 +1692,7 @@ async def test_at_the_top_of_a_room_the_agent_learns_that_everyone_reads_its_rep
     _, thread_prompt, _ = await service.get_agent(druks_db, thread)
 
     assert "This conversation is the top of a room." in room_prompt
-    assert "This is a thread in a room." not in room_prompt
+    assert "This is a thread in a channel." not in room_prompt
     assert "This conversation is the top of a room." not in thread_prompt
 
 

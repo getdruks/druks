@@ -1427,7 +1427,8 @@ ids it recorded. In a direct message the tool answers that there is no thread.
 ## Microsoft Teams
 
 Microsoft Teams is a source for Chat. You write to the Druks bot in a personal
-chat. The Bot answers there, under your account and with your whole toolkit.
+chat, or tag it in a thread of a team channel. The Bot answers there, under your
+account and with your whole toolkit.
 One bot serves the installation, in one Microsoft tenant. An admin sets it up
 first: see
 [Set up the Microsoft Teams bot](services/microsoft.md#set-up-the-microsoft-teams-bot).
@@ -1443,8 +1444,10 @@ apps can use that sign-in. **Disconnect** revokes it. A sign-in on another
 Microsoft card, such as Outlook Mail, does not link you.
 
 When you write to the bot before you connect, the bot answers with a link in
-the same chat. Open it, sign in to Druks, and connect Microsoft Teams. Druks
-then answers the message you wrote. The link works for 10 minutes. A forwarded
+your personal chat with it. Open the link, sign in to Druks, and connect
+Microsoft Teams. Druks then answers the message you wrote. When you tag the bot
+in a team channel, it also says in the thread that your account is not
+connected. The link works for 10 minutes. A forwarded
 link is harmless. Microsoft's sign-in links whoever opens it. The held message
 waits for the person who wrote it.
 
@@ -1466,10 +1469,26 @@ chat, in pieces of at most 20,000 characters. Druks drops a repeated message
 by its Teams ID. Druks ignores a message with no text, an edit, a delete, a
 reaction, and a message from another tenant.
 
+### Team channels
+
+A team owner adds the bot to a team. The owner accepts its read permission, and
+the bot posts its welcome in the team's General channel. Tag the bot in a
+message of a channel. The Bot answers in that message's thread. A tag inside a
+thread answers in that thread.
+
+The rules are those of [Rooms](#rooms) in Slack: each person who tags the bot
+gets their own conversation for the thread, a name right after the tag picks an
+agent, the thread then belongs to that agent, and you can ask the agent to
+answer your replies in the thread without a tag. One rule differs: no agent
+belongs to a Teams channel, so a tag in a thread with no agent reaches the Bot.
+
+Before it answers, the agent reads the newest 200 messages of the thread from
+Microsoft Graph.
+
 ### Not in Microsoft Teams yet
 
-The bot does not answer in a team channel or in a group chat. It reads no file
-that you send. It shows no buttons and sends no notifications. A
+The bot does not answer in a group chat. It reads no file that you send, in a
+personal chat or in a team channel. No agent belongs to a Teams channel. It shows no buttons and sends no notifications. A
 [block](#blocks) or a [question](#questions) of the agent reaches you as text,
 and you answer a question in a message.
 

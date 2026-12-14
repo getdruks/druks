@@ -1,4 +1,6 @@
+import html
 import json
+import re
 import secrets
 
 from dbos import DBOS
@@ -7,8 +9,11 @@ from microsoft_teams.api import CreateConversationParams, MessageActivityInput
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.accounts.models import Account
+from druks.agents.constants import PRIVATE_AGENT_MESSAGE
+from druks.agents.models import Agent
 from druks.chat.channels.base import Channel
 from druks.chat.enums import ConversationSource
+from druks.chat.exceptions import ChannelHasNoThreadsError
 from druks.chat.models import Conversation, Message
 from druks.chat.service import deliver
 from druks.prompts import render_prompt
@@ -16,16 +21,36 @@ from druks.redis import get_client
 from druks.registry import iter_apps
 from druks.secrets.models import VaultSecret
 from druks.services.microsoft_teams import MicrosoftTeams
+from druks.services.microsoft_teams.client import MicrosoftTeamsClient
 from druks.settings import get_settings
 
 from . import constants
 
 
+def get_thread_id(activity: dict) -> str:
+    """Where a message lives, as the team and the thread's conversation in one key. Teams
+    names a thread by a conversation, and a reply posts to it. A personal chat has none."""
+    if activity["conversation"]["conversationType"] == "personal":
+        return ""
+    return f"{activity['channelData']['team']['id']}/{activity['conversation']['id']}"
+
+
+def get_tag(activity: dict) -> str:
+    """The text of the bot's tag in the message, such as ``<at>Druks</at>``. Empty when the
+    message does not tag the bot."""
+    for entity in activity.get("entities", []):
+        if entity["type"] == "mention" and entity["mentioned"]["id"] == activity["recipient"]["id"]:
+            return entity["text"]
+    return ""
+
+
 class MsteamsChannel(Channel):
-    """The Druks bot in Microsoft Teams. A person writes to it in a personal chat."""
+    """The Druks bot in Microsoft Teams. A person writes to it in a personal chat, or tags it
+    in a thread of a team channel."""
 
     name = ConversationSource.MSTEAMS
     service = MicrosoftTeams
+    has_readable_threads = True
     reaction_ack = "1f440_eyes"
 
     @classmethod
@@ -44,13 +69,56 @@ class MsteamsChannel(Channel):
     async def route_message(
         cls, session: AsyncSession, row: VaultSecret, activity: dict
     ) -> Conversation | None:
-        """Save a personal chat message in the linked account's conversation with the Bot,
-        start its turn, and return the conversation. The message of a person who is not
-        linked waits under a private link until they connect their Microsoft account."""
+        """Route a message for the bot, and return the conversation that takes it. A
+        personal chat message or a tag reaches the linked account's own conversation, or
+        waits under a private link until the person connects their Microsoft account. A
+        tag followed by an agent's name reaches the person's conversation with that agent.
+        A tag that names none reaches the agent that owns the thread, or else the Bot. So
+        does a reply with no tag, from a person who turned the tag off for the thread.
+        Everything else is not for the bot."""
+        thread_id = get_thread_id(activity)
+        tag = get_tag(activity)
+        is_addressed = not thread_id or bool(tag)
+        person = activity["from"]
+        if not is_addressed and await Conversation.is_tag_required_for_user(
+            session, row, user_id=person["id"], thread_id=thread_id
+        ):
+            # Most of a team channel's traffic: a message that names nobody.
+            return
         account = await cls.lookup_account(session, row, activity)
         if not account:
-            await cls.send_link(activity)
+            if is_addressed:
+                await cls.send_link(activity)
             return
+        agent = None
+        if tag:
+            # "@Druks, Security engineer" and "@Druks: Security engineer" name it too.
+            agent = await Agent.lookup(session, activity["text"].partition(tag)[2].lstrip(",: \n"))
+        if not agent and thread_id:
+            agent = await Conversation.get_thread_owner(session, row, thread_id=thread_id)
+        if agent and not account.can_talk_to(agent):
+            # A reply with no tag gets no refusal, because it can be for a person in the
+            # thread.
+            if is_addressed:
+                await cls.post(activity["conversation"]["id"], PRIVATE_AGENT_MESSAGE)
+            return
+        return await cls.save_message(
+            session, row, account, activity, agent_id=agent.id if agent else None
+        )
+
+    @classmethod
+    async def save_message(
+        cls,
+        session: AsyncSession,
+        row: VaultSecret,
+        account: Account,
+        activity: dict,
+        *,
+        agent_id: str | None,
+    ) -> Conversation:
+        """Save the message in the account's conversation with the agent, or with the Bot,
+        for its place, and start its turn. A tag with nothing else gives the agent nothing
+        to read."""
         person = activity["from"]
         conversation = await Conversation.get_or_create_for_user(
             session,
@@ -60,16 +128,31 @@ class MsteamsChannel(Channel):
             user_id=person["id"],
             user_name=person.get("name", ""),
             user_phone="",
-            thread_id="",
+            thread_id=get_thread_id(activity),
+            agent_id=agent_id,
         )
-        await conversation.create_message(
-            session,
-            activity["text"],
-            source_id=f"{activity['conversation']['id']}:{activity['id']}",
-        )
-        await session.commit()
-        await DBOS.start_workflow_async(deliver, conversation.id)
+        # Else the agent takes the bot's own tag for the person that it answers.
+        text = activity["text"].replace(get_tag(activity), "").strip()
+        if text:
+            await conversation.create_message(
+                session, text, source_id=f"{activity['conversation']['id']}:{activity['id']}"
+            )
+            await session.commit()
+            await DBOS.start_workflow_async(deliver, conversation.id)
         return conversation
+
+    @classmethod
+    async def get_prompt_context(cls, session: AsyncSession, conversation: Conversation) -> dict:
+        """Whether the person must tag the bot in the conversation's thread. The agent's
+        prompt reads it."""
+        return {
+            "is_tag_required": await Conversation.is_tag_required_for_user(
+                session,
+                conversation.connection,
+                user_id=conversation.user_id,
+                thread_id=conversation.thread_id,
+            ),
+        }
 
     @classmethod
     async def post(cls, chat_id: str, text: str) -> str:
@@ -81,9 +164,22 @@ class MsteamsChannel(Channel):
         return f"{chat_id}:{posted.id}"
 
     @classmethod
+    async def get_personal_chat(cls, user_id: str) -> str:
+        """The ID of the personal chat of the bot with the Teams user ``user_id``. Teams gives
+        the chat that the bot and the person already have."""
+        card = await MicrosoftTeams.get()
+        client = await MicrosoftTeams.get_bot_client()
+        chat = await client.conversations.create(
+            CreateConversationParams(
+                members=[TeamsAccount(id=user_id)], tenant_id=card.identity["tenant_id"]
+            )
+        )
+        return chat.id
+
+    @classmethod
     async def get_welcome(cls) -> str:
-        """What the bot says when it meets a person, for this installation's apps and
-        address."""
+        """What the bot says when it meets a team or a person, for this installation's apps
+        and address."""
         return await render_prompt(
             constants.WELCOME_TEMPLATE,
             apps=[app for app in iter_apps() if app.description and not app.builtin],
@@ -93,16 +189,21 @@ class MsteamsChannel(Channel):
     @classmethod
     async def send_link(cls, activity: dict) -> None:
         """Hold the message under a private link, and send the person the link in their
-        personal chat, after the welcome if they have not had it."""
+        personal chat, after the welcome if they have not had it. In a team channel, also
+        tell them in the thread where the link is."""
         token = secrets.token_urlsafe(32)
         await get_client().set(
             name=constants.LINK_KEY.format(token=token),
             value=json.dumps(activity),
             ex=constants.LINK_TTL_SECONDS,
         )
+        person = activity["from"]
+        thread_id = get_thread_id(activity)
         chat_id = activity["conversation"]["id"]
+        if thread_id:
+            chat_id = await cls.get_personal_chat(person["id"])
         is_first_contact = await get_client().set(
-            name=constants.WELCOME_KEY.format(user=activity["from"]["id"]),
+            name=constants.WELCOME_KEY.format(user=person["id"]),
             value="1",
             nx=True,
             ex=constants.WELCOME_TTL_SECONDS,
@@ -114,24 +215,22 @@ class MsteamsChannel(Channel):
             chat_id,
             constants.LINK_MESSAGE.format(url=f"{endpoint}/api/chat/services/msteams/link/{token}"),
         )
+        if thread_id:
+            await cls.post(
+                activity["conversation"]["id"],
+                constants.UNLINKED_REPLY.format(name=person["name"]),
+            )
 
     @classmethod
     async def send_reply(
         cls, session: AsyncSession, conversation: Conversation, reply: Message
     ) -> None:
-        """Post the reply in the person's chat, in pieces that fit a Teams message. The
-        first piece's Teams ID is the reply's source ID. Teams gives the chat that the bot
-        and the person already have."""
-        card = await MicrosoftTeams.get()
-        client = await MicrosoftTeams.get_bot_client()
-        chat = await client.conversations.create(
-            CreateConversationParams(
-                members=[TeamsAccount(id=conversation.user_id)],
-                tenant_id=card.identity["tenant_id"],
-            )
-        )
+        """Post the reply where the conversation lives, in pieces that fit a Teams message.
+        The first piece's Teams ID is the reply's source ID."""
+        _, _, chat_id = conversation.thread_id.partition("/")
+        chat_id = chat_id or await cls.get_personal_chat(conversation.user_id)
         source_ids = [
-            await cls.post(chat.id, reply.answer[start : start + constants.MESSAGE_TEXT_LIMIT])
+            await cls.post(chat_id, reply.answer[start : start + constants.MESSAGE_TEXT_LIMIT])
             for start in range(0, len(reply.answer), constants.MESSAGE_TEXT_LIMIT)
         ]
         reply.source_id = source_ids[0]
@@ -145,3 +244,62 @@ class MsteamsChannel(Channel):
         chat_id, _, activity_id = message.source_id.rpartition(":")
         client = await MicrosoftTeams.get_bot_client()
         await client.conversations.add_reaction(chat_id, activity_id, cls.reaction_ack)
+
+    @classmethod
+    def get_message_text(cls, message: dict) -> str:
+        """The text of a Graph message. Teams writes a message as HTML, where a tag of a
+        person shows as @ and their name."""
+        content = message["body"]["content"]
+        if message["body"]["contentType"] == "html":
+            content = re.sub(r"<at\b[^>]*>", "@", content)
+            content = re.sub(r"<br\s*/?>|</p>|</div>", "\n", content)
+            content = html.unescape(re.sub(r"<[^>]+>", "", content))
+        return content.strip()
+
+    @classmethod
+    async def read_thread(cls, session: AsyncSession, conversation: Conversation) -> list[dict]:
+        """The thread's newest messages, oldest first, with who wrote each one. A reply is
+        this conversation's by its recorded Teams ID, because every agent in the thread
+        posts as the one bot. Graph names a person by their Microsoft user ID, so a message
+        is the person's when that ID is linked to the conversation's account."""
+        team_id, _, chat_id = conversation.thread_id.partition("/")
+        if not chat_id:
+            raise ChannelHasNoThreadsError("A personal chat has no thread to read.")
+        channel_id, _, root_id = chat_id.partition(";messageid=")
+        # Graph names a team by its group, which not every message carries.
+        bot = await MicrosoftTeams.get_bot_client()
+        group_id = (await bot.teams.get_by_id(team_id)).aad_group_id
+        graph = MicrosoftTeamsClient(MicrosoftTeams.host, await MicrosoftTeams.get_graph_token())
+        messages = [
+            await graph.get_message(group_id, channel_id, root_id),
+            *await graph.list_replies(group_id, channel_id, root_id),
+        ]
+        posts = sorted(
+            (
+                message
+                for message in messages
+                if message["messageType"] == "message" and not message["deletedDateTime"]
+            ),
+            key=lambda message: message["createdDateTime"],
+        )[-constants.THREAD_MESSAGES :]
+        card = await MicrosoftTeams.get()
+        authority = MicrosoftTeams.Authentication.get_authority(card.identity["tenant_id"])
+        people = {post["from"]["user"]["id"] for post in posts if post["from"]["user"]}
+        owners = {
+            person: await VaultSecret.get_owner_id(session, authority=authority, subject=person)
+            for person in people
+        }
+        own_replies = await conversation.list_reply_source_ids(session)
+        return [
+            {
+                "ts": post["createdDateTime"],
+                "user_id": author["id"],
+                "user_name": author["displayName"],
+                "text": cls.get_message_text(post),
+                "files": [],
+                "is_from_you": f"{chat_id}:{post['id']}" in own_replies,
+                "is_from_user": owners.get(author["id"]) == conversation.account_id,
+            }
+            for post in posts
+            if (author := post["from"]["user"] or post["from"]["application"])
+        ]

@@ -8,6 +8,12 @@ LINK_MESSAGE = (
     "I answer your message after you connect your Microsoft account to Druks. "
     "Connect it here: {url}"
 )
+UNLINKED_REPLY = (
+    "{name}, your Microsoft account is not connected to Druks yet. "
+    "Connect it with the link in our personal chat."
+)
 WELCOME_TEMPLATE = "chat/channels/msteams/welcome.md"
 # A Teams message holds about 100 KB. A character takes 4 bytes at most.
 MESSAGE_TEXT_LIMIT = 20_000
+# How much of a thread the agent reads.
+THREAD_MESSAGES = 200

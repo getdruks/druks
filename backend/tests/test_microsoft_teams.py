@@ -195,6 +195,23 @@ async def test_the_vault_keeps_the_bots_token_until_shortly_before_it_ends(druks
     assert await MicrosoftTeams.get_bot_token() == "at-bot-2"
 
 
+async def test_the_bot_reads_graph_with_a_token_of_its_own(druks_db, microsoft):
+    await connect_card(druks_db)
+    microsoft.answers = [
+        httpx.Response(200, json={"access_token": "at-bot-1", "expires_in": 3600}),
+        httpx.Response(200, json={"access_token": "at-graph-1", "expires_in": 3600}),
+    ]
+
+    assert await MicrosoftTeams.get_bot_token() == "at-bot-1"
+    assert await MicrosoftTeams.get_graph_token() == "at-graph-1"
+
+    scopes = [dict(parse_qsl(request.content.decode()))["scope"] for request in microsoft.requests]
+    assert scopes == [
+        "https://api.botframework.com/.default",
+        "https://graph.microsoft.com/.default",
+    ]
+
+
 async def test_the_bot_gets_no_token_with_a_secret_that_entra_refuses(druks_db, microsoft):
     await connect_card(druks_db)
     refusal = {"error": "invalid_client", "error_description": "AADSTS7000222: expired."}
