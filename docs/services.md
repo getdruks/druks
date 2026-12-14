@@ -19,6 +19,7 @@ Services**. A service is in an installation when an enabled app uses it or
 | [Attio](/services/attio) | `attio` | An access token | `api.attio.com` |
 | [Brave Search](/services/brave-search) | `brave_search` | An API key | `api.search.brave.com` |
 | [Brevo](/services/brevo) | `brevo` | An API key | `api.brevo.com` |
+| [Browserbase](/services/browserbase) | `browserbase` | An API key | `api.browserbase.com` |
 | [Cal.com](/services/cal-com) | `cal_com` | An API key | `api.cal.com` |
 | [Calendly](/services/calendly) | `calendly` | A personal access token | `api.calendly.com` |
 | [ClickUp](/services/clickup) | `clickup` | A personal API token | `api.clickup.com` |
