@@ -18,29 +18,47 @@
 #     variables, and drukbox injects the SSH key and caller environment over
 #     the exec channel after boot. Select the image with drukbox's
 #     DOCKER_SBX_DEFAULT_IMAGE or the per-host image field.
+#   - ``exe`` (build with ``--build-arg BASE=exe-base``) serves the drukbox exe
+#     provider, published as ghcr.io/getdruks/druks/sandbox-exe. It also
+#     carries the packages of chat's box. Select the image with drukbox's
+#     EXE_DEFAULT_IMAGE.
 #
 # toolchain.sh and its lock belong to the druks package, so every build names
 # their folder as the ``agent-toolchain`` context:
 #
 #   docker build --build-context agent-toolchain=backend/druks/sandbox/toolchain deploy/sandbox
 #
-# Both targets are published by .github/workflows/publish-sandbox-image.yml.
+# The ``exe`` target also needs the ``chat-sandbox`` context, backend/druks/chat/sandboxes.
+#
+# Every target is published by .github/workflows/publish-sandbox-image.yml.
 ARG BASE=docker-base
 
 FROM ghcr.io/getdruks/drukbox/sandbox:latest@sha256:c9ae8a63e104806087c71ba629e74a756a0032c25106da3f6f8cb60fbce4419f AS docker-base
 FROM ghcr.io/getdruks/drukbox/sbx-sandbox:latest@sha256:4b090213f6b1a1b52dcf85fd1ac5f2bd761f9a7a9fe2f1789008a68ba3376997 AS sbx-base
+FROM ghcr.io/boldsoftware/exeuntu:latest@sha256:c811379ec041d064427ad40e1d6e606bddf75a848b557ec41f06668341a7ed00 AS exe-base
+# toolchain.sh keeps a tool that the base carries. Without exeuntu's own agent CLIs, it
+# installs the versions of its lock.
+RUN rm -rf /usr/local/bin/claude /usr/local/bin/codex /usr/local/bin/codex-code-mode-host \
+    /usr/local/bin/opencode /usr/local/bin/pi /usr/local/lib/codex \
+    /home/exedev/.local/bin/pi /home/exedev/.local/pi
 
 FROM ${BASE} AS toolchain
 
 COPY --from=agent-toolchain toolchain.sh package.json package-lock.json /tmp/druks-toolchain/
 
-RUN sh /tmp/druks-toolchain/toolchain.sh && rm -rf /tmp/druks-toolchain /var/lib/apt/lists/*
+RUN sh /tmp/druks-toolchain/toolchain.sh \
+    && rm -rf /tmp/druks-toolchain /var/lib/apt/lists/* /root/.npm
 
 RUN useradd --create-home --shell /bin/bash druks
 
 # The Docker Sandboxes template is the toolchain on sbx-base, boot contract
 # untouched. Only valid with ``--build-arg BASE=sbx-base``.
 FROM toolchain AS sbx
+
+# The exe.dev image. Only valid with ``--build-arg BASE=exe-base``.
+FROM toolchain AS exe
+COPY --from=chat-sandbox chat.sh /tmp/chat.sh
+RUN sh /tmp/chat.sh && rm -rf /tmp/chat.sh /root/.npm
 
 # Docker provider image, the default target: the build command above builds
 # this one. The toolchain as is: the base entrypoint boots it.

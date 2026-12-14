@@ -2,7 +2,8 @@
 # The agent toolchain: git, gh, node, Claude Code, Codex, opencode and pi, at the
 # versions in the package-lock.json beside this script. The sandbox image runs it, and
 # Druks runs it before the setup of every template of an agent's or chat's box. Each
-# step checks first. A box whose image carries a tool keeps the version it carries.
+# step checks first. A box whose image brings a tool of its own keeps that version. An
+# image that this script built gets the versions of the lock beside this copy of it.
 # Every tool goes to a system path, never to $HOME: the template builds as one user,
 # and the agent logs in as another.
 set -eu
@@ -48,7 +49,9 @@ fi
 
 # The pi harness loads the MCP adapter from this path.
 adapter=/usr/lib/node_modules/pi-mcp-adapter
-if is_missing claude codex opencode pi; then
+lock=/opt/druks-harnesses/package-lock.json
+if is_missing claude codex opencode pi \
+    || { [ -f "$lock" ] && ! cmp -s "$here/package-lock.json" "$lock"; }; then
     $as_root install -d /opt/druks-harnesses
     $as_root cp "$here/package.json" "$here/package-lock.json" /opt/druks-harnesses/
     $as_root npm ci --prefix /opt/druks-harnesses --no-audit --no-fund
@@ -58,7 +61,7 @@ if is_missing claude codex opencode pi; then
     done
 elif [ ! -f "$adapter/index.ts" ]; then
     version=$(node -p "require('$here/package-lock.json').packages['node_modules/pi-mcp-adapter'].version")
-    $as_root npm install --prefix /opt/druks-harnesses --no-audit --no-fund "pi-mcp-adapter@$version"
+    $as_root npm install --prefix /opt/druks-harnesses --no-audit --no-fund --no-package-lock "pi-mcp-adapter@$version"
 fi
 if [ ! -f "$adapter/index.ts" ]; then
     $as_root install -d /usr/lib/node_modules
