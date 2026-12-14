@@ -1,12 +1,24 @@
 import json
 import zipfile
 from dataclasses import replace
+from datetime import datetime, timedelta
 from io import BytesIO
 from pathlib import Path
 
-from druks.services.microsoft import MicrosoftOauth
+from microsoft_teams.api import ApiClient
+from microsoft_teams.common import ClientOptions
+
+from druks.models import Base
+from druks.secrets.datastructures import Audience
+from druks.secrets.models import VaultSecret
+from druks.services.microsoft import MicrosoftError, MicrosoftOauth
 
 from .client import MicrosoftTeamsClient
+
+BOT_SCOPE = "https://api.botframework.com/.default"
+# Teams names the address of its API in each message. Microsoft gives this one for a bot
+# that has no message to read it from.
+SERVICE_URL = "https://smba.trafficmanager.net/teams/"
 
 
 class MicrosoftTeams(MicrosoftOauth):
@@ -38,10 +50,69 @@ class MicrosoftTeams(MicrosoftOauth):
             },
         )
 
+        @classmethod
+        def get_authority(cls, tenant_id: str) -> str:
+            """Where the people of the tenant ``tenant_id`` sign in. A Microsoft user ID
+            means something only within its tenant."""
+            return f"https://login.microsoftonline.com/{tenant_id}/v2.0"
+
+        @classmethod
+        async def get_identity(cls, access_token: str) -> dict:
+            """The user that Graph gives, keyed the way the bot finds the account of the
+            person who writes to it in Teams."""
+            user = await super().get_identity(access_token)
+            card = await cls.service.get()
+            return {
+                **user,
+                "authority": cls.get_authority(card.identity["tenant_id"]),
+                "subject": user["id"],
+            }
+
     @classmethod
     async def get_client(cls, connection) -> MicrosoftTeamsClient:
         """The channel calls of the sign-in ``connection``, with a token of the whole grant."""
         return MicrosoftTeamsClient(cls.host, await connection.get_access_token())
+
+    @classmethod
+    async def create_bot_token(cls) -> tuple[str, datetime]:
+        """A token that Entra gives the app registration of the card for the bot's calls to
+        Teams, and when it ends."""
+        card = await cls.get()
+        response = await cls.request_app_token(
+            tenant_id=card.identity["tenant_id"],
+            client_id=card.identity["client_id"],
+            client_secret=card.secrets["client_secret"],
+            scope=BOT_SCOPE,
+        )
+        # Entra refuses a wrong or expired secret with 400 or 401, as the card's check says.
+        if response.status_code in (400, 401):
+            raise MicrosoftError(
+                f"Microsoft Entra gave the bot no token: {response.json()['error']}. Add a new "
+                "client secret to the app registration, and paste it on the Microsoft Teams card."
+            )
+        tokens = response.raise_for_status().json()
+        return tokens["access_token"], Base.utc_now() + timedelta(seconds=tokens["expires_in"])
+
+    @classmethod
+    async def get_bot_token(cls) -> str:
+        """The bot's token, which the vault keeps until shortly before it ends."""
+        card = await cls.get()
+        token, _ = await VaultSecret.get_or_mint_token(
+            card.session,
+            Audience.resource(cls.slug, "bot", card.identity["client_id"]),
+            on_miss=cls.create_bot_token,
+        )
+        return token
+
+    @classmethod
+    async def get_bot_client(cls) -> ApiClient:
+        """Microsoft's client for the calls of the bot, at the address that Teams gave in
+        its newest message."""
+        card = await cls.get()
+        return ApiClient(
+            card.identity.get("service_url", SERVICE_URL),
+            ClientOptions(token=await cls.get_bot_token()),
+        )
 
     @classmethod
     async def read_package(cls, endpoint: str) -> bytes:

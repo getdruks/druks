@@ -27,7 +27,7 @@ async def create_slack_app() -> RedirectResponse:
 
 @router.get("/microsoft_teams/package", dependencies=[Depends(current_admin_account)])
 async def download_teams_app() -> Response:
-    # The card is optional: only an app or druks.toml loads it.
+    # druks.toml can turn the card off.
     service = service_registry.get("microsoft_teams")
     if not service:
         raise HTTPException(status_code=404, detail="No service 'microsoft_teams'.")

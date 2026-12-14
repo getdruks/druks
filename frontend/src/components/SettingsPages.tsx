@@ -54,6 +54,7 @@ import { CallsPane } from './CallsPane'
 import { McpPane } from './McpPane'
 import { GitHubPane } from './GitHubPane'
 import { SlackPane } from './SlackPane'
+import { MsteamsPane } from './MsteamsPane'
 import { WhatsAppNumbersPane } from './WhatsAppNumbersPane'
 import {
   AgentAccessPane,
@@ -101,6 +102,7 @@ const CHANNEL_PANES: Record<string, ComponentType<{ app: AppSettings }>> = {
   call: CallsPane,
   mcp: McpPane,
   github: GitHubPane,
+  msteams: MsteamsPane,
   slack: SlackPane,
   whatsapp: WhatsAppNumbersPane,
 }
