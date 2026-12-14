@@ -22,6 +22,7 @@ from druks.sandbox.exceptions import StaleSecretError
 from druks.sandbox.models import IssuedSandboxSecret, SandboxIdentity, SecretRef
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
+from druks.services import Service, auth
 from druks.services.github import Github
 from druks.services.github.client import GitHubAppClient
 from druks.services.github.exceptions import GitHubAppNotInstalledError
@@ -693,6 +694,37 @@ async def test_a_secret_header_entry_fills_its_own_header_with_no_prefix(druks_d
         "MCP_GRAFANA_HEADER_0",
     )
     assert response.json() == {"value": "grafana-api-secret", "expires_at": None}
+
+
+@pytest.mark.parametrize(
+    ("way", "framing"),
+    [
+        (auth.ApiKey(header="x-api-key"), ("x-api-key", "")),
+        (auth.ApiKey(prefix="Bot"), ("Authorization", "Bot ")),
+    ],
+)
+async def test_a_card_key_entry_fills_the_header_and_the_prefix_that_its_service_names(
+    druks_db, declared_services, way, framing
+):
+    class Acme(Service):
+        host = "api.acme.test"
+
+        class Authentication(auth.Authentication):
+            api_key = way
+
+    await seed_run(db_session(), kind=Summarize.kind, run_id="run-1")
+    card = await connect_service("acme", identity={}, secrets={"api_key": "acme-key"})
+    _, entries = await SandboxIdentity.create(
+        db_session(),
+        account_id=(await Account.get_for_run(db_session(), None)).id,
+        run_id="run-1",
+        scoped_to="workflow",
+        secret_refs=[SecretRef(name="acme_api_key", secret_id=card.id, host="api.acme.test")],
+        secrets_hash="",
+    )
+
+    entry = entries["acme_api_key"].entry()
+    assert (entry["auth_header"], entry["auth_prefix"]) == framing
 
 
 async def test_the_gateway_key_entry_sends_its_bearer_verbatim(druks_db):

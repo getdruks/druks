@@ -18,7 +18,7 @@ class ClickupClient(ServiceClient):
     def __init__(self, host: str, api_key: str) -> None:
         self.url = f"https://{host}/api/v2"
         # ClickUp takes a personal token as it is, with no scheme such as Bearer.
-        self.headers = {"Authorization": api_key}
+        self.headers = {"authorization": api_key}
 
     def get_error_message(self, response: httpx.Response) -> str:
         error = response.json()

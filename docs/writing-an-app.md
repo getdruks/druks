@@ -718,8 +718,12 @@ the fields of `Settings` and the credential fields of each way, such as
 `api_key`. The sandbox of each `write_report` call holds a placeholder in
 `ACME_API_KEY`: the service slug and the field name, in upper case. The secrets
 proxy puts the key in an `Authorization: Bearer` header only on requests to
-`host`. The sandbox never holds the key. Nor does it hold `webhook_secret`,
-which no instruction lists.
+`host`. When the provider reads its key from another header, the service names
+it, such as `api_key = auth.ApiKey(header="x-api-key")`, and the proxy puts the
+key alone in that header. When the provider reads the key after a word, the
+service names that word, such as `auth.ApiKey(prefix="Bot")` for
+`Authorization: Bot <key>`. The sandbox never holds the key. Nor does it hold
+`webhook_secret`, which no instruction lists.
 
 When the host depends on the card, `host` names the fields of the card in
 braces, such as `host = "{region}.acme.example"` for a card with the field
@@ -1099,8 +1103,9 @@ class InvoiceWorkspace(Workspace):
 The secret names the vault row that the issuer answers from. With a `host`, it
 is a custom entry. The sandbox holds a placeholder in `BILLING_TOKEN`, the name
 in upper case. The secrets proxy puts the value in a request header only for
-that host. A header row supplies its own header. The proxy sends any other row as
-`Authorization: Bearer <token>`.
+that host. A header row supplies its own header, and the key of a service the
+header and the prefix that its `auth.ApiKey` names. The proxy sends any other
+row as `Authorization: Bearer <token>`.
 
 An entry for `github.com` is Drukbox's GitHub
 service under any name: `GH_TOKEN`, with git and `gh` configured. Without a `host`,

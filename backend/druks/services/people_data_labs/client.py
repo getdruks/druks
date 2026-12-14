@@ -15,7 +15,7 @@ class PeopleDataLabsClient(ServiceClient):
 
     def __init__(self, host: str, api_key: str) -> None:
         self.url = f"https://{host}/v5"
-        self.headers = {"X-Api-Key": api_key}
+        self.headers = {"x-api-key": api_key}
 
     def get_error_message(self, response: httpx.Response) -> str:
         error = response.json()["error"]

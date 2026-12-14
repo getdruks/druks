@@ -34,7 +34,14 @@ class Way:
 
 @dataclass(frozen=True, kw_only=True)
 class ApiKey(Way):
-    """A pasted key, sent the way the provider takes it."""
+    """A pasted key, sent the way the provider takes it. A box's secrets proxy sends it as
+    ``Authorization: Bearer <key>``, unless the card names ``header``, another request header
+    that the provider reads the key from, or ``prefix``, the word before the key:
+    ``header="x-api-key"`` sends the key alone in ``x-api-key``, and ``prefix="Bot"`` sends
+    ``Authorization: Bot <key>``."""
+
+    header: str = ""
+    prefix: str = ""
 
     @property
     def fields(self) -> dict[str, tuple[Any, FieldInfo]]:
@@ -230,3 +237,13 @@ class Authentication:
             )
         [secret] = row.secrets.values()
         return secret, None
+
+    @classmethod
+    def get_auth(cls, name: str) -> tuple[str, str]:
+        """The request header that the provider reads the secret under ``name`` from, and the
+        word before the secret in it, both empty for ``Authorization: Bearer``. Only a pasted
+        key names them."""
+        field_name = name.removeprefix(f"{cls.service.slug}_")
+        if cls.api_key and field_name in cls.api_key.fields:
+            return cls.api_key.header, cls.api_key.prefix
+        return "", ""

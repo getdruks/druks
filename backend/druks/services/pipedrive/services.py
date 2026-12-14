@@ -47,7 +47,7 @@ class Pipedrive(Service):
             return company_domain
 
     class Authentication(auth.Authentication):
-        api_key = auth.ApiKey()
+        api_key = auth.ApiKey(header="x-api-token")
 
     @classmethod
     async def verify(cls, settings: BaseModel) -> dict:

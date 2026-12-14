@@ -17,7 +17,7 @@ class PostmarkClient(ServiceClient):
 
     def __init__(self, host: str, api_key: str) -> None:
         self.url = f"https://{host}"
-        self.headers = {"Accept": "application/json", "X-Postmark-Server-Token": api_key}
+        self.headers = {"Accept": "application/json", "x-postmark-server-token": api_key}
 
     def get_error_message(self, response: httpx.Response) -> str:
         error = response.json()

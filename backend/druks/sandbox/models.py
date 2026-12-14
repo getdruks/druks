@@ -249,13 +249,15 @@ class SandboxIdentity(Base, Uuid7Pk):
             # entry leaves those to Drukbox.
             fields = {}
             if ref.host:
-                # A header row stores the verbatim header value; a headerless
-                # row is a raw token the header frames at egress.
+                # A header row stores the verbatim header value, and the card of a service
+                # sends its key with the header and the prefix that the service names. Any
+                # other row is a raw token that the header frames at egress.
+                header, prefix = secret.get_auth(ref.name)
                 fields = {
                     "host": ref.host,
                     "auth_variable": ref.name.upper(),
-                    "auth_header": secret.header or BEARER_HEADER,
-                    "auth_prefix": "" if secret.header else BEARER_PREFIX,
+                    "auth_header": header or BEARER_HEADER,
+                    "auth_prefix": f"{prefix} " if prefix else ("" if header else BEARER_PREFIX),
                 }
             entries[ref.name] = Issuer(
                 url=f"{issuer_url}/api/secrets/{identity.id}/{ref.name}",

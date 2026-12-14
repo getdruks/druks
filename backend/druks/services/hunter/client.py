@@ -19,7 +19,7 @@ class HunterClient(ServiceClient):
         self.url = f"https://{host}/v2"
         # Hunter also takes the key as the query parameter api_key, which puts it in each URL
         # that a log or an error names.
-        self.headers = {"X-API-KEY": api_key}
+        self.headers = {"x-api-key": api_key}
 
     def get_error_message(self, response: httpx.Response) -> str:
         return "; ".join(

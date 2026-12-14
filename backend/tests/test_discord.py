@@ -46,7 +46,7 @@ workflows:
       - name: post
         run: |
           curl -s -X POST https://discord.com/api/v10/channels/1100000000000000001/messages \\
-            -H "Authorization: Bot $DISCORD_API_KEY" \\
+            -H "Authorization: $DISCORD_API_KEY" \\
             -H "User-Agent: DiscordBot (https://druks.ai, 1.0)" \\
             -H "Content-Type: application/json" \\
             -d '{"content": "Standup starts now.", "allowed_mentions": {"parse": []}}'

@@ -14,7 +14,7 @@ class BraveSearchClient(ServiceClient):
 
     def __init__(self, host: str, api_key: str) -> None:
         self.url = f"https://{host}/res/v1"
-        self.headers = {"X-Subscription-Token": api_key}
+        self.headers = {"x-subscription-token": api_key}
 
     def get_error_message(self, response: httpx.Response) -> str:
         error = response.json()["error"]

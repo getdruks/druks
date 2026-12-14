@@ -22,7 +22,7 @@ class Brevo(Service):
     required = False
 
     class Authentication(auth.Authentication):
-        api_key = auth.ApiKey()
+        api_key = auth.ApiKey(header="api-key")
 
     @classmethod
     async def verify(cls, settings: BaseModel) -> dict:
