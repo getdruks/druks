@@ -25,6 +25,7 @@ Services**. A service is in an installation when an enabled app uses it or
 | Cloudflare | `cloudflare` | An API token | `api.cloudflare.com` |
 | [Discord](/services/discord) | `discord` | A bot token | `discord.com` |
 | [Dropbox](/services/dropbox) | `dropbox` | People sign in | |
+| [ElevenLabs](/services/elevenlabs) | `elevenlabs` | An API key | `api.elevenlabs.io` |
 | [Exa](/services/exa) | `exa` | An API key | `api.exa.ai` |
 | [Firecrawl](/services/firecrawl) | `firecrawl` | An API key | `api.firecrawl.dev` |
 | [GitHub](/configuration#github) | `github` | A GitHub App, and people sign in | `github.com` |

@@ -1,6 +1,6 @@
 import logging
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 
 import httpx
 
@@ -25,10 +25,21 @@ class ServiceClient:
     async def send(self, method: str, path: str, **values) -> httpx.Response:
         """The provider's answer to one request, such as the bytes of a file. A refusal raises
         ``error``."""
-        async with httpx.AsyncClient(headers=self.headers, timeout=self.timeout) as http:
-            response = await http.request(method, f"{self.url}{path}", **values)
-        if response.is_success:
+        async with self.stream(method, path, **values) as response:
+            await response.aread()
             return response
+
+    @asynccontextmanager
+    async def stream(self, method: str, path: str, **values) -> AsyncIterator[httpx.Response]:
+        """Keep a successful response open for the caller. Read a refusal before raising it."""
+        async with (
+            httpx.AsyncClient(headers=self.headers, timeout=self.timeout) as http,
+            http.stream(method, f"{self.url}{path}", **values) as response,
+        ):
+            if response.is_success:
+                yield response
+                return
+            await response.aread()
         try:
             reason = self.get_error_message(response)
         except (ValueError, KeyError):

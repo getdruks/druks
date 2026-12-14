@@ -97,6 +97,7 @@
               "services/clickup",
               "services/discord",
               "services/dropbox",
+              "services/elevenlabs",
               "services/exa",
               "services/firecrawl",
               "services/google",
