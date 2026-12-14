@@ -1,5 +1,6 @@
 from pydantic import BaseModel
 
+from druks.secrets.models import VaultSecret
 from druks.services import Service, auth
 
 from .client import DeepgramClient
@@ -21,7 +22,11 @@ class Deepgram(Service):
     required = False
 
     class Authentication(auth.Authentication):
-        api_key = auth.ApiKey(prefix="Token")
+        api_key = auth.ApiKey()
+
+        @classmethod
+        def get_authorization(cls, login: VaultSecret) -> str:
+            return f"Token {login.secrets['api_key']}"
 
     @classmethod
     async def verify(cls, settings: BaseModel) -> dict:

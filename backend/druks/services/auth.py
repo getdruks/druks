@@ -11,6 +11,7 @@ import httpx
 from pydantic import Field, SecretStr
 from pydantic.fields import FieldInfo
 
+from druks.mcp.constants import BEARER_HEADER
 from druks.secrets.exceptions import MissingSecretError
 from druks.secrets.models import VaultSecret
 
@@ -34,14 +35,12 @@ class Way:
 
 @dataclass(frozen=True, kw_only=True)
 class ApiKey(Way):
-    """A pasted key, sent the way the provider takes it. A box's secrets proxy sends it as
-    ``Authorization: Bearer <key>``, unless the card names ``header``, another request header
-    that the provider reads the key from, or ``prefix``, the word before the key:
-    ``header="x-api-key"`` sends the key alone in ``x-api-key``, and ``prefix="Bot"`` sends
-    ``Authorization: Bot <key>``."""
+    """A pasted key, sent the way the provider takes it. A box's secrets proxy sends the
+    ``Authorization`` value that ``Authentication.get_authorization`` makes of it, unless the
+    card names ``header``, another request header that the provider reads the key from alone:
+    ``header="x-api-key"`` sends the key alone in ``x-api-key``."""
 
     header: str = ""
-    prefix: str = ""
 
     @property
     def fields(self) -> dict[str, tuple[Any, FieldInfo]]:
@@ -163,8 +162,10 @@ class Authentication:
 
     @classmethod
     def get_authorization(cls, login: VaultSecret) -> str:
-        """The ``Authorization`` value of the connected row, which the default account
-        sends to the server at ``mcp_host``: the API key as a bearer token."""
+        """The ``Authorization`` value of the connected row: the API key as a bearer token. The
+        default account sends it to the server at ``mcp_host``, and a box sends it to ``host``
+        unless ``api_key`` names another header. Override for a provider that takes the key
+        otherwise, such as after another word or with Basic auth."""
         return f"Bearer {login.secrets['api_key']}"
 
     @classmethod
@@ -221,12 +222,17 @@ class Authentication:
         cls, resources: tuple[str, ...] = (), *, name: str = ""
     ) -> tuple[str, datetime | None]:
         """The token a sandbox fetches under ``name``, and its expiry. ``name`` is
-        ``<slug>_<field>`` for a pasted field; under any other name the installed app's
-        access token, else the one secret the row holds. Override for a provider that
-        mints a token per resource."""
+        ``<slug>_<field>`` for a pasted field. The API key comes as the rest of its
+        ``get_authorization`` value after the word that ``get_auth`` gives the box, unless
+        ``api_key`` names a header of its own. Under any other name it is the installed app's
+        access token, else the one secret the row holds. Override for a provider that mints a
+        token per resource."""
         row = await cls.service.get()
         field_name = name.removeprefix(f"{cls.service.slug}_")
         if field_name in row.secrets:
+            if cls.api_key and field_name in cls.api_key.fields and not cls.api_key.header:
+                # The box entry holds the word, so the box fetches only what follows it.
+                return cls.get_authorization(row).rpartition(" ")[2], None
             return row.secrets[field_name], None
         if cls.oauth and (grant := await cls.service.get_grant()):
             client = await cls.service.get_oauth_client()
@@ -239,11 +245,15 @@ class Authentication:
         return secret, None
 
     @classmethod
-    def get_auth(cls, name: str) -> tuple[str, str]:
-        """The request header that the provider reads the secret under ``name`` from, and the
-        word before the secret in it, both empty for ``Authorization: Bearer``. Only a pasted
-        key names them."""
+    def get_auth(cls, name: str, row: VaultSecret) -> tuple[str, str]:
+        """The request header that a box's secrets proxy puts the secret under ``name`` in, and
+        the word before the secret there, both empty for ``Authorization: Bearer``. A pasted
+        key goes alone in the header that ``api_key`` names, else in ``Authorization`` after
+        the word that starts the ``get_authorization`` value of ``row``."""
         field_name = name.removeprefix(f"{cls.service.slug}_")
         if cls.api_key and field_name in cls.api_key.fields:
-            return cls.api_key.header, cls.api_key.prefix
+            if cls.api_key.header:
+                return cls.api_key.header, ""
+            if field_name in row.secrets:
+                return BEARER_HEADER, cls.get_authorization(row).rpartition(" ")[0]
         return "", ""

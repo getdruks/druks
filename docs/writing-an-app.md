@@ -717,12 +717,14 @@ class NightWatch(App):
 the fields of `Settings` and the credential fields of each way, such as
 `api_key`. The sandbox of each `write_report` call holds a placeholder in
 `ACME_API_KEY`: the service slug and the field name, in upper case. The secrets
-proxy puts the key in an `Authorization: Bearer` header only on requests to
-`host`. When the provider reads its key from another header, the service names
-it, such as `api_key = auth.ApiKey(header="x-api-key")`, and the proxy puts the
-key alone in that header. When the provider reads the key after a word, the
-service names that word, such as `auth.ApiKey(prefix="Bot")` for
-`Authorization: Bot <key>`. The sandbox never holds the key. Nor does it hold
+proxy puts in the key only on requests to `host`. It sends the `Authorization`
+value that `Authentication.get_authorization` makes of the key, by default
+`Bearer <key>`. A service whose provider takes the key otherwise, such as
+`Bot <key>` or Basic auth, overrides that method, as
+[Declare a service](#declare-a-service) shows. When the provider reads its key
+alone from another header, the service names it, such as
+`api_key = auth.ApiKey(header="x-api-key")`, and the proxy puts the key alone in
+that header. The sandbox never holds the key. Nor does it hold
 `webhook_secret`, which no instruction lists.
 
 When the host depends on the card, `host` names the fields of the card in
@@ -1103,9 +1105,10 @@ class InvoiceWorkspace(Workspace):
 The secret names the vault row that the issuer answers from. With a `host`, it
 is a custom entry. The sandbox holds a placeholder in `BILLING_TOKEN`, the name
 in upper case. The secrets proxy puts the value in a request header only for
-that host. A header row supplies its own header, and the key of a service the
-header and the prefix that its `auth.ApiKey` names. The proxy sends any other
-row as `Authorization: Bearer <token>`.
+that host. A header row supplies its own header. The key of a service goes in
+the header that its `auth.ApiKey` names, else in `Authorization` as its
+`get_authorization` makes it. The proxy sends any other row as
+`Authorization: Bearer <token>`.
 
 An entry for `github.com` is Drukbox's GitHub
 service under any name: `GH_TOKEN`, with git and `gh` configured. Without a `host`,
@@ -2478,18 +2481,23 @@ If the service has OAuth endpoints, each account
 uses its own sign-in at the service, with no second consent. If not, the
 default account sends the service's pasted login. Every other account connects
 its own grant. Override `Authentication.get_authorization` to make the
-`Authorization` value from the connected row:
+`Authorization` value from the connected row. A box sends the same value to
+`host`, unless `auth.ApiKey` names another header:
 
 ```python
 class Acme(Service):
     mcp_host = "mcp.acme.example"
+
+    class Settings(BaseModel):
+        email: str
 
     class Authentication(auth.Authentication):
         api_key = auth.ApiKey()
 
         @classmethod
         def get_authorization(cls, login) -> str:
-            return f"Bearer {login.secrets['api_key']}"
+            credentials = f"{login.identity['email']}:{login.secrets['api_key']}"
+            return f"Basic {base64.b64encode(credentials.encode()).decode()}"
 ```
 
 ### Resources at a provider
