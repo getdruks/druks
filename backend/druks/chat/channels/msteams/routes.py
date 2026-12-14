@@ -39,5 +39,7 @@ async def link_account(
     if linked_account and linked_account.id == account.id:
         conversation = await MsteamsChannel.route_message(session, card, activity)
         await get_client().delete(LINK_KEY.format(token=token))
-        return RedirectResponse(f"/chat/{conversation.id}")
+        # A message for an agent that the person cannot talk to gets the refusal in Teams.
+        if conversation:
+            return RedirectResponse(f"/chat/{conversation.id}")
     return RedirectResponse("/chat")

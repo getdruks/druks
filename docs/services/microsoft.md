@@ -191,8 +191,12 @@ An expired secret is refused too.
 - **The bot sent a link and no answer.** Your Microsoft account is not
   connected to Druks: see
   [Link your account](/chat#link-your-microsoft-account).
-- **The message is not in a personal chat, or it has no text.** The bot answers
-  only a message with text in a personal chat.
+- **The message does not tag the bot.** The bot answers a message with text in
+  a personal chat, and a message in a team channel that tags it.
+- **The agent cannot read the thread.** Graph refuses to read the channel when
+  the team owner did not accept the read permission of the bot, or when a
+  private or a shared channel does not have the bot. Add the bot to the team
+  again and accept the permission, or add it to that channel.
 
 ## When Graph refuses a request
 

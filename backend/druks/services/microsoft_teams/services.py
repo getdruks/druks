@@ -1,3 +1,4 @@
+import functools
 import json
 import zipfile
 from dataclasses import replace
@@ -12,6 +13,7 @@ from druks.models import Base
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.services.microsoft import MicrosoftError, MicrosoftOauth
+from druks.services.microsoft.services import GRAPH_SCOPE_PREFIX
 
 from .client import MicrosoftTeamsClient
 
@@ -74,15 +76,15 @@ class MicrosoftTeams(MicrosoftOauth):
         return MicrosoftTeamsClient(cls.host, await connection.get_access_token())
 
     @classmethod
-    async def create_bot_token(cls) -> tuple[str, datetime]:
-        """A token that Entra gives the app registration of the card for the bot's calls to
-        Teams, and when it ends."""
+    async def create_app_token(cls, scope: str) -> tuple[str, datetime]:
+        """A token that Entra gives the app registration of the card for ``scope``, with no
+        person, and when it ends."""
         card = await cls.get()
         response = await cls.request_app_token(
             tenant_id=card.identity["tenant_id"],
             client_id=card.identity["client_id"],
             client_secret=card.secrets["client_secret"],
-            scope=BOT_SCOPE,
+            scope=scope,
         )
         # Entra refuses a wrong or expired secret with 400 or 401, as the card's check says.
         if response.status_code in (400, 401):
@@ -100,7 +102,19 @@ class MicrosoftTeams(MicrosoftOauth):
         token, _ = await VaultSecret.get_or_mint_token(
             card.session,
             Audience.resource(cls.slug, "bot", card.identity["client_id"]),
-            on_miss=cls.create_bot_token,
+            on_miss=functools.partial(cls.create_app_token, BOT_SCOPE),
+        )
+        return token
+
+    @classmethod
+    async def get_graph_token(cls) -> str:
+        """The bot's token for Graph, which the vault keeps until shortly before it ends. It
+        reads the channels of each team whose owner gave the bot the read permission."""
+        card = await cls.get()
+        token, _ = await VaultSecret.get_or_mint_token(
+            card.session,
+            Audience.resource(cls.slug, "graph", card.identity["client_id"]),
+            on_miss=functools.partial(cls.create_app_token, f"{GRAPH_SCOPE_PREFIX}.default"),
         )
         return token
 

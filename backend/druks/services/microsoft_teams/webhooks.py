@@ -8,6 +8,7 @@ from joserfc import jws
 from druks.accounts.exceptions import InvalidAssertionError
 from druks.accounts.jwt import verify_claims
 from druks.redis import get_client
+from druks.secrets.models import VaultSecret
 from druks.services.exceptions import ServiceNotConnectedError
 from druks.webhooks import Webhook, WebhookEvent
 
@@ -43,9 +44,16 @@ class MsteamsMessage(WebhookEvent):
     activity: dict
 
 
+class MsteamsBotJoined(WebhookEvent):
+    name = "msteams.bot_joined"
+    # A team's General channel has the ID of the team.
+    conversation_id: str
+
+
 class MsteamsMessages(Webhook):
-    """Publishes each message that a person of the card's tenant writes to the bot in a
-    personal chat, as a fact. It does not handle conversations."""
+    """Publishes each message that a person of the card's tenant writes in a personal chat
+    with the bot or in a team channel, and the bot's join to a team, as facts. It does not
+    handle conversations."""
 
     provider = MicrosoftTeams.slug
     path = "msteams/messages/"
@@ -72,7 +80,8 @@ class MsteamsMessages(Webhook):
             ) from error
         key_id = jws.extract_compact(token.encode()).headers()["kid"]
         is_teams_key = TEAMS in await get_endorsements(key_id)
-        return is_teams_key and claims.get("serviceurl") == self.data.get("serviceUrl")
+        service_url = claims.get("serviceurl")
+        return is_teams_key and bool(service_url) and service_url == self.data.get("serviceUrl")
 
     def get_delivery_key(self) -> str | None:
         if self.data["type"] == "message":
@@ -82,22 +91,52 @@ class MsteamsMessages(Webhook):
     def get_action(self) -> str:
         return self.data["type"]
 
+    def is_from_tenant(self, card: VaultSecret) -> bool:
+        """Whether Teams sent the activity from the card's tenant."""
+        return (
+            self.data.get("channelId") == TEAMS
+            and self.data.get("channelData", {}).get("tenant", {}).get("id")
+            == card.identity["tenant_id"]
+        )
+
+    def keep_service_url(self, card: VaultSecret) -> None:
+        """Replies go to the address that the newest activity names, so the card keeps it."""
+        if card.identity.get("service_url") != self.data["serviceUrl"]:
+            card.identity = {**card.identity, "service_url": self.data["serviceUrl"]}
+
     async def on_message(self) -> Response:
         """Publish a message with text that a person of the card's tenant wrote in a
-        personal chat. A message of a team channel or a group chat, of another tenant, or
-        of another channel of the Azure Bot is not a fact for anyone. Replies go to the
-        address that the newest message names, so the card keeps it."""
+        personal chat or a team channel. A person has a Microsoft user ID. The bot itself,
+        another bot and a connector have none, so their messages are not facts for anyone.
+        Nor is a message of a group chat, of another tenant, or of another channel of the
+        Azure Bot."""
         activity = self.data
         card = await MicrosoftTeams.get()
         is_fact = (
-            activity.get("channelId") == TEAMS
-            and activity.get("channelData", {}).get("tenant", {}).get("id")
-            == card.identity["tenant_id"]
-            and activity["conversation"].get("conversationType") == "personal"
+            self.is_from_tenant(card)
+            and activity["conversation"].get("conversationType") in ("personal", "channel")
+            and activity["from"].get("aadObjectId")
             and activity.get("text")
         )
         if is_fact:
-            if card.identity.get("service_url") != activity["serviceUrl"]:
-                card.identity = {**card.identity, "service_url": activity["serviceUrl"]}
+            self.keep_service_url(card)
             await MsteamsMessage(activity=activity).publish()
+        return JSONResponse({"accepted": True})
+
+    async def on_conversationUpdate(self) -> Response:
+        """Publish the bot's join to a team of the card's tenant. Other members and other
+        changes are not facts for anyone."""
+        activity = self.data
+        card = await MicrosoftTeams.get()
+        is_bot_join = (
+            self.is_from_tenant(card)
+            and activity["channelData"].get("eventType") == "teamMemberAdded"
+            and any(
+                member["id"] == activity["recipient"]["id"]
+                for member in activity.get("membersAdded", [])
+            )
+        )
+        if is_bot_join:
+            self.keep_service_url(card)
+            await MsteamsBotJoined(conversation_id=activity["conversation"]["id"]).publish()
         return JSONResponse({"accepted": True})

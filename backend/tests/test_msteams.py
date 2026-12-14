@@ -9,6 +9,8 @@ import jwt as pyjwt
 import pytest
 from conftest import MANAGER_KEY, bind_ambient_session, connect_service, set_endpoint
 from druks.accounts.models import Account
+from druks.agents.constants import PRIVATE_AGENT_MESSAGE
+from druks.agents.models import Agent
 from druks.chat import service
 from druks.chat.channels.msteams.channel import MsteamsChannel
 from druks.chat.channels.msteams.constants import LINK_KEY
@@ -26,6 +28,12 @@ SERVICE_URL = "https://smba.trafficmanager.net/emea/"
 ANA = "29:1ana"
 ANA_OBJECT_ID = "8a1f3c7e-2222-4333-8444-555566667777"
 CHAT = "a:1chat-with-ana"
+BEN = "29:1ben"
+BEN_OBJECT_ID = "9b2e4d8f-3333-4444-8555-666677778888"
+TEAM = "19:general@thread.tacv2"
+GROUP = "5e7a9c1b-4444-4555-8666-777788889999"
+THREAD = "19:room@thread.tacv2;messageid=1700000000000"
+TAG = "<at>Druks</at>"
 WEBHOOK = "/_external/msteams/messages/"
 
 
@@ -52,6 +60,8 @@ def teams(monkeypatch):
         requests.append(request)
         if request.url.path.endswith("/v3/conversations"):
             return httpx2.Response(200, json={"id": CHAT})
+        if "/v3/teams/" in request.url.path:
+            return httpx2.Response(200, json={"id": TEAM, "aadGroupId": GROUP})
         return httpx2.Response(200, json={"id": f"{len(requests)}000"})
 
     async def handle_async_request(self, request):
@@ -59,6 +69,7 @@ def teams(monkeypatch):
 
     monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", handle_async_request)
     monkeypatch.setattr(MicrosoftTeams, "get_bot_token", AsyncMock(return_value="at-bot"))
+    monkeypatch.setattr(MicrosoftTeams, "get_graph_token", AsyncMock(return_value="at-graph"))
     return requests
 
 
@@ -99,6 +110,22 @@ def message_activity(**activity) -> dict:
         "text": "Read my runs",
         **activity,
     }
+
+
+def channel_activity(text: str = "Read my runs", **activity) -> dict:
+    """A message in the thread of a team channel. ``text`` follows the bot's tag; ``None``
+    leaves the tag out."""
+    return message_activity(
+        text=f"{TAG} {text}" if text is not None else "thanks",
+        conversation={"id": THREAD, "conversationType": "channel"},
+        channelData={"tenant": {"id": TENANT}, "team": {"id": TEAM}},
+        entities=[
+            {"type": "mention", "text": TAG, "mentioned": {"id": f"28:{CLIENT}", "name": "Druks"}}
+        ]
+        if text is not None
+        else [],
+        **activity,
+    )
 
 
 async def link_person(session, account, object_id=ANA_OBJECT_ID):
@@ -158,13 +185,13 @@ async def test_a_linked_persons_message_reaches_their_own_conversation(
     [
         {"channelData": {"tenant": {"id": "another-tenant"}}},
         {"channelId": "webchat"},
-        {"conversation": {"id": "19:room@thread.tacv2", "conversationType": "channel"}},
         {"conversation": {"id": "19:group@thread.v2", "conversationType": "groupChat"}},
+        {"from": {"id": f"28:{CLIENT}", "name": "Druks"}},
         {"type": "messageReaction"},
         {"text": ""},
     ],
 )
-async def test_the_webhook_drops_what_is_not_a_personal_chat_message_with_text(
+async def test_the_webhook_drops_what_is_not_a_persons_message_with_text(
     card, druks_db, druks_client, teams, delivery, activity
 ):
     ana = await Account.get_or_create(druks_db, "ana@example.com")
@@ -199,6 +226,17 @@ async def test_the_webhook_refuses_a_request_that_microsoft_did_not_sign_for_tea
 
     assert response.status_code == 401
     assert not await Conversation.list_for_account(druks_db, ana)
+    delivery.assert_not_awaited()
+
+
+async def test_the_webhook_refuses_a_token_that_names_no_address_for_teams(
+    card, druks_db, druks_client, delivery
+):
+    response = await druks_client.post(
+        WEBHOOK, json=message_activity(serviceUrl=None), headers=sign(serviceurl=None)
+    )
+
+    assert response.status_code == 401
     delivery.assert_not_awaited()
 
 
@@ -362,3 +400,327 @@ async def test_delivery_reacts_with_eyes_to_the_persons_message(card, druks_db, 
         "PUT",
         f"/teams/v3/conversations/{CHAT}/activities/1700000000001/reactions/1f440_eyes",
     )
+
+
+async def create_agent(session, owner, name, *, is_private=False):
+    return await Agent.create(
+        session,
+        owner=owner,
+        name=name,
+        description="",
+        instructions="",
+        skills=[],
+        services=[],
+        harness="claude",
+        model="anthropic/claude-opus-4-7",
+        is_private=is_private,
+    )
+
+
+async def list_bodies(session, card) -> dict:
+    """The bodies of the messages of each conversation on the card, by the person and the
+    agent of the conversation."""
+    bodies = {}
+    for conversation in await Conversation.list_for_connection(session, card.id):
+        await session.refresh(conversation, ["messages"])
+        bodies[(conversation.user_id, conversation.agent_id)] = [
+            message.body for message in conversation.messages
+        ]
+    return bodies
+
+
+async def test_a_tag_in_a_team_channel_thread_reaches_the_persons_conversation_there(
+    card, druks_db, druks_client, teams, delivery
+):
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    await link_person(druks_db, ana)
+
+    await druks_client.post(WEBHOOK, json=channel_activity(), headers=sign())
+
+    [conversation] = await Conversation.list_for_account(druks_db, ana)
+    assert (conversation.user_id, conversation.thread_id) == (ANA, f"{TEAM}/{THREAD}")
+    await druks_db.refresh(conversation, ["messages"])
+    assert [(message.body, message.source_id) for message in conversation.messages] == [
+        ("Read my runs", f"{THREAD}:1700000000001")
+    ]
+    delivery.assert_awaited_once()
+    reply = await conversation.create_message(druks_db, "Done.", role=MessageRole.ASSISTANT)
+    await MsteamsChannel.send_reply(druks_db, conversation, reply)
+    assert read_posts(teams) == [(f"/emea/v3/conversations/{THREAD}/activities", "Done.")]
+
+
+async def test_a_reply_with_no_tag_reaches_the_bot_only_once_the_person_turns_the_tag_off(
+    card, druks_db, druks_client, teams, delivery
+):
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    await link_person(druks_db, ana)
+    await druks_client.post(WEBHOOK, json=channel_activity(), headers=sign())
+    [conversation] = await Conversation.list_for_account(druks_db, ana)
+
+    await druks_client.post(
+        WEBHOOK, json=channel_activity(None, id="1700000000002"), headers=sign()
+    )
+    await conversation.set_tag_required(druks_db, False)
+    await druks_db.commit()
+    await druks_client.post(
+        WEBHOOK, json=channel_activity(None, id="1700000000003"), headers=sign()
+    )
+    await druks_client.post(
+        WEBHOOK,
+        json=channel_activity(
+            None, id="1700000000004", **{"from": {"id": BEN, "aadObjectId": BEN_OBJECT_ID}}
+        ),
+        headers=sign(),
+    )
+
+    assert await list_bodies(druks_db, card) == {(ANA, None): ["Read my runs", "thanks"]}
+    assert not read_posts(teams)
+
+
+async def test_a_tag_with_an_agents_name_moves_the_thread_to_that_agent(
+    card, druks_db, druks_client, teams, delivery
+):
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    ben = await Account.get_or_create(druks_db, "ben@example.com")
+    await link_person(druks_db, ana)
+    await link_person(druks_db, ben, object_id=BEN_OBJECT_ID)
+    engineer = await create_agent(druks_db, ana, "Security engineer")
+    await druks_db.commit()
+
+    await druks_client.post(
+        WEBHOOK, json=channel_activity(", Security engineer check this PR"), headers=sign()
+    )
+    await druks_client.post(
+        WEBHOOK,
+        json=channel_activity(
+            "and the tests",
+            id="1700000000002",
+            **{"from": {"id": BEN, "aadObjectId": BEN_OBJECT_ID}},
+        ),
+        headers=sign(),
+    )
+
+    assert await list_bodies(druks_db, card) == {
+        (ANA, engineer.id): [", Security engineer check this PR"],
+        (BEN, engineer.id): ["and the tests"],
+    }
+
+
+async def test_a_tag_with_an_agents_name_reaches_that_agent_in_a_personal_chat(
+    card, druks_db, druks_client, teams, delivery
+):
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    await link_person(druks_db, ana)
+    engineer = await create_agent(druks_db, ana, "Security engineer")
+    await druks_db.commit()
+    mention = channel_activity()["entities"]
+
+    await druks_client.post(
+        WEBHOOK, json=message_activity(text="Security engineer check this PR"), headers=sign()
+    )
+    await druks_client.post(
+        WEBHOOK,
+        json=message_activity(
+            id="1700000000002", text=f"{TAG} Security engineer check this PR", entities=mention
+        ),
+        headers=sign(),
+    )
+
+    assert await list_bodies(druks_db, card) == {
+        (ANA, None): ["Security engineer check this PR"],
+        (ANA, engineer.id): ["Security engineer check this PR"],
+    }
+
+
+async def test_a_tag_for_another_persons_private_agent_gets_a_refusal_in_the_thread(
+    card, druks_db, druks_client, teams, delivery
+):
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    ben = await Account.get_or_create(druks_db, "ben@example.com")
+    await link_person(druks_db, ana)
+    await create_agent(druks_db, ben, "Helper", is_private=True)
+    await druks_db.commit()
+
+    await druks_client.post(WEBHOOK, json=channel_activity("Helper check this"), headers=sign())
+
+    assert read_posts(teams) == [
+        (f"/emea/v3/conversations/{THREAD}/activities", PRIVATE_AGENT_MESSAGE)
+    ]
+    assert not await list_bodies(druks_db, card)
+    delivery.assert_not_awaited()
+
+
+async def test_an_unlinked_person_gets_a_note_in_the_thread_and_the_link_in_a_personal_chat(
+    card, druks_db, druks_client, teams, delivery
+):
+    set_endpoint("https://druks.example")
+
+    await druks_client.post(WEBHOOK, json=channel_activity(), headers=sign())
+
+    [(welcome_path, _), (link_path, sent), (note_path, note)] = read_posts(teams)
+    assert (note_path, note) == (
+        f"/emea/v3/conversations/{THREAD}/activities",
+        "Ana Lima, your Microsoft account is not connected to Druks yet. "
+        "Connect it with the link in our personal chat.",
+    )
+    assert welcome_path == link_path == f"/emea/v3/conversations/{CHAT}/activities"
+    assert json.loads(teams[0].content) == {"members": [{"id": ANA}], "tenantId": TENANT}
+    operator = await Account.get_or_create(druks_db, "op@example.com")
+    await link_person(druks_db, operator)
+    linked = await druks_client.get(
+        sent.partition("https://druks.example")[2], follow_redirects=False
+    )
+    [conversation] = await Conversation.list_for_account(druks_db, operator)
+    assert linked.headers["location"] == f"/chat/{conversation.id}"
+    assert conversation.thread_id == f"{TEAM}/{THREAD}"
+
+
+async def test_the_link_of_a_tag_for_another_persons_private_agent_opens_the_chat_page(
+    card, druks_db, druks_client, teams, delivery
+):
+    set_endpoint("https://druks.example")
+    ben = await Account.get_or_create(druks_db, "ben@example.com")
+    await create_agent(druks_db, ben, "Helper", is_private=True)
+    await druks_db.commit()
+    await druks_client.post(WEBHOOK, json=channel_activity("Helper check this"), headers=sign())
+    link = read_posts(teams)[1][1].partition("https://druks.example")[2]
+    operator = await Account.get_or_create(druks_db, "op@example.com")
+    await link_person(druks_db, operator)
+
+    response = await druks_client.get(link, follow_redirects=False)
+
+    assert response.headers["location"] == "/chat"
+    assert not await list_bodies(druks_db, card)
+
+
+async def test_the_bot_welcomes_a_team_in_its_general_channel_when_it_joins(
+    card, druks_client, teams
+):
+    joined = {
+        "type": "conversationUpdate",
+        "id": "f:1",
+        "channelId": "msteams",
+        "serviceUrl": SERVICE_URL,
+        "from": {"id": ANA, "aadObjectId": ANA_OBJECT_ID},
+        "conversation": {"id": TEAM, "conversationType": "channel"},
+        "recipient": {"id": f"28:{CLIENT}", "name": "Druks"},
+        "membersAdded": [{"id": f"28:{CLIENT}"}],
+        "channelData": {
+            "tenant": {"id": TENANT},
+            "team": {"id": TEAM},
+            "eventType": "teamMemberAdded",
+        },
+    }
+
+    await druks_client.post(WEBHOOK, json=joined, headers=sign())
+    await druks_client.post(WEBHOOK, json={**joined, "membersAdded": [{"id": BEN}]}, headers=sign())
+
+    [(path, welcome)] = read_posts(teams)
+    assert path == f"/emea/v3/conversations/{TEAM}/activities"
+    assert welcome.startswith("Hello, I am Druks")
+
+
+def graph_message(message_id, author, html, **message) -> dict:
+    return {
+        "id": message_id,
+        "messageType": "message",
+        "createdDateTime": f"2026-12-14T10:00:0{message_id[-1]}Z",
+        "deletedDateTime": None,
+        "from": author,
+        "body": {"contentType": "html", "content": html},
+        **message,
+    }
+
+
+async def test_the_agent_reads_the_thread_from_graph(card, druks_db, teams, microsoft):
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    await link_person(druks_db, ana)
+    conversation = await Conversation.get_or_create_for_user(
+        druks_db,
+        card,
+        account_id=ana.id,
+        source=ConversationSource.MSTEAMS,
+        user_id=ANA,
+        user_name="Ana Lima",
+        user_phone="",
+        thread_id=f"{TEAM}/{THREAD}",
+    )
+    reply = await conversation.create_message(druks_db, "Done.", role=MessageRole.ASSISTANT)
+    reply.source_id = f"{THREAD}:1700000000003"
+    await druks_db.commit()
+    ana_author = {"user": {"id": ANA_OBJECT_ID, "displayName": "Ana Lima"}, "application": None}
+    ben_author = {"user": {"id": BEN_OBJECT_ID, "displayName": "Ben Ode"}, "application": None}
+    bot_author = {"user": None, "application": {"id": CLIENT, "displayName": "Druks"}}
+    graph = "https://graph.microsoft.com/v1.0"
+    microsoft.answers = [
+        httpx.Response(
+            200,
+            json=graph_message(
+                "1700000000000", ana_author, '<p><at id="0">Druks</at> read the logs</p>'
+            ),
+        ),
+        httpx.Response(
+            200,
+            json={
+                "value": [
+                    graph_message("1700000000005", ben_author, "<p>Me &amp; Ana<br>agree</p>"),
+                    graph_message("1700000000003", bot_author, "Done."),
+                    graph_message("1700000000004", None, "", messageType="systemEventMessage"),
+                ],
+                "@odata.nextLink": f"{graph}/teams/{GROUP}/next",
+            },
+        ),
+        httpx.Response(
+            200,
+            json={
+                "value": [
+                    graph_message(
+                        "1700000000002", ben_author, "", deletedDateTime="2026-12-14T11:00:00Z"
+                    ),
+                ]
+            },
+        ),
+    ]
+
+    thread = await MsteamsChannel.read_thread(druks_db, conversation)
+
+    assert [
+        (post["user_name"], post["text"], post["is_from_you"], post["is_from_user"])
+        for post in thread
+    ] == [
+        ("Ana Lima", "@Druks read the logs", False, True),
+        ("Druks", "Done.", True, False),
+        ("Ben Ode", "Me & Ana\nagree", False, False),
+    ]
+    assert [str(request.url).split("?")[0] for request in microsoft.requests[:2]] == [
+        f"{graph}/teams/{GROUP}/channels/19%3Aroom%40thread.tacv2/messages/1700000000000",
+        f"{graph}/teams/{GROUP}/channels/19%3Aroom%40thread.tacv2/messages/1700000000000/replies",
+    ]
+    assert {request.headers["Authorization"] for request in microsoft.requests} == {
+        "Bearer at-graph"
+    }
+
+
+async def test_the_agent_in_a_team_channel_thread_reads_it_first(card, druks_db):
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    personal = await create_conversation(druks_db, card, ana)
+    thread = await Conversation.get_or_create_for_user(
+        druks_db,
+        card,
+        account_id=ana.id,
+        source=ConversationSource.MSTEAMS,
+        user_id=ANA,
+        user_name="Ana Lima",
+        user_phone="",
+        thread_id=f"{TEAM}/{THREAD}",
+    )
+    await druks_db.commit()
+    await druks_db.refresh(personal, ["account"])
+    await druks_db.refresh(thread, ["account"])
+
+    _, personal_prompt, _ = await service.get_agent(druks_db, personal)
+    _, thread_prompt, _ = await service.get_agent(druks_db, thread)
+
+    assert "call chat_read_thread and read the thread" in thread_prompt
+    assert "ask them to tag you in the answer" in thread_prompt
+    assert "call chat_read_thread" not in personal_prompt
