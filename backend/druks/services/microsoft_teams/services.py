@@ -1,4 +1,8 @@
+import json
+import zipfile
 from dataclasses import replace
+from io import BytesIO
+from pathlib import Path
 
 from druks.services.microsoft import MicrosoftOauth
 
@@ -17,7 +21,8 @@ class MicrosoftTeams(MicrosoftOauth):
         "an admin grants it for the tenant on the same page. Add a client secret. Paste the "
         "Directory (tenant) ID, the Application (client) ID and the secret here. Each token "
         "of a sign-in holds each Teams permission that the person consented to, so use this "
-        "app registration for this card only."
+        "app registration for this card only, not for another Microsoft card. The Druks bot "
+        "in Teams uses it too: see Set up the Microsoft Teams bot in the docs."
     )
     host = "graph.microsoft.com"
     required = False
@@ -37,3 +42,45 @@ class MicrosoftTeams(MicrosoftOauth):
     async def get_client(cls, connection) -> MicrosoftTeamsClient:
         """The channel calls of the sign-in ``connection``, with a token of the whole grant."""
         return MicrosoftTeamsClient(cls.host, await connection.get_access_token())
+
+    @classmethod
+    async def read_package(cls, endpoint: str) -> bytes:
+        """The Teams app package of the Druks bot, as a zip: its manifest and its two icons.
+        The bot is the app registration of the card. ``endpoint``, the address of the
+        dashboard, is the website that the manifest names."""
+        client_id = (await cls.get()).identity["client_id"]
+        manifest = {
+            "manifestVersion": "1.30",
+            "version": "1.0.0",
+            "id": client_id,
+            "developer": {
+                "name": "Druks",
+                "websiteUrl": endpoint,
+                "privacyUrl": endpoint,
+                "termsOfUseUrl": endpoint,
+            },
+            "name": {"short": "Druks"},
+            "description": {
+                "short": "Your Druks agent, in Microsoft Teams.",
+                "full": "Talk to your Druks agent in a personal chat, and tag it in a channel.",
+            },
+            "icons": {"color": "color.png", "outline": "outline.png"},
+            "accentColor": "#4DD4F4",
+            "bots": [{"botId": client_id, "scopes": ["personal", "team"]}],
+            "webApplicationInfo": {"id": client_id},
+            # Teams asks a team owner for this permission when the owner adds the bot. It
+            # lets the bot read the messages of the team's channels.
+            "authorization": {
+                "permissions": {
+                    "resourceSpecific": [
+                        {"name": "ChannelMessage.Read.Group", "type": "Application"}
+                    ]
+                }
+            },
+        }
+        package = BytesIO()
+        with zipfile.ZipFile(package, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("manifest.json", json.dumps(manifest, indent=2))
+            for icon in ("color.png", "outline.png"):
+                archive.write(Path(__file__).with_name(icon), icon)
+        return package.getvalue()

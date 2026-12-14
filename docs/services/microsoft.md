@@ -40,6 +40,8 @@ serves two cards into each token of both, so a token of Excel could send mail.
      `Channel.ReadBasic.All`, and `ChannelMessage.Send`. Add
      `ChannelMessage.Read.All` only when an app reads messages. It always needs
      admin consent, also in a tenant that lets people consent to apps.
+     The Druks bot in Teams uses this app registration too. See
+     [Set up the Microsoft Teams bot](#set-up-the-microsoft-teams-bot).
    - SharePoint: `User.Read`, `offline_access`, and `Sites.Read.All`. Add
      `Sites.ReadWrite.All` only when an app makes or changes list items.
      Neither needs admin consent in a tenant that lets people consent to apps.
@@ -53,6 +55,9 @@ serves two cards into each token of both, so a token of Excel could send mail.
    permission that no app asks for. Each token then holds each of them.
 5. Paste the **Directory (tenant) ID**, the **Application (client) ID**, and the
    secret on the card in **Settings → Connections → Services**.
+   The card asks Entra for an app token with the three values, and stores
+   nothing when Entra refuses them. See
+   [When the card refuses the client ID and secret](#when-the-card-refuses-the-client-id-and-secret).
 
 The card takes the ID of one tenant. It refuses `common`, `organizations`,
 `consumers`, and a domain name, because one installation serves one
@@ -64,6 +69,37 @@ So a new sign-in of the same user updates that sign-in, also after a revoke.
 Entra gives a new refresh token at each refresh, and Druks keeps it. When Entra
 refuses a refresh with `invalid_grant` or `interaction_required`, Druks revokes
 the sign-in. The person then signs in again in Settings.
+
+## Set up the Microsoft Teams bot
+
+The Druks bot in Microsoft Teams is the app registration of the
+`microsoft_teams` card. The bot does not change what a sign-in permits: a
+person's sign-in still asks only the delegated permissions of the card.
+
+1. Connect the Microsoft Teams card. See
+   [Connect a Microsoft Entra app registration](#connect-a-microsoft-entra-app-registration).
+2. In the Azure portal, create an **Azure Bot**. For **Type of App**, choose
+   **Single Tenant**. For **Creation type**, choose **Use existing app
+   registration**, and enter the client ID and the tenant ID of the card.
+   Druks does not support a multi-tenant bot.
+3. Under **Settings → Configuration**, set the **Messaging endpoint** to
+   `https://<webhook-host>/_external/msteams/messages/`.
+4. Under **Channels**, open **Microsoft Teams**, and click **Apply**.
+5. On the connected card in **Settings → Connections → Services**, click
+   **Download Teams app**. Only an admin sees the button. The zip holds the
+   manifest of the bot and its two icons.
+6. Upload the zip in the Teams admin center, under **Teams apps → Manage
+   apps**. Or upload it in Teams, under **Apps → Manage your apps → Upload an
+   app**.
+
+The app asks for the permission `ChannelMessage.Read.Group`. It lets the bot
+read the messages of the channels of a team. A team owner accepts it when the
+owner adds the bot to the team. An admin policy of the tenant can block it. A
+private channel and a shared channel need the bot added to that channel too.
+
+A person who never installed the app cannot get a message from the bot. To
+install it for each person, a Teams admin adds it to a setup policy, under
+**Teams apps → Setup policies**.
 
 ## What each sign-in permits
 
@@ -117,6 +153,16 @@ that an app uses. Neither reaches a file that another person shares with the
 person, or a file of a SharePoint site. Those need `Files.Read.All` or
 `Files.ReadWrite.All`. OneDrive asks for neither, because each of its calls
 stays in the OneDrive of the person.
+
+## When the card refuses the client ID and secret
+
+When Entra refuses the three values, the card stores nothing and says:
+
+> Microsoft Entra did not accept the Directory (tenant) ID, the Client ID and
+> the Client secret. Copy the two IDs from the Overview page of the app
+> registration. Paste the Value of the client secret, not its Secret ID.
+
+An expired secret is refused too.
 
 ## When Graph refuses a request
 
