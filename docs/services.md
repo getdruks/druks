@@ -36,6 +36,7 @@ Services**. A service is in an installation when an enabled app uses it or
 | [Google Calendar](/services/google) | `google_calendar` | People sign in | `www.googleapis.com` |
 | [Google Docs](/services/google) | `google_docs` | People sign in | `docs.googleapis.com` |
 | [Google Drive](/services/google) | `google_drive` | People sign in | `www.googleapis.com` |
+| [Google Search Console](/services/google) | `google_search_console` | People sign in | `searchconsole.googleapis.com` |
 | [Google Sheets](/services/google) | `google_sheets` | People sign in | `sheets.googleapis.com` |
 | [Google Slides](/services/google) | `google_slides` | People sign in | `slides.googleapis.com` |
 | [HubSpot](/services/hubspot) | `hubspot` | A service key | `api.hubapi.com` |

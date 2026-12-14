@@ -27,6 +27,7 @@ workflows:
         ("google_sheets", "GoogleSheets", "google_sheets.read, google_sheets.write"),
         ("google_docs", "GoogleDocs", "google_docs.read, google_docs.write"),
         ("google_drive", "GoogleDrive", "google_drive.read, google_drive.files"),
+        ("google_search_console", "GoogleSearchConsole", "google_search_console.read"),
         ("google_slides", "GoogleSlides", "google_slides.read, google_slides.write"),
         ("outlook_mail", "OutlookMail", "outlook_mail.read, outlook_mail.write, outlook_mail.send"),
         ("outlook_calendar", "OutlookCalendar", "outlook_calendar.read, outlook_calendar.write"),
