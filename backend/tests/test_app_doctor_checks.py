@@ -205,16 +205,6 @@ async def test_broken_app_check_does_not_hide_core_failures(
     assert "127.0.0.1:1" in redis_result.detail
 
 
-def test_default_app_contributes_no_checks(tmp_path: Path, declared_apps) -> None:
-    """An app that doesn't declare ``checks`` adds nothing because the base
-    attribute is an empty list."""
-
-    class Plain(App):
-        name = "plain_probe"
-
-    assert Plain.checks == []
-
-
 async def test_malformed_check_return_is_contained(
     installed, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

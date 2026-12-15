@@ -23,7 +23,7 @@ def test_create_app_scaffolds_a_loadable_package(tmp_path, declared_apps):
     # Screens are Python. The scaffold writes no JavaScript and no dist/.
     assert (package / "pages.py").is_file()
     assert not (package / "dist").exists()
-    assert 'navigation = ["overview"]' in (package / "app.py").read_text()
+    assert 'navigation = ("overview",)' in (package / "app.py").read_text()
     for path in rendered:
         assert "-tpl" not in path.name
         assert "{{" not in path.read_text()

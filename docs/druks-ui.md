@@ -214,12 +214,12 @@ page links to that parent.
 
 ### Navigation
 
-`App.navigation` is a flat, ordered list of page names:
+`App.navigation` is a flat, ordered tuple of page names:
 
 ```python
 class NightWatch(App):
     name = "night_watch"
-    navigation = ["overview", "peers"]
+    navigation = ("overview", "peers")
 ```
 
 Each entry names a static top-level page. The shell shows the page label. A

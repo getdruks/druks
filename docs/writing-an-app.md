@@ -3158,7 +3158,7 @@ app then never writes a label twice:
 ```python
 class NightWatch(App):
     name = "night_watch"
-    navigation = ["reports"]
+    navigation = ("reports",)
 ```
 
 Druks checks the whole table at boot. Each of these makes the load fail, with
