@@ -25,7 +25,7 @@ from druks.accounts.models import Account, PersonalAccessToken
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.agents.models import Agent
 from druks.api.server import mcp_app
-from druks.apps import loader
+from druks.apps import App, loader
 from druks.browser.constants import BROWSER_TOOLS
 from druks.chat.channels.whatsapp.constants import WAHA_AUDIENCE
 from druks.chat.constants import CONVERSATION_HEADER, REFUSED_MESSAGE
@@ -37,6 +37,7 @@ from druks.contrib.software_factory.ticketing.base import Tracker
 from druks.contrib.software_factory.workflows import Build
 from druks.durable.models import Artifact, Run
 from druks.manifests.tables import change_file_tables
+from druks.mcp import server
 from druks.mcp.exceptions import InvalidAgentToolError
 from druks.mcp.server import create_mcp_app
 from druks.schedules.exceptions import ScheduleSkipped
@@ -485,7 +486,7 @@ def test_invalid_app_agent_route_stops_boot(operation_id, docstring, message):
 
 def test_derived_operation_id_collision_stops_boot():
     # software_factory's unprefixed 'scan' derives to 'software_factory_scan', and another
-    # route claims that id itself. Druks refuses the clash, so no two operations share an id.
+    # route that is no tool claims that id itself. Druks refuses the clash.
     api = FastAPI()
     router = APIRouter()
 
@@ -501,11 +502,47 @@ def test_derived_operation_id_collision_stops_boot():
         software_factory_scan,
         methods=["POST"],
         operation_id="software_factory_scan",
-        tags=["agent"],
     )
     api.include_router(router, prefix="/api/software_factory", tags=["software_factory"])
 
     with pytest.raises(InvalidAgentToolError, match="collides with existing operation id"):
+        create_mcp_app(api)
+
+
+class Shop(App):
+    name = "mcp_shop"
+    package = ""
+
+
+class ShopStartX(App):
+    name = "mcp_shop_start_x"
+    package = ""
+
+
+def test_two_tools_with_one_name_stop_boot(monkeypatch):
+    # The app prefix makes the same name twice: mcp_shop + start_x_start_y and
+    # mcp_shop_start_x + start_y. A key that names one of them would reach both routes.
+    monkeypatch.setattr(server, "iter_apps", lambda: [Shop, ShopStartX])
+    api = FastAPI()
+    for app_name, operation_id in (
+        ("mcp_shop", "start_x_start_y"),
+        ("mcp_shop_start_x", "start_y"),
+    ):
+        router = APIRouter()
+
+        async def start():
+            """Start the work."""
+
+        router.add_api_route(
+            "/start", start, methods=["POST"], operation_id=operation_id, tags=["agent"]
+        )
+        api.include_router(router, prefix=f"/api/{app_name}", tags=[app_name])
+
+    message = (
+        "POST /api/mcp_shop_start_x/start: its tool name 'mcp_shop_start_x_start_y' is also "
+        "the tool name of POST /api/mcp_shop/start"
+    )
+    with pytest.raises(InvalidAgentToolError, match=re.escape(message)):
         create_mcp_app(api)
 
 
