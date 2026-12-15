@@ -1,8 +1,10 @@
 from dataclasses import dataclass
 from typing import Any
 
+from druks.mcp.constants import OAUTH_CALLBACK_PATH
 from druks.mcp.enums import Credential
 from druks.secrets.models import VaultSecret
+from druks.settings import get_settings
 
 
 @dataclass(frozen=True)
@@ -26,6 +28,8 @@ class McpServerAccess:
     # The account's grant, its sign-in at the service, or the service's login.
     # None for a header server, and for an account that has not connected.
     secret: VaultSecret | None
+    # The OAuth client that an admin set for the server. None when Connect registers one.
+    client_id: str | None
 
     @property
     def has_token(self) -> bool:
@@ -38,3 +42,12 @@ class McpServerAccess:
     def supports_scope_selection(self) -> bool:
         """Whether Druks runs the server's OAuth flow itself, and so can choose its scopes."""
         return self.is_oauth and self.credential != Credential.SERVICE_CONNECTION
+
+    @property
+    def redirect_uri(self) -> str | None:
+        """Where the provider sends the browser back after consent, which an admin
+        registers with a client. None when Druks runs no OAuth flow for the server, or has
+        no urls.endpoint."""
+        endpoint = get_settings().urls.endpoint
+        if self.supports_scope_selection and endpoint:
+            return f"{endpoint.rstrip('/')}{OAUTH_CALLBACK_PATH}"

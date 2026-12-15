@@ -3,6 +3,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 from fastapi.responses import HTMLResponse
+from pydantic import StringConstraints
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.accounts.context import current_account_id
@@ -30,6 +31,7 @@ from druks.mcp.schemas import (
     McpServerDirectoryResponse,
     McpServerResponse,
     McpServerScopesResponse,
+    NonBlank,
 )
 from druks.secrets.models import VaultSecret
 from druks.settings import get_settings
@@ -279,6 +281,41 @@ async def remove_mcp_server_scopes(session: SessionDep, name: str) -> None:
     raise HTTPException(status_code=404, detail=f"MCP server {name!r} takes no scope selection.")
 
 
+@router.put(
+    "/{name}/client",
+    response_model=McpServerResponse,
+    dependencies=[Depends(current_admin_account)],
+)
+async def set_mcp_server_client(
+    session: SessionDep,
+    name: str,
+    client_id: Annotated[NonBlank, Body()],
+    client_secret: Annotated[str, StringConstraints(min_length=1), Body()],
+) -> McpServerResponse:
+    access = await McpServer.get_access(session, name, current_account_id.get())
+    if not access or not access.supports_scope_selection:
+        raise HTTPException(
+            status_code=404, detail=f"MCP server {name!r} does not run its own OAuth flow."
+        )
+    try:
+        await oauth.set_client(
+            session, name, access.url, client_id=client_id, client_secret=client_secret
+        )
+    except OauthConnectError as error:
+        raise HTTPException(status_code=502, detail=str(error)) from error
+    return await _response(session, name)
+
+
+@router.delete("/{name}/client", status_code=204, dependencies=[Depends(current_admin_account)])
+async def remove_mcp_server_client(session: SessionDep, name: str) -> None:
+    client = await oauth.get_client(session, name)
+    if not client:
+        raise HTTPException(status_code=404, detail=f"MCP server {name!r} has no OAuth client.")
+    connections = await oauth.list_connections(session, name)
+    await oauth.end_connections(session, name, connections, "client_removed")
+    await client.revoke("user")
+
+
 @router.post(
     "/{name}/connect",
     response_model=ConnectMcpServerResponse,
@@ -297,7 +334,7 @@ async def connect_mcp_server(
             status_code=409,
             detail=f"MCP server {name!r} already uses {access.identity_mode!r} identity.",
         )
-    response = await _begin_mcp_connect(name, access, identity_mode)
+    response = await _begin_mcp_connect(session, name, access, identity_mode)
     if access.credential == Credential.SERVICE_CONNECTION:
         # The account's sign-in at the service is its credential here, and a
         # sign-in belongs to one account. The service's callback knows nothing of
@@ -314,12 +351,12 @@ async def connect_personal_mcp_server(session: SessionDep, name: str) -> Connect
     if access.credential == Credential.SERVICE_CONNECTION or (
         access.credential == Credential.GRANT and access.identity_mode == IdentityMode.PER_USER
     ):
-        return await _begin_mcp_connect(name, access, IdentityMode.PER_USER)
+        return await _begin_mcp_connect(session, name, access, IdentityMode.PER_USER)
     raise HTTPException(status_code=409, detail=f"MCP server {name!r} takes no personal grant.")
 
 
 async def _begin_mcp_connect(
-    name: str, access: McpServerAccess, identity_mode: IdentityMode
+    session: AsyncSession, name: str, access: McpServerAccess, identity_mode: IdentityMode
 ) -> ConnectMcpServerResponse:
     endpoint = get_settings().urls.endpoint
     if not endpoint:
@@ -342,9 +379,10 @@ async def _begin_mcp_connect(
         )
     try:
         authorization_url = await oauth.begin_connect(
+            session,
             name,
             access.url,
-            endpoint,
+            access.redirect_uri,
             account_id=current_account_id.get(),
             identity_mode=identity_mode,
             scopes=access.scopes,
@@ -412,10 +450,4 @@ async def _remove_mcp_grant(session: AsyncSession, name: str, account_id: str | 
             status_code=404,
             detail=f"MCP server {name!r} has no grant for account {account_id!r}.",
         )
-    await oauth.disconnect(session, name, account_id)
-    if not await oauth.list_connections(session, name):
-        # The last grant leaving reopens the mode choice: the next connect is
-        # a first connect again. An enabled server with no grant fails every run.
-        server = await McpServer.get_for_name(session, name)
-        server.identity_mode = None
-        server.is_enabled = False
+    await oauth.end_connections(session, name, [connection], "user")

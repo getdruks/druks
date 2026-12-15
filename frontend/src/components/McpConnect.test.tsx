@@ -14,7 +14,7 @@ it.each(['success', 'failure'])('shows pending sign-in and handles %s', async (o
   vi.spyOn(api, 'mcpServers').mockResolvedValue([{
     name: 'jira', url: 'https://jira.test/mcp', isEnabled: true,
     isOauth: true, identityMode: 'shared', builtin: false, hasToken: false,
-    credential: 'grant' as const, service: null, scopes: null,
+    credential: 'grant' as const, service: null, scopes: null, clientId: null, redirectUri: null,
   }])
   vi.spyOn(api, 'mcpServerDirectory').mockResolvedValue([])
   let resolve!: (value: { authorizationUrl: string }) => void
@@ -55,7 +55,7 @@ it('offers Connect beside the service login', async () => {
   vi.spyOn(api, 'mcpServers').mockResolvedValue([{
     name: 'atlassian', url: 'https://mcp.atlassian.com/v2/mcp', isEnabled: true,
     isOauth: true, identityMode: 'per_user', builtin: false, hasToken: true,
-    credential: 'service_login' as const, service: 'jira', scopes: null,
+    credential: 'service_login' as const, service: 'jira', scopes: null, clientId: null, redirectUri: null,
   }])
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(<QueryClientProvider client={client}><McpServersPane isAdmin /></QueryClientProvider>)
@@ -69,7 +69,7 @@ it.each([true, false])('chooses the service sign-in route when admin is %s', asy
   vi.spyOn(api, 'mcpServers').mockResolvedValue([{
     name: 'github', url: 'https://api.githubcopilot.com/mcp', isEnabled: true,
     isOauth: true, identityMode: null, builtin: true, hasToken: false,
-    credential: 'service_connection' as const, service: 'github', scopes: null,
+    credential: 'service_connection' as const, service: 'github', scopes: null, clientId: null, redirectUri: null,
   }])
   vi.spyOn(api, 'mcpServerDirectory').mockResolvedValue([])
   const connect = vi.spyOn(api, 'connectMcpServer').mockResolvedValue({ authorizationUrl: 'https://github.test/sign-in' })
@@ -98,7 +98,7 @@ it('uses personal routes for a per-account grant', async () => {
   vi.spyOn(api, 'mcpServers').mockResolvedValue([{
     name: 'jira', url: 'https://jira.test/mcp', isEnabled: true,
     isOauth: true, identityMode: 'per_user', builtin: false, hasToken: true,
-    credential: 'grant' as const, service: null, scopes: null,
+    credential: 'grant' as const, service: null, scopes: null, clientId: null, redirectUri: null,
   }])
   vi.spyOn(api, 'mcpServerDirectory').mockResolvedValue([])
   const connect = vi.spyOn(api, 'connectPersonalMcpServer').mockResolvedValue({ authorizationUrl: 'https://jira.test/sign-in' })

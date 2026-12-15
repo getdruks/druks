@@ -124,7 +124,8 @@ def provider(monkeypatch, request):
         return httpx.Response(404)
 
     def client():
-        return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        # Follows redirects, as production `_http` does.
+        return httpx.AsyncClient(transport=httpx.MockTransport(handler), follow_redirects=True)
 
     monkeypatch.setattr(oauth, "_http", client)
     monkeypatch.setattr("druks.services.oauth._http", client)
@@ -135,6 +136,7 @@ def provider(monkeypatch, request):
 async def test_connect_resolves_standard_identity(provider, druks_db):
     """Both public metadata layouts validate against their OpenID issuer."""
     url = await oauth.begin_connect(
+        druks_db,
         NAME,
         provider["server"],
         "https://druks.example.test",
@@ -174,8 +176,9 @@ async def test_connect_resolves_standard_identity(provider, druks_db):
     assert grant.scopes == requested
 
 
-async def test_a_pinned_connect_requests_its_scopes_with_identity(provider):
+async def test_a_pinned_connect_requests_its_scopes_with_identity(provider, druks_db):
     url = await oauth.begin_connect(
+        druks_db,
         NAME,
         provider["server"],
         "https://druks.example.test",
@@ -187,12 +190,13 @@ async def test_a_pinned_connect_requests_its_scopes_with_identity(provider):
     assert params["scope"].split() == ["read:me", "openid", "email"]
 
 
-async def test_openid_only_issuer_can_register_and_request_identity(provider):
+async def test_openid_only_issuer_can_register_and_request_identity(provider, druks_db):
     """OpenID discovery remains sufficient when OAuth metadata is absent."""
     provider["oauth"] = None
     provider["openid"]["scopes_supported"] += ["profile", "unrelated:admin"]
     provider["resource"]["scopes_supported"] = ["read", "read"]
     url = await oauth.begin_connect(
+        druks_db,
         NAME,
         SERVER,
         "https://druks.example.test",
@@ -204,11 +208,14 @@ async def test_openid_only_issuer_can_register_and_request_identity(provider):
 
 
 @pytest.mark.parametrize(("document", "scopes"), [("oauth", "openid email"), ("resource", [1])])
-async def test_invalid_scope_metadata_fails_before_registration(provider, document, scopes):
+async def test_invalid_scope_metadata_fails_before_registration(
+    provider, document, scopes, druks_db
+):
     """Malformed provider scope lists cannot become an authorization request."""
     provider[document]["scopes_supported"] = scopes
     with pytest.raises(OauthConnectError, match="invalid supported scopes"):
         await oauth.begin_connect(
+            druks_db,
             NAME,
             SERVER,
             "https://druks.example.test",
@@ -242,6 +249,7 @@ async def test_root_openid_metadata_cannot_replace_a_missing_scoped_authority(pr
 @pytest.mark.parametrize("provider", ["atlassian"], indirect=True)
 async def test_scoped_oauth_issuer_cannot_replace_the_id_token_issuer(provider, druks_db):
     url = await oauth.begin_connect(
+        druks_db,
         NAME,
         provider["server"],
         "https://druks.example.test",

@@ -1752,11 +1752,14 @@ vendor-hosted servers:
 {"grafana": {"title": "Grafana Cloud", "description": "Dashboards and alerts.", "url": "https://mcp.grafana.com/mcp"}}
 ```
 
-Every listed server signs in with OAuth. The server must support dynamic
-client registration, or a Druks service must own its host, such as GitHub. To
-add a server that is not listed, add a custom server. A custom server can sign
-in with OAuth when it publishes OAuth discovery metadata and accepts dynamic
-client registration. It stays disabled until **Connect**.
+Every listed server signs in with OAuth. Druks registers its client with
+dynamic client registration, or signs in through the Druks service that owns
+the host, such as GitHub. When the authorization server has no dynamic client
+registration, an admin registers a confidential client at the provider and
+sets it with **OAuth client** on the server's row. The form shows the redirect
+URI to register. To add a server that is not listed, add a custom server. A
+custom server can sign in with OAuth when it publishes OAuth discovery
+metadata. It stays disabled until **Connect**.
 
 The dashboard can enable catalog entries and add custom servers. Authentication
 is one of:
@@ -1917,7 +1920,7 @@ of secrets:
 | --- | --- | --- |
 | `static` | `provider:<id>`, `mcp:<name>`, `service:<slug>` | A pasted API key, one secret header of an MCP server, or the key of a service |
 | `static` | `oauth:<…>`, `resource:<…>` | A token that Druks minted, until it expires |
-| `app_key` | `service:<slug>` | A GitHub App private key and webhook secret |
+| `app_key` | `service:<slug>`, `mcp:<name>` | A GitHub App private key and webhook secret, or the OAuth client that an admin set for an MCP server |
 | `oauth` | `service:<slug>`, `mcp:<name>` | A refresh token and the client that refreshes it |
 | `subscription` | `provider:<id>` | The token payload of a provider subscription |
 | `session` | `service:<slug>` | A linked WhatsApp or Twilio number and the secrets of its session |

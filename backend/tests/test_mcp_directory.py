@@ -47,9 +47,9 @@ async def test_adding_a_directory_server_ships_dark_and_connects(tmp_path, monke
         begun = []
 
         async def fake_begin_connect(
-            name, server_url, endpoint, *, account_id, identity_mode, scopes
+            session, name, server_url, redirect_uri, *, account_id, identity_mode, scopes
         ):
-            begun.append((name, server_url, endpoint, identity_mode))
+            begun.append((name, server_url, redirect_uri, identity_mode))
             return "https://consent.example/authorize"
 
         monkeypatch.setattr("druks.mcp.oauth.begin_connect", fake_begin_connect)
@@ -61,7 +61,12 @@ async def test_adding_a_directory_server_ships_dark_and_connects(tmp_path, monke
         assert personal.status_code == 409
         assert connect.json()["authorizationUrl"] == "https://consent.example/authorize"
         assert begun == [
-            ("grafana", "https://mcp.grafana.com/mcp", "http://druks.test", IdentityMode.PER_USER)
+            (
+                "grafana",
+                "https://mcp.grafana.com/mcp",
+                "http://druks.test/api/mcp-servers/oauth/callback",
+                IdentityMode.PER_USER,
+            )
         ]
 
     row = await McpServer.get_for_name(druks_db, "grafana")

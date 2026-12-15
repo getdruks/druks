@@ -2753,6 +2753,34 @@ export function McpServersPane({ isAdmin }: { isAdmin: boolean }) {
     }
   }
 
+  async function setClient(name: string, clientId: string, clientSecret: string) {
+    setBusy(true)
+    setError(null)
+    try {
+      await api.setMcpServerClient(name, clientId, clientSecret)
+      await refresh()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+      throw e
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function removeClient(name: string) {
+    setBusy(true)
+    setError(null)
+    try {
+      await api.removeMcpServerClient(name)
+      await refresh()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+      throw e
+    } finally {
+      setBusy(false)
+    }
+  }
+
   async function removeHeaders(name: string) {
     const server = servers.find((entry) => entry.name === name)!
     const isPersonal = server.identityMode === 'per_user'
@@ -2820,6 +2848,8 @@ export function McpServersPane({ isAdmin }: { isAdmin: boolean }) {
                 onRemoveHeaders={removeHeaders}
                 onSetScopes={setScopes}
                 onRemoveScopes={removeScopes}
+                onSetClient={setClient}
+                onRemoveClient={removeClient}
               />
             ))}
           </div>
@@ -3141,6 +3171,8 @@ function McpServerRow({
   onRemoveHeaders,
   onSetScopes,
   onRemoveScopes,
+  onSetClient,
+  onRemoveClient,
 }: {
   server: McpServer
   isAdmin: boolean
@@ -3154,6 +3186,8 @@ function McpServerRow({
   onRemoveHeaders: (name: string) => Promise<void>
   onSetScopes: (name: string, scopes: string[]) => Promise<void>
   onRemoveScopes: (name: string) => Promise<void>
+  onSetClient: (name: string, clientId: string, clientSecret: string) => Promise<void>
+  onRemoveClient: (name: string) => Promise<void>
 }) {
   const claimedMode = server.identityMode
   const isPersonal = claimedMode === 'per_user'
@@ -3165,6 +3199,10 @@ function McpServerRow({
   const [auth, setAuth] = useState<McpAuth>(EMPTY_AUTH)
   const [editingKey, setEditingKey] = useState(false)
   const [editingScopes, setEditingScopes] = useState(false)
+  const [editingClient, setEditingClient] = useState(false)
+  const [clientId, setClientId] = useState('')
+  const [clientSecret, setClientSecret] = useState('')
+  const clientFieldId = useId()
   const [ticked, setTicked] = useState<string[] | null>(null)
   const scopesQuery = useQuery({
     queryKey: ['mcpServerScopes', server.name],
@@ -3201,6 +3239,52 @@ function McpServerRow({
   async function resetScopes() {
     await onRemoveScopes(server.name)
     closeScopes()
+  }
+
+  function openClient() {
+    setClientId(server.clientId ?? '')
+    setEditingClient(true)
+  }
+
+  function closeClient() {
+    setClientId('')
+    setClientSecret('')
+    setEditingClient(false)
+  }
+
+  // A server has an identity mode only while it has a connection.
+  const hasConnections = Boolean(server.identityMode)
+  const connectionsEndWarning = `Every connection of ${server.name} ends, and the server is disabled until an admin connects it again.`
+
+  async function saveClient() {
+    const id = clientId.trim()
+    // A new secret for the client that is set keeps the connections.
+    const endsConnections = hasConnections && id !== server.clientId
+    if (
+      !endsConnections ||
+      window.confirm(`Set this OAuth client for ${server.name}? ${connectionsEndWarning}`)
+    ) {
+      try {
+        await onSetClient(server.name, id, clientSecret)
+        closeClient()
+      } catch {
+        // The pane shows the error; the typed client stays for a retry.
+      }
+    }
+  }
+
+  async function removeClient() {
+    if (
+      !hasConnections ||
+      window.confirm(`Remove the OAuth client of ${server.name}? ${connectionsEndWarning}`)
+    ) {
+      try {
+        await onRemoveClient(server.name)
+        closeClient()
+      } catch {
+        // The pane shows the error.
+      }
+    }
   }
 
   async function saveKey() {
@@ -3333,6 +3417,16 @@ function McpServerRow({
               {server.scopes ? `Scopes (${server.scopes.length})` : 'Scopes'}
             </button>
           )}
+          {supportsScopeSelection && isAdmin && (
+            <button
+              className="druks-button"
+              onClick={() => (editingClient ? closeClient() : openClient())}
+              disabled={busy}
+              title="Set the OAuth client that you registered at the provider."
+            >
+              {server.clientId ? 'OAuth client (set)' : 'OAuth client'}
+            </button>
+          )}
           {/* A built-in (catalog entry) is managed by druks: disable, never remove. */}
           {isAdmin && !server.builtin && (
             <button
@@ -3363,6 +3457,70 @@ function McpServerRow({
               onClick={() => void saveKey()}
             >
               Save key
+            </button>
+          </div>
+        </div>
+      )}
+      {editingClient && (
+        <div className="mcp-form-grid mcp-key-form">
+          <p className="mcp-help">
+            Druks uses this client in place of dynamic registration. A save with the same client ID
+            gives the connections the new secret. Another client ID, or a removal, ends every
+            connection of this server. A wrong client shows at Connect.
+          </p>
+          <p className="mcp-help">
+            {server.redirectUri ? (
+              <>Redirect URI to register with the client: <code>{server.redirectUri}</code></>
+            ) : (
+              'Set urls.endpoint to give the client a redirect URI.'
+            )}
+          </p>
+          <div className="mcp-field">
+            <label className="mcp-label" htmlFor={`${clientFieldId}-id`}>
+              Client ID <span className="mcp-req">(required)</span>
+            </label>
+            <TextInput
+              id={`${clientFieldId}-id`}
+              required
+              value={clientId}
+              onChange={(e) => setClientId(e.target.value)}
+              autoComplete="off"
+              disabled={busy}
+            />
+          </div>
+          <div className="mcp-field">
+            <label className="mcp-label" htmlFor={`${clientFieldId}-secret`}>
+              Client secret <span className="mcp-req">(required)</span>
+            </label>
+            <TextInput
+              id={`${clientFieldId}-secret`}
+              type="password"
+              required
+              value={clientSecret}
+              onChange={(e) => setClientSecret(e.target.value)}
+              autoComplete="new-password"
+              data-1p-ignore=""
+              data-lpignore="true"
+              disabled={busy}
+            />
+            <p className="mcp-help">Stored write-only — never returned or emitted in config.</p>
+          </div>
+          <div className="mcp-actions">
+            {server.clientId && (
+              <button className="druks-button druks-button--danger" disabled={busy} onClick={() => void removeClient()}>
+                Remove client
+              </button>
+            )}
+            <button className="druks-button" disabled={busy} onClick={closeClient}>
+              Cancel
+            </button>
+            <button
+              className="druks-button druks-button--primary"
+              disabled={busy || !clientId.trim() || !clientSecret}
+              aria-busy={busy}
+              onClick={() => void saveClient()}
+            >
+              Save client
             </button>
           </div>
         </div>

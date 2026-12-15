@@ -58,12 +58,18 @@ async def _post_token(
     # RFC 6749: HTTP Basic keeps the client credentials out of the form body.
     if basic_auth:
         return await http.post(
-            token_endpoint, data=data, headers=headers, auth=(client_id, client_secret)
+            token_endpoint,
+            data=data,
+            headers=headers,
+            auth=(client_id, client_secret),
+            # The request carries the client's credentials, so a redirect is an answer,
+            # never a new place to send them.
+            follow_redirects=False,
         )
     data["client_id"] = client_id
     if client_secret:
         data["client_secret"] = client_secret
-    return await http.post(token_endpoint, data=data, headers=headers)
+    return await http.post(token_endpoint, data=data, headers=headers, follow_redirects=False)
 
 
 class OauthClient:

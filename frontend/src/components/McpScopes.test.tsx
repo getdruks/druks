@@ -14,7 +14,7 @@ it('ticks scopes off the advertised list and pins them', async () => {
   const server = {
     name: 'atlassian', url: 'https://mcp.atlassian.com/v2/mcp', isEnabled: true,
     isOauth: true, identityMode: null, builtin: false, hasToken: false,
-    credential: 'grant' as const, service: null, scopes: null,
+    credential: 'grant' as const, service: null, scopes: null, clientId: null, redirectUri: null,
   }
   vi.spyOn(api, 'mcpServers').mockResolvedValue([server])
   vi.spyOn(api, 'mcpServerDirectory').mockResolvedValue([])

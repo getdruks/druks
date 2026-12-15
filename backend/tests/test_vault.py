@@ -158,6 +158,7 @@ async def test_a_revoked_grant_keeps_what_the_provider_call_needs_and_queues_it(
                 "revocation_endpoint": "https://auth.linear.test/revoke",
                 "client_id": "id-1",
                 "client_secret": "",
+                "basic_auth": False,
             },
         }
     }

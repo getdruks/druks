@@ -623,4 +623,12 @@ export const api = {
     postJSON<McpServer>(`/api/mcp-servers/${encodeURIComponent(name)}/scopes`, { scopes }, 'PUT'),
   removeMcpServerScopes: (name: string) =>
     deleteRequest(`/api/mcp-servers/${encodeURIComponent(name)}/scopes`),
+  setMcpServerClient: (name: string, clientId: string, clientSecret: string) =>
+    postJSON<McpServer>(
+      `/api/mcp-servers/${encodeURIComponent(name)}/client`,
+      { client_id: clientId, client_secret: clientSecret },
+      'PUT',
+    ),
+  removeMcpServerClient: (name: string) =>
+    deleteRequest(`/api/mcp-servers/${encodeURIComponent(name)}/client`),
 }
