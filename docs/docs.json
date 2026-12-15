@@ -89,6 +89,7 @@
               "services/apify",
               "services/apollo",
               "services/asana",
+              "services/atlassian",
               "services/attio",
               "services/aws",
               "services/brave-search",
