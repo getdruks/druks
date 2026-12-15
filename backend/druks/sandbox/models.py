@@ -250,7 +250,7 @@ class SandboxIdentity(Base, Uuid7Pk):
             fields = {}
             if ref.host:
                 # A header row stores the verbatim header value, and the card of a service
-                # sends its key with the header and the prefix that the service names. Any
+                # sends its key with the header and the word that the service gives. Any
                 # other row is a raw token that the header frames at egress.
                 header, prefix = secret.get_auth(ref.name)
                 fields = {

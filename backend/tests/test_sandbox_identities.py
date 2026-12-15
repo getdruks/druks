@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import logging
 from datetime import UTC, datetime, timedelta
@@ -696,21 +697,14 @@ async def test_a_secret_header_entry_fills_its_own_header_with_no_prefix(druks_d
     assert response.json() == {"value": "grafana-api-secret", "expires_at": None}
 
 
-@pytest.mark.parametrize(
-    ("way", "framing"),
-    [
-        (auth.ApiKey(header="x-api-key"), ("x-api-key", "")),
-        (auth.ApiKey(prefix="Bot"), ("Authorization", "Bot ")),
-    ],
-)
-async def test_a_card_key_entry_fills_the_header_and_the_prefix_that_its_service_names(
-    druks_db, declared_services, way, framing
+async def test_a_card_key_entry_fills_the_header_that_its_service_names(
+    druks_db, declared_services
 ):
     class Acme(Service):
         host = "api.acme.test"
 
         class Authentication(auth.Authentication):
-            api_key = way
+            api_key = auth.ApiKey(header="x-api-key")
 
     await seed_run(db_session(), kind=Summarize.kind, run_id="run-1")
     card = await connect_service("acme", identity={}, secrets={"api_key": "acme-key"})
@@ -724,7 +718,42 @@ async def test_a_card_key_entry_fills_the_header_and_the_prefix_that_its_service
     )
 
     entry = entries["acme_api_key"].entry()
-    assert (entry["auth_header"], entry["auth_prefix"]) == framing
+    assert (entry["auth_header"], entry["auth_prefix"]) == ("x-api-key", "")
+
+
+async def test_a_card_key_entry_sends_the_authorization_value_that_its_service_makes(
+    druks_db, declared_services
+):
+    class Acme(Service):
+        host = "api.acme.test"
+
+        class Authentication(auth.Authentication):
+            api_key = auth.ApiKey()
+
+            @classmethod
+            def get_authorization(cls, login: VaultSecret) -> str:
+                pair = f"{login.identity['email']}:{login.secrets['api_key']}"
+                return f"Basic {base64.b64encode(pair.encode()).decode()}"
+
+    await seed_run(db_session(), kind=Summarize.kind, run_id="run-1")
+    card = await connect_service(
+        "acme", identity={"email": "ana@acme.test"}, secrets={"api_key": "acme-key"}
+    )
+    _, entries = await SandboxIdentity.create(
+        db_session(),
+        account_id=(await Account.get_for_run(db_session(), None)).id,
+        run_id="run-1",
+        scoped_to="workflow",
+        secret_refs=[SecretRef(name="acme_api_key", secret_id=card.id, host="api.acme.test")],
+        secrets_hash="",
+    )
+
+    entry = entries["acme_api_key"].entry()
+    assert (entry["auth_header"], entry["auth_prefix"]) == ("Authorization", "Basic ")
+    assert await card.issue_token((), name="acme_api_key") == (
+        "YW5hQGFjbWUudGVzdDphY21lLWtleQ==",
+        None,
+    )
 
 
 async def test_the_gateway_key_entry_sends_its_bearer_verbatim(druks_db):
