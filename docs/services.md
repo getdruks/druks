@@ -28,6 +28,7 @@ Services**. A service is in an installation when an enabled app uses it or
 | [Cloudinary](/services/cloudinary) | `cloudinary` | An API key and its secret | `<API host>` |
 | [Deepgram](/services/deepgram) | `deepgram` | An API key | `api.deepgram.com` |
 | [Discord](/services/discord) | `discord` | A bot token | `discord.com` |
+| [Docusign](/services/docusign) | `docusign` | People sign in | `<server>.docusign.net` |
 | [Dropbox](/services/dropbox) | `dropbox` | People sign in | |
 | [ElevenLabs](/services/elevenlabs) | `elevenlabs` | An API key | `api.elevenlabs.io` |
 | [Exa](/services/exa) | `exa` | An API key | `api.exa.ai` |
