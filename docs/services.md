@@ -86,6 +86,7 @@ Services**. A service is in an installation when an enabled app uses it or
 | [WhatsApp](/configuration#whatsapp) | `waha` | An API key | |
 | [WhatsApp Cloud API](/services/meta) | `whatsapp_cloud` | An access token | `graph.facebook.com` |
 | [WordPress](/services/wordpress) | `wordpress` | An application password | `<domain>` |
+| [Xero](/services/xero) | `xero` | People sign in | `api.xero.com` |
 | [Zendesk](/services/zendesk) | `zendesk` | An OAuth client | `<subdomain>.zendesk.com` |
 | [Zoom](/configuration#zoom) | `zoom` | People sign in | `api.zoom.us` |
 

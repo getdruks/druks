@@ -136,6 +136,7 @@
               "services/vercel",
               "services/webflow",
               "services/wordpress",
+              "services/xero",
               "services/zendesk"
             ]
           },
