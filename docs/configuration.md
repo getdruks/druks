@@ -218,9 +218,9 @@ A table that holds only `enabled` does not make the service managed. You connect
 the service on the Services page. A service that is not in the installation has
 no card and no line in `druks doctor`, and Druks does not import its package.
 
-Cloudflare needs a library that Druks does not install by default. Install Druks
-with the extra `druks[cloudflare]` to turn Cloudflare on. An app that uses
-Cloudflare requires the extra itself.
+A service that needs a library that Druks does not install has an extra with the
+same name as its slug, such as `druks[cloudflare]`. Install the extra when you turn
+the service on. An app that uses the service requires the extra itself.
 
 ## Disabled apps and services
 
