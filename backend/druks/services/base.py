@@ -480,6 +480,10 @@ class Service:
     async def _store(
         cls, session: AsyncSession, settings: BaseModel, proven_facts: dict, kept_secrets: dict
     ) -> VaultSecret:
+        """Store the card. When a plain field of the card changes, such as the client ID or
+        the organisation that the card names, every connection of the service ends first:
+        the provider revokes a grant only for the client that made it, and a sign-in reaches
+        only what the card named when the person signed in. A new secret keeps them."""
         secrets = {
             name: getattr(settings, name).get_secret_value()
             for name, field in type(settings).model_fields.items()
@@ -489,12 +493,28 @@ class Service:
             name: value
             for name, value in settings.model_dump().items()
             if name not in secrets and value
-        }
+        } | proven_facts
+        audience = Audience.service(cls.slug)
+        if cls.Authentication.get_client():
+            previous = await VaultSecret.lookup(session, cls.secret_kind, audience)
+            stored = previous.identity if previous else {}
+            # A field that the stored card lacks holds its default, so a release that adds a
+            # field with a default keeps the connections.
+            changed = {
+                name
+                for name, field in cls.settings_model.model_fields.items()
+                if field_kind(field) != "secret"
+                and identity.get(name) != stored.get(name, field.get_default() or None)
+            }
+            if changed:
+                reason = "client_replaced" if "client_id" in changed else "card_changed"
+                for connection in await VaultSecret.list_connections(session, audience):
+                    await connection.revoke(reason)
         return await VaultSecret.store(
             session,
             cls.secret_kind,
-            Audience.service(cls.slug),
-            identity={**identity, **proven_facts},
+            audience,
+            identity=identity,
             secrets={**kept_secrets, **secrets},
         )
 
@@ -688,14 +708,13 @@ class Service:
     async def connect(cls, payload: dict[str, str]) -> VaultSecret:
         """Verify and store a paste of the service's fields: secrets encrypted, the rest as
         identity facts. On a connected card a blank secret keeps the stored one. A pasted key
-        ends the installed app's grant: a service holds one way at a time. Another client ID
-        revokes the connections that belong to the old one."""
+        ends the installed app's grant: a service holds one way at a time. Another value of a
+        plain field, such as the client ID, revokes every connection, as ``_store`` says."""
         if cls.is_configured():
             raise ServiceManagedError(cls.slug)
         fields = cls.settings_model.model_fields
         session = db_session()
         previous = await VaultSecret.lookup(session, cls.secret_kind, Audience.service(cls.slug))
-        previous_client_id = previous.identity.get("client_id") if previous else None
         pasted = dict(previous.secrets) if previous else {}
         for name, value in payload.items():
             if name in fields:
@@ -716,13 +735,9 @@ class Service:
             missing = ", ".join(labels[item["loc"][0]] for item in error.errors())
             raise ServiceConnectError(f"Enter {missing}.") from error
         proven_facts = await cls.verify(settings)
-        # The grants end before the card changes: the provider revokes a grant only
-        # for the client that the grant was made with.
-        if cls.Authentication.get_client() and pasted.get("client_id") != previous_client_id:
-            for connection in await VaultSecret.list_connections(
-                session, Audience.service(cls.slug)
-            ):
-                await connection.revoke("client_replaced")
+        # The store ends the grants of another client first, so a key with a new client keeps
+        # the reason client_replaced. A grant that is still live was made with this client.
+        row = await cls._store(session, settings, proven_facts=proven_facts, kept_secrets={})
         pasted_key = any(
             payload.get(field_name)
             for name, way in cls.Authentication.get_acting_ways()
@@ -733,7 +748,7 @@ class Service:
             grant := await VaultSecret.get_service_grant(session, Audience.service(cls.slug))
         ):
             await grant.revoke("key_pasted")
-        return await cls._store(session, settings, proven_facts=proven_facts, kept_secrets={})
+        return row
 
     @classmethod
     async def disconnect(cls, session: AsyncSession) -> None:

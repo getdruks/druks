@@ -1385,6 +1385,70 @@ async def test_a_paste_with_the_same_client_keeps_its_connections(tmp_path, acme
     assert (kept.id, kept.revoked_at) == (row.id, None)
 
 
+@pytest.fixture
+async def ledger_sign_in(declared_services, druks_db) -> VaultSecret:
+    """Ana's sign-in through the card of Ledger, which names the organisation demo."""
+
+    class Ledger(Service):
+        class Authentication(auth.Authentication):
+            sign_in = auth.SignIn(
+                authorization_endpoint="https://ledger.test/authorize",
+                token_endpoint="https://ledger.test/token",
+            )
+
+        class Settings(BaseModel):
+            organisation: str
+            # A field that came after the card was stored, so the card holds no region.
+            region: str = "eu"
+
+    await connect_service(
+        "ledger",
+        identity={"client_id": "id-1", "organisation": "demo"},
+        secrets={"client_secret": "secret-1"},
+    )
+    # The operator who changes the card is the first account, and so an admin.
+    await Account.get_or_create(druks_db, "op@example.com")
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    return await VaultSecret.connect(
+        db_session(), Audience.service("ledger"), account_id=ana.id, refresh_token="rt", scopes=[]
+    )
+
+
+LEDGER_CARD = {"client_id": "id-1", "client_secret": "secret-1", "organisation": "demo"}
+# Ana's sign-in reaches only the organisation that the card named when she signed in.
+LEDGER_CARD_CHANGES = [
+    pytest.param({"organisation": "acme"}, "card_changed", id="another organisation"),
+    pytest.param({"client_id": "id-2"}, "client_replaced", id="another client"),
+    pytest.param({"client_secret": "secret-2"}, "", id="a new secret"),
+]
+
+
+@pytest.mark.parametrize("change, reason", LEDGER_CARD_CHANGES)
+async def test_a_paste_that_changes_a_plain_field_ends_the_sign_ins(
+    tmp_path, ledger_sign_in, change, reason
+):
+    with TestClient(configure_app_for_test(settings=make_settings(tmp_path))) as client:
+        response = client.post("/api/services/ledger", json=LEDGER_CARD | change)
+        assert response.status_code == 200
+
+    db_session().expunge_all()
+    sign_in = await db_session().get(VaultSecret, ledger_sign_in.id)
+    assert (sign_in.revoked_at is not None, sign_in.revoked_reason) == (bool(reason), reason)
+
+
+@pytest.mark.parametrize("change, reason", LEDGER_CARD_CHANGES)
+async def test_a_druks_toml_table_that_changes_a_plain_field_ends_the_sign_ins(
+    tmp_path, ledger_sign_in, druks_db, change, reason
+):
+    configure_settings(make_settings(tmp_path, services={"ledger": LEDGER_CARD | change}))
+
+    await Service.sync_configuration(druks_db)
+
+    db_session().expunge_all()
+    sign_in = await db_session().get(VaultSecret, ledger_sign_in.id)
+    assert (sign_in.revoked_at is not None, sign_in.revoked_reason) == (bool(reason), reason)
+
+
 async def test_a_person_sets_the_apps_that_run_on_a_sign_in_of_theirs(
     tmp_path, acme, druks_db, oauth_events
 ):

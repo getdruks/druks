@@ -159,9 +159,10 @@ Here the key is the file `services.waha.api_key`. Druks logs and skips a table
 for a service that Druks does not have and that no installed app declares. Druks does not start when a table
 holds an invalid field. Each managed card shows **Managed by configuration**.
 
-Druks reads the tables at startup. Restart Druks after a change. When you remove
-a table, the card keeps its credentials. You can then change it on the Services
-page again.
+Druks reads the tables at startup. Restart Druks after a change. A change to a
+plain field ends every sign-in of the service, and people sign in again. A new
+secret file keeps them. When you remove a table, the card keeps its
+credentials. You can then change it on the Services page again.
 
 An installation with a configured `[manager]` can let a person sign in at
 `/mcp` through the manager's sign-in service:
