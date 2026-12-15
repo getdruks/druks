@@ -123,6 +123,7 @@
               "services/postmark",
               "services/replicate",
               "services/resend",
+              "services/salesforce",
               "services/sentry",
               "services/supabase",
               "services/tally",
