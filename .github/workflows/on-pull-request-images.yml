@@ -12,6 +12,7 @@ on:
       - "deploy/sandbox/**"
       - "backend/druks/sandbox/toolchain/**"
       - "backend/druks/browser/sandboxes/**"
+      - "backend/druks/chat/sandboxes/**"
       - ".github/workflows/on-pull-request-images.yml"
 
 concurrency:
@@ -88,6 +89,26 @@ jobs:
           # sshd -T prints the legacy spelling "without-password" for
           # prohibit-password; both allow the key login drukbox injects.
           docker exec sbx-boot /usr/sbin/sshd -T | grep -iEx 'permitrootlogin (prohibit-password|without-password|yes)'
+
+  # exe.dev boots the image as a VM, with an init that a plain container cannot
+  # run, so the check boots a sleep. The base is large: the docker driver keeps
+  # one copy of it, where a buildx builder keeps a second one.
+  sandbox-exe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the exe image
+        run: >
+          docker build --target exe --build-arg BASE=exe-base --tag druks-sandbox-exe:pr
+          --build-context agent-toolchain=backend/druks/sandbox/toolchain
+          --build-context chat-sandbox=backend/druks/chat/sandboxes deploy/sandbox
+      - uses: ./.github/actions/dgoss
+        with:
+          image: druks-sandbox-exe:pr
+          files-path: deploy/sandbox/exe
+          command: sleep infinity
 
   # Drukbox builds the browser as a template: browser.sh run on the default
   # image of its docker provider. The deployment sets that image, so browser.sh

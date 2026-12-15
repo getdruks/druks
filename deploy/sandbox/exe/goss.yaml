@@ -1,0 +1,34 @@
+# What the exe.dev image promises: the user that agents log in as gets the CLIs of
+# Druks' lock, not the ones that exeuntu brings, and chat's packages are in place.
+command:
+  claude:
+    exec: su - exedev -c 'claude --version && readlink -f "$(command -v claude)"'
+    exit-status: 0
+    stdout:
+      - druks-harnesses/node_modules
+    timeout: 60000
+  codex:
+    exec: su - exedev -c 'codex --version && readlink -f "$(command -v codex)"'
+    exit-status: 0
+    stdout:
+      - druks-harnesses/node_modules
+    timeout: 60000
+  opencode:
+    exec: su - exedev -c 'opencode --version && readlink -f "$(command -v opencode)"'
+    exit-status: 0
+    stdout:
+      - druks-harnesses/node_modules
+    timeout: 60000
+  pi:
+    exec: su - exedev -c 'pi --version && readlink -f "$(command -v pi)"'
+    exit-status: 0
+    stdout:
+      - druks-harnesses/node_modules
+    timeout: 60000
+file:
+  /usr/lib/node_modules/pi-mcp-adapter/index.ts:
+    exists: true
+    filetype: file
+  /opt/druks-chat/node_modules/@agentclientprotocol/sdk/package.json:
+    exists: true
+    filetype: file

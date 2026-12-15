@@ -242,9 +242,10 @@ alone.
 
 The agent toolchain is `backend/druks/sandbox/toolchain/toolchain.sh`, which the
 sandbox image runs too. It installs git, gh, Node, Claude Code, Codex, opencode,
-pi, and pi's MCP adapter. Each step checks for its tools first and runs only when
-one is missing, so a base that carries a tool keeps its own version. The CLIs and
-the adapter install at the versions in the `package-lock.json` beside the script.
+pi, and pi's MCP adapter. Each step checks for its tools first and runs when one is
+missing, so a base that carries a tool keeps its own version. The CLIs and the
+adapter install at the versions in the `package-lock.json` beside the script. On a
+sandbox image that Druks publishes, they also install when the image has others.
 When only the adapter is missing, the toolchain installs the adapter alone. Node
 22 and gh come from their apt repositories.
 

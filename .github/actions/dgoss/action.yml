@@ -9,6 +9,9 @@ inputs:
   files-path:
     description: The directory that holds goss.yaml.
     required: true
+  command:
+    description: The command to boot instead of the image's own.
+    default: ""
 runs:
   using: composite
   steps:
@@ -18,6 +21,7 @@ runs:
         GOSS_FILES_PATH: ${{ inputs.files-path }}
         GOSS_OPTS: -r 30s -s 1s --format documentation
         IMAGE: ${{ inputs.image }}
+        BOOT_COMMAND: ${{ inputs.command }}
       run: |
         curl -fsSL "https://github.com/goss-org/goss/releases/download/v$GOSS_VERSION/goss_${GOSS_VERSION}_linux_x86_64.tar.gz" \
           | tar -xz -C "$RUNNER_TEMP" goss
@@ -25,4 +29,4 @@ runs:
         chmod +x "$RUNNER_TEMP/dgoss"
         GOSS_PATH="$RUNNER_TEMP/goss" "$RUNNER_TEMP/dgoss" run \
           -e DRUKBOX_SSH_USER=druks -e 'DRUKBOX_AUTHORIZED_KEY=ssh-ed25519 AAAA goss' \
-          "$IMAGE"
+          "$IMAGE" $BOOT_COMMAND
