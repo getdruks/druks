@@ -772,6 +772,55 @@ async def test_an_agents_late_reply_does_not_take_the_thread_back(card, druks_db
     ]
 
 
+async def test_an_agents_post_at_the_top_of_a_room_owns_its_thread(
+    card, druks_db, slack, delivery, monkeypatch
+):
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    ben = await Account.get_or_create(druks_db, "ben@example.com")
+    await link_person(druks_db, ana)
+    await link_person(druks_db, ben, user_id="U200")
+    scout = await create_agent(druks_db, ana, "Scout")
+    designer = await create_agent(druks_db, ana, "Designer")
+    helper = await create_agent(druks_db, ana, "Helper")
+    bind_ambient_session(druks_db)
+    member_rooms(monkeypatch, {"": [ENG], ANA: [ENG]})
+    scheduled_in = await thread_conversation(druks_db, card, ana, thread_id="", agent_id=scout.id)
+    # The post goes out as a schedule's report does, at the top of the room.
+    reports = await SlackChannel.create_room_conversation(druks_db, scheduled_in, room="#eng")
+    post = await reports.create_message(druks_db, "Three merges.", role=MessageRole.ASSISTANT)
+    await SlackChannel.send_reply(druks_db, reports, post)
+    room, _, ts = post.source_id.partition(":")
+    await bind_channel(druks_db, helper, room)
+
+    await receive(room_event(channel=room, text=f"<@{BOT}> which merges?", ts="20.0", thread_ts=ts))
+    await receive(
+        room_event(
+            user="U200",
+            channel=room,
+            text=f"<@{BOT}> Designer chart them",
+            ts="21.0",
+            thread_ts=ts,
+        )
+    )
+    await receive(room_event(channel=room, text=f"<@{BOT}> by whom?", ts="22.0", thread_ts=ts))
+
+    in_thread = [
+        chat
+        for chat in await Conversation.list_for_connection(druks_db, card.id)
+        if chat.thread_id == post.source_id
+    ]
+    for chat in in_thread:
+        await druks_db.refresh(chat, ["messages"])
+    assert {
+        (chat.user_id, chat.agent_id): [message.body for message in chat.messages]
+        for chat in in_thread
+    } == {
+        (ANA, scout.id): ["which merges?"],
+        ("U200", designer.id): ["Designer chart them"],
+        (ANA, designer.id): ["by whom?"],
+    }
+
+
 async def test_a_click_on_an_agents_question_does_not_take_the_thread_back(
     card, druks_db, slack, delivery, monkeypatch
 ):

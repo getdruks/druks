@@ -576,19 +576,20 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
         thread_id: str,
     ) -> "Agent | None":
         """The agent that owns a thread on a channel's connection: the agent of the
-        conversation that a person last wrote in there, on the channel. A conversation
-        with the Bot owns nothing."""
+        conversation that a person last wrote in there, on the channel. In a thread where
+        no person wrote to an agent, the agent whose message starts the thread, such as a
+        schedule's post at the top of a room. A conversation with the Bot owns nothing."""
         from druks.agents.models import Agent  # noqa: PLC0415
 
-        return await session.scalar(
+        owners = (
             select(Agent)
             .join(cls, cls.agent_id == Agent.id)
             .join(Message, Message.conversation_id == cls.id)
-            .where(
-                cls.is_active,
-                cls.connection_id == connection.id,
+            .where(cls.is_active, cls.connection_id == connection.id, Agent.is_active)
+        )
+        return await session.scalar(
+            owners.where(
                 cls.thread_id == thread_id,
-                Agent.is_active,
                 # Only what a person wrote on the channel has their role and a source
                 # id. An agent's reply has another role. A click on a button, a run's
                 # report and a message from the dashboard have no source id.
@@ -597,6 +598,9 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
             )
             .order_by(Message.created_at.desc(), Message.id.desc())
             .limit(1)
+        ) or await session.scalar(
+            # On Slack, a thread's id is the source id of the message that starts it.
+            owners.where(Message.source_id == thread_id)
         )
 
     @classmethod
