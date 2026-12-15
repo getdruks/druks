@@ -146,12 +146,16 @@ class McpServer(Base, Uuid7Pk):
                 )
                 credential = Credential.SERVICE_LOGIN
             service_slug = service.slug if service else None
+            client = await VaultSecret.lookup(
+                session, SecretKind.APP_KEY, Audience.mcp(server["name"])
+            )
             accesses.append(
                 McpServerAccess(
                     **server | {"secret_headers": secret_headers},
                     service=service_slug,
                     credential=credential,
                     secret=secret,
+                    client_id=client.identity["client_id"] if client else None,
                 )
             )
         return accesses
@@ -282,7 +286,10 @@ class McpServer(Base, Uuid7Pk):
         return account_id if self.identity_mode == IdentityMode.PER_USER else None
 
     async def delete(self) -> None:
-        for secret in await VaultSecret.list_tokens(self.session, Audience.mcp(self.name)):
+        audience = Audience.mcp(self.name)
+        for secret in await VaultSecret.list_tokens(self.session, audience):
             await secret.revoke("server_removed")
+        if client := await VaultSecret.lookup(self.session, SecretKind.APP_KEY, audience):
+            await client.revoke("server_removed")
         await self.session.delete(self)
         await self.session.flush()

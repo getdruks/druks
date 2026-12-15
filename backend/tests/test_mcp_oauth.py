@@ -27,7 +27,7 @@ from druks.secrets.enums import SecretKind
 from druks.secrets.exceptions import SecretRevokedError
 from druks.secrets.models import VaultSecret
 from druks.services.oauth import post_revocation
-from druks.testing import configure_app_for_test, make_settings
+from druks.testing import asgi_client, configure_app_for_test, make_settings
 from druks.workspaces import Workspace
 from fastapi.testclient import TestClient
 
@@ -48,6 +48,10 @@ class FakeAuthServer:
         self.resource = _SERVER_URL
         self.resource_scopes = ["read", "write"]
         self.issuer = _AUTH_BASE
+        self.authorization_server = _AUTH_BASE
+        self.token_endpoint = f"{_AUTH_BASE}/token"
+        self.revocation_endpoint = f"{_AUTH_BASE}/revoke"
+        self.token_auth_methods: list[str] | None = None
         self.code_challenge_methods = ["S256"]
         self.userinfo_endpoint = f"{_AUTH_BASE}/userinfo"
         self.userinfo_response = {"sub": "user-1", "email": "op@linear.test"}
@@ -62,6 +66,8 @@ class FakeAuthServer:
         }
         self.token_requests: list[dict] = []
         self.revoke_requests: list[dict] = []
+        # The Authorization header of each token and revocation request.
+        self.authorizations: list[str] = []
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -72,7 +78,7 @@ class FakeAuthServer:
                 200,
                 json={
                     "resource": self.resource,
-                    "authorization_servers": [_AUTH_BASE],
+                    "authorization_servers": [self.authorization_server],
                     "scopes_supported": self.resource_scopes,
                 },
             )
@@ -84,13 +90,15 @@ class FakeAuthServer:
             metadata = {
                 "issuer": self.issuer,
                 "authorization_endpoint": f"{_AUTH_BASE}/authorize",
-                "token_endpoint": f"{_AUTH_BASE}/token",
-                "revocation_endpoint": f"{_AUTH_BASE}/revoke",
+                "token_endpoint": self.token_endpoint,
+                "revocation_endpoint": self.revocation_endpoint,
                 "userinfo_endpoint": self.userinfo_endpoint,
                 "code_challenge_methods_supported": self.code_challenge_methods,
             }
             if self.registration_supported:
                 metadata["registration_endpoint"] = f"{_AUTH_BASE}/register"
+            if self.token_auth_methods:
+                metadata["token_endpoint_auth_methods_supported"] = self.token_auth_methods
             return httpx.Response(200, json=metadata)
         if path == "/userinfo":
             return httpx.Response(self.userinfo_status, json=self.userinfo_response)
@@ -98,11 +106,13 @@ class FakeAuthServer:
             return httpx.Response(201, json={"client_id": "client-123"})
         if path == "/token":
             self.token_requests.append(dict(parse_qsl(request.content.decode())))
+            self.authorizations.append(request.headers.get("Authorization", ""))
             if self.token_malformed:
                 return httpx.Response(200, content=b"not json")
             return httpx.Response(self.token_status, json=self.token_response)
         if path == "/revoke":
             self.revoke_requests.append(dict(parse_qsl(request.content.decode())))
+            self.authorizations.append(request.headers.get("Authorization", ""))
             return httpx.Response(200)
         return httpx.Response(404)
 
@@ -112,7 +122,8 @@ def auth_server(monkeypatch):
     fake = FakeAuthServer()
 
     def http():
-        return httpx.AsyncClient(transport=httpx.MockTransport(fake.handler))
+        # Follows redirects, as production `_http` does.
+        return httpx.AsyncClient(transport=httpx.MockTransport(fake.handler), follow_redirects=True)
 
     monkeypatch.setattr(oauth, "_http", http)
     monkeypatch.setattr("druks.services.oauth._http", http)
@@ -199,11 +210,12 @@ def test_get_grant_account_rejects_unresolved_modes(identity_mode, account_id):
 # --- connect: discovery + DCR + PKCE ---------------------------------------
 
 
-async def test_begin_connect_builds_consent_url_and_stashes_pkce_state(auth_server):
+async def test_begin_connect_builds_consent_url_and_stashes_pkce_state(auth_server, druks_db):
     url = await oauth.begin_connect(
+        druks_db,
         _NAME,
         _SERVER_URL,
-        _ENDPOINT,
+        _CALLBACK,
         account_id=None,
         identity_mode=IdentityMode.SHARED,
     )
@@ -233,63 +245,265 @@ async def test_begin_connect_builds_consent_url_and_stashes_pkce_state(auth_serv
     assert pending["issuer"] == _AUTH_BASE
 
 
-async def test_begin_connect_without_registration_endpoint_fails_loudly(auth_server):
+async def test_begin_connect_without_registration_endpoint_names_the_fix(auth_server, druks_db):
     auth_server.registration_supported = False
 
-    with pytest.raises(OauthConnectError, match="dynamic client registration"):
+    with pytest.raises(OauthConnectError, match="Set an OAuth client on the server"):
         await oauth.begin_connect(
+            druks_db,
             _NAME,
             _SERVER_URL,
-            _ENDPOINT,
+            _CALLBACK,
             account_id=None,
             identity_mode=IdentityMode.SHARED,
         )
 
 
-async def test_begin_connect_without_metadata_fails_loudly(auth_server):
+async def _set_client(druks_db) -> None:
+    await oauth.set_client(
+        druks_db,
+        _NAME,
+        _SERVER_URL,
+        client_id="pasted-id",
+        client_secret="pasted-secret",
+    )
+
+
+async def _begin(druks_db) -> dict[str, str]:
+    url = await oauth.begin_connect(
+        druks_db,
+        _NAME,
+        _SERVER_URL,
+        _CALLBACK,
+        account_id=None,
+        identity_mode=IdentityMode.SHARED,
+    )
+    return dict(parse_qsl(urlparse(url).query))
+
+
+async def test_a_set_client_signs_in_refreshes_and_revokes_with_its_secret(auth_server, druks_db):
+    auth_server.registration_supported = False
+    await _set_client(druks_db)
+
+    params = await _begin(druks_db)
+    await oauth.complete_connect(druks_db, state=params["state"], code="code-1")
+    await oauth.get_access_token(druks_db, _NAME, None)
+    grant = await oauth.get_connection(druks_db, _NAME, None)
+    await oauth.disconnect(druks_db, _NAME, None)
+    await post_revocation(grant.id)
+
+    assert params["client_id"] == "pasted-id"
+    # The exchange, the refresh and the revocation each authenticate with HTTP Basic,
+    # the default of a server that lists no methods.
+    basic = "Basic " + base64.b64encode(b"pasted-id:pasted-secret").decode()
+    assert auth_server.authorizations == [basic] * 3
+    for request in (*auth_server.token_requests, *auth_server.revoke_requests):
+        assert "client_secret" not in request
+
+
+async def test_a_set_client_sends_its_secret_in_the_body_when_the_server_lists_only_that(
+    auth_server, druks_db
+):
+    auth_server.token_auth_methods = ["client_secret_post"]
+    await _set_client(druks_db)
+
+    params = await _begin(druks_db)
+    await oauth.complete_connect(druks_db, state=params["state"], code="code-1")
+
+    assert auth_server.authorizations == [""]
+    assert auth_server.token_requests[0]["client_secret"] == "pasted-secret"
+
+
+@pytest.mark.parametrize("endpoint", ["token_endpoint", "revocation_endpoint"])
+async def test_a_set_client_sends_its_secret_only_over_https(auth_server, druks_db, endpoint):
+    await _set_client(druks_db)
+    plain = getattr(auth_server, endpoint).replace("https://", "http://")
+    setattr(auth_server, endpoint, plain)
+    requests = len(auth_server.token_requests)
+
+    with pytest.raises(OauthConnectError, match="not https"):
+        await _begin(druks_db)
+    with pytest.raises(OauthConnectError, match="not https"):
+        await _set_client(druks_db)
+
+    assert len(auth_server.token_requests) == requests
+
+
+async def test_connect_refuses_a_set_client_when_the_server_names_another_issuer(
+    auth_server, druks_db
+):
+    await _set_client(druks_db)
+    auth_server.authorization_server = auth_server.issuer = f"{_AUTH_BASE}/other"
+
+    with pytest.raises(OauthConnectError, match="Set the OAuth client again"):
+        await _begin(druks_db)
+
+
+async def test_a_consent_begun_before_the_client_changed_stores_no_connection(
+    auth_server, druks_db
+):
+    params = await _begin(druks_db)
+    await _set_client(druks_db)
+
+    with pytest.raises(OauthConnectError, match="client changed during the consent"):
+        await oauth.complete_connect(druks_db, state=params["state"], code="code-1")
+
+    assert not await oauth.list_connections(druks_db, _NAME)
+
+
+async def test_replacing_and_removing_a_client_end_the_connections(auth_server, druks_db, tmp_path):
+    first = await _store_grant()
+    server = await McpServer.get_for_name(druks_db, _NAME)
+    server.is_enabled = True
+    body = {"client_id": "pasted-id", "client_secret": "pasted-secret"}
+    await McpServer.create(druks_db, name="plain", url="https://plain.test/mcp", is_oauth=False)
+
+    async with asgi_client(
+        configure_app_for_test(settings=make_settings(tmp_path, urls={"endpoint": _ENDPOINT}))
+    ) as client:
+        replaced = await client.put(f"/api/mcp-servers/{_NAME}/client", json=body)
+        listed = await client.get("/api/mcp-servers")
+        second = await _store_grant()
+        client_row = await oauth.get_client(druks_db, _NAME)
+        removed = await client.delete(f"/api/mcp-servers/{_NAME}/client")
+        removed_again = await client.delete(f"/api/mcp-servers/{_NAME}/client")
+
+    assert replaced.status_code == 200
+    assert removed.status_code == 204
+    assert removed_again.status_code == 404
+    for response in (replaced, listed):
+        assert "pasted-secret" not in response.text
+    assert replaced.json()["clientId"] == "pasted-id"
+    assert replaced.json()["redirectUri"] == _CALLBACK
+    # A server with no OAuth flow of its own takes no client.
+    plain = next(server for server in listed.json() if server["name"] == "plain")
+    assert plain["redirectUri"] is None
+    first = await druks_db.get(VaultSecret, first.id, populate_existing=True)
+    second = await druks_db.get(VaultSecret, second.id, populate_existing=True)
+    assert first.revoked_reason == "client_replaced"
+    assert second.revoked_reason == "client_removed"
+    server = await druks_db.get(McpServer, server.id, populate_existing=True)
+    assert server.identity_mode is None
+    assert server.is_enabled is False
+    # The row stays as history, with no secret.
+    client_row = await druks_db.get(VaultSecret, client_row.id, populate_existing=True)
+    assert client_row.revoked_at
+    assert client_row.secrets == {}
+    # The next connect registers a client again.
+    assert (await _begin(druks_db))["client_id"] == "client-123"
+
+
+async def test_a_new_secret_of_the_same_client_keeps_its_connections(auth_server, druks_db):
+    auth_server.registration_supported = False
+    await _set_client(druks_db)
+    params = await _begin(druks_db)
+    await oauth.complete_connect(druks_db, state=params["state"], code="code-1")
+    server = await McpServer.get_for_name(druks_db, _NAME)
+    server.is_enabled = True
+
+    await oauth.set_client(
+        druks_db, _NAME, _SERVER_URL, client_id="pasted-id", client_secret="new-secret"
+    )
+    assert server.identity_mode == IdentityMode.SHARED
+    assert server.is_enabled is True
+    await oauth.get_access_token(druks_db, _NAME, None)
+    grant = await oauth.get_connection(druks_db, _NAME, None)
+    await oauth.disconnect(druks_db, _NAME, None)
+    await post_revocation(grant.id)
+
+    # The refresh and the revocation authenticate with the new secret.
+    basic = "Basic " + base64.b64encode(b"pasted-id:new-secret").decode()
+    assert auth_server.authorizations[-2:] == [basic] * 2
+
+
+async def test_a_replaced_client_revokes_its_connections_with_its_own_secret(auth_server, druks_db):
+    auth_server.registration_supported = False
+    await _set_client(druks_db)
+    params = await _begin(druks_db)
+    await oauth.complete_connect(druks_db, state=params["state"], code="code-1")
+    grant = await oauth.get_connection(druks_db, _NAME, None)
+
+    await oauth.set_client(
+        druks_db, _NAME, _SERVER_URL, client_id="other-id", client_secret="other-secret"
+    )
+    await post_revocation(grant.id)
+
+    basic = "Basic " + base64.b64encode(b"pasted-id:pasted-secret").decode()
+    assert auth_server.authorizations[-1] == basic
+
+
+async def test_the_same_client_at_another_issuer_ends_the_connections(auth_server, druks_db):
+    await oauth.set_client(
+        druks_db, _NAME, _SERVER_URL, client_id="client-123", client_secret="old-secret"
+    )
+    grant = await _store_grant()
+    auth_server.authorization_server = auth_server.issuer = f"{_AUTH_BASE}/other"
+
+    await oauth.set_client(
+        druks_db, _NAME, _SERVER_URL, client_id="client-123", client_secret="new-secret"
+    )
+
+    grant = await druks_db.get(VaultSecret, grant.id, populate_existing=True)
+    assert grant.revoked_reason == "client_replaced"
+
+
+async def test_removing_the_server_revokes_its_client(auth_server, druks_db, tmp_path):
+    await McpServer.create(druks_db, name=_NAME, url=_SERVER_URL, is_oauth=True)
+    await _set_client(druks_db)
+
+    async with asgi_client(configure_app_for_test(settings=make_settings(tmp_path))) as client:
+        assert (await client.delete(f"/api/mcp-servers/{_NAME}")).status_code == 204
+
+    assert not await oauth.get_client(druks_db, _NAME)
+
+
+async def test_begin_connect_without_metadata_fails_loudly(auth_server, druks_db):
     auth_server.discovery_supported = False
 
     with pytest.raises(OauthConnectError, match="no authorization-server metadata"):
         await oauth.begin_connect(
+            druks_db,
             _NAME,
             _SERVER_URL,
-            _ENDPOINT,
+            _CALLBACK,
             account_id=None,
             identity_mode=IdentityMode.SHARED,
         )
 
 
-async def test_begin_connect_rejects_resource_metadata_about_another_server(auth_server):
+async def test_begin_connect_rejects_resource_metadata_about_another_server(auth_server, druks_db):
     # RFC 9728: the protected-resource document must be about the server we
     # asked after — a mismatch means we'd bind a grant to the wrong audience.
     auth_server.resource = "https://other.test/sse"
 
     with pytest.raises(OauthConnectError, match="protected-resource metadata"):
         await oauth.begin_connect(
+            druks_db,
             _NAME,
             _SERVER_URL,
-            _ENDPOINT,
+            _CALLBACK,
             account_id=None,
             identity_mode=IdentityMode.SHARED,
         )
 
 
-async def test_begin_connect_skips_metadata_claiming_another_issuer(auth_server):
+async def test_begin_connect_skips_metadata_claiming_another_issuer(auth_server, druks_db):
     # RFC 8414: metadata claiming a different issuer is not ours (the mix-up
     # defense) — skipped, and with no candidate left the flow fails loudly.
     auth_server.issuer = "https://evil.test"
 
     with pytest.raises(OauthConnectError, match="no authorization-server metadata"):
         await oauth.begin_connect(
+            druks_db,
             _NAME,
             _SERVER_URL,
-            _ENDPOINT,
+            _CALLBACK,
             account_id=None,
             identity_mode=IdentityMode.SHARED,
         )
 
 
-async def test_begin_connect_follows_the_origin_referral_to_an_alias_issuer(auth_server):
+async def test_begin_connect_follows_the_origin_referral_to_an_alias_issuer(auth_server, druks_db):
     # Atlassian's shape: no protected-resource metadata, and the AS document the
     # resource origin serves claims a CDN-alias issuer. The origin's claim is the
     # same assertion RFC 9728 makes with authorization_servers, so it is followed
@@ -301,9 +515,10 @@ async def test_begin_connect_follows_the_origin_referral_to_an_alias_issuer(auth
     auth_server.issuer = "https://alias.test"
 
     url = await oauth.begin_connect(
+        druks_db,
         _NAME,
         _SERVER_URL,
-        _ENDPOINT,
+        _CALLBACK,
         account_id=None,
         identity_mode=IdentityMode.SHARED,
     )
@@ -311,14 +526,15 @@ async def test_begin_connect_follows_the_origin_referral_to_an_alias_issuer(auth
     assert url.startswith(f"{_AUTH_BASE}/authorize")
 
 
-async def test_begin_connect_requires_s256_when_methods_are_advertised(auth_server):
+async def test_begin_connect_requires_s256_when_methods_are_advertised(auth_server, druks_db):
     auth_server.code_challenge_methods = ["plain"]
 
     with pytest.raises(OauthConnectError, match="S256"):
         await oauth.begin_connect(
+            druks_db,
             _NAME,
             _SERVER_URL,
-            _ENDPOINT,
+            _CALLBACK,
             account_id=None,
             identity_mode=IdentityMode.SHARED,
         )
@@ -326,9 +542,10 @@ async def test_begin_connect_requires_s256_when_methods_are_advertised(auth_serv
 
 async def test_complete_connect_exchanges_code_and_stores_the_grant(auth_server, druks_db):
     url = await oauth.begin_connect(
+        druks_db,
         _NAME,
         _SERVER_URL,
-        _ENDPOINT,
+        _CALLBACK,
         account_id=None,
         identity_mode=IdentityMode.SHARED,
     )
@@ -376,7 +593,7 @@ async def test_connect_records_reported_scopes_only(auth_server, druks_db, token
     auth_server.token_response.pop("scope")
     auth_server.token_response.update(token_scopes)
     url = await oauth.begin_connect(
-        _NAME, _SERVER_URL, _ENDPOINT, account_id=None, identity_mode=IdentityMode.SHARED
+        druks_db, _NAME, _SERVER_URL, _CALLBACK, account_id=None, identity_mode=IdentityMode.SHARED
     )
     await oauth.complete_connect(
         druks_db, state=dict(parse_qsl(urlparse(url).query))["state"], code="code"
@@ -391,7 +608,12 @@ async def test_reconnect_replaces_stale_identity_even_when_lookup_fails(
 ):
     account = await Account.get_or_create(druks_db, "owner@example.test")
     url = await oauth.begin_connect(
-        _NAME, _SERVER_URL, _ENDPOINT, account_id=account.id, identity_mode=IdentityMode.PER_USER
+        druks_db,
+        _NAME,
+        _SERVER_URL,
+        _CALLBACK,
+        account_id=account.id,
+        identity_mode=IdentityMode.PER_USER,
     )
     await oauth.complete_connect(
         druks_db, state=dict(parse_qsl(urlparse(url).query))["state"], code="first"
@@ -405,7 +627,12 @@ async def test_reconnect_replaces_stale_identity_even_when_lookup_fails(
     else:
         auth_server.userinfo_endpoint = ""
     url = await oauth.begin_connect(
-        _NAME, _SERVER_URL, _ENDPOINT, account_id=account.id, identity_mode=IdentityMode.PER_USER
+        druks_db,
+        _NAME,
+        _SERVER_URL,
+        _CALLBACK,
+        account_id=account.id,
+        identity_mode=IdentityMode.PER_USER,
     )
     await oauth.complete_connect(
         druks_db, state=dict(parse_qsl(urlparse(url).query))["state"], code="second"
@@ -425,7 +652,12 @@ async def test_reconnect_replaces_stale_identity_even_when_lookup_fails(
     auth_server.userinfo_status = 200
     auth_server.userinfo_endpoint = f"{_AUTH_BASE}/userinfo"
     url = await oauth.begin_connect(
-        _NAME, _SERVER_URL, _ENDPOINT, account_id=account.id, identity_mode=IdentityMode.PER_USER
+        druks_db,
+        _NAME,
+        _SERVER_URL,
+        _CALLBACK,
+        account_id=account.id,
+        identity_mode=IdentityMode.PER_USER,
     )
     await oauth.complete_connect(
         druks_db, state=dict(parse_qsl(urlparse(url).query))["state"], code="third"
@@ -465,9 +697,10 @@ async def test_connection_api_exposes_identity_facts_without_tokens(
 async def test_off_issuer_userinfo_is_dropped_and_logged(auth_server, druks_db, caplog):
     auth_server.userinfo_endpoint = "https://evil.test/collect"
     url = await oauth.begin_connect(
+        druks_db,
         _NAME,
         _SERVER_URL,
-        _ENDPOINT,
+        _CALLBACK,
         account_id=None,
         identity_mode=IdentityMode.SHARED,
     )
@@ -483,9 +716,10 @@ async def test_off_issuer_userinfo_is_dropped_and_logged(auth_server, druks_db, 
 async def test_complete_connect_without_refresh_token_stores_nothing(auth_server, druks_db):
     auth_server.token_response = {"access_token": "at-1", "expires_in": 3600}
     url = await oauth.begin_connect(
+        druks_db,
         _NAME,
         _SERVER_URL,
-        _ENDPOINT,
+        _CALLBACK,
         account_id=None,
         identity_mode=IdentityMode.SHARED,
     )
@@ -502,9 +736,10 @@ async def test_reconsent_replaces_the_grant_and_evicts_the_stale_token(auth_serv
     await _keep(stale, "at-stale")
 
     url = await oauth.begin_connect(
+        druks_db,
         _NAME,
         _SERVER_URL,
-        _ENDPOINT,
+        _CALLBACK,
         account_id=None,
         identity_mode=IdentityMode.SHARED,
     )
@@ -524,9 +759,10 @@ async def test_reconnect_after_disconnect_creates_a_new_grant(auth_server, druks
     assert not await oauth.get_connection(druks_db, _NAME, None)
 
     url = await oauth.begin_connect(
+        druks_db,
         _NAME,
         _SERVER_URL,
-        _ENDPOINT,
+        _CALLBACK,
         account_id=None,
         identity_mode=IdentityMode.SHARED,
     )
@@ -546,9 +782,10 @@ async def test_a_disconnected_grant_ends_at_the_discovered_revocation_endpoint(
     auth_server, druks_db
 ):
     url = await oauth.begin_connect(
+        druks_db,
         _NAME,
         _SERVER_URL,
-        _ENDPOINT,
+        _CALLBACK,
         account_id=None,
         identity_mode=IdentityMode.SHARED,
     )
@@ -573,9 +810,10 @@ async def test_two_shared_connects_converge_on_one_grant(auth_server, druks_db):
 
     for account in (first, second):
         url = await oauth.begin_connect(
+            druks_db,
             _NAME,
             _SERVER_URL,
-            _ENDPOINT,
+            _CALLBACK,
             account_id=account.id,
             identity_mode=IdentityMode.SHARED,
         )
@@ -593,9 +831,10 @@ async def test_two_per_user_connects_store_two_grants(auth_server, druks_db):
 
     for account in (first, second):
         url = await oauth.begin_connect(
+            druks_db,
             _NAME,
             _SERVER_URL,
-            _ENDPOINT,
+            _CALLBACK,
             account_id=account.id,
             identity_mode=IdentityMode.PER_USER,
         )
@@ -611,16 +850,18 @@ async def test_a_later_connect_stores_under_the_claimed_mode(auth_server, druks_
     first = await Account.get_or_create(druks_db, "first@example.com")
     second = await Account.get_or_create(druks_db, "second@example.com")
     first_url = await oauth.begin_connect(
+        druks_db,
         _NAME,
         _SERVER_URL,
-        _ENDPOINT,
+        _CALLBACK,
         account_id=first.id,
         identity_mode=IdentityMode.SHARED,
     )
     second_url = await oauth.begin_connect(
+        druks_db,
         _NAME,
         _SERVER_URL,
-        _ENDPOINT,
+        _CALLBACK,
         account_id=second.id,
         identity_mode=IdentityMode.PER_USER,
     )
@@ -1172,9 +1413,10 @@ async def test_the_sign_ins_route_revokes_the_kept_token_of_an_mcp_grant(
 ):
     account = await Account.get_or_create(druks_db, "person@example.com")
     url = await oauth.begin_connect(
+        druks_db,
         _NAME,
         _SERVER_URL,
-        _ENDPOINT,
+        _CALLBACK,
         account_id=account.id,
         identity_mode=IdentityMode.PER_USER,
     )

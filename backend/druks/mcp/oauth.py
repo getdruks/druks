@@ -14,7 +14,7 @@ from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from druks.mcp.constants import OAUTH_CALLBACK_PATH, OAUTH_CONNECT_DEADLINE_SECONDS
+from druks.mcp.constants import OAUTH_CONNECT_DEADLINE_SECONDS
 from druks.mcp.enums import IdentityMode
 from druks.mcp.exceptions import (
     GrantRefreshError,
@@ -25,7 +25,7 @@ from druks.mcp.exceptions import (
 from druks.mcp.helpers import get_grant_account
 from druks.mcp.models import McpServer
 from druks.secrets.datastructures import Audience
-from druks.secrets.enums import IdentityStatus
+from druks.secrets.enums import IdentityStatus, SecretKind
 from druks.secrets.models import VaultSecret
 from druks.services import OauthClient, OauthExchangeError, OauthRefreshError
 from druks.services.constants import OAUTH_MINT_WAIT_ATTEMPTS, OAUTH_MINT_WAIT_INTERVAL_SECONDS
@@ -52,6 +52,12 @@ async def get_connection(
 
 async def list_connections(session: AsyncSession, name: str) -> list[VaultSecret]:
     return await VaultSecret.list_connections(session, Audience.mcp(name))
+
+
+async def get_client(session: AsyncSession, name: str) -> VaultSecret | None:
+    """The OAuth client that an admin set for the server. Connect uses it in place of
+    dynamic registration."""
+    return await VaultSecret.lookup(session, SecretKind.APP_KEY, Audience.mcp(name))
 
 
 def _origin(url: str) -> str:
@@ -181,12 +187,12 @@ async def _register_client(
     scopes: tuple[str, ...],
 ) -> dict:
     # RFC 7591 dynamic registration of a public client (PKCE, no client auth).
-    # A server without a registration endpoint needs a configured client id —
-    # unsupported until such a server exists.
     registration_endpoint = authorization_server.get("registration_endpoint", "")
     if not registration_endpoint:
         raise OauthConnectError(
-            name, "the authorization server does not support dynamic client registration"
+            name,
+            "the authorization server does not support dynamic client registration. "
+            "Set an OAuth client on the server",
         )
     client_metadata = {
         "client_name": "druks",
@@ -214,6 +220,78 @@ async def _register_client(
     return registration
 
 
+def _check_https(name: str, authorization_server: dict) -> None:
+    # A set client sends its secret to these endpoints.
+    for key in ("token_endpoint", "revocation_endpoint"):
+        endpoint = authorization_server.get(key, "")
+        if endpoint and urlparse(endpoint).scheme != "https":
+            raise OauthConnectError(
+                name,
+                f"the {key} {endpoint} is not https. Druks sends a client secret only over https",
+            )
+
+
+async def _discover_within_deadline(name: str, server_url: str) -> tuple[dict, dict]:
+    try:
+        async with asyncio.timeout(OAUTH_CONNECT_DEADLINE_SECONDS), _http() as client:
+            return await _discover(client, name, server_url)
+    except TimeoutError as error:
+        raise OauthConnectError(name, "authorization discovery timed out. Retry.") from error
+
+
+async def set_client(
+    session: AsyncSession,
+    name: str,
+    server_url: str,
+    *,
+    client_id: str,
+    client_secret: str,
+) -> None:
+    """Store a client with the issuer of the server's authorization server. A new secret
+    for the client that is set keeps the connections, which read the secret from the
+    client. Any other client ends them. A new ``generation`` makes the consents begun
+    before the save fail at the callback."""
+    authorization_server, _ = await _discover_within_deadline(name, server_url)
+    # Connect refuses such a client, so the save refuses it before a connection ends.
+    _check_https(name, authorization_server)
+    issuer = authorization_server["issuer"]
+    previous = await get_client(session, name)
+    is_new_secret = (
+        previous
+        and previous.identity["client_id"] == client_id
+        and previous.identity["issuer"] == issuer
+    )
+    if not is_new_secret:
+        # The connections end before the client changes: their revocation reads its secret.
+        connections = await list_connections(session, name)
+        await end_connections(session, name, connections, "client_replaced")
+    await VaultSecret.store(
+        session,
+        SecretKind.APP_KEY,
+        Audience.mcp(name),
+        secrets={"client_secret": client_secret},
+        identity={
+            "client_id": client_id,
+            "issuer": issuer,
+            "generation": secrets.token_urlsafe(16),
+        },
+    )
+
+
+async def end_connections(
+    session: AsyncSession, name: str, connections: list[VaultSecret], reason: str
+) -> None:
+    """End these connections of the server. When the last connection leaves, the next
+    connect is a first connect again, and the server waits for it disabled: an enabled
+    server with no grant fails every run."""
+    for connection in connections:
+        await connection.revoke(reason)
+    if connections and not await list_connections(session, name):
+        server = await McpServer.get_for_name(session, name)
+        server.identity_mode = None
+        server.is_enabled = False
+
+
 def _supported_scopes(name: str, metadata: dict) -> list[str]:
     """The scopes a document advertises. A malformed list never reaches consent."""
     scopes = metadata.get("scopes_supported", [])
@@ -224,30 +302,27 @@ def _supported_scopes(name: str, metadata: dict) -> list[str]:
 
 async def list_advertised_scopes(name: str, server_url: str) -> list[str]:
     """The scopes the server's protected-resource metadata advertises."""
-    try:
-        async with asyncio.timeout(OAUTH_CONNECT_DEADLINE_SECONDS), _http() as client:
-            _, resource = await _discover(client, name, server_url)
-    except TimeoutError as error:
-        raise OauthConnectError(name, "authorization discovery timed out. Retry.") from error
+    _, resource = await _discover_within_deadline(name, server_url)
     return _supported_scopes(name, resource)
 
 
 async def begin_connect(
+    session: AsyncSession,
     name: str,
     server_url: str,
-    endpoint: str,
+    redirect_uri: str,
     *,
     account_id: str | None,
     identity_mode: IdentityMode,
     scopes: list[str] | None = None,
 ) -> str:
     """Start the operator's authorization-code + PKCE flow for one server:
-    discover the authorization server, register druks as a public client, and
-    hand the engine the resulting client to stash the pending exchange and
-    render the consent URL. Nothing durable is written here — an abandoned
-    consent simply expires. ``scopes`` pins what the connect requests at the
-    resource. None requests what the resource advertises."""
-    redirect_uri = f"{endpoint.rstrip('/')}{OAUTH_CALLBACK_PATH}"
+    discover the authorization server, take the client that an admin set or
+    register druks as a public client, and hand the engine that client to stash
+    the pending exchange and render the consent URL. Nothing durable is written
+    here — an abandoned consent simply expires. ``scopes`` pins what the connect
+    requests at the resource. None requests what the resource advertises."""
+    admin_client = await get_client(session, name)
     phase = "authorization discovery"
     try:
         async with asyncio.timeout(OAUTH_CONNECT_DEADLINE_SECONDS), _http() as client:
@@ -269,10 +344,29 @@ async def begin_connect(
                 ]
                 resource_scopes = scopes or _supported_scopes(name, resource)
                 requested = tuple(dict.fromkeys([*resource_scopes, *identity_scopes]))
-            phase = "client registration"
-            registration = await _register_client(
-                client, name, authorization_server, redirect_uri, requested
-            )
+            if admin_client:
+                if authorization_server["issuer"] != admin_client.identity["issuer"]:
+                    raise OauthConnectError(
+                        name,
+                        f"the server now names the authorization server "
+                        f"{authorization_server['issuer']}, and its OAuth client belongs to "
+                        f"{admin_client.identity['issuer']}. Set the OAuth client again",
+                    )
+                _check_https(name, authorization_server)
+                client_id = admin_client.identity["client_id"]
+                client_secret = admin_client.secrets["client_secret"]
+                # RFC 8414: a server that lists no methods takes client_secret_basic.
+                basic_auth = "client_secret_basic" in authorization_server.get(
+                    "token_endpoint_auth_methods_supported", ["client_secret_basic"]
+                )
+            else:
+                phase = "client registration"
+                registration = await _register_client(
+                    client, name, authorization_server, redirect_uri, requested
+                )
+                client_id = registration["client_id"]
+                client_secret = registration.get("client_secret", "")
+                basic_auth = False
     except TimeoutError as error:
         raise OauthConnectError(name, f"{phase} timed out. Retry the connection.") from error
     else:
@@ -281,8 +375,9 @@ async def begin_connect(
             provider=Audience.mcp(name),
             authorization_endpoint=authorization_server["authorization_endpoint"],
             token_endpoint=authorization_server["token_endpoint"],
-            client_id=registration["client_id"],
-            client_secret=registration.get("client_secret", ""),
+            client_id=client_id,
+            client_secret=client_secret,
+            basic_auth=basic_auth,
             # RFC 8707: bind the tokens to the MCP server they are for.
             extra_token_params={"resource": server_url},
         ).begin_connect(
@@ -297,6 +392,7 @@ async def begin_connect(
                 "revocation_endpoint": authorization_server.get("revocation_endpoint", ""),
                 "issuer": identity_provider["issuer"],
                 "nonce": nonce,
+                "client_generation": admin_client.identity["generation"] if admin_client else "",
             },
             extra_authorize_params={"resource": server_url, "nonce": nonce},
         )
@@ -405,6 +501,14 @@ async def complete_connect(session: AsyncSession, *, state: str, code: str) -> s
     except OauthExchangeError as error:
         raise OauthConnectError(error.context.get("name", "unknown"), error.reason) from error
     name = pending["name"]
+    admin_client = await get_client(session, name)
+    generation = admin_client.identity["generation"] if admin_client else ""
+    if generation != pending["client_generation"]:
+        # The exchanged tokens are dropped: the connection would refresh through a client
+        # that an admin replaced or removed.
+        raise OauthConnectError(
+            name, "the server's OAuth client changed during the consent. Connect again"
+        )
     if not tokens.get("refresh_token"):
         raise OauthConnectError(
             name, "the authorization server granted no refresh token; druks needs offline access"
@@ -432,14 +536,16 @@ async def complete_connect(session: AsyncSession, *, state: str, code: str) -> s
     )
     server = (await session.scalars(select(McpServer).where(McpServer.name == name))).one()
     account_id = get_grant_account(server.identity_mode, pending["account_id"])
-    # Druks registered a fresh client for this consent; the grant refreshes
-    # through it, so the client rides in the grant's secrets.
+    # The grant refreshes through the client of its consent, so the client rides in
+    # the grant's secrets. The secret of a client that an admin set stays in its row.
     client = {
         "token_endpoint": pending["token_endpoint"],
         "revocation_endpoint": pending["revocation_endpoint"],
         "client_id": pending["client_id"],
-        "client_secret": pending["client_secret"],
+        "basic_auth": pending["basic_auth"],
     }
+    if not admin_client:
+        client["client_secret"] = pending["client_secret"]
     connection = await get_connection(session, name, account_id)
     if connection:
         await connection.reconnect(
@@ -496,7 +602,9 @@ async def get_access_token(
         provider=Audience.mcp(name),
         token_endpoint=connection.secrets["token_endpoint"],
         client_id=connection.secrets["client_id"],
-        client_secret=connection.secrets.get("client_secret", ""),
+        client_secret=await connection.get_client_secret(),
+        # A grant with no flag sends the client in the form body.
+        basic_auth=connection.secrets.get("basic_auth", False),
         # RFC 8707: an audience-binding server expects the refresh to carry
         # the same resource the code exchange was bound to.
         extra_token_params={"resource": server.url},

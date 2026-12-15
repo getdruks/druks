@@ -33,8 +33,9 @@ logger = logging.getLogger(__name__)
 
 
 class VaultSecret(Base, Uuid7Pk):
-    """A pasted value, an OAuth connection, a GitHub App key, a subscription, or a chat
-    channel's connection, such as the WAHA session of a linked WhatsApp number."""
+    """A pasted value, an OAuth connection, a GitHub App key, an MCP server's OAuth client,
+    a subscription, or a chat channel's connection, such as the WAHA session of a linked
+    WhatsApp number."""
 
     __tablename__ = "vault"
     __table_args__ = (
@@ -637,11 +638,12 @@ class VaultSecret(Base, Uuid7Pk):
         service = service_registry.get(self.audience_name)
         client = {}
         if self.audience.startswith("mcp:"):
-            # Druks registered a client for the consent, and the grant holds it.
+            # The grant holds the client of its consent.
             client = {
                 "revocation_endpoint": self.secrets.get("revocation_endpoint", ""),
                 "client_id": self.secrets.get("client_id", ""),
-                "client_secret": self.secrets.get("client_secret", ""),
+                "client_secret": await self.get_client_secret(),
+                "basic_auth": self.secrets.get("basic_auth", False),
             }
         elif service and service.Authentication.get_client().revocation_endpoint:
             # The card can change before the task runs, so the grant keeps the client.
@@ -655,6 +657,15 @@ class VaultSecret(Base, Uuid7Pk):
         if client.get("revocation_endpoint"):
             return {"refresh_token": self.secrets["refresh_token"], "client": client}
         return {}
+
+    async def get_client_secret(self) -> str:
+        """The secret of the client that an MCP grant refreshes through. A grant of the
+        client that an admin set keeps no copy, so that one save of a new secret serves
+        every grant. Empty for a public client, and when that client is gone."""
+        if "client_secret" in self.secrets:
+            return self.secrets["client_secret"]
+        client = await VaultSecret.lookup(self.session, SecretKind.APP_KEY, self.audience)
+        return client.secrets["client_secret"] if client else ""
 
     async def refresh_sandbox_secrets(self) -> None:
         """Queue a refresh of this row's secret in the sandboxes that hold an older

@@ -27,6 +27,10 @@ class McpServerResponse(Schema):
     credential: Credential
     # The service that owns the server's host.
     service: str | None
+    # The OAuth client that an admin set. Null when Connect registers one.
+    client_id: str | None
+    # The redirect URI to register with a client at the provider.
+    redirect_uri: str | None
 
 
 class McpServerConnectionResponse(Schema):

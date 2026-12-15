@@ -1336,6 +1336,10 @@ export interface McpServer {
   credential: McpCredential
   // The service that owns the server's host.
   service: string | null
+  // The OAuth client that an admin set. Null when Connect registers one.
+  clientId: string | null
+  // The redirect URI to register with a client at the provider.
+  redirectUri: string | null
 }
 
 export type McpCredential = 'headers' | 'grant' | 'service_connection' | 'service_login'

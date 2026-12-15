@@ -11,7 +11,7 @@ from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
 from druks.services import OauthClient, OauthRefreshError
-from druks.services.exceptions import OauthRevokeError
+from druks.services.exceptions import OauthExchangeError, OauthRevokeError
 from druks.services.github import Github
 from druks.services.oauth import complete_connect, forget_revocation, post_revocation
 
@@ -42,7 +42,10 @@ def token_endpoint(monkeypatch):
     fake = FakeTokenEndpoint()
     monkeypatch.setattr(
         "druks.services.oauth._http",
-        lambda: httpx.AsyncClient(transport=httpx.MockTransport(fake.handler)),
+        # Follows redirects, as the production client does.
+        lambda: httpx.AsyncClient(
+            transport=httpx.MockTransport(fake.handler), follow_redirects=True
+        ),
     )
     return fake
 
@@ -373,6 +376,30 @@ async def test_connect_roundtrip_exchanges_with_basic_auth(token_endpoint):
     assert "client_id" not in exchange
     assert "client_secret" not in exchange
     assert token_endpoint.authorizations[0].startswith("Basic ")
+
+
+@pytest.mark.parametrize("basic_auth", [False, True])
+async def test_a_token_post_answers_a_redirect_and_sends_the_client_nowhere_else(
+    token_endpoint, basic_auth
+):
+    moved = "https://elsewhere.test/token"
+    token_endpoint.handler = lambda request: (
+        httpx.Response(307, headers={"Location": moved})
+        if str(request.url) == _TOKEN_ENDPOINT
+        else FakeTokenEndpoint.handler(token_endpoint, request)
+    )
+    client = _client(basic_auth=basic_auth)
+    url = await client.begin_connect(redirect_uri=_REDIRECT_URI)
+    state = dict(parse_qsl(urlparse(url).query))["state"]
+
+    with pytest.raises(OauthExchangeError, match="HTTP 307"):
+        await complete_connect(state=state, code="code-1")
+    with pytest.raises(OauthRefreshError, match="HTTP 307"):
+        await client.get_access_token(db_session(), connection=await _connection())
+    with pytest.raises(OauthRevokeError, match="HTTP 307"):
+        await _client(revocation_endpoint=_TOKEN_ENDPOINT).revoke_grant("rt-old")
+
+    assert moved not in token_endpoint.urls
 
 
 async def test_a_token_endpoint_that_answers_201_grants_the_code_and_the_refresh(token_endpoint):
