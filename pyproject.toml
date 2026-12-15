@@ -66,11 +66,12 @@ Repository = "https://github.com/getdruks/druks"
 # The library of a service that not every installation uses. An app that uses the
 # service requires its extra, such as druks[cloudflare].
 [project.optional-dependencies]
+amazon_s3 = ["aiobotocore>=3.10,<4"]
 cloudflare = ["cloudflare>=5.9,<6"]
 
 [dependency-groups]
 dev = [
-    "druks[cloudflare]",
+    "druks[amazon_s3,cloudflare]",
     "opentelemetry-test-utils>=0.66b2",
     "pyjwt[crypto]>=2.15.1",
     "pyright>=1.1.411",
