@@ -20,7 +20,8 @@ from druks.sandbox import templates
 from druks.sandbox.datastructures import Sandbox
 from druks.sandbox.exceptions import TemplateNotFound
 from druks.secrets.models import VaultSecret
-from druks.settings import Machine, get_settings
+from druks.services.github.exceptions import GitHubAppHasNoWebhookError
+from druks.settings import Machine, configure_settings, get_settings
 from druks.testing import make_settings
 from druks.workflows import Workflow
 from sqlalchemy import text
@@ -170,8 +171,8 @@ async def test_app_permissions_names_what_the_app_lacks(
     tmp_path: Path, doctor_db, monkeypatch, granted: dict[str, str], ok: bool, named: str
 ) -> None:
     class _FakeClient:
-        async def get_app_permissions(self):
-            return granted
+        async def get_app(self):
+            return {"permissions": granted}
 
     async def _fake_client():
         return _FakeClient()
@@ -182,6 +183,143 @@ async def test_app_permissions_names_what_the_app_lacks(
 
     assert result.ok is ok
     assert named in result.detail
+
+
+def _fake_app_client(monkeypatch, *, delivery=None, events=(), no_webhook=False) -> None:
+    class _FakeClient:
+        async def get_newest_webhook_delivery(self):
+            if no_webhook:
+                raise GitHubAppHasNoWebhookError
+            return delivery
+
+        async def get_app(self):
+            return {"events": list(events)}
+
+    async def _fake_client():
+        return _FakeClient()
+
+    monkeypatch.setattr("druks.services.github.Github.get_app_client", _fake_client)
+
+
+@pytest.mark.parametrize(
+    ("webhook_secret", "named"),
+    [("", "has no webhook secret"), ("hook-secret", "set the same webhook secret")],
+)
+async def test_app_webhook_names_the_secret_when_druks_refused_the_newest_delivery(
+    tmp_path: Path, doctor_db, monkeypatch, webhook_secret: str, named: str
+) -> None:
+    await connect_service(
+        "github",
+        identity={"app_id": "12345", "slug": "druks-operator"},
+        secrets={"private_key": "pem", "webhook_secret": webhook_secret},
+    )
+    _fake_app_client(
+        monkeypatch,
+        delivery={"status_code": 401, "delivered_at": "2026-12-15T10:18:43Z"},
+        events=doctor.Github.manifest["default_events"],
+    )
+
+    result = await doctor.check_app_webhook(make_settings(tmp_path))
+
+    assert result.pending
+    assert named in result.detail
+    assert "Settings → Connections → Services" in result.detail
+
+
+async def test_app_webhook_names_druks_toml_when_it_configures_github(
+    tmp_path: Path, doctor_db, monkeypatch
+) -> None:
+    await _connect_github()
+    services = {"github": {"app_id": "12345"}}
+    configure_settings(get_settings().model_copy(update={"services": services}))
+    _fake_app_client(
+        monkeypatch,
+        delivery={"status_code": 401, "delivered_at": "2026-12-15T10:18:43Z"},
+        events=doctor.Github.manifest["default_events"],
+    )
+
+    result = await doctor.check_app_webhook(make_settings(tmp_path))
+
+    assert result.pending
+    assert "in druks.toml" in result.detail
+
+
+async def test_app_webhook_names_the_url_when_a_delivery_failed_with_another_status(
+    tmp_path: Path, doctor_db, monkeypatch
+) -> None:
+    await _connect_github()
+    _fake_app_client(
+        monkeypatch,
+        delivery={"status_code": 404, "delivered_at": "2026-12-15T10:18:43Z"},
+        events=doctor.Github.manifest["default_events"],
+    )
+    settings = make_settings(tmp_path, urls={"webhook_host": "hooks.example.com"})
+
+    result = await doctor.check_app_webhook(settings)
+
+    assert result.pending
+    assert "got a 404" in result.detail
+    assert "https://hooks.example.com/_external/github/events/" in result.detail
+
+
+async def test_app_webhook_names_the_events_the_app_does_not_subscribe_to(
+    tmp_path: Path, doctor_db, monkeypatch
+) -> None:
+    await _connect_github()
+    _fake_app_client(monkeypatch, events=["push"])
+
+    result = await doctor.check_app_webhook(make_settings(tmp_path))
+
+    assert result.pending
+    assert "does not subscribe to check_run" in result.detail
+    assert "push," not in result.detail
+
+
+@pytest.mark.parametrize(
+    "delivery", [{"status_code": 200, "delivered_at": "2026-12-15T10:18:43Z"}, None]
+)
+async def test_app_webhook_passes_for_an_app_made_by_create_app(
+    tmp_path: Path, doctor_db, monkeypatch, delivery: dict | None
+) -> None:
+    await _connect_github()
+    _fake_app_client(
+        monkeypatch,
+        delivery=delivery,
+        events=doctor.Github.manifest["default_events"],
+    )
+
+    result = await doctor.check_app_webhook(make_settings(tmp_path))
+
+    assert result.ok
+
+
+async def test_app_webhook_passes_for_an_app_with_no_webhook(
+    tmp_path: Path, doctor_db, monkeypatch
+) -> None:
+    await connect_service(
+        "github",
+        identity={"app_id": "12345", "slug": "druks-operator"},
+        secrets={"private_key": "pem"},
+    )
+    _fake_app_client(monkeypatch, no_webhook=True)
+
+    result = await doctor.check_app_webhook(make_settings(tmp_path))
+
+    assert result.ok
+    assert result.detail == "operator App has no webhook"
+
+
+async def test_app_webhook_asks_for_a_webhook_on_an_https_install(
+    tmp_path: Path, doctor_db, monkeypatch
+) -> None:
+    await _connect_github()
+    _fake_app_client(monkeypatch, no_webhook=True)
+    settings = make_settings(tmp_path, urls={"webhook_host": "hooks.example.com"})
+
+    result = await doctor.check_app_webhook(settings)
+
+    assert result.pending
+    assert "https://hooks.example.com/_external/github/events/" in result.detail
 
 
 def test_data_dir_fails_when_missing(tmp_path: Path) -> None:
@@ -522,6 +660,7 @@ async def test_run_checks_covers_all_check_names(tmp_path: Path) -> None:
         "github_identity",
         "installations",
         "app_permissions",
+        "app_webhook",
         "software_factory:settings",
         "software_factory:review_identity",
         "anthropic_credentials",

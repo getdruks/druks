@@ -54,5 +54,9 @@ class GitHubAppNotActiveError(DruksError):
         )
 
 
+class GitHubAppHasNoWebhookError(DruksError):
+    """The GitHub App has no webhook, so GitHub delivers it no events."""
+
+
 class GitHubUnavailableError(DruksError):
     """GitHub answered a read with an error, or did not answer. A later read can work."""

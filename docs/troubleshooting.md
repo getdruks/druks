@@ -142,11 +142,18 @@ Examine the webhook path:
 
 1. Run `druks doctor`.
 2. If `webhook_ingress` fails, fix DNS, TLS, or edge routing before you examine the provider.
-3. Make sure that the provider URL is
+3. If `app_webhook` is pending, do what it says. It reads GitHub's newest delivery
+   to the operator App's webhook and warns when that delivery got a status outside
+   200–299. For 401 it names the webhook secret; for any other status, the URL that
+   Druks expects and the web logs. It also warns when an install with an HTTPS address has an App
+   with no webhook, and names the events that the App does not subscribe to. After
+   you fix the cause, redeliver that delivery on GitHub, in the App's **Advanced**
+   tab, or wait for the next event. Then run `druks doctor` again.
+4. Make sure that the provider URL is
    `https://<host>/_external/<provider>/events/`.
-4. Make sure that its webhook secret matches the service configuration in
+5. Make sure that its webhook secret matches the service configuration in
    **Settings → Connections → Services**.
-5. Examine the provider delivery log and `docker compose logs web`.
+6. Examine the provider delivery log and `docker compose logs web`.
 
 When you set `urls.webhook_host`, the doctor sends an unsigned GitHub probe and
 expects HTTP 401 from Druks. A different response means the request did not

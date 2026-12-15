@@ -53,6 +53,7 @@ from .secrets.enums import SecretKind
 from .secrets.models import VaultSecret
 from .services import Service, ServiceNotConnectedError
 from .services.github import Github
+from .services.github.exceptions import GitHubAppHasNoWebhookError
 from .settings import Settings, configure_settings, load_settings
 from .skills.models import Skill
 from .user_settings.reads import list_live_choices
@@ -160,7 +161,7 @@ async def check_app_permissions(settings: Settings) -> CheckResult:
         async with _check_engine(settings) as engine:
             async with session_scope(engine):
                 client = await Github.get_app_client()
-            granted = await client.get_app_permissions()
+            granted = (await client.get_app())["permissions"]
     except ServiceNotConnectedError:
         return CheckResult(
             name="app_permissions",
@@ -190,6 +191,80 @@ async def check_app_permissions(settings: Settings) -> CheckResult:
             "change on each installed account.",
         )
     return CheckResult(name="app_permissions", ok=True, detail="operator App has every permission")
+
+
+async def check_app_webhook(settings: Settings) -> CheckResult:
+    """Whether GitHub's deliveries to the operator App's webhook reach Druks. Druks
+    stores no record of a delivery that it refused, so the check reads the newest one
+    on GitHub. It also names the manifest's events that the App does not subscribe to."""
+    if Github.is_managed():
+        return CheckResult(name="app_webhook", ok=True, detail="managed")
+    url = f"{settings.urls.webhook_base}/_external/github/events/"
+    try:
+        async with _check_engine(settings) as engine:
+            async with session_scope(engine):
+                client = await Github.get_app_client()
+                row = await Github.get()
+            delivery = await client.get_newest_webhook_delivery()
+            subscribed = (await client.get_app())["events"]
+    except ServiceNotConnectedError:
+        return CheckResult(
+            name="app_webhook",
+            ok=False,
+            pending=True,
+            detail="github is not connected — connect it in Settings → Connections → Services.",
+        )
+    except GitHubAppHasNoWebhookError:
+        # GitHub refuses a webhook that the internet cannot reach, so only an install with
+        # an HTTPS address needs one, the rule of Github.get_manifest.
+        if not settings.urls.webhook_base.startswith("https://"):
+            return CheckResult(name="app_webhook", ok=True, detail="operator App has no webhook")
+        return CheckResult(
+            name="app_webhook",
+            ok=False,
+            pending=True,
+            detail=f"operator App has no webhook — set its webhook URL to {url} and make it "
+            "active on GitHub under Developer settings → GitHub Apps → General",
+        )
+    except Exception as error:  # noqa: BLE001 — doctor reports, never raises
+        return CheckResult(
+            name="app_webhook",
+            ok=False,
+            detail=f"could not read the operator App's webhook: {error}",
+        )
+    problems = []
+    if delivery and not 200 <= delivery["status_code"] < 300:
+        failed = f"GitHub's delivery at {delivery['delivered_at']} got a {delivery['status_code']}"
+        # The card in Settings refuses a change while druks.toml configures it.
+        card = "druks.toml" if Github.is_configured() else "Settings → Connections → Services"
+        if delivery["status_code"] != 401:
+            problems.append(
+                f"{failed} — check that the App's webhook URL is {url} and read "
+                "`docker compose logs web`, then redeliver it"
+            )
+        elif row.secrets.get("webhook_secret"):
+            problems.append(
+                f"{failed}: set the same webhook secret on GitHub and in {card}, then redeliver it"
+            )
+        else:
+            problems.append(
+                f"{failed}: Druks has no webhook secret — paste the App's webhook secret in "
+                f"{card}, then redeliver it"
+            )
+    missing = [event for event in Github.manifest["default_events"] if event not in subscribed]
+    if missing:
+        problems.append(
+            f"operator App does not subscribe to {', '.join(missing)} — tick them on GitHub "
+            "under Developer settings → GitHub Apps → Permissions & events"
+        )
+    if problems:
+        return CheckResult(name="app_webhook", ok=False, pending=True, detail="; ".join(problems))
+    status = f"answered {delivery['status_code']}" if delivery else "none yet"
+    return CheckResult(
+        name="app_webhook",
+        ok=True,
+        detail=f"operator App subscribes to every event; newest delivery {status}",
+    )
 
 
 def _credentials_check(
@@ -732,6 +807,7 @@ CHECKS = (
     check_service_identities,
     check_installations,
     check_app_permissions,
+    check_app_webhook,
     check_provider_credentials,
     check_data_dir,
     check_database,

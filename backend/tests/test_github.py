@@ -12,6 +12,7 @@ from druks.services import Connection, ServiceNotConnectedError
 from druks.services.github import Github, GithubApp
 from druks.services.github.client import GitHubAppClient, GitHubClient
 from druks.services.github.exceptions import (
+    GitHubAppHasNoWebhookError,
     GitHubAppNotActiveError,
     GitHubAppNotInstalledError,
     GitHubRebaseError,
@@ -461,6 +462,15 @@ async def test_installation_lookup_404_names_the_repo() -> None:
 
     assert "The GitHub App example-app has no access to ClawHaven/acme-app" in str(raised.value)
     assert "install the app" in str(raised.value)
+
+
+async def test_webhook_deliveries_404_says_the_app_has_no_webhook() -> None:
+    apps = SimpleNamespace(
+        async_list_webhook_deliveries=AsyncMock(side_effect=_make_request_failed(404))
+    )
+
+    with pytest.raises(GitHubAppHasNoWebhookError):
+        await _TestGitHubAppClient(apps).get_newest_webhook_delivery()
 
 
 async def test_list_repos_paginates() -> None:

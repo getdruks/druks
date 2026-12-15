@@ -16,11 +16,7 @@ from githubkit.utils import UNSET
 
 from druks.core.utils.time import ensure_utc
 
-from .exceptions import (
-    GitHubAppNotActiveError,
-    GitHubAppNotInstalledError,
-    GitHubRebaseError,
-)
+from . import exceptions
 
 logger = logging.getLogger(__name__)
 
@@ -90,7 +86,7 @@ class GitHubAppClient:
             except RequestFailed as error:
                 if error.response.status_code != 404:
                     raise
-        raise GitHubAppNotInstalledError(owner_or_repo, app=self._slug)
+        raise exceptions.GitHubAppNotInstalledError(owner_or_repo, app=self._slug)
 
     async def create_installation_token(
         self, installation_id: int, repositories: Sequence[str] = ()
@@ -110,7 +106,7 @@ class GitHubAppClient:
         response = await self._app.rest.apps.async_list_installations(per_page=100)
         installation_ids = [item.id for item in response.parsed_data if not item.suspended_at]
         if not installation_ids:
-            raise GitHubAppNotActiveError(self._slug)
+            raise exceptions.GitHubAppNotActiveError(self._slug)
         token, _ = await self.create_installation_token(installation_ids[0])
         async with GitHub(
             TokenAuthStrategy(token),
@@ -159,10 +155,23 @@ class GitHubAppClient:
         _INSTALLATION_ACCOUNTS_CACHE[self._app_id] = (now, result)
         return result
 
-    async def get_app_permissions(self) -> dict[str, str]:
-        """What GitHub grants the App today, by permission name."""
+    async def get_app(self):
+        """The App as GitHub holds it today: its ``permissions`` and the ``events`` that
+        it subscribes to."""
         response = await self._app.rest.apps.async_get_authenticated()
-        return response.json()["permissions"]
+        return response.json()
+
+    async def get_newest_webhook_delivery(self):
+        """GitHub's newest delivery of the App's webhook, with the status that its
+        URL answered, or None before the first."""
+        try:
+            response = await self._app.rest.apps.async_list_webhook_deliveries(per_page=1)
+        except RequestFailed as error:
+            if error.response.status_code == 404:
+                raise exceptions.GitHubAppHasNoWebhookError from error
+            raise
+        deliveries = response.json()
+        return deliveries[0] if deliveries else None
 
     async def get_authenticated_app_slug(self) -> str:
         """The slug GitHub reports for these credentials — a live App-JWT call,
@@ -408,7 +417,7 @@ class GitHubClient:
         # A merge from a commit that the branch does not hold takes the changes of others as
         # the branch's own.
         if (await compare(owner, name, basehead=f"{since}...{branch}")).parsed_data.behind_by:
-            raise GitHubRebaseError(f"{branch} does not sit on {since[:7]}")
+            raise exceptions.GitHubRebaseError(f"{branch} does not sit on {since[:7]}")
         tip = (await git.async_get_ref(owner, name, f"heads/{branch}")).parsed_data.object_.sha
         onto_tree = (await git.async_get_commit(owner, name, onto_tip)).parsed_data.tree.sha
         original = (await git.async_get_commit(owner, name, tip)).parsed_data
@@ -427,7 +436,7 @@ class GitHubClient:
                 )
             except RequestFailed as error:
                 if error.response.status_code == 409:
-                    raise GitHubRebaseError(f"{branch} conflicts with {onto}") from error
+                    raise exceptions.GitHubRebaseError(f"{branch} conflicts with {onto}") from error
                 raise
             # The commit keeps its message and its author. Its committer is whoever rebased it.
             commit = await git.async_create_commit(
