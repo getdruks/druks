@@ -51,7 +51,7 @@ test("The bridge streams detached turns, isolates archives, cancels, and reloads
   const adapter = path.join(temporary, "adapter.mjs");
   await fs.writeFile(adapter, [
     "#!/usr/bin/env node",
-    "import { AgentSideConnection, ndJsonStream, PROTOCOL_VERSION } from " + JSON.stringify(sdk) + ";",
+    "import { AgentSideConnection, ndJsonStream, PROTOCOL_VERSION, RequestError } from " + JSON.stringify(sdk) + ";",
     "import fs from 'node:fs'; import path from 'node:path';",
     "import { homedir } from 'node:os'; import { randomUUID } from 'node:crypto';",
     "import { Readable, Writable } from 'node:stream';",
@@ -66,7 +66,9 @@ test("The bridge streams detached turns, isolates archives, cancels, and reloads
     " if (p.mcpServers[0].headers[0].value !== 'placeholder') throw Error('token');",
     " fs.writeFileSync(path.join(cwd, 'setup.json'), JSON.stringify(p.mcpServers));",
     " return {sessionId, configOptions: [{id: 'model'}, {id: 'effort'}, {id: 'fast'}]}; },",
-    "loadSession: async p => { cwd=p.cwd; sessionId=p.sessionId; memory=fs.readFileSync(transcript(), 'utf8');",
+    "loadSession: async p => { cwd=p.cwd; sessionId=p.sessionId; if (process.env.FAKE_FAIL) throw Error('load');",
+    " if (process.env.FAKE_EXIT || !fs.existsSync(transcript())) throw RequestError.resourceNotFound(sessionId);",
+    " memory=fs.readFileSync(transcript(), 'utf8');",
     " fs.writeFileSync(path.join(cwd, 'setup.json'), JSON.stringify(p.mcpServers));",
     " await client.sessionUpdate({sessionId,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'replay'}}}); return {configOptions: [{id: 'model'}, {id: 'effort'}, {id: 'fast'}]}; },",
     "setSessionMode: async p => { if (p.modeId !== 'bypassPermissions') throw Error('mode'); return {}; },",
@@ -320,6 +322,17 @@ test("The bridge streams detached turns, isolates archives, cancels, and reloads
   await until(() => status(id(3)), result => result.status === "replied");
   const fresh = (await request(port, { method: "events", conversationId: id(3), after: 0 })).events;
   assert.equal(fresh[0].notification.update.content.text, "fresh");
+  // Every other load failure fails the start and keeps the id: "not found" for a session whose
+  // files are there, and another error for a session whose files are gone.
+  const lost = path.join(temporary, "lost");
+  await fs.mkdir(path.join(lost, "files"), { recursive: true });
+  await fs.writeFile(path.join(lost, "session.json"), JSON.stringify({ sessionId: id(99), harness: "claude", cost: 0 }));
+  const lostArchive = path.join(temporary, "lost-session.tar.gz");
+  await execute("tar", ["-czf", lostArchive, "-C", lost, "session.json", "files"]);
+  for (const [conversation, archivePath, env, sessionId] of [[id(9), archive, { FAKE_EXIT: "1" }, saved.sessionId], [id(10), lostArchive, { FAKE_FAIL: "1" }, id(99)]]) {
+    assert.equal((await request(port, { ...start(conversation), archivePath, env })).ok, false);
+    assert.equal((await status(conversation)).sessionId, sessionId);
+  }
 
   await request(port, { method: "prompt", conversationId: id(1), messageId: message(6), content: text("wait") });
   await request(port, { method: "cancel", conversationId: id(1), messageId: message(5) });
@@ -329,4 +342,15 @@ test("The bridge streams detached turns, isolates archives, cancels, and reloads
   await once(second, "exit");
   await launch(home, "two");
   assert.equal((await status(id(1))).status, "interrupted");
+  // A session whose files left the sandbox fails the start and loses its id, so the next start
+  // restores the archive and the agent keeps its memory.
+  const sessionFiles = start(id(1)).sessionFiles.map(pattern => pattern.replaceAll("{sessionId}", saved.sessionId));
+  for (const file of await Array.fromAsync(fs.glob(sessionFiles))) await fs.rm(file, { recursive: true });
+  assert.equal((await request(port, start(id(1)))).ok, false);
+  assert.equal((await status(id(1))).sessionId, "");
+  assert.equal((await request(port, { ...start(id(1)), archivePath: archive })).sessionId, saved.sessionId);
+  await request(port, { method: "prompt", conversationId: id(1), messageId: message(7), content: text("recall") });
+  await until(() => status(id(1)), result => result.messageId === message(7) && result.status === "replied");
+  const recalled = (await request(port, { method: "events", conversationId: id(1), after: 0 })).events;
+  assert.match(recalled.at(-1).notification.update.content.text, /remember-one image.*recall/);
 });
