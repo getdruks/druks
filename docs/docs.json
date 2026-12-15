@@ -129,6 +129,7 @@
               "services/resend",
               "services/salesforce",
               "services/sentry",
+              "services/shopify",
               "services/supabase",
               "services/tally",
               "services/tavily",
