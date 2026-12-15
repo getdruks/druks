@@ -468,6 +468,7 @@ async def test_a_call_as_an_agent_holds_the_token_of_its_workflow_and_not_the_si
 ):
     sandbox = _patch_runtime(monkeypatch, tmp_path, {"ok": True})
     _patch_ephemeral(monkeypatch, sandbox)
+    monkeypatch.setattr(service_registry.get("github"), "prepare_sandbox", AsyncMock())
     card = await connect_service("github", identity={}, secrets={"private_key": "pem"})
     await VaultSecret.connect(
         druks_db,
@@ -495,6 +496,42 @@ async def test_a_call_as_an_agent_holds_the_token_of_its_workflow_and_not_the_si
     )
     assert (ref.secret_id, ref.resources) == (card.id, ["acme/widgets"])
     assert "octocat" not in sandbox.run_agent.await_args.kwargs["prompt"]
+
+
+async def test_a_call_prepares_the_box_for_its_workspace_rows_before_the_sign_ins(
+    druks_db, tmp_path, monkeypatch, current_run
+):
+    sandbox = _patch_runtime(monkeypatch, tmp_path, {"ok": True})
+    _patch_ephemeral(monkeypatch, sandbox)
+    prepare_sandbox = AsyncMock()
+    monkeypatch.setattr(service_registry.get("github"), "prepare_sandbox", prepare_sandbox)
+    card = await connect_service("github", identity={}, secrets={"private_key": "pem"})
+    sign_in = await VaultSecret.connect(
+        druks_db,
+        Audience.service("github"),
+        account_id=current_run.account_id,
+        refresh_token="ghr_one",
+        scopes=[],
+        identity={"authority": "https://github.com", "subject": "1", "login": "octocat"},
+    )
+    agent = await _create_agent(skills=[], services=["github"])
+    # An MCP server's row also names github, and it is no row of the service.
+    server_row = await VaultSecret.connect(
+        druks_db, Audience.mcp("github"), account_id=None, refresh_token="mcp", scopes=[]
+    )
+    secrets = [
+        SandboxSecret(name="repo_token", secret_id=card.id, host="github.com"),
+        SandboxSecret(name="github_mcp", secret_id=server_row.id, host="github.com"),
+    ]
+    monkeypatch.setattr(Workspace, "get_secrets", AsyncMock(return_value=secrets))
+
+    await DUMMY_INSTRUCTION._run(workflow_id="wf-9", agent_id=agent.id)
+
+    # The row's prepare takes away a co-author line, so the sign-in's comes after it.
+    assert [
+        (host, connection.id, connection.account_id)
+        for (host, connection), _ in prepare_sandbox.await_args_list
+    ] == [(sandbox, card.id, None), (sandbox, sign_in.id, current_run.account_id)]
 
 
 async def test_a_call_as_an_agent_with_no_skills_gets_none(

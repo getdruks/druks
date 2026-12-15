@@ -166,6 +166,33 @@ class GithubApp(Service):
         return bot_name, f"{user_id}+{bot_name}@users.noreply.github.com"
 
     @classmethod
+    async def prepare_sandbox(cls, host: Host, connection: Connection) -> None:
+        """Make the App's bot user the author of the box's commits. A sign-in also gets
+        the co-author line of its GitHub user. The App's own row credits nobody."""
+        try:
+            author = await cls.get_bot_git_author()
+        except (
+            ServiceNotConnectedError,
+            exceptions.GitHubAppNotActiveError,
+            RequestError,
+            TimeoutError,
+        ) as error:
+            # The box works without the bot as author, and the next turn or call asks again.
+            logger.warning("Sandbox %s has no bot author: %s", host.id, error)
+            return
+        co_author = None
+        if connection.account_id:
+            co_author = cls.get_user_git_author(connection)
+        await checkout.set_box_git_identity(host, author, co_author)
+
+    @staticmethod
+    def get_user_git_author(connection: Connection) -> tuple[str, str]:
+        """Name and email that credit the GitHub user of a sign-in. GitHub links the
+        ``<id>+<login>@users.noreply.github.com`` address to that user."""
+        login = connection.row.identity["login"]
+        return login, f"{connection.row.identity['subject']}+{login}@users.noreply.github.com"
+
+    @classmethod
     async def get_client(cls, owner_or_repo: str) -> github.GitHubClient:
         """The client of the installation that covers a repository or an account, with
         the token the vault keeps for it. The installation is looked up on each call, so
@@ -297,30 +324,6 @@ class Github(GithubApp):
                 "subject": str(person.id),
                 "login": person.login,
             }
-
-    @classmethod
-    async def prepare_sandbox(cls, host: Host, connection: Connection) -> None:
-        """Make the App's bot user the author of the box's commits, and credit the
-        GitHub user of the sign-in."""
-        try:
-            author = await cls.get_bot_git_author()
-        except (
-            ServiceNotConnectedError,
-            exceptions.GitHubAppNotActiveError,
-            RequestError,
-            TimeoutError,
-        ) as error:
-            # The box works without the bot as author, and the next turn asks again.
-            logger.warning("Sandbox %s has no bot author: %s", host.id, error)
-            return
-        await checkout.set_box_git_identity(host, author, cls.get_user_git_author(connection))
-
-    @staticmethod
-    def get_user_git_author(connection: Connection) -> tuple[str, str]:
-        """Name and email that credit the GitHub user of a sign-in. GitHub links the
-        ``<id>+<login>@users.noreply.github.com`` address to that user."""
-        login = connection.row.identity["login"]
-        return login, f"{connection.row.identity['subject']}+{login}@users.noreply.github.com"
 
     # What the created App is: the single operator identity documented in
     # docs/configuration.md — keep the two in step.
