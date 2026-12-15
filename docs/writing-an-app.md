@@ -2639,10 +2639,11 @@ endpoint. `basic_auth=False` sends the secret in the body.
 
 `revocation_endpoint` names the provider's RFC 7009 revocation endpoint. A grant
 ends in Druks at once: when a person disconnects a sign-in, and when the
-operator disconnects the service, reinstalls its app, replaces its client or
-pastes a key in its place. A background task then sends the grant's refresh
-token to the endpoint, with the same client authentication as the token
-endpoint. The task tries again for about four minutes while the provider does
+operator disconnects the service, reinstalls its app, changes a plain field of
+its card, such as the client ID, or pastes a key in its place. A background
+task then sends the grant's refresh token to the endpoint, with the same client
+authentication as the token endpoint. The task tries again for about four
+minutes while the provider does
 not confirm. Without `revocation_endpoint`, the grant ends only in Druks, and
 the provider still accepts its refresh token. Druks sends nothing for a managed
 service, for a grant without a refresh token, and for a grant that the provider
@@ -2836,7 +2837,7 @@ consent replaced the tokens of a connection. This happens on reconsent by
 id and on an `identity_key` match, for a live or a revoked row.
 
 The platform publishes `oauth.disconnected` after a user revokes a connection.
-A replacement of the service's client credentials also publishes this signal.
+A change to a plain field of the service's card also publishes this signal.
 So does a token refresh that the provider answers with `invalid_grant`. Druks
 then revokes that connection, because the provider no longer accepts the grant.
 
@@ -2869,8 +2870,11 @@ async def drop_sign_in(provider: str, connection_id: str, account_id: str) -> No
 
 The user sees and revokes everything in Settings: every connection that they
 hold, across services. Settings shows revoked connections as history. A
-replacement of a service's client credentials revokes its connections. A new
-client can never refresh the old client's tokens. The consents stay on record.
+change to a plain field of a service's card revokes its connections, on the
+Services page and in `druks.toml`. A new client can never refresh the old
+client's tokens, and a sign-in reaches only the organisation, account, or
+company that the card named when the person signed in. A new secret keeps the
+connections. The consents stay on record.
 
 `get_access_token` serves the access token that the vault keeps, until five
 minutes before the token expires. It lets only one refresher run for each

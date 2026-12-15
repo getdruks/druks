@@ -1122,6 +1122,7 @@ function missingIdentityCopy(connection: Connection): { label: string; hint: str
 const revokeReasonCopy: Record<string, string> = {
   user: 'by you',
   client_replaced: 'client credentials replaced',
+  card_changed: 'service settings changed',
   service_disconnected: 'service disconnected',
   server_removed: 'server removed',
   invalid_grant: 'the provider ended this sign-in',
