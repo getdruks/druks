@@ -1370,6 +1370,7 @@ class Workflow:
         self.journal = self.journal_class()
         self._host: Host | None = None
         self._host_secrets_hash = ""
+        self._host_refs = set()
         # The run's rig, once a call of this process used it. A replay holds none and never
         # releases a rig that a later call of the run made.
         self._rig: AgentRig | None = None
@@ -1635,28 +1636,33 @@ class Workflow:
     async def _lease_host(
         self, config: AgentConfig, refs: list[SecretRef], env: dict[str, str]
     ) -> str | None:
-        # The warm VM. Druks provisions it once for each segment. Git carries the state.
-        # Only the host id then matters across steps. A VM held across steps never
-        # conflicts with replay.
+        # The warm VM. Druks keeps it for a segment while the calls name the same secrets.
+        # Git carries the state. Only the host id then matters across steps. A VM held
+        # across steps never conflicts with replay.
         if self.steps_reuse_sandbox:
             # The identity row stays in the session that read it, which binds it to the box.
             # The unit of work of that session closes before the boot.
             async with step_session() as session:
                 # The box of a crashed process still exists. Its identity finds it again.
-                if not self._host and refs:
+                if not self._host:
                     identity = await SandboxIdentity.lookup(
                         session,
                         account_id=self.account_id,
                         run_id=self._workflow_id,
                         scoped_to="workflow",
-                        secret_refs=refs,
                     )
                     if identity:
                         self._host = await sandbox_client.reattach(host_id=identity.host_id)
-                        self._host_secrets_hash = config.secrets_hash
-                if self._host and self._host_secrets_hash != config.secrets_hash:
-                    # Drukbox binds entries at creation.
-                    await self._reap_run()
+                        self._host_secrets_hash = identity.secrets_hash
+                        self._host_refs = {ref.key for ref in identity.secret_refs}
+                wanted = {ref.key for ref in refs}
+                if self._host and (
+                    self._host_secrets_hash != config.secrets_hash or self._host_refs != wanted
+                ):
+                    # Drukbox binds the entries and the secrets of a box at creation. The
+                    # rig holds none of them, so it stays.
+                    host, self._host = self._host, None
+                    await sandbox_client.release(host_id=host.id)
                 if not self._host:
                     template = await get_template_id(self.sandbox)
                     env = {**self.sandbox.env, **env}
@@ -1688,6 +1694,7 @@ class Workflow:
                         env=env or None,
                     )
                     self._host_secrets_hash = config.secrets_hash
+                    self._host_refs = wanted
             return self._host.id
 
     async def _reap_run(self) -> None:
@@ -2670,8 +2677,9 @@ class Instruction:
                     mcp_secret_refs = [*mcp_secret_refs, secret]
                 if lent_rig:
                     server, secret, rig = lent_rig
-                    # Every box of the run holds the key, because a warm box keeps the refs
-                    # of its first call. Only a call with allow_rig gets the tool.
+                    # Every call names the key, also a call without allow_rig. The rig then
+                    # never changes the secrets of a call, and the warm box stays. Only a
+                    # call with allow_rig gets the tool.
                     mcp_secret_refs = [*mcp_secret_refs, secret]
                     if self.allow_rig:
                         mcp_servers = (*mcp_servers, server)

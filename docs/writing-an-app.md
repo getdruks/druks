@@ -596,9 +596,11 @@ plugin state and no MCP server:
     )
 ```
 
-A workflow that sets `steps_reuse_sandbox = True` keeps one sandbox for all its
-instructions. The sandbox takes its entries from the agent call that creates it.
-Give such a workflow instructions that all include MCP servers, or none that do.
+A workflow that sets `steps_reuse_sandbox = True` keeps its sandbox from one
+agent call to the next while the calls need the same secrets. A call that needs
+other secrets [gets a fresh sandbox](#give-an-instruction-a-service-secret). An
+MCP server brings a secret. To keep one sandbox, give such a workflow
+instructions that all include MCP servers, or none that do.
 
 Call an instruction only inside a workflow:
 
@@ -751,9 +753,11 @@ The sandbox also gets each fact of the card of a listed secret as a variable. A
 fact is a field of the card that is not a secret. Its variable has the same
 form, such as `ACME_ACCOUNT_ID` for the field `account_id`.
 
-A workflow that sets `steps_reuse_sandbox = True` binds the secrets and the
-facts of the call that creates the sandbox. Give the instructions of such a
-workflow the same `secrets`.
+A workflow that sets `steps_reuse_sandbox = True` keeps its sandbox only from
+one call to a call with the same secrets. A call with other secrets gets a fresh
+sandbox, and the files of the earlier sandbox are gone. A call never gets a
+secret that only an earlier call named. To keep one sandbox for the run, give
+the instructions of such a workflow the same `secrets`.
 
 For a credential that depends on the subject, such as one account's connection,
 override [`get_secrets(subject)`](#customize-the-workspace) on the workspace.
@@ -1196,9 +1200,9 @@ result = await self.exec(["./deploy.sh"], secrets=(Cloudflare.fields.api_token,)
 
 Keep durable state outside the VM. A workflow can set
 `steps_reuse_sandbox = True` to retain one host across a segment. Druks releases
-the host at a gate, during a `sleep`, and when the workflow ends. It rotates the
-host near the end of its lease, and when the next agent call needs other secret
-entries.
+the host at a gate, during a `sleep`, and when the workflow ends. An agent call
+that needs other secrets
+[gets a fresh host](#give-an-instruction-a-service-secret).
 
 ### Borrow a browser session
 

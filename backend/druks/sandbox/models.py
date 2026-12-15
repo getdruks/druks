@@ -71,7 +71,8 @@ class SecretRef(Base):
 
     @property
     def key(self) -> tuple[str, str, tuple[str, ...], str]:
-        return (self.name, self.secret_id, tuple(self.resources or ()), self.host or "")
+        # One token covers a set of resources, so their order says nothing.
+        return (self.name, self.secret_id, tuple(sorted(self.resources or ())), self.host or "")
 
     @property
     def is_stale(self) -> bool:
