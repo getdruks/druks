@@ -2457,7 +2457,9 @@ async def test_conversation_recency_comes_from_messages_not_pins(druks_db):
     druks_db.add(empty)
     await druks_db.flush()
     reply = await earlier.create_message(druks_db, "Done", role=MessageRole.ASSISTANT)
-    reply.created_at = later.created_at + timedelta(seconds=1)
+    # The first message of later can be a second newer than later itself.
+    await druks_db.refresh(later)
+    reply.created_at = later.last_message_at + timedelta(seconds=1)
     later.is_pinned = True
     await druks_db.flush()
     for conversation in (earlier, later, empty):
