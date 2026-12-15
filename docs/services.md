@@ -62,6 +62,7 @@ Services**. A service is in an installation when an enabled app uses it or
 | [PostHog](/services/posthog) | `posthog` | A personal API key | `<API host>` |
 | [Postiz](/services/postiz) | `postiz` | An API key | The host of the API URL |
 | [Postmark](/services/postmark) | `postmark` | A server API token | `api.postmarkapp.com` |
+| [QuickBooks Online](/services/quickbooks) | `quickbooks` | People sign in | `quickbooks.api.intuit.com` or `sandbox-quickbooks.api.intuit.com` |
 | [Replicate](/services/replicate) | `replicate` | An API token | `api.replicate.com` |
 | [Resend](/services/resend) | `resend` | An API key | `api.resend.com` |
 | [Salesforce](/services/salesforce) | `salesforce` | People sign in | `<My Domain>.my.salesforce.com` |
