@@ -426,12 +426,12 @@ class Run(Base):
         return {(found_type, found_id): run for found_type, found_id, run in rows}
 
     @classmethod
-    async def get_latest_for_workflows(
-        cls, session: AsyncSession, workflows: Sequence[str], account_id: str | None
-    ) -> dict[str, "Run"]:
-        """The newest run of each workflow of ``workflows`` that ``account_id`` may see, keyed
-        by its kind, in one statement. A workflow with no record has no subject, so its
-        newest run speaks for it."""
+    async def list_latest_for_workflows(
+        cls, session: AsyncSession, workflows: Sequence[str], account_id: str | None, limit: int
+    ) -> dict[str, list["Run"]]:
+        """The ``limit`` newest runs of each workflow of ``workflows`` that ``account_id``
+        may see, newest first, keyed by kind, in one statement. A workflow with no record
+        has no subject, so its newest run speaks for it."""
         latest = (
             select(
                 cls.id.label("run_id"),
@@ -443,9 +443,15 @@ class Run(Base):
             .subquery()
         )
         statement = (
-            select(cls).join_from(cls, latest, latest.c.run_id == cls.id).where(latest.c.rank == 1)
+            select(cls)
+            .join_from(cls, latest, latest.c.run_id == cls.id)
+            .where(latest.c.rank <= limit)
+            .order_by(latest.c.rank)
         )
-        return {run.kind: run for run in await session.scalars(statement)}
+        runs = {}
+        for run in await session.scalars(statement):
+            runs.setdefault(run.kind, []).append(run)
+        return runs
 
     @classmethod
     async def get_waiting_id(cls, session: AsyncSession, queue_partition_key: str) -> str | None:
@@ -542,6 +548,7 @@ class Run(Base):
             subject_key,
             cls.id.label("run_id"),
             cls.kind,
+            cls.account_id,
             cls.failure,
             cls.created_at,
             cls.updated_at.label("updated_at"),

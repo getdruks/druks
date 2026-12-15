@@ -1,345 +1,290 @@
-import { useEffect, useRef, useState, type RefObject } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { CalendarDays, Box, Play, RotateCcw } from 'lucide-react'
-import { Link, useLocation, useSearch } from 'wouter'
+import { CalendarDays, CircleX, Plus, Repeat, X } from 'lucide-react'
+import { Link } from 'wouter'
 
 import { api } from '../api/client'
-import type { DashboardSchedule, ScheduledRows, ScheduledRun } from '../api/types'
-import { appLabel } from '../apps/registry'
-import { Button, Select } from '../components/Control'
-import { CronField } from '../components/CronField'
+import type { DashboardSchedules, ScheduledRun } from '../api/types'
+import { appHome, appLabel } from '../apps/registry'
+import { Button, TextInput } from '../components/Control'
 import { Page } from '../components/Page'
 import { PageHeading } from '../components/PageHeading'
-import type { UnsavedForm } from '../components/settings'
-import { absTime, absTimeCompact, dur, timeAway } from '../lib/format'
+import { workflowLabel } from '../lib/workflows'
+import { readCron, repeatWords, writeCron } from '../lib/cron'
+import { calendarDaysSince, clockTime, relTimeFromIso, zonedInput, zonedToUtc } from '../lib/format'
 import { RUN_LABELS } from '../lib/states'
-import '../schedules.css'
+import '../agents.css'
+import '../workflows.css'
 
 const POLL = { refetchInterval: 30_000, refetchOnWindowFocus: true, retry: false } as const
-// A null edit removes the override, which restores the declared value.
-type ScheduleEdits = {
-  schedule?: string | null
-  schedule_enabled?: boolean | null
+// The days from Monday, each with its number in a cron.
+const WEEK = [[1, 'Monday'], [2, 'Tuesday'], [3, 'Wednesday'], [4, 'Thursday'], [5, 'Friday'], [6, 'Saturday'], [0, 'Sunday']] as const
+const TIME = /^([01]\d|2[0-3]):[0-5]\d$/
+// A date input can hold a year of more than four digits, which no Date reads.
+const DATE = /^\d{4}-\d{2}-\d{2}$/
+
+/** One thing that runs at a set time: a schedule of an app or of a Workflow file, a schedule
+ * of the person with an agent, or a reminder of the person. A reminder that sends once has
+ * no cron, and its save takes the time instead. A change that the person cannot make has no
+ * function, and a workflow with no page for the person has no link. */
+type Entry = {
+  key: string
+  name: string
+  source: string
+  cron: string
+  timezone: string
+  nextAt: string | null
+  isPaused: boolean
+  runs: ScheduledRun[]
+  link?: [string, string, string, string]
+  save?: (value: string) => Promise<unknown>
+  pause?: (isPaused: boolean) => Promise<unknown>
+  runNow?: () => Promise<unknown>
+  remove?: () => Promise<unknown>
 }
 
-export function SchedulesPage({ apps, unsavedFormRef, isAdmin }: {
-  apps: string[]
-  unsavedFormRef: RefObject<UnsavedForm | null>
-  isAdmin: boolean
-}) {
-  const [, navigate] = useLocation()
-  const app = new URLSearchParams(useSearch()).get('app') ?? ''
-  const schedules = useQuery({
-    queryKey: ['dashboard', 'schedules'], queryFn: api.dashboardSchedules, ...POLL,
-  })
-  const [edits, setEdits] = useState<Record<string, ScheduleEdits>>({})
-  // A save in flight is not an unsaved edit. The leave prompt must not offer to discard it.
-  const [saving, setSaving] = useState<string[]>([])
-  const isDirty = Object.keys(edits).some((kind) => !saving.includes(kind))
-  useEffect(() => {
-    if (!isDirty) return
-    const form: UnsavedForm = {
-      path: '/schedules',
-      confirm: (proceed) => {
-        if (window.confirm('You have unsaved schedule changes. Discard them?')) {
-          setEdits({})
-          proceed()
-        }
+function listEntries(data: DashboardSchedules, isAdmin: boolean, pages: Set<string>): Entry[] {
+  return [
+    ...data.rows.map((row) => ({
+      key: `app:${row.kind}`,
+      // The kind of the workflow of a Workflow file is the name of its file.
+      name: row.app ? appLabel(row.kind.split('.').at(-1)!) : workflowLabel(row.kind),
+      source: row.app ? appLabel(row.app) : 'Workflow',
+      cron: row.cron ?? row.defaultCron,
+      timezone: row.timezone,
+      nextAt: row.nextRunAt,
+      isPaused: !row.enabled,
+      runs: row.runs,
+      link: (row.app ? ['Part of the app ', appLabel(row.app), appHome(row.app), '.']
+        : pages.has(row.kind) ? ['', 'Open the workflow', `/workflows/${row.kind}`, ''] : undefined) as Entry['link'],
+      save: isAdmin ? (cron: string) => api.updateAppSettings({ workflowSettings: { [row.kind]: { schedule: cron } } }) : undefined,
+      pause: isAdmin ? (isPaused: boolean) => api.updateAppSettings({ workflowSettings: { [row.kind]: { schedule_enabled: !isPaused } } }) : undefined,
+      runNow: () => api.runSchedule(row.kind),
+    })),
+    ...data.schedules.map((schedule) => ({
+      key: `schedule:${schedule.id}`,
+      name: String(schedule.arguments.task ?? '') || workflowLabel(schedule.tool),
+      source: schedule.agent || 'The Bot',
+      cron: schedule.cron,
+      timezone: schedule.timezone,
+      nextAt: schedule.nextRunAt,
+      isPaused: !schedule.isEnabled,
+      runs: schedule.runs,
+      link: ['', 'Open the chat', `/chat/${schedule.conversationId}`, ''] as Entry['link'],
+      save: async (cron: string) => {
+        await api.changeSchedule(schedule.id, { tool: schedule.tool, arguments: schedule.arguments, cron })
+        // A change makes DBOS run the schedule again, so a paused one is paused once more.
+        if (!schedule.isEnabled) await api.setScheduleEnabled(schedule.id, false)
       },
-    }
-    unsavedFormRef.current = form
-    function beforeUnload(event: BeforeUnloadEvent) {
-      event.preventDefault()
-      event.returnValue = ''
-    }
-    window.addEventListener('beforeunload', beforeUnload)
-    return () => {
-      window.removeEventListener('beforeunload', beforeUnload)
-      if (unsavedFormRef.current === form) unsavedFormRef.current = null
-    }
-  }, [isDirty, unsavedFormRef])
+      pause: (isPaused: boolean) => api.setScheduleEnabled(schedule.id, !isPaused),
+      remove: () => api.stopSchedule(schedule.id),
+    })),
+    ...data.reminders.map((reminder) => ({
+      key: `reminder:${reminder.id}`,
+      name: reminder.body,
+      source: 'Reminder',
+      cron: reminder.cron,
+      timezone: reminder.timezone,
+      nextAt: reminder.nextSendAt,
+      isPaused: false,
+      runs: [],
+      link: ['', 'Open the chat', `/chat/${reminder.conversationId}`, ''] as Entry['link'],
+      save: (value: string) => api.changeReminder(reminder.id, reminder.cron ? { cron: value } : { sendAt: value }),
+      remove: () => api.deleteReminder(reminder.id),
+    })),
+  ]
+}
 
-  const allRows = schedules.data?.rows ?? []
-  const rows = allRows.filter((row) => !app || row.app === app)
-  const owners = [...new Set(allRows.map((row) => row.app))]
-  const enabledCount = rows.filter((row) => row.enabled).length
-  const next = rows.filter((row) => row.nextRunAt).sort((a, b) => Date.parse(a.nextRunAt!) - Date.parse(b.nextRunAt!))[0]
+const isFailedRun = (run: ScheduledRun) => RUN_LABELS[run.status] === 'Failed'
 
+/** Each thing that runs at a set time, by the day of its next run. A schedule that runs
+ * every few minutes runs all day, and a paused one has no next run. */
+export function SchedulesPage({ isAdmin }: { isAdmin: boolean }) {
+  const schedules = useQuery({ queryKey: ['dashboard', 'schedules'], queryFn: api.dashboardSchedules, ...POLL })
+  // Only a workflow of this list has a page for the person.
+  const listed = useQuery({ queryKey: ['page', '', 'workflows'], queryFn: api.listWorkflows })
+  const [open, setOpen] = useState('')
+  const entries = schedules.data ? listEntries(schedules.data, isAdmin, new Set(listed.data?.workflows.map((row) => row.manifest.name))) : []
+  const sections = new Map<string, { key: string, title: string, date: string, rows: Entry[] }>()
+  const nextAt = (entry: Entry) => (entry.nextAt ? Date.parse(entry.nextAt) : Number.MAX_SAFE_INTEGER)
+  for (const entry of [...entries].sort((first, second) => nextAt(first) - nextAt(second))) {
+    const parts = readCron(entry.cron)
+    const [title, date] = entry.isPaused ? ['Paused', '']
+      : !entry.nextAt ? ['No next run', '']
+        : parts && 'minutes' in parts ? ['All day', ''] : dayWords(entry.nextAt, entry.timezone)
+    const key = date ? zonedInput(entry.nextAt!, entry.timezone).slice(0, 10) : title
+    sections.set(key, { key, title, date, rows: [...(sections.get(key)?.rows ?? []), entry] })
+  }
+  // The days come first, in order, and then the schedules that have no day.
+  const LAST = ['All day', 'No next run', 'Paused']
+  const ordered = [...sections.values()].sort((first, second) => LAST.indexOf(first.title) - LAST.indexOf(second.title))
+  const failed = entries.filter(({ runs: [last], timezone }) => last && isFailedRun(last) && calendarDaysSince(new Date(last.createdAt), timezone) === 0)
+  const opened = entries.find((entry) => entry.key === open)
   return (
-    <Page inset className="schedules-page" header={
+    <Page inset header={
       <PageHeading
-        className="schedules-heading"
+        className="agents-heading"
         title="Schedules"
-        description={isAdmin
-          ? 'Change cadence, pause a declared schedule, or trigger a run outside it. Changes save automatically.'
-          : 'View declared schedules or trigger a run outside them.'}
+        description={failed.length
+          ? `${failed.map((entry) => entry.name).join(', ')} failed today.`
+          : 'Each workflow, agent and reminder that runs at a set time, by the day of its next run.'}
         icon={<CalendarDays aria-hidden="true" />}
-        actions={
-          <Select
-            compact
-            aria-label="Filter by app"
-            value={app}
-            onChange={(event) => navigate(event.target.value ? `/schedules?app=${encodeURIComponent(event.target.value)}` : '/schedules')}
-          >
-            <option value="">All apps</option>
-            {apps.map((name) => <option key={name} value={name}>{appLabel(name)}</option>)}
-            {app && !apps.includes(app) && <option value={app}>{appLabel(app)}</option>}
-          </Select>
-        }
+        actions={<Link className="druks-button druks-button--primary druks-button--compact" href="/chat"><Plus size={16} aria-hidden="true" />New schedule</Link>}
       />
     }>
-      {schedules.isError && (
-        <div className="schedules-alert" role="alert">
-          <p>Cannot refresh schedules. {schedules.data ? 'The last successful read remains visible.' : 'No schedule data is available.'}</p>
-          <Button disabled={schedules.isFetching} onClick={() => void schedules.refetch()}>Retry</Button>
+      {schedules.isPending && <p role="status">Loading schedules…</p>}
+      {schedules.isError && <p role="alert">Could not load the schedules. <Button onClick={() => void schedules.refetch()}>Try again</Button></p>}
+      {schedules.isSuccess && !entries.length && (
+        <div className="druks-empty-state agents-empty">
+          <span className="druks-avatar druks-avatar--large" aria-hidden="true"><CalendarDays size={26} /></span>
+          <h2>Nothing runs at a set time yet</h2>
+          <p>Ask an agent in Chat to do a task every morning, or to remind you of something.</p>
+          <Link className="druks-button druks-button--primary" href="/chat">Open Chat</Link>
         </div>
       )}
-      {schedules.isPending && <p role="status">Loading schedules…</p>}
-      {schedules.data && <div className="schedules-summary" aria-label="Schedule totals">
-        <span>{rows.length} declared</span>
-        <span>{enabledCount} enabled</span>
-        <span>{rows.length - enabledCount} paused</span>
-        {next && <span>Next up <a href={`#schedule-${next.kind}`}>{ownerLabel(next.app)} / {scheduleLabel(next)}</a> {timeAway(next.nextRunAt!)}</span>}
-        {allRows[0] && <span className="schedules-timezone">{allRows[0].timezone}</span>}
-      </div>}
-      {schedules.data && !schedules.isError && rows.length === 0 && (
-        <section className="schedules-empty druks-panel druks-empty-state">
-          {app ? <>
-            <h2>No schedules for this app</h2>
-            <p>This app has no recurring work to manage here. You can check other apps.</p>
-            <Link href="/schedules" className="druks-button">Show all apps</Link>
-          </> : <>
-            <h2>No schedules to show yet</h2>
-            <p>Apps add schedules when they support recurring work. You can still give Druks a task in Chat.</p>
-            <Link href="/chat" className="druks-button druks-button--primary">Open Chat</Link>
-          </>}
-        </section>
-      )}
-      {rows.length > 0 && <div className="schedule-columns" aria-hidden="true">
-        <span /> <span>Cadence</span> <span>Next run</span> <span>Last run</span> <span>Last runs</span> <span />
-      </div>}
-      {owners.map((owner) => {
-        const owned = allRows.filter((row) => row.app === owner)
-        const pausedCount = owned.filter((row) => !row.enabled).length
-        return (
-          <section className="schedules-app" key={owner} aria-labelledby={`schedules-${owner}`} hidden={Boolean(app && app !== owner)}>
-            <header>
-              <Box size={16} aria-hidden="true" />
-              <h2 id={`schedules-${owner}`}>{ownerLabel(owner)}</h2>
-              <span>{owned.length} {owned.length === 1 ? 'schedule' : 'schedules'}{pausedCount > 0 && ` · ${pausedCount} paused`}</span>
-              {isAdmin && owner && (
-                <Link href={`/apps/${encodeURIComponent(owner)}/settings`}>App settings</Link>
-              )}
-            </header>
-            <div className="schedules-rows">
-              {owned.map((schedule) => <ScheduleRow
-                key={schedule.kind}
-                schedule={schedule}
-                isAdmin={isAdmin}
-                edits={edits[schedule.kind] ?? {}}
-                onEdit={(nextEdits) => setEdits((all) => {
-                  const rest = { ...all }
-                  delete rest[schedule.kind]
-                  return Object.keys(nextEdits).length ? { ...rest, [schedule.kind]: nextEdits } : rest
+      {entries.length > 0 && (
+        <div className="wf-agenda">
+          {ordered.map(({ key, title, date, rows }) => (
+            <section key={key} data-paused={title === 'Paused' || undefined}>
+              <header><h2>{title}</h2>{date && <p>{date}</p>}</header>
+              <ul>
+                {rows.map((entry) => {
+                  const parts = readCron(entry.cron)
+                  const time = parts && 'time' in parts ? parts.time : entry.nextAt && !entry.cron ? clockTime(entry.nextAt, entry.timezone) : ''
+                  return (
+                    <li key={entry.key}>
+                      <button type="button" onClick={() => setOpen(entry.key)}>
+                        <span className="wf-at-time">{time || <Repeat size={18} aria-hidden="true" />}</span>
+                        <span>
+                          <strong>{entry.name}</strong>
+                          <small>{entry.cron ? repeatWords(entry.cron) : 'Once'} · {entry.source}{failed.includes(entry) && <> · <b>Failed today</b></>}</small>
+                        </span>
+                      </button>
+                    </li>
+                  )
                 })}
-                onSaving={(isSaving) => setSaving((kinds) => isSaving
-                  ? [...kinds, schedule.kind] : kinds.filter((kind) => kind !== schedule.kind))}
-              />)}
-            </div>
-          </section>
-        )
-      })}
-      {rows.length > 0 && <p className="schedules-note">Next run is an estimate from the saved cadence. History shows schedule invocations, including dispatch, and excludes downstream work.</p>}
+              </ul>
+            </section>
+          ))}
+        </div>
+      )}
+      {opened && <ScheduleWindow key={opened.key} entry={opened} onClose={() => setOpen('')} />}
     </Page>
   )
 }
 
-// The workflow of a Workflow file or a Watcher file belongs to no app.
-function ownerLabel(owner: string): string {
-  return owner ? appLabel(owner) : 'Workflows and watchers'
-}
-
-// The kind of the workflow of a Workflow or Watcher file is the name of the file. The
-// Workflows page writes the name of a file the same way: "Mail watch inbox".
-function scheduleLabel(schedule: DashboardSchedule): string {
-  const words = schedule.kind.replaceAll('-', ' ')
-  return schedule.app ? appLabel(schedule.kind.split('.').at(-1)!) : words.charAt(0).toUpperCase() + words.slice(1)
-}
-
-function ScheduleRow({ schedule, edits, onEdit, onSaving, isAdmin }: {
-  schedule: DashboardSchedule
-  edits: ScheduleEdits
-  onEdit: (edits: ScheduleEdits) => void
-  onSaving: (isSaving: boolean) => void
-  isAdmin: boolean
-}) {
+/** One schedule, as the alarm of a phone: the time and the days, or the minutes between two
+ * runs, or the time and the date of a reminder that sends once. Each other cron is text. */
+function ScheduleWindow({ entry, onClose }: { entry: Entry; onClose: () => void }) {
   const queryClient = useQueryClient()
-  const request = useRef(false)
-  const [pending, setPending] = useState<'save' | 'run' | null>(null)
-  const [error, setError] = useState<{ message: string; action: 'save' | 'run' } | null>(null)
-  const [notice, setNotice] = useState('')
-  const cron = edits.schedule === undefined ? schedule.cron : (edits.schedule ?? schedule.defaultCron)
-  const isEnabled = edits.schedule_enabled === undefined ? schedule.enabled : (edits.schedule_enabled ?? true)
-  const hasEdits = Object.keys(edits).length > 0
-  const label = scheduleLabel(schedule)
-  const lastRun = schedule.runs[0]
-  const longestRun = Math.max(1, ...schedule.runs.map((run) => run.finishedAt && run.startedAt
-    ? Date.parse(run.finishedAt) - Date.parse(run.startedAt) : 0))
+  const dialog = useRef<HTMLDialogElement>(null)
+  const parts = readCron(entry.cron)
+  const [time, setTime] = useState(parts && 'time' in parts ? parts.time : entry.nextAt ? clockTime(entry.nextAt, entry.timezone) : '')
+  const [days, setDays] = useState(parts && 'days' in parts ? parts.days : [])
+  const [minutes, setMinutes] = useState(parts && 'minutes' in parts ? String(parts.minutes) : '')
+  const [date, setDate] = useState(entry.nextAt ? zonedInput(entry.nextAt, entry.timezone).slice(0, 10) : '')
+  const [cron, setCron] = useState(entry.cron)
+  const [isEdited, setIsEdited] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [before, who, href, after] = entry.link ?? ['', '', '', '']
+  const isOnce = !entry.cron
+  const isDays = parts && 'days' in parts
+  const isMinutes = parts && 'minutes' in parts
+  const problem = (isOnce || isDays) && !TIME.test(time) ? 'Write a time, such as 16:00'
+    : isDays && !days.some(Boolean) ? 'Choose a day'
+      : isMinutes && !(Number(minutes) >= 1 && Number(minutes) <= 59 && Number.isInteger(Number(minutes))) ? 'Write a number of minutes from 1 to 59'
+        : isOnce && !DATE.test(date) ? 'Choose a date' : ''
+  // A wrong time has no instant, so there is no change until the problem is fixed.
+  const changed = problem ? '' : isOnce ? zonedToUtc(`${date}T${time}`, entry.timezone)
+    : isDays ? writeCron({ time, days }) : isMinutes ? writeCron({ minutes: Number(minutes) }) : cron
+  const last = entry.runs[0]
 
-  async function save(changes: ScheduleEdits) {
-    if (request.current) return
-    request.current = true
-    onEdit({ ...edits, ...changes })
-    onSaving(true)
-    setPending('save')
-    setError(null)
-    setNotice('')
+  useEffect(() => { dialog.current!.showModal() }, [])
+
+  async function act(action: () => Promise<unknown>) {
+    setBusy(true)
+    setError('')
     try {
-      await api.updateAppSettings({ workflowSettings: { [schedule.kind]: changes } })
+      await action()
+      // The schedule of an app is one of its settings.
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['dashboard', 'schedules'] }),
         queryClient.invalidateQueries({ queryKey: ['appSettings'] }),
       ])
-      onEdit(Object.fromEntries(Object.entries(edits).filter(([field]) => !(field in changes))))
-      setNotice('Schedule saved.')
+      onClose()
     } catch (caught) {
-      setError({ message: caught instanceof Error ? caught.message : String(caught), action: 'save' })
+      setError(caught instanceof Error ? caught.message : String(caught))
     } finally {
-      request.current = false
-      onSaving(false)
-      setPending(null)
-    }
-  }
-
-  async function runNow() {
-    if (request.current) return
-    request.current = true
-    setPending('run')
-    setError(null)
-    setNotice('')
-    try {
-      await api.runSchedule(schedule.kind)
-      setNotice('Run queued.')
-      await queryClient.invalidateQueries({ queryKey: ['dashboard', 'schedules'] })
-    } catch (caught) {
-      setError({ message: caught instanceof Error ? caught.message : String(caught), action: 'run' })
-    } finally {
-      request.current = false
-      setPending(null)
+      setBusy(false)
     }
   }
 
   return (
-    <form
-      className="schedule-row"
-      id={`schedule-${schedule.kind}`}
-      aria-label={label}
-      data-paused={!isEnabled}
-      onSubmit={(event) => { event.preventDefault(); if (hasEdits) void save(edits) }}
-    >
-      <div className="schedule-identity">
-        {isAdmin ? (
-          <label className="schedule-switch-control">
-            <input
-              type="checkbox"
-              className="druks-switch"
-              role="switch"
-              checked={isEnabled}
-              aria-label={`${label} enabled`}
-              title={isEnabled ? 'Pause schedule' : 'Enable schedule'}
-              disabled={Boolean(pending)}
-              onChange={() => void save({ schedule_enabled: !isEnabled })}
-            />
-          </label>
-        ) : (
-          <span>{isEnabled ? 'Enabled' : 'Paused'}</span>
-        )}
-        <div><h3>{label}</h3><code>{cron}</code></div>
+    <dialog ref={dialog} className="druks-dialog agents-dialog agents-dialog--small wf-alarm" aria-labelledby="alarm" onClose={onClose}>
+      <header className="agents-dialog-head">
+        <div><h2 id="alarm">{entry.name}</h2>{href && <p>{before}<Link className="druks-action-link" href={href}>{who}</Link>{after}</p>}</div>
+        <Button variant="quiet" size="compact" iconOnly aria-label="Close" title="Close" onClick={onClose}><X size={16} aria-hidden="true" /></Button>
+      </header>
+      <div className="agents-dialog-body">
+        <fieldset className="wf-alarm-fields" disabled={!entry.save || busy} onChange={() => setIsEdited(true)}>
+          {(isDays || isOnce) && (
+            <div className="wf-alarm-time">
+              <input type="text" inputMode="numeric" aria-label="Time" value={time} onChange={(event) => setTime(event.target.value)} />
+              {isOnce && <input className="wf-alarm-date" type="date" aria-label="Date" value={date} onChange={(event) => setDate(event.target.value)} />}
+              {isDays && (
+                <fieldset>
+                  <legend className="wf-hidden">Days</legend>
+                  {WEEK.map(([day, name]) => (
+                    <label key={day}>
+                      <input type="checkbox" aria-label={name} checked={days[day]} onChange={() => setDays(days.map((isOn, index) => (index === day ? !isOn : isOn)))} />
+                      <span aria-hidden="true">{name[0]}</span>
+                    </label>
+                  ))}
+                </fieldset>
+              )}
+            </div>
+          )}
+          {isMinutes && <label className="wf-alarm-time wf-alarm-every">Every <input type="text" inputMode="numeric" value={minutes} onChange={(event) => setMinutes(event.target.value)} /> minutes</label>}
+          {!parts && !isOnce && <TextInput aria-label="Cron" value={cron} onChange={(event) => setCron(event.target.value)} />}
+        </fieldset>
+        <dl>
+          <div><dt>Next run</dt><dd>{problem ? <b>{problem}</b> : isEdited ? 'Changes when you save' : entry.nextAt ? nextWords(entry.nextAt, entry.timezone) : 'None'}</dd></div>
+          <div><dt>Timezone</dt><dd>{entry.timezone}</dd></div>
+          {last && (
+            <div><dt>Last run</dt><dd>
+              {relTimeFromIso(last.createdAt)}
+              {/* Only a record with a repository has unchanged rows, so a count of none says nothing. */}
+              <p>{isFailedRun(last) && <b>Failed. </b>}{RUN_LABELS[last.status] ?? last.status}{last.rows && ` · ${last.rows.started.length} started, ${last.rows.emptyNeeds.length} not started${last.rows.upToDate.length ? `, ${last.rows.upToDate.length} unchanged` : ''}`}</p>
+              {last.rows?.emptyNeeds.length ? <ul>{last.rows.emptyNeeds.map((row) => <li key={row.id}><code>{row.key}</code> · empty: {row.needs.join(', ')}</li>)}</ul> : null}
+            </dd></div>
+          )}
+        </dl>
+        {error && <p className="mcp-error" role="alert"><CircleX size={16} aria-hidden="true" /> {error}</p>}
       </div>
-      <div className="schedule-cadence">
-        <span className="schedule-mobile-label">Cadence</span>
-        {isAdmin ? (
-          <CronField
-            label={`${label} cadence`}
-            value={cron ?? ''}
-            onChange={(value) => { onEdit({ ...edits, schedule: value }); setNotice('') }}
-            onCommit={(value) => {
-              if (value !== schedule.cron || hasEdits) void save({ ...edits, schedule: value })
-            }}
-            disabled={Boolean(pending)}
-          />
-        ) : (
-          <code>{cron}</code>
-        )}
-      </div>
-      <div className="schedule-next">
-        <span className="schedule-mobile-label">Next run</span>
-        {!isEnabled ? <span className="schedule-paused">Paused</span> : schedule.nextRunAt ? (
-          <time dateTime={schedule.nextRunAt} title={`Estimated: ${absTime(schedule.nextRunAt, schedule.timezone)} ${schedule.timezone}`}>
-            {timeAway(schedule.nextRunAt)} <span>· {absTimeCompact(schedule.nextRunAt, schedule.timezone)}</span>
-          </time>
-        ) : <span>No future run</span>}
-      </div>
-      <div className="schedule-last">
-        <span className="schedule-mobile-label">Last run</span>
-        {lastRun ? <span className="schedule-run" title={runDescription(lastRun, schedule.timezone)}>
-          <i data-status={lastRun.status} aria-hidden="true" />
-          <span className="schedule-run-label">{RUN_LABELS[lastRun.status] ?? lastRun.status}: </span>
-          {timeAway(lastRun.createdAt)}
-          <span> · {lastRun.finishedAt && lastRun.startedAt
-            ? dur((Date.parse(lastRun.finishedAt) - Date.parse(lastRun.startedAt)) / 1000)
-            : (RUN_LABELS[lastRun.status] ?? lastRun.status)}</span>
-          {lastRun.rows && <span className="schedule-rows">{rowCounts(lastRun.rows)}</span>}
-        </span> : <span>Never run</span>}
-      </div>
-      <div className="schedule-history">
-        <span className="schedule-mobile-label">Last runs</span>
-        {schedule.runs.length > 0 ? <div className="schedule-bars" role="list" aria-label={`${label} recent runs, oldest first`}>
-          {[...schedule.runs].reverse().map((run) => <span
-            key={run.run}
-            role="listitem"
-            tabIndex={0}
-            data-status={run.status}
-            aria-label={runDescription(run, schedule.timezone)}
-            title={runDescription(run, schedule.timezone)}
-            style={{ height: `${run.finishedAt && run.startedAt
-              ? 6 + 18 * (Date.parse(run.finishedAt) - Date.parse(run.startedAt)) / longestRun : 6}px` }}
-          />)}
-        </div> : <span className="schedule-no-history">—</span>}
-      </div>
-      <div className="schedule-actions">
-        {isAdmin && (
-          <button type="button" className="schedule-reset druks-button druks-button--compact druks-button--icon-only" aria-label={`Use defaults for ${label}`} title="Use defaults" disabled={Boolean(pending)} onClick={() => void save({ schedule: null, schedule_enabled: null })}>
-            <RotateCcw size={14} aria-hidden="true" />
-          </button>
-        )}
-        <Button disabled={Boolean(pending) || hasEdits} onClick={() => void runNow()}><Play size={12} aria-hidden="true" />{pending === 'run' ? 'Queuing…' : 'Run now'}</Button>
-      </div>
-      {lastRun?.rows?.emptyNeeds.length ? <details className="schedule-not-started">
-        <summary>Rows not started at the last run</summary>
-        <ul>
-          {lastRun.rows.emptyNeeds.map((row) => <li key={row.id}><code>{row.key}</code> · empty: {row.needs.join(', ')}</li>)}
-        </ul>
-      </details> : null}
-      {(pending || error || notice || hasEdits) && <div className="schedule-feedback">
-        {error ? <>
-          <span role="alert">{error.message}</span>
-          <Button disabled={Boolean(pending)} onClick={() => { if (error.action === 'save') void save(edits); else void runNow() }}>Retry</Button>
-        </> : <span role="status">{pending === 'save' ? 'Saving…' : pending === 'run' ? 'Queuing run…' : hasEdits ? 'Press Enter or leave the field to save.' : notice}</span>}
-        {hasEdits && !pending && <Button onClick={() => { onEdit({}); setError(null); setNotice('') }}>Discard</Button>}
-      </div>}
-    </form>
+      <footer className="agents-dialog-foot">
+        <div>
+          {entry.runNow && <Button variant="quiet" size="compact" disabled={busy} onClick={() => void act(entry.runNow!)}>Run now</Button>}
+          {entry.pause && <Button variant="quiet" size="compact" disabled={busy} onClick={() => void act(() => entry.pause!(!entry.isPaused))}>{entry.isPaused ? 'Resume' : 'Pause'}</Button>}
+          {entry.remove && <Button variant="quiet" size="compact" disabled={busy} onClick={() => void act(entry.remove!)}>Delete</Button>}
+        </div>
+        {entry.save && <Button variant="primary" size="compact" disabled={busy || Boolean(problem)} onClick={() => void act(() => entry.save!(changed))}>Save</Button>}
+      </footer>
+    </dialog>
   )
 }
 
-function runDescription(run: ScheduledRun, timezone: string): string {
-  const duration = run.finishedAt && run.startedAt ? ` · ${dur((Date.parse(run.finishedAt) - Date.parse(run.startedAt)) / 1000)}` : ''
-  const rows = run.rows ? ` · ${rowCounts(run.rows)}` : ''
-  return `${RUN_LABELS[run.status] ?? run.status} · ${absTime(run.createdAt, timezone)} ${timezone}${duration}${rows}`
+// The heading of a day of the agenda, and the date under it: "Today" and "Monday 14 December",
+// or "Monday" and "21 December".
+function dayWords(at: string, timeZone: string): [string, string] {
+  const ahead = -calendarDaysSince(new Date(at), timeZone)
+  const weekday = new Intl.DateTimeFormat('en-GB', { timeZone, weekday: 'long' }).format(new Date(at))
+  const date = new Intl.DateTimeFormat('en-GB', { timeZone, day: 'numeric', month: 'long' }).format(new Date(at))
+  // A time that just passed waits for the next check of Druks, so it is still today.
+  return ahead < 2 ? [ahead < 1 ? 'Today' : 'Tomorrow', `${weekday} ${date}`] : [weekday, date]
 }
 
-function rowCounts(rows: ScheduledRows): string {
-  // Only a record with a repository has unchanged rows, so a count of none says nothing.
-  const unchanged = rows.upToDate.length ? `, ${rows.upToDate.length} unchanged` : ''
-  return `${rows.started.length} started, ${rows.emptyNeeds.length} not started${unchanged}`
+function nextWords(at: string, timeZone: string): string {
+  const [title, date] = dayWords(at, timeZone)
+  return `${title === 'Today' || title === 'Tomorrow' ? title : `${title} ${date}`} at ${clockTime(at, timeZone)}`
 }

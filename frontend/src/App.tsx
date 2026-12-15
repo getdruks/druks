@@ -34,6 +34,7 @@ import { LoginWindowPage } from './pages/LoginWindowPage'
 import { UsagePage } from './pages/UsagePage'
 import { SchedulesPage } from './pages/SchedulesPage'
 import { WorkflowEditPage, WorkflowEditorPage } from './pages/WorkflowEditorPage'
+import { WorkflowPage } from './pages/WorkflowPage'
 import { WorkflowsPage } from './pages/WorkflowsPage'
 import { AgentPage } from './pages/AgentPage'
 import { AgentEditorPage } from './pages/AgentEditorPage'
@@ -547,13 +548,7 @@ function AppShell({
             {(params) => <ChatPage id={params.id} account={account} />}
           </Route>
           <Route path="/schedules">
-            <SchedulesPage
-              apps={
-                rosterQuery.data?.filter((entry) => !entry.builtin).map((entry) => entry.name) ?? []
-              }
-              unsavedFormRef={unsavedFormRef}
-              isAdmin={account.role === 'admin'}
-            />
+            <SchedulesPage isAdmin={account.role === 'admin'} />
           </Route>
           <Route path="/agents">
             <AgentsPage account={account} />
@@ -574,7 +569,7 @@ function AppShell({
             {(params) => <RunPage id={params.id} />}
           </Route>
           <Route path="/workflows">
-            <WorkflowsPage />
+            <WorkflowsPage isAdmin={account.role === 'admin'} />
           </Route>
           {/* Only an admin saves a workflow, so no other account gets the editor. */}
           {account.role === 'admin' && (
@@ -587,6 +582,9 @@ function AppShell({
               <WorkflowEditPage />
             </Route>
           )}
+          <Route path="/workflows/:name">
+            {(params) => <WorkflowPage key={params.name} name={params.name} isAdmin={account.role === 'admin'} />}
+          </Route>
           <Route path="/browser-profiles/:id/login">
             {(params) => <LoginWindowPage id={params.id} />}
           </Route>

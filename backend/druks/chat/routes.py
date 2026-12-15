@@ -9,7 +9,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Path, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import RedirectResponse
 from githubkit.exception import RequestFailed
-from pydantic import StringConstraints
+from pydantic import AwareDatetime, StringConstraints
 from slack_sdk.errors import SlackApiError
 
 from druks.accounts.context import current_conversation_id
@@ -717,6 +717,29 @@ async def cancel_reminder(
         raise HTTPException(404, "Reminder not found.")
     await session.delete(reminder)
     await session.commit()
+
+
+@router.patch(
+    "/reminders/{reminder_id}", response_model=ReminderResponse, response_model_by_alias=True
+)
+async def change_reminder(
+    session: SessionDep,
+    reminder_id: str,
+    send_at: AwareDatetime | None = Body(None, alias="sendAt"),
+    cron: str = Body(""),
+    account: Account = Depends(current_account),
+) -> Reminder:
+    """Change when one of your reminders sends: once at sendAt, or again and again on cron."""
+    reminder = await Reminder.get_for_account(session, reminder_id, account.id)
+    if not reminder:
+        raise HTTPException(404, "Reminder not found.")
+    try:
+        reminder.change(send_at=send_at, cron=cron)
+    except ReminderError as error:
+        raise HTTPException(422, str(error)) from error
+    await session.commit()
+    await session.refresh(reminder)
+    return reminder
 
 
 @router.get("/onboarding/model/sign-ins/anthropic")

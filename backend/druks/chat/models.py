@@ -5,13 +5,13 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 import sqlalchemy
-from croniter import croniter
+from croniter import CroniterBadDateError, croniter
 from pydantic import ValidationError
 from sqlalchemy import ForeignKey, Index, func, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.ext.hybrid import hybrid_property
-from sqlalchemy.orm import Mapped, column_property, mapped_column, relationship
+from sqlalchemy.orm import Mapped, aliased, column_property, mapped_column, relationship
 
 from druks import ui
 from druks.accounts.context import current_account_id, current_key_scope
@@ -91,6 +91,38 @@ class Message(Base, Uuid7Pk):
     cost_usd: Mapped[float] = mapped_column(default=0.0, server_default=text("0"))
     created_at: Mapped[datetime] = mapped_column(default=Base.utc_now)
     delivered_at: Mapped[datetime | None]
+
+    @classmethod
+    async def list_open_questions(
+        cls, session: AsyncSession, account_id: str
+    ) -> list[tuple["Message", "Conversation"]]:
+        """The questions that the agents of the account's web chats asked, each with its
+        chat, newest first. A later message that the person wrote answers a question."""
+        answer = aliased(cls)
+        rows = await session.execute(
+            select(cls, Conversation)
+            .join(Conversation, Conversation.id == cls.conversation_id)
+            .where(
+                # A message with no question can hold the JSON null.
+                cls.question["question"].as_string().is_not(None),
+                Conversation.account_id == account_id,
+                Conversation.source == ConversationSource.WEB,
+                Conversation.kind != ConversationKind.PREVIEW,
+                Conversation.is_active,
+                Conversation.in_current_scope(),
+                ~select(answer.id)
+                .where(
+                    answer.conversation_id == cls.conversation_id,
+                    answer.role == MessageRole.USER,
+                    # Druks writes its own notes to a chat as messages of the person.
+                    answer.is_internal.is_(False),
+                    tuple_(answer.created_at, answer.id) > tuple_(cls.created_at, cls.id),
+                )
+                .exists(),
+            )
+            .order_by(cls.created_at.desc(), cls.id.desc())
+        )
+        return list(rows.tuples())
 
     @property
     def answer(self) -> str:
@@ -995,26 +1027,31 @@ class Reminder(Base, Uuid7Pk):
         again and again on ``cron``."""
         if [bool(send_at), bool(delay_seconds), bool(cron)].count(True) != 1:
             raise ReminderError("Give exactly one of send_at, delay_seconds, and cron.")
-        if cron and not croniter.is_valid(cron):
-            raise ReminderError(f"'{cron}' is not a cron. Write five fields, such as '0 9 * * 1'.")
-        reminder = cls(
-            conversation_id=conversation.id,
-            account=account,
-            body=body,
-            cron=cron,
-            next_send_at=send_at,
-        )
-        if cron:
-            reminder.next_send_at = reminder.get_next_send_at(Base.utc_now())
-        elif delay_seconds:
-            reminder.next_send_at = Base.utc_now() + timedelta(seconds=delay_seconds)
-        elif not send_at.tzinfo:
+        if delay_seconds:
+            send_at = Base.utc_now() + timedelta(seconds=delay_seconds)
+        elif send_at and not send_at.tzinfo:
             # The agent writes the time that the person said, which is local.
-            reminder.next_send_at = send_at.replace(tzinfo=ZoneInfo(account.local_timezone))
-        if reminder.next_send_at <= Base.utc_now():
-            raise ReminderError("That time is past. Give a later one.")
+            send_at = send_at.replace(tzinfo=ZoneInfo(account.local_timezone))
+        reminder = cls(conversation_id=conversation.id, account=account, body=body)
+        reminder.change(send_at=send_at, cron=cron)
         session.add(reminder)
         return reminder
+
+    def change(self, *, send_at: datetime | None, cron: str) -> None:
+        """Send the reminder once at ``send_at``, or again and again on ``cron``."""
+        if bool(send_at) == bool(cron):
+            raise ReminderError("Give exactly one of send_at and cron.")
+        if cron and not croniter.is_valid(cron):
+            raise ReminderError(f"'{cron}' is not a cron. Write five fields, such as '0 9 * * 1'.")
+        if send_at and send_at <= Base.utc_now():
+            raise ReminderError("That time is past. Give a later one.")
+        self.cron = cron
+        try:
+            self.next_send_at = self.get_next_send_at(Base.utc_now()) if cron else send_at
+        except CroniterBadDateError as error:
+            raise ReminderError(
+                f"'{cron}' never comes due. Write a date that exists, such as '0 9 28 2 *'."
+            ) from error
 
     @classmethod
     async def list_due(cls, session: AsyncSession) -> list["Reminder"]:

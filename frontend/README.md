@@ -110,19 +110,20 @@ one-time codes. While the Voice card is connected, a public Bot's tab also links
 Twilio numbers and shows their calls. Chat's Channels tab links Chat's private
 numbers, and the Chat page links to that tab.
 
-Schedules at `/schedules` groups declared workflows by app. The `app` query
-parameter filters the list. Preset cadence and pause changes save immediately
-through `PATCH /api/settings/apps`. Custom cron input saves on blur or Enter.
-The pause switch saves only the pause state. A custom cron draft stays a draft.
-Use defaults removes both overrides. Failed saves retain the draft and offer Retry
-and Discard. The page invalidates the schedule and app settings caches after a save.
+Schedules at `/schedules` lists each thing that runs at a set time, by the day of
+its next run: the schedules of workflows, and the person's schedules with agents and
+reminders from `GET /api/dashboard/schedules`. A window changes the time and the days,
+pauses, runs now, or deletes, when the person can. The schedule of a workflow saves
+through `PATCH /api/settings/apps`, an agent schedule through `PUT /api/schedules/{id}`,
+and a reminder through `PATCH /api/chat/reminders/{reminder_id}`. A failed save keeps
+the window open with its error. The page invalidates the schedule and app settings
+caches after a save.
 
-Polling and focus refresh preserve unsaved edits.
-If you leave the page with unsaved edits, the shell asks first, as Settings
-does. The page shows the installation timezone. Next-run estimates use that timezone.
-Each row shows the latest eight DBOS schedule invocations, including dispatch ticks.
-These records exclude downstream runs. Run now calls
-`POST /api/dashboard/schedules/{kind}/run` and works while a schedule is paused.
+Each time shows in the timezone of its schedule, which the window names. The window
+shows the newest DBOS invocation of a schedule, including a dispatch tick, and the rows
+that the tick of a workflow on a record started and did not start. These records exclude
+downstream runs. Run now calls `POST /api/dashboard/schedules/{kind}/run` and works
+while a schedule is paused.
 
 The Agents page at `/agents` lists only the agents that you can use, admins included:
 your own agents under **Yours**, and other people's public agents under **From coworkers**.
@@ -227,8 +228,8 @@ query with `targetQuery` from the registry. The owner selects that run and
 passes `parkedAt` to `GateControls`. If the current round is different,
 `GateControls` shows a stale-link message.
 
-If the app has no destination, return `undefined`. The Dashboard then keeps the
-context of the card without an action. External requests open only their
+If the app has no destination, return `undefined`. The Dashboard then opens the run
+page of the card. External requests open only their
 supplied HTTP(S) URL. The home page has no decision controls.
 
 Python apps can select a decision page with

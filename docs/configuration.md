@@ -326,21 +326,20 @@ notifications use the
 run account's preferences. Unattended runs record the default account.
 Druks refuses to start a run before account setup.
 
-**Schedules**, below **Usage**, lists workflows that declare a schedule. You can
-change cadence, pause, or resume each schedule. Preset and pause changes save
-automatically. Custom cron input saves when you press Enter or leave the field.
-**Use defaults** removes both overrides and restores the declared cadence and
-enabled state. App settings show the same fields.
+**Schedules**, below **Usage**, lists each thing that runs at a set time, by the
+day of its next run: the workflows that declare a schedule, your schedules with
+agents, and your reminders. Open one to change its time and its days, pause or
+resume it, run it now, or delete it. An admin changes the schedule of a workflow,
+and App settings show the same fields. A failed save keeps your edits.
 
-The page shows the installation timezone. Account timezone preferences do not
-change the timing of these schedules. A failed save keeps your edits. A read refresh also
-preserves unsaved edits. If you leave the page with unsaved edits, Druks asks
-first. The `?app=` filter selects one installed app.
+The schedule of a workflow uses the installation timezone. Account timezone
+preferences do not change its timing. Your schedules and reminders use your
+timezone. The window of each one names its timezone.
 
 **Next run** estimates the next invocation from the saved cadence. It does not
-confirm scheduler health. **Last run** and **Last runs** show recorded schedule
-invocations from DBOS, including dispatch ticks. They do not show the downstream
-work that dispatch starts. History contains up to eight invocations per schedule.
+confirm scheduler health. **Last run** shows the newest recorded schedule
+invocation from DBOS, including a dispatch tick. It does not show the downstream
+work that dispatch starts.
 
 **Run now** queues one invocation through DBOS without a change to the cadence or
 pause state. A paused schedule stays paused. The invocation uses the same entry

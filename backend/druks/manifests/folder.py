@@ -4,6 +4,7 @@ the workflows that this process runs."""
 
 import asyncio
 import os
+import re
 import tempfile
 from pathlib import Path
 
@@ -144,6 +145,45 @@ async def check_workflow(text: str, file_name: str = "") -> spec.Workflow:
             "another kind to the manifests folder."
         )
     return workflow
+
+
+def list_problems(text: str, error: ManifestError) -> list[dict]:
+    """Each refusal of ``error`` for the Workflow file ``text``, with the line of the key
+    that it starts with. A refusal of YAML has the line that YAML names, and a refusal
+    of a key that the file does not have, or of another file, has no line."""
+    try:
+        root = yaml.compose(text, Loader=UniqueKeyLoader)
+    # ``compose`` goes one level deeper for each value inside another, so a text with
+    # too many levels stops it.
+    except (yaml.YAMLError, RecursionError):
+        root = None
+    problems = []
+    folder = str(get_settings().manifests_dir)
+    for refusal in str(error).splitlines():
+        # The path of the file that the check read is no help to the person.
+        refusal = re.sub(r' in "[^"]*",', "", refusal)
+        named = re.match(r"([\w.-]+): ", refusal)
+        marks = re.findall(r"line (\d+)", refusal)
+        # A refusal of another file of the folder starts with its path, and its line is not
+        # a line of ``text``.
+        is_own = not refusal.startswith(folder)
+        line = int(marks[-1]) if marks and not named and is_own else None
+        node = root if named else None
+        for part in named.group(1).split(".") if node else []:
+            if node.id == "mapping":
+                found = [(key, value) for key, value in node.value if key.value == part]
+            else:
+                found = [
+                    (item, item) for index, item in enumerate(node.value) if str(index) == part
+                ]
+            if not found:
+                break
+            key, node = found[0]
+            line = key.start_mark.line + 1
+            if node.id == "scalar":
+                break
+        problems.append({"line": line, "message": refusal})
+    return problems
 
 
 def write_file(target: Path, text: str) -> None:

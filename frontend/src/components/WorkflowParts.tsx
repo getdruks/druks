@@ -1,0 +1,84 @@
+import { Bot, CircleDashed, CircleHelp, CircleSlash, Clock, Play, Terminal, Workflow, Zap } from 'lucide-react'
+
+import type { RunState, WorkflowManifest, WorkflowRun } from '../api/types'
+import { cronWords } from '../lib/cron'
+import { isFailed, LOOKS, workflowLabel } from '../lib/workflows'
+
+/** The icon and the word of the state of a run. ``question`` is the run that waits for the person. */
+export function RunStateLabel({ run, question }: { run?: WorkflowRun; question?: string | null }) {
+  const [look, Icon, word] = run ? LOOKS[run.state] : ['none', CircleDashed, 'No runs yet']
+  return (
+    <span className={`wf-state wf-state--${look}`}>
+      <Icon size={16} aria-hidden="true" />{run && run.id === question ? 'Waits for your answer' : word}
+    </span>
+  )
+}
+
+const BARS: Partial<Record<RunState, string>> = {
+  failed: 'bad', orphaned: 'bad', parked: 'wait', running: 'run', scheduled: 'run', cancelled: 'no',
+}
+
+/** The last 10 runs, oldest first. The height of a bar is how long its run took. */
+export function RunBars({ runs }: { runs: WorkflowRun[] }) {
+  const shown = runs.slice(0, 10).reverse()
+  const duration = (run: WorkflowRun) => Math.max(1, Date.parse(run.updatedAt) - Date.parse(run.createdAt))
+  const longest = Math.max(1, ...shown.map(duration))
+  const finished = shown.filter((run) => run.state === 'finished').length
+  return (
+    <span className="wf-bars" role="img" aria-label={`Last ${shown.length} runs: ${finished} finished, ${shown.filter(isFailed).length} failed`}>
+      {shown.map((run) => (
+        <i key={run.id} className={BARS[run.state]} style={{ height: `${4 + (20 * duration(run)) / longest}px` }} />
+      ))}
+    </span>
+  )
+}
+
+/** What starts the workflow, in words, and a second line when it also runs on a schedule. */
+function startWords(manifest: WorkflowManifest, schedule: string | null, isPaused: boolean) {
+  const runs = manifest.runs ?? {}
+  const events = Object.keys(runs.onEvent ?? {})
+  if (runs.onDemand) {
+    const also = schedule && (isPaused ? 'Its schedule is paused' : `Also ${cronWords(schedule).replace(/^\w/, (letter) => letter.toLowerCase())}`)
+    return { Icon: Play, first: 'On demand', also }
+  }
+  if (schedule) return { Icon: Clock, first: cronWords(schedule), also: isPaused ? 'Paused' : '' }
+  if (events.length) return { Icon: Zap, first: `On ${events.join(', ')}`, also: '' }
+  if (runs.onWorkflowFinished?.length)
+    return { Icon: Workflow, first: `After ${runs.onWorkflowFinished.map(workflowLabel).join(', ')}`, also: '' }
+  return { Icon: CircleSlash, first: 'Does not run', also: '' }
+}
+
+export function StartWhen({ manifest, schedule, isPaused }: { manifest: WorkflowManifest; schedule: string | null; isPaused: boolean }) {
+  const { Icon, first, also } = startWords(manifest, schedule, isPaused)
+  return (
+    <span className="wf-with-icon">
+      <Icon size={16} aria-hidden="true" />
+      <span><span className="wf-line">{first}</span>{also && <span className="wf-sub">{also}</span>}</span>
+    </span>
+  )
+}
+
+/** Each step of the workflow: a script, an agent with its prompt, a question, or another workflow. */
+export function StepList({ manifest }: { manifest: WorkflowManifest }) {
+  const prompts = Object.fromEntries((manifest.instructions ?? []).map((one) => [one.name, one.prompt ?? '']))
+  return (
+    <ol className="wf-steps">
+      {manifest.steps.map((step) => {
+        const [Icon, kind, text] = step.run
+          ? [Terminal, 'Script', <code key="run">{step.run.trim().split('\n')[0]}</code>]
+          : step.instruction
+            ? [Bot, 'Agent', prompts[step.instruction]]
+            : step.ask
+              ? [CircleHelp, 'Question', 'Waits for your answer before it goes on.']
+              : [Workflow, 'Workflow', `Runs ${workflowLabel(step.uses ?? '')}.`]
+        return (
+          <li key={step.name}>
+            <span className="wf-mark" aria-hidden="true"><Icon size={16} /></span>
+            <div><strong>{workflowLabel(step.name)}</strong><p>{text}</p></div>
+            <span className="wf-who">{kind}</span>
+          </li>
+        )
+      })}
+    </ol>
+  )
+}

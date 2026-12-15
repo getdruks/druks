@@ -1,0 +1,244 @@
+/* The Workflows pages and the Schedules page. */
+.wf-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* One group of the list: a heading, then its rows. */
+.wf-group { margin-top: 36px; }
+.wf-group-head { display: flex; align-items: baseline; gap: 8px; margin: 0 0 12px; padding-inline: 2px; }
+.wf-group-head h2 { margin: 0; font-size: var(--druks-typography-section-size); font-weight: 500; line-height: var(--druks-typography-section-line-height); }
+.wf-group-head h2 span { margin-left: 4px; color: var(--druks-color-text-tertiary); font-size: 13px; font-weight: 400; }
+
+.wf-table-box { overflow-x: auto; }
+.wf-table { width: 100%; table-layout: fixed; border: 1px solid var(--druks-color-border-default); border-radius: var(--druks-radius-surface); border-collapse: separate; border-spacing: 0; overflow: clip; background: var(--druks-color-surface); color: var(--druks-color-text-primary); font-size: 14px; line-height: 1.4; text-align: left; }
+.wf-table thead th { height: 38px; padding: 0 12px; color: var(--druks-color-text-tertiary); font-size: 11px; font-weight: 400; letter-spacing: .08em; text-transform: uppercase; vertical-align: middle; }
+.wf-table tbody :is(th, td) { height: 66px; padding: 12px; border-top: 1px solid var(--druks-color-border-default); font-weight: 400; line-height: 20px; vertical-align: top; }
+.wf-table tr > :first-child { padding-left: 20px; }
+.wf-table tr > :last-child { padding-right: 14px; text-align: right; }
+.wf-table tbody td:last-child > svg { margin-top: 2px; color: var(--druks-color-text-tertiary); }
+.wf-table tbody tr { position: relative; }
+.wf-table tbody tr:hover > * { background: var(--druks-color-selection-surface); }
+.wf-name { color: var(--druks-color-text-primary); font-size: 15px; font-weight: 500; text-decoration: none; }
+/* The whole row opens the workflow. */
+:is(.wf-table, .wf-plist) .wf-name::after { position: absolute; inset: 0; content: ''; }
+.wf-name:focus-visible { outline: 2px solid var(--druks-color-accent); outline-offset: 3px; border-radius: 2px; }
+.wf-line { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wf-sub { display: block; margin-top: 2px; overflow: hidden; color: var(--druks-color-text-tertiary); font-size: 12.5px; line-height: 18px; text-overflow: ellipsis; white-space: nowrap; }
+.wf-does { display: -webkit-box; margin-top: 2px; overflow: hidden; color: var(--druks-color-text-secondary); font-size: 13px; line-height: 18px; text-wrap: pretty; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.wf-with-icon { display: flex; align-items: flex-start; gap: 8px; }
+.wf-with-icon > svg { flex: none; margin-top: 2px; color: var(--druks-color-text-tertiary); }
+.wf-with-icon > span { min-width: 0; }
+.wf-person { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.wf-person > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* The state of a run: an icon and a word. Only a state that needs a person has a colour. */
+.wf-state { display: flex; align-items: center; gap: 7px; white-space: nowrap; }
+.wf-state > svg { flex: none; }
+.wf-state + .wf-sub { padding-left: 23px; }
+.wf-state--finished > svg { color: var(--druks-color-status-success); }
+.wf-state--running, .wf-state--running > svg { color: var(--druks-color-status-info); }
+.wf-state--waits, .wf-state--waits > svg { color: var(--druks-color-status-warning); }
+.wf-state--failed, .wf-state--failed > svg { color: var(--druks-color-status-danger); }
+.wf-state--none, .wf-state--none > svg { color: var(--druks-color-text-tertiary); }
+
+.wf-bars { display: inline-flex; align-items: flex-end; gap: 3px; height: 24px; vertical-align: middle; }
+.wf-bars i { width: 5px; border-radius: 1.5px; background: color-mix(in srgb, var(--druks-color-status-success) 65%, var(--druks-color-surface)); }
+.wf-bars i.no { height: 3px !important; background: var(--druks-color-border-default); }
+.wf-bars i.bad { background: var(--druks-color-status-danger); }
+.wf-bars i.wait { background: var(--druks-color-status-warning); }
+.wf-bars i.run { background: var(--druks-color-status-info); }
+
+/* What needs a person, first on the list. */
+.wf-attention { margin: 0; padding: 0; border: 1px solid var(--druks-color-border-default); border-radius: var(--druks-radius-surface); background: var(--druks-color-surface); list-style: none; }
+.wf-attention li { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; align-items: center; gap: 14px; min-height: 64px; padding: 10px 14px 10px 16px; }
+.wf-attention li + li { border-top: 1px solid var(--druks-color-border-default); }
+.wf-attention strong { font-weight: 500; }
+.wf-mark { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 9px; background: var(--druks-color-surface-subtle); color: var(--druks-color-text-secondary); }
+.wf-mark--waits { background: var(--druks-color-status-warning-surface); color: var(--druks-color-status-warning); }
+.wf-mark--failed { background: var(--druks-color-status-danger-surface); color: var(--druks-color-status-danger); }
+.wf-what { margin: 2px 0 0; overflow: hidden; color: var(--druks-color-text-secondary); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+.wf-what b { font-weight: 500; }
+.wf-what--waits b { color: var(--druks-color-status-warning); }
+.wf-what--failed b { color: var(--druks-color-status-danger); }
+
+/* The page of one workflow. */
+.wf-detail-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 24px; margin-bottom: 24px; }
+.wf-detail-head h1 { margin: 0; font-size: 26px; font-weight: 500; letter-spacing: -0.02em; line-height: 1.25; }
+.wf-detail-head h1 + p { max-width: 104ch; margin: 6px 0 0; color: var(--druks-color-text-secondary); line-height: 1.5; text-wrap: pretty; }
+.wf-detail-meta { margin: 12px 0 0; color: var(--druks-color-text-secondary); font-size: 13px; }
+.wf-detail-head .agents-detail-actions { display: flex; gap: 8px; }
+/* The form is first for the keyboard and on a phone, and at the right on a wide screen. */
+.wf-columns { display: grid; grid-template-columns: minmax(0, 1fr) 372px; align-items: start; gap: 24px; }
+.wf-columns > div, .wf-columns > aside { display: grid; gap: 20px; min-width: 0; }
+.wf-columns > aside { order: 1; }
+.wf-card { padding: 20px 22px; }
+.wf-card > h2, .wf-card-head h2 { margin: 0; font-size: var(--druks-typography-section-size); font-weight: 500; line-height: var(--druks-typography-section-line-height); }
+.wf-card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 28px; }
+
+.wf-runs { margin: 10px 0 -10px; padding: 0; list-style: none; }
+.wf-runs li { display: grid; grid-template-columns: 16px minmax(0, 1fr) 148px 58px 64px; align-items: start; gap: 12px; min-height: 60px; padding: 10px 0; }
+.wf-runs li + li { border-top: 1px solid var(--druks-color-border-default); }
+.wf-runs li > .wf-state { margin-top: 2px; }
+.wf-runs a { display: block; overflow: hidden; color: var(--druks-color-text-primary); font-size: 14px; font-weight: 500; line-height: 20px; text-decoration: none; text-overflow: ellipsis; white-space: nowrap; }
+.wf-runs a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.wf-at { color: var(--druks-color-text-secondary); font-size: 13px; line-height: 20px; }
+.wf-num { color: var(--druks-color-text-secondary); font-family: var(--font-mono); font-size: 12.5px; font-variant-numeric: tabular-nums; line-height: 20px; text-align: right; white-space: nowrap; }
+.wf-bad { color: var(--druks-color-status-danger); }
+.wf-more { margin-top: 10px; padding-top: 12px; border-top: 1px solid var(--druks-color-border-default); font-size: 14px; }
+
+.wf-steps { margin: 16px 0 0; padding: 0; list-style: none; }
+.wf-steps li { position: relative; display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; gap: 14px; padding-bottom: 22px; }
+.wf-steps li:last-child { padding-bottom: 2px; }
+.wf-steps li:not(:last-child)::before { position: absolute; top: 36px; bottom: 4px; left: 15.5px; width: 1px; background: var(--druks-color-border-default); content: ''; }
+.wf-steps .wf-mark { width: 32px; height: 32px; border-radius: 8px; }
+.wf-steps strong { display: block; padding-top: 1px; font-size: 14px; font-weight: 500; }
+.wf-steps p { margin: 2px 0 0; color: var(--druks-color-text-secondary); font-size: 13px; line-height: 1.5; white-space: pre-line; text-wrap: pretty; }
+.wf-steps code { font-size: 12.5px; }
+.wf-who { padding-top: 2px; color: var(--druks-color-text-tertiary); font-size: 12.5px; white-space: nowrap; }
+
+.wf-form { display: grid; gap: 20px; margin-top: 18px; }
+.wf-note { margin: 0; color: var(--druks-color-text-secondary); font-size: 13px; line-height: 1.5; }
+.wf-quiet { padding: 0; border: 0; background: none; color: var(--druks-color-accent); font-size: 13px; text-decoration: underline; text-underline-offset: 4px; cursor: pointer; }
+
+/* A run that waits for the person: its question, and the answer. */
+.wf-ask { display: grid; gap: 18px; margin-bottom: 24px; padding: 20px 22px 18px; border-color: color-mix(in oklch, var(--druks-color-status-warning) 45%, var(--druks-color-border-default)); }
+.wf-ask > header { display: flex; align-items: center; gap: 14px; }
+.wf-ask h2 { margin: 0; font-size: var(--druks-typography-section-size); font-weight: 500; line-height: var(--druks-typography-section-line-height); }
+
+.wf-when { margin: 12px 0 0; font-size: 15px; font-weight: 500; line-height: 1.45; }
+.wf-next { margin: 12px 0 18px; padding: 0; list-style: none; font-size: 13px; }
+.wf-next li { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; border-top: 1px solid var(--druks-color-border-default); color: var(--druks-color-text-secondary); }
+.wf-next li:last-child { border-bottom: 1px solid var(--druks-color-border-default); }
+.wf-next span:last-child { color: var(--druks-color-text-tertiary); }
+.wf-switch { display: flex; align-items: center; gap: 8px; color: var(--druks-color-text-secondary); font-size: 13px; }
+.wf-row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; margin-top: 14px; }
+
+.wf-setup { display: grid; gap: 14px; margin: 14px 0 0; font-size: 14px; }
+.wf-setup div { display: grid; grid-template-columns: 84px minmax(0, 1fr); align-items: baseline; gap: 12px; }
+.wf-setup dt { color: var(--druks-color-text-tertiary); font-size: 13px; }
+.wf-setup dd { display: grid; gap: 4px; min-width: 0; margin: 0; }
+.wf-setup small { color: var(--druks-color-text-tertiary); font-size: 12.5px; }
+.wf-setup code { font-size: 13px; overflow-wrap: anywhere; }
+
+.wf-callout { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; align-items: center; gap: 14px; margin-bottom: 24px; padding: 16px 18px; border-color: color-mix(in oklch, var(--druks-color-status-danger) 28%, var(--druks-color-border-default)); }
+.wf-callout > svg { color: var(--druks-color-status-danger); }
+.wf-callout strong { display: block; font-size: 14px; font-weight: 600; }
+.wf-callout p { margin: 2px 0 0; color: var(--druks-color-text-secondary); font-size: 13px; }
+.wf-callout > div:last-child { display: flex; gap: 8px; }
+.wf-delete { display: grid; gap: 8px; margin: 0; padding-left: 20px; font-size: 14px; line-height: 1.5; }
+
+/* The file editor. */
+.wf-editor { display: grid; grid-template-columns: minmax(0, 1fr) 372px; align-items: start; gap: 24px; }
+.wf-examples-title { margin: 0 0 8px; color: var(--druks-color-text-secondary); font-size: 13px; line-height: 1.5; }
+.wf-examples { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 24px; text-align: left; }
+a.druks-choice-card, a.druks-choice-card:hover { color: var(--druks-color-text-primary); text-decoration: none; }
+/* In the design system the choice card is a radio. An example is a link, so it copies the look of the chosen card. */
+.druks-choice-card[aria-current] { border-color: var(--druks-color-accent); box-shadow: inset 0 0 0 var(--druks-size-border-width) var(--druks-color-accent); }
+.druks-choice-card[aria-current] > svg { color: var(--druks-color-accent); }
+.wf-file { overflow: clip; border: 1px solid var(--druks-color-border-control); border-radius: var(--druks-radius-surface); background: var(--druks-color-field-background); }
+.wf-file:focus-within { border-color: var(--druks-color-accent); outline: 1px solid var(--druks-color-accent); }
+.wf-file-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; padding: 0 14px 0 16px; border-bottom: 1px solid var(--druks-color-border-default); background: var(--druks-color-surface); font-size: 13px; }
+.wf-valid { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.wf-code-edit { display: grid; grid-template-columns: 48px minmax(0, 1fr); padding: 10px 0 14px; font-family: var(--font-mono); font-size: 13px; line-height: 22px; }
+.wf-code-edit > div { display: flex; flex-direction: column; color: var(--druks-color-text-tertiary); text-align: right; user-select: none; }
+.wf-code-edit > div > span { padding-right: 16px; }
+.wf-code-edit > div > .at { background: var(--druks-color-status-danger-surface); color: var(--druks-color-status-danger); font-weight: 500; }
+.wf-code-edit textarea { min-width: 0; padding: 0 16px 0 0; border: 0; outline: 0; resize: none; overflow: auto hidden; background: none; color: var(--druks-color-text-primary); font: inherit; line-height: inherit; white-space: pre; }
+.wf-problems { display: grid; gap: 6px; margin: 12px 0 0; padding: 12px 16px; border-radius: var(--druks-radius-control); background: var(--druks-color-status-danger-surface); color: var(--druks-color-text-primary); font-size: 13px; line-height: 1.5; list-style: none; }
+.wf-reads { display: grid; gap: 18px; }
+.wf-reads section { display: grid; gap: 6px; }
+.wf-reads section > strong { font-size: 15px; font-weight: 500; }
+.wf-reads h3 { margin: 0; color: var(--druks-color-text-tertiary); font-size: 13px; font-weight: 400; }
+.wf-reads ul:not(.wf-steps) { display: grid; gap: 6px; margin: 0; padding: 0; font-size: 14px; list-style: none; }
+.wf-reads .wf-steps { margin-top: 4px; }
+.wf-reads .wf-steps li { grid-template-columns: 32px minmax(0, 1fr); padding-bottom: 16px; }
+.wf-reads .wf-who { display: none; }
+.wf-save-bar .wf-note { max-width: 72ch; }
+
+/* The list on a phone. */
+.wf-plist { display: none; margin: 0; padding: 0; overflow: clip; border: 1px solid var(--druks-color-border-default); border-radius: var(--druks-radius-surface); background: var(--druks-color-surface); list-style: none; }
+.wf-plist li { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 16px; align-items: center; gap: 4px 10px; padding: 14px; }
+.wf-plist li + li { border-top: 1px solid var(--druks-color-border-default); }
+.wf-plist .wf-facts { display: grid; gap: 4px; margin-top: 6px; color: var(--druks-color-text-tertiary); font-size: 13px; }
+.wf-plist li > svg { color: var(--druks-color-text-tertiary); }
+.wf-empty.agents-empty { max-inline-size: 660px; }
+.wf-empty .agents-examples { flex-direction: column; align-items: stretch; gap: 12px; margin-top: 24px; text-align: center; }
+.wf-empty .agents-examples > .druks-button { align-self: center; }
+.wf-empty .wf-examples { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: 8px; }
+
+/* Schedules: the next runs by day. A line only between the days. */
+.wf-agenda { margin-top: 32px; border: 1px solid var(--druks-color-border-default); border-radius: var(--druks-radius-surface); background: var(--druks-color-surface); }
+.wf-agenda section { display: grid; grid-template-columns: 220px minmax(0, 1fr); padding: 14px 12px 14px 24px; }
+.wf-agenda section + section { border-top: 1px solid var(--druks-color-border-default); }
+.wf-agenda header { padding-top: 10px; }
+.wf-agenda h2 { margin: 0; font-size: 17px; font-weight: 500; line-height: 24px; }
+.wf-agenda header p, .wf-agenda small { display: block; margin: 0; color: var(--druks-color-text-tertiary); font-size: 13px; line-height: 20px; }
+.wf-agenda ul { margin: 0; padding: 0; list-style: none; }
+.wf-agenda button { display: grid; grid-template-columns: 72px minmax(0, 1fr); width: 100%; padding: 10px 12px; border: 0; border-radius: var(--druks-radius-control); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.wf-agenda button:hover { background: var(--druks-color-selection-surface); }
+.wf-agenda button:focus-visible { outline: 2px solid var(--druks-color-accent); outline-offset: -2px; }
+.wf-at-time { font-size: 17px; font-variant-numeric: tabular-nums; line-height: 24px; }
+.wf-at-time > svg { display: block; margin-top: 3px; color: var(--druks-color-text-tertiary); }
+.wf-agenda strong { display: block; font-size: 15px; font-weight: 500; line-height: 24px; text-wrap: pretty; }
+.wf-agenda b { color: var(--druks-color-status-danger); font-weight: 500; }
+.wf-agenda [data-paused] :is(h2, strong, .wf-at-time) { color: var(--druks-color-text-tertiary); }
+
+/* One schedule, as the alarm of a phone: the time, the days, Save. */
+.wf-alarm h2 { text-wrap: balance; }
+.wf-alarm .agents-dialog-body { display: grid; gap: 20px; padding: 12px 24px 20px; }
+.wf-alarm .agents-dialog-foot > div { display: flex; margin-left: -13px; }
+.wf-alarm .wf-alarm-fields { display: grid; gap: 16px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.wf-alarm-time { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px; }
+.wf-alarm-time > input { width: 108px; padding: 0; border: 1px solid var(--druks-color-border-control); border-radius: var(--druks-radius-control); background: var(--druks-color-field-background); color: var(--druks-color-text-primary); font: 400 30px/46px var(--font-sans); font-variant-numeric: tabular-nums; letter-spacing: -0.02em; text-align: center; }
+.wf-alarm-time > input:focus { border-color: var(--druks-color-accent); outline: 1px solid var(--druks-color-accent); }
+.wf-alarm-time > .wf-alarm-date { flex: 1; width: auto; min-width: 200px; padding: 0 14px; font-size: 17px; letter-spacing: 0; text-align: left; }
+.wf-alarm-every { justify-content: flex-start; gap: 12px; color: var(--druks-color-text-secondary); font-size: 17px; }
+.wf-alarm-every > input { width: 72px; }
+.wf-alarm-time fieldset { display: flex; gap: 6px; margin: 0; padding: 0; border: 0; }
+.wf-alarm-time fieldset label { position: relative; display: grid; place-items: center; width: 36px; height: 36px; border: 1px solid var(--druks-color-border-control); border-radius: 50%; color: var(--druks-color-text-secondary); font-size: 13px; font-weight: 500; cursor: pointer; }
+.wf-alarm-time fieldset input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
+.wf-alarm-time fieldset label:has(:checked) { border-color: var(--druks-color-accent); background: var(--druks-color-accent); color: var(--druks-color-on-accent); }
+.wf-alarm-time fieldset label:has(:focus-visible) { outline: 2px solid var(--druks-color-accent); outline-offset: 2px; }
+.wf-alarm dl { display: grid; gap: 10px; margin: 0; font-size: 14px; line-height: 20px; }
+.wf-alarm dl > div { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 12px; }
+.wf-alarm dt { color: var(--druks-color-text-tertiary); }
+.wf-alarm dd { margin: 0; }
+.wf-alarm dd b { color: var(--druks-color-status-danger); font-weight: 500; }
+.wf-alarm dd p { margin: 2px 0 0; color: var(--druks-color-text-secondary); font-size: 13px; }
+
+@media (max-width: 1199px) {
+  .wf-table { min-width: 700px; }
+  .wf-table--all tr > :is(:nth-child(3), :nth-child(5)) { display: none; }
+  .wf-table .wf-state { align-items: flex-start; white-space: normal; }
+  .wf-table .wf-with-icon .wf-line { white-space: normal; }
+  .wf-examples { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 1060px) {
+  .wf-columns, .wf-editor { grid-template-columns: minmax(0, 1fr); gap: 20px; }
+  .wf-columns > div, .wf-columns > aside { display: contents; }
+  .wf-columns > aside > .wf-card:last-child { order: 1; }
+}
+@media (max-width: 959px) {
+  .wf-agenda section { grid-template-columns: minmax(0, 1fr); padding-inline: 12px; }
+  .wf-agenda header { display: flex; align-items: baseline; gap: 10px; padding: 6px 12px 4px; }
+}
+@media (max-width: 649px) {
+  .wf-table-box { display: none; }
+  .wf-plist { display: block; }
+  .wf-group { margin-top: 28px; }
+  .wf-attention li { grid-template-columns: 36px minmax(0, 1fr); gap: 10px 12px; padding: 14px; }
+  .wf-attention li > .wf-mark { align-self: start; }
+  .wf-attention li > .druks-button { grid-column: 2; justify-self: start; }
+  .wf-what { white-space: normal; }
+  .wf-detail-head { grid-template-columns: minmax(0, 1fr); gap: 14px; margin-bottom: 20px; }
+  .wf-detail-head h1 { font-size: 23px; }
+  .wf-card { padding: 18px 16px; }
+  .wf-callout { grid-template-columns: 20px minmax(0, 1fr); }
+  .wf-callout > div:last-child { grid-column: 2; flex-wrap: wrap; }
+  .wf-examples, .wf-empty .wf-examples { grid-template-columns: minmax(0, 1fr); }
+  .wf-runs li { grid-template-columns: 16px minmax(0, 1fr) auto; row-gap: 2px; }
+  .wf-runs .wf-at { grid-column: 2; grid-row: 2; }
+  .wf-at .wf-sub { display: inline; margin-left: 6px; }
+  .wf-runs .wf-sub { overflow: visible; white-space: normal; }
+  .wf-runs .wf-took { display: none; }
+  .wf-ask { padding: 18px 16px; }
+  .wf-save-bar { flex-wrap: wrap; }
+}

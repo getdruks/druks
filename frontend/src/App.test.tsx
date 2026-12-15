@@ -38,6 +38,7 @@ vi.mock('./pages/EventsPage', () => ({ EventsPage: () => <h1>Activity feed</h1> 
 vi.mock('./pages/UsagePage', () => ({ UsagePage: () => <h1>Usage report</h1> }))
 vi.mock('./pages/SchedulesPage', () => ({ SchedulesPage: () => <h1>Schedule list</h1> }))
 vi.mock('./pages/WorkflowsPage', () => ({ WorkflowsPage: () => <h1>Workflow list</h1> }))
+vi.mock('./pages/WorkflowPage', () => ({ WorkflowPage: ({ name }: { name: string }) => <h1>Workflow {name}</h1> }))
 vi.mock('./pages/WorkflowEditorPage', () => ({
   WorkflowEditorPage: () => <h1>Workflow editor</h1>,
   WorkflowEditPage: () => <h1>Workflow editor</h1>,
@@ -185,7 +186,8 @@ describe('command center navigation', () => {
       </QueryClientProvider>,
     )
 
-    await screen.findByText(/No page matches this address/)
+    // A member gets the page of a workflow with that name instead.
+    await screen.findByRole('heading', { name: 'Workflow new' })
     expect(screen.queryByRole('heading', { name: 'Workflow editor' })).toBeNull()
   })
 
