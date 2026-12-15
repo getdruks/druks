@@ -31,7 +31,7 @@ export function copyAgent(agent: Agent): Omit<AgentInput, 'ownerId'> {
 export function serviceSignIn(service: AgentService | undefined): string {
   if (!service) return 'Not available now'
   if (service.credential === 'service_login') return "Druks's own account"
-  if (!service.connected) return `Connect yours in ${service.credential === 'service_connection' ? 'Chat → Channels' : 'Settings → MCP servers'}`
+  if (!service.connected) return `Connect yours in ${service.credential === 'service_connection' ? 'Settings → Connections → Services' : 'Settings → MCP servers'}`
   const name = [service.profile.login, service.profile.email, service.profile.name].find((value) => typeof value === 'string')
   return name ? `Your sign-in: ${name}` : 'Your sign-in'
 }

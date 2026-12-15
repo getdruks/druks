@@ -12,7 +12,7 @@ I read the messages you send me, and the thread where you tag me.
 **What you need first**
 1. Sign in to your Druks account: {{ endpoint }}
 2. Connect your AI subscription: {{ endpoint }}/settings/providers
-3. Connect the services that you want me to act on: {{ endpoint }}/apps/chat/settings/channels and {{ endpoint }}/settings/mcp
+3. Connect the services that you want me to act on: {{ endpoint }}/settings/connections?tab=services and {{ endpoint }}/settings/mcp
 
 The first time you write to me, I send you a link in our personal chat to connect your Microsoft account.
 

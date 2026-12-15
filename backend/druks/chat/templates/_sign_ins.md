@@ -6,7 +6,7 @@
 {% elif sign_in.connected %}
 - {{ sign_in.title }} is connected.
 {% elif sign_in.credential == "service_connection" %}
-- {{ sign_in.title }} is not connected for the person. They connect it under Chat → Channels.
+- {{ sign_in.title }} is not connected for the person. They connect it under Settings → Connections → Services, on the {{ sign_in.title }} card.
 {% else %}
 - {{ sign_in.title }} is not connected for the person. They connect it under Settings → MCP servers.
 {% endif %}

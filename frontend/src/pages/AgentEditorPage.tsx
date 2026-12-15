@@ -460,7 +460,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
               })}
             </ul>
           ) : <p className="agents-skill-empty">{agent ? 'No services yet. The agent reaches none.' : 'No services yet. Add some, or let Druks pick them from your description.'}</p>}
-          <span className="druks-field-help">Each person connects a service of their own in Chat → Channels, or in Settings → MCP servers.</span>
+          <span className="druks-field-help">Each person connects a service of their own in Settings → Connections → Services, or in Settings → MCP servers.</span>
         </section>
         <section className="druks-panel agents-section" aria-labelledby="s-access">
           <div className="druks-section-header agents-section-head"><div><h2 id="s-access">Who can use it</h2><p>This also decides who pays for its runs.</p></div></div>
