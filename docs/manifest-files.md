@@ -476,22 +476,30 @@ the answer are those of the start of a workflow of an App file with no
 record, which this section describes below.
 
 The page Workflows, a link in the sidebar of Druks at `/workflows`, lists
-each Workflow file that runs `onDemand`, by name, for every account. Each
-shows its `description`, its latest run that you may see, and a form that
-starts it, as [the home page of an App file](#the-home-page-of-an-app-file)
-shows a workflow with no record. The name of the file is its title, with each
-hyphen as a space: "Osv scan dependencies".
+each Workflow file that runs `onDemand`, by name, for every account. Each row
+shows its `description`, its inputs and its latest run that you may see. The
+name of the file is its title, with each hyphen as a space: "Osv scan
+dependencies". Above the list, **Needs attention** shows each run that waits
+for your answer and each workflow whose latest run failed.
+
+The page of a workflow, at `/workflows/<name>`, has the form that starts it,
+as [the home page of an App file](#the-home-page-of-an-app-file) shows a
+workflow with no record. It also shows when the workflow runs, its next three
+runs on a schedule, its steps, and its recent runs with their cost. A member
+reads the steps of each workflow that the member can start.
 
 An admin installs a Workflow file on the page Workflows. The page shows an
-admin every workflow of the folder `<DRUKS_DATA_DIR>/manifests/`, each as a
-card. It also shows a workflow that runs on a schedule, on an event, or only
-through a `uses` step. That card has no form.
+admin every workflow of the folder `<DRUKS_DATA_DIR>/manifests/`, with when it
+runs and its agent. It also shows a workflow that runs on a schedule, on an
+event, or only through a `uses` step. The page of that workflow has no form.
 
-**New workflow** opens the YAML text of a small example, and **Edit** on a
-card opens the text of that workflow. **Save** checks the text together with
-the installed files, as `druks check manifest --no-lint` does. When the check
-refuses the text, the page shows each refusal with its key under the editor.
-It keeps the text, and the folder does not change.
+**New workflow** opens the YAML text of an example, and **Edit** on the page
+of a workflow opens its text. The editor checks the text while the admin
+writes it, together with the installed files, as `druks check manifest
+--no-lint` does. It shows each problem under the editor, at the line of its
+key. **Save** stays off until the check finds no problem. The save checks the
+text again. When that check refuses the text, the page shows each refusal, and
+the folder does not change.
 
 The page saves only a Workflow file. Druks gives a new file the name
 `<name>.yaml`, from the `name` of the workflow, and makes the folder when it
@@ -499,23 +507,22 @@ is not there. An edit keeps the `name`, because each run has it as its kind. A
 workflow with another name is a new workflow. Druks replaces the file in one
 step, so the folder never holds a part of a file.
 
-**Remove** on a card removes the file of that workflow. Druks refuses when
-another file of the folder names it, in a `uses` step or in
-`onWorkflowFinished`. The card shows that file and the key.
+**Delete** on the page of a workflow deletes the file of that workflow. Druks
+refuses when another file of the folder names it, in a `uses` step or in
+`onWorkflowFinished`. The refusal names that file and the key.
 
-Druks loads a file when it starts. So a new workflow, an edit and a remove
-take effect at the next start of Druks. Until then, the card of the workflow
-says that it is new, changed or removed. The next start cancels the live runs
+Druks loads a file when it starts. So a new workflow, an edit and a delete
+take effect at the next start of Druks. Until then, the workflow shows that it
+is new, changed or removed. The next start cancels the live runs
 of a changed workflow and of a removed workflow, as the fingerprint above
 decides. A change that changes no key, such as a comment, changes no
 fingerprint.
 
 A file that someone copied to the folder by hand can have the wrong shape.
-Its card says that it is not valid, and has the name of the file as its title
-when Druks runs no workflow from it. **Edit** opens its text, and **Remove**
-removes it.
+**Needs attention** shows it as not valid, by the name of the file, and **Fix
+the file** opens its text.
 
-Only an admin reads the text of a workflow, saves it and removes it, and no
+Only an admin reads the text of a workflow, saves it and deletes it, and no
 token can. A member sees only the workflows that run on demand.
 
 You can also copy a Workflow file to `<DRUKS_DATA_DIR>/manifests/` by hand,
@@ -524,8 +531,8 @@ and restart Druks. The page shows that workflow too.
 A Workflow file that runs `onSchedule` starts once at each tick of its cron, as
 the default account and with no inputs, as
 [a workflow with no record](#a-start-by-a-schedule) does. The Schedules page
-lists it in the group "Workflows and watchers". Each account can press Run now;
-an admin pauses it or changes its cron there.
+lists it. Each account can press Run now; an admin pauses it or changes its cron
+there.
 
 A Service file belongs to the installation too. Druks makes a service with the
 slug of its `name`, and with its `host` and its `description`:
@@ -1837,9 +1844,9 @@ so a replay of the tick starts no run again.
 
 The workflow shows on the Schedules page and in the settings of its app, with
 the cron of the file as its default. An operator changes the cron or pauses it
-there, as for a Python workflow. Run now starts a tick at once. For each tick of
-a workflow on a record, the Schedules page shows the number of rows that the
-tick started and did not start, and the number of unchanged rows when the
+there, as for a Python workflow. Run now starts a tick at once. For the newest
+tick of a workflow on a record, the Schedules page shows the number of rows that
+the tick started and did not start, and the number of unchanged rows when the
 workflow has `skipUnchanged`. It names each row that the newest tick did not
 start, with its empty needs. A tick that failed shows no numbers, and its
 reason is in the log.
@@ -2347,9 +2354,8 @@ the watcher polls a sign-in only while it lists such an app. A new sign-in lists
 an event starts the workflow, because only that event gives a sign-in.
 
 A watcher belongs to the installation, as a Workflow file does: its kind is
-the name of the file. The Schedules page lists it in the group "Workflows and
-watchers", one row for all its sign-ins. Each account can press Run now; an
-admin pauses it or changes its cron there.
+the name of the file. The Schedules page lists it, one row for all its sign-ins.
+Each account can press Run now; an admin pauses it or changes its cron there.
 
 Know these things when you write a Watcher file:
 

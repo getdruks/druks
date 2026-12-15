@@ -1638,6 +1638,30 @@ async def test_a_reminder_sends_in_the_calling_chat_unless_told_where(druks_db, 
     assert len(await Reminder.list_for_account(druks_db, operator.id)) == 2
 
 
+async def test_a_person_moves_a_reminder_to_another_time(druks_db, tmp_path):
+    api = configure_app_for_test(settings=make_settings(tmp_path))
+    operator = await Account.get_or_create(druks_db, "op@example.com")
+    chat = await Conversation.create(druks_db, account_id=operator.id, body="Hi")
+    reminder = Reminder.create(druks_db, chat, operator, body="Trash", delay_seconds=300)
+    await druks_db.commit()
+    later = datetime(2099, 1, 1, 9, tzinfo=UTC)
+    address = f"/api/chat/reminders/{reminder.id}"
+
+    async with asgi_client(api) as client:
+        on_cron = await client.patch(address, json={"cron": "0 9 * * 1"})
+        once = await client.patch(address, json={"sendAt": later.isoformat()})
+        refused = [
+            await client.patch(address, json={"sendAt": "2000-01-01T09:00:00Z"}),
+            await client.patch(address, json={"cron": "0 9 * * 1", "sendAt": later.isoformat()}),
+            await client.patch(address, json={"cron": "every monday"}),
+            await client.patch(address, json={"cron": "0 9 30 2 *"}),
+        ]
+
+    assert (on_cron.status_code, on_cron.json()["cron"]) == (200, "0 9 * * 1")
+    assert (once.json()["cron"], datetime.fromisoformat(once.json()["nextSendAt"])) == ("", later)
+    assert [response.status_code for response in refused] == [422] * 4
+
+
 async def test_a_due_reminder_sends_once_as_written(druks_db, waha):
     connection = await link(druks_db, await bot_account(druks_db))
     make_admin(connection, ANA)

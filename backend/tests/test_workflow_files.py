@@ -1,12 +1,15 @@
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 from conftest import IDENTITY_HEADER, header_app
+from dbos import DBOS
 from druks.accounts.context import current_account_id
 from druks.accounts.dependencies import current_account, current_session_account
 from druks.accounts.models import Account
 from druks.apps import loader
 from druks.manifests.routes import router
-from druks.testing import asgi_client
+from druks.testing import asgi_client, seed_run
 from fastapi import FastAPI
 
 SCAN = """\
@@ -53,9 +56,7 @@ async def read_page_as(account):
         current_account_id.reset(token)
 
 
-async def test_an_admin_sees_each_workflow_of_the_folder_with_its_note_and_its_controls(
-    manifests, druks_db
-):
+async def test_an_admin_sees_each_workflow_of_the_folder_with_its_state(manifests, druks_db):
     admin = await Account.get_or_create(druks_db, "admin@example.com")
     (manifests / "osv-scan-deps.yaml").write_text(SCAN)
     (manifests / "nightly-sweep-repos.yaml").write_text(SWEEP)
@@ -72,63 +73,143 @@ async def test_an_admin_sees_each_workflow_of_the_folder_with_its_note_and_its_c
     (manifests / "no-yaml.yaml").write_text("kind: Workflow\nsteps: [\n")
 
     async with read_page_as(admin) as client:
-        page = (await client.get("/api/workflows")).json()["page"]
+        listed = (await client.get("/api/workflows")).json()
 
-    assert [control["label"] for control in page["controls"]] == ["New workflow"]
     assert [
-        (
-            card["title"],
-            [block.get("title") or block["block"] for block in card["blocks"]],
-            [control["label"] for control in card["controls"]],
-        )
-        for card in page["blocks"]
+        (row["file"], row["state"], row["manifest"]["name"], row["schedule"])
+        for row in listed["workflows"]
     ] == [
-        ("Daily read mail", ["New"], ["Edit", "Remove"]),
-        ("half-a-file.yaml", ["Not valid"], ["Edit", "Remove"]),
-        ("Nightly sweep repos", ["Changed", "facts", "text"], ["Edit", "Remove"]),
-        ("no-yaml.yaml", ["Not valid"], ["Edit", "Remove"]),
-        ("Osv scan deps", ["facts", "form"], ["Edit", "Remove"]),
-        ("Weekly count repos", ["Removed", "facts", "form"], []),
+        ("daily#read.yaml", "new", "daily-read-mail", None),
+        ("nightly-sweep-repos.yaml", "changed", "nightly-sweep-repos", "0 3 * * *"),
+        ("osv-scan-deps.yaml", "loaded", "osv-scan-deps", None),
+        (None, "removed", "weekly-count-repos", None),
     ]
-    # The name of a file that a person copied can hold a character that ends a path.
-    edit = page["blocks"][0]["controls"][0]
-    assert edit["url"] == "/workflows/edit?file=daily%23read.yaml"
+    assert listed["invalid"] == ["half-a-file.yaml", "no-yaml.yaml"]
 
 
-async def test_an_invalid_file_keeps_the_card_of_the_workflow_that_druks_runs(manifests, druks_db):
+async def test_an_invalid_file_keeps_the_workflow_that_druks_runs(manifests, druks_db):
     admin = await Account.get_or_create(druks_db, "admin@example.com")
     (manifests / "scan.yaml").write_text(SCAN)
     loader.load_installed_apps()
     (manifests / "scan.yaml").write_text(SCAN.replace("steps:", "stops:"))
 
     async with read_page_as(admin) as client:
-        page = (await client.get("/api/workflows")).json()["page"]
+        listed = (await client.get("/api/workflows")).json()
 
-    [card] = page["blocks"]
-    assert card["title"] == "Osv scan deps"
-    assert [block.get("title") or block["block"] for block in card["blocks"]] == [
-        "Not valid",
-        "facts",
-        "form",
-    ]
+    [row] = listed["workflows"]
+    assert (row["file"], row["state"], row["manifest"]["name"]) == (
+        "scan.yaml",
+        "invalid",
+        "osv-scan-deps",
+    )
+    assert listed["invalid"] == []
 
 
-async def test_the_remove_of_a_card_removes_the_file_of_its_workflow(manifests, druks_db):
+async def test_the_page_of_a_workflow_has_its_start_form_or_its_next_runs(manifests, druks_db):
     admin = await Account.get_or_create(druks_db, "admin@example.com")
-    (manifests / "scan.yaml").write_text(SCAN)
+    member = await Account.get_or_create(druks_db, "member@example.com")
+    (manifests / "osv-scan-deps.yaml").write_text(SCAN)
+    (manifests / "nightly-sweep-repos.yaml").write_text(SWEEP)
+    (manifests / "say-hello-once.yaml").write_text(HELLO)
     loader.load_installed_apps()
 
     async with read_page_as(admin) as client:
-        answer = (await client.get("/api/workflows")).json()
-        [card] = answer["page"]["blocks"]
-        _, remove = card["controls"]
-        [operation] = [one for one in answer["operations"] if one["id"] == remove["operation"]]
-        removed = await client.request(
-            operation["method"], operation["path"].format(**remove["arguments"])
+        scan = (await client.get("/api/workflows/osv-scan-deps")).json()
+        sweep = (await client.get("/api/workflows/nightly-sweep-repos")).json()
+    async with read_page_as(member) as client:
+        listed = (await client.get("/api/workflows")).json()
+
+    assert ([block["block"] for block in scan["start"]["blocks"]], scan["nextRuns"]) == (
+        ["form"],
+        [],
+    )
+    assert (sweep["start"], len(sweep["nextRuns"])) == (None, 3)
+    # A member sees only the workflows that it can start.
+    assert [row["manifest"]["name"] for row in listed["workflows"]] == ["osv-scan-deps"]
+
+
+async def test_the_page_of_a_workflow_gives_the_first_input_of_each_run_that_has_one(
+    manifests, druks_db, monkeypatch
+):
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    (manifests / "osv-scan-deps.yaml").write_text(
+        SCAN.replace("steps:", "inputs:\n  - {name: depth, type: number}\nsteps:")
+    )
+    loader.load_installed_apps()
+    started = await seed_run(druks_db, kind="osv-scan-deps", account_id=admin.id, state="finished")
+    scheduled = await seed_run(
+        druks_db, kind="osv-scan-deps", account_id=admin.id, state="finished"
+    )
+    # The run of a schedule starts with the time of its tick and no input.
+    given = {
+        started.id: [None, {"depth": 3, "__account_id__": admin.id}],
+        scheduled.id: [None, None],
+    }
+    monkeypatch.setattr(
+        DBOS,
+        "list_workflows_async",
+        AsyncMock(
+            side_effect=lambda **query: [
+                SimpleNamespace(workflow_id=run_id, input={"args": given[run_id]})
+                for run_id in query["workflow_ids"]
+            ]
+        ),
+    )
+
+    async with read_page_as(admin) as client:
+        page = (await client.get("/api/workflows/osv-scan-deps")).json()
+
+    assert page["inputs"] == {started.id: 3}
+
+
+async def test_the_check_refuses_a_file_that_is_not_in_the_folder(manifests, druks_db, tmp_path):
+    await Account.get_or_create(druks_db, "admin@example.com")
+    outside = tmp_path / "outside.yaml"
+
+    async with asgi_client(header_app(tmp_path)) as client:
+        answer = await client.post(
+            "/api/workflows/files/check", json={"text": SCAN, "file": str(outside)}, headers=ADMIN
         )
 
-    assert removed.status_code == 204
-    assert list(manifests.iterdir()) == []
+    assert (answer.status_code, outside.exists()) == (404, False)
+
+
+async def test_the_check_marks_no_line_of_the_text_for_a_problem_of_another_file(
+    manifests, druks_db
+):
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    (manifests / "scan-old-repos.yaml").write_text("steps: [\n")
+
+    async with read_page_as(admin) as client:
+        checked = (await client.post("/api/workflows/files/check", json={"text": SCAN})).json()
+
+    assert [
+        problem["line"]
+        for problem in checked["problems"]
+        if "scan-old-repos.yaml" in problem["message"]
+    ] == [None]
+
+
+async def test_the_check_gives_each_problem_at_its_line_or_the_workflow(manifests, druks_db):
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    (manifests / "say-hello-once.yaml").write_text(HELLO)
+
+    async with read_page_as(admin) as client:
+        valid = (await client.post("/api/workflows/files/check", json={"text": SCAN})).json()
+        refused = (
+            await client.post(
+                "/api/workflows/files/check", json={"text": SCAN.replace("steps:", "stops:")}
+            )
+        ).json()
+        broken = (
+            await client.post("/api/workflows/files/check", json={"text": "steps: [\n"})
+        ).json()
+
+    assert (valid["problems"], valid["manifest"]["name"]) == ([], "osv-scan-deps")
+    assert refused["manifest"] is None
+    assert [problem["line"] for problem in refused["problems"]] == [None, 7]
+    [problem] = broken["problems"]
+    assert problem["line"] == 2
 
 
 async def test_an_admin_reads_the_text_of_a_workflow_file_and_of_no_other_kind(
@@ -272,9 +353,10 @@ async def test_a_member_is_refused_on_each_route_of_the_workflow_files(
                 "/api/workflows/files/osv-scan-deps.yaml", json={"text": SCAN}, headers=headers
             ),
             await client.delete("/api/workflows/files/osv-scan-deps.yaml", headers=headers),
+            await client.post("/api/workflows/files/check", json={"text": SCAN}, headers=headers),
         ]
 
-    assert [answer.status_code for answer in answers] == [403] * 4
+    assert [answer.status_code for answer in answers] == [403] * 5
     assert (manifests / "osv-scan-deps.yaml").read_text() == SCAN
 
 

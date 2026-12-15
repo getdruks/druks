@@ -190,7 +190,7 @@ async def set_schedule_enabled(
 ) -> dict[str, bool]:
     schedule = await Schedule.get_or_none(session, schedule_id)
     if not schedule:
-        raise HTTPException(404, "Schedule not found. Reload the agent page.")
+        raise HTTPException(404, "Schedule not found. Reload the page.")
     if not await DBOS.get_schedule_async(schedule.schedule_name):
         raise HTTPException(
             409, "The schedule is missing from DBOS. Delete it and create it again in Chat."

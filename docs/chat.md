@@ -913,7 +913,8 @@ nothing until a reminder does. The person's replies reach no agent.
 `chat_list_conversations` lists where the caller can send. `chat_list_reminders`
 lists the caller's reminders with each one's cron and next time.
 `chat_cancel_reminder` stops a reminder. What it already sent stays in the
-conversation.
+conversation. The Schedules page lists your reminders. There you change the time of
+a reminder or delete it.
 
 ## Schedules
 
@@ -978,6 +979,9 @@ The setter and admins can pause, resume, or delete a schedule.
 A stopped schedule keeps its row and links with a `deleted_at` timestamp. It leaves
 all schedule lists and cannot resume. Runs that it already started continue. A paused
 schedule stays paused after a page reload, because the switch reads its state from DBOS.
+
+The Schedules page lists your own schedules with their next times. There you change
+the time and the days of a schedule, pause it, or delete it.
 
 ## Tasks
 

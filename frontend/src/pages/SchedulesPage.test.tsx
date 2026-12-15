@@ -1,337 +1,156 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Router } from 'wouter'
 
 import { api } from '../api/client'
-import type { DashboardSchedule } from '../api/types'
-import type { UnsavedForm } from '../components/settings'
+import type { DashboardAgentSchedule, DashboardReminder, DashboardSchedule } from '../api/types'
 import { SchedulesPage } from './SchedulesPage'
 
-vi.mock('../api/client', () => ({ api: { dashboardSchedules: vi.fn(), updateAppSettings: vi.fn(), runSchedule: vi.fn() } }))
+vi.mock('../api/client', () => ({ api: {
+  dashboardSchedules: vi.fn(),
+  listWorkflows: vi.fn(),
+  updateAppSettings: vi.fn(),
+  runSchedule: vi.fn(),
+  changeSchedule: vi.fn(),
+  setScheduleEnabled: vi.fn(),
+  stopSchedule: vi.fn(),
+  changeReminder: vi.fn(),
+  deleteReminder: vi.fn(),
+} }))
 
-const daily: DashboardSchedule = {
-  app: 'notes', kind: 'notes.daily_digest', cron: '0 * * * *', defaultCron: '*/15 * * * *',
-  enabled: false, timezone: 'Europe/Madrid', nextRunAt: null, runs: [],
+// Tuesday 15 December 2026, 08:00 in Madrid.
+const NOW = new Date('2026-12-15T07:00:00Z')
+const digest: DashboardSchedule = {
+  app: 'notes', kind: 'notes.daily_digest', cron: '0 9 * * *', defaultCron: '0 9 * * *',
+  enabled: true, timezone: 'Europe/Madrid', nextRunAt: '2026-12-15T08:00:00Z', runs: [],
 }
-const NO_ROWS = { rows: null }
-const scheduledRows = (count: number) => Array.from({ length: count }, (_, id) => ({ id, key: `getdruks/${id}` }))
-const schedules = vi.mocked(api.dashboardSchedules)
-const save = vi.mocked(api.updateAppSettings)
-const trigger = vi.mocked(api.runSchedule)
-let savedRows: DashboardSchedule[]
+const nightly: DashboardSchedule = { ...digest, kind: 'notes.nightly', cron: '0 3 * * *', enabled: false, nextRunAt: null }
+const news: DashboardAgentSchedule = {
+  id: 's1', conversationId: 'c1', agent: 'Sales researcher', tool: 'chat_run_task',
+  arguments: { task: 'Find news about the companies I call today' }, cron: '30 8 * * 1-5',
+  timezone: 'Europe/Madrid', nextRunAt: '2026-12-16T07:30:00Z', isEnabled: true, runs: [],
+}
+const call: DashboardReminder = {
+  id: 'm1', conversationId: 'c2', agent: '', body: 'Call Fabrikam about the renewal', cron: '',
+  timezone: 'Europe/Madrid', nextSendAt: '2026-12-15T10:00:00Z',
+}
 
-function mount(apps = ['notes', 'other'], isAdmin = true) {
+function mount(isAdmin = true) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  const unsavedForm: { current: UnsavedForm | null } = { current: null }
   render(
     <QueryClientProvider client={client}>
-      <Router>
-        <SchedulesPage apps={apps} unsavedFormRef={unsavedForm} isAdmin={isAdmin} />
-      </Router>
+      <Router><SchedulesPage isAdmin={isAdmin} /></Router>
     </QueryClientProvider>,
   )
-  return { client, unsavedForm }
 }
 
-async function customInput() {
-  fireEvent.change(await screen.findByRole('combobox', { name: 'Daily Digest cadence' }), { target: { value: 'custom' } })
-  return screen.getByRole('textbox', { name: 'Daily Digest cadence (cron)' })
+async function open(name: string) {
+  fireEvent.click(await screen.findByRole('button', { name: new RegExp(name) }))
+  return screen.findByRole('dialog')
 }
 
 beforeEach(() => {
-  window.history.replaceState(null, '', '/schedules')
-  savedRows = [{ ...daily }]
-  schedules.mockImplementation(async () => ({ rows: savedRows }))
-  save.mockImplementation(async (body) => {
-    savedRows = savedRows.map((row) => {
-      const edits = body.workflowSettings?.[row.kind] ?? {}
-      return {
-        ...row,
-        cron: edits.schedule === undefined ? row.cron : (edits.schedule as string | null ?? row.defaultCron),
-        enabled: edits.schedule_enabled === undefined ? row.enabled : (edits.schedule_enabled as boolean | null ?? true),
-      }
-    })
-    return { apps: [], allowedEfforts: [], channels: [] }
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(NOW)
+  vi.mocked(api.dashboardSchedules).mockResolvedValue({ rows: [digest, nightly], schedules: [news], reminders: [call] })
+  vi.mocked(api.changeSchedule).mockResolvedValue({})
+  vi.mocked(api.setScheduleEnabled).mockResolvedValue({ isEnabled: false })
+  vi.mocked(api.changeReminder).mockResolvedValue({})
+  vi.mocked(api.listWorkflows).mockResolvedValue({ workflows: [], invalid: [] })
+})
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
+  vi.resetAllMocks()
+})
+
+describe('SchedulesPage', () => {
+  it('lists each schedule and reminder by the day of its next run, and the paused ones last', async () => {
+    mount()
+
+    await screen.findByRole('heading', { name: 'Today' })
+    expect(screen.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent)).toEqual([
+      'Today',
+      'Tomorrow',
+      'Paused',
+    ])
+    expect(screen.getAllByRole('button').map((button) => button.textContent)).toEqual([
+      '09:00Daily DigestEvery day · Notes',
+      '11:00Call Fabrikam about the renewalOnce · Reminder',
+      '08:30Find news about the companies I call todayWeekdays · Sales researcher',
+      '03:00NightlyEvery day · Notes',
+    ])
   })
-  trigger.mockResolvedValue({ run: 'scheduled-invocation' })
-})
-afterEach(() => { cleanup(); vi.resetAllMocks() })
 
-it('shows schedules without shared controls to a member', async () => {
-  mount(['notes'], false)
+  it('names the schedules that failed today', async () => {
+    const failed = { run: 'tick-1', status: 'ERROR', createdAt: '2026-12-15T06:00:00Z', startedAt: null, finishedAt: null, rows: null }
+    vi.mocked(api.dashboardSchedules).mockResolvedValue({ rows: [{ ...digest, runs: [failed] }], schedules: [], reminders: [] })
+    mount()
 
-  const form = await screen.findByRole('form', { name: 'Daily Digest' })
-  expect(within(form).getByRole('button', { name: 'Run now' })).toBeTruthy()
-  expect(within(form).queryByRole('switch')).toBeNull()
-  expect(within(form).queryByRole('combobox')).toBeNull()
-  expect(within(form).queryByRole('button', { name: 'Use defaults for Daily Digest' })).toBeNull()
-  expect(screen.queryByRole('link', { name: 'App settings' })).toBeNull()
-  expect(save).not.toHaveBeenCalled()
-})
+    expect(await screen.findByText('Daily Digest failed today.')).toBeTruthy()
+    expect(screen.getByText('Failed today')).toBeTruthy()
+  })
 
-it('saves preset cadence and pause changes without a save button', async () => {
-  mount()
-  const form = await screen.findByRole('form', { name: 'Daily Digest' })
-  expect(within(form).getByText('Paused')).toBeTruthy()
-  expect(screen.getByText('Europe/Madrid')).toBeTruthy()
-  fireEvent.change(within(form).getByRole('combobox'), { target: { value: '*/5 * * * *' } })
-  await screen.findByText('Schedule saved.')
-  expect(save).toHaveBeenLastCalledWith({ workflowSettings: { 'notes.daily_digest': { schedule: '*/5 * * * *' } } })
-  fireEvent.click(within(form).getByRole('switch', { name: 'Daily Digest enabled' }))
-  await screen.findByText('Schedule saved.')
-  expect(save).toHaveBeenLastCalledWith({ workflowSettings: { 'notes.daily_digest': { schedule_enabled: true } } })
-  expect(within(form).getByRole('switch')).toHaveProperty('checked', true)
-  expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull()
-})
+  it('counts the rows of the last tick of a workflow on a record, and names each that it did not start', async () => {
+    const tick = {
+      run: 'tick-2', status: 'SUCCESS', createdAt: '2026-12-15T06:00:00Z', startedAt: null, finishedAt: null,
+      rows: { started: [{ id: 1, key: 'acme/api' }], emptyNeeds: [{ id: 2, key: 'acme/web', needs: ['branch'] }], upToDate: [] },
+    }
+    vi.mocked(api.dashboardSchedules).mockResolvedValue({ rows: [{ ...digest, runs: [tick] }], schedules: [], reminders: [] })
+    mount()
+    const dialog = await open('Daily Digest')
 
-it('keeps rejected custom input and retries without losing the draft', async () => {
-  save.mockRejectedValueOnce(new Error('Invalid cron expression.'))
-  mount()
-  const input = await customInput()
-  fireEvent.change(input, { target: { value: 'bad cron' } })
-  expect(save).not.toHaveBeenCalled()
-  fireEvent.blur(input)
-  expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'Invalid cron expression.')
-  expect(input).toHaveProperty('value', 'bad cron')
-  fireEvent.change(input, { target: { value: '15 9 * * 1' } })
-  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-  await screen.findByText('Schedule saved.')
-  expect(save).toHaveBeenLastCalledWith({ workflowSettings: { 'notes.daily_digest': { schedule: '15 9 * * 1' } } })
-})
+    expect(within(dialog).getByText('Finished · 1 started, 1 not started')).toBeTruthy()
+    expect(within(dialog).getByText('acme/web').closest('li')!.textContent).toBe('acme/web · empty: branch')
+  })
 
-it('discards custom edits without saving on the way to the button', async () => {
-  mount()
-  const input = await customInput()
-  fireEvent.change(input, { target: { value: 'bad cron' } })
-  const discard = screen.getByRole('button', { name: 'Discard' })
-  fireEvent.blur(input, { relatedTarget: discard })
-  expect(save).not.toHaveBeenCalled()
-  fireEvent.click(discard)
-  expect(input).toHaveProperty('value', daily.cron)
-  expect(save).not.toHaveBeenCalled()
-})
+  it('changes the days of an agent schedule in its window', async () => {
+    mount()
+    await open('Find news')
 
-it('restores defaults without first saving the custom draft', async () => {
-  mount()
-  const input = await customInput()
-  fireEvent.change(input, { target: { value: 'bad cron' } })
-  const defaults = screen.getByRole('button', { name: 'Use defaults for Daily Digest' })
-  fireEvent.blur(input, { relatedTarget: defaults })
-  expect(save).not.toHaveBeenCalled()
-  fireEvent.click(defaults)
-  await screen.findByText('Schedule saved.')
-  expect(save).toHaveBeenCalledExactlyOnceWith({ workflowSettings: { 'notes.daily_digest': { schedule: null, schedule_enabled: null } } })
-})
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Friday' }))
+    expect(screen.getByText('Changes when you save')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
-it('replaces a custom draft with a preset in one save', async () => {
-  mount()
-  const input = await customInput()
-  fireEvent.change(input, { target: { value: 'bad cron' } })
-  const cadence = screen.getByRole('combobox', { name: 'Daily Digest cadence' })
-  fireEvent.blur(input, { relatedTarget: cadence })
-  expect(save).not.toHaveBeenCalled()
-  fireEvent.change(cadence, { target: { value: '*/5 * * * *' } })
-  await screen.findByText('Schedule saved.')
-  expect(save).toHaveBeenCalledExactlyOnceWith({ workflowSettings: { 'notes.daily_digest': { schedule: '*/5 * * * *' } } })
-})
+    await waitFor(() => expect(api.changeSchedule).toHaveBeenCalledWith('s1', {
+      tool: 'chat_run_task', arguments: news.arguments, cron: '30 8 * * 1,2,3,4',
+    }))
+    expect(api.setScheduleEnabled).not.toHaveBeenCalled()
+  })
 
-it('keeps custom edits and keyboard focus during a refresh, and saves them when focus moves to the app filter', async () => {
-  const { client } = mount()
-  const input = await customInput()
-  fireEvent.change(input, { target: { value: '7 3 * * 1' } })
-  input.focus()
-  await act(() => client.invalidateQueries())
-  expect(input).toHaveProperty('value', '7 3 * * 1')
-  expect(document.activeElement).toBe(input)
-  expect(save).not.toHaveBeenCalled()
-  const filter = screen.getByRole('combobox', { name: 'Filter by app' })
-  filter.focus()
-  await waitFor(() => expect(save).toHaveBeenCalledExactlyOnceWith({ workflowSettings: { 'notes.daily_digest': { schedule: '7 3 * * 1' } } }))
-  await screen.findByText('Schedule saved.')
-  fireEvent.change(filter, { target: { value: 'other' } })
-  await screen.findByRole('heading', { name: 'No schedules for this app' })
-  fireEvent.change(filter, { target: { value: '' } })
-  expect(await screen.findByRole('textbox')).toHaveProperty('value', '7 3 * * 1')
-  expect(save).toHaveBeenCalledTimes(1)
-})
+  it('keeps a paused agent schedule paused when its time changes', async () => {
+    vi.mocked(api.dashboardSchedules).mockResolvedValue({ rows: [], schedules: [{ ...news, isEnabled: false, nextRunAt: null }], reminders: [] })
+    mount()
+    await open('Find news')
 
-it('restores both declared defaults in one request', async () => {
-  mount()
-  fireEvent.click(await screen.findByRole('button', { name: 'Use defaults for Daily Digest' }))
-  await screen.findByText('Schedule saved.')
-  expect(screen.getByRole('combobox', { name: 'Daily Digest cadence' })).toHaveProperty('value', '*/15 * * * *')
-  expect(screen.getByRole('switch')).toHaveProperty('checked', true)
-  expect(save).toHaveBeenCalledWith({ workflowSettings: { 'notes.daily_digest': { schedule: null, schedule_enabled: null } } })
-})
+    fireEvent.change(screen.getByRole('textbox', { name: 'Time' }), { target: { value: '09:00' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
-it('guards custom edits until they are saved or discarded', async () => {
-  const { unsavedForm } = mount()
-  const input = await customInput()
-  expect(unsavedForm.current).toBeNull()
-  fireEvent.change(input, { target: { value: '7 3 * * 1' } })
-  expect(unsavedForm.current?.path).toBe('/schedules')
-  const confirm = vi.spyOn(window, 'confirm')
-  const proceed = vi.fn()
-  confirm.mockReturnValueOnce(false)
-  act(() => unsavedForm.current!.confirm(proceed))
-  expect(proceed).not.toHaveBeenCalled()
-  confirm.mockReturnValueOnce(true)
-  act(() => unsavedForm.current!.confirm(proceed))
-  expect(proceed).toHaveBeenCalledTimes(1)
-  await waitFor(() => expect(unsavedForm.current).toBeNull())
-  expect(input).toHaveProperty('value', '0 * * * *')
-  confirm.mockRestore()
-})
+    await waitFor(() => expect(api.setScheduleEnabled).toHaveBeenCalledWith('s1', false))
+    expect(api.changeSchedule).toHaveBeenCalledWith('s1', { tool: 'chat_run_task', arguments: news.arguments, cron: '0 9 * * 1,2,3,4,5' })
+  })
 
-it('does not offer to discard a save that is in flight', async () => {
-  let finishSave = () => {}
-  save.mockImplementationOnce(() => new Promise((resolve) => {
-    finishSave = () => resolve({ apps: [], allowedEfforts: [], channels: [] })
-  }))
-  const { unsavedForm } = mount()
-  const input = await customInput()
-  fireEvent.change(input, { target: { value: '7 3 * * 1' } })
-  fireEvent.blur(input)
-  await waitFor(() => expect(save).toHaveBeenCalled())
-  expect(unsavedForm.current).toBeNull()
-  await act(async () => finishSave())
-  await screen.findByText('Schedule saved.')
-})
+  it('moves a reminder that sends once to another day, and refuses a time that is not one', async () => {
+    mount()
+    await open('Call Fabrikam')
 
-it('pauses without sending an unsaved cron draft', async () => {
-  savedRows = [{ ...daily, enabled: true }]
-  mount()
-  const input = await customInput()
-  fireEvent.change(input, { target: { value: 'not a cron' } })
-  fireEvent.click(screen.getByRole('switch', { name: 'Daily Digest enabled' }))
-  await screen.findByText('Press Enter or leave the field to save.')
-  expect(save).toHaveBeenCalledWith({ workflowSettings: { 'notes.daily_digest': { schedule_enabled: false } } })
-  expect(input).toHaveProperty('value', 'not a cron')
-  expect(screen.getByRole('switch')).toHaveProperty('checked', false)
-})
+    fireEvent.change(screen.getByRole('textbox', { name: 'Time' }), { target: { value: '25:00' } })
+    expect(screen.getByText('Write a time, such as 16:00')).toBeTruthy()
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Save' }).disabled).toBe(true)
+    fireEvent.change(screen.getByRole('textbox', { name: 'Time' }), { target: { value: '11:00' } })
+    fireEvent.change(screen.getByLabelText('Date'), { target: { value: '2026-12-20' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
-it('saves a custom expression on form submission', async () => {
-  const { unsavedForm } = mount()
-  const input = await customInput()
-  fireEvent.change(input, { target: { value: '7 3 * * 1' } })
-  fireEvent.submit(screen.getByRole('form', { name: 'Daily Digest' }))
-  await screen.findByText('Schedule saved.')
-  expect(unsavedForm.current).toBeNull()
-})
+    await waitFor(() => expect(api.changeReminder).toHaveBeenCalledWith('m1', { sendAt: '2026-12-20T10:00:00.000Z' }))
+  })
 
-it('shows loading, initial error, stale data, and recovery separately', async () => {
-  schedules.mockReturnValueOnce(new Promise(() => {}))
-  const { client } = mount()
-  expect(screen.getByRole('status').textContent).toBe('Loading schedules…')
-  expect(screen.queryByRole('heading', { name: 'No schedules to show yet' })).toBeNull()
-  await act(() => client.cancelQueries({ queryKey: ['dashboard', 'schedules'] }))
-  schedules.mockRejectedValueOnce(new Error('Offline'))
-  await act(() => client.refetchQueries({ queryKey: ['dashboard', 'schedules'] }))
-  expect(await screen.findByRole('alert')).toHaveProperty('textContent', expect.stringContaining('No schedule data is available.'))
-  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-  await screen.findByRole('form', { name: 'Daily Digest' })
-  schedules.mockRejectedValueOnce(new Error('Offline'))
-  await act(() => client.invalidateQueries({ queryKey: ['dashboard', 'schedules'] }))
-  expect(await screen.findByRole('alert')).toHaveProperty('textContent', expect.stringContaining('The last successful read remains visible.'))
-  expect(screen.getByRole('form', { name: 'Daily Digest' })).toBeTruthy()
-  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-  await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
-})
+  it('gives a member no change of the schedule of an app', async () => {
+    mount(false)
+    await open('Daily Digest')
 
-it('filters by URL and restores the previous filter with browser Back', async () => {
-  mount()
-  await screen.findByRole('form', { name: 'Daily Digest' })
-  fireEvent.change(screen.getByRole('combobox', { name: 'Filter by app' }), { target: { value: 'other' } })
-  expect(await screen.findByRole('heading', { name: 'No schedules for this app' })).toBeTruthy()
-  expect(window.location.search).toBe('?app=other')
-  expect(screen.queryByRole('form', { name: 'Daily Digest' })).toBeNull()
-  await act(async () => { window.history.back() })
-  expect(await screen.findByRole('form', { name: 'Daily Digest' })).toBeTruthy()
-})
-
-it('shows counts, the next invocation, and accessible recorded history', async () => {
-  savedRows = [{ ...daily, enabled: true, nextRunAt: new Date(Date.now() + 600_000).toISOString(), runs: [
-    { run: 'new', status: 'ERROR', createdAt: '2026-09-19T10:00:00Z', startedAt: '2026-09-19T10:00:00Z', finishedAt: '2026-09-19T10:00:38Z', ...NO_ROWS },
-    { run: 'old', status: 'SUCCESS', createdAt: '2026-09-19T09:00:00Z', startedAt: '2026-09-19T09:00:00Z', finishedAt: '2026-09-19T09:00:20Z', ...NO_ROWS },
-  ] }]
-  mount()
-  await screen.findByText('1 enabled')
-  expect(screen.getByText('0 paused')).toBeTruthy()
-  expect(screen.getByRole('link', { name: 'Notes / Daily Digest' }).getAttribute('href')).toBe('#schedule-notes.daily_digest')
-  const history = screen.getByRole('list', { name: 'Daily Digest recent runs, oldest first' })
-  const invocations = within(history).getAllByRole('listitem')
-  expect(invocations[0]!.getAttribute('aria-label')).toContain('Finished')
-  expect(invocations[1]!.getAttribute('aria-label')).toContain('38s')
-  expect(screen.queryByText(/not started/)).toBeNull()
-})
-
-it('shows the rows that each tick started, and the rows that the newest tick did not start', async () => {
-  savedRows = [{ ...daily, enabled: true, runs: [
-    { run: 'new', status: 'SUCCESS', createdAt: '2026-09-19T10:00:00Z', startedAt: '2026-09-19T10:00:00Z', finishedAt: '2026-09-19T10:00:02Z',
-      rows: { started: scheduledRows(12), emptyNeeds: [{ id: 7, key: 'getdruks/druks', needs: ['product.profile'] }],
-        upToDate: scheduledRows(4) } },
-    { run: 'old', status: 'SUCCESS', createdAt: '2026-09-19T09:00:00Z', startedAt: '2026-09-19T09:00:00Z', finishedAt: '2026-09-19T09:00:02Z',
-      rows: { started: scheduledRows(10), emptyNeeds: scheduledRows(3).map((row) => ({ ...row, needs: ['product.profile'] })), upToDate: [] } },
-  ] }]
-  mount()
-  const form = await screen.findByRole('form', { name: 'Daily Digest' })
-  expect(within(form).getByText('12 started, 1 not started, 4 unchanged')).toBeTruthy()
-  const invocations = within(form).getAllByRole('listitem')
-  expect(invocations[0]!.getAttribute('aria-label')).toContain('10 started, 3 not started')
-  // A record with no repository has no unchanged rows to count.
-  expect(invocations[0]!.getAttribute('aria-label')).not.toContain('unchanged')
-  fireEvent.click(within(form).getByText('Rows not started at the last run'))
-  expect(within(form).getByText('getdruks/druks').closest('li')!.textContent).toBe('getdruks/druks · empty: product.profile')
-})
-
-it('triggers a paused schedule without changing its settings and allows retry', async () => {
-  trigger.mockRejectedValueOnce(new Error('Scheduler unavailable.'))
-  mount()
-  fireEvent.click(await screen.findByRole('button', { name: 'Run now' }))
-  expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'Scheduler unavailable.')
-  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-  await screen.findByText('Run queued.')
-  expect(trigger).toHaveBeenCalledTimes(2)
-  expect(trigger).toHaveBeenCalledWith('notes.daily_digest')
-  expect(save).not.toHaveBeenCalled()
-  expect(screen.getByRole('switch')).toHaveProperty('checked', false)
-})
-
-it('disables row actions while a request is pending', async () => {
-  let finish!: (value: { run: string }) => void
-  trigger.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
-  mount()
-  const run = await screen.findByRole('button', { name: 'Run now' })
-  fireEvent.click(run)
-  fireEvent.click(run)
-  expect(trigger).toHaveBeenCalledTimes(1)
-  expect(screen.getByRole('switch')).toHaveProperty('disabled', true)
-  expect(screen.getByRole('combobox', { name: 'Daily Digest cadence' })).toHaveProperty('disabled', true)
-  await act(async () => finish({ run: 'queued' }))
-  await screen.findByText('Run queued.')
-})
-
-it('shows an empty installation without edit controls', async () => {
-  savedRows = []
-  mount([])
-  await screen.findByRole('heading', { name: 'No schedules to show yet' })
-  expect(screen.getByRole('link', { name: 'Open Chat' }).getAttribute('href')).toBe('/chat')
-  expect(screen.queryByRole('switch')).toBeNull()
-})
-
-it('shows the workflows of Workflow and Watcher files as one group with no app settings', async () => {
-  savedRows = [
-    { ...daily, enabled: true, nextRunAt: '2099-01-01T00:00:00Z' },
-    { ...daily, app: '', kind: 'mail-watch-inbox', enabled: true, nextRunAt: '2098-01-01T00:00:00Z' },
-    { ...daily, app: '', kind: 'osv-scan-dependencies', enabled: true, nextRunAt: '2099-02-01T00:00:00Z' },
-  ]
-  mount()
-
-  const files = await screen.findByRole('region', { name: 'Workflows and watchers' })
-  expect(within(files).getByRole('form', { name: 'Mail watch inbox' })).toBeTruthy()
-  expect(within(files).getByRole('form', { name: 'Osv scan dependencies' })).toBeTruthy()
-  expect(within(files).queryByRole('link', { name: 'App settings' })).toBeNull()
-  expect(within(screen.getByRole('region', { name: 'Notes' })).getByRole('link', { name: 'App settings' })).toBeTruthy()
-  expect(screen.getByRole('link', { name: 'Workflows and watchers / Mail watch inbox' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Run now' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Pause' })).toBeNull()
+  })
 })

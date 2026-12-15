@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { scheduleCadence } from './cron'
+import { cronWords, readCron, scheduleCadence, writeCron } from './cron'
 
 describe('schedule cadence', () => {
   it.each([
@@ -9,5 +9,26 @@ describe('schedule cadence', () => {
     ['R * * * *', 'R * * * *'],
   ])('describes %s in words', (cron, description) => {
     expect(scheduleCadence(cron).description).toBe(description)
+  })
+})
+
+describe('the parts of a cron', () => {
+  it('reads a time and days, or a number of minutes, and puts them in words', () => {
+    expect(readCron('30 8 * * 1-5')).toEqual({ time: '08:30', days: [false, true, true, true, true, true, false] })
+    expect(readCron('*/15 * * * *')).toEqual({ minutes: 15 })
+    expect(readCron('0 9 1 * *')).toBeNull()
+    expect(['30 8 * * 1-5', '0 9 * * *', '0 18 * * 0,5', '*/15 * * * *', '0 9 1 * *'].map(cronWords)).toEqual([
+      'Weekdays at 08:30',
+      'Every day at 09:00',
+      'Every Friday, Sunday at 18:00',
+      'Every 15 minutes',
+      scheduleCadence('0 9 1 * *').description,
+    ])
+  })
+
+  it('writes the parts back as a cron', () => {
+    expect(writeCron({ time: '08:30', days: [false, true, true, true, true, false, false] })).toBe('30 8 * * 1,2,3,4')
+    expect(writeCron({ time: '09:00', days: Array<boolean>(7).fill(true) })).toBe('0 9 * * *')
+    expect(writeCron({ minutes: 5 })).toBe('*/5 * * * *')
   })
 })

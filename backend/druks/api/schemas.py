@@ -1,11 +1,13 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import AliasPath, BaseModel, ConfigDict, Field
+from pydantic import AliasPath, BaseModel, ConfigDict, Field, JsonValue
 
 from druks.apps.schemas import Operation
+from druks.chat.schemas import ReminderResponse
 from druks.durable.enums import RunState
 from druks.durable.schemas import RunResponse
+from druks.schedules.schemas import ScheduleResponse
 from druks.schemas import Schema
 from druks.ui import Page
 
@@ -117,8 +119,21 @@ class DashboardSection(Schema):
     rows: list[DashboardRun]
 
 
+class DashboardQuestion(Schema):
+    """A question that an agent asked in a web chat of the caller, which no answer closed."""
+
+    id: str
+    conversation: str
+    title: str
+    # The name of the agent. It is empty for the Bot.
+    agent: str
+    question: str
+    asked_at: datetime
+
+
 class DashboardOverview(Schema):
     needs_you: DashboardSection
+    questions: list[DashboardQuestion]
     running: DashboardSection
     failed: DashboardSection
     last_finished_at: datetime | None
@@ -167,8 +182,28 @@ class DashboardSchedule(Schema):
     runs: list[ScheduledRun]
 
 
+class DashboardAgentSchedule(ScheduleResponse):
+    """A schedule of the caller with an agent. Its cron is in the timezone of the account."""
+
+    # The name of the agent of the chat. It is empty for the Bot.
+    agent: str = Field(default="", validation_alias=AliasPath("conversation", "agent", "name"))
+    timezone: str = Field(validation_alias=AliasPath("account", "local_timezone"))
+    next_run_at: datetime | None = None
+    is_enabled: bool = False
+    runs: list[ScheduledRun] = []
+
+
+class DashboardReminder(ReminderResponse):
+    """A reminder of the caller. Its cron is empty when it sends once."""
+
+    agent: str = Field(default="", validation_alias=AliasPath("conversation", "agent", "name"))
+    timezone: str = Field(validation_alias=AliasPath("account", "local_timezone"))
+
+
 class DashboardSchedules(Schema):
     rows: list[DashboardSchedule]
+    schedules: list[DashboardAgentSchedule]
+    reminders: list[DashboardReminder]
 
 
 class ArtifactContent(Schema):
@@ -179,9 +214,67 @@ class ArtifactContent(Schema):
     content: str
 
 
-class WorkflowFiles(Schema):
-    """The Workflows page, and the operations that its forms call: a Workflow file belongs
-    to no app, so no app lists them."""
+class WorkflowRun(Schema):
+    model_config = ConfigDict(from_attributes=True)
 
-    page: Page
+    id: str
+    state: RunState
+    created_at: datetime
+    updated_at: datetime
+    failure: str | None
+    # The words of the question that the run waits on.
+    request_label: str | None = Field(
+        default=None, validation_alias=AliasPath("input_request", "label")
+    )
+    username: str = Field(validation_alias=AliasPath("account", "username"))
+    # The chat whose agent started the run.
+    conversation_id: str | None
+
+
+class WorkflowRow(Schema):
+    """A workflow of the Workflows page. ``manifest`` is its Workflow file as the check read
+    it, with the keys of the file. ``state`` is the state of ``folder.list_files``.
+    ``question`` is the run that waits for the answer of the caller."""
+
+    file: str | None
+    state: str
+    manifest: dict
+    schedule: str | None
+    is_paused: bool
+    agent: str
+    runs: list[WorkflowRun]
+    question: str | None
+
+
+class WorkflowList(Schema):
+    workflows: list[WorkflowRow]
+    # Each invalid file that names no workflow that Druks runs.
+    invalid: list[str]
+
+
+class WorkflowDetail(WorkflowRow):
+    """The page of one workflow. ``start`` holds the form that starts it, and is empty when
+    it does not run on demand. ``inputs`` holds the value of the first input of each run
+    that has one, and ``costs`` the cost of each run. The ``week_`` fields count the runs
+    of the last 7 days."""
+
+    start: Page | None
     operations: list[Operation]
+    sign_ins: dict[str, str]
+    changed_at: datetime | None
+    next_runs: list[datetime]
+    inputs: dict[str, JsonValue]
+    costs: dict[str, float]
+    week_runs: int
+    week_cost: float
+    week_people: int
+
+
+class WorkflowProblem(Schema):
+    line: int | None
+    message: str
+
+
+class WorkflowCheck(Schema):
+    problems: list[WorkflowProblem]
+    manifest: dict | None

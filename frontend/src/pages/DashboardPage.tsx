@@ -1,14 +1,15 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { RefreshCw } from 'lucide-react'
+import { RefreshCw, Workflow } from 'lucide-react'
 import { Link, useLocation, useSearch } from 'wouter'
 
 import { api } from '../api/client'
-import type { DashboardRun, DashboardSection } from '../api/types'
+import type { DashboardQuestion, DashboardRun, DashboardSection } from '../api/types'
 import { appLabel, getAppUI } from '../apps/registry'
 import { Select } from '../components/Control'
 import { Page } from '../components/Page'
 import { PageHeading } from '../components/PageHeading'
-import { httpUrl, relTimeFromIso } from '../lib/format'
+import { workflowLabel } from '../lib/workflows'
+import { httpUrl, initials, relTimeFromIso } from '../lib/format'
 import { useFormatters } from '../lib/preferences'
 import '../dashboard.css'
 
@@ -29,12 +30,14 @@ export function DashboardPage({ apps }: { apps: string[] }) {
   }).format(new Date()))
   const greeting = hour < 12 ? 'Good morning.' : hour < 18 ? 'Good afternoon.' : 'Good evening.'
   const data = overview.data
-  const primary = data && (data.needsYou.total ? 'needsYou' : data.failed.total ? 'failed' : data.running.total ? 'running' : null)
+  const questions = data?.questions ?? []
+  const waiting = questions.length + (data?.needsYou.total ?? 0)
+  const primary = data && (waiting ? 'needsYou' : data.failed.total ? 'failed' : data.running.total ? 'running' : null)
   const section = data && primary ? data[primary] : null
   const heading = primary === 'needsYou' ? 'Needs you' : primary === 'failed' ? 'Failed work' : 'Running work'
   const overflow = primary === 'needsYou' ? 'waiting' : primary === 'failed' ? 'failed' : 'running'
-  const description = data ? (data.needsYou.total
-    ? `${data.needsYou.total} ${data.needsYou.total === 1 ? 'thing is' : 'things are'} waiting on you.`
+  const description = data ? (waiting
+    ? `${waiting} ${waiting === 1 ? 'thing is' : 'things are'} waiting on you.`
     : data.failed.total
       ? `${data.failed.total} ${data.failed.total === 1 ? 'run failed' : 'runs failed'}.`
       : data.running.total
@@ -54,7 +57,7 @@ export function DashboardPage({ apps }: { apps: string[] }) {
             value={app}
             onChange={(event) => navigate(event.target.value ? `/?app=${encodeURIComponent(event.target.value)}` : '/')}
           >
-            <option value="">All apps</option>
+            <option value="">Everything</option>
             {apps.map((name) => <option key={name} value={name}>{appLabel(name)}</option>)}
             {app && !apps.includes(app) && <option value={app}>{appLabel(app)}</option>}
           </Select>
@@ -73,8 +76,11 @@ export function DashboardPage({ apps }: { apps: string[] }) {
       {data && <>
         {section ? (
           <section className="dashboard-primary" aria-label={heading}>
+            {primary === 'needsYou' && questions.map((question, index) => (
+              <QuestionCard key={question.id} question={question} isFirst={index === 0} />
+            ))}
             {section.rows.map((row, index) => (
-              <WorkCard key={row.run} row={row} isPending={primary === 'needsYou'} isFirst={index === 0} />
+              <WorkCard key={row.run} row={row} isPending={primary === 'needsYou'} isFirst={index === 0 && !(primary === 'needsYou' && questions.length)} />
             ))}
             {section.total > section.rows.length && (
               <p className="dashboard-more">{section.total - section.rows.length} more {overflow}</p>
@@ -99,13 +105,9 @@ export function DashboardPage({ apps }: { apps: string[] }) {
 }
 
 function WorkCard({ row, isPending, isFirst }: { row: DashboardRun; isPending: boolean; isFirst: boolean }) {
-  const subject = row.subjectType && row.subjectId ? { type: row.subjectType, id: row.subjectId } : null
-  const target = { run: row.run, parkedAt: isPending ? row.parkedAt! : undefined }
-  const owner = subject ? getAppUI(row.app)?.subjectPath?.(subject, target) : undefined
   const isExternal = isPending && row.presentation === 'external'
-  const externalUrl = isExternal ? httpUrl(row.requestUrl) : undefined
-  const destination = isExternal ? externalUrl : owner
-  const label = row.subjectKey || row.kind
+  const destination = isExternal ? httpUrl(row.requestUrl) : runPath(row, isPending ? row.parkedAt! : undefined)
+  const label = runLabel(row)
   const request = row.requestLabel || (row.presentation === 'in_app'
     ? (row.artifactTitle ? `Review: ${row.artifactTitle}` : 'Review')
     : 'Input requested')
@@ -115,7 +117,7 @@ function WorkCard({ row, isPending, isFirst }: { row: DashboardRun; isPending: b
   return (
     <article className={`dashboard-card${isFailed ? ' dashboard-card-failed' : ''}`} aria-label={label}>
       <span className="dashboard-app-mark" aria-hidden="true">
-        {appLabel(row.app).split(' ').slice(0, 2).map((word) => word[0]).join('')}
+        {row.app ? appLabel(row.app).split(' ').slice(0, 2).map((word) => word[0]).join('') : <Workflow size={16} />}
       </span>
       <div className="dashboard-identity">
         <h2>{isPending ? request : label}</h2>
@@ -123,7 +125,7 @@ function WorkCard({ row, isPending, isFirst }: { row: DashboardRun; isPending: b
         {isFailed && <p className="dashboard-failure">{row.failure || (row.state === 'orphaned'
           ? 'The workflow record is missing.' : 'No error detail was recorded.')}</p>}
         <p className="dashboard-meta">
-          {appLabel(row.app)} · {isPending ? 'asked' : 'updated'} <Age at={isPending ? row.parkedAt! : row.updatedAt} />
+          {row.app ? appLabel(row.app) : 'Workflow'} · {isPending ? 'asked' : 'updated'} <Age at={isPending ? row.parkedAt! : row.updatedAt} />
         </p>
       </div>
       {destination ? (isExternal ? (
@@ -133,6 +135,33 @@ function WorkCard({ row, isPending, isFirst }: { row: DashboardRun; isPending: b
       )) : (
         <span className="dashboard-unavailable">{isPending ? 'Review' : 'Run'} destination unavailable</span>
       )}
+    </article>
+  )
+}
+
+// A workflow of an App names its subject. The Workflows page names a workflow of a file by its file.
+function runLabel(row: DashboardRun): string {
+  return row.subjectKey || (row.app ? row.kind : workflowLabel(row.kind))
+}
+
+// The page of the subject of a run, or else the page of the run.
+function runPath(row: DashboardRun, parkedAt?: string): string {
+  const subject = row.subjectType && row.subjectId ? { type: row.subjectType, id: row.subjectId } : null
+  return (subject && getAppUI(row.app)?.subjectPath?.(subject, { run: row.run, parkedAt })) || `/runs/${row.run}`
+}
+
+/** A question that an agent asked in one of the person's web chats. The answer goes in the chat. */
+function QuestionCard({ question, isFirst }: { question: DashboardQuestion; isFirst: boolean }) {
+  const agent = question.agent || 'The Bot'
+  return (
+    <article className="dashboard-card" aria-label={question.question}>
+      <span className="dashboard-app-mark" aria-hidden="true">{initials(agent)}</span>
+      <div className="dashboard-identity">
+        <h2>{question.question}</h2>
+        <p>{question.title ? `In your chat “${question.title}”` : `In your chat with ${agent}`}</p>
+        <p className="dashboard-meta">{agent} · asked <Age at={question.askedAt} /></p>
+      </div>
+      <Link className={`dashboard-action ${isFirst ? 'druks-button druks-button--primary' : 'druks-action-link'}`} href={`/chat/${question.conversation}`}>Answer</Link>
     </article>
   )
 }
@@ -151,7 +180,7 @@ function StatusRow({ name, section, lastAt }: {
       <div>
         <strong>{section.total ? labels[name].total : labels[name].empty}</strong>
         {section.total > 0 && <p>
-          {previews.map((row) => row.subjectKey || row.kind).join(' · ')}
+          {previews.map((row, index) => <span key={row.run}>{index > 0 && ' · '}<Link href={runPath(row)}>{runLabel(row)}</Link></span>)}
           {section.total > previews.length && ` and ${section.total - previews.length} more`}
         </p>}
         {section.total === 0 && lastAt && <p>

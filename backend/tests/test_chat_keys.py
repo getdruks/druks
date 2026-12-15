@@ -134,6 +134,9 @@ async def test_a_chat_key_changes_no_reminder_or_schedule_of_another_box(
                 headers=headers,
             ),
             await client.delete(f"/api/chat/reminders/{reminder.id}", headers=headers),
+            await client.patch(
+                f"/api/chat/reminders/{reminder.id}", json={"cron": "0 9 * * 1"}, headers=headers
+            ),
             await client.put(f"/api/schedules/{schedule.id}", json=change, headers=headers),
             await client.delete(f"/api/schedules/{schedule.id}", headers=headers),
         ]
@@ -144,7 +147,7 @@ async def test_a_chat_key_changes_no_reminder_or_schedule_of_another_box(
         )
         cancelled = await client.delete(f"/api/chat/reminders/{made.json()['id']}", headers=headers)
 
-    assert [response.status_code for response in refusals] == [404] * 4
+    assert [response.status_code for response in refusals] == [404] * 5
     assert (made.status_code, cancelled.status_code) == (201, 204)
     assert [each.id for each in await Reminder.list_for_account(druks_db, owner.id)] == [
         reminder.id

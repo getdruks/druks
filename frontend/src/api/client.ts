@@ -21,7 +21,9 @@ import type {
   AgentAsk,
   AgentRun,
   App,
-  WorkflowFiles,
+  WorkflowCheck,
+  WorkflowDetail,
+  WorkflowList,
   FeedResponse,
   FeedDestinations,
   EventFilters,
@@ -296,7 +298,12 @@ export const api = {
   dashboardSchedules: () => getJSON<DashboardSchedules>('/api/dashboard/schedules'),
   runSchedule: (kind: string) => postJSON<{ run: string }>(`/api/dashboard/schedules/${encodeURIComponent(kind)}/run`, undefined),
   listApps: () => getJSON<App[]>('/api/apps'),
-  readWorkflowFiles: () => getJSON<WorkflowFiles>('/api/workflows'),
+  listWorkflows: () => getJSON<WorkflowList>('/api/workflows'),
+  readWorkflow: (name: string) => getJSON<WorkflowDetail>(`/api/workflows/${encodeURIComponent(name)}`),
+  // The problems of the text of a workflow, each at its line, for an admin.
+  checkWorkflowFile: (text: string, file: string) =>
+    postJSON<WorkflowCheck>('/api/workflows/files/check', { text, file }),
+  deleteWorkflowFile: (file: string) => deleteRequest(`/api/workflows/files/${encodeURIComponent(file)}`),
   // The text of a workflow, and its save, for an admin. The server names the file of a
   // new workflow.
   readWorkflowFile: (file: string) =>
@@ -383,6 +390,14 @@ export const api = {
     getJSON<{ runs: (AgentRun | AgentAsk)[]; nextCursor: string | null }>(`/api/agents/${encodeURIComponent(agentId)}/runs${before ? `?before=${encodeURIComponent(before)}` : ''}`),
   setScheduleEnabled: (scheduleId: string, isEnabled: boolean) =>
     postJSON<{ isEnabled: boolean }>(`/api/schedules/${encodeURIComponent(scheduleId)}`, { isEnabled }, 'PATCH'),
+  // Only the owner of the schedule can change it.
+  changeSchedule: (scheduleId: string, change: { tool: string; arguments: Record<string, unknown>; cron: string }) =>
+    postJSON<unknown>(`/api/schedules/${encodeURIComponent(scheduleId)}`, change, 'PUT'),
+  // A reminder sends once at sendAt, or again and again on cron.
+  changeReminder: (reminderId: string, change: { sendAt: string } | { cron: string }) =>
+    postJSON<unknown>(`/api/chat/reminders/${encodeURIComponent(reminderId)}`, change, 'PATCH'),
+  deleteReminder: (reminderId: string) =>
+    deleteRequest(`/api/chat/reminders/${encodeURIComponent(reminderId)}`),
   agentSchedules: (agentId: string) =>
     getJSON<AgentSchedule[]>(`/api/agents/${encodeURIComponent(agentId)}/schedules`),
   stopSchedule: (scheduleId: string) =>

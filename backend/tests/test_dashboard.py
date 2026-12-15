@@ -7,10 +7,13 @@ import pytest
 from dbos import DBOS
 from druks.accounts.models import Account
 from druks.api import dashboard
+from druks.chat.enums import ConversationKind, MessageRole
+from druks.chat.models import Conversation, Reminder
 from druks.contrib.software_factory.workflows import Build
 from druks.durable.dbos_state import workflow_events, workflow_status
 from druks.durable.models import Artifact, Run
 from druks.events.models import Event
+from druks.schedules.models import Schedule
 from druks.teams.models import Team
 from druks.testing import configure_app_for_test, make_settings, seed_call, seed_run
 from druks.user_settings.models import SettingsOverride
@@ -377,6 +380,7 @@ async def test_newest_success_replaces_failure_and_non_requests_are_absent(clien
         "needsYou": {"total": 0, "rows": []},
         "running": {"total": 0, "rows": []},
         "failed": {"total": 0, "rows": []},
+        "questions": [],
         "lastFinishedAt": None,
         "lastFailedAt": None,
     }
@@ -548,3 +552,81 @@ async def test_preview_bounds_text_and_preserves_request_identity(client, druks_
     assert row["failure"] == "f" * 2048
     assert "private" not in str(row)
     assert "transcript" not in str(row)
+
+
+async def test_an_open_question_of_a_web_chat_waits_until_the_person_writes(client, druks_db):
+    account = await Account.get_or_create(druks_db, "op@example.com")
+    chats = []
+    for body in ("Price the renewal", "Plan the call", "Try the draft"):
+        chat = await Conversation.create(druks_db, account_id=account.id, body=body)
+        await chat.create_message(
+            druks_db,
+            "",
+            role=MessageRole.ASSISTANT,
+            question={"question": f"{body}?", "choices": [], "fields": []},
+        )
+        chats.append(chat)
+    answer = await chats[1].create_message(druks_db, "Tomorrow")
+    answer.created_at = datetime.now(UTC) + timedelta(minutes=1)
+    note = await chats[0].create_message(druks_db, "The task finished.", is_internal=True)
+    note.created_at = datetime.now(UTC) + timedelta(minutes=1)
+    chats[2].kind = ConversationKind.PREVIEW
+    await druks_db.flush()
+
+    [question] = overview(client)["questions"]
+
+    assert (question["conversation"], question["question"]) == (chats[0].id, "Price the renewal?")
+
+
+async def test_a_newer_finish_of_its_workflow_ends_the_failure_of_a_run_with_no_subject(
+    client, druks_db
+):
+    failed = await seed_run(druks_db, kind=Summarize.kind, state="failed")
+    failed.created_at = datetime.now(UTC) - timedelta(hours=1)
+    coworker = await Account.get_or_create(druks_db, "another@example.invalid")
+    await seed_run(druks_db, kind=Summarize.kind, state="finished", account_id=coworker.id)
+    before = overview(client)["failed"]["total"]
+
+    await seed_run(druks_db, kind=Summarize.kind, state="finished")
+
+    assert (before, overview(client)["failed"]["total"]) == (1, 0)
+
+
+async def test_the_schedules_hold_the_agent_schedules_and_the_reminders_of_the_caller(
+    client, druks_db, monkeypatch
+):
+    account = await Account.get_or_create(druks_db, "op@example.com")
+    other = await Account.get_or_create(druks_db, "another@example.invalid")
+    schedules = []
+    for owner in (account, other):
+        chat = await Conversation.create(druks_db, account_id=owner.id, body="Read the news")
+        schedules.append(
+            await Schedule.create(
+                druks_db,
+                account=owner,
+                conversation_id=chat.id,
+                tool="chat_run_task",
+                arguments={"task": "Read the news"},
+                cron="0 8 * * 1-5",
+                tool_names=["chat_run_task"],
+            )
+        )
+        Reminder.create(druks_db, chat, owner, body="Call Fabrikam", cron="30 8 * * *")
+    monkeypatch.setattr(
+        DBOS,
+        "list_schedules_async",
+        AsyncMock(return_value=[{"schedule_name": schedules[0].schedule_name, "status": "PAUSED"}]),
+    )
+    await druks_db.flush()
+
+    answer = client.get("/api/dashboard/schedules").json()
+
+    [schedule] = answer["schedules"]
+    assert (schedule["id"], schedule["cron"], schedule["isEnabled"], schedule["nextRunAt"]) == (
+        schedules[0].id,
+        "0 8 * * 1-5",
+        False,
+        None,
+    )
+    [reminder] = answer["reminders"]
+    assert (reminder["body"], reminder["cron"]) == ("Call Fabrikam", "30 8 * * *")

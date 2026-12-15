@@ -125,8 +125,8 @@ that policy on subjectless background runs.
 
 ## Current work on the Dashboard
 
-The Dashboard reads current runs across the installed apps with the same identity
-gate as the shared run API. It shows the runs attributed to the current account
+The Dashboard reads current runs across the installed apps and the Workflow files
+with the same identity gate as the shared run API. It shows the runs attributed to the current account
 or to the default account through `Run.account_id`. A run that starts without an
 operator, such as a scheduled run, takes the default account. That account can
 be a service account that nobody signs in as, so every operator sees its runs.
@@ -134,13 +134,14 @@ The Dashboard does not show the runs of other operators. A run that waits for an
 [approver](writing-an-app.md#wait-for-input) is the exception. It shows only to
 the approver, whoever started it. This choice does
 not change access permissions. Only the workflows of installed apps that the
-viewer can use count. See
+viewer can use, and the workflows of Workflow files, count. See
 [Process and access topology](#process-and-access-topology).
 
 For each workflow kind and subject, the newest run counts. As a result, a newer
 successful run removes an older failure. A run without a subject counts on its
-own until an operator cancels it. This includes a run whose DBOS record is
-missing. The account choice applies after this selection, so an older run does
+own. This includes a run whose DBOS record is missing. A newer run of the same
+workflow that finished for the same account removes the failure of such a run.
+The account choice applies after this selection, so an older run does
 not return when another account starts a newer run. The read groups current
 runs into three states. For each state, it returns an exact total and at most
 four preview runs.
@@ -162,6 +163,11 @@ applies to counts, previews, and recorded times. An optional app filter
 limits every fact to one installed app. An unknown app is an error, not a read
 of all apps.
 
+Above the runs, the Dashboard shows each question that an agent asked in a web
+chat of the viewer. A later message that the viewer writes in that chat answers
+the question. **Answer** opens the chat. With an app filter, the Dashboard shows
+no question.
+
 The Dashboard shows one state as its main content. If there are requests, it
 shows the requests. If there are no requests, it shows the failures. If there
 are no requests and no failures, it shows the running work. Each card is one
@@ -169,11 +175,12 @@ run. The other states appear in a compact status panel with their totals.
 
 The page has no full list and no decision controls. It refreshes every 30
 seconds and on window focus. A failed refresh keeps the last read visible and
-offers Retry. Declared schedules have their own page below Usage. See
+offers Retry. Schedules have their own page below Usage. See
 [schedule settings](configuration.md#personal-and-installation-settings) for
 cadence, pause state, defaults, and timezone rules.
 
-Review opens the owning app at the selected run. The link names the request
+Review opens the owning app at the selected run. A run with no page in its app,
+such as a run of a Workflow file, opens its run page. The link names the request
 round by its `parkedAt` timestamp. The owner reads the current gate. If the
 current round is different, the owner shows a stale-link message. An answer
 echoes the round that it read, so the server rejects a stale answer.

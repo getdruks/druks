@@ -6,19 +6,23 @@ from zoneinfo import ZoneInfo
 
 from croniter import CroniterBadDateError, croniter
 from fastapi import APIRouter, Depends, HTTPException, Response
-from sqlalchemy import case, func, select
+from sqlalchemy import and_, case, func, select, tuple_
 
 from druks.accounts.dependencies import current_account
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
 from druks.api.schemas import (
+    DashboardAgentSchedule,
     DashboardOverview,
+    DashboardQuestion,
+    DashboardReminder,
     DashboardRun,
     DashboardSchedule,
     DashboardSchedules,
     DashboardSection,
     ScheduledRun,
 )
+from druks.chat.models import Message, Reminder
 from druks.durable.dbos_state import latest_invocations
 from druks.durable.engine import trigger_schedule
 from druks.durable.enums import RunState
@@ -26,6 +30,7 @@ from druks.durable.exceptions import ScheduleUnavailable
 from druks.durable.models import Artifact, Run
 from druks.events.models import Event
 from druks.registry import get_workflow, workflow_registry
+from druks.schedules.models import Schedule
 from druks.settings import get_settings
 from druks.teams.dependencies import require_schedule_access
 
@@ -42,6 +47,9 @@ async def get_overview(
 ) -> DashboardOverview:
     response.headers["Cache-Control"] = "no-store"
     apps = {owner.name: owner for owner in await account.list_usable_apps()}
+    # A Workflow file belongs to no app, so only the Dashboard of every app shows its runs.
+    owners = {workflow.kind: "" for workflow in workflow_registry.all()}
+    questions = []
     # ast-grep-ignore: rule-2 -- An empty app name must fail, not select every app.
     if app is not None:
         if app not in apps:
@@ -49,7 +57,20 @@ async def get_overview(
                 status_code=404, detail=f"Druks has no app '{app}'. Select an installed app."
             )
         apps = {app: apps[app]}
-    owners = {
+        owners = {}
+    else:
+        questions = [
+            DashboardQuestion(
+                id=message.id,
+                conversation=conversation.id,
+                title=conversation.title or "",
+                agent=conversation.agent.name if conversation.agent else "",
+                question=message.question["question"],
+                asked_at=message.created_at,
+            )
+            for message, conversation in await Message.list_open_questions(session, account.id)
+        ]
+    owners |= {
         workflow.kind: owner.name for owner in apps.values() for workflow in owner.workflows.all()
     }
     current_runs = (
@@ -102,7 +123,22 @@ async def get_overview(
                     current_runs.c.run_id.in_(select(Run.id).where(Run.needs_answer_from(account))),
                 ),
                 else_=current_runs.c.run_id.in_(my_runs),
-            )
+            ),
+            # A run with no subject is the current run of its own, so a newer run of its
+            # workflow that finished for the same account ends its failure here.
+            ~and_(
+                current_runs.c.subject_id.is_(None),
+                current_runs.c.state.in_((RunState.FAILED, RunState.ORPHANED)),
+                select(Run.id)
+                .where(
+                    Run.kind == current_runs.c.kind,
+                    Run.account_id == current_runs.c.account_id,
+                    tuple_(Run.created_at, Run.id)
+                    > tuple_(current_runs.c.created_at, current_runs.c.run_id),
+                    Run.state == RunState.FINISHED,
+                )
+                .exists(),
+            ),
         )
         .subquery()
     )
@@ -134,7 +170,7 @@ async def get_overview(
         .label("last_finished_at"),
         func.max(Event.created_at).filter(Event.type == "workflow.failed").label("last_failed_at"),
     ).where(
-        Event.app.in_(list(apps)),
+        Event.app.in_(list(set(owners.values()))),
         Event.type.in_(("workflow.finished", "workflow.failed")),
         Event.payload["run"].as_string().in_(my_runs),
     )
@@ -152,7 +188,10 @@ async def get_overview(
         )
     times = (await session.execute(history)).one()
     return DashboardOverview(
-        **sections, last_finished_at=times.last_finished_at, last_failed_at=times.last_failed_at
+        **sections,
+        questions=questions,
+        last_finished_at=times.last_finished_at,
+        last_failed_at=times.last_failed_at,
     )
 
 
@@ -169,8 +208,14 @@ async def list_current_schedules(
         workflow for app in await account.list_usable_apps() for workflow in app.workflows.all()
     ]
     declared = [workflow for workflow in [*usable, *workflow_registry.all()] if workflow.every]
+    schedules = await Schedule.list_for_account(session, account.id)
+    states = await Schedule.list_enabled(schedules)
     history = await session.execute(
-        latest_invocations([workflow.kind for workflow in declared], limit=8)
+        latest_invocations(
+            [workflow.kind for workflow in declared]
+            + [schedule.schedule_name for schedule in schedules],
+            limit=8,
+        )
     )
     runs = {
         name: [ScheduledRun.model_validate(row) for row in group]
@@ -197,7 +242,24 @@ async def list_current_schedules(
                 runs=runs.get(workflow.kind, []),
             )
         )
-    return DashboardSchedules(rows=rows)
+    return DashboardSchedules(
+        rows=rows,
+        schedules=[
+            DashboardAgentSchedule.model_validate(schedule).model_copy(
+                update={
+                    # DBOS holds whether a schedule runs, and only one that runs has a next time.
+                    "next_run_at": schedule.next_run_at if states[schedule.schedule_name] else None,
+                    "is_enabled": states[schedule.schedule_name],
+                    "runs": runs.get(schedule.schedule_name, []),
+                }
+            )
+            for schedule in schedules
+        ],
+        reminders=[
+            DashboardReminder.model_validate(reminder)
+            for reminder in await Reminder.list_for_account(session, account.id)
+        ],
+    )
 
 
 @router.post(

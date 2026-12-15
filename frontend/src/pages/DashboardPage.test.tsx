@@ -27,7 +27,7 @@ const pending: DashboardRun = {
 }
 const empty: DashboardOverview = {
   needsYou: { total: 0, rows: [] }, running: { total: 0, rows: [] }, failed: { total: 0, rows: [] },
-  lastFinishedAt: null, lastFailedAt: null,
+  questions: [], lastFinishedAt: null, lastFailedAt: null,
 }
 const overview = vi.mocked(api.dashboardOverview)
 const href = (link: HTMLElement) => new URL(link.getAttribute('href')!, window.location.origin)
@@ -83,7 +83,9 @@ describe('Dashboard', () => {
     })
     mount()
     const status = await screen.findByRole('region', { name: 'Current status' })
-    expect(within(status).queryByRole('link')).toBeNull()
+    // Each preview of the status opens the page of its run.
+    const previews = (primary === 'Failed work' ? 0 : Math.min(failed, 2)) + (primary === 'Running work' ? 0 : Math.min(running, 2))
+    expect(within(status).queryAllByRole('link').map((link) => href(link).pathname)).toEqual(Array(previews).fill('/note/7'))
     expect(within(status).queryByRole('button')).toBeNull()
     expect(within(status).getAllByRole('listitem')).toHaveLength(2)
     const total = waiting || failed || running
@@ -158,7 +160,7 @@ describe('Dashboard', () => {
     expect(links[1]!.getAttribute('href')).toBe('http://example.com/review')
   })
 
-  it('keeps long context without an active action when a destination is missing or unsafe', async () => {
+  it('opens the run when no app page shows it, and keeps long context when a destination is unsafe', async () => {
     const subjectKey = 'A long subject '.repeat(16)
     const failure = 'The remote service did not accept the request. '.repeat(40)
     overview.mockResolvedValue({ ...empty, needsYou: { total: 3, rows: [
@@ -168,8 +170,8 @@ describe('Dashboard', () => {
     ] } })
     const client = mount(['notes', 'no_route'])
     await screen.findByText(subjectKey.trim())
-    expect(screen.queryByRole('link')).toBeNull()
-    expect(screen.getAllByText('Review destination unavailable')).toHaveLength(3)
+    expect(screen.getByRole('link', { name: 'Review' }).getAttribute('href')).toBe('/runs/run-one')
+    expect(screen.getAllByText('Review destination unavailable')).toHaveLength(2)
     overview.mockResolvedValue({ ...empty, failed: { total: 2, rows: [
       { ...pending, run: 'failed', subjectType: null, subjectId: null, state: 'failed', failure },
       { ...pending, run: 'orphaned', subjectType: null, subjectId: null, state: 'orphaned' },
@@ -178,7 +180,10 @@ describe('Dashboard', () => {
     await screen.findByText(failure.trim())
     expect(screen.getByText('The workflow record is missing.')).toBeTruthy()
     expect(screen.getAllByRole('article')).toHaveLength(2)
-    expect(screen.queryByRole('link')).toBeNull()
+    expect(screen.getAllByRole('link', { name: 'Open' }).map((link) => link.getAttribute('href'))).toEqual([
+      '/runs/failed',
+      '/runs/orphaned',
+    ])
   })
 
   it('uses a workflow label for subjectless running work and an exact owner link when available', async () => {
@@ -188,10 +193,27 @@ describe('Dashboard', () => {
     ] } })
     mount()
     expect(await screen.findByRole('heading', { name: 'summarize' })).toBeTruthy()
-    const url = href(screen.getByRole('link', { name: 'Open' }))
-    expect(url.searchParams.get('run')).toBe('running')
-    expect(url.searchParams.has('parkedAt')).toBe(false)
+    const links = screen.getAllByRole('link', { name: 'Open' }).map(href)
+    expect(links[0]!.pathname).toBe('/runs/subjectless')
+    expect(links[1]!.searchParams.get('run')).toBe('running')
+    expect(links[1]!.searchParams.has('parkedAt')).toBe(false)
     expect(screen.queryByText(/started|%|retries/i)).toBeNull()
+  })
+
+  it('puts the questions of the chats first, each with the way to its chat', async () => {
+    overview.mockResolvedValue({ ...empty, needsYou: { total: 1, rows: [pending] }, questions: [{
+      id: 'message-one', conversation: 'chat-one', title: 'Renewal prices', agent: 'Sales researcher',
+      question: 'Which price do I quote to Fabrikam?', askedAt: '2026-09-01T00:00:00Z',
+    }] })
+    mount()
+
+    const [question, review] = (await screen.findAllByRole('article')) as [HTMLElement, HTMLElement]
+    expect(within(question).getByRole('heading').textContent).toBe('Which price do I quote to Fabrikam?')
+    expect(within(question).getByText('In your chat “Renewal prices”')).toBeTruthy()
+    const answer = within(question).getByRole('link', { name: 'Answer' })
+    expect([answer.getAttribute('href'), answer.classList.contains('druks-button--primary')]).toEqual(['/chat/chat-one', true])
+    expect(within(review).getByRole('link', { name: 'Review' }).classList.contains('druks-button--primary')).toBe(false)
+    expect(screen.getByText('2 things are waiting on you.')).toBeTruthy()
   })
 
   it('filters on the server and keeps the URL selection through refresh and Back', async () => {

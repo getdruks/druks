@@ -38,8 +38,19 @@ export interface DashboardSection {
   rows: DashboardRun[]
 }
 
+/** A question that an agent asked in one of the person's web chats. ``agent`` is empty for the Bot. */
+export interface DashboardQuestion {
+  id: string
+  conversation: string
+  title: string
+  agent: string
+  question: string
+  askedAt: string
+}
+
 export interface DashboardOverview {
   needsYou: DashboardSection
+  questions: DashboardQuestion[]
   running: DashboardSection
   failed: DashboardSection
   lastFinishedAt: string | null
@@ -83,8 +94,35 @@ export interface DashboardSchedule {
   runs: ScheduledRun[]
 }
 
+/** A schedule of the person with an agent. ``agent`` is empty for the Bot. */
+export interface DashboardAgentSchedule {
+  id: string
+  conversationId: string
+  agent: string
+  tool: string
+  arguments: Record<string, unknown>
+  cron: string
+  timezone: string
+  nextRunAt: string | null
+  isEnabled: boolean
+  runs: ScheduledRun[]
+}
+
+/** A reminder of the person. Its cron is empty when it sends once. */
+export interface DashboardReminder {
+  id: string
+  conversationId: string
+  agent: string
+  body: string
+  cron: string
+  timezone: string
+  nextSendAt: string
+}
+
 export interface DashboardSchedules {
   rows: DashboardSchedule[]
+  schedules: DashboardAgentSchedule[]
+  reminders: DashboardReminder[]
 }
 
 // The header that the platform shows above a subject. ``id`` keys its status, its
@@ -622,9 +660,69 @@ export interface PageSnapshot {
 
 // The Workflows page, and the operations that its forms call. A Workflow file belongs to
 // no app, so no app lists them.
-export interface WorkflowFiles {
-  page: PageSnapshot
+/** A Workflow file as the check read it, with the keys of the file. A key at its default is absent. */
+export interface WorkflowManifest {
+  name: string
+  description?: string
+  label?: string
+  agent?: string
+  runs?: {
+    onDemand?: boolean
+    onSchedule?: string
+    onEvent?: Record<string, Record<string, unknown>>
+    onWorkflowFinished?: string[]
+  }
+  inputs?: { name: string, label?: string, type?: string, optional?: boolean }[]
+  instructions?: { name: string, prompt?: string }[]
+  steps: { name: string, run?: string, instruction?: string, ask?: string[], uses?: string }[]
+}
+
+export interface WorkflowRun {
+  id: string
+  state: RunState
+  createdAt: string
+  updatedAt: string
+  failure: string | null
+  requestLabel: string | null
+  username: string
+  conversationId: string | null
+}
+
+/** ``state`` compares the file with the workflow that Druks runs: loaded, new, changed,
+ * removed or invalid. ``question`` is the run that waits for the person's answer. */
+export interface WorkflowRow {
+  file: string | null
+  state: 'loaded' | 'new' | 'changed' | 'removed' | 'invalid'
+  manifest: WorkflowManifest
+  schedule: string | null
+  isPaused: boolean
+  agent: string
+  runs: WorkflowRun[]
+  question: string | null
+}
+
+export interface WorkflowList {
+  workflows: WorkflowRow[]
+  invalid: string[]
+}
+
+export interface WorkflowDetail extends WorkflowRow {
+  start: PageSnapshot | null
   operations: Operation[]
+  signIns: Record<string, string>
+  changedAt: string | null
+  nextRuns: string[]
+  // The value of the first input of each run that has one.
+  inputs: Record<string, unknown>
+  costs: Record<string, number>
+  weekRuns: number
+  weekCost: number
+  weekPeople: number
+}
+
+export interface WorkflowCheck {
+  problems: { line: number | null, message: string }[]
+  manifest: WorkflowManifest | null
 }
 
 // The open gate of a parked run. ``parkedAt`` names the exact question. The answer

@@ -3540,19 +3540,18 @@ async def test_the_workflows_page_lists_each_workflow_file_that_runs_on_demand(
     await Account.get_or_create(druks_db, "admin@example.com")
 
     async with call_as(await Account.get_or_create(druks_db, "ana@example.com")) as client:
-        files = (await client.get("/api/workflows")).json()
+        listed = (await client.get("/api/workflows")).json()
+        detail = (await client.get("/api/workflows/osv-scan-deps")).json()
         posted = await client.post("/api/workflows/osv-scan-deps/start")
 
-    page = files["page"]
-    [card] = page["blocks"]
-    assert (page["title"], card["title"], card["description"]) == (
-        "Workflows",
-        "Osv scan deps",
+    [row] = listed["workflows"]
+    assert (row["manifest"]["name"], row["manifest"]["description"]) == (
+        "osv-scan-deps",
         "Scans the dependencies of a repository.",
     )
-    _, form = read_card(card)
+    [form] = detail["start"]["blocks"]
     assert (form["action"]["label"], form["fields"][0]["value"]) == ("Start osv scan deps", 2)
-    [operation] = files["operations"]
+    [operation] = detail["operations"]
     assert operation == {
         "id": "start_osv_scan_deps",
         "method": "POST",
@@ -3562,13 +3561,13 @@ async def test_the_workflows_page_lists_each_workflow_file_that_runs_on_demand(
     assert started == [{"depth": 2}]
 
 
-async def test_the_workflows_page_with_no_workflow_file_says_so(manifests, druks_db):
+async def test_the_workflows_list_with_no_workflow_file_is_empty(manifests, druks_db):
     loader.load_installed_apps()
 
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get("/api/workflows")).json()["page"]
+        listed = (await client.get("/api/workflows")).json()
 
-    assert page["blocks"][0]["block"] == "empty_state"
+    assert listed == {"workflows": [], "invalid": []}
 
 
 async def test_the_newest_run_of_a_workflow_is_the_newest_that_the_caller_may_see(
@@ -3578,8 +3577,12 @@ async def test_the_newest_run_of_a_workflow_is_the_newest_that_the_caller_may_se
     shared = await seed_run(druks_db, kind="mail_latest.sort_mail", subject=row, account_id=bo.id)
     owned = await seed_run(druks_db, kind="mail_latest.sort_mail", subject=row, account_id=ana.id)
 
-    for_ana = await Run.get_latest_for_workflows(druks_db, ["mail_latest.sort_mail"], ana.id)
-    for_bo = await Run.get_latest_for_workflows(druks_db, ["mail_latest.sort_mail"], bo.id)
+    for_ana = await Run.list_latest_for_workflows(
+        druks_db, ["mail_latest.sort_mail"], ana.id, limit=1
+    )
+    for_bo = await Run.list_latest_for_workflows(
+        druks_db, ["mail_latest.sort_mail"], bo.id, limit=1
+    )
 
-    assert for_ana["mail_latest.sort_mail"].id == owned.id
-    assert for_bo["mail_latest.sort_mail"].id == shared.id
+    assert [run.id for run in for_ana["mail_latest.sort_mail"]] == [owned.id]
+    assert [run.id for run in for_bo["mail_latest.sort_mail"]] == [shared.id]
