@@ -1367,11 +1367,13 @@ it. A tag that names no agent reaches the thread's agent:
 `@Druks make it shorter`. A tag that names another agent moves the thread to that
 agent. From then on, a tag with no name reaches the new agent, from anyone. A
 thread has no time limit. In a thread where nobody named an agent, a tag with no
-name reaches the channel's agent, or else the Bot. Sometimes you cannot talk to
-the agent that you named, or to the agent that owns the thread. Then the bot says why
-in the thread and drops the message. Name an agent that you can talk to. The bot
-drops an untagged reply of yours for such an agent and says nothing. The same
-tag works in a direct message, where a name without the tag reaches the Bot.
+name reaches the agent whose message starts the thread, such as a schedule's report
+at the top of the channel. Else it reaches the channel's agent, or else the Bot.
+Sometimes you cannot talk to the agent that you named, or to the agent that owns the
+thread. Then the bot says why in the thread and drops the message. Name an agent
+that you can talk to. The bot drops an untagged reply of yours for such an agent
+and says nothing. The same tag works in a direct message, where a name without the
+tag reaches the Bot.
 
 Tell the agent to answer your replies without a tag. Your untagged replies in
 that thread then reach the thread's agent, as a tag that names no agent does.
@@ -1395,8 +1397,9 @@ that names the channel. Druks then makes an internal conversation at the top of
 that channel, for you and that agent. All your schedules with that agent in the
 channel share it. Each message there is a new message in the channel, and
 everyone in the channel reads it. Chat lists the conversation as **Schedule
-reports in #eng**. You read it there and cannot write in it. A reply under one of
-its messages in Slack is a thread as any other: tag the bot there.
+reports in #eng**. You read it there and cannot write in it. The first Slack
+message of each report starts a thread that the agent owns, as described above: a
+tag there reaches that agent. A report that asks a question starts no such thread.
 
 An agent's messages in Slack show the agent's name: its replies, its questions, and
 the approvals and statuses of the runs that it starts. To give an agent a picture,
