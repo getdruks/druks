@@ -85,6 +85,7 @@ Services**. A service is in an installation when an enabled app uses it or
 | [Webflow](/services/webflow) | `webflow` | A site token | `api.webflow.com` |
 | [WhatsApp](/configuration#whatsapp) | `waha` | An API key | |
 | [WhatsApp Cloud API](/services/meta) | `whatsapp_cloud` | An access token | `graph.facebook.com` |
+| [WooCommerce](/services/woocommerce) | `woocommerce` | A REST API key | `<store domain>` |
 | [WordPress](/services/wordpress) | `wordpress` | An application password | `<domain>` |
 | [Xero](/services/xero) | `xero` | People sign in | `api.xero.com` |
 | [Zendesk](/services/zendesk) | `zendesk` | An OAuth client | `<subdomain>.zendesk.com` |
