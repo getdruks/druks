@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 from urllib.parse import urlencode
 
+import httpx2
 from dbos import DBOS
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Request
 from fastapi.exceptions import RequestValidationError
@@ -35,6 +36,7 @@ from druks.registry import app_registry, service_registry
 from druks.sandbox.constants import SANDBOX_HOST_LEASE_SECONDS
 from druks.sandbox.exceptions import SandboxUploadError
 from druks.services.exceptions import OauthPageError
+from druks.services.microsoft import MicrosoftError
 from druks.settings import get_settings
 
 from .blocks import parse_blocks
@@ -322,7 +324,13 @@ async def read_thread(session: SessionDep) -> list[dict]:
         return await conversation.channel.read_thread(session, conversation)
     except ChannelHasNoThreadsError as error:
         raise HTTPException(409, str(error)) from error
-    except (SlackApiError, RequestFailed, WahaError) as error:
+    except (
+        SlackApiError,
+        RequestFailed,
+        WahaError,
+        MicrosoftError,
+        httpx2.HTTPStatusError,
+    ) as error:
         raise HTTPException(502, str(error)) from error
 
 

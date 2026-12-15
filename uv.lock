@@ -889,6 +889,7 @@ dependencies = [
     { name = "jinja2" },
     { name = "joserfc" },
     { name = "jsonpointer" },
+    { name = "microsoft-teams-api" },
     { name = "opentelemetry-exporter-otlp-proto-http" },
     { name = "opentelemetry-instrumentation-fastapi" },
     { name = "opentelemetry-instrumentation-httpx" },
@@ -948,6 +949,7 @@ requires-dist = [
     { name = "jinja2", specifier = ">=3.1" },
     { name = "joserfc", specifier = ">=1.7.4" },
     { name = "jsonpointer", specifier = ">=3.12" },
+    { name = "microsoft-teams-api", specifier = ">=2.3.0" },
     { name = "opentelemetry-exporter-otlp-proto-http", specifier = ">=1.45.2" },
     { name = "opentelemetry-instrumentation-fastapi", specifier = ">=0.66b2" },
     { name = "opentelemetry-instrumentation-httpx", specifier = ">=0.66b2" },
@@ -1699,6 +1701,44 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/d6/54/cfe61301667036ec958cb99bd3efefba235e65cdeb9c84d24a8293ba1d90/mdurl-0.1.2.tar.gz", hash = "sha256:bb413d29f5eea38f31dd4754dd7377d4465116fb207585f97bf925588687c1ba", size = 8729, upload-time = "2022-08-14T12:40:10.846Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/b3/38/89ba8ad64ae25be8de66a6d463314cf1eb366222074cfda9ee839c56a4b4/mdurl-0.1.2-py3-none-any.whl", hash = "sha256:84008a41e51615a49fc9966191ff91509e3c40b939176e643fd50a5c2196b8f8", size = 9979, upload-time = "2022-08-14T12:40:09.779Z" },
+]
+
+[[package]]
+name = "microsoft-teams-api"
+version = "2.3.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "httpx2" },
+    { name = "microsoft-teams-cards" },
+    { name = "microsoft-teams-common" },
+    { name = "opentelemetry-api" },
+    { name = "pydantic" },
+    { name = "pyjwt", extra = ["crypto"] },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/ce/10/ddf187ee63ae3278083f56c4443f8cf7b838e6232bd4ba189929e5fca0df/microsoft_teams_api-2.3.0.tar.gz", hash = "sha256:53723159e676bfb6449808f12d7b8b0613b75e2283413a1aead6740e02cc3c77", size = 68821, upload-time = "2026-12-11T20:53:25.088Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/99/79/c8903c84bf3fcc22dcb436c93555afae6020a15a4b09c8ad6f2a25763cf6/microsoft_teams_api-2.3.0-py3-none-any.whl", hash = "sha256:9c265df6745ca11afd4245f00356a983336e23874d90593127eeb04271826aa9", size = 183123, upload-time = "2026-12-11T20:53:33.916Z" },
+]
+
+[[package]]
+name = "microsoft-teams-cards"
+version = "2.3.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/e8/84/7512357748537244515bff43d30283e960bfcf630e9be26f218f127c63ea/microsoft_teams_cards-2.3.0.tar.gz", hash = "sha256:af6273f00568b59a6eef4046b2446ac46865825abbdac89d26158786c018353f", size = 27851, upload-time = "2026-12-11T20:53:29.283Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/96/2e/bdd4a754d55827e359d0183d6f1581b8a92460e548ae4e9750c41436761c/microsoft_teams_cards-2.3.0-py3-none-any.whl", hash = "sha256:efa391f4401755989a33ff42951048291ef82a7ac460c28acf84c0adea48ead1", size = 29520, upload-time = "2026-12-11T20:53:38.337Z" },
+]
+
+[[package]]
+name = "microsoft-teams-common"
+version = "2.3.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "httpx2" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/33/92/cdadc2c35ca0e313238898e612b6b2d0c1d5f7120d327de3c1f35d5d7807/microsoft_teams_common-2.3.0.tar.gz", hash = "sha256:d1ed7e23662d644e9897c693b9ba1c2a50151e2e584132e3b67f073927282f4c", size = 12577, upload-time = "2026-12-11T20:53:30.436Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/6d/1b/6a6fc16548713456ff120010cf08e3c00d67dcd66046b01e3bfd47ace8fd/microsoft_teams_common-2.3.0-py3-none-any.whl", hash = "sha256:24b5e9f26f6337f2b23e2f68549484b21a10a6431ca241d964de04ab5161da98", size = 18509, upload-time = "2026-12-11T20:53:39.603Z" },
 ]
 
 [[package]]

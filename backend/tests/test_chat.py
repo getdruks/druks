@@ -2182,6 +2182,14 @@ async def test_only_the_operator_reaches_the_connected_mcp_servers_and_holds_the
             "profile": {"login": "octocat"},
         },
         {
+            "name": "microsoft_teams",
+            "title": "Microsoft Teams",
+            "host": "graph.microsoft.com",
+            "credential": Credential.SERVICE_CONNECTION,
+            "connected": False,
+            "profile": {},
+        },
+        {
             "name": "slack",
             "title": "Slack",
             "host": "slack.com",

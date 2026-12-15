@@ -1429,6 +1429,83 @@ channel. Then it fetches the file into the agent's workspace. Every agent in a
 thread posts as the one bot. Druks tells an agent's own replies by the Slack
 ids it recorded. In a direct message the tool answers that there is no thread.
 
+## Microsoft Teams
+
+Microsoft Teams is a source for Chat. You write to the Druks bot in a personal
+chat, or tag it in a thread of a team channel. The Bot answers there, under your
+account and with your whole toolkit.
+One bot serves the installation, in one Microsoft tenant. An admin sets it up
+first: see
+[Set up the Microsoft Teams bot](services/microsoft.md#set-up-the-microsoft-teams-bot).
+**Chat → Channels** shows a Microsoft Teams pane with your Microsoft account
+while the Microsoft Teams card is connected.
+
+### Link your Microsoft account
+
+Druks knows you by your Microsoft account. Select **Connect Microsoft Teams**
+on the Microsoft Teams pane. Microsoft asks you to sign in. Druks saves the
+sign-in under your account, with your Microsoft user ID in the tenant. Other
+apps can use that sign-in. **Disconnect** revokes it. A sign-in on another
+Microsoft card, such as Outlook Mail, does not link you.
+
+When you write to the bot before you connect, the bot answers with a link in
+your personal chat with it. Open the link, sign in to Druks, and connect
+Microsoft Teams. Druks then answers the message you wrote. When you tag the bot
+in a team channel, it also says in the thread that your account is not
+connected. The link works for 10 minutes. A forwarded
+link is harmless. Microsoft's sign-in links whoever opens it. The held message
+waits for the person who wrote it.
+
+The first time the bot sends you that link, it sends a welcome before it. The
+welcome says what the bot can do in this installation, what it reads, what you
+connect first, and what it keeps. If you do not connect, you get the welcome
+again after 30 days.
+
+If you signed in to the Microsoft Teams card before your installation had the
+bot, the sign-in does not hold your Microsoft user ID. The bot sends you the
+link once, and the new sign-in holds it.
+
+### Personal chat
+
+You have one conversation with the Bot in your personal chat. The bot reacts
+to your message with 👀 when the agent has it. The agent writes Markdown, and
+Teams shows its tables and its code blocks. Druks posts each reply in the
+chat, in pieces of at most 20,000 characters. Druks drops a repeated message
+by its Teams ID. Druks ignores a message with no text and no file, an edit, a
+delete, a reaction, and a message from another tenant.
+
+You can send files to the bot, with or without text. The agent gets each file
+of the message. Files have an end date: see
+[Set up the Microsoft Teams bot](services/microsoft.md#set-up-the-microsoft-teams-bot).
+When Teams does not give Druks a file, the bot says so, saves nothing of the
+message, and you send the message again.
+
+### Team channels
+
+A team owner adds the bot to a team. The owner accepts its read permission, and
+the bot posts its welcome in the team's General channel. Tag the bot in a
+message of a channel. The Bot answers in that message's thread. A tag inside a
+thread answers in that thread.
+
+The rules are those of [Rooms](#rooms) in Slack: each person who tags the bot
+gets their own conversation for the thread, a name right after the tag picks an
+agent, the thread then belongs to that agent, and you can ask the agent to
+answer your replies in the thread without a tag. One rule differs: no agent
+belongs to a Teams channel, so a tag in a thread with no agent reaches the Bot.
+
+Before it answers, the agent reads the first message of the thread and its
+newest 200 replies from Microsoft Graph.
+
+### Not in Microsoft Teams yet
+
+The bot does not answer in a group chat. It reads no file of a team channel,
+and no picture that you paste in a message. It shows no buttons and sends no
+notifications. A [block](#blocks) or a [question](#questions) of the agent
+reaches you as text, and you answer a question in a message.
+
+If the bot does not answer, see
+[When the bot does not answer in Teams](services/microsoft.md#when-the-bot-does-not-answer-in-teams).
+
 ## GitHub
 
 GitHub is a source for Chat. You tag the operator App in an issue or pull request

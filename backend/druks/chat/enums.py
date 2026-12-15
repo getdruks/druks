@@ -15,6 +15,7 @@ class ConversationSource(StrEnum):
     WEB = "web"
     WHATSAPP = "whatsapp"
     SLACK = "slack"
+    MSTEAMS = "msteams"
     GITHUB = "github"
     CALL = "call"
     MCP = "mcp"

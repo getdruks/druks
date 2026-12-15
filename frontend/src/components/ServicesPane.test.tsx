@@ -432,6 +432,16 @@ describe('ServicesPane', () => {
     expect(screen.queryByText('Create Slack App')).toBeNull()
   })
 
+  it('offers the Teams app package on a connected Microsoft Teams card', async () => {
+    stubFetch([[{ ...pasteOnly, slug: 'microsoft_teams', title: 'Microsoft Teams', connected: true }]])
+    renderPane()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Configure Microsoft Teams' }))
+    expect(screen.getByText('Download Teams app').getAttribute('href')).toBe(
+      '/api/core/services/microsoft_teams/package',
+    )
+  })
+
   it('offers Install on a self-hosted Slack card with a client but no grant', async () => {
     const installUrl = '/api/oauth/slack/install'
     stubFetch([[{ ...pasteOnly, slug: 'slack', title: 'Slack', installUrl }]])

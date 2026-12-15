@@ -40,6 +40,8 @@ serves two cards into each token of both, so a token of Excel could send mail.
      `Channel.ReadBasic.All`, and `ChannelMessage.Send`. Add
      `ChannelMessage.Read.All` only when an app reads messages. It always needs
      admin consent, also in a tenant that lets people consent to apps.
+     The Druks bot in Teams uses this app registration too. See
+     [Set up the Microsoft Teams bot](#set-up-the-microsoft-teams-bot).
    - SharePoint: `User.Read`, `offline_access`, and `Sites.Read.All`. Add
      `Sites.ReadWrite.All` only when an app makes or changes list items.
      Neither needs admin consent in a tenant that lets people consent to apps.
@@ -53,6 +55,9 @@ serves two cards into each token of both, so a token of Excel could send mail.
    permission that no app asks for. Each token then holds each of them.
 5. Paste the **Directory (tenant) ID**, the **Application (client) ID**, and the
    secret on the card in **Settings → Connections → Services**.
+   The card asks Entra for an app token with the three values. When Entra
+   refuses them, the card says so and stores nothing. An expired secret is
+   refused too.
 
 The card takes the ID of one tenant. It refuses `common`, `organizations`,
 `consumers`, and a domain name, because one installation serves one
@@ -64,6 +69,46 @@ So a new sign-in of the same user updates that sign-in, also after a revoke.
 Entra gives a new refresh token at each refresh, and Druks keeps it. When Entra
 refuses a refresh with `invalid_grant` or `interaction_required`, Druks revokes
 the sign-in. The person then signs in again in Settings.
+
+## Set up the Microsoft Teams bot
+
+The Druks bot in Microsoft Teams is the app registration of the
+`microsoft_teams` card. The bot does not change what a sign-in permits: a
+person's sign-in still asks only the delegated permissions of the card.
+
+1. Connect the Microsoft Teams card. See
+   [Connect a Microsoft Entra app registration](#connect-a-microsoft-entra-app-registration).
+2. In the Azure portal, create an **Azure Bot**. For **Type of App**, choose
+   **Single Tenant**. For **Creation type**, choose **Use existing app
+   registration**, and enter the client ID and the tenant ID of the card.
+   Druks does not support a multi-tenant bot.
+3. Under **Settings → Configuration**, set the **Messaging endpoint** to
+   `https://<webhook-host>/_external/msteams/messages/`.
+4. Under **Channels**, open **Microsoft Teams**, and click **Apply**.
+5. On the connected card in **Settings → Connections → Services**, click
+   **Download Teams app**. Only an admin sees the button. The zip holds the
+   manifest of the bot and its two icons.
+6. Upload the zip in the Teams admin center, under **Teams apps → Manage
+   apps**. Or upload it in Teams, under **Apps → Manage your apps → Upload an
+   app**.
+
+The app asks for the permission `ChannelMessage.Read.Group`. It lets the bot
+read the messages of the channels of a team. A team owner accepts it when the
+owner adds the bot to the team. An admin policy of the tenant can block it. A
+private channel and a shared channel need the bot added to that channel too.
+
+The app lets a person send files to the bot in a personal chat. From 1 March
+2027, Microsoft refuses the download of a file to a bot that signs in with a
+client secret. Druks does not support a certificate yet, so the bot gets no
+files from that day. See
+[Send and receive files](https://learn.microsoft.com/en-us/microsoftteams/platform/bots/how-to/bots-filesv4).
+
+A person who never installed the app cannot get a message from the bot. To
+install it for each person, a Teams admin adds it to a setup policy, under
+**Teams apps → Setup policies**.
+
+People then write to the bot in a personal chat: see
+[Microsoft Teams](/chat#microsoft-teams) in the Chat guide.
 
 ## What each sign-in permits
 
@@ -117,6 +162,46 @@ that an app uses. Neither reaches a file that another person shares with the
 person, or a file of a SharePoint site. Those need `Files.Read.All` or
 `Files.ReadWrite.All`. OneDrive asks for neither, because each of its calls
 stays in the OneDrive of the person.
+
+## When the bot does not answer in Teams
+
+- **The message does not reach Druks.** The messaging endpoint of the Azure Bot
+  must be `https://<webhook-host>/_external/msteams/messages/`, and Teams must
+  reach that address from the internet.
+- **Druks refuses the message.** Druks answers 401 when Microsoft did not sign
+  the request for the app registration of the card:
+
+  > Microsoft did not sign this request for the app registration of the
+  > Microsoft Teams card. Make sure that the Azure Bot uses the client ID of
+  > the card.
+
+  The Azure Bot shows the refused requests in the health status of its
+  Microsoft Teams channel. Create the Azure Bot on the app registration of the
+  card, as step 2 of
+  [Set up the Microsoft Teams bot](#set-up-the-microsoft-teams-bot) says.
+- **The client secret expired.** Druks cannot post, and its log says:
+
+  > Microsoft Entra gave the bot no token: invalid_client. Add a new client
+  > secret to the app registration, and paste it on the Microsoft Teams card.
+
+- **The bot sent a link and no answer.** Your Microsoft account is not
+  connected to Druks: see
+  [Link your account](/chat#link-your-microsoft-account).
+- **The message does not tag the bot.** The bot answers a message with text or
+  a file in a personal chat, and a message in a team channel that tags it.
+- **The bot could not download a file.** The bot says:
+
+  > I could not download *name* from Teams. Send it again. If it fails again,
+  > ask your Druks admin.
+
+  The address of a file works for a short time. Send the file again. When the
+  log of Druks says that Teams answered the download with HTTP 401, see the
+  end date of files in
+  [Set up the Microsoft Teams bot](#set-up-the-microsoft-teams-bot).
+- **The agent cannot read the thread.** Graph refuses to read the channel when
+  the team owner did not accept the read permission of the bot, or when a
+  private or a shared channel does not have the bot. Add the bot to the team
+  again and accept the permission, or add it to that channel.
 
 ## When Graph refuses a request
 

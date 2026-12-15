@@ -204,8 +204,8 @@ A change to this secret requires a new MCP sign-in. See
 ## Services of Druks
 
 [Services](services.md) lists each service that Druks ships. A service is in
-an installation when an enabled app uses it. GitHub, Slack, and Twilio are in
-every installation. Linear and Jira come with `software_factory`.
+an installation when an enabled app uses it. GitHub, Slack, Microsoft Teams, and
+Twilio are in every installation. Linear and Jira come with `software_factory`.
 
 To add a service that no enabled app uses, turn it on:
 
