@@ -1,14 +1,14 @@
 import RFB from '@novnc/novnc'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AppWindow, ChevronLeft, Maximize, Pause, Play } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type Ref } from 'react'
 import { Link, useLocation } from 'wouter'
 
 import { api } from '../api/client'
-import type { BrowserRecordingDetail } from '../api/types'
+import type { BrowserEntry, BrowserRecordingDetail } from '../api/types'
 import { chatApi } from '../chat/api'
 import { getUnansweredMessage } from '../chat/state'
-import { BrowserPicture } from '../components/BrowserPicture'
+import { BrowserScreenshot } from '../components/BrowserScreenshot'
 import { Button } from '../components/Control'
 import { Page } from '../components/Page'
 import { clockTime } from '../lib/format'
@@ -72,7 +72,7 @@ export function RecordingPage({ id }: { id: string }) {
             )}
             {recording.canDelete && !recording.isOpen && (
               <Button variant="quiet" size="compact" disabled={remove.isPending} onClick={() => {
-                if (window.confirm('Delete this recording and all its pictures?')) remove.mutate()
+                if (window.confirm('Delete this recording?')) remove.mutate()
               }}>Delete</Button>
             )}
           </div>
@@ -110,6 +110,29 @@ function LiveScreen({ id }: { id: string }) {
   )
 }
 
+/** The seconds that the ring of a click shows. */
+const CLICK_SECONDS = 0.7
+
+function ScreenRecording({ entry, time, ref, hidden }: {
+  entry: BrowserEntry
+  time: number
+  ref?: Ref<HTMLVideoElement>
+  hidden?: boolean
+}) {
+  const { click, screenshot, step } = entry
+  const seconds = time - entry.elapsed
+  return (
+    <div className="br-video" hidden={hidden}>
+      <video ref={ref} src={entry.screenRecording!.url} poster={screenshot?.url} aria-label={step ?? 'The page between two steps'} muted playsInline preload="auto" />
+      {click && seconds >= click.elapsed && seconds < click.elapsed + CLICK_SECONDS && (
+        <svg viewBox={`0 0 ${click.pageWidth} ${click.pageHeight}`} aria-hidden="true">
+          <circle className="br-click" cx={click.x} cy={click.y} r={34} />
+        </svg>
+      )}
+    </div>
+  )
+}
+
 function Player({ recording }: { recording: BrowserRecordingDetail }) {
   const { entries, duration, isOpen } = recording
   const [position, setPosition] = useState(0)
@@ -117,11 +140,14 @@ function Player({ recording }: { recording: BrowserRecordingDetail }) {
   const [playing, setPlaying] = useState(() => !isOpen && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
   const screen = useRef<HTMLDivElement>(null)
   const current = useRef<HTMLLIElement>(null)
+  const video = useRef<HTMLVideoElement>(null)
   const time = isOpen ? duration : position
   const steps = entries.filter(entry => entry.step)
   const step = steps.findLast(entry => entry.elapsed <= time) ?? steps[0]
-  const picture = entries.findLast(entry => entry.picture && entry.elapsed <= time)?.picture
-  const next = entries.find(entry => entry.picture && entry.elapsed > time)?.picture
+  const shots = entries.filter(entry => entry.screenRecording || entry.screenshot)
+  const shot = shots.findLast(entry => entry.elapsed <= time)
+  const next = shots.find(entry => entry.elapsed > time)
+  const nextScreenshot = next && !next.screenRecording ? next.screenshot : null
   const isPlaying = playing && position < duration
 
   function toggle() {
@@ -141,14 +167,33 @@ function Player({ recording }: { recording: BrowserRecordingDetail }) {
       const now = performance.now()
       const delta = (now - previous) * speed / 1000
       previous = now
-      setPosition(value => Math.min(duration, value + delta))
+      const player = video.current
+      // A video that runs sets the time, so a slow download does not cut it.
+      const at = player && !player.ended && !player.error ? shot!.elapsed + player.currentTime : null
+      setPosition(value => Math.min(duration, at === null ? value + delta : Math.max(value, at)))
     }, 50)
     return () => clearInterval(timer)
-  }, [isPlaying, duration, speed])
+  }, [isPlaying, duration, speed, shot])
 
   useEffect(() => {
-    if (next && !isOpen) new Image().src = next.url
-  }, [next, isOpen])
+    const player = video.current
+    if (!player) return
+    player.playbackRate = speed
+    if (isPlaying && !player.ended) {
+      player.play().catch((error: Error) => {
+        // Some phones start a video only after a tap.
+        if (error.name === 'NotAllowedError') setPlaying(false)
+      })
+    } else if (!player.paused) player.pause()
+  }, [shot, isPlaying, speed])
+
+  useEffect(() => {
+    if (video.current && !isPlaying) video.current.currentTime = position - shot!.elapsed
+  }, [shot, isPlaying, position])
+
+  useEffect(() => {
+    if (nextScreenshot && !isOpen) new Image().src = nextScreenshot.url
+  }, [nextScreenshot, isOpen])
 
   useEffect(() => {
     const item = current.current
@@ -187,8 +232,12 @@ function Player({ recording }: { recording: BrowserRecordingDetail }) {
       <div className="br-screen" ref={screen}>
         <div className="br-address"><AppWindow size={15} aria-hidden="true" /><span>{step?.address || recording.site}</span></div>
         {recording.hasScreen ? <LiveScreen id={recording.id} />
-          : picture ? <BrowserPicture src={picture.url} alt={step?.step ?? recording.site} />
-          : <p className="br-missing">No picture for this step.</p>}
+          : shot?.screenRecording && !isOpen ? null
+          : shot?.screenshot ? <BrowserScreenshot src={shot.screenshot.url} alt={step?.step ?? recording.site} />
+          : <p className="br-missing">No screenshot for this step.</p>}
+        {!isOpen && [shot, next].map(entry => entry?.screenRecording && (
+          <ScreenRecording key={entry.screenRecording.id} entry={entry} time={time} ref={entry === shot ? video : undefined} hidden={entry === next} />
+        ))}
         <div className="br-controls">
           {isOpen ? <>
             <span className="br-now">Live</span>

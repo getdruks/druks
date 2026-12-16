@@ -29,7 +29,7 @@ afterEach(() => {
 })
 
 describe('RunTranscript', () => {
-  it('shows the picture from the OpenCode session beside the final result', async () => {
+  it('shows the screenshot from the OpenCode session beside the final result', async () => {
     const screenshot = '/api/files/019b2011-c378-7211-afcc-9401b3ca3220'
     const tool = {
       type: 'tool', tool: 'browser_browser_evaluate',

@@ -25,8 +25,8 @@ apt-get update
 # nftables: Drukbox loads the rules that keep the browser to public addresses
 # with nft in the container.
 apt-get install -y --no-install-recommends \
-    fonts-liberation fonts-noto-cjk fonts-noto-color-emoji \
-    google-chrome-stable nftables nodejs tzdata x11vnc xvfb
+    ffmpeg fonts-liberation fonts-noto-cjk fonts-noto-color-emoji \
+    google-chrome-stable nftables nodejs tzdata x11vnc xdotool xvfb
 rm -rf /var/lib/apt/lists/*
 
 install -d -m 0755 /opt/druks-browser
@@ -48,6 +48,11 @@ rm -f /tmp/pinchtab /tmp/pinchtab-checksums.txt
 install -d -m 0755 /etc/opt/chrome/policies/managed
 echo '{"CommandLineFlagSecurityWarningsEnabled": false, "URLBlocklist": ["file://*"]}' \
     > /etc/opt/chrome/policies/managed/druks.json
+
+# A text cursor that blinks is a change of the screen, so the screen recording of a
+# still page would never end.
+install -d -m 0755 /etc/gtk-3.0
+printf '[Settings]\ngtk-cursor-blink=0\n' > /etc/gtk-3.0/settings.ini
 
 id druks >/dev/null 2>&1 || useradd --create-home --shell /bin/bash druks
 install -d -m 0700 -o druks -g druks /work/session

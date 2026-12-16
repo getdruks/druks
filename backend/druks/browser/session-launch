@@ -19,11 +19,13 @@ const PROFILE_PATH = path.join(SESSION_ROOT, "profile");
 // Chromium-vs-Chrome brand split, and the switches and debugger of a driver.
 const CHROME_PATH = "/opt/google/chrome/chrome";
 const CDP_URL = "http://127.0.0.1:9222";
-const PINCHTAB_URL = "http://127.0.0.1:9867";
-// The frames that the recorder holds between two steps. A page that plays a video
-// changes all the time.
-const MAX_HELD_FRAMES = 120;
+// Where Druks finds PinchTab.
+const PINCHTAB_PORT = 9867;
 const DISPLAY_SOCKET = "/tmp/.X11-unix/X99";
+const SCREEN = { width: 1920, height: 1080 };
+// A screen recording ends after this time, so a page that moves all the time fills no disk.
+const STEP_RECORDING_SECONDS = 60;
+const PAUSE_RECORDING_SECONDS = 10;
 // The egress proxy. druks writes it for the launches its proxy scope covers.
 // It can hold a password, so it comes as a file and never enters an environment.
 // With no file, the browser uses the box IP.
@@ -40,8 +42,10 @@ const isReadOnly = process.env.DRUKS_BROWSER_READ_ONLY === "1";
 const client = process.env.DRUKS_BROWSER_CLIENT;
 const clientToken = process.env.DRUKS_BROWSER_CLIENT_TOKEN;
 const site = process.env.DRUKS_BROWSER_SITE;
-// Set only when an agent drives the browser: Druks then records what it does.
-const recorderPort = Number(process.env.DRUKS_BROWSER_RECORDER_PORT);
+// Set only when an agent drives the browser. The recorder then takes PinchTab's port and
+// passes each request on.
+const isRecorded = process.env.DRUKS_BROWSER_RECORDED === "1";
+const PINCHTAB_URL = `http://127.0.0.1:${isRecorded ? 9868 : PINCHTAB_PORT}`;
 const RUNTIME_PATH = path.join(SESSION_ROOT, ".runtime");
 const PID_PATH = path.join(RUNTIME_PATH, "launcher.pid");
 const READY_PATH = path.join(RUNTIME_PATH, "ready.json");
@@ -154,7 +158,8 @@ function startProxyRelay(proxy) {
 
 // The box starts no display, so a headed launch starts its own.
 async function startDisplay() {
-  spawn("Xvfb", [":99", "-screen", "0", "1920x1080x24", "-nolisten", "tcp", "-ac"], {
+  const screen = `${SCREEN.width}x${SCREEN.height}x24`;
+  spawn("Xvfb", [":99", "-screen", "0", screen, "-nolisten", "tcp", "-ac"], {
     detached: true,
     stdio: "ignore",
   }).unref();
@@ -165,8 +170,9 @@ async function startDisplay() {
     [
       "-display", ":99", "-loop", "-forever", "-listen", "127.0.0.1", "-rfbport", "5900",
       "-nopw", "-noxdamage", "-shared",
-      // Only the sign-in window takes a person's input.
-      ...(process.env.DRUKS_BROWSER_LOGIN === "1" ? [] : ["-viewonly"]),
+      // Only the sign-in window takes a person's input. A person who watches sees the
+      // agent's pointer, which a viewer does not draw by itself.
+      ...(process.env.DRUKS_BROWSER_LOGIN === "1" ? [] : ["-viewonly", "-nocursorshape"]),
     ],
     { detached: true, stdio: "ignore" },
   ).unref();
@@ -255,90 +261,332 @@ function sendCdp(webSocketUrl, method, params) {
   return new Promise((resolve) => {
     const socket = new WebSocket(webSocketUrl);
     socket.addEventListener("open", () => socket.send(JSON.stringify({ id: 1, method, params })));
-    socket.addEventListener("message", () => socket.close());
+    socket.addEventListener("message", ({ data }) => {
+      resolve(JSON.parse(data).result);
+      socket.close();
+    });
     socket.addEventListener("close", resolve);
     // A connection that Chrome refuses gives an error and no close.
     socket.addEventListener("error", resolve);
   });
 }
 
-// Keeps a frame of the agent's tab when it changes, at most one a second, until Druks
-// fetches them. GET /<tab id> names the tab to follow from then on.
-function startRecorder(port) {
-  let tabId = "";
-  let socket;
-  let frames = [];
-  let newest;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-  function keep(data) {
-    if (data === newest) {
+// The part of the screen that shows the page. The window must show a blank page, which
+// has no scrollbars. The address bar is not recorded: an address can hold a secret.
+async function getPageArea() {
+  const tabs = await (await fetch(`${CDP_URL}/json/list`)).json();
+  const { webSocketDebuggerUrl } = tabs.find((tab) => tab.type === "page");
+  const { bounds } = await sendCdp(webSocketDebuggerUrl, "Browser.getWindowForTarget");
+  const { cssVisualViewport } = await sendCdp(webSocketDebuggerUrl, "Page.getLayoutMetrics");
+  const { left } = bounds;
+  const top = bounds.top + bounds.height - cssVisualViewport.clientHeight;
+  // The encoder takes only even sizes.
+  const width = Math.min(cssVisualViewport.clientWidth, SCREEN.width - left) & ~1;
+  const height = Math.min(cssVisualViewport.clientHeight, SCREEN.height - top) & ~1;
+  return { left, top, width, height };
+}
+
+// Records the area until stop(), or for the given time. A still page adds no frame, and a
+// pause plays for a second at most.
+async function startScreenRecording(area, seconds) {
+  const file = path.join(RUNTIME_PATH, `screen-${Date.now()}.mp4`);
+  const ffmpeg = spawn(
+    "ffmpeg",
+    [
+      "-hide_banner", "-nostats", "-progress", "pipe:1",
+      "-f", "x11grab", "-framerate", "30", "-video_size", `${area.width}x${area.height}`,
+      "-t", `${seconds}`, "-i", `${process.env.DISPLAY}+${area.left},${area.top}`,
+      "-vf",
+      // These limits see a pointer that moves by a pixel.
+      "mpdecimate=hi=128:lo=64:frac=0.0001," +
+        "setpts='if(isnan(PREV_OUTPTS),0,PREV_OUTPTS+min(PTS-PREV_INPTS,1/TB))',scale=1280:-2",
+      "-fps_mode", "vfr", "-c:v", "libx264", "-preset", "veryfast", "-crf", "28",
+      "-pix_fmt", "yuv420p", "-movflags", "+faststart", file,
+    ],
+    { stdio: ["pipe", "pipe", "pipe"] },
+  );
+  let progress = "";
+  let log = "";
+  const exit = new Promise((resolve) => {
+    ffmpeg.once("close", resolve);
+    ffmpeg.once("error", (error) => {
+      console.error(`The screen recording did not start: ${error.message}`);
+      resolve(1);
+    });
+  });
+  // A screen recording that ended by itself has closed its input.
+  ffmpeg.stdin.on("error", () => {});
+  ffmpeg.stdout.on("data", (data) => (progress += data));
+  // ffmpeg prints the time of the first frame when it has that frame.
+  let startedAt = 0;
+  await Promise.race([
+    exit,
+    new Promise((resolve) => {
+      ffmpeg.stderr.on("data", (data) => {
+        log += data;
+        const start = !startedAt && log.match(/start: (\d+\.\d+)/);
+        if (start) {
+          startedAt = Math.round(Number(start[1]) * 1000);
+          resolve();
+        }
+      });
+    }),
+  ]);
+
+  // The screen recording, or nothing when the page did not move.
+  async function stop() {
+    ffmpeg.stdin.write("q");
+    const code = await exit;
+    if (code !== 0) {
+      console.error(`The screen recording failed: ${log.slice(-500)}`);
       return;
     }
-    newest = data;
-    const now = Date.now();
-    const last = frames.at(-1);
-    if (last && now - last.at < 1000) {
-      // The page still moves, so the frame of this second is its last one.
-      last.data = data;
-    } else if (frames.length < MAX_HELD_FRAMES) {
-      frames.push({ at: now, data });
+    const data = fs.readFileSync(file);
+    fs.rmSync(file);
+    const last = (name) => Number(progress.slice(progress.lastIndexOf(`${name}=`)).match(/\d+/)[0]);
+    if (last("frame") > 1) {
+      const duration = last("out_time_us") / 1e6;
+      return { startedAt, duration, data: data.toString("base64") };
+    }
+  }
+  return { startedAt, stop, kill: () => ffmpeg.kill() };
+}
+
+// Stands between Druks and PinchTab. When the agent acts, it records the screen, and
+// it moves the page and the pointer as a person does. GET /recording answers with what happened
+// since the last one.
+async function startRecorder() {
+  // A browser without a screen has no pointer and nothing to record.
+  const area = headless
+    ? undefined
+    : await getPageArea().catch((error) => console.error(error.stack));
+  // Xvfb starts with the pointer in the middle.
+  let pointer = { x: SCREEN.width / 2, y: SCREEN.height / 2 };
+  let tabId;
+  let current;
+  // The screen recordings that ended since the last answer.
+  const finished = [];
+  let hasActed = false;
+  // When and where the agent clicked, for the player to show.
+  let click;
+
+  const getTab = async () => {
+    const tabs = await (await fetch(`${CDP_URL}/json/list`)).json();
+    return tabs.find((tab) => tab.id === tabId);
+  };
+
+  async function startNextScreenRecording(seconds) {
+    if (area) {
+      const last = current;
+      // The next one runs before the last one stops, so no moment is lost.
+      current = await startScreenRecording(area, seconds);
+      if (last) {
+        // A lost screen recording must not end the browser.
+        finished.push(last.stop().catch((error) => console.error(error.stack)));
+      }
     }
   }
 
-  // The screencast needs no CDP domain, so a page cannot read it.
-  function follow() {
-    const tab = new WebSocket(`${CDP_URL.replace("http", "ws")}/devtools/page/${tabId}`);
-    const send = (method, params) => {
-      if (tab.readyState === WebSocket.OPEN) {
-        tab.send(JSON.stringify({ id: 1, method, params }));
-      }
-    };
-    tab.addEventListener("open", () =>
-      send("Page.startScreencast", { format: "jpeg", quality: 60, maxWidth: 960, maxHeight: 960 }),
-    );
-    tab.addEventListener("message", ({ data }) => {
-      const { method, params } = JSON.parse(data);
-      if (method === "Page.screencastFrame") {
-        keep(params.data);
-        // Chrome sends the next frame after the ack, and up to 60 a second.
-        const ack = () => send("Page.screencastFrameAck", { sessionId: params.sessionId });
-        setTimeout(ack, 1000);
-      }
+  async function movePointer({ x, y }) {
+    const from = pointer;
+    if (from.x === x && from.y === y) {
+      return;
+    }
+    const steps = 30;
+    const moves = [];
+    for (let step = 1; step <= steps; step++) {
+      const part = step / steps;
+      const eased = part * part * (3 - 2 * part);
+      const at = (start, end) => String(Math.round(start + (end - start) * eased));
+      moves.push("mousemove", at(from.x, x), at(from.y, y), "sleep", "0.012");
+    }
+    pointer = { x, y };
+    const xdotool = spawn("xdotool", moves, { stdio: "ignore" });
+    await new Promise((resolve) => {
+      xdotool.once("close", resolve);
+      xdotool.once("error", resolve);
     });
-    return tab;
   }
 
-  const server = http.createServer(async (request, response) => {
+  // PinchTab scrolls at the middle of the page when an action names no place.
+  async function scroll({ x = 0, y = 0 }, at = { x: area.width / 2, y: area.height / 2 }) {
+    await movePointer({ x: area.left + at.x, y: area.top + at.y });
+    const tab = await getTab();
+    const distance = Math.max(Math.abs(x), Math.abs(y));
+    await Promise.race([
+      sendCdp(tab.webSocketDebuggerUrl, "Input.synthesizeScrollGesture", {
+        ...at,
+        xDistance: -x,
+        yDistance: -y,
+        // A long way takes a second at most.
+        speed: Math.round(Math.max(2400, distance)),
+        gestureSourceType: "mouse",
+      }),
+      // A page that hangs does not answer.
+      sleep(3000),
+    ]);
+  }
+
+  async function findElement(element) {
+    const response = await fetch(`${PINCHTAB_URL}/box?selector=${encodeURIComponent(element)}`, {
+      headers: { Authorization: `Bearer ${clientToken}`, "X-Agent-Id": "druks" },
+      // A page that hangs does not answer.
+      signal: AbortSignal.timeout(5000),
+    }).catch(() => undefined);
+    return response?.ok ? (await response.json()).box : undefined;
+  }
+
+  const getMiddle = (box) => ({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
+
+  // Bring the element into view and point at it. Returns whether the pointer is on it.
+  async function pointAt(element, box) {
+    let middle = getMiddle(box);
+    if (middle.y < 0 || middle.y > area.height) {
+      await scroll({ y: Math.round(middle.y - area.height / 2) });
+      box = await findElement(element);
+      if (!box) {
+        return false;
+      }
+      middle = getMiddle(box);
+    }
+    // The element can be in a part of the page that scrolls by itself.
+    if (middle.x < 0 || middle.x > area.width || middle.y < 0 || middle.y > area.height) {
+      return false;
+    }
+    await movePointer({ x: area.left + middle.x, y: area.top + middle.y });
+    return true;
+  }
+
+  // Record the action that comes, and point at its place. Returns the answer of a scroll,
+  // which happens here because PinchTab scrolls the page in one jump.
+  async function showAction({ kind, ...fields }) {
+    const element = fields.ref || fields.selector;
+    // A slow search for the element stays out of the screen recording.
+    const box = area && element && (await findElement(element));
+    // Druks tries the tab with a script before it opens a page. Both are one step.
+    if (!hasActed) {
+      hasActed = true;
+      click = null;
+      await startNextScreenRecording(STEP_RECORDING_SECONDS);
+    }
+    if (!area) {
+      return;
+    }
+    const point =
+      Number.isFinite(fields.x) && Number.isFinite(fields.y)
+        ? { x: fields.x, y: fields.y }
+        : undefined;
+    let isPointed = false;
+    // PinchTab says what is wrong when there is no such element.
+    if (box) {
+      isPointed = await pointAt(element, box);
+    } else if (point && !element) {
+      await movePointer({ x: area.left + point.x, y: area.top + point.y });
+      isPointed = true;
+    }
+    if (isPointed && ["click", "dblclick"].includes(kind)) {
+      click = {
+        elapsed: Math.max(0, Date.now() - current.startedAt) / 1000,
+        x: pointer.x - area.left,
+        y: pointer.y - area.top,
+        pageWidth: area.width,
+        pageHeight: area.height,
+      };
+    }
+    const distance = { x: fields.scrollX || fields.deltaX, y: fields.scrollY || fields.deltaY };
+    const isScroll = Number.isFinite(distance.x) || Number.isFinite(distance.y);
+    if (kind === "scroll" && !element && isScroll) {
+      await scroll(distance, point);
+      return { success: true, result: { scrolled: true } };
+    }
+  }
+
+  async function pause() {
+    hasActed = false;
+    await startNextScreenRecording(PAUSE_RECORDING_SECONDS);
+  }
+
+  async function getRecording() {
+    const isStep = hasActed;
+    let url = null;
+    try {
+      // Chrome paints only the tab in front. PinchTab opens its tab behind the first one,
+      // and a page can open a tab over it.
+      await fetch(`${CDP_URL}/json/activate/${tabId}`);
+      url = (await getTab())?.url ?? null;
+    } catch {
+      // Chrome is gone, and the next tool says so.
+    }
+    if (isStep) {
+      // The screen recording shows what came of the step.
+      await sleep(area ? 500 : 0);
+      await pause();
+    }
+    const pauses = await Promise.all(finished.splice(0));
+    const screenRecording = (isStep && pauses.pop()) || null;
+    return {
+      now: Date.now(), url, isStep, click, screenRecording, pauses: pauses.filter(Boolean),
+    };
+  }
+
+  function askPinchTab({ url, method, headers }, body) {
+    return new Promise((resolve, reject) => {
+      const request = http.request(PINCHTAB_URL + url, { method, headers });
+      request.on("response", resolve);
+      request.on("error", reject);
+      request.end(body);
+    });
+  }
+
+  async function answer(request, response) {
     // A page in the browser can reach this port too.
     if (request.headers.authorization !== `Bearer ${clientToken}`) {
       response.writeHead(401).end();
       return;
     }
-    const namedTab = request.url.slice(1);
-    if (namedTab && namedTab !== tabId) {
-      tabId = namedTab;
-      socket?.close();
-      socket = undefined;
+    if (request.url === "/recording") {
+      response.end(JSON.stringify(await getRecording()));
+      return;
     }
-    let url = "";
-    try {
-      // Chrome paints only the tab in front. PinchTab opens its tab behind the first one,
-      // and a page can open a tab over it.
-      await fetch(`${CDP_URL}/json/activate/${tabId}`);
-      const tabs = await (await fetch(`${CDP_URL}/json/list`)).json();
-      url = tabs.find((tab) => tab.id === tabId)?.url ?? "";
-      if (url && socket?.readyState !== WebSocket.OPEN) {
-        socket = follow();
+    const body = Buffer.concat(await request.toArray());
+    if (["/navigate", "/evaluate", "/action"].includes(request.url)) {
+      // A recording is worth less than the action, so the action goes on without it.
+      const done = await showAction(JSON.parse(body)).catch((error) => console.error(error.stack));
+      if (done) {
+        response.end(JSON.stringify(done));
+        return;
       }
-    } catch {
-      // Chrome is gone, and the next tool says so.
     }
-    response.end(JSON.stringify({ now: Date.now(), url, frames: frames.splice(0) }));
+    const reply = await askPinchTab(request, body);
+    const content = Buffer.concat(await reply.toArray());
+    if (hasActed && reply.statusCode !== 200) {
+      // Druks records no step for an action that failed.
+      await pause();
+    } else if (request.url === "/navigate") {
+      ({ tabId } = JSON.parse(content));
+    }
+    response.writeHead(reply.statusCode, reply.headers).end(content);
+  }
+
+  const server = http.createServer((request, response) => {
+    answer(request, response).catch((error) => {
+      console.error(error.stack);
+      // Druks then sees what it sees when PinchTab is gone.
+      response.destroy();
+    });
   });
-  // A recording is worth less than the browser, so the browser starts without it.
-  server.on("error", (error) => console.error(`The recorder did not start: ${error.message}`));
-  server.listen(port, "127.0.0.1");
-  return server;
+  await new Promise((resolve, reject) => {
+    server.on("error", reject);
+    server.listen(PINCHTAB_PORT, "127.0.0.1", resolve);
+  });
+  return {
+    close: () => {
+      server.close();
+      current?.kill();
+    },
+  };
 }
 
 async function main() {
@@ -367,7 +615,7 @@ async function main() {
       `--user-data-dir=${PROFILE_PATH}`,
       "--remote-debugging-address=127.0.0.1",
       "--remote-debugging-port=9222",
-      "--window-size=1920,1080",
+      `--window-size=${SCREEN.width},${SCREEN.height}`,
       "--no-first-run",
       "--no-default-browser-check",
       // Docker's default seccomp blocks the sandbox's namespace syscalls.
@@ -447,8 +695,8 @@ async function main() {
     if (client === "pinchtab") {
       bridge = await startPinchTab(proxyServer);
       await waitForPinchTab(bridge);
-      if (recorderPort) {
-        recorder = startRecorder(recorderPort);
+      if (isRecorded) {
+        recorder = await startRecorder();
       }
     }
 

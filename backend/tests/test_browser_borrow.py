@@ -662,7 +662,7 @@ async def test_pinchtab_drives_one_tab_through_the_bridge(borrow, bridge_request
 
     launch_script = browser.commands[0][2]
     assert "DRUKS_BROWSER_CLIENT=pinchtab" in launch_script
-    assert "DRUKS_BROWSER_RECORDER_PORT" not in launch_script
+    assert "DRUKS_BROWSER_RECORDED" not in launch_script
     assert "DRUKS_BROWSER_SITE=journal.example" in launch_script
     token = re.search(r"DRUKS_BROWSER_CLIENT_TOKEN=(\S+)", launch_script).group(1)
     assert {request.headers["authorization"] for request in bridge_requests} == {f"Bearer {token}"}

@@ -421,9 +421,9 @@ async def test_a_reply_never_uploads_the_picture_of_a_browser_recording(card, dr
     druks_db.add(recording)
     await druks_db.flush()
     entry = await BrowserEntry.create(
-        druks_db, recording.id, at=recording.started_at, picture=b"jpeg bytes"
+        druks_db, recording.id, started_at=recording.started_at, screenshot=b"jpeg bytes"
     )
-    image = ui.Image(url=entry.picture.url, alternative_text="The inbox.")
+    image = ui.Image(url=entry.screenshot.url, alternative_text="The inbox.")
 
     await reply_in_slack(
         druks_db, card, ana, None, blocks=[image.model_dump(mode="json", by_alias=True)]

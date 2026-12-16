@@ -19,7 +19,7 @@ function useCreateProfile() {
     mutationFn: api.createBrowserProfile,
     onSuccess: profile => {
       void client.invalidateQueries({ queryKey: ['browserProfiles'] })
-      navigate(`/browser-profiles/${encodeURIComponent(profile.id!)}/login`)
+      navigate(`/browsers/profiles/${encodeURIComponent(profile.id!)}/login`)
     },
   })
 }
@@ -116,7 +116,7 @@ export function BrowserProfilesPane({ isAdmin, recordings }: { isAdmin: boolean;
 }
 
 const profilePath = (id: string) => `/browsers?profile=${encodeURIComponent(id)}`
-const loginPath = (id: string) => `${import.meta.env.BASE_URL}browser-profiles/${encodeURIComponent(id)}/login`
+const loginPath = (id: string) => `${import.meta.env.BASE_URL}browsers/profiles/${encodeURIComponent(id)}/login`
 const sitePath = (site: string) => `/browsers/recordings?site=${encodeURIComponent(site)}`
 
 function ProfileWindow({ title, description, children, actions, onClose }: {
@@ -183,9 +183,9 @@ function ProfileDialog({ profile, agent, canChange, onClose }: {
     if (window.confirm(question)) change.mutate(() => api.deleteBrowserProfile(id), { onSuccess: onClose })
   }
   return (
-    <ProfileWindow title={profile.site} description={profile.isShared ? 'Shared with everyone' : 'Your profile'} onClose={onClose} actions={canChange && <>
+    <ProfileWindow title={profile.site} description={profile.isShared ? 'Shared with everyone' : 'Private. Only you can use it.'} onClose={onClose} actions={canChange && <>
       <Button size="compact" variant="quiet" onClick={remove} disabled={change.isPending}>Delete</Button>
-      <a className="druks-button druks-button--primary druks-button--compact" href={loginPath(id)}>{profile.status === 'needs_login' ? 'Log in' : 'Log in again'}</a>
+      {profile.status !== 'ready' && <a className="druks-button druks-button--primary druks-button--compact" href={loginPath(id)}>Log in</a>}
     </>}>
       {canChange && <ReadOnlySwitch on={profile.isReadOnly} onClick={() => change.mutate(() => api.updateBrowserProfile(id, !profile.isReadOnly))} disabled={change.isPending} />}
       <dl>

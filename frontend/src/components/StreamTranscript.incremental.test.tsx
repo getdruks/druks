@@ -70,7 +70,7 @@ describe('StreamTranscript incremental parsing', () => {
 
 const screenshot = '/api/files/019b2011-c378-7211-afcc-9401b3ca3220'
 
-it('links the picture from a later result to the browser tool and replaces a deleted picture', () => {
+it('links the screenshot from a later result to the browser tool and replaces a deleted screenshot', () => {
   const request = JSON.stringify({ type: 'assistant', message: { content: [
     { type: 'tool_use', id: 'tool', name: 'mcp__browser__browser_action', input: { kind: 'click' } },
   ] } })
@@ -79,10 +79,10 @@ it('links the picture from a later result to the browser tool and replaces a del
   ] } })
   const { rerender } = render(<StreamTranscript text={request + '\n'} />)
   rerender(<StreamTranscript text={[request, reply, ''].join('\n')} />)
-  const picture = screen.getByRole('img')
-  expect(picture.closest('a')?.getAttribute('href')).toBe(screenshot)
-  fireEvent.error(picture)
-  expect(screen.getByText('Druks deleted this picture.')).toBeTruthy()
+  const image = screen.getByRole('img')
+  expect(image.closest('a')?.getAttribute('href')).toBe(screenshot)
+  fireEvent.error(image)
+  expect(screen.getByText('Druks deleted this screenshot.')).toBeTruthy()
 })
 
 it('only reads local file addresses from Druks browser tools', () => {

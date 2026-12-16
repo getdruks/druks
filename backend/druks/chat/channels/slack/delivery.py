@@ -1095,10 +1095,10 @@ async def deliver(
                     and record.size <= slack.IMAGE_BYTES_LIMIT
                     and (app := app_registry.get(record.app))
                     and await account.can_use_app(app)
-                    # Everyone in the channel sees an upload. A recording's picture stays a
-                    # link, so Druks checks each person who opens it.
+                    # Everyone in the channel sees an upload. A recording's screenshot stays
+                    # a link, so Druks checks each person who opens it.
                     and not await session.scalar(
-                        select(BrowserEntry.id).where(BrowserEntry.picture == File(id=record.id))
+                        select(BrowserEntry.id).where(BrowserEntry.screenshot == File(id=record.id))
                     )
                 ):
                     files[image.url] = record

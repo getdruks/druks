@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { BrowserProfile } from '../api/types'
@@ -116,14 +116,19 @@ describe('BrowserProfilesPane', () => {
     expect(groups.map(row => row.textContent)).toEqual(['Needs attention 1', 'Ready 1'])
     expect(screen.getByText('Signed out')).toBeTruthy()
     expect(screen.getByRole('link', { name: 'Log in' }).getAttribute('href')).toBe(
-      '/druks/browser-profiles/profile-2/login',
+      '/druks/browsers/profiles/profile-2/login',
     )
     fireEvent.click(screen.getByText('acme.example'))
-    expect(screen.getByRole('link', { name: 'Log in again' }).getAttribute('href')).toBe(
-      '/druks/browser-profiles/profile-1/login',
-    )
+    const ready = within(screen.getByRole('dialog', { name: 'acme.example' }))
+    expect(ready.getByText('Private. Only you can use it.')).toBeTruthy()
+    expect(ready.queryByRole('link', { name: 'Log in' })).toBeNull()
     expect(screen.getByRole('link', { name: 'See what agents did here' }).getAttribute('href')).toBe(
       '/browsers/recordings?site=acme.example',
+    )
+    fireEvent.click(screen.getByText('atlas.example'))
+    const signedOut = within(screen.getByRole('dialog', { name: 'atlas.example' }))
+    expect(signedOut.getByRole('link', { name: 'Log in' }).getAttribute('href')).toBe(
+      '/druks/browsers/profiles/profile-2/login',
     )
   })
 
@@ -156,7 +161,6 @@ describe('BrowserProfilesPane', () => {
 
     expect(await screen.findByText('Shared with everyone')).toBeTruthy()
     fireEvent.click(screen.getByText('acme.example'))
-    expect(screen.queryByRole('link', { name: 'Log in again' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Read only' })).toBeNull()
   })
@@ -168,7 +172,6 @@ describe('BrowserProfilesPane', () => {
     renderPane(true)
 
     fireEvent.click(await screen.findByText('acme.example'))
-    expect(screen.getByRole('link', { name: 'Log in again' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Read only' })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
 
@@ -195,7 +198,7 @@ describe('BrowserProfilesPane', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Log in' }))
 
-    await waitFor(() => expect(window.location.pathname).toBe('/browser-profiles/profile-new/login'))
+    await waitFor(() => expect(window.location.pathname).toBe('/browsers/profiles/profile-new/login'))
     expect(sentBody(fetchMock, '/api/browsers/profiles', 'POST')).toEqual({
       site: 'acme.example',
       isShared: false,
@@ -216,7 +219,7 @@ describe('BrowserProfilesPane', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Read only' }))
     fireEvent.click(screen.getByRole('button', { name: 'Create and log in' }))
 
-    await waitFor(() => expect(window.location.pathname).toBe('/browser-profiles/profile-new/login'))
+    await waitFor(() => expect(window.location.pathname).toBe('/browsers/profiles/profile-new/login'))
     expect(sentBody(fetchMock, '/api/browsers/profiles', 'POST')).toEqual({
       site: 'atlas.example',
       isShared: false,
@@ -236,7 +239,7 @@ describe('BrowserProfilesPane', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Shared' }))
     fireEvent.click(screen.getByRole('button', { name: 'Create and log in' }))
 
-    await waitFor(() => expect(window.location.pathname).toBe('/browser-profiles/profile-new/login'))
+    await waitFor(() => expect(window.location.pathname).toBe('/browsers/profiles/profile-new/login'))
     expect(sentBody(fetchMock, '/api/browsers/profiles', 'POST')).toEqual({
       site: 'atlas.example',
       isShared: true,

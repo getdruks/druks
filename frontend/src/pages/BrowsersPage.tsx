@@ -4,7 +4,7 @@ import { Link, useSearch } from 'wouter'
 
 import type { BrowserRecording } from '../api/types'
 import { BrowserProfilesPane, NewProfileDialog } from '../components/BrowserProfilesPane'
-import { BrowserPicture } from '../components/BrowserPicture'
+import { BrowserScreenshot } from '../components/BrowserScreenshot'
 import { Button } from '../components/Control'
 import { Page } from '../components/Page'
 import { PageHeading } from '../components/PageHeading'
@@ -82,7 +82,7 @@ function RecordingAgenda({ recordings }: { recordings: BrowserRecording[] }) {
                   <Link className="br-row" href={`/browsers/recordings/${row.id}`}>
                     <span className="br-time">{clockTime(row.startedAt, timeZone)}</span>
                     <span className="br-shot">
-                      {row.picture && <BrowserPicture src={row.picture.url} alt="" />}
+                      {row.screenshot && <BrowserScreenshot src={row.screenshot.url} alt="" />}
                       {row.isOpen ? <span className="br-now">Live</span> : <span>{playedTime(row.duration)}</span>}
                     </span>
                     <span className="br-words"><strong>{recordingTitle(row)}</strong><small>{[row.site, row.agent].filter(Boolean).join(' · ')}</small></span>

@@ -25,10 +25,16 @@
 .br-head > div:last-child { display:flex; flex:none; gap:8px; }
 .br-player { display:grid; grid-template-columns:minmax(0, 680px) minmax(280px, 1fr); border:1px solid var(--druks-color-border-default); border-radius:var(--druks-radius-surface); background:var(--druks-color-surface); overflow:clip; }
 .br-screen { display:flex; flex-direction:column; min-width:0; background:var(--druks-color-surface); }
-.br-screen:fullscreen > :is(img, .br-live, .br-missing) { flex:1; min-height:0; }
+.br-screen:fullscreen > :is(img, .br-live, .br-video, .br-missing) { flex:1; min-height:0; }
 .br-address { display:flex; align-items:center; gap:10px; height:44px; padding:0 16px; border-bottom:1px solid var(--druks-color-border-default); color:var(--druks-color-text-secondary); font-size:13px; }
 .br-address > span:first-of-type { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .br-screen > img { display:block; width:100%; aspect-ratio:16 / 10; object-fit:contain; }
+.br-video { position:relative; aspect-ratio:16 / 10; }
+.br-video[hidden] { display:none; }
+/* Both fit the page into the same box, so a click has its place on the video. */
+.br-video > :is(video, svg) { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; }
+.br-click { fill:var(--druks-color-accent); fill-opacity:.2; stroke:var(--druks-color-accent); stroke-width:6; transform-box:fill-box; transform-origin:center; animation:br-click .7s ease-out both; }
+@keyframes br-click { from { opacity:1; transform:scale(.3); } to { opacity:0; transform:scale(1.4); } }
 .br-live, .br-missing { position:relative; display:grid; aspect-ratio:16 / 10; margin:0; place-items:center; }
 .br-live > div { position:absolute; inset:0; overflow:hidden; }
 .br-live > p { z-index:1; background:var(--druks-color-surface); }
@@ -73,8 +79,8 @@ button.br-step { cursor:pointer; }
 .br-switch span span { display:block; margin-top:2px; color:var(--druks-color-text-secondary); font-size:13px; line-height:1.45; }
 .br-window .agents-dialog-body { gap:20px; padding-block:12px 20px; }
 .br-window .agents-dialog-foot > button:first-child { margin-left:-13px; }
-.br-picture { display:block; width:min(240px, 100%); margin-block:6px; }
-.br-picture img { display:block; width:100%; border:1px solid var(--druks-color-border-default); border-radius:var(--druks-radius-control); }
+.br-screenshot { display:block; width:min(240px, 100%); margin-block:6px; }
+.br-screenshot img { display:block; width:100%; border:1px solid var(--druks-color-border-default); border-radius:var(--druks-radius-control); }
 .br-watch { display:inline-flex; align-items:center; gap:10px; font-size:14px; color:var(--druks-color-text-secondary); }
 .chat-messages .br-watch { display:flex; padding-top:8px; border-top:1px solid var(--druks-color-border-default); }
 .br-watch a { margin-left:auto; }

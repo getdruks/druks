@@ -304,15 +304,11 @@ async def browser_navigate(
         browser = await AgentBrowser.navigate_in_chat(session, conversation=conversation, url=url)
     else:
         browser = await AgentBrowser.get_for_key(request.state.pat.token_prefix)
-    async with browser.pinchtab() as (pinchtab, host):
+    async with browser.pinchtab() as pinchtab:
         page = await pinchtab.navigate(url)
         address = urlsplit(page["url"])
         page |= await browser.record(
-            pinchtab,
-            host,
-            f"Opened {address.hostname or browser.site}{address.path}",
-            tab_id=page["tabId"],
-            has_picture=True,
+            pinchtab, f"Opened {address.hostname or browser.site}{address.path}"
         )
     if browser.is_read_only:
         page["readOnly"] = READ_ONLY_MESSAGE
@@ -348,7 +344,7 @@ async def browser_sign_in(session: SessionDep, conversation: TurnDep) -> dict:
                 admin.id,
                 reason=SIGNED_OUT_REASON,
                 body=SIGNED_OUT_NOTIFICATION.format(site=profile.site),
-                path="/browsers",
+                path=f"/browsers/profiles/{profile.id}/login",
             )
     return {"result": SIGNED_OUT_SHARED_MESSAGE.format(site=profile.site)}
 
@@ -366,19 +362,19 @@ async def browser_evaluate(
     """Run JavaScript in the page and return its JSON value as result. A promise
     resolves first. In a chat, the page is the one that browser_navigate opened last.
     The answer's screenshot is a picture for the person. Do not open it."""
-    async with browser.pinchtab() as (pinchtab, host):
+    async with browser.pinchtab() as pinchtab:
         answer = {"result": await pinchtab.evaluate(expression)}
-        return answer | await browser.record(pinchtab, host, "Ran a script", has_picture=True)
+        return answer | await browser.record(pinchtab, "Ran a script")
 
 
 @agent_browser_router.get("/snapshot", operation_id="browser_snapshot", tags=BROWSER_TOOL_TAGS)
 async def browser_snapshot(browser: AgentBrowserDep) -> dict:
     """The page's accessibility tree. Its refs name elements for browser_action. In a
     chat, the page is the one that browser_navigate opened last."""
-    async with browser.pinchtab() as (pinchtab, host):
+    async with browser.pinchtab() as pinchtab:
         snapshot = await pinchtab.snapshot()
         await browser.keep_names(snapshot["nodes"])
-        await browser.record(pinchtab, host, "Read the page")
+        await browser.record(pinchtab, "Read the page")
         return snapshot
 
 
@@ -386,9 +382,9 @@ async def browser_snapshot(browser: AgentBrowserDep) -> dict:
 async def browser_text(browser: AgentBrowserDep) -> dict:
     """The page's main text. In a chat, the page is the one that browser_navigate
     opened last."""
-    async with browser.pinchtab() as (pinchtab, host):
+    async with browser.pinchtab() as pinchtab:
         text = await pinchtab.text()
-        await browser.record(pinchtab, host, "Read the page")
+        await browser.record(pinchtab, "Read the page")
         return {"text": text}
 
 
@@ -409,7 +405,6 @@ async def browser_action(
     """One PinchTab action on the page, such as click with a ref. In a chat, the page
     is the one that browser_navigate opened last. The answer's screenshot is a picture for
     the person. Do not open it."""
-    async with browser.pinchtab() as (pinchtab, host):
+    async with browser.pinchtab() as pinchtab:
         answer = await pinchtab.action(kind, **fields)
-        step = browser.get_action_step(kind, fields)
-        return answer | await browser.record(pinchtab, host, step, has_picture=True)
+        return answer | await browser.record(pinchtab, browser.get_action_step(kind, fields))

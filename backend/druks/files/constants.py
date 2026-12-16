@@ -15,4 +15,5 @@ INLINE_CONTENT_TYPES = {
     "image/png",
     "image/webp",
     "text/plain",
+    "video/mp4",
 }

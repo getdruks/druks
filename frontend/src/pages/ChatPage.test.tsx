@@ -527,7 +527,7 @@ describe('Chat page', () => {
     await waitFor(() => expect(chatApi.stop).toHaveBeenCalledExactlyOnceWith(conversation.id, message.id))
   })
 
-  it('shows the picture beside the closed tool row and Watch under the reply', async () => {
+  it('shows the screenshot beside the closed tool row and Watch under the reply', async () => {
     const screenshot = '/api/files/019b2011-c378-7211-afcc-9401b3ca3220'
     vi.stubGlobal('fetch', vi.fn(async (path: string) => {
       if (path === `/api/browsers/recordings?conversationId=${conversation.id}`) {
@@ -545,9 +545,9 @@ describe('Chat page', () => {
       } },
     })
     expect(screen.getByText('druks_browser_navigate').closest('details')!.open).toBe(false)
-    const picture = screen.getByAltText('Opened atlas.example/feed')
-    expect(picture.closest('details')).toBeNull()
-    expect(picture.closest('a')?.getAttribute('href')).toBe(screenshot)
+    const image = screen.getByAltText('Opened atlas.example/feed')
+    expect(image.closest('details')).toBeNull()
+    expect(image.closest('a')?.getAttribute('href')).toBe(screenshot)
     const watch = await screen.findByRole('link', { name: 'Watch' })
     expect(watch.getAttribute('href')).toBe('/browsers/recordings/one')
     expect(watch.closest('article')?.textContent).toContain("atlas.example is open in the agent's browser")
