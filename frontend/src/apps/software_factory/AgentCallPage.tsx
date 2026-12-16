@@ -10,6 +10,7 @@ import type { AgentCallFiles, AgentCallSummary } from '../../api/types'
 import { Cost, Kebab, TokenBreakdown, Tokens } from '../../components/Common'
 import { Markdown } from '../../components/Markdown'
 import { queryGate } from '../../components/QueryGate'
+import { WatchBrowser } from '../../components/WatchBrowser'
 import { RunTranscript } from '../../components/RunTranscript'
 import { computeElapsed, dur } from '../../lib/format'
 import { agentCallPath, workItemPath } from './slug'
@@ -170,6 +171,7 @@ function RunView({
           <div className="run-col-tabs">
             <span className="run-tab mono active">transcript</span>
             <span className="run-col-spacer" />
+            {call.status === 'running' && <WatchBrowser agentCallId={call.id} />}
             {call.status === 'running' ? (
               <span className="streaming-tag mono">
                 <span className="live-dot" />

@@ -413,7 +413,7 @@ function stubFetch(
           { status: 200 },
         )
       }
-      if (path === '/api/browser-profiles') {
+      if (path === '/api/browsers/profiles' || path === '/api/browsers/recordings') {
         return new Response('[]', { status: 200 })
       }
       if (
@@ -482,8 +482,7 @@ describe('SettingsPages app fields', () => {
     expect(screen.queryByRole('link', { name: 'Instructions' })).toBeNull()
     expect(screen.queryByRole('link', { name: 'Skills' })).toBeNull()
     expect(screen.queryByRole('link', { name: 'Teams' })).toBeNull()
-    // A member makes browser profiles of their own.
-    expect(screen.getByRole('link', { name: 'Browser' })).toBeTruthy()
+    expect(screen.queryByRole('link', { name: 'Browser' })).toBeNull()
     fireEvent.change(screen.getByLabelText('Search settings'), {
       target: { value: 'Field Notes' },
     })
@@ -526,31 +525,13 @@ describe('SettingsPages app fields', () => {
     expect(await screen.findByText('No settings page matches this address.')).toBeTruthy()
   })
 
-  it('opens browser profiles through Connections and settings search', async () => {
+  it('opens Browsers at the browser settings address', async () => {
     stubFetch()
-    renderSettings()
-
-    expect(screen.queryByRole('link', { name: 'Browser sessions' })).toBeNull()
-    fireEvent.click(await screen.findByRole('link', { name: 'Connections' }))
-    fireEvent.click(screen.getByRole('link', { name: 'Browser' }))
-
-    expect(await screen.findByRole('heading', { name: 'Browser profiles' })).toBeTruthy()
-    expect(await screen.findByRole('heading', { name: 'No browser profiles' })).toBeTruthy()
-    expect(window.location.search).toBe('?tab=browser')
-
-    fireEvent.click(screen.getByRole('link', { name: 'Accounts' }))
-    expect(screen.queryByRole('heading', { name: 'Browser profiles' })).toBeNull()
-    fireEvent.change(screen.getByLabelText('Search settings'), {
-      target: { value: 'browser sessions' },
-    })
-    fireEvent.click(
-      within(screen.getByLabelText('Settings search results')).getByRole('link', {
-        name: /Browser profiles/,
-      }),
-    )
-    expect(screen.getByRole('heading', { name: 'Browser profiles' })).toBeTruthy()
-    expect(screen.getByRole('link', { name: 'Browser' }).getAttribute('aria-current')).toBe('page')
-    expect(window.location.search).toBe('?tab=browser')
+    renderSettings('/settings/connections?tab=browser', 'member')
+    expect(await screen.findByRole('heading', { name: 'Browsers' })).toBeTruthy()
+    expect(window.location.pathname).toBe('/browsers')
+    expect(window.location.search).toBe('')
+    expect(screen.getByRole('link', { name: 'Profiles' }).getAttribute('aria-current')).toBe('page')
   })
 
   it('opens app settings from the header gear and spells out the app name', async () => {

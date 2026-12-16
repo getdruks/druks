@@ -1,383 +1,216 @@
-import { useState } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link, useLocation } from 'wouter'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ChevronRight, CircleHelp, CircleX, X } from 'lucide-react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { Link, useLocation, useSearch } from 'wouter'
 
 import { api } from '../api/client'
-import type { BrowserProfile, BrowserProfileStatus, NewBrowserProfile } from '../api/types'
+import type { BrowserProfile, BrowserRecording, NewBrowserProfile } from '../api/types'
 import { appLabel } from '../apps/registry'
-import { absDay, relTimeFromIso } from '../lib/format'
+import { absDay } from '../lib/format'
+import { useTimezone } from '../lib/preferences'
+import { recordingTime, recordingTitle } from '../lib/recordings'
 import { Button, Field, TextInput } from './Control'
 import { Switch } from './SettingsPanes'
 
-const STATUS_LABELS: Record<BrowserProfileStatus, string> = {
-  needs_login: 'Needs login',
-  ready: 'Ready',
-  stale: 'Stale',
-  anonymous: 'Anonymous — no login needed',
-}
-
-const LOGIN_ACTION_LABELS: Record<Exclude<BrowserProfileStatus, 'anonymous'>, string> = {
-  needs_login: 'Log in',
-  ready: 'Open window',
-  stale: 'Reconnect',
-}
-
-type Change = (write: () => Promise<unknown>) => Promise<void>
-
-export function BrowserProfilesPane({ isAdmin = false }: { isAdmin?: boolean }) {
-  const queryClient = useQueryClient()
+function useCreateProfile() {
   const [, navigate] = useLocation()
-  const query = useQuery({
-    queryKey: ['browserProfiles'],
-    queryFn: () => api.browserProfiles(),
-  })
-  const [draft, setDraft] = useState<NewBrowserProfile | null>(null)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  async function change(write: () => Promise<unknown>) {
-    setBusy(true)
-    setError(null)
-    try {
-      await write()
-      await queryClient.invalidateQueries({ queryKey: ['browserProfiles'] })
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  function createProfile(newProfile: NewBrowserProfile) {
-    void change(async () => {
-      const profile = await api.createBrowserProfile(newProfile)
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: api.createBrowserProfile,
+    onSuccess: profile => {
+      void client.invalidateQueries({ queryKey: ['browserProfiles'] })
       navigate(`/browser-profiles/${encodeURIComponent(profile.id!)}/login`)
-    })
-  }
+    },
+  })
+}
 
-  function deleteProfile(profile: BrowserProfile) {
-    const question = profile.isShared
-      ? `Delete the shared profile for ${profile.site}? Its saved login will be destroyed for everyone.`
-      : `Delete your profile for ${profile.site}? Its saved login will be destroyed.`
-    if (window.confirm(question)) {
-      void change(() => api.deleteBrowserProfile(profile.id!))
-    }
+export function BrowserProfilesPane({ isAdmin, recordings }: { isAdmin: boolean; recordings: BrowserRecording[] }) {
+  const timeZone = useTimezone()
+  const [, navigate] = useLocation()
+  const selected = new URLSearchParams(useSearch()).get('profile')
+  const profiles = useQuery({ queryKey: ['browserProfiles'], queryFn: api.browserProfiles })
+  const create = useCreateProfile()
+  const entries = profiles.data ?? []
+  const attention = entries.filter(row => row.status === 'stale' || row.status === 'needs_login')
+  const ready = entries.filter(row => row.status === 'ready' || row.status === 'anonymous')
+  const profile = selected && entries.find(row => row.id === selected)
+  function latest(row: BrowserProfile) {
+    return recordings.find(item => item.profileId === row.id && row.id && (!row.lastUsedAt || new Date(item.startedAt) >= new Date(row.lastUsedAt)))
   }
-
-  const entries = query.data ?? []
-  const ownProfiles = entries.filter((entry) => entry.isOwn)
-  const sharedProfiles = entries.filter((entry) => entry.isShared)
-  const neededSites = entries.filter((entry) => !entry.id)
 
   return (
-    <div className="set-pane mcp-pane browser-profiles-pane">
-      <header className="mcp-pane-head browser-profiles-head">
-        <div>
-          <h2 className="mcp-pane-title">Browser profiles</h2>
-          <p className="mcp-pane-sub">
-            Each profile keeps the state of a browser for one site, with a login. A run of an app
-            uses your own profile for its site, else the shared profile that an admin keeps.
-          </p>
-        </div>
-        <Button
-          variant="primary"
-          onClick={() => setDraft({ site: '', isShared: false, isReadOnly: true })}
-          disabled={busy || Boolean(draft)}
-        >
-          New profile
-        </Button>
-      </header>
-
-      {query.isPending && <p role="status">Loading browser profiles…</p>}
-      {query.isError && (
-        <p className="mcp-error" role="alert">
-          Could not load browser profiles.{' '}
-          <Button onClick={() => void query.refetch()}>Try again</Button>
-        </p>
-      )}
-      {error && (
-        <div className="mcp-error" role="alert">
-          {error}
-        </div>
-      )}
-
-      {draft && (
-        <section className="druks-panel mcp-custom-body" aria-label="New profile">
-          <Field label="Site">
-            <TextInput
-              aria-label="Site"
-              placeholder="atlas.example"
-              value={draft.site}
-              onChange={(event) => setDraft({ ...draft, site: event.target.value })}
-              disabled={busy}
-            />
-          </Field>
-          <div className="browser-profile-switches">
-            {isAdmin && (
-              <ProfileSwitch
-                label="Shared"
-                help="People with no profile of their own for this site use this one. You cannot change this later."
-                on={draft.isShared}
-                onClick={() => setDraft({ ...draft, isShared: !draft.isShared })}
-                disabled={busy}
-              />
-            )}
-            <ReadOnlySwitch
-              on={draft.isReadOnly}
-              onClick={() => setDraft({ ...draft, isReadOnly: !draft.isReadOnly })}
-              disabled={busy}
-            />
-          </div>
-          <div className="mcp-actions">
-            <Button onClick={() => setDraft(null)} disabled={busy}>
-              Cancel
-            </Button>
-            <Button
-              variant="primary"
-              onClick={() => createProfile(draft)}
-              disabled={busy || !draft.site.trim()}
-            >
-              Create and log in
-            </Button>
-          </div>
-        </section>
-      )}
-
-      {query.isSuccess && entries.length === 0 && !draft && (
-        <div className="druks-empty-state">
-          <h3>No browser profiles</h3>
+    <>
+      {profiles.isPending && <p role="status">Loading browser profiles…</p>}
+      {profiles.isError && <p role="alert">Could not load browser profiles. <Button onClick={() => void profiles.refetch()}>Try again</Button></p>}
+      {create.error && <p role="alert">{create.error.message}</p>}
+      {profiles.isSuccess && !entries.length && (
+        <div className="druks-empty-state agents-empty">
+          <h2>No browser profiles</h2>
           <p>Make a profile to save your login to a site.</p>
         </div>
       )}
-
-      {ownProfiles.length > 0 && (
-        <section className="mcp-section">
-          <h3 className="mcp-h">
-            Your profiles <span className="gl-count">{ownProfiles.length}</span>
-          </h3>
-          <div className="browser-profile-list">
-            {ownProfiles.map((profile) => (
-              <ProfileRow
-                key={profile.id}
-                profile={profile}
-                canChange
-                busy={busy}
-                change={change}
-                onDelete={() => deleteProfile(profile)}
-              />
-            ))}
-          </div>
-        </section>
-      )}
-
-      {sharedProfiles.length > 0 && (
-        <section className="mcp-section">
-          <h3 className="mcp-h">
-            Shared profiles <span className="gl-count">{sharedProfiles.length}</span>
-          </h3>
-          <div className="browser-profile-list">
-            {sharedProfiles.map((profile) => (
-              <ProfileRow
-                key={profile.id}
-                profile={profile}
-                canChange={isAdmin}
-                busy={busy}
-                change={change}
-                onDelete={() => deleteProfile(profile)}
-              />
-            ))}
-          </div>
-        </section>
-      )}
-
-      {neededSites.length > 0 && (
-        <section className="mcp-section">
-          <h3 className="mcp-h">
-            Needed by apps <span className="gl-count">{neededSites.length}</span>
-          </h3>
-          <div className="browser-profile-list">
-            {neededSites.map((entry) => (
-              <div className="druks-panel browser-profile-row" key={`${entry.site}:${entry.status}`}>
-                <ProfileIdentity entry={entry} />
-                <ProfileStatus status={entry.status} />
-                {entry.status !== 'anonymous' && (
-                  <div className="browser-profile-actions">
-                    <Button
-                      variant="primary"
-                      onClick={() =>
-                        createProfile({ site: entry.site, isShared: false, isReadOnly: true })
-                      }
-                      disabled={busy}
-                    >
-                      Log in
-                    </Button>
+      {attention.length > 0 && (
+        <section className="wf-group" aria-labelledby="attention">
+          <header className="wf-group-head"><h2 id="attention">Needs attention <span>{attention.length}</span></h2></header>
+          <ul className="wf-attention">
+            {attention.map(row => {
+              const isStale = row.status === 'stale'
+              const look = isStale ? 'failed' : 'waits'
+              const Icon = isStale ? CircleX : CircleHelp
+              const last = latest(row)
+              return (
+                <li key={row.id ?? row.site}>
+                  <span className={`wf-mark wf-mark--${look}`} aria-hidden="true"><Icon size={18} /></span>
+                  <div>
+                    {row.id
+                      ? <Link className="br-name" href={profilePath(row.id)}><strong>{row.site}</strong></Link>
+                      : <strong>{row.site}</strong>}
+                    <p className={`wf-what wf-what--${look}`}>
+                      <b>{isStale ? 'Signed out' : 'Waits for your login'}</b>
+                      {row.isShared && ' · Shared with everyone'}
+                      {isStale && last?.conversationId && <> · Last chat “{recordingTitle(last)}”</>}
+                      {row.apps.length > 0 && <> · {row.apps.map(appLabel).join(', ')} {row.apps.length === 1 ? 'uses' : 'use'} this site.</>}
+                    </p>
                   </div>
-                )}
-              </div>
-            ))}
-          </div>
+                  {!row.id ? (
+                    <Button size="compact" disabled={create.isPending} onClick={() => create.mutate({ site: row.site, isShared: false, isReadOnly: true })}>Log in</Button>
+                  ) : (row.isOwn || isAdmin) && (
+                    <a className="druks-button druks-button--compact" href={loginPath(row.id)}>Log in</a>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
         </section>
       )}
-    </div>
+      {ready.length > 0 && (
+        <section className="wf-group" aria-labelledby="ready">
+          <header className="wf-group-head"><h2 id="ready">Ready <span>{ready.length}</span></h2></header>
+          <ul className="br-sites">
+            {ready.map(row => {
+              const agent = latest(row)?.agent
+              const used = row.lastUsedAt && `Used${agent ? ' by ' + agent : ''} ${recordingTime(row.lastUsedAt, timeZone).replace(/^Today|^Yesterday/, day => day.toLowerCase())}`
+              const access = row.isShared ? 'Shared with everyone' : row.isReadOnly ? 'Agents can only read' : 'Agents can make changes'
+              const content = <>
+                <span className="br-letter" aria-hidden="true">{row.site.split('.').at(-2)?.[0]}</span>
+                <span className="br-words">
+                  <strong>{row.site}</strong>
+                  <span className="wf-sub">{[used, row.id ? access : 'Needs no login', row.apps.map(appLabel).join(', ')].filter(Boolean).join(' · ')}</span>
+                </span>
+                <ChevronRight size={16} aria-hidden="true" />
+              </>
+              return (
+                <li key={row.id ?? row.site}>
+                  {row.id
+                    ? <Link className="br-site" href={profilePath(row.id)}>{content}</Link>
+                    : <Link className="br-site" href={sitePath(row.site)}>{content}</Link>}
+                </li>
+              )
+            })}
+          </ul>
+        </section>
+      )}
+      {profile && <ProfileDialog profile={profile} agent={latest(profile)?.agent} canChange={profile.isOwn || isAdmin} onClose={() => navigate('/browsers', { replace: true })} />}
+    </>
   )
 }
 
-/** A profile in the list. Its person changes a profile of their own, and an admin a
- * shared one. Everyone else sees a shared profile and the chats that they allowed on it. */
-function ProfileRow({
-  profile,
-  canChange,
-  busy,
-  change,
-  onDelete,
-}: {
-  profile: BrowserProfile
-  canChange: boolean
-  busy: boolean
-  change: Change
-  onDelete: () => void
+const profilePath = (id: string) => `/browsers?profile=${encodeURIComponent(id)}`
+const loginPath = (id: string) => `${import.meta.env.BASE_URL}browser-profiles/${encodeURIComponent(id)}/login`
+const sitePath = (site: string) => `/browsers/recordings?site=${encodeURIComponent(site)}`
+
+function ProfileWindow({ title, description, children, actions, onClose }: {
+  title: string; description?: string; children: ReactNode; actions: ReactNode; onClose: () => void
 }) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  useEffect(() => { dialog.current?.showModal() }, [])
   return (
-    <div className="druks-panel browser-profile-row">
-      <ProfileIdentity entry={profile} />
-      <ProfileStatus status={profile.status} />
-      {canChange && (
-        <div className="browser-profile-switches">
-          <ReadOnlySwitch
-            on={profile.isReadOnly}
-            onClick={() =>
-              void change(() => api.updateBrowserProfile(profile.id!, !profile.isReadOnly))
-            }
-            disabled={busy}
-          />
-        </div>
-      )}
-      <AllowedChats profile={profile} busy={busy} change={change} />
-      {canChange && (
-        <>
-          <dl className="browser-profile-times">
-            <div>
-              <dt>Last refreshed</dt>
-              <dd>{relTimeFromIso(profile.lastRefreshedAt)}</dd>
-            </div>
-            <div>
-              <dt>Last used</dt>
-              <dd>{relTimeFromIso(profile.lastUsedAt)}</dd>
-            </div>
-          </dl>
-          <div className="browser-profile-actions">
-            {profile.status !== 'anonymous' && (
-              <a
-                className="druks-button druks-button--primary"
-                href={`${import.meta.env.BASE_URL}browser-profiles/${encodeURIComponent(profile.id!)}/login`}
-              >
-                {LOGIN_ACTION_LABELS[profile.status]}
-              </a>
-            )}
-            <button
-              className="druks-button druks-button--danger druks-button--quiet"
-              onClick={onDelete}
-              disabled={busy}
-            >
-              Delete
-            </button>
-          </div>
-        </>
-      )}
-    </div>
-  )
-}
-
-/** The chats whose agent the person allowed on the profile. The card of a chat gives a
- * permission, and this list takes one back. */
-function AllowedChats({
-  profile,
-  busy,
-  change,
-}: {
-  profile: BrowserProfile
-  busy: boolean
-  change: Change
-}) {
-  if (!profile.permissions.length) return null
-  return (
-    <div className="browser-profile-chats">
-      <span className="browser-profile-chats-label">Allowed in chats</span>
-      <ul aria-label={`Chats allowed on ${profile.site}`}>
-        {profile.permissions.map((permission) => (
-          <li key={permission.id}>
-            <Link href={`/chat/${encodeURIComponent(permission.conversationId)}`}>
-              {permission.title ?? 'New conversation'}
-            </Link>
-            <span>until {absDay(permission.expiresAt)}</span>
-            <button
-              className="druks-button druks-button--quiet druks-button--compact"
-              onClick={() =>
-                void change(() => api.removeBrowserPermission(profile.id!, permission.id))
-              }
-              disabled={busy}
-            >
-              Remove
-            </button>
-          </li>
-        ))}
-      </ul>
-    </div>
-  )
-}
-
-function ProfileIdentity({ entry }: { entry: BrowserProfile }) {
-  return (
-    <div className="browser-profile-identity">
-      <span className="browser-profile-name">{entry.site}</span>
-      {entry.isShared && <span className="browser-profile-site">Shared</span>}
-      {entry.apps.length > 0 && (
-        <span className="browser-profile-site">{entry.apps.map(appLabel).join(', ')}</span>
-      )}
-    </div>
+    <dialog ref={dialog} className="druks-dialog agents-dialog agents-dialog--small br-window" aria-labelledby="site" onClose={onClose}>
+      <header className="agents-dialog-head">
+        <div><h2 id="site">{title}</h2>{description && <p>{description}</p>}</div>
+        <Button variant="quiet" size="compact" iconOnly aria-label="Close" onClick={onClose}><X size={16} aria-hidden="true" /></Button>
+      </header>
+      <div className="agents-dialog-body">{children}</div>
+      {actions && <footer className="agents-dialog-foot">{actions}</footer>}
+    </dialog>
   )
 }
 
 function ReadOnlySwitch(props: { on: boolean; onClick: () => void; disabled: boolean }) {
   return (
-    <ProfileSwitch
-      label="Read only"
-      help="Agents and apps can only read pages. Sending a form, posting or submitting is blocked. This applies to everyone who uses this profile."
-      {...props}
-    />
-  )
-}
-
-// The help is outside the control, so a click on it does not turn the switch.
-function ProfileSwitch({
-  label,
-  help,
-  on,
-  onClick,
-  disabled,
-}: {
-  label: string
-  help: string
-  on: boolean
-  onClick: () => void
-  disabled: boolean
-}) {
-  return (
-    <div className="browser-profile-switch">
-      <Switch on={on} onClick={onClick} disabled={disabled} label={label} />
-      <span className="browser-profile-switch-text">
-        {label}
-        <span className="set-field-help">{help}</span>
-      </span>
+    <div className="br-switch">
+      <span><strong>Read only</strong><span>Agents and apps can only read pages. The browser blocks forms and posts.</span></span>
+      <Switch {...props} label="Read only" />
     </div>
   )
 }
 
-function ProfileStatus({ status }: { status: BrowserProfileStatus }) {
+export function NewProfileDialog({ isAdmin, onClose }: { isAdmin: boolean; onClose: () => void }) {
+  const [draft, setDraft] = useState<NewBrowserProfile>({ site: '', isShared: false, isReadOnly: true })
+  const create = useCreateProfile()
   return (
-    <span className={`mcp-conn browser-profile-status is-${status.replace('_', '-')}`}>
-      <span className="mcp-conn-dot" />
-      {STATUS_LABELS[status]}
-    </span>
+    <ProfileWindow title="New profile" onClose={onClose} actions={<>
+      <Button size="compact" variant="quiet" onClick={onClose} disabled={create.isPending}>Cancel</Button>
+      <Button size="compact" variant="primary" onClick={() => create.mutate(draft)} disabled={create.isPending || !draft.site.trim()}>Create and log in</Button>
+    </>}>
+      <Field label="Site">
+        <TextInput aria-label="Site" placeholder="atlas.example" value={draft.site} onChange={event => setDraft({ ...draft, site: event.target.value })} disabled={create.isPending} />
+      </Field>
+      {isAdmin && <div className="br-switch">
+        <span><strong>Shared</strong><span>People with no profile of their own for this site use this one. You cannot change this later.</span></span>
+        <Switch label="Shared" on={draft.isShared} onClick={() => setDraft({ ...draft, isShared: !draft.isShared })} disabled={create.isPending} />
+      </div>}
+      <ReadOnlySwitch on={draft.isReadOnly} onClick={() => setDraft({ ...draft, isReadOnly: !draft.isReadOnly })} disabled={create.isPending} />
+      {create.error && <p role="alert">{create.error.message}</p>}
+    </ProfileWindow>
+  )
+}
+
+function ProfileDialog({ profile, agent, canChange, onClose }: {
+  profile: BrowserProfile; agent?: string | null; canChange: boolean; onClose: () => void
+}) {
+  const timeZone = useTimezone()
+  const client = useQueryClient()
+  const change = useMutation({
+    mutationFn: (write: () => Promise<unknown>) => write(),
+    onSuccess: () => client.invalidateQueries({ queryKey: ['browserProfiles'] }),
+  })
+  const id = profile.id!
+  function remove() {
+    const question = profile.isShared
+      ? `Delete the shared profile for ${profile.site}? Druks will delete the saved login for everyone.`
+      : `Delete your profile for ${profile.site}? Druks will delete your saved login.`
+    if (window.confirm(question)) change.mutate(() => api.deleteBrowserProfile(id), { onSuccess: onClose })
+  }
+  return (
+    <ProfileWindow title={profile.site} description={profile.isShared ? 'Shared with everyone' : 'Your profile'} onClose={onClose} actions={canChange && <>
+      <Button size="compact" variant="quiet" onClick={remove} disabled={change.isPending}>Delete</Button>
+      <a className="druks-button druks-button--primary druks-button--compact" href={loginPath(id)}>{profile.status === 'needs_login' ? 'Log in' : 'Log in again'}</a>
+    </>}>
+      {canChange && <ReadOnlySwitch on={profile.isReadOnly} onClick={() => change.mutate(() => api.updateBrowserProfile(id, !profile.isReadOnly))} disabled={change.isPending} />}
+      <dl>
+        {!canChange && <div><dt>Read only</dt><dd>{profile.isReadOnly ? 'On' : 'Off'}</dd></div>}
+        <div><dt>Last used</dt><dd>
+          {profile.lastUsedAt ? recordingTime(profile.lastUsedAt, timeZone) : 'Never'}{profile.lastUsedAt && agent && ` by ${agent}`}
+          <br /><Link href={sitePath(profile.site)}>See what agents did here</Link>
+        </dd></div>
+        {profile.lastRefreshedAt && <div><dt>Last login</dt><dd>{recordingTime(profile.lastRefreshedAt, timeZone)}</dd></div>}
+        {profile.apps.length > 0 && <div><dt>Apps</dt><dd>{profile.apps.map(appLabel).join(', ')}</dd></div>}
+        {profile.permissions.length > 0 && <div><dt>Allowed in</dt><dd>
+          <ul aria-label={`Chats allowed on ${profile.site}`}>
+            {profile.permissions.map(permission => (
+              <li key={permission.id}>
+                <span>
+                  <Link href={`/chat/${encodeURIComponent(permission.conversationId)}`}>{permission.title ?? 'New conversation'}</Link>
+                  <br /><small>until {absDay(permission.expiresAt, timeZone)}</small>
+                </span>
+                <button type="button" disabled={change.isPending} onClick={() => change.mutate(() => api.removeBrowserPermission(id, permission.id))}>Remove</button>
+              </li>
+            ))}
+          </ul>
+        </dd></div>}
+      </dl>
+      {change.error && <p role="alert">{change.error.message}</p>}
+    </ProfileWindow>
   )
 }

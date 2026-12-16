@@ -2,13 +2,16 @@ from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
 from fastapi import Depends, Request
+from sqlalchemy import select
 
 from druks.accounts.dependencies import current_account, current_session_account
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
+from druks.browser.models import BrowserEntry, BrowserRecording
 from druks.chat.bots.service import get_bot_connection
 from druks.durable.models import AgentCall, Artifact, Run
 from druks.exceptions import ObjectNotFound, PermissionDenied
+from druks.files import File
 from druks.files.models import FileRecord
 from druks.notifications.models import Notification
 from druks.registry import app_registry, get_app, get_workflow
@@ -105,10 +108,16 @@ async def require_artifact_access(
 async def require_file_access(
     request: Request, session: SessionDep, account: Account = Depends(current_account)
 ) -> None:
-    """The caller must be able to use the file's app. The route answers an unknown
-    file."""
-    record = await session.get(FileRecord, request.path_params["file_id"])
-    if record:
+    """The caller must be able to use the file's app, or to see the recording that the file
+    is a picture of. The route answers an unknown file."""
+    file_id = request.path_params["file_id"]
+    record = await session.get(FileRecord, file_id)
+    recording_id = await session.scalar(
+        select(BrowserEntry.recording_id).where(BrowserEntry.picture == File(id=file_id))
+    )
+    if recording_id:
+        await BrowserRecording.get_for_account(session, recording_id, account)
+    elif record:
         try:
             app = get_app(record.app)
         except KeyError as error:

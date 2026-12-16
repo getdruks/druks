@@ -9,6 +9,7 @@ import { isActiveRun } from '../lib/states'
 import { CancelRun, RetryRun } from './RunControls'
 import { RunTranscript } from './RunTranscript'
 import { StatusGlyph } from './StatusGlyph'
+import { WatchBrowser } from './WatchBrowser'
 
 export function RunBlock({
   run,
@@ -45,6 +46,9 @@ export function RunBlock({
         <span>{run.label}</span>
         <span className="dim">{run.state}</span>
         <span className="dim">{relTimeFromIso(run.updatedAt)}</span>
+        {run.agentCalls.map(agentCall => agentCall.status === 'running' && (
+          <WatchBrowser key={agentCall.id} agentCallId={agentCall.id} />
+        ))}
         {isActiveRun(run) && <CancelRun runId={run.id} />}
         {run.state === 'failed' && newest && <RetryRun runId={run.id} onRetried={onRetried} />}
       </div>

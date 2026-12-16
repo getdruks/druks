@@ -11,6 +11,7 @@ from typing import ClassVar
 from druks.accounts.context import current_account_id
 from druks.browser.constants import (
     CDP_CONNECT_TIMEOUT_SECONDS,
+    RECORDER_PORT,
     SESSION_EXPORT_TIMEOUT_SECONDS,
     SESSION_LAUNCH_TIMEOUT_SECONDS,
 )
@@ -129,7 +130,7 @@ class BrowserSession:
         block. The browser lives in its own container on the druks box and
         dies with the block; a persisting session is exported and stored
         back first."""
-        async with self._borrow() as browser:
+        async with self._borrow() as (browser, _):
             listener = await browser.forward_local_port(CDP_PORT)
             try:
                 yield f"http://127.0.0.1:{listener.get_port()}"
@@ -143,7 +144,7 @@ class BrowserSession:
         session's site."""
         token = secrets.token_urlsafe(32)
         async with (
-            self._borrow(client=BrowserClient.PINCHTAB, token=token) as browser,
+            self._borrow(client=BrowserClient.PINCHTAB, token=token) as (browser, _),
             PinchTab.connect(browser, token) as pinchtab,
         ):
             yield pinchtab
@@ -181,9 +182,11 @@ class BrowserSession:
         raise BrowserSessionNotReadyError(self.site, profile and profile.status)
 
     @asynccontextmanager
-    async def _borrow(self, *, client: BrowserClient | None = None, token: str = ""):
-        """The launched browser container. ``client`` starts beside Chrome and
-        answers only ``token``."""
+    async def _borrow(
+        self, *, client: BrowserClient | None = None, token: str = "", is_recorded: bool = False
+    ):
+        """The launched browser container and its profile, which an anonymous session has
+        not. ``client`` starts beside Chrome and answers only ``token``."""
         profile = None if self.anonymous else await self._ready_profile()
         writer_lock = AsyncExitStack()
         if self.persist:
@@ -199,6 +202,7 @@ class BrowserSession:
                 client=client,
                 token=token,
                 read_only=self.read_only or bool(profile and profile.is_read_only),
+                is_recorded=is_recorded,
             )
             template = await get_template_id(self.sandbox)
             async with sandbox_client.ephemeral(
@@ -209,7 +213,7 @@ class BrowserSession:
                 if profile:
                     await profile.mark_used()
                 try:
-                    yield browser
+                    yield browser, profile
                 except BrowserSessionSignedOutError as error:
                     # The app says the login bounced; only the door knows
                     # which profile that was. The run machinery does the rest.
@@ -224,15 +228,18 @@ class BrowserSession:
 
 
 def get_launch_options(
-    site: str, *, client: BrowserClient | None, token: str, read_only: bool
+    site: str, *, client: BrowserClient | None, token: str, read_only: bool, is_recorded: bool
 ) -> tuple[dict[str, str], str]:
     """The launcher's environment and proxy for a borrowed browser. ``client``
-    starts beside Chrome and answers only ``token``."""
+    starts beside Chrome and answers only ``token``. A recorded browser keeps a picture
+    of each change of the page."""
     env: dict[str, str] = {}
     if client:
         env["DRUKS_BROWSER_CLIENT"] = client
         env["DRUKS_BROWSER_CLIENT_TOKEN"] = token
         env["DRUKS_BROWSER_SITE"] = site
+    if is_recorded:
+        env["DRUKS_BROWSER_RECORDER_PORT"] = str(RECORDER_PORT)
     if read_only:
         env["DRUKS_BROWSER_READ_ONLY"] = "1"
     settings = get_settings()

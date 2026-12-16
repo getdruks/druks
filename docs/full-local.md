@@ -143,8 +143,8 @@ A browser profile is the saved state of your browser for one site, usually with
 a login. [Browser profiles](configuration.md#browser-profiles) describes who
 uses it. To save a profile:
 
-1. Open **Settings → Connections → Browser**.
-2. Under **Needed by apps**, find the site that an app states, and choose
+1. Open **Browsers**.
+2. Under **Needs attention**, find the site that an app states, and choose
    **Log in**. For another site, choose **New profile**, type the site, and
    choose **Create and log in**. Druks makes your profile and opens a headed
    browser in a disposable browser sandbox.
@@ -156,7 +156,7 @@ uses it. To save a profile:
 5. To give every person a profile for the site, an admin makes a shared
    profile: turn **Shared** on in **New profile**.
 
-When a site expires the login, the profile becomes stale. Choose **Reconnect**.
+When a site expires the login, the profile becomes stale. Choose **Log in**.
 Druks creates a new login window from the saved state. Authenticate again. Then
 save the replacement profile.
 

@@ -9,6 +9,13 @@ CDP_CONNECT_TIMEOUT_SECONDS = 30
 # PinchTab gives a page 60 seconds to load; a request waits longer than that.
 PINCHTAB_REQUEST_TIMEOUT_SECONDS = 90
 PINCHTAB_PORT = 9867
+# The recorder of session-launch, in the same box.
+RECORDER_PORT = 9868
+# Druks deletes a recording this long after its last step.
+RECORDING_DAYS = 7
+RECORDINGS_LISTED = 100
+# The player waits no longer than this between two entries, so nobody watches a still page.
+MAX_PLAYED_GAP_SECONDS = 3
 # An agent call's browser keeps only this Redis record, under the call's key:
 # the box and the bridge's token. The tools refuse the key once the record is gone.
 AGENT_BROWSER_KEY_PREFIX = "agent_browser:"
@@ -28,6 +35,11 @@ BROWSER_TOOLS = (
     "browser_action",
 )
 
+# A step names its element, and a page can give one a whole text as its name.
+ELEMENT_NAME_MAX_LENGTH = 80
+# The keys that a recording names. Any other key can be a letter of a password.
+NAMED_KEYS = ("Enter", "Tab", "Escape", "Backspace", "ArrowUp", "ArrowDown")
+
 # A login window keeps only this Redis record; if the operator walks away it
 # lapses and the container's own lease reaps the browser — nothing sweeps.
 LOGIN_WINDOW_TTL_SECONDS = 30 * 60
@@ -43,9 +55,8 @@ SESSION_SIGNED_OUT_SIGNAL = "browser.session_signed_out"
 READ_ONLY_MESSAGE = (
     "This browser profile is read only: the browser drops every request that is not a GET, "
     "so a form, a submit or a post does nothing. You can read the site but not act on it. "
-    "Before you try to act, tell the person. Read only is a switch of the profile in Settings "
-    "→ Connections → Browser. The person turns it off on a profile of their own, and an admin "
-    "on a shared one."
+    "Before you try to act, tell the person. Read only is a switch of the profile in "
+    "Browsers. The person turns it off on a profile of their own, and an admin on a shared one."
 )
 # What the agent does when its reply shows the browser card, with the card's button and
 # what the person does with it.
@@ -74,13 +85,11 @@ SIGNED_OUT_OWN_MESSAGE = (
 SIGNED_OUT_SHARED_MESSAGE = (
     "The shared browser profile for {site} is signed out, and its browser is closed. The "
     "admins get a notification. Tell the person that an admin signs in to it again, or that "
-    "the person makes a profile of their own for {site} in Settings → Connections → Browser. "
-    "Then end your turn."
+    "the person makes a profile of their own for {site} in Browsers. Then end your turn."
 )
 SIGNED_OUT_REASON = "browser.shared_profile_signed_out"
 SIGNED_OUT_NOTIFICATION = (
-    "An agent found the shared browser profile for {site} signed out. Check it with Reconnect "
-    "in Settings → Connections → Browser."
+    "An agent found the shared browser profile for {site} signed out. Log in again in Browsers."
 )
 # The admins get one notification for a shared profile in this time, however many agents
 # find it signed out. The key of the profile in Redis keeps the time.

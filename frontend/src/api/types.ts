@@ -1207,6 +1207,39 @@ export interface BrowserPermission {
   expiresAt: string
 }
 
+/** What an agent did in one open browser. */
+export interface BrowserRecording {
+  id: string
+  site: string
+  profileId: string | null
+  conversationId: string | null
+  agentCallId: string | null
+  runId: string | null
+  /** Null for a chat with no title yet, or after the chat or the run is gone. */
+  title: string | null
+  agent: string | null
+  startedAt: string
+  expiresAt: string
+  isOpen: boolean
+  hasScreen: boolean
+  canDelete: boolean
+  picture: FileSummary | null
+  duration: number
+}
+
+export interface BrowserRecordingDetail extends BrowserRecording {
+  entries: BrowserEntry[]
+}
+
+/** A moment of a recording, with its time in the player. */
+export interface BrowserEntry {
+  at: string
+  elapsed: number
+  picture: FileSummary | null
+  step: string | null
+  address: string | null
+}
+
 export type Source = 'override' | 'default'
 /** A timeout can also be the declared value of the instruction. */
 export type TimeoutSource = 'override' | 'declared' | 'default'

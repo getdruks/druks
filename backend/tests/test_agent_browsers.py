@@ -13,7 +13,7 @@ from dbos import DBOS
 from drukbox_sdk.exceptions import SandboxNotFoundError
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.agents.models import Agent
-from druks.browser import agent_browsers, sessions
+from druks.browser import agent_browsers, routes, sessions
 from druks.browser.agent_browsers import AgentBrowser
 from druks.browser.constants import (
     BROWSER_TOOLS,
@@ -31,7 +31,7 @@ from druks.browser.exceptions import (
     BrowserScheduleError,
 )
 from druks.browser.login import LoginWindow
-from druks.browser.models import BrowserPermission, BrowserProfile
+from druks.browser.models import BrowserEntry, BrowserPermission, BrowserProfile, BrowserRecording
 from druks.browser.sessions import BrowserSession
 from druks.chat import service as chat_service
 from druks.chat.bridge import Bridge
@@ -45,7 +45,7 @@ from druks.schedules.constants import SCHEDULE_HEADER
 from druks.schedules.models import Schedule
 from druks.secrets.models import VaultSecret
 from druks.settings import get_settings
-from druks.testing import configure_app_for_test, make_settings
+from druks.testing import configure_app_for_test, make_settings, seed_call, seed_run
 from sqlalchemy import delete, select, update
 
 
@@ -76,10 +76,11 @@ def atlas(druks_db, tmp_path, monkeypatch):
     session.borrows = []
 
     @asynccontextmanager
-    async def borrow(*, client, token):
+    async def borrow(*, client, token, is_recorded):
+        assert is_recorded
         session.borrows.append({"client": client, "token": token, "is_open": True})
         try:
-            yield FakeBrowser()
+            yield FakeBrowser(), None
         finally:
             session.borrows[-1]["is_open"] = False
 
@@ -93,19 +94,34 @@ async def account(druks_db):
 
 
 @pytest.fixture
-def bridge(monkeypatch):
+def recorder():
+    """The next answers of the recorder in a browser's box, which fails without one."""
+    return []
+
+
+@pytest.fixture
+def bridge(monkeypatch, recorder):
     """The requests that reach the bridge in a browser's box, which has no tab yet."""
     requests = []
 
     def answer(request):
+        if request.url.path in ("/", "/tab-1"):
+            return recorder.pop(0)(request) if recorder else httpx.Response(503)
+        if request.url.path == "/screenshot":
+            return httpx.Response(200, content=b"last")
         requests.append(request)
+        if request.url.path == "/snapshot":
+            return httpx.Response(200, json={"nodes": [{"ref": "e1", "name": "Email"}]})
         if request.url.path == "/evaluate":
             return httpx.Response(409, json={"error": "no current tab"})
         if request.url.path == "/text":
             return httpx.Response(200, json={"text": "Atlas"})
         if request.url.path == "/action":
+            if json.loads(request.content)["kind"] == "type":
+                return httpx.Response(200, json={"success": True, "result": {}, "route": "type"})
             return httpx.Response(400, json={"error": "ref e9 not found in snapshot"})
-        return httpx.Response(200, json={"tabId": "tab-1", "url": "https://atlas.example/"})
+        url = json.loads(request.content)["url"]
+        return httpx.Response(200, json={"tabId": "tab-1", "url": url})
 
     transport = httpx.MockTransport(answer)
     monkeypatch.setattr(httpx, "AsyncClient", partial(httpx.AsyncClient, transport=transport))
@@ -172,6 +188,7 @@ async def test_lend_gives_the_box_a_key_for_the_browser_tools(druks_db, atlas, a
     assert key.status == "revoked"
     assert not await records()
     assert not borrow["is_open"]
+    assert not await druks_db.scalar(select(BrowserRecording.id))
 
 
 async def test_a_cancelled_call_revokes_its_key_and_releases_the_browser(druks_db, atlas, account):
@@ -202,10 +219,12 @@ async def test_lend_needs_an_address_the_box_can_reach(atlas, account, tmp_path,
 
 
 async def test_the_tools_drive_the_bridge_on_the_call_s_tab(
-    druks_db, atlas, account, bridge_requests, wire
+    druks_db, atlas, account, bridge_requests, wire, caplog
 ):
+    run = await seed_run(druks_db, kind="chat.run_task", account_id=account.id)
+    call = await seed_call(druks_db, run, "read")
     async with AgentBrowser.lend(
-        atlas, BrowserClient.PINCHTAB, account_id=account.id, call_id="call-1"
+        atlas, BrowserClient.PINCHTAB, account_id=account.id, call_id=call.id
     ) as (_, secret):
         headers = await bearer_of(druks_db, secret)
         opened = await wire.post(
@@ -213,6 +232,8 @@ async def test_the_tools_drive_the_bridge_on_the_call_s_tab(
         )
         read = await wire.get("/api/browser/text", headers=headers)
 
+    assert "the recorder in sandbox host browser-host failed" in caplog.text
+    assert await druks_db.scalar(select(BrowserRecording.agent_call_id)) == call.id
     assert opened.status_code == 200
     assert opened.json() == {"tabId": "tab-1", "url": "https://atlas.example/"}
     assert read.json() == {"text": "Atlas"}
@@ -380,7 +401,7 @@ async def allow(druks_db, turn, profile):
 
 async def read_permissions(chat, email, profile) -> list[dict]:
     """The permissions that the person's list shows on the profile."""
-    listed = await chat.get("/api/browser-profiles", headers={"X-User": email})
+    listed = await chat.get("/api/browsers/profiles", headers={"X-User": email})
     [entry] = [entry for entry in listed.json() if entry["id"] == profile.id]
     return entry["permissions"]
 
@@ -410,6 +431,7 @@ async def test_a_chat_turn_opens_the_page_with_the_person_s_profile(
     assert boxes.egress == ["public"]
     assert "DRUKS_BROWSER_READ_ONLY=1" in box.launch
     assert "DRUKS_BROWSER_SITE=atlas.example" in box.launch
+    assert "DRUKS_BROWSER_RECORDER_PORT=" in box.launch
     await druks_db.refresh(profile)
     assert profile.last_used_at
 
@@ -548,7 +570,15 @@ async def test_a_chat_gets_a_new_browser_after_its_browser_died(
 
 async def test_a_failed_tool_keeps_the_box_of_an_agent_call(boxes):
     boxes.boxes.append(FakeBox("box-1"))
-    lent = AgentBrowser("agent_browser:key-1", "box-1", "bridge-token")
+    lent = AgentBrowser(
+        "agent_browser:key-1",
+        "box-1",
+        "bridge-token",
+        site="atlas.example",
+        recording_id="recording",
+        profile_id="profile",
+        agent_call_id="call",
+    )
 
     with pytest.raises(ConnectionResetError):
         async with lent.pinchtab():
@@ -725,6 +755,7 @@ async def test_a_signed_out_shared_profile_tells_the_admins_once_a_day(
     await druks_db.refresh(shared)
     assert shared.status == BrowserSessionStatus.READY
     [notification] = await Notification.list_for_account(druks_db, account.id)
+    assert notification.deep_link == "https://druks.example/browsers"
     assert "atlas.example" in notification.body
     assert account.username not in notification.body
 
@@ -733,7 +764,7 @@ async def test_only_the_person_takes_back_a_permission(druks_db, account, turn, 
     profile = await make_profile(druks_db, account)
     await allow(druks_db, turn, profile)
     [permission] = await read_permissions(chat, account.username, profile)
-    address = f"/api/browser-profiles/{profile.id}/permissions/{permission['id']}"
+    address = f"/api/browsers/profiles/{profile.id}/permissions/{permission['id']}"
 
     by_key = await chat.delete(address, headers={"Authorization": turn.headers["Authorization"]})
     by_other = await chat.delete(address, headers={"X-User": "other@example.com"})
@@ -1112,7 +1143,7 @@ def saved_window(monkeypatch):
 
 async def save(chat, email, profile, message_id):
     return await chat.post(
-        f"/api/browser-profiles/{profile.id}/login-window/save",
+        f"/api/browsers/profiles/{profile.id}/login-window/save",
         headers={"X-User": email},
         json={"messageId": message_id} if message_id else None,
     )
@@ -1158,3 +1189,102 @@ async def test_a_save_lets_no_agent_go_on_with_no_card_or_after_a_later_message(
 
     assert [answer.status_code for answer in answers] == [204, 204]
     started.assert_not_awaited()
+
+
+async def test_steps_keep_the_field_name_and_drop_secrets(
+    druks_db, account, turn, boxes, chat, recorder
+):
+    profile = await make_profile(druks_db, account)
+    await allow(druks_db, turn, profile)
+    kept = {"now": 0, "frames": [], "url": "https://atlas.example/?token=secret#secret"}
+    recorder += [lambda request: httpx.Response(200, json=kept)] * 3
+    await chat.post(
+        "/api/browser/navigate",
+        headers=turn.headers,
+        json={"url": "https://atlas.example/?token=secret#secret"},
+    )
+    await chat.get("/api/browser/snapshot", headers=turn.headers)
+    await chat.post(
+        "/api/browser/action",
+        headers=turn.headers,
+        json={"kind": "type", "fields": {"ref": "e1", "text": "secret"}},
+    )
+    await chat.post(
+        "/api/browser/action", headers=turn.headers, json={"kind": "click", "fields": {"ref": "e9"}}
+    )
+
+    entries = (await druks_db.scalars(select(BrowserEntry).order_by(BrowserEntry.at))).all()
+    assert [entry.step for entry in entries] == [
+        "Opened atlas.example/",
+        "Read the page",
+        "Typed in Email",
+    ]
+    assert {entry.address for entry in entries} == {"atlas.example/"}
+
+
+async def test_simultaneous_tools_commit_one_recording(druks_db, account, turn, boxes):
+    profile = await make_profile(druks_db, account)
+    await allow(druks_db, turn, profile)
+    first = await AgentBrowser.navigate_in_chat(
+        druks_db, conversation=turn.conversation, url="https://atlas.example/"
+    )
+    second = await AgentBrowser.get_for_chat(druks_db, turn.conversation)
+
+    await asyncio.gather(routes.browser_text(first), routes.browser_text(second))
+
+    recording = (await druks_db.scalars(select(BrowserRecording))).one()
+    entries = await BrowserEntry.list_for_recording(druks_db, recording.id)
+    assert [entry.step for entry in entries] == ["Read the page", "Read the page"]
+
+
+async def test_a_reopened_chat_browser_starts_another_recording(
+    druks_db, account, turn, boxes, chat
+):
+    profile = await make_profile(druks_db, account)
+    await allow(druks_db, turn, profile)
+    for _ in range(2):
+        await AgentBrowser.close_in_chat(turn.conversation.id, profile.site)
+        await chat.post(
+            "/api/browser/navigate", headers=turn.headers, json={"url": "https://atlas.example/"}
+        )
+
+    headers = {"X-User": account.username}
+    [key] = await records()
+    await get_client().expire(key, 60)
+    listed = await chat.get("/api/browsers/recordings", headers=headers)
+    newest, oldest = listed.json()
+    assert newest["isOpen"] and not oldest["isOpen"]
+    assert newest["agent"] == "Scout"
+    refused = await chat.delete(f"/api/browsers/recordings/{newest['id']}", headers=headers)
+    assert refused.status_code == 422
+    assert not boxes.renewed
+    assert await get_client().ttl(key) <= 60
+
+
+async def test_a_step_keeps_the_frames_since_the_step_before(
+    druks_db, account, turn, boxes, chat, recorder
+):
+    profile = await make_profile(druks_db, account)
+    await allow(druks_db, turn, profile)
+    requests = []
+
+    def answer(request):
+        requests.append(request)
+        # The box's clock differs from the one of Druks.
+        kept = {"now": 2500, "frames": [{"at": 1000, "data": "Zmlyc3Q="}]}
+        return httpx.Response(200, json=kept | {"url": "https://atlas.example/feed"})
+
+    recorder.append(answer)
+    opened = await chat.post(
+        "/api/browser/navigate", headers=turn.headers, json={"url": "https://atlas.example/feed"}
+    )
+    browser = await AgentBrowser.get_for_chat(druks_db, turn.conversation)
+    [request] = requests
+    assert request.url.path == "/tab-1"
+    assert request.headers["authorization"] == f"Bearer {browser.token}"
+    first, last = await BrowserEntry.list_for_recording(druks_db, browser.recording_id)
+    assert (first.elapsed, last.elapsed) == (0, 1.5)
+    assert last.picture.url == opened.json()["screenshot"]
+    headers = {"X-User": account.username}
+    assert (await chat.get(first.picture.url, headers=headers)).content == b"first"
+    assert (await chat.get(last.picture.url, headers=headers)).content == b"last"

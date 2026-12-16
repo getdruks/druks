@@ -94,7 +94,7 @@ async def make_profile(account: Account | None, site: str):
 async def test_sites_that_apps_state_list_without_a_row_and_the_read_writes_nothing(
     client, notebook
 ):
-    listed = {entry["site"]: entry for entry in client.get("/api/browser-profiles").json()}
+    listed = {entry["site"]: entry for entry in client.get("/api/browsers/profiles").json()}
 
     entry = listed["archive.example"]
     assert entry["id"] is None
@@ -114,7 +114,7 @@ async def test_list_holds_own_and_shared_profiles_and_no_profile_of_another(
     shared = await make_profile(None, "www.journal.example")
     await make_profile(member, "private.example")
 
-    listed = client.get("/api/browser-profiles").json()
+    listed = client.get("/api/browsers/profiles").json()
 
     profiles = {entry["id"]: entry for entry in listed if entry["id"]}
     assert set(profiles) == {own.id, shared.id}
@@ -131,37 +131,37 @@ async def test_list_holds_own_and_shared_profiles_and_no_profile_of_another(
 
 
 async def test_create_writes_a_profile_that_needs_a_login(client, admin):
-    created = client.post("/api/browser-profiles", json={"site": "Atlas.Example"})
+    created = client.post("/api/browsers/profiles", json={"site": "Atlas.Example"})
 
     assert created.status_code == 201
     assert created.json()["site"] == "atlas.example"
     assert created.json()["status"] == BrowserSessionStatus.NEEDS_LOGIN
     assert created.json()["isShared"] is False
     assert created.json()["isReadOnly"] is True
-    again = client.post("/api/browser-profiles", json={"site": "atlas.example"})
+    again = client.post("/api/browsers/profiles", json={"site": "atlas.example"})
     assert again.status_code == 409
 
 
 async def test_create_refuses_a_site_that_is_not_a_bare_host(client, admin):
-    refused = client.post("/api/browser-profiles", json={"site": "https://atlas.example/feed"})
+    refused = client.post("/api/browsers/profiles", json={"site": "https://atlas.example/feed"})
 
     assert refused.status_code == 422
     assert "for example atlas.example" in refused.json()["detail"]
-    too_long = client.post("/api/browser-profiles", json={"site": "a" * 252 + ".com"})
+    too_long = client.post("/api/browsers/profiles", json={"site": "a" * 252 + ".com"})
     assert too_long.status_code == 422
     # A site also serves its subdomains, and an address of numbers has none.
-    address = client.post("/api/browser-profiles", json={"site": "10.0.0.5"})
+    address = client.post("/api/browsers/profiles", json={"site": "10.0.0.5"})
     assert address.status_code == 422
 
 
 async def test_only_an_admin_makes_the_one_shared_profile_of_a_site(people, admin, member):
     shared = {"site": "pad.example", "isShared": True}
 
-    by_member = people.post("/api/browser-profiles", json=shared, headers=as_person(member))
-    created = people.post("/api/browser-profiles", json=shared, headers=as_person(admin))
-    again = people.post("/api/browser-profiles", json=shared, headers=as_person(admin))
+    by_member = people.post("/api/browsers/profiles", json=shared, headers=as_person(member))
+    created = people.post("/api/browsers/profiles", json=shared, headers=as_person(admin))
+    again = people.post("/api/browsers/profiles", json=shared, headers=as_person(admin))
     own = people.post(
-        "/api/browser-profiles", json={"site": "pad.example"}, headers=as_person(member)
+        "/api/browsers/profiles", json={"site": "pad.example"}, headers=as_person(member)
     )
 
     answers = [by_member, created, again, own]
@@ -179,7 +179,7 @@ async def test_another_persons_profile_is_hidden_and_a_shared_one_is_refused_to_
     shared = await make_profile(None, "shared.example")
 
     for profile, status in ((hidden, 404), (shared, 403)):
-        base = f"/api/browser-profiles/{profile.id}"
+        base = f"/api/browsers/profiles/{profile.id}"
         answers = [
             people.patch(base, json={"isReadOnly": False}, headers=as_person(member)),
             people.delete(base, headers=as_person(member)),
@@ -205,12 +205,12 @@ async def test_an_admin_keeps_the_shared_profile_and_no_profile_of_another(
 ):
     shared = await make_profile(None, "shared.example")
     hidden = await make_profile(member, "private.example")
-    base = f"/api/browser-profiles/{shared.id}"
+    base = f"/api/browsers/profiles/{shared.id}"
 
     switched = people.patch(base, json={"isReadOnly": False}, headers=as_person(admin))
     opened = people.post(f"{base}/login-window", headers=as_person(admin))
     deleted = people.delete(base, headers=as_person(admin))
-    of_another = people.delete(f"/api/browser-profiles/{hidden.id}", headers=as_person(admin))
+    of_another = people.delete(f"/api/browsers/profiles/{hidden.id}", headers=as_person(admin))
 
     answers = [switched, opened, deleted, of_another]
     assert [answer.status_code for answer in answers] == [200, 204, 204, 404]
@@ -222,10 +222,10 @@ async def test_a_member_makes_a_profile_signs_in_and_turns_read_only_off(
     people, member, login_window
 ):
     created = people.post(
-        "/api/browser-profiles", json={"site": "atlas.example"}, headers=as_person(member)
+        "/api/browsers/profiles", json={"site": "atlas.example"}, headers=as_person(member)
     )
     assert created.status_code == 201
-    base = f"/api/browser-profiles/{created.json()['id']}"
+    base = f"/api/browsers/profiles/{created.json()['id']}"
 
     imported = people.put(
         f"{base}/state?payloadFormat=storage_state", content=b"{}", headers=as_person(member)
@@ -245,7 +245,7 @@ async def test_a_member_makes_a_profile_signs_in_and_turns_read_only_off(
 async def test_opening_the_login_window_opens_the_owners_profile(client, admin, login_window):
     profile = await make_profile(admin, "archive.example")
 
-    opened = client.post(f"/api/browser-profiles/{profile.id}/login-window")
+    opened = client.post(f"/api/browsers/profiles/{profile.id}/login-window")
 
     assert opened.status_code == 204
     assert login_window.opened == [profile.id]
@@ -261,7 +261,7 @@ async def test_delete_drops_the_login_keeps_the_row_and_closes_the_window(
         db_session(), conversation_id=conversation.id, profile_id=profile.id
     )
 
-    assert client.delete(f"/api/browser-profiles/{profile.id}").status_code == 204
+    assert client.delete(f"/api/browsers/profiles/{profile.id}").status_code == 204
 
     db_session().expunge_all()
     deleted = await db_session().get(BrowserProfile, profile.id)
@@ -271,7 +271,9 @@ async def test_delete_drops_the_login_keeps_the_row_and_closes_the_window(
     assert not await BrowserPermission.exists(
         db_session(), conversation_id=conversation.id, profile_id=profile.id
     )
-    assert client.post("/api/browser-profiles", json={"site": "archive.example"}).status_code == 201
+    assert (
+        client.post("/api/browsers/profiles", json={"site": "archive.example"}).status_code == 201
+    )
 
 
 async def test_import_stores_the_login_encrypted_and_it_survives_restart(
@@ -280,12 +282,12 @@ async def test_import_stores_the_login_encrypted_and_it_survives_restart(
     profile = await make_profile(admin, "archive.example")
     payload = b'{"cookies":[{"name":"auth_token","value":"secret"}],"origins":[]}'
     uploaded = client.put(
-        f"/api/browser-profiles/{profile.id}/state?payloadFormat=storage_state",
+        f"/api/browsers/profiles/{profile.id}/state?payloadFormat=storage_state",
         content=payload,
         headers={"Content-Type": "application/octet-stream"},
     )
     assert uploaded.status_code == 204
-    [listed] = [entry for entry in client.get("/api/browser-profiles").json() if entry["id"]]
+    [listed] = [entry for entry in client.get("/api/browsers/profiles").json() if entry["id"]]
     assert listed["status"] == BrowserSessionStatus.READY
     assert listed["payloadFormat"] == BrowserProfilePayloadFormat.STORAGE_STATE
     assert listed["lastRefreshedAt"]
@@ -317,7 +319,7 @@ async def test_upload_rejects_payloads_above_the_cap(client, admin, monkeypatch)
     monkeypatch.setattr(routes, "MAX_PAYLOAD_BYTES", 3)
 
     response = client.put(
-        f"/api/browser-profiles/{profile.id}/state?payloadFormat=storage_state", content=b"four"
+        f"/api/browsers/profiles/{profile.id}/state?payloadFormat=storage_state", content=b"four"
     )
 
     assert response.status_code == 413
@@ -332,7 +334,7 @@ async def test_upload_warns_at_the_product_threshold(client, admin, monkeypatch,
 
     with caplog.at_level("WARNING"):
         response = client.put(
-            f"/api/browser-profiles/{profile.id}/state?payloadFormat=storage_state",
+            f"/api/browsers/profiles/{profile.id}/state?payloadFormat=storage_state",
             content=b"three",
         )
 
@@ -349,12 +351,14 @@ async def test_bearer_pat_reads_profiles_but_cannot_change_them(tmp_path, admin)
     _, token = await PersonalAccessToken.create(admin.session, account_id=admin.id, name="agent")
     await db_session().commit()
     headers = {"Authorization": f"Bearer {token}"}
-    base = f"/api/browser-profiles/{profile.id}"
+    base = f"/api/browsers/profiles/{profile.id}"
 
     with TestClient(configure_app_for_test(settings=settings, authenticated=False)) as pat_client:
-        assert pat_client.get("/api/browser-profiles", headers=headers).status_code == 200
+        assert pat_client.get("/api/browsers/profiles", headers=headers).status_code == 200
         changes = (
-            pat_client.post("/api/browser-profiles", json={"site": "pad.example"}, headers=headers),
+            pat_client.post(
+                "/api/browsers/profiles", json={"site": "pad.example"}, headers=headers
+            ),
             pat_client.patch(base, json={"isReadOnly": False}, headers=headers),
             pat_client.put(
                 f"{base}/state?payloadFormat=storage_state", content=b"blocked", headers=headers

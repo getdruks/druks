@@ -17,6 +17,7 @@ from druks.accounts.models import Account, PersonalAccessToken
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.agents.models import Agent
 from druks.api.dependencies import request_session
+from druks.browser.models import BrowserEntry, BrowserRecording
 from druks.chat import service
 from druks.chat.bridge import Bridge
 from druks.chat.channels.slack.channel import SlackChannel
@@ -406,6 +407,31 @@ async def test_a_reply_shows_a_druks_image_of_its_blocks_as_the_slack_file_it_up
         {"type": "markdown", "text": "Done"},
         {"type": "image", "slack_file": {"id": "F1"}, "alt_text": "Rack 3."},
     ]
+
+
+@pytest.mark.usefixtures("tmp_data_dir")
+async def test_a_reply_never_uploads_the_picture_of_a_browser_recording(card, druks_db, slack):
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    recording = BrowserRecording(
+        browser_key="agent_browser:test",
+        site="atlas.example",
+        started_at=Base.utc_now(),
+        last_step_at=Base.utc_now(),
+    )
+    druks_db.add(recording)
+    await druks_db.flush()
+    entry = await BrowserEntry.create(
+        druks_db, recording.id, at=recording.started_at, picture=b"jpeg bytes"
+    )
+    image = ui.Image(url=entry.picture.url, alternative_text="The inbox.")
+
+    await reply_in_slack(
+        druks_db, card, ana, None, blocks=[image.model_dump(mode="json", by_alias=True)]
+    )
+
+    [(method, post)] = slack
+    assert method == "chat.postMessage"
+    assert "slack_file" not in json.dumps(post["blocks"])
 
 
 async def test_an_agents_reply_comes_from_the_app_until_the_workspace_approves_names(

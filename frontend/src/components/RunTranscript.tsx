@@ -63,6 +63,22 @@ export function RunTranscript({
         // and once more on a failed fetch so the view stops saying "loading".
         setInitial({ key: transcriptKey, text, nextOffset: offset, eof })
       } while (ok && !isLive && !eof && !(maxBytes && text.length >= maxBytes))
+      // OpenCode prints only the final result. Its tool calls are in the session messages.
+      if (!isLive && eof && stream === 'stdout' && text.startsWith('{"info":')) {
+        const messages = await fetch(`${basePath}/files/messages.jsonl`, {
+          headers: maxBytes ? { Range: `bytes=0-${maxBytes - 1}` } : {},
+        })
+        if (messages.ok) {
+          const content = await messages.text()
+          const size = Number(messages.headers.get('Content-Range')?.split('/')[1])
+          if (!cancelled) setInitial({
+            key: transcriptKey,
+            text: text + '\n' + content,
+            nextOffset: offset,
+            eof: !maxBytes || messages.status !== 206 || size <= maxBytes,
+          })
+        }
+      }
     })()
     return () => {
       cancelled = true

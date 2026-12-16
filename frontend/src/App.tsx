@@ -8,7 +8,7 @@ import {
   type RefObject,
 } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Activity, ArrowLeft, Bot, CalendarDays, LayoutGrid, MessageSquare, Monitor, MonitorCheck, MonitorOff, Search, Settings, Workflow } from 'lucide-react'
+import { Activity, AppWindow, ArrowLeft, Bot, CalendarDays, LayoutGrid, MessageSquare, Monitor, MonitorCheck, MonitorOff, Search, Settings, Workflow } from 'lucide-react'
 import { Link, Redirect, Route, Router, Switch, useLocation, type RouterProps } from 'wouter'
 import { navigate as browserNavigate, useLocationProperty } from 'wouter/use-browser-location'
 
@@ -39,6 +39,8 @@ import { WorkflowsPage } from './pages/WorkflowsPage'
 import { AgentPage } from './pages/AgentPage'
 import { AgentEditorPage } from './pages/AgentEditorPage'
 import { AgentsPage } from './pages/AgentsPage'
+import { BrowsersPage } from './pages/BrowsersPage'
+import { RecordingPage } from './pages/RecordingPage'
 import './apps'
 import { registerInstalledApps } from './apps/installed'
 import { appHome, appLabel, appOwning, getAppUI, registeredApps } from './apps/registry'
@@ -201,6 +203,10 @@ function AppContexts({
   )
   const workQuery = useCallback(() => workSearch, [workSearch])
 
+  if (location === '/settings/connections' && new URLSearchParams(search).get('tab') === 'browser') {
+    return <Redirect to="/browsers" replace />
+  }
+
   return (
     <>
       {location === '/usage' && <Redirect to="/settings/usage" replace />}
@@ -325,10 +331,11 @@ function AppShell({
   const isChat = location === '/chat' || location.startsWith('/chat/')
   // Back to Chat returns to the conversation that the person left for Chat Settings.
   if (isChat && chatReturnPath !== location) setChatReturnPath(location)
+  const isBrowsers = location === '/browsers' || location.startsWith('/browsers/')
   const isAgents = location === '/agents' || location.startsWith('/agents/')
   const isChatSettings = location === '/apps/chat/settings' || location.startsWith('/apps/chat/settings/')
   const isWorkflows = location === '/workflows' || location.startsWith('/workflows/')
-  const isMainPage = isChat || isAgents || isWorkflows || isChatSettings || Object.hasOwn(SHELL_PAGES, location)
+  const isMainPage = isChat || isAgents || isBrowsers || isWorkflows || isChatSettings || Object.hasOwn(SHELL_PAGES, location)
 
   return (
     <div className="command-center" hidden={hidden}>
@@ -373,6 +380,10 @@ function AppShell({
             >
               <Bot size={17} aria-hidden="true" />
               Agents
+            </Link>
+            <Link href="/browsers" className="sidebar-link" aria-current={isBrowsers ? 'page' : undefined}>
+              <AppWindow size={17} aria-hidden="true" />
+              Browsers
             </Link>
             <Link
               href="/workflows"
@@ -581,6 +592,15 @@ function AppShell({
           )}
           <Route path="/workflows/:name">
             {(params) => <WorkflowPage key={params.name} name={params.name} account={account} />}
+          </Route>
+          <Route path="/browsers">
+            <BrowsersPage isAdmin={account.role === 'admin'} />
+          </Route>
+          <Route path="/browsers/recordings">
+            <BrowsersPage isAdmin={account.role === 'admin'} recordings />
+          </Route>
+          <Route path="/browsers/recordings/:id">
+            {(params) => <RecordingPage key={params.id} id={params.id} />}
           </Route>
           <Route path="/browser-profiles/:id/login">
             {(params) => <LoginWindowPage id={params.id} />}

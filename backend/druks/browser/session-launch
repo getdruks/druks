@@ -20,6 +20,9 @@ const PROFILE_PATH = path.join(SESSION_ROOT, "profile");
 const CHROME_PATH = "/opt/google/chrome/chrome";
 const CDP_URL = "http://127.0.0.1:9222";
 const PINCHTAB_URL = "http://127.0.0.1:9867";
+// The frames that the recorder holds between two steps. A page that plays a video
+// changes all the time.
+const MAX_HELD_FRAMES = 120;
 const DISPLAY_SOCKET = "/tmp/.X11-unix/X99";
 // The egress proxy. druks writes it for the launches its proxy scope covers.
 // It can hold a password, so it comes as a file and never enters an environment.
@@ -37,6 +40,8 @@ const isReadOnly = process.env.DRUKS_BROWSER_READ_ONLY === "1";
 const client = process.env.DRUKS_BROWSER_CLIENT;
 const clientToken = process.env.DRUKS_BROWSER_CLIENT_TOKEN;
 const site = process.env.DRUKS_BROWSER_SITE;
+// Set only when an agent drives the browser: Druks then records what it does.
+const recorderPort = Number(process.env.DRUKS_BROWSER_RECORDER_PORT);
 const RUNTIME_PATH = path.join(SESSION_ROOT, ".runtime");
 const PID_PATH = path.join(RUNTIME_PATH, "launcher.pid");
 const READY_PATH = path.join(RUNTIME_PATH, "ready.json");
@@ -160,6 +165,8 @@ async function startDisplay() {
     [
       "-display", ":99", "-loop", "-forever", "-listen", "127.0.0.1", "-rfbport", "5900",
       "-nopw", "-noxdamage", "-shared",
+      // Only the sign-in window takes a person's input.
+      ...(process.env.DRUKS_BROWSER_LOGIN === "1" ? [] : ["-viewonly"]),
     ],
     { detached: true, stdio: "ignore" },
   ).unref();
@@ -255,6 +262,85 @@ function sendCdp(webSocketUrl, method, params) {
   });
 }
 
+// Keeps a frame of the agent's tab when it changes, at most one a second, until Druks
+// fetches them. GET /<tab id> names the tab to follow from then on.
+function startRecorder(port) {
+  let tabId = "";
+  let socket;
+  let frames = [];
+  let newest;
+
+  function keep(data) {
+    if (data === newest) {
+      return;
+    }
+    newest = data;
+    const now = Date.now();
+    const last = frames.at(-1);
+    if (last && now - last.at < 1000) {
+      // The page still moves, so the frame of this second is its last one.
+      last.data = data;
+    } else if (frames.length < MAX_HELD_FRAMES) {
+      frames.push({ at: now, data });
+    }
+  }
+
+  // The screencast needs no CDP domain, so a page cannot read it.
+  function follow() {
+    const tab = new WebSocket(`${CDP_URL.replace("http", "ws")}/devtools/page/${tabId}`);
+    const send = (method, params) => {
+      if (tab.readyState === WebSocket.OPEN) {
+        tab.send(JSON.stringify({ id: 1, method, params }));
+      }
+    };
+    tab.addEventListener("open", () =>
+      send("Page.startScreencast", { format: "jpeg", quality: 60, maxWidth: 960, maxHeight: 960 }),
+    );
+    tab.addEventListener("message", ({ data }) => {
+      const { method, params } = JSON.parse(data);
+      if (method === "Page.screencastFrame") {
+        keep(params.data);
+        // Chrome sends the next frame after the ack, and up to 60 a second.
+        const ack = () => send("Page.screencastFrameAck", { sessionId: params.sessionId });
+        setTimeout(ack, 1000);
+      }
+    });
+    return tab;
+  }
+
+  const server = http.createServer(async (request, response) => {
+    // A page in the browser can reach this port too.
+    if (request.headers.authorization !== `Bearer ${clientToken}`) {
+      response.writeHead(401).end();
+      return;
+    }
+    const namedTab = request.url.slice(1);
+    if (namedTab && namedTab !== tabId) {
+      tabId = namedTab;
+      socket?.close();
+      socket = undefined;
+    }
+    let url = "";
+    try {
+      // Chrome paints only the tab in front. PinchTab opens its tab behind the first one,
+      // and a page can open a tab over it.
+      await fetch(`${CDP_URL}/json/activate/${tabId}`);
+      const tabs = await (await fetch(`${CDP_URL}/json/list`)).json();
+      url = tabs.find((tab) => tab.id === tabId)?.url ?? "";
+      if (url && socket?.readyState !== WebSocket.OPEN) {
+        socket = follow();
+      }
+    } catch {
+      // Chrome is gone, and the next tool says so.
+    }
+    response.end(JSON.stringify({ now: Date.now(), url, frames: frames.splice(0) }));
+  });
+  // A recording is worth less than the browser, so the browser starts without it.
+  server.on("error", (error) => console.error(`The recorder did not start: ${error.message}`));
+  server.listen(port, "127.0.0.1");
+  return server;
+}
+
 async function main() {
   const meta = readSessionMeta();
 
@@ -274,6 +360,7 @@ async function main() {
   let version;
   let fence;
   let bridge;
+  let recorder;
   let isReady = false;
   try {
     const args = [
@@ -338,7 +425,7 @@ async function main() {
 
     // Playwright attaches here, before a site opens, and again at shutdown.
     // Between the two, the window has no driver for a site to read, except
-    // the fence of a read-only borrow.
+    // the fence of a read-only borrow. The recorder is no driver that a site can read.
     const browser = await chromium.connectOverCDP(CDP_URL);
     const [context] = browser.contexts();
     if (meta.format === "storage_state") {
@@ -360,6 +447,9 @@ async function main() {
     if (client === "pinchtab") {
       bridge = await startPinchTab(proxyServer);
       await waitForPinchTab(bridge);
+      if (recorderPort) {
+        recorder = startRecorder(recorderPort);
+      }
     }
 
     // Open on the session's own site so the operator lands where they log in,
@@ -381,6 +471,7 @@ async function main() {
 
     await shutdownRequested;
   } finally {
+    recorder?.close();
     bridge?.kill();
     if (version) {
       let cookies = [];

@@ -665,7 +665,7 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
         )
 
     @classmethod
-    def _for_account(cls, account: Account) -> sqlalchemy.ColumnElement[bool]:
+    def is_visible_to(cls, account: Account) -> sqlalchemy.ColumnElement[bool]:
         """The account's own conversations. A number's admin also has the direct chats
         of everyone who wrote to the number."""
         own = cls.account_id == account.id
@@ -745,7 +745,7 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
         include_deleted: bool = False,
     ) -> "Conversation | None":
         statement = select(cls).where(
-            cls.id == conversation_id, cls._for_account(account), cls.in_current_scope()
+            cls.id == conversation_id, cls.is_visible_to(account), cls.in_current_scope()
         )
         if not include_deleted:
             statement = statement.where(cls.is_active)
@@ -803,7 +803,7 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
             await session.scalars(
                 select(cls)
                 .where(
-                    cls._for_account(account),
+                    cls.is_visible_to(account),
                     cls.is_active,
                     cls.in_current_scope(),
                     cls.kind != ConversationKind.PREVIEW,

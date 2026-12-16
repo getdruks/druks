@@ -53,7 +53,6 @@ import { PhonesPane } from './PhonesPane'
 import { TeamsPane } from './TeamsPane'
 import { PageHeading } from './PageHeading'
 import { Sidebar } from './Sidebar'
-import { BrowserProfilesPane } from './BrowserProfilesPane'
 import { CallsPane } from './CallsPane'
 import { McpPane } from './McpPane'
 import { GitHubPane } from './GitHubPane'
@@ -98,7 +97,6 @@ const SECTIONS: { id: string; label: string; group: string; icon: LucideIcon }[]
 const CONNECTION_TABS = [
   { id: 'services', label: 'Services' },
   { id: 'accounts', label: 'Accounts' },
-  { id: 'browser', label: 'Browser' },
   { id: 'revoked', label: 'Revoked' },
 ]
 
@@ -507,11 +505,7 @@ export function SettingsPages({
   const searchResults = sections.map((entry) => ({
     label: entry.label, owner: entry.group, kind: 'Section', terms: '',
     path: `/settings/${entry.id}`,
-  })).concat([{
-    label: 'Browser profiles', owner: 'Connections', kind: 'Section',
-    terms: 'browser sessions sign-ins saved logins',
-    path: '/settings/connections?tab=browser',
-  }], Object.values(SETTINGS_FIELDS).filter((field) =>
+  })).concat(Object.values(SETTINGS_FIELDS).filter((field) =>
     sections.some((entry) => entry.id === field.section),
   ).map((field) => ({
     label: field.label, owner: sections.find((entry) => entry.id === field.section)!.label,
@@ -896,9 +890,6 @@ export function SettingsPages({
                   </div>
                   <div hidden={connectionsTab !== 'accounts'}>
                     <ConnectionsPane />
-                  </div>
-                  <div hidden={connectionsTab !== 'browser'}>
-                    <BrowserProfilesPane isAdmin={isAdmin} />
                   </div>
                   <div hidden={connectionsTab !== 'revoked'}>
                     <ConnectionsPane revokedOnly />

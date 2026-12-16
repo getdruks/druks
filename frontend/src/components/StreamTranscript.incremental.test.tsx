@@ -1,6 +1,7 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { browserScreenshot, browserTool } from '../lib/browser'
 import { StreamTranscript } from './StreamTranscript'
 
 const eventLine = (text: string) =>
@@ -65,4 +66,40 @@ describe('StreamTranscript incremental parsing', () => {
     expect(screen.getAllByText('split row')).toHaveLength(1)
     expect(screen.getAllByText('final row')).toHaveLength(1)
   })
+})
+
+const screenshot = '/api/files/019b2011-c378-7211-afcc-9401b3ca3220'
+
+it('links the picture from a later result to the browser tool and replaces a deleted picture', () => {
+  const request = JSON.stringify({ type: 'assistant', message: { content: [
+    { type: 'tool_use', id: 'tool', name: 'mcp__browser__browser_action', input: { kind: 'click' } },
+  ] } })
+  const reply = JSON.stringify({ type: 'user', message: { content: [
+    { type: 'tool_result', tool_use_id: 'tool', content: [{ type: 'text', text: JSON.stringify({ screenshot }) }] },
+  ] } })
+  const { rerender } = render(<StreamTranscript text={request + '\n'} />)
+  rerender(<StreamTranscript text={[request, reply, ''].join('\n')} />)
+  const picture = screen.getByRole('img')
+  expect(picture.closest('a')?.getAttribute('href')).toBe(screenshot)
+  fireEvent.error(picture)
+  expect(screen.getByText('Druks deleted this picture.')).toBeTruthy()
+})
+
+it('only reads local file addresses from Druks browser tools', () => {
+  for (const address of ['https://atlas.example' + screenshot, screenshot + '?x', screenshot + '/..', '/api/files/other']) {
+    expect(browserScreenshot('browser_action', { screenshot: address })).toBeUndefined()
+  }
+  expect(browserScreenshot('mcp__other__browser_evaluate', { screenshot })).toBeUndefined()
+  expect(browserScreenshot('browser_snapshot', { screenshot })).toBeUndefined()
+})
+
+it('reads each chat adapter and its browser tool output', () => {
+  const call = { toolCallId: 'tool', title: 'Read page' }
+  const text = JSON.stringify({ screenshot })
+  const claude = browserTool({ ...call, _meta: { claudeCode: { toolName: 'mcp__druks__browser_navigate' } } })
+  const codex = browserTool({ ...call, _meta: { is_mcp_tool_call: true }, rawInput: { server: 'druks', tool: 'browser_action' } })
+  const openCode = browserTool({ ...call, title: 'druks_browser_evaluate' })
+  expect(browserScreenshot(claude, [{ type: 'text', text }])?.src).toBe(screenshot)
+  expect(browserScreenshot(codex, { structuredContent: { screenshot } })?.src).toBe(screenshot)
+  expect(browserScreenshot(openCode, { output: text })?.src).toBe(screenshot)
 })

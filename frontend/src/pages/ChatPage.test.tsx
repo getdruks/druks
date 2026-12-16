@@ -69,6 +69,7 @@ async function connected() {
 beforeEach(() => {
   Socket.instances = []
   vi.stubGlobal('WebSocket', Socket)
+  vi.stubGlobal('fetch', vi.fn(async () => new Response('[]')))
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   vi.mocked(chatApi.list).mockResolvedValue([conversation])
   vi.mocked(chatApi.get).mockResolvedValue(conversation)
@@ -508,6 +509,32 @@ describe('Chat page', () => {
     expect((screen.getByRole('textbox') as HTMLTextAreaElement).disabled).toBe(false)
     fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
     await waitFor(() => expect(chatApi.stop).toHaveBeenCalledExactlyOnceWith(conversation.id, message.id))
+  })
+
+  it('shows the picture beside the closed tool row and Watch under the reply', async () => {
+    const screenshot = '/api/files/019b2011-c378-7211-afcc-9401b3ca3220'
+    vi.stubGlobal('fetch', vi.fn(async (path: string) => {
+      if (path === `/api/browsers/recordings?conversationId=${conversation.id}`) {
+        return new Response(JSON.stringify([{ id: 'one', site: 'atlas.example', isOpen: true }]))
+      }
+      return new Response('[]')
+    }))
+    mount()
+    const socket = await connected()
+    socket.receive({
+      type: 'event', messageId: message.id, epoch: 'sandbox', sequence: 1,
+      notification: { sessionId: 'agent', update: {
+        sessionUpdate: 'tool_call', toolCallId: 'page', title: 'druks_browser_navigate',
+        status: 'completed', rawOutput: { screenshot, url: 'https://atlas.example/feed?key=hidden' },
+      } },
+    })
+    expect(screen.getByText('druks_browser_navigate').closest('details')!.open).toBe(false)
+    const picture = screen.getByAltText('Opened atlas.example/feed')
+    expect(picture.closest('details')).toBeNull()
+    expect(picture.closest('a')?.getAttribute('href')).toBe(screenshot)
+    const watch = await screen.findByRole('link', { name: 'Watch' })
+    expect(watch.getAttribute('href')).toBe('/browsers/recordings/one')
+    expect(watch.closest('article')?.textContent).toContain("atlas.example is open in the agent's browser")
   })
 
   it('streams plain agent text and expandable tool input and output without row times', async () => {
