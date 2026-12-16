@@ -56,8 +56,8 @@ def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Ca
     async def tick(self: Workflow) -> list[dict]:
         """The sign-ins that the watcher polls, in the order of their creation, each with
         its id, how it shows itself and its account. The watcher polls a live sign-in
-        that lists an app with a workflow or a record that takes the event. It starts
-        nothing: ``dispatch`` starts each run in its body."""
+        that lists a Workflow file that takes the event, or an app with a workflow or a
+        record that takes it. It starts nothing: ``dispatch`` starts each run in its body."""
         takers = {
             app.name
             for app in registry.app_registry.all()
@@ -71,7 +71,7 @@ def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Ca
             workflow = vars(listener).get("manifest")
             is_taker = workflow and manifest.emits.name in workflow.runs.on_event
             if is_taker and listener.subject is Connection:
-                takers.add(listener.app)
+                takers.add(listener.app or listener.kind)
         async with step_session() as session:
             rows = await VaultSecret.list_connections(session, Audience.service(service.slug))
         return [

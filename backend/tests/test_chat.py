@@ -2617,7 +2617,7 @@ async def test_the_status_of_a_workflow_that_no_app_declares_has_no_app(
 
     [status] = await read_statuses(conversation, tmp_path)
 
-    assert (status["app"], status["blocks"]) == ("", dump_blocks(ui.Markdown("Building.")))
+    assert (status["app"], status["blocks"]) == (None, dump_blocks(ui.Markdown("Building.")))
 
 
 async def test_a_cancel_from_the_chat_that_started_the_run_queues_no_report(

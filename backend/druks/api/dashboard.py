@@ -48,7 +48,7 @@ async def get_overview(
     response.headers["Cache-Control"] = "no-store"
     apps = {owner.name: owner for owner in await account.list_usable_apps()}
     # A Workflow file belongs to no app, so only the Dashboard of every app shows its runs.
-    owners = {workflow.kind: "" for workflow in workflow_registry.all()}
+    owners = {workflow.kind: None for workflow in workflow_registry.all()}
     questions = []
     # ast-grep-ignore: rule-2 -- An empty app name must fail, not select every app.
     if app is not None:
@@ -170,7 +170,7 @@ async def get_overview(
         .label("last_finished_at"),
         func.max(Event.created_at).filter(Event.type == "workflow.failed").label("last_failed_at"),
     ).where(
-        Event.app.in_(list(set(owners.values()))),
+        Event.payload["kind"].as_string().in_(list(owners)),
         Event.type.in_(("workflow.finished", "workflow.failed")),
         Event.payload["run"].as_string().in_(my_runs),
     )
@@ -200,8 +200,8 @@ async def list_current_schedules(
     session: SessionDep, response: Response, account: Account = Depends(current_account)
 ) -> DashboardSchedules:
     """The configured cadence and the recorded invocations of each schedule, not the
-    health of the scheduler. The workflow of a Workflow or a Watcher file has no app, and
-    its app is empty."""
+    health of the scheduler. The workflow of a Workflow or a Watcher file has no
+    app."""
     response.headers["Cache-Control"] = "no-store"
     timezone = get_settings().timezone
     usable = [

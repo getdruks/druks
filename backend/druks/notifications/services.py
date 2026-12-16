@@ -56,10 +56,11 @@ async def get_rendered_ask(session: AsyncSession, run: Run) -> dict:
             # A link names a page or a subject of the run's app. A channel needs its
             # address. The address replaces the page or the subject. The stored
             # link thus names one destination. A Workflow file has no app, so no page.
-            pages = get_app(run.app).pages() if run.app else []
-            for link in iter_parts(stack.blocks, ui.Link):
-                if address := link.get_address(run.app, pages):
-                    link.url, link.page, link.arguments, link.subject = address, "", {}, None
+            if run.app:
+                pages = get_app(run.app).pages()
+                for link in iter_parts(stack.blocks, ui.Link):
+                    if address := link.get_address(run.app, pages):
+                        link.url, link.page, link.arguments, link.subject = address, "", {}, None
             blocks += stack.blocks
         elif context:
             blocks.append(ui.Markdown(context))
@@ -155,7 +156,7 @@ async def create_park_notification(
 async def get_run_card(run: Run) -> ui.Card:
     """The card that opens a message about ``run``: its app as the dashboard names it, or
     the name of a workflow with no app, then what the run is about."""
-    title = run.app.replace("_", " ").title() or get_display_label(run.kind)
+    title = run.app.replace("_", " ").title() if run.app else get_display_label(run.kind)
     return ui.Card(title=title, description=run.subject_key or "")
 
 

@@ -20,14 +20,17 @@ class TicketEvent(WebhookEvent):
 
 class TicketCreated(TicketEvent):
     name = "ticket.created"
+    event_label = "Somebody creates a ticket"
 
 
 class TicketUpdated(TicketEvent):
     name = "ticket.updated"
+    event_label = "Somebody edits a ticket"
 
 
 class TicketCommented(TicketEvent):
     name = "ticket.commented"
+    event_label = "A ticket gets a comment"
     comment_id: int | str
     body: str
     author: str | None
@@ -38,6 +41,7 @@ class TicketCommented(TicketEvent):
 
 class TicketTransitioned(TicketEvent):
     name = "ticket.transitioned"
+    event_label = "The status of a ticket changes"
     status: str
     assignee_id: str | None
     assignee_email: str | None

@@ -1202,9 +1202,9 @@ class Workflow:
     kind: ClassVar[str] = ""
     # The app that declares this workflow. It is class identity. Druks resolves it from the
     # package registrations of the loader at definition time. It namespaces ``kind``. No
-    # run supplies it or stores it. The workflow of a Workflow file declares it empty: it
-    # belongs to the installation, and its kind is the name of the file.
-    app: ClassVar[str] = ""
+    # run supplies it or stores it. The workflow of a Workflow file or a Watcher file
+    # declares None: it belongs to the installation, and its kind is the name of the file.
+    app: ClassVar[str | None] = None
     # What this workflow's runs are about, written ``subject = WorkItem`` on the
     # subclass. None for a workflow about nothing, which declares no subject.
     subject = _DeclaredSubject(None)
@@ -2171,7 +2171,9 @@ async def _run_instance(cls: type[Workflow], subject: dict | None, input_: dict)
     instance._workflow_id = DBOS.workflow_id  # type: ignore[assignment]
     # The workflow's span names the subject of the run, so that a trace store groups the
     # runs of a subject.
-    attributes = {"druks.app": cls.app, "druks.run_id": instance._workflow_id}
+    attributes = {"druks.run_id": instance._workflow_id}
+    if cls.app:
+        attributes["druks.app"] = cls.app
     if subject:
         attributes |= {
             "druks.subject_type": subject["type"],
@@ -2277,7 +2279,7 @@ class Instruction:
     # gives an instruction of a Workflow file the id ``<file name>.<instruction>``, and
     # no app.
     id: str = field(default="", init=False, compare=False)
-    app: str = field(init=False, compare=False, default="")
+    app: str | None = field(init=False, compare=False, default=None)
     _after_agent: list[Callable[..., Awaitable[str | None]]] = field(
         default_factory=list, init=False, compare=False, repr=False
     )
@@ -2306,9 +2308,9 @@ class Instruction:
             return
         self.register(owner.instructions, f"{owner.name}.{attribute}", app=owner.name)
 
-    def register(self, registry: Registry, id: str, *, app: str = "") -> None:
+    def register(self, registry: Registry, id: str, *, app: str | None = None) -> None:
         """File the instruction in ``registry`` under ``id``. ``app`` is the name of the
-        App that holds it, and it is empty for an instruction of a Workflow file or of
+        App that holds it, and it is None for an instruction of a Workflow file or of
         a Step file."""
         object.__setattr__(self, "id", id)
         object.__setattr__(self, "app", app)

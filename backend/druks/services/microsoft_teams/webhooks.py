@@ -56,11 +56,13 @@ def list_files(activity: dict) -> list[dict]:
 
 class MsteamsMessage(WebhookEvent):
     name = "msteams.message"
+    event_label = "Somebody writes a message in Microsoft Teams"
     activity: dict
 
 
 class MsteamsBotJoined(WebhookEvent):
     name = "msteams.bot_joined"
+    event_label = "The bot joins a team in Microsoft Teams"
     # A team's General channel has the ID of the team.
     conversation_id: str
 

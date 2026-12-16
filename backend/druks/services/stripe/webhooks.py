@@ -27,10 +27,12 @@ class PaymentEvent(WebhookEvent):
 
 class PaymentSucceeded(PaymentEvent):
     name = "stripe.payment_succeeded"
+    event_label = "A payment succeeds in Stripe"
 
 
 class PaymentFailed(PaymentEvent):
     name = "stripe.payment_failed"
+    event_label = "A payment fails in Stripe"
     failure_code: str | None
     failure_message: str | None
 
@@ -50,11 +52,13 @@ class DisputeEvent(WebhookEvent):
 
 class DisputeCreated(DisputeEvent):
     name = "stripe.dispute_created"
+    event_label = "A dispute opens in Stripe"
     evidence_due_at: datetime | None
 
 
 class DisputeClosed(DisputeEvent):
     name = "stripe.dispute_closed"
+    event_label = "A dispute closes in Stripe"
 
 
 class StripeEvents(Webhook):

@@ -144,8 +144,8 @@ class RunStatusResponse(Schema):
     # The status that a run reported, as its message shows it.
     id: str
     run: str
-    # The app that declares the run's workflow. Empty when no loaded app declares it.
-    app: str
+    # The app that declares the run's workflow, or None when no loaded app declares it.
+    app: str | None
     blocks: list[Block]
     # When the first run of the retry chain started. The status shows at that place.
     started_at: datetime

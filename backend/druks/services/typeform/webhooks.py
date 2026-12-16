@@ -14,6 +14,7 @@ from .services import Typeform
 
 class FormResponse(WebhookEvent):
     name = "typeform.form_response"
+    event_label = "Somebody submits a form in Typeform"
     form_id: str
     # The token of the response, which the Responses API calls response_id. Its before and
     # after cursors take it.

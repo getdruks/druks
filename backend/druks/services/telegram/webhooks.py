@@ -11,6 +11,7 @@ from . import services
 
 class UpdateReceived(WebhookEvent):
     name = "telegram.update_received"
+    event_label = "The bot gets an update in Telegram"
     update_id: int
     # The one optional field that the update holds, such as message or callback_query.
     update_type: str

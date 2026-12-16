@@ -32,22 +32,27 @@ class PullRequestEvent(WebhookEvent):
 
 class PullRequestOpened(PullRequestEvent):
     name = "github.pr_opened"
+    event_label = "A pull request opens in GitHub"
 
 
 class PullRequestSynchronized(PullRequestEvent):
     name = "github.pr_synchronized"
+    event_label = "A pull request gets new commits in GitHub"
 
 
 class PullRequestEdited(PullRequestEvent):
     name = "github.pr_edited"
+    event_label = "Somebody edits a pull request in GitHub"
 
 
 class PullRequestReadyForReview(PullRequestEvent):
     name = "github.pr_ready_for_review"
+    event_label = "A pull request is ready for review in GitHub"
 
 
 class PullRequestReviewSubmitted(WebhookEvent):
     name = "github.pr_review_submitted"
+    event_label = "A pull request gets a review in GitHub"
     repo: str
     pr_number: int
     branch: str
@@ -60,6 +65,7 @@ class PullRequestReviewSubmitted(WebhookEvent):
 
 class PullRequestCommented(WebhookEvent):
     name = "github.pr_commented"
+    event_label = "A pull request gets a comment in GitHub"
     repo: str
     pr_number: int
     comment_id: int
@@ -73,6 +79,7 @@ class PullRequestCommented(WebhookEvent):
 
 class PullRequestClosed(WebhookEvent):
     name = "github.pr_closed"
+    event_label = "A pull request merges or closes in GitHub"
     repo: str
     pr_number: int
     branch: str
@@ -82,6 +89,7 @@ class PullRequestClosed(WebhookEvent):
 
 class IssueLabeled(WebhookEvent):
     name = "github.issue_labeled"
+    event_label = "An issue gets a label in GitHub"
     repo: str
     number: int
     issue_id: int
@@ -95,6 +103,7 @@ class IssueLabeled(WebhookEvent):
 
 class CheckSuiteCompleted(WebhookEvent):
     name = "github.check_suite_completed"
+    event_label = "A check suite completes in GitHub"
     repo: str
     head_sha: str
     branches: list[str]
@@ -102,6 +111,7 @@ class CheckSuiteCompleted(WebhookEvent):
 
 class CheckRunCompleted(WebhookEvent):
     name = "github.check_run_completed"
+    event_label = "A check run completes in GitHub"
     repo: str
     head_sha: str
     branches: list[str]
@@ -111,6 +121,7 @@ class CheckRunCompleted(WebhookEvent):
 
 class CommitStatusUpdated(WebhookEvent):
     name = "github.commit_status_updated"
+    event_label = "A commit gets a status in GitHub"
     repo: str
     head_sha: str
     branches: list[str]
@@ -120,6 +131,7 @@ class CommitStatusUpdated(WebhookEvent):
 
 class RepoPushed(WebhookEvent):
     name = "github.repo_pushed"
+    event_label = "Somebody pushes to a repository in GitHub"
     repo: str
     to_default_branch: bool
     paths: list[str]

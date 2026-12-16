@@ -805,9 +805,9 @@ class Workflow(WorkflowPart, Manifest):
             if step.actor:
                 raise PydanticCustomError(
                     "actor_without_app",
-                    "The step '{step}' acts as a user, and a Workflow file belongs to no "
-                    "app that the user can allow on a sign-in. Remove 'actor'. Give an App "
-                    "file a workflow on a record with this step.",
+                    "The step '{step}' acts as a user, and a Workflow file has no record to "
+                    "show its question to that user on. Remove 'actor'. Give an App file a "
+                    "workflow on a record with this step.",
                     {"step": step.name},
                 )
         return steps
@@ -905,6 +905,7 @@ class WatcherRuns(Part):
 
 class Emits(Part):
     name: str
+    label: str | None = None
     fields: list[Slug] = []
 
     @field_validator("fields")

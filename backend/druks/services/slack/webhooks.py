@@ -505,11 +505,13 @@ async def explain_reason(channel: str, *, user: str, reason: str, thread_ts: str
 
 class SlackMessage(WebhookEvent):
     name = "slack.message"
+    event_label = "Somebody writes a message in Slack"
     message: dict
 
 
 class SlackBotJoined(WebhookEvent):
     name = "slack.bot_joined"
+    event_label = "The bot joins a room in Slack"
     room: str
 
 

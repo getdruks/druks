@@ -98,6 +98,11 @@ def get_workflow_routes() -> APIRouter:
             invalid=[one["file"] for one in listed if not one["workflow"]],
         )
 
+    @router.get("/workflow-events")
+    async def list_workflow_events() -> dict[str, str]:
+        """The label of each event that ``onEvent`` can name, by the name of the event."""
+        return {name: event.event_label for name, event in registry.event_registry.items()}
+
     @router.get(
         "/workflows/{name}", response_model=schemas.WorkflowDetail, response_model_by_alias=True
     )
@@ -224,9 +229,8 @@ async def list_rows(
 async def get_workflow_cards(module, workflows: dict, records: dict) -> tuple[list[ui.Card], list]:
     """A card for each of ``workflows``, a workflow with no record, by the kind of its
     runs. A workflow that does not run ``onDemand`` has no form, and its card says so. A
-    card has the
-    ``description`` of a Workflow file, the newest run of the workflow that the caller
-    may see, and a form that starts it, with a field for each input, as
+    card has the ``description`` of a Workflow file, the newest run of the workflow that
+    the caller may see, and a form that starts it, with a field for each input, as
     ``get_form_field`` says. Its button is the ``label`` of the workflow. A form cannot
     give rows inside a row, so the card of a workflow whose start takes them says so.
     Also gives each service that the forms ask for a sign-in of, so the page can link

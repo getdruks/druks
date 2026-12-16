@@ -820,11 +820,12 @@ def declare_step(
         if held:
             # A sign-in can change while a run waits, so each step reads it again before
             # its box starts.
-            app = registry.get_app(self.app)
+            # The app, or the workflow of a Workflow file, declares the service.
+            declarer = registry.get_app(self.app) if self.app else type(self)
             owner = acting["username"] if actor else "this row"
             async with step_session():
                 for slug, sign_in in held.items():
-                    handle = getattr(app, slug)
+                    handle = getattr(declarer, slug)
                     connection = await handle.get(sign_in)
                     failure = (
                         f"The step '{workflow_step.name}' of the workflow '{self.kind}' did "
@@ -1571,7 +1572,7 @@ def list_finish_listeners(finished: type[Workflow]) -> list[type[Workflow]]:
     """The workflows of the files that name ``finished`` in ``onWorkflowFinished``. A
     workflow of an App file names a workflow of its own file before a Workflow file of
     the same name, so a finished Workflow file does not start it then."""
-    name = finished.kind.removeprefix(f"{finished.app}.")
+    name = finished.kind.rpartition(".")[-1]
     return [
         listener
         for listener in registry.iter_workflows()
@@ -1670,8 +1671,8 @@ async def take_event(session: AsyncSession, name: str, published: dict) -> list[
 
     A workflow on a sign-in takes the event of a watcher, which names its sign-in in
     ``sign_in``. It starts on that sign-in, as the person who signed in, when the
-    sign-in lists the app of the workflow. Its input typed with the service takes the
-    sign-in, and each run waits on its sign-in."""
+    sign-in lists the app of the workflow, or the Workflow file. Its input typed with the
+    service takes the sign-in, and each run waits on its sign-in."""
     sign_in = published.get("sign_in")
     connection = await Connection.get_or_none(sign_in) if sign_in else None
     listed = []
@@ -1702,8 +1703,8 @@ async def take_event(session: AsyncSession, name: str, published: dict) -> list[
         if any(published.get(field) != value for field, value in filters.items()):
             continue
         if listener.subject is Connection:
-            # A person lets an app run on a sign-in of theirs in Settings.
-            if connection and listener.app in connection.row.apps:
+            # A person lets an app or a Workflow file run on a sign-in of theirs in Settings.
+            if connection and (listener.app or listener.kind) in connection.row.apps:
                 held = {
                     entry.name: sign_in
                     for entry in manifest.inputs

@@ -158,9 +158,9 @@ class Run(Base):
         return get_workflow(self.kind)
 
     @property
-    def app(self) -> str:
-        """The name of the app that declares this run's workflow. It is empty for the
-        workflow of a Workflow file."""
+    def app(self) -> str | None:
+        """The name of the app that declares this run's workflow, or None for the workflow
+        of a Workflow file or a Watcher file."""
         return self.workflow.app
 
     @property

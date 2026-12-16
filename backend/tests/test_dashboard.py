@@ -471,9 +471,8 @@ async def test_recorded_times_follow_the_run_account(client, druks_db):
         for event_type in ("workflow.finished", "workflow.failed"):
             druks_db.add(
                 Event(
-                    app="field_notes",
                     type=event_type,
-                    payload={"run": run.id},
+                    payload={"run": run.id, "kind": run.kind},
                     created_at=datetime(2026, 1, day, tzinfo=UTC),
                 )
             )
@@ -488,21 +487,19 @@ async def test_app_filter_scopes_counts_previews_and_recorded_times(client, druk
     run = await seed_run(druks_db, kind=Summarize.kind)
     await seed_run(druks_db, kind="uninstalled.sweep")
     timestamp = datetime(2026, 1, 1, tzinfo=UTC)
-    for app, event_type, offset in [
-        ("field_notes", "workflow.finished", 0),
-        ("field_notes", "workflow.failed", 1),
-        ("field_notes", "agent.failed", 9),
-        ("software_factory", "workflow.finished", 2),
-        ("software_factory", "workflow.failed", 3),
-        ("uninstalled", "workflow.finished", 10),
-        ("uninstalled", "workflow.failed", 10),
-        (None, "workflow.failed", 10),
+    for kind, event_type, offset in [
+        ("field_notes.summarize", "workflow.finished", 0),
+        ("field_notes.summarize", "workflow.failed", 1),
+        ("field_notes.summarize", "agent.failed", 9),
+        ("software_factory.build", "workflow.finished", 2),
+        ("software_factory.build", "workflow.failed", 3),
+        ("uninstalled.sweep", "workflow.finished", 10),
+        ("uninstalled.sweep", "workflow.failed", 10),
     ]:
         druks_db.add(
             Event(
-                app=app,
                 type=event_type,
-                payload={"run": run.id},
+                payload={"run": run.id, "kind": kind},
                 created_at=timestamp + timedelta(days=offset),
             )
         )

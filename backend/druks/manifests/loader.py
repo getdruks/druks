@@ -31,12 +31,15 @@ logger = logging.getLogger(__name__)
 
 
 def list_scopes(
-    manifest: spec.App, step_files: dict[str, spec.Step], watcher_files: list[spec.Watcher]
+    workflows: list[spec.AppWorkflow] | list[spec.Workflow],
+    records: list[spec.Record],
+    step_files: dict[str, spec.Step],
+    watcher_files: list[spec.Watcher],
 ) -> dict[str, set[str]]:
-    """The scopes that an App file asks for at each service: what the ``access`` names
-    of each step, also in the Step file that a step uses, and of each Watcher file whose
-    event a workflow or a record of the file takes. A file writes the names of the
-    service, and this gives the scopes of the provider."""
+    """The scopes that a file with ``workflows`` and ``records`` asks for at each service:
+    what the ``access`` names of each step, also in the Step file that a step uses, and of
+    each Watcher file whose event a workflow or a record of the file takes. A file writes
+    the names of the service, and this gives the scopes of the provider."""
     clients = {
         service.slug: service.Authentication.get_client()
         for service in registry.service_registry.declared()
@@ -45,12 +48,12 @@ def list_scopes(
     watchers_by_event = {watcher.emits.name: watcher for watcher in watcher_files}
     holders = [
         watchers_by_event[event]
-        for record in manifest.records
+        for record in records
         if record.saves
         for event in record.saves.on_event
         if event in watchers_by_event
     ]
-    for workflow in manifest.workflows:
+    for workflow in workflows:
         holders += [step_files.get(step.uses, step) for step in workflow.steps] + [
             watchers_by_event[event]
             for event in workflow.runs.on_event
@@ -114,7 +117,7 @@ def declare_app(
         *user_sign_ins,
         *shared,
     ]
-    asked = list_scopes(manifest, step_files, watcher_files)
+    asked = list_scopes(manifest.workflows, manifest.records, step_files, watcher_files)
     scoped = {
         service.slug: ScopedService(
             service,
@@ -165,9 +168,12 @@ def declare_workflow_file(
     manifest: spec.Workflow,
     step_files: dict[str, spec.Step],
     workflow_files: dict[str, spec.Workflow],
+    watcher_files: list[spec.Watcher],
 ) -> None:
     """Make the workflow and the instructions of a Workflow file, and file them in the
-    registries of the installation. They belong to no app."""
+    registries of the installation. They belong to no app. A workflow that takes the event
+    of a watcher on a sign-in runs on that sign-in, a ``Connection``. It declares the
+    service of the watcher, and a person allows the workflow on their sign-in."""
     instructions = declare_instructions(
         manifest.instructions,
         workflows=[manifest],
@@ -177,6 +183,27 @@ def declare_workflow_file(
     )
     for name, instruction in instructions.items():
         instruction.register(registry.instruction_registry, f"{manifest.name}.{name}")
+    attributes = {"app": None}
+    sign_in_services = {
+        service.slug: service
+        for service in registry.service_registry.declared()
+        if service.Authentication.has_sign_in()
+    }
+    watched = {
+        watcher.watches
+        for watcher in watcher_files
+        if watcher.emits.name in manifest.runs.on_event and watcher.watches in sign_in_services
+    }
+    if watched:
+        asked = list_scopes([manifest], [], step_files, watcher_files)
+        # A ``ScopedService`` reads the ``name`` of the class that declares it.
+        attributes |= {"subject": Connection, "name": manifest.name}
+        attributes |= {
+            slug: ScopedService(
+                sign_in_services[slug], tuple(sorted(asked[slug])), is_allowed_by_person=True
+            )
+            for slug in watched
+        }
     declare_workflow(
         manifest,
         records={},
@@ -184,7 +211,7 @@ def declare_workflow_file(
         instructions={instruction.name: instruction for instruction in manifest.instructions},
         step_files=step_files,
         workflow_files=workflow_files,
-        attributes={"app": ""},
+        attributes=attributes,
     )
 
 
@@ -200,12 +227,16 @@ def declare_step_file(manifest: spec.Step) -> None:
 def declare_watcher(manifest: spec.Watcher) -> None:
     """Make the ``Workflow`` class of a Watcher file, as ``watchers.declare_body`` says,
     when something takes its event: a ``saves``, an ``onEvent`` or a Python subscriber.
-    Else log one line and make nothing. Like the workflow of a Workflow file, it belongs to
-    no app, and its kind is the name of the file. Its cron is its ``every``, and its tick
-    is its ``dispatch``. The subject of a run is the sign-in that it polls, or the card of
-    a service that people do not sign in to. The class keeps the file as ``watcher``:
-    ``steps.start_on_event`` reads the ``manifest`` of each workflow."""
+    Else log one line and register only the event. Like the workflow of a Workflow file, it
+    belongs to no app, and its kind is the name of the file. Its cron is its ``every``, and
+    its tick is its ``dispatch``. The subject of a run is the sign-in that it polls, or the
+    card of a service that people do not sign in to. The class keeps the file as
+    ``watcher``: ``steps.start_on_event`` reads the ``manifest`` of each workflow."""
     name = manifest.emits.name
+    # A script prints the values of the fields, so they have no type.
+    event = pydantic.create_model(name, **dict.fromkeys(manifest.emits.fields, (object, None)))
+    event.event_label = manifest.emits.label or ""
+    registry.event_registry[name] = event
     if not watchers.is_taken(name):
         logger.info(
             "Nothing takes the event %s of the watcher %s, so Druks does not run it.",
@@ -222,7 +253,7 @@ def declare_watcher(manifest: spec.Watcher) -> None:
         (Workflow,),
         {
             **watchers.declare_body(manifest, service),
-            "app": "",
+            "app": None,
             "kind": manifest.name,
             "subject": Connection if is_sign_in else WatchedCard,
             "watcher": manifest,
@@ -230,10 +261,6 @@ def declare_watcher(manifest: spec.Watcher) -> None:
             "_tells_a_failure_once": True,
             "_fingerprint": spec.get_fingerprint([manifest]),
         },
-    )
-    # A script prints the values of the fields, so they have no type.
-    registry.event_registry[name] = pydantic.create_model(
-        name, **dict.fromkeys(manifest.emits.fields, (object, None))
     )
 
 

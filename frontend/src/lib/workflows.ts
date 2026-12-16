@@ -2,9 +2,20 @@ import { CircleCheck, CircleDot, CircleHelp, CircleSlash, CircleX, Clock, Play, 
 
 import type { RunState, WorkflowRow, WorkflowRun } from '../api/types'
 
+const capitalize = (words: string) => words.charAt(0).toUpperCase() + words.slice(1)
+
 export function workflowLabel(name: string): string {
-  const words = name.replaceAll(/[-_]/g, ' ')
-  return words.charAt(0).toUpperCase() + words.slice(1)
+  return capitalize(name.replaceAll(/[-_]/g, ' '))
+}
+
+/** The start by one of ``events``, such as "When a pull request opens in GitHub". An event
+ * with no label shows its name. */
+export function eventWords(events: string[], labels: Record<string, string> = {}): string {
+  const words = events.map((event) => {
+    const label = labels[event]
+    return label ? `when ${label.charAt(0).toLowerCase()}${label.slice(1)}` : `on ${event}`
+  })
+  return capitalize(words.join(' or '))
 }
 
 export const isFailed = (run: WorkflowRun) => run.state === 'failed' || run.state === 'orphaned'

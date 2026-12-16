@@ -16,7 +16,7 @@ from druks.db import db_session
 from druks.durable.datastructures import Subject
 from druks.durable.schemas import SubjectSummary
 from druks.mcp.models import McpServer
-from druks.registry import iter_apps, service_registry
+from druks.registry import iter_apps, service_registry, workflow_registry
 from druks.secrets.constants import TOKEN_MIN_TTL_SECONDS
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
@@ -51,7 +51,7 @@ class Connection(Subject):
     A sign-in is also what a run can be about, as ``subject = Connection`` says. Its id
     is the id of its vault row, and it shows itself by its login. It belongs to the
     account that signed in, so only that account sees a run on it. ``row.apps`` names
-    the apps that this person lets run on it."""
+    the apps and the Workflow files that this person lets run on it."""
 
     service: "type[Service]"
     row: VaultSecret
@@ -145,7 +145,7 @@ class ServiceField:
 
 
 class ScopedService:
-    """A service seen through one app's declared scopes
+    """A service seen through the declared scopes of one app or one Workflow file
     (``gmail = Gmail.with_scopes("gmail.readonly")``). The declaration
     feeds the consent union; the handle reads the connections that grant
     it. ``is_allowed_by_person`` says that the app takes a sign-in of a person only
@@ -541,16 +541,17 @@ class Service:
     def declarations(cls) -> "list[ScopedService]":
         return [
             value
-            for app in iter_apps()
-            for value in vars(app).values()
+            for owner in [*iter_apps(), *workflow_registry.all()]
+            for value in vars(owner).values()
             if isinstance(value, ScopedService) and value.service is cls
         ]
 
     @classmethod
     def list_sign_in_apps(cls) -> list[str]:
-        """The names of the apps that a person lets run on a sign-in of theirs: each app
-        that declares the service with ``is_allowed_by_person``, or that has a workflow
-        that runs on a sign-in."""
+        """The names of the apps and of the Workflow files that a person lets run on a
+        sign-in of theirs: each one that declares the service with
+        ``is_allowed_by_person``, and each app that has a workflow that runs on a sign-in.
+        The name of a Workflow file has a hyphen, and the name of an app has none."""
         return sorted(
             declaration.owner.name
             for declaration in cls.declarations()

@@ -12,6 +12,7 @@ from .services import WhatsappCloud
 
 class MessageReceived(WebhookEvent):
     name = "whatsapp_cloud.message_received"
+    event_label = "Somebody writes a message in WhatsApp"
     message_id: str
     # Meta leaves out the phone number of a person whose username hides it.
     sender: str | None
@@ -23,6 +24,7 @@ class MessageReceived(WebhookEvent):
 
 class MessageStatusUpdated(WebhookEvent):
     name = "whatsapp_cloud.message_status_updated"
+    event_label = "The status of a message changes in WhatsApp"
     message_id: str
     status: str
     recipient: str | None

@@ -1,4 +1,6 @@
-from fastapi import APIRouter, Depends, HTTPException
+from typing import Annotated
+
+from fastapi import APIRouter, Body, Depends, HTTPException
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,7 +20,7 @@ from druks.services.exceptions import (
     ServiceNotConnectedError,
 )
 from druks.services.oauth import OauthClient, complete_connect
-from druks.services.schemas import ConnectionApps, ConnectionResponse, ServiceResponse
+from druks.services.schemas import ConnectionResponse, ServiceResponse
 from druks.settings import get_settings
 from druks.signals import publish
 
@@ -256,22 +258,22 @@ async def list_connections(session: SessionDep) -> list[VaultSecret]:
     response_model_by_alias=True,
 )
 async def set_connection_apps(
-    session: SessionDep, connection_id: str, payload: ConnectionApps
+    session: SessionDep, connection_id: str, apps: Annotated[list[str], Body(embed=True)]
 ) -> VaultSecret:
-    """Set the apps that the caller lets run on a sign-in of theirs, and publish
-    ``oauth.apps_changed``."""
+    """Set the apps and the Workflow files that the caller lets run on a sign-in of
+    theirs, and publish ``oauth.apps_changed``."""
     row = await session.get(VaultSecret, connection_id)
     if not row or row.kind != SecretKind.OAUTH or row.account_id != current_account_id.get():
         raise HTTPException(status_code=404, detail=f"No connection {connection_id!r}.")
     service = service_registry.get(row.audience_name)
     usable = service.list_sign_in_apps() if service else []
-    if unknown := sorted(set(payload.apps) - set(usable)):
+    if unknown := sorted(set(apps) - set(usable)):
         raise HTTPException(
             status_code=422,
-            detail=f"No workflow of {', '.join(unknown)} runs on a sign-in to "
-            f"{row.audience_name}. Name one of these apps: {', '.join(usable) or 'none'}.",
+            detail=f"A sign-in to {row.audience_name} does not run {', '.join(unknown)}. Name "
+            f"one of these apps or Workflow files: {', '.join(usable) or 'none'}.",
         )
-    row.apps = sorted(set(payload.apps))
+    row.apps = sorted(set(apps))
     # A subscriber can continue work that reads the list in a session of its own.
     await session.commit()
     await publish(

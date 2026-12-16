@@ -300,6 +300,8 @@ export const api = {
   listApps: () => getJSON<App[]>('/api/apps'),
   listWorkflows: () => getJSON<WorkflowList>('/api/workflows'),
   readWorkflow: (name: string) => getJSON<WorkflowDetail>(`/api/workflows/${encodeURIComponent(name)}`),
+  // The label of each event that can start a workflow, by the name of the event.
+  listWorkflowEvents: () => getJSON<Record<string, string>>('/api/workflow-events'),
   // The problems of the text of a workflow, each at its line, for an admin.
   checkWorkflowFile: (text: string, file: string) =>
     postJSON<WorkflowCheck>('/api/workflows/files/check', { text, file }),

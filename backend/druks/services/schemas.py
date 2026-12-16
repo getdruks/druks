@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import ConfigDict, Field
 
 from druks.schemas import Schema
 
@@ -27,7 +27,7 @@ class ConnectionResponse(Schema):
     id: str
     provider: str = Field(validation_alias="audience_name")
     scopes: list[str] | None
-    # The apps that the person lets run on the sign-in.
+    # The apps and the Workflow files that the person lets run on the sign-in.
     apps: list[str]
     identity: dict[str, Any]
     identity_status: str | None
@@ -35,10 +35,6 @@ class ConnectionResponse(Schema):
     connected_at: datetime = Field(validation_alias="updated_at")
     revoked_at: datetime | None
     revoked_reason: str
-
-
-class ConnectionApps(BaseModel):
-    apps: list[str]
 
 
 class ServiceResponse(Schema):
@@ -58,7 +54,7 @@ class ServiceResponse(Schema):
     is_oauth: bool
     scopes: list[str]
     used_by: list[str]
-    # The apps with a workflow that runs on a sign-in of the service.
+    # The apps and the Workflow files that a person lets run on a sign-in of the service.
     sign_in_apps: list[str]
     # The apps of sign_in_apps that show the items of a sign-in to the people of the app.
     shared_apps: list[str]

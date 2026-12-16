@@ -160,7 +160,7 @@ describe('ServicesPane', () => {
       id: 'sign-in-1',
       provider: 'github',
       scopes: [],
-      apps: [],
+      apps: ['removed-long-ago'],
       identity: { login: 'octocat' },
       identityStatus: null,
       identityError: null,
@@ -171,7 +171,8 @@ describe('ServicesPane', () => {
     const service = {
       ...connected,
       isOauth: true,
-      signInApps: ['digest'],
+      usedBy: ['reply-to-email.github'],
+      signInApps: ['digest', 'reply-to-email'],
       sharedApps: ['digest'],
       connections: [signIn],
     }
@@ -180,6 +181,8 @@ describe('ServicesPane', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'View GitHub' }))
 
     const label = 'Digest runs on this sign-in and shares its items with the people who use Digest'
+    expect(screen.getByRole('checkbox', { name: 'Reply to email runs on this sign-in' })).toBeTruthy()
+    expect(screen.getByText('Reply to email.github')).toBeTruthy()
     fireEvent.click(screen.getByRole('checkbox', { name: label }))
     await flush()
 

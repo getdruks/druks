@@ -26,12 +26,14 @@ class InviteeEvent(WebhookEvent):
 
 class InviteeCreated(InviteeEvent):
     name = "calendly.invitee_created"
+    event_label = "Somebody books a meeting in Calendly"
     # The invitee that this one replaces, when the person rescheduled.
     old_invitee_uri: str | None
 
 
 class InviteeCanceled(InviteeEvent):
     name = "calendly.invitee_canceled"
+    event_label = "Somebody cancels or moves a meeting in Calendly"
     # True when the person moved the meeting. Calendly then also sends the new invitee.
     rescheduled: bool
 

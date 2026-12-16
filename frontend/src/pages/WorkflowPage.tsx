@@ -8,7 +8,7 @@ import type { WorkflowDetail, WorkflowRun } from '../api/types'
 import { Button } from '../components/Control'
 import { Page } from '../components/Page'
 import { StepList } from '../components/WorkflowParts'
-import { isFailed, LOOKS, STATE_NOTES, workflowLabel } from '../lib/workflows'
+import { eventWords, isFailed, LOOKS, STATE_NOTES, workflowLabel } from '../lib/workflows'
 import { Blocks } from '../druksui/Blocks'
 import { GateControls } from '../druksui/GateControls'
 import { PagesContext } from '../druksui/pages'
@@ -41,13 +41,14 @@ function WorkflowBody({ workflow, isAdmin }: { workflow: WorkflowDetail; isAdmin
   const [shown, setShown] = useState(5)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const labels = useQuery({ queryKey: ['workflowEvents'], queryFn: api.listWorkflowEvents })
   const { manifest, runs } = workflow
   const label = workflowLabel(manifest.name)
   const latest = runs[0]
   const isLoaded = workflow.state !== 'new'
   const when = [
     workflow.schedule && `${cronWords(workflow.schedule)}${workflow.isPaused ? ' (paused)' : ''}`,
-    ...Object.keys(manifest.runs?.onEvent ?? {}).map((event) => `On ${event}`),
+    ...Object.keys(manifest.runs?.onEvent ?? {}).map((event) => eventWords([event], labels.data)),
     ...(manifest.runs?.onWorkflowFinished ?? []).map((other) => `After ${workflowLabel(other)}`),
   ].filter(Boolean)
 
