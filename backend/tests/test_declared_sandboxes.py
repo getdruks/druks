@@ -221,13 +221,13 @@ async def test_prepare_sandbox_templates_waits_for_each_build_and_reports_a_fail
     object.__setattr__(sandbox, "module", "druks_notes.workflows")
     create_template = AsyncMock(
         return_value=SimpleNamespace(
-            id="template-1", status="building", provider="exe", base_image="base"
+            id="template-1", status="building", provider="exe", base_image="base", build_step=""
         )
     )
     reload_template = AsyncMock(
         side_effect=[
-            SimpleNamespace(id="template-1", status="building"),
-            SimpleNamespace(status="failed", last_error="OSError: builder crashed"),
+            SimpleNamespace(id="template-1", status="building", build_step=""),
+            SimpleNamespace(status="failed", last_error="OSError: builder crashed", build_step=""),
         ]
     )
     sleep = AsyncMock()
@@ -254,6 +254,61 @@ async def test_prepare_sandbox_templates_waits_for_each_build_and_reports_a_fail
     assert reload_template.await_args_list == [call("template-1"), call("template-1")]
 
 
+async def test_prepare_sandbox_templates_prints_each_new_step_and_the_failed_one(
+    monkeypatch, use_settings, capsys
+):
+    sandbox = Sandbox(setup="sandboxes/setup.sh")
+    object.__setattr__(sandbox, "module", "druks_notes.workflows")
+    create_template = AsyncMock(
+        return_value=SimpleNamespace(
+            id="template-1",
+            status="building",
+            provider="exe",
+            base_image="base",
+            build_step="running setup script",
+        )
+    )
+    reload_template = AsyncMock(
+        side_effect=[
+            SimpleNamespace(id="template-1", status="building", build_step="running setup script"),
+            SimpleNamespace(
+                id="template-1", status="building", build_step="running setup script: npm ERR!"
+            ),
+            SimpleNamespace(
+                status="failed",
+                last_error="DockerProviderError: exit 1",
+                build_step="running setup script: npm ERR!",
+            ),
+        ]
+    )
+    monkeypatch.setattr(Sandbox, "read_setup_script", lambda self: b"setup")
+    use_settings(image="base")
+    monkeypatch.setattr(
+        templates, "get_declared_sandboxes", lambda extra: {sandbox.setup_script_hash: sandbox}
+    )
+    monkeypatch.setattr(
+        templates,
+        "sandbox_client",
+        SimpleNamespace(create_template=create_template, reload_template=reload_template),
+    )
+    monkeypatch.setattr(templates.asyncio, "sleep", AsyncMock())
+
+    with pytest.raises(TemplateUnavailable) as error:
+        await templates.prepare_sandbox_templates()
+
+    # A failed build names the step it failed in.
+    assert str(error.value) == (
+        "sandbox template druks_notes.workflows:sandboxes/setup.sh on exe failed to build "
+        'in "running setup script: npm ERR!": DockerProviderError: exit 1'
+    )
+    # A step prints once, when it changes.
+    assert capsys.readouterr().out == (
+        "druks_notes.workflows:sandboxes/setup.sh on exe: building on base\n"
+        "druks_notes.workflows:sandboxes/setup.sh on exe: running setup script (0s)\n"
+        "druks_notes.workflows:sandboxes/setup.sh on exe: running setup script: npm ERR! (0s)\n"
+    )
+
+
 async def test_prepare_sandbox_templates_starts_every_build_before_one_ends(
     monkeypatch, use_settings
 ):
@@ -263,7 +318,7 @@ async def test_prepare_sandbox_templates_starts_every_build_before_one_ends(
     async def create_template(**kwargs):
         started.append(kwargs["label"])
         return SimpleNamespace(
-            id=kwargs["label"], status="building", provider="exe", base_image="base"
+            id=kwargs["label"], status="building", provider="exe", base_image="base", build_step=""
         )
 
     async def reload_template(template_id):
@@ -651,7 +706,12 @@ async def test_a_sandbox_builds_its_template_and_reports_a_failure(
     monkeypatch, use_settings, status
 ):
     sandbox = Sandbox(setup="setup.sh", script="apt-get install -y redis", machine="hetzner")
-    built = SimpleNamespace(status=status, id="template-1", last_error="OSError: no disk")
+    built = SimpleNamespace(
+        status=status,
+        id="template-1",
+        last_error="OSError: no disk",
+        build_step="running setup script: no space left on device",
+    )
     create_template = AsyncMock(return_value=SimpleNamespace(id="template-1", status="building"))
     phases = []
 
@@ -672,8 +732,13 @@ async def test_a_sandbox_builds_its_template_and_reports_a_failure(
     if status == "available":
         assert await sandbox.build(label="acme/widget:setup.sh") == built
     else:
-        with pytest.raises(TemplateUnavailable, match="setup.sh failed to build: OSError"):
+        # A failed run names the step too.
+        with pytest.raises(TemplateUnavailable) as error:
             await sandbox.build(label="acme/widget:setup.sh")
+        assert str(error.value) == (
+            "sandbox template acme/widget:setup.sh failed to build in "
+            '"running setup script: no space left on device": OSError: no disk'
+        )
 
     assert phases == ["sandbox_building"]
     # The template builds on the provider of the sandbox's machine.

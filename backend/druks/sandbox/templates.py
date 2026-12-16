@@ -52,19 +52,34 @@ async def prepare_template(sandbox: Sandbox, *, label: str) -> None:
         return
     print(f"{name}: building on {template.base_image}")
     started = time.monotonic()
-    template = await wait_for_build(template)
+    template = await wait_for_build(template, name=name)
     if template.status != "available":
-        raise TemplateUnavailable(f"sandbox template {name} failed to build: {template.last_error}")
+        raise build_failed(name, template)
     print(f"{name}: available after {time.monotonic() - started:.0f}s")
 
 
-async def wait_for_build(template: SandboxTemplate) -> SandboxTemplate:
+async def wait_for_build(template: SandboxTemplate, *, name: str | None = None) -> SandboxTemplate:
+    """Follow the build until it ends. With a ``name``, print each new step of the build
+    under that name, for ``druks sandboxes build``. A run passes none and prints nothing."""
+    started = time.monotonic()
+    step = ""
     # The id follows the build. A lookup by script can answer with the template of another
     # provider.
     while template.status == "building":
+        if name and template.build_step != step:
+            step = template.build_step
+            print(f"{name}: {step} ({time.monotonic() - started:.0f}s)")
         await asyncio.sleep(_TEMPLATE_POLL_SECONDS)
         template = await sandbox_client.reload_template(template.id)
     return template
+
+
+def build_failed(name: str, template: SandboxTemplate) -> TemplateUnavailable:
+    # A build that fails before its first step has none.
+    step = f' in "{template.build_step}"' if template.build_step else ""
+    return TemplateUnavailable(
+        f"sandbox template {name} failed to build{step}: {template.last_error}"
+    )
 
 
 async def build_template(sandbox: Sandbox, *, label: str) -> SandboxTemplate:
@@ -82,7 +97,7 @@ async def build_template(sandbox: Sandbox, *, label: str) -> SandboxTemplate:
         template = await wait_for_build(template)
     if template.status == "available":
         return template
-    raise TemplateUnavailable(f"sandbox template {label} failed to build: {template.last_error}")
+    raise build_failed(label, template)
 
 
 async def get_template_id(sandbox: Sandbox, *, wait: bool = True) -> str:
