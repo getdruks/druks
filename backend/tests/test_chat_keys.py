@@ -124,7 +124,7 @@ async def test_a_chat_key_changes_no_reminder_or_schedule_of_another_box(
     headers = {**await chat_key(druks_db, writer_chat), CONVERSATION_HEADER: writer_chat.id}
     await druks_db.commit()
     nudge = {"body": "Stand up", "delay_seconds": 300}
-    change = {"tool": "list_schedules", "arguments": {}, "cron": "0 10 * * *"}
+    change = {"tool": "list_schedules", "arguments": {}, "for_each": [], "cron": "0 10 * * *"}
 
     async with asgi_client(header_app(tmp_path)) as client:
         refusals = [

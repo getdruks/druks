@@ -582,9 +582,10 @@ async def connect(
 
 @router.post("/tasks", operation_id="run_task", status_code=202, tags=["agent"])
 async def run_task(
-    task: Annotated[
-        str, Body(embed=True, description="The task, in words, as the person gave it.")
-    ],
+    task: Annotated[str, Body(description="The task, in words, as the person gave it.")],
+    item: Annotated[
+        str | None, Body(description="The one thing that this run does the task for, if any.")
+    ] = None,
 ) -> str:
     """Start a run that does a task in a fresh box, and return its run id. As a saved
     agent, you do the task there with your instructions, your model, your skills, and your
@@ -593,7 +594,7 @@ async def run_task(
     own. Do other work yourself."""
     if not current_conversation_id.get():
         raise HTTPException(422, "This call comes from no chat. Start a task from a chat.")
-    return await RunTask.start(subject=None, task=task)
+    return await RunTask.start(subject=None, task=task, item=item)
 
 
 @router.post(

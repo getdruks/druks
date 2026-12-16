@@ -27,7 +27,7 @@ class RunTask(Workflow):
     run reports the task and its answer to the chat. A task that the agent could not do
     fails the run with the agent's reason."""
 
-    async def run(self, task: str) -> dict[str, str]:
+    async def run(self, task: str, item: str | None = None) -> dict[str, str | None]:
         conversation = await db_session().get(Conversation, self.conversation_id)
         if not conversation.is_active:
             raise FatalError("The conversation was deleted.")
@@ -35,12 +35,12 @@ class RunTask(Workflow):
         if conversation.agent and not conversation.account.can_talk_to(conversation.agent):
             owner = await db_session().get(Account, conversation.agent.owner_id)
             raise PermissionDenied(PRIVATE_AGENT_MESSAGE.format(owner=owner.username))
-        output = await Chat.run_task(agent_id=conversation.agent_id, task=task)
+        output = await Chat.run_task(agent_id=conversation.agent_id, task=task, item=item)
         if output.is_done:
             # A schedule starts the run outside any turn, so the chat holds no call that
-            # names this run. The task in the result tells the agent which ask the answer
-            # is for.
-            return {"task": task, "answer": output.answer}
+            # names this run. The task and the item in the result tell the agent which ask
+            # the answer is for.
+            return {"task": task, "item": item, "answer": output.answer}
         raise FatalError(output.answer)
 
 

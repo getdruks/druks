@@ -942,6 +942,45 @@ def _call_schedules_in_process(app, monkeypatch) -> None:
     )
 
 
+async def test_the_schedule_tools_check_each_call_before_saving(app, account, druks_db, pat_token):
+    conversation = await Conversation.create(druks_db, account_id=account.id, body="Check releases")
+    await druks_db.commit()
+    headers = {CONVERSATION_HEADER: conversation.id}
+    task = {"tool": "chat_run_task", "arguments": {}, "cron": "0 9 * * *"}
+    async with live(app), _client(app, pat_token, headers=headers) as client:
+        wrong = await _call_error(
+            client,
+            "create_schedule",
+            {
+                **task,
+                "for_each": [{"task": "Review"}, {"items": "acme/api"}],
+            },
+        )
+        missing = await _call_error(client, "change_schedule", {**task, "schedule_id": "missing"})
+        repeated = await _call_error(
+            client,
+            "create_schedule",
+            {
+                **task,
+                "for_each": [{"task": "Review"}] * 2,
+            },
+        )
+        too_many = await _call_error(
+            client,
+            "create_schedule",
+            {
+                **task,
+                "for_each": [{"task": "Review"}] * 101,
+            },
+        )
+
+    assert "unknown argument 'items'" in wrong["message"]
+    assert "missing argument 'task'" in wrong["message"]
+    assert "missing argument 'for_each'" in missing["message"]
+    assert "Remove it" in repeated["message"]
+    assert "100 items" in too_many["message"]
+
+
 async def test_a_schedule_calls_its_tool_as_its_owner_from_its_chat(
     app, account, druks_db, monkeypatch
 ):
@@ -954,15 +993,17 @@ async def test_a_schedule_calls_its_tool_as_its_owner_from_its_chat(
         conversation_id=conversation.id,
         tool="chat_run_task",
         arguments={"task": "Check the release"},
+        for_each=[{"item": "acme/api"}],
         cron="0 9 * * *",
         tool_names=["chat_run_task"],
     )
     await druks_db.commit()
 
     async with live(app):
-        await call_tool(schedule.id)
+        await call_tool(schedule.id, schedule.for_each[0])
 
     [run] = await druks_db.scalars(select(Run))
+    assert run.schedule_item == {"item": "acme/api"}
     assert (run.conversation_id, run.account_id, run.schedule_id) == (
         conversation.id,
         account.id,

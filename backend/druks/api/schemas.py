@@ -6,7 +6,7 @@ from pydantic import AliasPath, BaseModel, ConfigDict, Field
 from druks.chat.schemas import ReminderResponse
 from druks.durable.enums import RunState
 from druks.durable.schemas import RunResponse
-from druks.schedules.schemas import ScheduleResponse
+from druks.schedules.schemas import ScheduleResponse, ToolField
 from druks.schemas import Schema
 
 
@@ -123,8 +123,8 @@ class DashboardQuestion(Schema):
     id: str
     conversation: str
     title: str
-    # The name of the agent. It is empty for the Bot.
-    agent: str
+    # The name of the agent. The Bot has none.
+    agent: str | None
     question: str
     asked_at: datetime
 
@@ -183,18 +183,23 @@ class DashboardSchedule(Schema):
 class DashboardAgentSchedule(ScheduleResponse):
     """A schedule of the caller with an agent. Its cron is in the timezone of the account."""
 
-    # The name of the agent of the chat. It is empty for the Bot.
-    agent: str = Field(default="", validation_alias=AliasPath("conversation", "agent", "name"))
-    timezone: str = Field(validation_alias=AliasPath("account", "local_timezone"))
-    next_run_at: datetime | None = None
-    is_enabled: bool = False
-    runs: list[ScheduledRun] = []
+    agent: str | None
+    channel: str | None
+    task: str | None
+    room: str | None
+    fields: list[ToolField]
+    timezone: str
+    next_run_at: datetime | None
+    is_enabled: bool
+    runs: list[ScheduledRun]
 
 
 class DashboardReminder(ReminderResponse):
     """A reminder of the caller. Its cron is empty when it sends once."""
 
-    agent: str = Field(default="", validation_alias=AliasPath("conversation", "agent", "name"))
+    agent: str | None = Field(
+        default=None, validation_alias=AliasPath("conversation", "agent", "name")
+    )
     timezone: str = Field(validation_alias=AliasPath("account", "local_timezone"))
 
 

@@ -70,10 +70,12 @@ class SlackChannel(Channel):
     reaction_ack = "eyes"
 
     @classmethod
-    async def list_rooms(cls, *, account: Account | None = None) -> list[dict]:
+    async def list_rooms(
+        cls, *, account: Account | None = None, members_only: bool = False
+    ) -> list[dict]:
         """The rooms the bot joined, sorted by name. With ``account``, only the rooms that
         the account can see: each public one, and each private one that the account's
-        Slack user is in too. An account with no Slack sign-in sees the public ones only."""
+        Slack user is in too. With members_only, both must have joined each room."""
         client = await Slack.get_client()
         rooms = sorted(await client.list_member_channels(), key=lambda room: room["name"])
         if account:
@@ -84,7 +86,11 @@ class SlackChannel(Channel):
             if sign_ins:
                 user_rooms = await client.list_member_channels(user=sign_ins[0].identity["subject"])
                 shared_ids = {room["id"] for room in user_rooms}
-            rooms = [room for room in rooms if not room["is_private"] or room["id"] in shared_ids]
+            rooms = [
+                room
+                for room in rooms
+                if room["id"] in shared_ids or (not members_only and not room["is_private"])
+            ]
         return rooms
 
     @classmethod
@@ -376,13 +382,13 @@ class SlackChannel(Channel):
 
     @classmethod
     async def create_room_conversation(
-        cls, session: AsyncSession, conversation: Conversation, *, room: str
+        cls, session: AsyncSession, *, account_id: str, agent_id: str | None, room: str
     ) -> Conversation:
         """The internal conversation at the top of the Slack channel that ``room`` names by
         id or by name. The bot and the person must both be members: Druks posts in a
         channel for nobody who is not in it."""
         sign_ins = await VaultSecret.list_account_connections(
-            session, audience=Audience.service(Slack.slug), account_id=conversation.account_id
+            session, audience=Audience.service(Slack.slug), account_id=account_id
         )
         if not sign_ins:
             raise ValidationError(
@@ -410,13 +416,13 @@ class SlackChannel(Channel):
         created = await Conversation.get_or_create_for_user(
             session,
             await Slack.get(),
-            conversation.account_id,
+            account_id,
             source=ConversationSource.SLACK,
             user_id=user_id,
             user_name="",
             user_phone="",
             thread_id=found_room["id"],
-            agent_id=conversation.agent_id,
+            agent_id=agent_id,
         )
         created.title = f"#{found_room['name']}"
         created.kind = ConversationKind.SCHEDULE

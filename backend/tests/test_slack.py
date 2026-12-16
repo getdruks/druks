@@ -810,9 +810,10 @@ async def test_an_agents_post_at_the_top_of_a_room_owns_its_thread(
     helper = await create_agent(druks_db, ana, "Helper")
     bind_ambient_session(druks_db)
     member_rooms(monkeypatch, {"": [ENG], ANA: [ENG]})
-    scheduled_in = await thread_conversation(druks_db, card, ana, thread_id="", agent_id=scout.id)
     # The post goes out as a schedule's report does, at the top of the room.
-    reports = await SlackChannel.create_room_conversation(druks_db, scheduled_in, room="#eng")
+    reports = await SlackChannel.create_room_conversation(
+        druks_db, account_id=ana.id, agent_id=scout.id, room="#eng"
+    )
     post = await reports.create_message(druks_db, "Three merges.", role=MessageRole.ASSISTANT)
     await SlackChannel.send_reply(druks_db, reports, post)
     room, _, ts = post.source_id.partition(":")
@@ -1687,7 +1688,8 @@ def member_rooms(monkeypatch, rooms: dict) -> None:
 async def test_a_schedule_with_a_room_reports_in_the_rooms_internal_conversation(
     druks_db, tmp_path, slack, monkeypatch
 ):
-    monkeypatch.setattr("druks.schedules.routes.apply_schedule", AsyncMock())
+    apply_schedule = AsyncMock()
+    monkeypatch.setattr("druks.schedules.service.apply_schedule", apply_schedule)
     monkeypatch.setattr(
         "dbos.DBOS.list_schedules_async",
         AsyncMock(
@@ -1717,6 +1719,19 @@ async def test_a_schedule_with_a_room_reports_in_the_rooms_internal_conversation
             "/api/schedules", json={**brief, "room": "<#C1|eng>"}, headers=headers
         )
         in_chat = await client.post("/api/schedules", json=brief, headers=headers)
+        session_headers = {"X-User": ana.username}
+        rooms = await client.get("/api/schedules/rooms", headers=session_headers)
+        assert rooms.json() == [ENG]
+        on_page = await client.post(
+            f"/api/agents/{agent.id}/schedules",
+            json={
+                "task": "Check releases",
+                "for_each": ["acme/api"],
+                "cron": brief["cron"],
+                "room": "C1",
+            },
+            headers=session_headers,
+        )
         listed = await client.get("/api/chat/conversations", headers=headers)
         written = await client.post(
             f"/api/chat/conversations/{made.json()['conversationId']}/messages",
@@ -1729,6 +1744,8 @@ async def test_a_schedule_with_a_room_reports_in_the_rooms_internal_conversation
 
     assert (made.status_code, again.json()["conversationId"]) == (201, room.id)
     assert in_chat.json()["conversationId"] == chat.id
+    assert on_page.status_code == 201
+    assert apply_schedule.await_args.args[0].conversation_id == room.id
     assert (room.title, room.thread_id, room.agent_id, room.kind) == (
         "#eng",
         "C1",
@@ -1747,7 +1764,7 @@ async def test_a_schedule_with_a_room_reports_in_the_rooms_internal_conversation
 async def test_a_schedule_takes_only_a_room_that_the_bot_and_its_owner_are_in(
     card, druks_db, tmp_path, monkeypatch
 ):
-    monkeypatch.setattr("druks.schedules.routes.apply_schedule", AsyncMock())
+    monkeypatch.setattr("druks.schedules.service.apply_schedule", AsyncMock())
     member_rooms(monkeypatch, {"": [ENG, LEADERSHIP], ANA: [ENG]})
     ana = await Account.get_or_create(druks_db, "ana@example.com")
     chat = await Conversation.create(druks_db, account_id=ana.id, body="Brief us")
@@ -1760,6 +1777,7 @@ async def test_a_schedule_takes_only_a_room_that_the_bot_and_its_owner_are_in(
     brief = {"tool": "list_schedules", "arguments": {}, "cron": "0 8 * * 1"}
 
     async with asgi_client(api) as client:
+        assert (await client.get("/api/schedules/rooms", headers=headers)).json() == []
         unknown = await client.post(
             "/api/schedules", json={**brief, "room": "#eng"}, headers=headers
         )

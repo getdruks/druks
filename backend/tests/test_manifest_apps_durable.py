@@ -5459,7 +5459,8 @@ async def test_a_watcher_whose_event_nothing_takes_is_not_declared_and_logs_one_
 async def test_the_schedules_page_lists_no_watcher(runtime):
     async with session_scope(runtime.engine) as session:
         account = await session.scalar(select(Account).where(Account.is_default))
-        answered = await list_current_schedules(session, HTTPResponse(), account)
+        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(tool_parameters={})))
+        answered = await list_current_schedules(request, session, HTTPResponse(), account)
 
     assert WATCH not in {row.kind for row in answered.rows}
 

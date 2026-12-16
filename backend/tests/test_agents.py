@@ -1,8 +1,7 @@
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock
 
-from conftest import IDENTITY_HEADER, header_client, seed_call, seed_note_run
+from conftest import IDENTITY_HEADER, header_client
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.chat.enums import ConversationKind
@@ -144,11 +143,16 @@ async def test_another_member_cannot_see_or_change_a_private_agent(tmp_path: Pat
         private_url = f"/api/agents/{private['id']}"
         public_url = f"/api/agents/{public['id']}"
         opened_by_admin = client.get(private_url, headers={IDENTITY_HEADER: admin.username})
+        refused = client.post(
+            f"{private_url}/schedules",
+            headers={IDENTITY_HEADER: admin.username},
+            json={"task": "Check releases", "for_each": [], "cron": "0 9 * * *"},
+        )
         private_requests = [
             client.get(private_url, headers=other_headers),
             client.put(private_url, json=update, headers=other_headers),
             client.delete(private_url, headers=other_headers),
-            client.get(f"{private_url}/runs", headers=other_headers),
+            client.get(f"{private_url}/conversations", headers=other_headers),
             client.get(f"{private_url}/schedules", headers=other_headers),
         ]
         public_requests = [
@@ -160,6 +164,7 @@ async def test_another_member_cannot_see_or_change_a_private_agent(tmp_path: Pat
     assert [agent["id"] for agent in listed_by_other.json()] == [public["id"]]
     assert [agent["id"] for agent in listed_by_admin.json()] == [public["id"]]
     assert opened_by_admin.json()["id"] == private["id"]
+    assert refused.status_code == 403
     assert [response.status_code for response in private_requests] == [404] * 5
     assert [response.status_code for response in public_requests] == [403, 403]
     assert deleted_by_owner.status_code == 204
@@ -358,48 +363,6 @@ async def test_an_agent_takes_enabled_skills_and_a_harness_that_runs_it(tmp_path
     assert wrong_model.status_code == 422
 
 
-async def test_an_agent_lists_its_runs_that_a_person_can_open(tmp_path: Path, druks_db):
-    await Account.get_or_create(druks_db, "admin@example.com")
-    owner = await Account.get_or_create(druks_db, "owner@example.com")
-    outsider = await Account.get_or_create(druks_db, "outsider@example.com")
-    await Team.create(druks_db, name="Notes", member_ids=[owner.id], apps=["field_notes"])
-    await druks_db.flush()
-
-    with header_client(tmp_path) as client:
-        agent = client.post(
-            "/api/agents", json=AGENT, headers={IDENTITY_HEADER: owner.username}
-        ).json()
-        asked = await Conversation.create(
-            druks_db, account_id=owner.id, body="Summarize", agent_id=agent["id"]
-        )
-        plain = await Conversation.create(druks_db, account_id=owner.id, body="Summarize")
-        runs = []
-        for conversation, cost in ((asked, 1.0), (asked, 2.0), (plain, 4.0)):
-            run = await seed_note_run(druks_db, account_id=owner.id)
-            run.conversation_id = conversation.id
-            (await seed_call(druks_db, run, "summarize")).cost_usd = cost
-            runs.append(run)
-        runs[0].created_at = datetime.now(UTC) - timedelta(days=8)
-        await druks_db.flush()
-        url = f"/api/agents/{agent['id']}/runs"
-        seen = client.get(url, headers={IDENTITY_HEADER: owner.username})
-        hidden = client.get(url, headers={IDENTITY_HEADER: outsider.username})
-
-    assert [
-        (row["id"] if row["type"] == "run" else row["body"], row["accountUsername"])
-        for row in seen.json()["runs"]
-    ] == [
-        (runs[1].id, owner.username),
-        ("Summarize", owner.username),
-        (runs[0].id, owner.username),
-    ]
-    # The outsider cannot use the app of the runs, but can talk to the agent.
-    assert [row["body"] for row in hidden.json()["runs"]] == ["Summarize"]
-    assert [
-        row["agentCalls"][0]["costUsd"] for row in seen.json()["runs"] if row["type"] == "run"
-    ] == [2.0, 1.0]
-
-
 async def test_an_agent_lists_the_schedules_set_in_its_conversations(
     tmp_path: Path, druks_db, monkeypatch
 ):
@@ -430,6 +393,7 @@ async def test_an_agent_lists_the_schedules_set_in_its_conversations(
                 conversation_id=conversation.id,
                 tool="field_notes_jot_note",
                 arguments={"body": "Scan payments"},
+                for_each=[{"body": "Contoso"}],
                 cron="0 9 * * *",
                 tool_names=["field_notes_jot_note"],
             )
@@ -442,6 +406,9 @@ async def test_an_agent_lists_the_schedules_set_in_its_conversations(
         )
         url = f"/api/agents/{agent['id']}/schedules"
         listed = client.get(url, headers={IDENTITY_HEADER: member.username})
+        refused = client.get(
+            f"/api/schedules/{schedules[0].id}/runs", headers={IDENTITY_HEADER: member.username}
+        )
         hidden = client.get(url, headers={IDENTITY_HEADER: outsider.username})
 
     assert hidden.json() == []
@@ -452,6 +419,8 @@ async def test_an_agent_lists_the_schedules_set_in_its_conversations(
         "#eng",
     )
     assert shown["isEnabled"]
+    assert not shown["forEach"] and not shown["results"] and not shown["arguments"]
+    assert refused.status_code == 404
 
 
 async def test_a_file_answers_publicly_only_while_it_is_an_agents_picture(tmp_path: Path, druks_db):

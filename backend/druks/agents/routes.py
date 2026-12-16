@@ -1,5 +1,5 @@
+import json
 import logging
-from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 
 from dbos import DBOS
@@ -11,6 +11,7 @@ from druks.accounts.dependencies import current_admin_account, current_session_a
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.agents import schemas
+from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.agents.models import Agent
 from druks.api.dependencies import SessionDep
 from druks.chat import service as chat_service
@@ -18,7 +19,7 @@ from druks.chat.channels.base import Channel
 from druks.chat.channels.slack.channel import SlackChannel
 from druks.chat.channels.whatsapp.services import Waha
 from druks.chat.enums import BotAccess
-from druks.chat.models import Conversation, Message
+from druks.chat.models import Conversation
 from druks.chat.schemas import ConversationDetailResponse
 from druks.chat.workflows import DraftAgent, ImproveInstructions, RunTask
 from druks.durable.models import Run
@@ -28,7 +29,10 @@ from druks.files import File
 from druks.files.routes import get_file
 from druks.harnesses.exceptions import HarnessError
 from druks.harnesses.models import ProviderCatalog
-from druks.registry import get_app
+from druks.manifests.workflow_pages import first_line
+from druks.registry import channel_registry, get_app
+from druks.schedules import service as schedule_service
+from druks.schedules.constants import TASK_TOOL
 from druks.schedules.models import Schedule
 from druks.schedules.schemas import AgentScheduleListResponse, AgentScheduleResponse
 from druks.secrets.models import VaultSecret
@@ -349,59 +353,6 @@ async def get_agent(
     return details
 
 
-async def _agent_runs(
-    session: AsyncSession, runs: Sequence[Run], asks: Sequence[Message]
-) -> list[dict]:
-    """The rows of the agent page, newest first: its runs and what people asked it."""
-    conversations = {
-        conversation.id: conversation
-        for conversation in await session.scalars(
-            select(Conversation).where(
-                Conversation.id.in_([row.conversation_id for row in (*runs, *asks)])
-            )
-        )
-    }
-    rooms = await Channel.list_room_names(list(conversations.values()))
-    crons = {
-        schedule.id: schedule.cron
-        for schedule in await session.scalars(
-            select(Schedule).where(
-                Schedule.is_active, Schedule.id.in_([run.schedule_id for run in runs])
-            )
-        )
-    }
-    inputs = await Run.list_inputs([run.id for run in runs if run.kind == RunTask.kind])
-    tasks = {run_id: arguments["task"] for run_id, arguments in inputs.items()}
-    rows = [
-        {
-            **RunResponse.model_validate(run).model_dump(),
-            "type": "run",
-            "task": tasks.get(run.id),
-            "source": conversations[run.conversation_id].source,
-            "room": rooms.get(run.conversation_id),
-            "schedule_id": run.schedule_id,
-            "schedule_cron": crons.get(run.schedule_id),
-        }
-        for run in runs
-    ] + [
-        {
-            "type": "ask",
-            "id": ask.id,
-            "body": ask.body,
-            "transcript": ask.transcript,
-            "file": ask.file,
-            "state": ask.state,
-            "created_at": ask.created_at,
-            "account_username": conversations[ask.conversation_id].account.username,
-            "source": conversations[ask.conversation_id].source,
-            "room": rooms.get(ask.conversation_id),
-            "cost_usd": ask.cost_usd,
-        }
-        for ask in asks
-    ]
-    return sorted(rows, key=lambda row: (row["created_at"], row["id"]), reverse=True)
-
-
 @router.get(
     "/{agent_id}/waiting",
     response_model=list[schemas.AgentRunResponse],
@@ -418,41 +369,90 @@ async def list_agent_waiting_runs(
         workflows=await account.list_workflow_names(),
         waiting=True,
     )
-    return await _agent_runs(session, runs, asks=[])
-
-
-@router.get(
-    "/{agent_id}/runs", response_model=schemas.RunPageResponse, response_model_by_alias=True
-)
-async def list_agent_runs(
-    agent_id: str,
-    session: SessionDep,
-    account: Account = Depends(current_session_account),
-    limit: int = Query(5, ge=1, le=100),
-    before: str | None = None,
-) -> schemas.RunPageResponse:
-    agent = await Agent.get_for_account(session, agent_id, account)
-    cursor = None
-    if before:
-        started = await session.scalar(
-            select(Run.created_at)
-            .where(Run.id == before)
-            .union_all(select(Message.created_at).where(Message.id == before))
+    conversations = {
+        conversation.id: conversation
+        for conversation in await session.scalars(
+            select(Conversation).where(Conversation.id.in_([row.conversation_id for row in runs]))
         )
-        cursor = (started, before)
-    runs = await Run.list_for_agent(
+    }
+    rooms = await Channel.list_room_names(list(conversations.values()))
+    crons = {
+        schedule.id: schedule.cron
+        for schedule in await session.scalars(
+            select(Schedule).where(
+                Schedule.is_active, Schedule.id.in_([run.schedule_id for run in runs])
+            )
+        )
+    }
+    inputs = await Run.list_inputs([run.id for run in runs if run.kind == RunTask.kind])
+    tasks = {run_id: arguments["task"] for run_id, arguments in inputs.items()}
+    return [
+        {
+            **RunResponse.model_validate(run).model_dump(),
+            "task": tasks.get(run.id),
+            "channel": conversations[run.conversation_id].channel_title,
+            "room": rooms.get(run.conversation_id),
+            "schedule_id": run.schedule_id,
+            "schedule_cron": crons.get(run.schedule_id),
+        }
+        for run in runs
+    ]
+
+
+@router.get("/{agent_id}/conversations", response_model=list[schemas.AgentChatResponse])
+async def list_agent_conversations(
+    agent_id: str, session: SessionDep, account: Account = Depends(current_session_account)
+) -> list[dict]:
+    agent = await Agent.get_for_account(session, agent_id, account)
+    chats = await Conversation.list_for_agent(session, account.id, agent.id)
+    for chat in chats:
+        channel = channel_registry.get(chat["source"])
+        chat["channel"] = channel.service.title if channel else None
+        if reply := chat["reply"]:
+            chat["reply"] = first_line(reply.answer)
+    return chats
+
+
+@router.post("/{agent_id}/schedules", status_code=201)
+async def create_agent_schedule(
+    agent_id: str,
+    request: Request,
+    session: SessionDep,
+    task: schemas.NonBlank = Body(...),
+    for_each: list[schemas.NonBlank] = Body(...),
+    cron: str = Body(...),
+    room: str | None = Body(None),
+    account: Account = Depends(current_session_account),
+) -> dict[str, str]:
+    agent = await Agent.get_for_account(session, agent_id, account)
+    if not account.can_talk_to(agent):
+        owner = await session.get(Account, agent.owner_id)
+        raise PermissionDenied(PRIVATE_AGENT_MESSAGE.format(owner=owner.username))
+    if room:
+        conversation = await schedule_service.get_room_channel().create_room_conversation(
+            session, account_id=account.id, agent_id=agent.id, room=room
+        )
+    else:
+        conversation = await session.scalar(Conversation.current_for_agent(account.id, agent.id))
+        if not conversation:
+            conversation = await Conversation.create(
+                session, account_id=account.id, agent_id=agent.id
+            )
+            conversation.title = f"Schedule reports from {agent.name}"
+    schedule = await Schedule.create(
         session,
-        agent.id,
         account=account,
-        workflows=await account.list_workflow_names(),
-        limit=limit + 1,
-        before=cursor,
+        conversation_id=conversation.id,
+        tool=TASK_TOOL,
+        arguments={"task": task},
+        for_each=[{"item": item} for item in for_each],
+        cron=cron,
+        tool_names=request.app.state.agent_tools.values(),
     )
-    asks = await Message.list_for_agent(session, agent.id, limit=limit + 1, before=cursor)
-    rows = await _agent_runs(session, runs, asks)
-    return schemas.RunPageResponse(
-        runs=rows[:limit], next_cursor=rows[limit - 1]["id"] if len(rows) > limit else None
-    )
+    schedule.check_calls(request.app.state.tool_parameters[TASK_TOOL])
+    await schedule_service.apply_schedule(schedule)
+    await session.commit()
+    return {"id": schedule.id}
 
 
 @router.get(
@@ -467,10 +467,7 @@ async def list_agent_schedules(
     account: Account = Depends(current_session_account),
 ) -> list[dict]:
     agent = await Agent.get_for_account(session, agent_id, account)
-    usable_apps = {app.name for app in await account.list_usable_apps()}
-    usable_tools = {
-        tool for tool, app in request.app.state.tool_apps.items() if not app or app in usable_apps
-    }
+    usable_tools = await schedule_service.list_usable_tools(account, request.app.state.tool_apps)
     schedules = [
         schedule
         for schedule in await Schedule.list_for_agent(session, agent.id)
@@ -478,16 +475,39 @@ async def list_agent_schedules(
     ]
     states = await Schedule.list_enabled(schedules)
     rooms = await Channel.list_room_names([schedule.conversation for schedule in schedules])
-    return [
-        {
-            **AgentScheduleResponse.model_validate(schedule).model_dump(),
-            "task": schedule.arguments.get("task") if schedule.tool == "chat_run_task" else None,
-            "next_run_at": schedule.next_run_at if states[schedule.schedule_name] else None,
-            "is_enabled": states[schedule.schedule_name],
-            "room": rooms.get(schedule.conversation_id),
-        }
-        for schedule in schedules
+    readable = [
+        schedule for schedule in schedules if schedule_service.can_read_calls(schedule, account)
     ]
+    latest = {
+        (result["schedule_id"], json.dumps(result["schedule_item"], sort_keys=True)): result
+        for result in await schedule_service.describe_results(
+            await Schedule.list_latest_results(session, account, readable)
+        )
+    }
+    rows = []
+    for schedule in schedules:
+        results = []
+        if schedule in readable:
+            results = [
+                latest.get((schedule.id, json.dumps(item, sort_keys=True)))
+                for item in schedule.items
+            ]
+        rows.append(
+            {
+                **AgentScheduleResponse.model_validate(schedule).model_dump(),
+                **schedule_service.get_details(
+                    schedule, account, request.app.state.tool_parameters
+                ),
+                "conversation_id": schedule.conversation_id
+                if schedule.account_id == account.id
+                else None,
+                "results": results,
+                "next_run_at": schedule.next_run_at if states[schedule.schedule_name] else None,
+                "is_enabled": states[schedule.schedule_name],
+                "room": rooms.get(schedule.conversation_id),
+            }
+        )
+    return rows
 
 
 @router.put(

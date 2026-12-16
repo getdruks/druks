@@ -43,7 +43,7 @@ export interface DashboardQuestion {
   id: string
   conversation: string
   title: string
-  agent: string
+  agent: string | null
   question: string
   askedAt: string
 }
@@ -94,17 +94,40 @@ export interface DashboardSchedule {
   runs: ScheduledRun[]
 }
 
-/** A schedule of the person with an agent. ``agent`` is empty for the Bot. */
-export interface DashboardAgentSchedule {
+export type ScheduleArguments = Record<string, unknown>
+
+/** The calls of a schedule, as a change of it sends them. */
+export interface ScheduleCalls {
+  arguments: ScheduleArguments
+  for_each: ScheduleArguments[]
+}
+
+export interface ToolField {
+  name: string
+  title: string
+  type: 'string' | 'integer' | 'number' | 'boolean'
+  required: boolean
+}
+
+export interface ScheduleDetails {
   id: string
-  conversationId: string
-  agent: string
   tool: string
-  arguments: Record<string, unknown>
+  task: string | null
   cron: string
   timezone: string
   nextRunAt: string | null
   isEnabled: boolean
+  room: string | null
+  channel: string | null
+  arguments: ScheduleArguments | null
+  forEach: ScheduleArguments[]
+  fields: ToolField[]
+}
+
+export interface DashboardAgentSchedule extends ScheduleDetails {
+  conversationId: string
+  agent: string | null
+  arguments: ScheduleArguments
   runs: ScheduledRun[]
 }
 
@@ -112,7 +135,7 @@ export interface DashboardAgentSchedule {
 export interface DashboardReminder {
   id: string
   conversationId: string
-  agent: string
+  agent: string | null
   body: string
   cron: string
   timezone: string
@@ -240,7 +263,7 @@ export interface RunSummary {
   updatedAt: string
   accountUsername: string
   task?: string | null
-  source?: string | null
+  channel?: string | null
   room?: string | null
   scheduleId?: string | null
   scheduleCron?: string | null
@@ -250,22 +273,13 @@ export interface RunSummary {
 // Where a person's message is in its turn.
 export type MessageState = 'pending' | 'deferred' | 'delivered' | 'replied' | 'interrupted' | 'cancelled' | 'failed'
 
-// A row of an agent page: one of its runs, or what a person asked it in Chat or Slack.
-export type AgentRun = RunSummary & { type: 'run' }
-export interface AgentAsk {
-  type: 'ask'
+export interface AgentChat {
   id: string
-  body: string
-  // What the person said in the ask's voice note.
-  transcript: string
-  file: FileSummary | null
-  state: MessageState
-  createdAt: string
-  accountUsername: string
-  source: string
-  room: string | null
-  // The cost of the turn that answered the ask.
-  costUsd: number
+  title: string | null
+  channel: string | null
+  lastMessageAt: string
+  isCurrent: boolean
+  reply: string | null
 }
 
 // One run with its app and its subject. ``subject`` is null for a run about no subject.
@@ -964,18 +978,18 @@ export interface AgentListEntry extends Agent {
   workflows: string[]
 }
 
-export interface AgentSchedule {
-  id: string
+export interface ScheduleResult {
+  runId: string | null
+  createdAt: string
+  state: RunState | 'skipped'
+  text: string | null
+}
+
+export interface AgentSchedule extends ScheduleDetails {
   accountId: string
   accountUsername: string
-  tool: string
-  task: string | null
-  cron: string
-  timezone: string
-  nextRunAt: string | null
-  isEnabled: boolean
-  room: string | null
-  source: string
+  conversationId: string | null
+  results: (ScheduleResult | null)[]
 }
 
 /** What /api/auth/me answers. It tells how this deployment authenticates, and which

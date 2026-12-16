@@ -13,6 +13,7 @@ class ScheduleResponse(Schema):
     conversation_id: str
     tool: str
     arguments: dict
+    for_each: list[dict]
     cron: str
 
 
@@ -39,10 +40,34 @@ class AgentScheduleResponse(Schema):
     tool: str
     cron: str
     timezone: str = Field(validation_alias=AliasPath("account", "local_timezone"))
-    source: str = Field(validation_alias=AliasPath("conversation", "source"))
+    channel: str | None = Field(validation_alias=AliasPath("conversation", "channel_title"))
+
+
+class ToolField(Schema):
+    name: str
+    title: str
+    type: str
+    required: bool
+
+
+class ScheduleResult(Schema):
+    run_id: str | None
+    created_at: datetime
+    state: str
+    text: str | None
+
+
+class ScheduleRunPage(Schema):
+    runs: list[ScheduleResult]
+    next_cursor: str | None
 
 
 class AgentScheduleListResponse(AgentScheduleResponse):
+    conversation_id: str | None
+    arguments: dict | None
+    for_each: list[dict]
+    fields: list[ToolField]
+    results: list[ScheduleResult | None]
     task: str | None
     next_run_at: datetime | None
     is_enabled: bool

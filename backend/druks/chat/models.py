@@ -11,7 +11,7 @@ from sqlalchemy import ForeignKey, Index, func, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.ext.hybrid import hybrid_property
-from sqlalchemy.orm import Mapped, aliased, column_property, mapped_column, relationship
+from sqlalchemy.orm import Mapped, aliased, column_property, load_only, mapped_column, relationship
 
 from druks import ui
 from druks.accounts.context import current_account_id, current_key_scope
@@ -192,33 +192,6 @@ class Message(Base, Uuid7Pk):
     async def get_for_source_id(cls, session: AsyncSession, source_id: str) -> "Message | None":
         return await session.scalar(select(cls).where(cls.source_id == source_id))
 
-    @classmethod
-    async def list_for_agent(
-        cls,
-        session: AsyncSession,
-        agent_id: str,
-        *,
-        limit: int,
-        before: tuple[datetime, str] | None,
-    ) -> list["Message"]:
-        """What people asked in the agent's conversations, newest first.
-        ``before`` excludes that row and newer ones."""
-        statement = (
-            select(cls)
-            .join(Conversation, Conversation.id == cls.conversation_id)
-            .where(
-                Conversation.agent_id == agent_id,
-                Conversation.is_active,
-                cls.role == MessageRole.USER,
-                cls.is_internal.is_(False),
-            )
-            .order_by(cls.created_at.desc(), cls.id.desc())
-            .limit(limit)
-        )
-        if before:
-            statement = statement.where(tuple_(cls.created_at, cls.id) < tuple_(*before))
-        return list(await session.scalars(statement))
-
     async def mark_delivered(self, session: AsyncSession) -> bool:
         """Mark the message delivered, unless a Stop cancelled it first."""
         result = await session.execute(
@@ -315,6 +288,11 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
         return channel_registry.get(self.source)
 
     @property
+    def channel_title(self) -> str | None:
+        """The channel as a person reads it. A web conversation has none."""
+        return self.channel.service.title if self.channel else None
+
+    @property
     def has_cards(self) -> bool:
         """Whether a reply can show a card with buttons, such as the browser card: a chat
         that the person writes in. The web chat draws the card. A channel draws none, so
@@ -385,9 +363,14 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
 
     @classmethod
     async def create(
-        cls, session: AsyncSession, *, account_id: str, body: str, agent_id: str | None = None
+        cls,
+        session: AsyncSession,
+        *,
+        account_id: str,
+        body: str | None = None,
+        agent_id: str | None = None,
     ) -> "Conversation":
-        """A new conversation and its first message."""
+        """A new web conversation with an optional first message."""
         if agent_id:
             # Agent imports the conversation models.
             from druks.agents.models import Agent  # noqa: PLC0415
@@ -403,7 +386,9 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
         conversation = cls(account_id=account_id, agent_id=agent_id)
         session.add(conversation)
         await session.flush()
-        await conversation.create_message(session, body)
+        # ast-grep-ignore: rule-2 -- A message with only a file has an empty body.
+        if body is not None:
+            await conversation.create_message(session, body)
         return conversation
 
     @classmethod
@@ -794,6 +779,67 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
             select(Run).where(Run.conversation_id == self.id, Run.state.in_(ACTIVE_STATES))
         ):
             await run.cancel(failure=failure, is_operator_stop=True)
+
+    @classmethod
+    def current_for_agent(cls, account_id: str, agent_id: str) -> sqlalchemy.Select:
+        """The newest web chat that this person started with the agent."""
+        return (
+            select(cls)
+            .where(
+                cls.account_id == account_id,
+                cls.agent_id == agent_id,
+                cls.is_active,
+                cls.kind == ConversationKind.DEFAULT,
+                cls.source == ConversationSource.WEB,
+            )
+            .order_by(cls.created_at.desc(), cls.id.desc())
+            .limit(1)
+        )
+
+    @classmethod
+    async def list_for_agent(
+        cls, session: AsyncSession, account_id: str, agent_id: str
+    ) -> list[dict]:
+        """The chats of this person with the agent, newest first, each with the last reply."""
+        current = (
+            cls.current_for_agent(account_id, agent_id)
+            .with_only_columns(cls.id)
+            .correlate(None)
+            .scalar_subquery()
+        )
+        last_reply = (
+            select(Message.id)
+            .where(
+                Message.conversation_id == cls.id,
+                Message.role == MessageRole.ASSISTANT,
+                Message.is_internal.is_(False),
+            )
+            .order_by(Message.created_at.desc(), Message.id.desc())
+            .limit(1)
+            .correlate(cls)
+            .scalar_subquery()
+        )
+        reply = aliased(Message, name="reply")
+        chats = await session.execute(
+            select(
+                cls.id,
+                cls.title,
+                cls.source,
+                cls.last_message_at.label("last_message_at"),
+                func.coalesce(cls.id == current, False).label("is_current"),
+                reply,
+            )
+            .outerjoin_from(cls, reply, reply.id == last_reply)
+            .options(load_only(reply.body, reply.tool_calls))
+            .where(
+                cls.account_id == account_id,
+                cls.agent_id == agent_id,
+                cls.is_active,
+                cls.kind.not_in([ConversationKind.SCHEDULE, ConversationKind.PREVIEW]),
+            )
+            .order_by(cls.created_at.desc(), cls.id.desc())
+        )
+        return [dict(row) for row in chats.mappings()]
 
     @classmethod
     async def list_for_account(

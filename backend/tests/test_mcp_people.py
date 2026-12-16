@@ -25,7 +25,7 @@ from druks.durable.models import Run
 from druks.harnesses.exceptions import AgentConfigError
 from druks.mcp import server
 from druks.mcp.constants import RUN_FAILED_MESSAGE
-from druks.schedules.constants import SCHEDULE_HEADER
+from druks.schedules.constants import SCHEDULE_HEADER, SCHEDULE_ITEM_HEADER
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
@@ -298,6 +298,7 @@ async def test_person_headers_cannot_select_another_person_or_schedule(app, druk
         headers = {
             CONVERSATION_HEADER: other_run.conversation_id,
             SCHEDULE_HEADER: "untrusted-schedule",
+            SCHEDULE_ITEM_HEADER: '{"item":"acme/web"}',
             IDENTITY_HEADER: "operator@example.com",
         }
         async with agent_client(app, headers=headers) as client:

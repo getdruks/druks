@@ -4,6 +4,9 @@ work, so decide on your own.
 The task:
 
 {{ task }}
+{% if item %}
+Do it for this one only: {{ item }}
+{% endif %}
 
 Return what the person asked for as the `answer` field of your structured output.
 Write it for the person. Set `is_done` to true when you did the task.

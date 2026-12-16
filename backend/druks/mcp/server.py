@@ -45,9 +45,9 @@ from druks.durable.models import Run
 from druks.mcp.auth import SignInProxy, get_identity
 from druks.mcp.constants import RUN_FAILED_MESSAGE
 from druks.mcp.exceptions import IdentityLookupError, InvalidAgentToolError
-from druks.mcp.inbound import get_druks_account_token
+from druks.mcp.inbound import check_arguments, get_druks_account_token
 from druks.registry import get_app, iter_apps, iter_bots
-from druks.schedules.constants import SCHEDULE_HEADER
+from druks.schedules.constants import SCHEDULE_HEADER, SCHEDULE_ITEM_HEADER
 from druks.settings import get_settings
 
 _bot_call_headers: ContextVar[dict[str, str] | None] = ContextVar(
@@ -103,7 +103,12 @@ class CallerPat(httpx2.Auth):
         if headers := _bot_call_headers.get():
             # All people on an app's MCP connection share its bot account, so the account check
             # cannot keep them apart. The caller's identity, conversation, and schedule never pass.
-            for name in (get_settings().identity.header, CONVERSATION_HEADER, SCHEDULE_HEADER):
+            for name in (
+                get_settings().identity.header,
+                CONVERSATION_HEADER,
+                SCHEDULE_HEADER,
+                SCHEDULE_ITEM_HEADER,
+            ):
                 request.headers.pop(name, None)
             request.headers.update(headers)
         else:
@@ -196,19 +201,7 @@ class StrictInputValidation(Middleware):
         call_next: CallNext[CallToolRequestParams, ToolResult],
     ) -> ToolResult:
         tool = await context.fastmcp_context.fastmcp.get_tool(context.message.name)
-        arguments = context.message.arguments or {}
-        problems = [
-            f"unknown argument {name!r}"
-            for name in sorted(arguments.keys() - tool.parameters["properties"].keys())
-        ]
-        # The request drops a null argument. A required one sent as null is missing.
-        problems += [
-            f"missing argument {name!r}"
-            for name in tool.parameters["required"]
-            if arguments.get(name) is None
-        ]
-        if problems:
-            raise InvalidToolArguments(tool.name, reason="; ".join(problems))
+        check_arguments(tool.name, tool.parameters, context.message.arguments or {})
         try:
             return await call_next(context)
         except ToolError as error:
@@ -374,12 +367,14 @@ def _visible_while(preconditions: list[Callable], app_name: str) -> AuthCheck:
     return is_visible
 
 
-def _annotate(
+def _prepare_tool(
+    parameters: dict[str, dict],
     tool_preconditions: dict[str, list[Callable]],
     app_names: set[str],
     route: HTTPRoute,
     tool: OpenAPITool,
 ) -> None:
+    parameters[tool.name] = tool.parameters
     is_read = route.method == "GET"
     tool.annotations = ToolAnnotations(
         read_only_hint=is_read,
@@ -486,6 +481,7 @@ def create_mcp_app(api: FastAPI) -> StarletteWithLifespan:
         base_url="http://druks",
         auth=CallerPat(),
     )
+    api.state.tool_parameters = {}
     provider = OpenAPIProvider(
         openapi_spec=api.openapi(),
         client=client,
@@ -496,7 +492,9 @@ def create_mcp_app(api: FastAPI) -> StarletteWithLifespan:
             RouteMap(tags={"rig"}, mcp_type=MCPType.TOOL),
             RouteMap(mcp_type=MCPType.EXCLUDE),
         ],
-        mcp_component_fn=partial(_annotate, tool_preconditions, app_names),
+        mcp_component_fn=partial(
+            _prepare_tool, api.state.tool_parameters, tool_preconditions, app_names
+        ),
     )
     proxy = SignInProxy() if get_settings().manager.authorization_endpoint.strip() else None
     if proxy:

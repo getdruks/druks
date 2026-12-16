@@ -338,7 +338,7 @@ sees the same tools as in Chat. The server refuses `create_schedule`,
 `change_schedule`, and `create_reminder` in a preview. A preview has no number
 for `start_conversation`. Other tools run as in Chat.
 The preview stays out of Chat's list, agent activity and weekly cost, and the
-agent page's runs and waiting work. It also stays out of access warnings, delete
+agent page's chats and waiting work. It also stays out of access warnings, delete
 counts, channel routing, and reminders. Its turns still have cost records. Its runs
 can report into the preview and remain in Activity and the Dashboard.
 
@@ -421,18 +421,21 @@ able to use the workflow's app.
 ### The agent page
 
 The header shows access, the Slack channel, and the same weekly activity as the
-Agents list. **Chat** opens a new chat with this agent picked. An admin who opens
-another person's private agent sees why Chat is off. Its owner or an admin can
-select **Edit**, or **Delete** in the menu.
+Agents list. **Chat** opens your newest web chat with this agent. If you have
+none, it opens a new chat. An admin who opens another person's private agent
+sees why Chat is off. Its owner or an admin can select **Edit**, or **Delete**
+in the menu.
 
-Each run that waits for you has an **Answer** link. These use the
-[Dashboard's waiting rule](concepts.md#current-work-on-the-dashboard), and appear
-even when they are older than the recent runs. Recent runs show the words of a
-task, or the workflow's name, with the state, person, source, time, and cost.
-A scheduled run keeps the schedule's id after the schedule stops. **Show more**
-loads older runs on this page.
+Each run that waits for you has an **Answer** link. These links use the
+[Dashboard's waiting rule](concepts.md#current-work-on-the-dashboard).
 
-The page also shows [schedules](#schedules), folded agent instructions, a Slack
+Below [Schedules](#schedules), **Your chat** shows the title of your current
+chat and the first line of the agent's last reply. **Older chats** shows your
+other chats with this agent, including chats in Slack and WhatsApp. Only you see this list.
+It does not include deleted chats, previews, or internal chats for schedule
+reports in a channel. **New chat** opens an empty chat with the agent selected.
+
+The page also shows folded agent instructions, a Slack
 handle to copy, and Setup with the model, who pays, the skills, the services, the slug,
 the workflows, and the owner. Each service shows your own sign-in there, or where you
 connect it. **Workflows** lists each workflow that you can use whose file names the
@@ -933,25 +936,35 @@ a reminder or delete it.
 
 ## Schedules
 
-A schedule makes one of the agent's tool calls again and again on a cron. Say
-"review pull request 7 in acme/api every morning". The agent then calls
-`create_schedule` with the tool, its arguments, and the cron. The schedule
-belongs to the person who asked. Its runs report in the conversation where they
-asked, or at the top of a Slack channel. An agent has no schedule of its own.
+Select **New schedule** on an agent's page or on **Schedules**. On **Schedules**,
+select the agent first. Give the task, time, and days. To run it for several
+items, enter each item and press Enter or a comma. You can also paste one item
+per line. Select **Report in** to choose a Slack channel if you have one.
+For **Chat**, Druks uses your current web chat with the agent. If you have none,
+Druks creates an empty one. The schedule keeps this chat when you start a new one.
+
+You can also ask in a chat. Say "check releases of acme/api every morning".
+The agent calls `create_schedule`. Say "do the same for acme/web" to add an
+item to that schedule. The schedule belongs to you. Its runs report in the
+chat where you asked, or at the top of a Slack channel.
 
 | Field | What it holds | Example |
 | --- | --- | --- |
 | `tool` | The name of one of the agent's tools | `software_factory_review` |
-| `arguments` | The tool's arguments, the same at every call | `{"repo": "acme/api", "prNumber": 7}` |
+| `arguments` | Arguments common to all calls | `{"prNumber": 7}` |
+| `for_each` | One item for each call: the arguments that differ | `[{"repo": "acme/api"}, {"repo": "acme/web"}]` |
 | `cron` | When to call, in local time | `0 9 * * *` |
 | `room` | A Slack channel where the runs report. Without it, the chat that asked | `#eng` |
 
-Druks checks that the tool exists and that the cron has five fields when the
-agent saves the schedule. Local time is the timezone of the person's account, as for
-reminders. When the person changes that timezone in **Settings → Preferences**, the
-schedule moves with it.
+Each item overrides the common arguments for one call. With no list, Druks
+calls the tool once with the common arguments. Give at most 100 different items.
+When you save, Druks checks the tool, the five fields of the cron, and the
+argument names of each call. Each call must have all the required arguments.
+Local time is the timezone of the person's account, as for reminders. When the
+person changes that timezone in **Settings → Preferences**, the schedule moves
+with it.
 
-Each schedule has its own DBOS schedule. At each due time, Druks makes the tool
+Each schedule has its own DBOS schedule. At each due time, Druks makes each
 call through its own MCP server. It calls as the owner, from the
 conversation, with the tools of the conversation's agent. The call goes
 through the same checks as in the chat: the owner's app check, the tool's input
@@ -962,10 +975,13 @@ time. When the tool refuses the
 call, or Druks cannot reach its own MCP server, Druks skips the call. The agent
 tells the person why in the conversation. When the agent no longer answers the
 schedule's owner, Druks skips the call and tells the person itself. No agent
-turn runs. DBOS records that due time as failed. The schedule goes on.
+turn runs in that case. Each notice names the skipped item if there is one.
+Druks continues with the other items. If it skipped any call, DBOS records
+the due time as failed after the last item. The schedule continues.
 
-A due time makes one call, also when two Druks servers run. An interrupted call
-can run again. Druks does not call a due time that passes while it is down.
+On replay, Druks reuses the list and the results of completed steps. An
+interrupted call can run again. Druks does not call a due time that passes
+while it is down.
 
 Say "post the brief in #eng every morning" to get the reports in a Slack
 channel. The agent gives the channel to `create_schedule` as `room`. Druks
@@ -977,26 +993,27 @@ failed run and a question of a run show there too. The chat where you asked
 hears nothing. To report in another place, stop the schedule and make a new one.
 
 `list_schedules` lists the caller's schedules with each one's tool, arguments,
-cron, and whether it is enabled. Only an enabled schedule has a next time.
-`change_schedule` replaces the tool, the arguments, and the
-cron of one of the caller's schedules. `stop_schedule` stops it. The runs its
-calls already started go on. An admin can also stop another person's schedule.
+`for_each`, cron, and whether it is enabled. Only an enabled schedule has a next time.
+`change_schedule` replaces the tool, arguments, list, and cron. Give the full
+`for_each` list, or `[]` for no list. A paused schedule stays paused.
+`stop_schedule` stops the schedule. The runs its calls already started go on. An admin can also stop another person's schedule.
 
 An agent's page lists the schedules that report in the agent's conversations.
-Each row shows the cadence, its destination, who set it, and either its next
-time or **Paused**. When Druks cannot state a cadence in words, the row shows its cron.
-A schedule that reports at the top of a channel shows the channel's name.
-A `chat_run_task` schedule shows its task to everyone who can open
-the agent page. Other rows show the tool's name. Other arguments and conversation
-titles stay private. A timezone that differs from yours appears beside the cadence.
-A person sees the schedules whose tool belongs to an app that they can use.
-The setter and admins can pause, resume, or delete a schedule.
-A stopped schedule keeps its row and links with a `deleted_at` timestamp. It leaves
-all schedule lists and cannot resume. Runs that it already started continue. A paused
-schedule stays paused after a page reload, because the switch reads its state from DBOS.
+You see schedules for tools that you can use. Each shows when it runs, where
+it reports, and who set it if someone else did. A different timezone and
+**Paused** appear when they apply. Everyone who can open the page can read
+the task and its items. For other tools, only the owner can see the arguments
+and items.
 
-The Schedules page lists your own schedules with their next times. There you change
-the time and the days of a schedule, pause it, or delete it.
+Each item shows the latest result or state that you can see. Select the item
+to read earlier results. Select a time to open the run. Only the owner sees
+why a call did not start. **Add another** adds an item to your task list.
+Select the task or tool name to open the schedule. Only the owner can change
+the calls and time. The owner and admins can pause, resume, or delete it.
+Deletion removes the schedule from all lists. Runs that already started continue.
+
+**Schedules** lists your own schedules with their next times and the number
+of items in each list. The same window lets you change a schedule on either page.
 
 ## Tasks
 
@@ -1016,10 +1033,17 @@ belongs to the person in the chat and reports the task with its answer, or its
 failure, to the conversation. When the agent could not do the task, it gives the
 reason, and the run fails with that reason.
 
-To repeat a task, the agent schedules the tool:
+The optional `item` tells the agent to do the task for that item only. The
+result gives the task, the item, and the answer. To check two repositories
+each morning, the agent schedules one task with two items.
 
 ```json
-{"tool": "chat_run_task", "arguments": {"task": "Visit acme.test/kettle and get the price."}, "cron": "0 */2 * * *"}
+{
+  "tool": "chat_run_task",
+  "arguments": {"task": "Check for new releases."},
+  "for_each": [{"item": "acme/api"}, {"item": "acme/web"}],
+  "cron": "0 9 * * *"
+}
 ```
 
 ## Browser

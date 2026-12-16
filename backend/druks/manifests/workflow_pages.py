@@ -238,29 +238,36 @@ async def get_form_values(
     return values
 
 
-async def list_results(manifest: spec.Workflow, runs: list[schemas.WorkflowRun]) -> dict[str, str]:
-    """The first line of the first text output of each finished run, by the id of the run."""
+def first_line(text: str) -> str | None:
+    return text.strip().partition("\n")[0].lstrip("# ").strip("*` ") or None
+
+
+def list_text_outputs(manifest: spec.Workflow) -> list[str]:
     typed = {
         output.name: output
         for holder in [*manifest.steps, *manifest.instructions, manifest]
         for output in holder.outputs
         if output.is_typed
     }
-    names = [
+    return [
         output.name
         for output in manifest.outputs
         if output.name in typed
         and typed[output.name].type in ("text", "markdown")
         and not typed[output.name].many
     ]
+
+
+async def list_results(manifest: spec.Workflow, runs: list[schemas.WorkflowRun]) -> dict[str, str]:
+    """The first line of the first text output of each finished run, by the id of the run."""
+    names = list_text_outputs(manifest)
     finished = [run.id for run in runs if run.state == RunState.FINISHED]
     results = {}
     if names and finished:
         for run_id, output in (await Run.list_outputs(finished)).items():
             texts = [output[name].strip() for name in names if output.get(name)]
-            if texts:
-                # The first line of a markdown text is often a heading.
-                results[run_id] = texts[0].partition("\n")[0].lstrip("# ")
+            if texts and (line := first_line(texts[0])):
+                results[run_id] = line
     return results
 
 
