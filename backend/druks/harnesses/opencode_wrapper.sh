@@ -6,7 +6,9 @@
 # and exits 124. DRUKS_AFTER_AGENT's answer goes to the session as one more
 # message. A POST returns the spend of its last model call only; the session
 # totals count every model call, so they replace it. A subagent spends in a
-# child session, so the totals of the child sessions add to them.
+# child session, so the totals of the child sessions add to them. The wrapper
+# saves the session as export.json. With DRUKS_CONTINUED_SESSION, it imports
+# that file of an earlier call and sends its messages to that session.
 
 run_dir="$DRUKS_RUN_DIR"
 
@@ -18,8 +20,16 @@ write_request() {
   } + if $variant == "" then {} else {variant: $variant} end' > "$run_dir/request.json"
 }
 
+# The clock of Druks runs already, so the import and the server start count too.
+deadline=$(($(date +%s) + DRUKS_DEADLINE_SECONDS))
+
 mkdir -p "$run_dir" &&
 cat > "$run_dir/prompt.txt" || exit $?
+
+# The import binds the session to the folder that it runs in, the work root of this box.
+if [ -n "$DRUKS_CONTINUED_SESSION" ]; then
+  opencode import "$DRUKS_CONTINUED_SESSION" > /dev/null || exit $?
+fi
 
 opencode serve --hostname 127.0.0.1 --port 0 > "$run_dir/opencode.log" 2>&1 &
 server_pid=$!
@@ -57,13 +67,16 @@ if [ "$DRUKS_EFFORTS" != "[]" ]; then
 fi
 write_request "$run_dir/prompt.txt" || exit $?
 
-# opencode writes a title for an untitled session with one more model call,
-# and records no usage for it.
-curl --fail --silent --show-error -X POST \
-  "$base_url/session?directory=$DRUKS_WORKSPACE_QUERY" \
-  -H 'content-type: application/json' --data '{"title": "druks"}' > "$run_dir/session.json" || exit $?
-session_id=$(jq -r .id "$run_dir/session.json") || exit $?
-deadline=$(($(date +%s) + DRUKS_DEADLINE_SECONDS))
+if [ -n "$DRUKS_CONTINUED_SESSION" ]; then
+  session_id=$(jq -r .info.id "$DRUKS_CONTINUED_SESSION") || exit $?
+else
+  # opencode writes a title for an untitled session with one more model call,
+  # and records no usage for it.
+  curl --fail --silent --show-error -X POST \
+    "$base_url/session?directory=$DRUKS_WORKSPACE_QUERY" \
+    -H 'content-type: application/json' --data '{"title": "druks"}' > "$run_dir/session.json" || exit $?
+  session_id=$(jq -r .id "$run_dir/session.json") || exit $?
+fi
 
 send() {
   remaining=$((deadline - $(date +%s)))
@@ -94,14 +107,8 @@ finish() {
     > "$run_dir/session.json" || exit $?
   curl --fail --silent --show-error "$base_url/session/$session_id/children" \
     > "$run_dir/children.json" || exit $?
-  # The wrapper prints only the last response. The messages of the session are the record
-  # of the commands that the agent ran. A subagent runs its commands in a child session.
-  # OpenCode gives a subagent no task tool, so it starts no session of its own. A failed
-  # fetch loses the record, not the call.
-  for id in "$session_id" $(jq -r '.[].id' "$run_dir/children.json"); do
-    curl --fail --silent --show-error "$base_url/session/$id/message"
-  done | jq -c '.[]' > "$run_dir/messages.jsonl"
-  # The deadline leaves no response, only the spend.
+  # The deadline leaves no response, only the spend. It goes out before the exports: Druks
+  # soon kills a call that is out of time.
   jq -cn --slurpfile session "$run_dir/session.json" --slurpfile children "$run_dir/children.json" \
     --slurpfile response "$run_dir/response.json" '
     def total(spend): [$session[0], $children[0][]] | map(spend) | add;
@@ -114,6 +121,26 @@ finish() {
         cache: {read: total(.tokens.cache.read), write: total(.tokens.cache.write)}
       }
     })}' || exit $?
+  # The next call continues the session of export.json. A failed export leaves no file, and
+  # the next call starts a session. An export names itself on stderr, whose last line holds
+  # the reason of a failed call, so it writes to export.log. The wrapper prints only the last
+  # response. The messages are the record of the commands that the agent ran, less those of
+  # the continued file, which an earlier call recorded. The server refuses to list the
+  # messages of a session whose call sent a schema; an export does not. A subagent runs its
+  # commands in a child session. OpenCode gives a subagent no task tool, so it starts no
+  # session of its own. A failed export loses the record, not the call.
+  {
+    if opencode export "$session_id" > "$run_dir/export.json" 2> "$run_dir/export.log"; then
+      jq -c --slurpfile continued "${DRUKS_CONTINUED_SESSION:-/dev/null}" '
+        [$continued[0].messages[]?.info.id] as $recorded
+        | .messages[] | select(.info.id | IN($recorded[]) | not)' "$run_dir/export.json"
+    else
+      rm -f "$run_dir/export.json"
+    fi
+    for id in $(jq -r '.[].id' "$run_dir/children.json"); do
+      opencode export "$id" 2>> "$run_dir/export.log" | jq -c '.messages[]'
+    done
+  } > "$run_dir/messages.jsonl"
   exit "$1"
 }
 

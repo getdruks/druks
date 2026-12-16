@@ -36,11 +36,12 @@ class _Contract(BaseModel):
     count: int
 
 
-def _harness(effort: str | None = None) -> OpenCodeHarness:
+def _harness(effort: str | None = None, continued_session: Path | None = None) -> OpenCodeHarness:
     return OpenCodeHarness(
         model=_MODEL,
         fast_mode=False,
         effort=effort,
+        continued_session=continued_session,
     )
 
 
@@ -227,11 +228,9 @@ method=GET
 for argument; do case "$argument" in
   POST) method=POST ;;
   *"/provider?"*) cat "$DRUKS_RUN_DIR/provider.answer" || exit 22; exit 0 ;;
-  *"/session?"*) echo '{"id": "ses-1"}'; exit 0 ;;
+  *"/session?"*) touch "$DRUKS_RUN_DIR/opened"; echo '{"id": "ses-1"}'; exit 0 ;;
   *"/children") cat "$DRUKS_RUN_DIR/children.answer"; exit 0 ;;
-  *"/message") if [ "$method" = GET ]; then
-    id=${argument%/message}; printf '[{"info": {"sessionID": "%s"}}]' "${id##*/}"; exit 0
-  fi ;;
+  *"/message") echo "$argument" >> "$DRUKS_RUN_DIR/posted.txt" ;;
   @*) cat "${argument#@}" >> "$DRUKS_RUN_DIR/sent.jsonl" ;;
 esac; done
 if [ "$method" = GET ]; then cat "$DRUKS_RUN_DIR/session.answer"; exit 0; fi
@@ -240,6 +239,17 @@ case "$*" in */message*)
   exit "$(cat "$DRUKS_RUN_DIR/message.status")" ;;
 esac
 echo '{}'
+"""
+
+_FAKE_OPENCODE = r"""#!/bin/sh
+case "$1" in
+  serve) echo listening on http://127.0.0.1:4096 ;;
+  import) echo "$2" >> "$DRUKS_RUN_DIR/imported.txt" ;;
+  export) if [ -e "$DRUKS_RUN_DIR/killed" ]; then kill -9 "$PPID"; fi
+    echo "Exporting session: $2" >&2
+    cat "$DRUKS_RUN_DIR/export-$2.answer" 2>/dev/null ||
+      { echo "Session not found: $2" >&2; exit 1; } ;;
+esac
 """
 
 _SESSION = {
@@ -252,6 +262,11 @@ _CHILD_SESSION = {
     "cost": 0.5,
     "tokens": {"input": 100, "output": 20, "reasoning": 3, "cache": {"read": 5, "write": 2}},
 }
+_EXPORT = {"info": _SESSION, "messages": [{"info": {"id": "msg-1", "sessionID": "ses-1"}}]}
+_CHILD_EXPORT = {
+    "info": _CHILD_SESSION,
+    "messages": [{"info": {"id": "msg-2", "sessionID": "ses-2"}}],
+}
 
 
 async def _run_wrapper(
@@ -261,8 +276,11 @@ async def _run_wrapper(
     message_status: int,
     effort: str | None = None,
     providers: list[dict] | None = None,
+    continued_session: Path | None = None,
+    exports: dict[str, dict] | None = None,
+    is_killed_at_export: bool = False,
 ) -> subprocess.CompletedProcess[bytes]:
-    invocation = await _harness(effort).build_invocation(
+    invocation = await _harness(effort, continued_session).build_invocation(
         _MANIFEST,
         prompt="Run it.",
         schema={"type": "object"},
@@ -274,7 +292,7 @@ async def _run_wrapper(
     tools = tmp_path / "tools"
     tools.mkdir()
     (tools / "curl").write_text(_FAKE_CURL)
-    (tools / "opencode").write_text("#!/bin/sh\necho listening on http://127.0.0.1:4096\n")
+    (tools / "opencode").write_text(_FAKE_OPENCODE)
     (tools / "node").write_text("#!/bin/sh\nexit 127\n")
     for tool in tools.iterdir():
         tool.chmod(0o755)
@@ -289,12 +307,20 @@ async def _run_wrapper(
     (run_dir / "children.answer").write_text(json.dumps([_CHILD_SESSION]))
     if providers is not None:
         (run_dir / "provider.answer").write_text(json.dumps({"all": providers}))
+    if is_killed_at_export:
+        (run_dir / "killed").touch()
+    if exports is None:
+        exports = {"ses-1": _EXPORT, "ses-2": _CHILD_EXPORT}
+    for session_id, export in exports.items():
+        (run_dir / f"export-{session_id}.answer").write_text(json.dumps(export))
     env = {
         **invocation.env,
         "DRUKS_RUN_DIR": str(run_dir),
         "DRUKS_AFTER_AGENT": str(hook),
         "PATH": f"{tools}:{os.environ['PATH']}",
     }
+    if continued_session:
+        env["DRUKS_CONTINUED_SESSION"] = str(continued_session)
     # The harness writes its hook first; this run brings its own.
     wrapper = invocation.args[2].split(" || exit $?\n", 1)[1]
 
@@ -348,15 +374,133 @@ async def test_the_wrapper_saves_the_messages_of_the_session_and_of_its_subagent
     assert [json.loads(line)["info"]["sessionID"] for line in lines] == ["ses-1", "ses-2"]
 
 
-async def test_the_wrapper_records_the_spend_of_a_call_that_hits_the_deadline(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    ("message", "returncode"),
+    [
+        (_response(structured={}), 0),
+        (_response(error={"name": "APIError", "data": {"message": "Overloaded"}}), 1),
+    ],
+)
+async def test_the_wrapper_saves_the_session_of_the_call(
+    tmp_path: Path, message: bytes, returncode: int
 ) -> None:
-    run = await _run_wrapper(tmp_path, message=b"", message_status=28)
+    run = await _run_wrapper(tmp_path, message=message, message_status=0)
 
-    assert run.returncode == 124, run.stderr
-    with pytest.raises(HarnessTimeoutError, match="deadline"):
+    assert run.returncode == returncode, run.stderr
+    assert json.loads((tmp_path / "run" / "export.json").read_text()) == _EXPORT
+    assert b"Exporting session" not in run.stderr
+    assert not (tmp_path / "run" / "imported.txt").exists()
+    assert (tmp_path / "run" / "opened").exists()
+
+
+async def test_a_failed_export_leaves_no_session_and_fails_no_call(tmp_path: Path) -> None:
+    run = await _run_wrapper(
+        tmp_path,
+        message=_response(structured={}),
+        message_status=0,
+        exports={"ses-2": _CHILD_EXPORT},
+    )
+
+    assert run.returncode == 0, run.stderr
+    assert not (tmp_path / "run" / "export.json").exists()
+    assert b"Session not found" not in run.stderr
+    assert "Session not found: ses-1" in (tmp_path / "run" / "export.log").read_text()
+    lines = (tmp_path / "run" / "messages.jsonl").read_text().splitlines()
+    assert [json.loads(line)["info"]["sessionID"] for line in lines] == ["ses-2"]
+
+
+async def test_the_wrapper_continues_the_session_of_an_earlier_call(tmp_path: Path) -> None:
+    earlier = {
+        "id": "ses-0",
+        "cost": 0.25,
+        "tokens": {"input": 40, "output": 10, "reasoning": 1, "cache": {"read": 4, "write": 2}},
+    }
+    continued = tmp_path / "continued-export.json"
+    continued.write_text(
+        json.dumps({"info": earlier, "messages": [{"info": {"id": "msg-0", "sessionID": "ses-0"}}]})
+    )
+    export = {
+        "info": _SESSION | {"id": "ses-0"},
+        "messages": [
+            {"info": {"id": "msg-0", "sessionID": "ses-0"}},
+            {"info": {"id": "msg-1", "sessionID": "ses-0"}},
+        ],
+    }
+
+    run = await _run_wrapper(
+        tmp_path,
+        message=_response(structured={"answer": "done", "count": 3}),
+        message_status=0,
+        continued_session=continued,
+        exports={"ses-0": export, "ses-2": _CHILD_EXPORT},
+    )
+
+    assert run.returncode == 0, run.stderr
+    run_dir = tmp_path / "run"
+    assert run_dir.joinpath("imported.txt").read_text().splitlines() == [str(continued)]
+    assert not run_dir.joinpath("opened").exists()
+    posted = run_dir.joinpath("posted.txt").read_text().splitlines()
+    assert posted == ["http://127.0.0.1:4096/session/ses-0/message"] * 2
+    assert json.loads(run_dir.joinpath("export.json").read_text()) == export
+    lines = run_dir.joinpath("messages.jsonl").read_text().splitlines()
+    assert [json.loads(line)["info"]["id"] for line in lines] == ["msg-1", "msg-2"]
+    _harness(continued_session=continued).parse(
+        HarnessRunResult(returncode=0, stdout=run.stdout, stderr=b""),
+        artifact_dir=tmp_path,
+        run_id="run-1",
+    )
+    assert read_cost(tmp_path / "run-1") == (
+        1.0,
+        {
+            "provider": "opencode",
+            "model": _MODEL,
+            "input_tokens": 300,
+            "output_tokens": 70,
+            "reasoning_tokens": 10,
+            "cached_input_tokens": 41,
+            "cache_creation_tokens": 20,
+        },
+    )
+
+
+async def test_a_continued_call_gets_a_copy_of_the_session(tmp_path: Path) -> None:
+    continued = tmp_path / "export.json"
+    invocation = await _harness(continued_session=continued).build_invocation(
+        _MANIFEST,
+        prompt="Run it.",
+        schema={"type": "object"},
+        run_id="run-1",
+        ssh_username="exedev",
+    )
+
+    assert invocation.credentials.home[2:] == (
+        HomeCopy("work/runs/run-1/continued-export.json", continued),
+    )
+    assert invocation.env is not None
+    assert invocation.env["DRUKS_CONTINUED_SESSION"] == (
+        "/home/exedev/work/runs/run-1/continued-export.json"
+    )
+    assert invocation.env["OPENCODE_DB"] == "/home/exedev/work/runs/run-1/opencode.db"
+    assert {"export.json", "export.log"} <= set(invocation.extra_artifact_filenames)
+
+
+@pytest.mark.parametrize(("is_killed", "returncode"), [(False, 124), (True, -9)])
+async def test_the_wrapper_records_the_spend_of_a_call_that_hits_the_deadline(
+    tmp_path: Path, is_killed: bool, returncode: int
+) -> None:
+    run = await _run_wrapper(
+        tmp_path, message=b"", message_status=28, is_killed_at_export=is_killed
+    )
+
+    assert run.returncode == returncode, run.stderr
+    with pytest.raises(HarnessTimeoutError):
         _harness().parse(
-            HarnessRunResult(returncode=124, stdout=run.stdout, stderr=run.stderr),
+            HarnessRunResult(
+                returncode=returncode,
+                stdout=run.stdout,
+                stderr=run.stderr,
+                timed_out=is_killed,
+            ),
             artifact_dir=tmp_path,
             run_id="run-1",
         )

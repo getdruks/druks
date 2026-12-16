@@ -13,7 +13,7 @@ from druks.sandbox.datastructures import (
     HomeCopy,
     McpServer,
 )
-from druks.sandbox.layout import get_runs_root, get_work_root
+from druks.sandbox.layout import get_remote_home, get_runs_root, get_work_root
 from druks.settings import get_settings
 from druks.user_settings.datastructures import list_efforts_down_from
 
@@ -40,6 +40,18 @@ def _get_provider_config(provider: str, identity: dict) -> dict:
     return {}
 
 
+def _get_spend(info: dict) -> dict[str, Any]:
+    tokens = info["tokens"]
+    return {
+        "cost_usd": float(info["cost"]),
+        "input_tokens": tokens["input"],
+        "output_tokens": tokens["output"],
+        "reasoning_tokens": tokens["reasoning"],
+        "cached_input_tokens": tokens["cache"]["read"],
+        "cache_creation_tokens": tokens["cache"]["write"],
+    }
+
+
 class OpenCodeHarness(Harness):
     name = "opencode"
     billing_options = frozenset({"api_key"})
@@ -52,6 +64,7 @@ class OpenCodeHarness(Harness):
     adapter_command = (command, "acp")
     reply_command = (command, "run")
     skills_folder = ".config/opencode/skills"
+    session_filename = "export.json"
     # OpenCode has no error of its own for a limit. A chat turn carries only the message of the
     # provider's error: the adapter drops its HTTP status. OpenCode writes "Quota exceeded" for
     # a used-up quota. A bare "429" is no marker: it also matches a count such as 14290 tokens.
@@ -167,6 +180,9 @@ class OpenCodeHarness(Harness):
         env = {
             **(extra_env or {}),
             "DRUKS_RUN_DIR": run_dir,
+            # A database of its own: on a box that runs every call of a run, an import leaves
+            # the messages of a session that the database holds, such as a failed call's.
+            "OPENCODE_DB": f"{run_dir}/opencode.db",
             # One enabled provider, as in get_acp_session.
             "OPENCODE_CONFIG_CONTENT": json.dumps(
                 {
@@ -190,41 +206,42 @@ class OpenCodeHarness(Harness):
         if "after_agent" in hooks:
             wrapper = f"{self.write_after_agent_hook(run_dir)} || exit $?\n{_WRAPPER}"
             env["DRUKS_AFTER_AGENT"] = self.after_agent_hook_path(run_dir)
+        home = (
+            HomeCopy(
+                ".config/opencode/AGENTS.md",
+                get_settings().harness_config_root / self.name / "AGENTS.md",
+            ),
+            HomeCopy(self.skills_folder, get_settings().skills_dir, members=manifest.skills),
+        )
+        if self.continued_session:
+            in_vm_copy = f"{run_dir}/continued-{self.session_filename}"
+            in_home = in_vm_copy.removeprefix(f"{get_remote_home(ssh_username)}/")
+            home += (HomeCopy(in_home, self.continued_session),)
+            env["DRUKS_CONTINUED_SESSION"] = in_vm_copy
         return AgentInvocation(
             name=self.name,
             args=("sh", "-c", wrapper),
             stdin=prompt.encode("utf-8"),
-            credentials=Credentials(
-                home=(
-                    HomeCopy(
-                        ".config/opencode/AGENTS.md",
-                        get_settings().harness_config_root / self.name / "AGENTS.md",
-                    ),
-                    HomeCopy(
-                        self.skills_folder,
-                        get_settings().skills_dir,
-                        members=manifest.skills,
-                    ),
-                )
-            ),
+            credentials=Credentials(home=home),
             env=env,
-            extra_artifact_filenames=("opencode.log", "messages.jsonl"),
+            extra_artifact_filenames=(
+                "opencode.log",
+                "messages.jsonl",
+                self.session_filename,
+                "export.log",
+            ),
         )
 
     def parse(self, result: HarnessRunResult, *, artifact_dir: Path, run_id: str) -> Any:
         try:
             info = json.loads(result.stdout)["info"]
-            tokens = info["tokens"]
-            metadata = {
-                "provider": self.name,
-                "model": self.model,
-                "input_tokens": tokens["input"],
-                "output_tokens": tokens["output"],
-                "reasoning_tokens": tokens["reasoning"],
-                "cached_input_tokens": tokens["cache"]["read"],
-                "cache_creation_tokens": tokens["cache"]["write"],
-            }
-            cost_usd = float(info["cost"])
+            spend = _get_spend(info)
+            # OpenCode counts the spend of a session since it began.
+            if self.continued_session:
+                continued = _get_spend(json.loads(self.continued_session.read_text())["info"])
+                spend = {name: spend[name] - continued[name] for name in spend}
+            cost_usd = spend.pop("cost_usd")
+            metadata = {"provider": self.name, "model": self.model, **spend}
             output_dir = call_dir(artifact_dir, run_id)
             write_cost(output_dir, cost_usd=cost_usd, metadata=metadata)
             # The kill caused whatever opencode reports after it.
