@@ -115,6 +115,7 @@ async def test_login_launch_opens_on_the_session_site(window_runtime):
 
     command = client.browsers[0].launch_command or ""
     assert "DRUKS_BROWSER_URL=https://acme.example" in command
+    assert "DRUKS_BROWSER_LOGIN=1" in command
     assert "--drive" not in command
 
 
@@ -278,8 +279,8 @@ def _websocket(headers: list[tuple[bytes, bytes]]) -> WebSocket:
             "type": "websocket",
             "asgi": {"version": "3.0"},
             "scheme": "ws",
-            "path": "/api/browser-profiles/s/login-window/ws",
-            "raw_path": b"/api/browser-profiles/s/login-window/ws",
+            "path": "/api/browsers/profiles/s/login-window/ws",
+            "raw_path": b"/api/browsers/profiles/s/login-window/ws",
             "query_string": b"",
             "headers": headers,
             "client": ("testclient", 50000),

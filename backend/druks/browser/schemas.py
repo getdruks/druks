@@ -4,6 +4,7 @@ from pydantic import ConfigDict
 
 from druks.browser.enums import BrowserProfilePayloadFormat, BrowserSessionStatus
 from druks.schemas import Schema
+from druks.ui import FileSummary
 
 
 class BrowserPermissionResponse(Schema):
@@ -37,3 +38,38 @@ class BrowserProfileResponse(Schema):
     created_at: datetime | None = None
     last_refreshed_at: datetime | None = None
     last_used_at: datetime | None = None
+
+
+class BrowserRecordingResponse(Schema):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    site: str
+    profile_id: str | None
+    conversation_id: str | None
+    agent_call_id: str | None
+    run_id: str | None
+    # None for a chat that has no title yet, or after the chat or the run is gone.
+    title: str | None
+    agent: str | None
+    started_at: datetime
+    expires_at: datetime
+    is_open: bool
+    has_screen: bool
+    can_delete: bool
+    picture: FileSummary | None
+    duration: float
+
+
+class BrowserEntryResponse(Schema):
+    model_config = ConfigDict(from_attributes=True)
+
+    at: datetime
+    elapsed: float
+    picture: FileSummary | None
+    step: str | None
+    address: str | None
+
+
+class BrowserRecordingDetail(BrowserRecordingResponse):
+    entries: list[BrowserEntryResponse]

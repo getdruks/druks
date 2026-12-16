@@ -52,7 +52,7 @@ export function LoginWindowPage({ id }: Props) {
         setWindowOpen(true)
         setConnection('connecting')
         const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws'
-        const path = `/api/browser-profiles/${encodeURIComponent(id)}/login-window/ws`
+        const path = `/api/browsers/profiles/${encodeURIComponent(id)}/login-window/ws`
         const socketUrl = `${scheme}://${window.location.host}${path}`
         const client = new RFB(canvas.current, socketUrl)
         client.scaleViewport = true

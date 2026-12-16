@@ -137,6 +137,14 @@ export function compareConversations(left: ConversationSummary, right: Conversat
   return Date.parse(right.lastMessageAt) - Date.parse(left.lastMessageAt) || right.id.localeCompare(left.id)
 }
 
+// The message that the agent answers now. A channel's turn can answer several messages, and
+// its newest delivered message names the turn.
+export function getUnansweredMessage(messages: Message[]): Message | undefined {
+  const userMessages = messages.filter((message) => message.role === 'user')
+  return userMessages.findLast((message) => message.state === 'delivered')
+    ?? userMessages.find((message) => message.state === 'pending')
+}
+
 export function replyRows(rows: ReplyRow[], update: SessionUpdate): ReplyRow[] {
   switch (update.sessionUpdate) {
     case 'agent_message_chunk': {

@@ -692,6 +692,8 @@ When the turn ends, Druks sends the blocks after the agent's text:
 
 In Slack, Druks uploads the image of a Druks file when the account of the conversation
 can use the app of the file. Each person who sees the message then sees that image.
+A picture of a browser recording goes as a link, because only some people can see the
+recording.
 
 A turn can show blocks and ask a question. In Slack, you then get one message: the
 text, the blocks, the question, and its buttons or inputs. When Druks cuts the rest to
@@ -1054,9 +1056,9 @@ Druks.
 The permission is for one chat and one profile. Another chat asks again, also
 when it has the same agent. The permission ends 30 days after the person gives
 it. Then the agent asks again. A person who allowed an agent on a shared profile
-and then makes a profile of their own allows the agent again. In **Settings →
-Connections → Browser**, each profile lists the chats that you allowed and the
-day that each permission ends. **Remove** takes one back.
+and then makes a profile of their own allows the agent again. In **Browsers**,
+each profile lists the chats that you allowed and the day that each permission
+ends. **Remove** takes one back.
 
 A chat has one browser for each site. The first page of a site starts its
 browser. The browser stays open between messages, so the agent finds the page
@@ -1079,7 +1081,7 @@ When the agent finds that the site signed the profile out, it calls
 `browser_sign_in`, and the browser closes. On the person's own profile, the
 profile becomes Stale. The reply then shows the card with **Sign in**. A shared
 profile does not change. The admins get a notification, at most one a day for
-each profile, and an admin checks the profile with **Reconnect**. The agent
+each profile, and an admin selects **Log in again** in the profile. The agent
 tells the person so. The person can also make a profile of their own with
 **New profile**.
 
@@ -1089,6 +1091,29 @@ reminder, and Try it get no browser.
 
 [A browser profile does not work](troubleshooting.md#a-browser-profile-does-not-work)
 explains the answers that ask the person to act.
+
+### Browser recordings
+
+Open **Browsers** and select **Recordings**. Choose **Watch** in a chat or a run
+to see an open browser. You can stop the agent. You cannot control the browser.
+For a browser without a screen, Druks shows the latest picture.
+
+Druks makes one recording for each browser that an agent uses. Each successful
+browser tool call adds a step. Druks saves pictures when the page changes and
+when the agent opens a page, acts on it, or runs a script. Druks records
+nothing after the last step. It does not record sign-in windows or browsers
+that app code drives directly.
+
+The steps omit typed text, scripts, and the query and fragment of an address.
+Pictures can show sensitive information on the page.
+
+Only people who can see the chat or run can see its recordings and pictures.
+For a private profile, only its owner can see them, even if an admin can see
+the run. A deleted chat hides its recordings. If Druks removes the run, only
+the owner of a private profile can still see its recordings.
+
+Druks deletes a recording 7 days after its last step. After the browser closes,
+the chat owner, the profile owner, or an admin with access can delete it sooner.
 
 ## WhatsApp
 

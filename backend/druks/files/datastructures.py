@@ -47,7 +47,7 @@ class File:
         content_type: str,
         content: bytes,
         app: str,
-        uploaded_by: str,
+        uploaded_by: str | None,
     ) -> "File":
         if len(content) > MAX_FILE_BYTES:
             raise FileTooLargeError(

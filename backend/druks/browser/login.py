@@ -15,6 +15,7 @@ from druks.browser.constants import (
 from druks.browser.enums import BrowserProfilePayloadFormat
 from druks.browser.models import BrowserProfile
 from druks.browser.sessions import export_state, open_browser
+from druks.exceptions import DruksError
 from druks.redis import get_client
 from druks.sandbox.client import sandbox_client
 from druks.settings import get_settings
@@ -38,7 +39,11 @@ class LoginWindow:
         # Every proxy scope covers the login window, so it always gets the proxy and TZ.
         host_id = await open_browser(
             profile,
-            env={"TZ": settings.browser.timezone, "DRUKS_BROWSER_URL": f"https://{profile.site}"},
+            env={
+                "TZ": settings.browser.timezone,
+                "DRUKS_BROWSER_URL": f"https://{profile.site}",
+                "DRUKS_BROWSER_LOGIN": "1",
+            },
             proxy=settings.browser.proxy.get_secret_value(),
         )
         await get_client().set(
@@ -60,27 +65,6 @@ class LoginWindow:
         """Close the profile's open window, if it has one."""
         if record := await get_client().get(_key(profile_id)):
             await cls(profile_id, json.loads(record)["host_id"])._close()
-
-    async def stream(self, websocket: WebSocket) -> None:
-        """Put the operator's canvas in front of the container's screen until
-        either hangs up. The VNC port listens on loopback behind an
-        authenticated SSH channel, so the two ends speak RFB to each other and
-        nothing here reads a byte of it."""
-        async with sandbox_client.attach(host_id=self.host_id) as browser:
-            screen_reader, screen_writer = await browser.open_tcp_connection("127.0.0.1", VNC_PORT)
-            await websocket.accept()
-            directions = (
-                asyncio.create_task(_carry_clicks(websocket, screen_writer)),
-                asyncio.create_task(_carry_screen(websocket, screen_reader)),
-            )
-            try:
-                await asyncio.wait(directions, return_when=asyncio.FIRST_COMPLETED)
-            finally:
-                # Whichever end hung up, the other has nobody left to talk to.
-                for direction in directions:
-                    direction.cancel()
-                await asyncio.gather(*directions, return_exceptions=True)
-                screen_writer.close()
 
     async def save(self, profile: BrowserProfile) -> None:
         """Store what the person logged into as the profile's payload, then tear
@@ -132,3 +116,27 @@ async def _carry_clicks(websocket: WebSocket, screen_writer: asyncssh.SSHWriter[
 async def _carry_screen(websocket: WebSocket, screen_reader: asyncssh.SSHReader[bytes]) -> None:
     while pixels := await screen_reader.read(SCREEN_CHUNK_BYTES):
         await websocket.send_bytes(pixels)
+
+
+async def stream_screen(websocket: WebSocket, host_id: str) -> None:
+    """Put the person's canvas in front of the box's screen until either hangs up. The
+    VNC port listens on loopback behind an authenticated SSH channel, so the two ends
+    speak RFB to each other and nothing here reads a byte of it."""
+    try:
+        async with sandbox_client.attach(host_id=host_id) as browser:
+            screen_reader, screen_writer = await browser.open_tcp_connection("127.0.0.1", VNC_PORT)
+            await websocket.accept()
+            directions = (
+                asyncio.create_task(_carry_clicks(websocket, screen_writer)),
+                asyncio.create_task(_carry_screen(websocket, screen_reader)),
+            )
+            try:
+                await asyncio.wait(directions, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                # Whichever end hung up, the other has nobody left to talk to.
+                for direction in directions:
+                    direction.cancel()
+                await asyncio.gather(*directions, return_exceptions=True)
+                screen_writer.close()
+    except (OSError, asyncssh.Error, DruksError):
+        await websocket.close(code=1011)

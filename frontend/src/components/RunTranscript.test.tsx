@@ -29,6 +29,21 @@ afterEach(() => {
 })
 
 describe('RunTranscript', () => {
+  it('shows the picture from the OpenCode session beside the final result', async () => {
+    const screenshot = '/api/files/019b2011-c378-7211-afcc-9401b3ca3220'
+    const tool = {
+      type: 'tool', tool: 'browser_browser_evaluate',
+      state: { status: 'completed', output: JSON.stringify({ screenshot }) },
+    }
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(chunkResponse('{"info":{"cost":1}}\n', 20, true))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ info: {}, parts: [tool] })))
+    vi.stubGlobal('fetch', fetchMock)
+    render(<RunTranscript basePath="/api/transcripts/call" isLive={false} />)
+    expect((await screen.findByAltText('Ran a script')).getAttribute('src')).toBe(screenshot)
+    expect(fetchMock.mock.calls[1]![0]).toBe('/api/transcripts/call/files/messages.jsonl')
+  })
+
   it('renders each terminal transcript chunk as it arrives', async () => {
     const secondResponse = deferred<Response>()
     const fetchMock = vi

@@ -19,6 +19,7 @@ import { queryGate } from '../../components/QueryGate'
 import { CancelRun, RetryRun } from '../../components/RunControls'
 import { AppPagesProvider } from '../../druksui/AppPage'
 import { GateControls } from '../../druksui/GateControls'
+import { WatchBrowser } from '../../components/WatchBrowser'
 import { RunTranscript } from '../../components/RunTranscript'
 import { FilePane } from './AgentCallPage'
 import { computeElapsed, dur, formatTokenCount, httpUrl, relTime, secondsSince } from '../../lib/format'
@@ -708,6 +709,7 @@ function RunHeader({
         </span>
       </span>
       <span className="ins-sh-actions">
+        {call?.status === 'running' && <WatchBrowser agentCallId={call.id} />}
         {isActiveRun(run) && <CancelRun runId={run.id} />}
         {run.state === 'failed' && data.timeline.at(-1)?.id === run.id && (
           <RetryRun runId={run.id} />

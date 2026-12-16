@@ -47,15 +47,15 @@ describe('LoginWindowPage', () => {
   it('opens the one-use bridge and saves the browser profile', async () => {
     const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(
       async (url) => {
-        if (url === '/api/browser-profiles') {
+        if (url === '/api/browsers/profiles') {
           return new Response(JSON.stringify([{ id: 'profile-1', site: 'acme.example' }]), {
             status: 200,
           })
         }
-        if (url === '/api/browser-profiles/profile-1/login-window') {
+        if (url === '/api/browsers/profiles/profile-1/login-window') {
           return new Response(null, { status: 204 })
         }
-        if (url === '/api/browser-profiles/profile-1/login-window/save') {
+        if (url === '/api/browsers/profiles/profile-1/login-window/save') {
           return new Response(null, { status: 204 })
         }
         return new Response('{}', { status: 404 })
@@ -70,7 +70,7 @@ describe('LoginWindowPage', () => {
     await waitFor(() => expect(rfbState.instances).toHaveLength(1))
     expect(fetchMock.mock.calls.filter(([url]) => url.endsWith('/login-window'))).toHaveLength(1)
     expect(rfbState.instances[0]?.url).toBe(
-      'ws://localhost:3000/api/browser-profiles/profile-1/login-window/ws',
+      'ws://localhost:3000/api/browsers/profiles/profile-1/login-window/ws',
     )
     rfbState.instances[0]?.dispatchEvent(new Event('connect'))
     expect(
@@ -83,7 +83,7 @@ describe('LoginWindowPage', () => {
     expect(
       fetchMock.mock.calls.some(
         ([url, init]) =>
-          url === '/api/browser-profiles/profile-1/login-window/save' && init?.method === 'POST',
+          url === '/api/browsers/profiles/profile-1/login-window/save' && init?.method === 'POST',
       ),
     ).toBe(true)
   })
@@ -92,7 +92,7 @@ describe('LoginWindowPage', () => {
     window.history.pushState({}, '', '/browser-profiles/profile-1/login?message=reply-1')
     const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(
       async (url) => {
-        if (url === '/api/browser-profiles') {
+        if (url === '/api/browsers/profiles') {
           return new Response(JSON.stringify([{ id: 'profile-1', site: 'acme.example' }]), {
             status: 200,
           })

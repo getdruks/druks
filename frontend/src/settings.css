@@ -33,7 +33,7 @@
   .settings-pane :is(.set-thead, .set-trow) { display: grid; min-width: 760px; grid-template-columns: minmax(150px, 1.4fr) 100px minmax(140px, 1.2fr) 104px 86px 86px; gap: 8px; padding: 8px 12px; }
   .settings-pane .instructions-app { min-width: 760px; }
 }
-.settings-pane :is(.hr-conn-error, .hr-conn-step, .browser-profile-times dt, .browser-profile-times dd, .browser-profile-chats-label, .browser-profile-chats li) { font-size: 13px; }
+.settings-pane :is(.hr-conn-error, .hr-conn-step) { font-size: 13px; }
 .settings-pane .mcp-custom-summary { font-family: var(--font-sans); font-size: 15px; }
 .settings-tabs { margin-bottom: 28px; }
 .settings-error { color: var(--druks-color-status-danger); padding: 12px 0; }
@@ -54,11 +54,11 @@
   .settings-search-results a { flex-wrap: wrap; gap: 6px; }
 }
 
-.settings-context .set-switch { width: 48px; height: 44px; min-height: 44px; border: 0; background: transparent; transition: none; }
-.settings-context .set-switch::before { content: ''; position: absolute; inset: 10px 0; border: 1px solid var(--druks-color-border-control); border-radius: 14px; background: var(--druks-color-surface-raised); }
-.settings-context .set-switch::after { width: 18px; height: 18px; top: 13px; left: 3px; transition: transform 140ms; }
-.settings-context .set-switch.on::before { border-color: var(--druks-color-accent); background: color-mix(in oklch, var(--druks-color-accent) 30%, var(--druks-color-surface)); }
-.settings-context .set-switch.on::after { transform: translateX(24px); }
+:is(.settings-context, .br-switch) .set-switch { width: 48px; height: 44px; min-height: 44px; border: 0; background: transparent; transition: none; }
+:is(.settings-context, .br-switch) .set-switch::before { content: ''; position: absolute; inset: 10px 0; border: 1px solid var(--druks-color-border-control); border-radius: 14px; background: var(--druks-color-surface-raised); }
+:is(.settings-context, .br-switch) .set-switch::after { width: 18px; height: 18px; top: 13px; left: 3px; transition: transform 140ms; }
+:is(.settings-context, .br-switch) .set-switch.on::before { border-color: var(--druks-color-accent); background: color-mix(in oklch, var(--druks-color-accent) 30%, var(--druks-color-surface)); }
+:is(.settings-context, .br-switch) .set-switch.on::after { transform: translateX(24px); }
 
 .settings-pane .set-thead { height: auto; min-height: 40px; }
 .settings-pane :is(.mcp-label, .set-app-toggle .mt-name) { font-family: var(--font-sans); font-size: 15px; }
@@ -72,8 +72,8 @@
 }
 
 .settings-pane .mcp-pane-sub { font-size: 15px; }
-.settings-pane :is(.mcp-help, .provider-state, .provider-save-note, .provider-directory-note, .provider-source, .provider-source p, .provider-account, .provider-key-details, .hr-quota, .hr-quota-reset, .svc-meta, .mcp-url, .mcp-tok, .browser-profile-site, .browser-profile-times, .browser-profile-switch) { font-size: 13px; }
-.settings-pane :is(.mcp-h, .mcp-name, .mcp-conn, .provider-result-select strong, .provider-add-head label, .browser-profile-name) { font-family: var(--font-sans); font-size: 15px; letter-spacing: 0; text-transform: none; }
+.settings-pane :is(.mcp-help, .provider-state, .provider-save-note, .provider-directory-note, .provider-source, .provider-source p, .provider-account, .provider-key-details, .hr-quota, .hr-quota-reset, .svc-meta, .mcp-url, .mcp-tok) { font-size: 13px; }
+.settings-pane :is(.mcp-h, .mcp-name, .mcp-conn, .provider-result-select strong, .provider-add-head label) { font-family: var(--font-sans); font-size: 15px; letter-spacing: 0; text-transform: none; }
 .settings-pane .provider-add-panel { width: 100%; padding: 20px; gap: 16px; }
 .settings-pane .provider-results { max-height: min(480px, 50dvh); }
 .settings-pane .hr-conn-input { font-size: 15px; }

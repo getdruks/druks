@@ -12,9 +12,12 @@ import type { Account, Field } from '../api/types'
 import { appLabel } from '../apps/registry'
 import { chatApi } from '../chat/api'
 import {
-  compareConversations, conversationReducer, conversationTitle, formAnswer, formErrors, initialConversation, onboardingSteps, questionAnswer, savedReplyRows, threadRows,
+  compareConversations, conversationReducer, conversationTitle, formAnswer, formErrors, getUnansweredMessage, initialConversation, onboardingSteps, questionAnswer, savedReplyRows, threadRows,
   type ActiveRun, type Choice, type Conversation, type ConversationAction, type ConversationSummary, type Message, type Question, type ReplyBlock, type ReplyRow,
 } from '../chat/state'
+import { BrowserPicture } from '../components/BrowserPicture'
+import { WatchBrowser } from '../components/WatchBrowser'
+import { browserScreenshot, browserTool } from '../lib/browser'
 import { Button, Select } from '../components/Control'
 import { Markdown } from '../components/Markdown'
 import { Page } from '../components/Page'
@@ -405,9 +408,9 @@ export function ConversationThread({ id, summary, onPin, pinPending = false, dra
   const replies = new Map(messages.filter((message) => message.role === 'assistant').map((message) => [message.replyTo, message]))
   const userMessages = messages.filter((message) => message.role === 'user')
   const lastReply = messages.findLast((message) => message.role === 'assistant')
-  // A channel's turn can answer several messages. Its newest delivered message names the turn.
-  const unansweredMessage = userMessages.findLast((message) => message.state === 'delivered')
-    ?? userMessages.find((message) => message.state === 'pending')
+  const unansweredMessage = getUnansweredMessage(messages)
+  const watchTurn = unansweredMessage?.id ?? lastReply?.replyTo ?? lastReply?.id ?? userMessages.at(-1)?.id
+  const browser = id && !preview && <WatchBrowser conversationId={id} />
   const steps = identity.data ? onboardingSteps(identity.data.account) : []
   // Set up Druks has no agent to answer until a model connects.
   const isWaitingForModel = conversation?.kind === 'onboarding' && identity.data?.onboardingStepsDone === 0
@@ -476,6 +479,7 @@ export function ConversationThread({ id, summary, onPin, pinPending = false, dra
                   <div className="druks-chat-message__content">
                     <Reply rows={savedReplyRows(message)} />
                     {message.shownPage && <ShownPage address={message.shownPage} />}
+                    {message.id === watchTurn && browser}
                   </div>
                 </div>
               </div>
@@ -524,6 +528,7 @@ export function ConversationThread({ id, summary, onPin, pinPending = false, dra
                       <button className="druks-button druks-button--compact" onClick={() => void send(message.body, message)} disabled={sending || Boolean(preview?.disabledReason) || Boolean(preview && unansweredMessage)}>Send again</button>
                     </div>
                   </div>}
+                  {message.id === watchTurn && browser}
                 </div>
               </div>
             </div>}
@@ -754,17 +759,21 @@ function ToolRow({ call }: { call: ToolCall }) {
   const status = call.status ?? 'pending'
   const labels = { pending: 'Pending', in_progress: 'Running', completed: 'Complete', failed: 'Failed' }
   const output = 'rawOutput' in call ? call.rawOutput : call.content
-  return <details className="druks-disclosure druks-panel chat-tool">
-    <summary>
-      <ChevronRight size={16} className="druks-disclosure__indicator chat-tool-chevron" aria-hidden="true" />
-      <span className="chat-tool-label">{call.title}</span>
-      <span className={`druks-badge druks-badge--tinted${status === 'completed' ? ' druks-badge--success' : status === 'failed' ? ' druks-badge--danger' : ''} chat-tool-status is-${status}`}>{status === 'completed' && <Check size={15} aria-hidden="true" />}{labels[status]}</span>
-    </summary>
-    <div className="druks-disclosure__content chat-tool-details">
-      <h3>Input</h3>
-      {call.rawInput === undefined ? <p>No input.</p> : <pre>{JSON.stringify(call.rawInput, null, 2)}</pre>}
-      <h3>Output</h3>
-      {output === undefined ? <p>{status === 'completed' || status === 'failed' ? 'No output.' : 'Waiting for output.'}</p> : <pre>{JSON.stringify(output, null, 2)}</pre>}
-    </div>
-  </details>
+  const picture = status === 'completed' && browserScreenshot(browserTool(call), output ?? call.content)
+  return <>
+    <details className="druks-disclosure druks-panel chat-tool">
+      <summary>
+        <ChevronRight size={16} className="druks-disclosure__indicator chat-tool-chevron" aria-hidden="true" />
+        <span className="chat-tool-label">{call.title}</span>
+        <span className={`druks-badge druks-badge--tinted${status === 'completed' ? ' druks-badge--success' : status === 'failed' ? ' druks-badge--danger' : ''} chat-tool-status is-${status}`}>{status === 'completed' && <Check size={15} aria-hidden="true" />}{labels[status]}</span>
+      </summary>
+      <div className="druks-disclosure__content chat-tool-details">
+        <h3>Input</h3>
+        {call.rawInput === undefined ? <p>No input.</p> : <pre>{JSON.stringify(call.rawInput, null, 2)}</pre>}
+        <h3>Output</h3>
+        {output === undefined ? <p>{status === 'completed' || status === 'failed' ? 'No output.' : 'Waiting for output.'}</p> : <pre>{JSON.stringify(output, null, 2)}</pre>}
+      </div>
+    </details>
+    {picture && <BrowserPicture {...picture} linked />}
+  </>
 }

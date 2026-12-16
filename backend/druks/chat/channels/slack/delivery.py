@@ -9,12 +9,15 @@ from typing import Literal
 
 import aiohttp
 from slack_sdk.errors import SlackApiError, SlackRequestError
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks import ui
 from druks.accounts.models import Account
+from druks.browser.models import BrowserEntry
 from druks.chat.channels.slack import constants as slack
 from druks.chat.exceptions import FormError
+from druks.files import File
 from druks.files.constants import FILE_URL_PREFIX
 from druks.files.models import FileRecord
 from druks.files.storage import get_file_storage
@@ -1092,6 +1095,11 @@ async def deliver(
                     and record.size <= slack.IMAGE_BYTES_LIMIT
                     and (app := app_registry.get(record.app))
                     and await account.can_use_app(app)
+                    # Everyone in the channel sees an upload. A recording's picture stays a
+                    # link, so Druks checks each person who opens it.
+                    and not await session.scalar(
+                        select(BrowserEntry.id).where(BrowserEntry.picture == File(id=record.id))
+                    )
                 ):
                     files[image.url] = record
         # This layout uses the address of each file in place of a Slack file id. An image

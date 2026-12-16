@@ -36,7 +36,7 @@ them, copy the same files from a newer release.
 
 - The work sidebar and searchable installed app roster
 - Settings
-- Dashboard, Chat, Activity, Schedules, Agents, and Workflows
+- Dashboard, Chat, Activity, Schedules, Agents, Browsers, and Workflows
 - Shared routing and fallback behavior.
 
 `src/components/Page.tsx` owns page width, outer spacing, and scrolling. Use
@@ -61,7 +61,7 @@ registration and does not hardcode the app name.
 
 The work sidebar keeps the same destinations across app pages. The Dashboard
 opens at `/`. Dashboard and Chat form the first group. Activity and Schedules
-come next, then Agents and Workflows, then Apps. Usage is a personal Settings
+come next, then Agents, Browsers, and Workflows, then Apps. Usage is a personal Settings
 section at `/settings/usage`. The route `/usage` redirects there.
 App-declared navigation appears below the page
 header. Settings opens from the bottom of the sidebar. Below 650 px, a
@@ -103,9 +103,12 @@ a failed request keeps the operator on that page with its draft. Resource
 actions, such as connecting a provider or minting an API token, apply at once.
 Back to Druks restores the previous work URL and keeps the work page mounted.
 
-Connections groups Services, Accounts, Browser, and Revoked. Its `tab` query
-parameter selects the active tab. The Browser profiles page manages saved browser state
-and login windows at `/settings/connections?tab=browser`.
+Connections groups Services, Accounts, and Revoked. Its `tab` query parameter
+selects the active tab.
+
+Browsers lists profiles at `/browsers` and recordings at `/browsers/recordings`.
+Each recording has one address for its live screen and its player. See
+[Browser](../docs/chat.md#browser) for permissions and retention.
 
 App settings use `/apps/<name>/settings` in the work context. A gear beside the
 app name in the header opens this route. Settings search also links to app settings.

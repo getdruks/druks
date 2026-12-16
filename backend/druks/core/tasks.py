@@ -1,6 +1,7 @@
 import logging
 from zoneinfo import ZoneInfo
 
+from druks.browser.models import BrowserRecording
 from druks.db import db_session
 from druks.durable.constants import STALE_PARKED_FAILURE
 from druks.durable.models import Run
@@ -31,6 +32,11 @@ logger = logging.getLogger(__name__)
 @task(every="0 * * * *")
 async def reap_deleted_files() -> None:
     await reap_deleted_file_bytes(db_session())
+
+
+@task(every="0 * * * *")
+async def reap_browser_recordings() -> None:
+    await BrowserRecording.reap(db_session())
 
 
 @task(every="*/15 * * * *")

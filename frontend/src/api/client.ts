@@ -6,6 +6,8 @@ import type {
   ArtifactContent,
   Automation,
   BrowserProfile,
+  BrowserRecording,
+  BrowserRecordingDetail,
   NewBrowserProfile,
   Call,
   CallLine,
@@ -505,27 +507,35 @@ export const api = {
     getJSON<CallLine[]>(
       `/api/chat/services/twilio/numbers/${encodeURIComponent(numberId)}/calls/${encodeURIComponent(callId)}`,
     ),
-  browserProfiles: () => getJSON<BrowserProfile[]>('/api/browser-profiles'),
+  browserRecordings: (filters: { site?: string; conversationId?: string; agentCallId?: string }) => {
+    const query = new URLSearchParams(filters).toString()
+    return getJSON<BrowserRecording[]>(`/api/browsers/recordings${query ? `?${query}` : ''}`)
+  },
+  browserRecording: (id: string) =>
+    getJSON<BrowserRecordingDetail>(`/api/browsers/recordings/${encodeURIComponent(id)}`),
+  deleteBrowserRecording: (id: string) =>
+    deleteRequest(`/api/browsers/recordings/${encodeURIComponent(id)}`),
+  browserProfiles: () => getJSON<BrowserProfile[]>('/api/browsers/profiles'),
   removeBrowserPermission: (id: string, permissionId: string) =>
     deleteRequest(
-      `/api/browser-profiles/${encodeURIComponent(id)}/permissions/${encodeURIComponent(permissionId)}`,
+      `/api/browsers/profiles/${encodeURIComponent(id)}/permissions/${encodeURIComponent(permissionId)}`,
     ),
   createBrowserProfile: (profile: NewBrowserProfile) =>
-    postJSON<BrowserProfile>('/api/browser-profiles', profile),
+    postJSON<BrowserProfile>('/api/browsers/profiles', profile),
   updateBrowserProfile: (id: string, isReadOnly: boolean) =>
-    patchJSON<BrowserProfile>(`/api/browser-profiles/${encodeURIComponent(id)}`, { isReadOnly }),
+    patchJSON<BrowserProfile>(`/api/browsers/profiles/${encodeURIComponent(id)}`, { isReadOnly }),
   deleteBrowserProfile: (id: string) =>
-    deleteRequest(`/api/browser-profiles/${encodeURIComponent(id)}`),
+    deleteRequest(`/api/browsers/profiles/${encodeURIComponent(id)}`),
   openBrowserProfileLoginWindow: (id: string) =>
-    postNoContent(`/api/browser-profiles/${encodeURIComponent(id)}/login-window`, undefined),
+    postNoContent(`/api/browsers/profiles/${encodeURIComponent(id)}/login-window`, undefined),
   // messageId names the reply whose browser card opened the window: its agent goes on.
   saveBrowserProfileLoginWindow: (id: string, messageId: string | null) =>
     postNoContent(
-      `/api/browser-profiles/${encodeURIComponent(id)}/login-window/save`,
+      `/api/browsers/profiles/${encodeURIComponent(id)}/login-window/save`,
       messageId ? { messageId } : undefined,
     ),
   cancelBrowserProfileLoginWindow: (id: string) =>
-    postNoContent(`/api/browser-profiles/${encodeURIComponent(id)}/login-window/cancel`, undefined),
+    postNoContent(`/api/browsers/profiles/${encodeURIComponent(id)}/login-window/cancel`, undefined),
   getAppSettings: () => getJSON<AppsSettingsResponse>('/api/settings/apps'),
   getAppSettingChoices: (name: string) =>
     getJSON<AppSettingChoices>(`/api/settings/apps/choices?app=${encodeURIComponent(name)}`),

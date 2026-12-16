@@ -97,14 +97,14 @@ def main() -> int:
 
     sync_playwright = load_playwright()
     site = args.site.lower()
-    profiles = request_json(args.druks_url, "/api/browser-profiles", headers=headers)
+    profiles = request_json(args.druks_url, "/api/browsers/profiles", headers=headers)
     own = [row["id"] for row in profiles if row["isOwn"] and row["site"] == site]
     if own:
         profile_id = own[0]
     else:
         created = request_json(
             args.druks_url,
-            "/api/browser-profiles",
+            "/api/browsers/profiles",
             headers=headers,
             method="POST",
             data=json.dumps({"site": site}).encode(),
@@ -124,7 +124,7 @@ def main() -> int:
 
         request_json(
             args.druks_url,
-            f"/api/browser-profiles/{urllib.parse.quote(profile_id)}/state"
+            f"/api/browsers/profiles/{urllib.parse.quote(profile_id)}/state"
             "?payloadFormat=storage_state",
             headers=headers,
             method="PUT",

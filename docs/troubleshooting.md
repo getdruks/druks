@@ -471,8 +471,8 @@ run gets.
 ### "No browser profile for the site is ready"
 
 The account of the run has no profile for the site, and the installation has no
-shared one. Sign in at **Settings → Connections → Browser**, or ask an admin to
-make a shared profile.
+shared one. Make a profile in **Browsers**, or ask an admin to make a shared
+one.
 
 ### "Nobody has signed in to the browser profile for the site yet"
 
@@ -482,8 +482,8 @@ on the profile. An admin does so for a shared profile.
 ### "The browser profile for the site is stale" while a shared profile is Ready
 
 The account of the run has its own profile for the site. An own profile wins in
-every state, so the run does not use the shared one. Click **Reconnect** on your
-profile, or delete it to use the shared profile.
+every state, so the run does not use the shared one. Click **Log in** under
+**Needs attention**, or delete your profile to use the shared profile.
 
 ### An agent in a chat says it is not allowed
 
@@ -528,7 +528,7 @@ schedule gets no browser". An agent outside Chat gets no browser.
 
 A browser in a chat does not save its state back to the profile. On a site that
 renews its login at each visit, use in a chat does not keep the login fresh.
-Sign in again with **Reconnect**.
+Open the profile in **Browsers** and click **Log in again**.
 
 ### "nft could not load the ruleset"
 

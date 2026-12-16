@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 
+import { browserScreenshot } from '../lib/browser'
+import { BrowserPicture } from './BrowserPicture'
+
 /**
  * Render the harness transcript (Claude or Codex) as readable rows.
  *
@@ -95,7 +98,7 @@ type Row =
   | { kind: 'text'; text: string }
   | { kind: 'thinking'; text: string }
   | { kind: 'tool_use'; name: string; arg: string }
-  | { kind: 'tool_result'; text: string; isError: boolean }
+  | { kind: 'tool_result'; text: string; isError: boolean; picture?: ReturnType<typeof browserScreenshot> }
   | { kind: 'result'; durationMs: number | null; costUsd: number | null; tokens: number }
   | { kind: 'unknown'; label: string; detail: string }
   | { kind: 'raw'; line: string }
@@ -105,6 +108,7 @@ type Row =
 // the suffix by `receivedLength` sound.
 interface IncrementalParseState {
   rows: Row[]
+  tools: Map<string, string>
   thinkingTokens: number | null
   receivedLength: number
   partialLine: string
@@ -113,6 +117,7 @@ interface IncrementalParseState {
 
 const emptyParseState: IncrementalParseState = {
   rows: [],
+  tools: new Map(),
   thinkingTokens: null,
   receivedLength: 0,
   partialLine: '',
@@ -135,9 +140,11 @@ function appendStreamText(
     terminated.push(partialLine)
     partialLine = ''
   }
-  const { rows: newRows, thinkingTokens } = rowsForLines(terminated, previous.thinkingTokens)
+  const tools = new Map(previous.tools)
+  const { rows: newRows, thinkingTokens } = rowsForLines(terminated, previous.thinkingTokens, tools)
 
   return {
+    tools,
     rows: newRows.length === 0 ? previous.rows : [...previous.rows, ...newRows],
     thinkingTokens,
     receivedLength: text.length,
@@ -155,6 +162,7 @@ export function parseStream(text: string, complete: boolean): Row[] {
 function rowsForLines(
   lines: string[],
   thinkingTokens: number | null,
+  tools: Map<string, string>,
 ): Pick<IncrementalParseState, 'rows' | 'thinkingTokens'> {
   const rows: Row[] = []
   for (const line of lines) {
@@ -169,7 +177,7 @@ function rowsForLines(
       if (typeof event.estimated_tokens === 'number') thinkingTokens = event.estimated_tokens
       continue
     }
-    const eventRows = rowsForEvent(event, line)
+    const eventRows = rowsForEvent(event, line, tools)
     if (eventRows.length) thinkingTokens = null
     rows.push(...eventRows)
   }
@@ -187,8 +195,25 @@ function tryParse(line: string): Record<string, unknown> | null {
   }
 }
 
-function rowsForEvent(event: Record<string, unknown>, raw: string): Row[] {
+function rowsForEvent(event: Record<string, unknown>, raw: string, tools: Map<string, string>): Row[] {
   const eventType = event.type
+  if (event.info && Array.isArray(event.parts)) {
+    const rows: Row[] = []
+    for (const part of event.parts) {
+      if (part?.type === 'tool' && part.state?.status === 'completed') {
+        const picture = browserScreenshot(part.tool, part.state.output)
+        if (picture) rows.push({ kind: 'tool_result', text: picture.alt, isError: false, picture })
+      }
+    }
+    return rows
+  }
+  if (eventType === 'message_end') {
+    const message = event.message as Record<string, unknown> | undefined
+    if (message?.role === 'toolResult' && !message.isError) {
+      const picture = browserScreenshot(stringOr(message.toolName, ''), message.content)
+      if (picture) return [{ kind: 'tool_result', text: picture.alt, isError: false, picture }]
+    }
+  }
   if (eventType === 'system') {
     if (event.subtype === 'init') {
       return [
@@ -207,11 +232,19 @@ function rowsForEvent(event: Record<string, unknown>, raw: string): Row[] {
   }
   if (eventType === 'assistant') {
     const blocks = extractContent(event.message)
+    for (const block of blocks) {
+      if (block.type === 'tool_use' && typeof block.id === 'string') tools.set(block.id, stringOr(block.name, ''))
+    }
     return blocks.flatMap(blockRows)
   }
   if (eventType === 'user') {
     const blocks = extractContent(event.message)
-    return blocks.map(userBlockRow)
+    return blocks.map(block => {
+      const id = stringOr(block.tool_use_id, '')
+      const tool = tools.get(id)
+      tools.delete(id)
+      return userBlockRow(block, tool)
+    })
   }
   if (eventType === 'result') {
     return [
@@ -291,7 +324,7 @@ function rowsForEvent(event: Record<string, unknown>, raw: string): Row[] {
     return sessionEventMsgRows(event.payload)
   }
   if (eventType === 'response_item') {
-    return sessionResponseItemRows(event.payload)
+    return sessionResponseItemRows(event.payload, tools)
   }
   return [
     {
@@ -325,10 +358,20 @@ function sessionEventMsgRows(payload: unknown): Row[] {
   return []
 }
 
-function sessionResponseItemRows(payload: unknown): Row[] {
+function sessionResponseItemRows(payload: unknown, tools: Map<string, string>): Row[] {
   if (typeof payload !== 'object' || payload === null) return []
   const obj = payload as Record<string, unknown>
   const innerType = obj.type
+  if (innerType === 'function_call' && typeof obj.call_id === 'string') {
+    tools.set(obj.call_id, stringOr(obj.name, ''))
+  }
+  if (innerType === 'function_call_output') {
+    const id = stringOr(obj.call_id, '')
+    const name = tools.get(id) ?? ''
+    tools.delete(id)
+    const picture = browserScreenshot(name, obj.output)
+    if (picture) return [{ kind: 'tool_result', text: name, isError: false, picture }]
+  }
   if (innerType === 'message') {
     const role = stringOr(obj.role, '')
     // Only the assistant role is "what the agent did" - we want the
@@ -411,6 +454,7 @@ function codexItemRows(item: unknown): Row[] {
       },
       {
         kind: 'tool_result',
+        picture: isError ? undefined : browserScreenshot(name, obj.result),
         text: errorText || mcpResultText(obj.result) || '(no output)',
         isError,
       },
@@ -486,13 +530,14 @@ function blockRows(block: Record<string, unknown>): Row[] {
   return []
 }
 
-function userBlockRow(block: Record<string, unknown>): Row {
+function userBlockRow(block: Record<string, unknown>, tool?: string): Row {
   if (block.type !== 'tool_result') {
     return { kind: 'unknown', label: stringOr(block.type, 'block'), detail: '' }
   }
   const isError = block.is_error === true
   const text = extractToolResultText(block.content)
-  return { kind: 'tool_result', text, isError }
+  const picture = isError ? undefined : browserScreenshot(tool ?? '', block.content)
+  return { kind: 'tool_result', text, isError, picture }
 }
 
 function extractToolResultText(content: unknown): string {
@@ -649,6 +694,7 @@ function StreamRow({ row }: { row: Row }) {
           title={row.text}
         >
           <span className="stream-glyph">←</span> {truncated || '(empty)'}
+          {row.picture && <BrowserPicture {...row.picture} linked />}
         </div>
       )
     }

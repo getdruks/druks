@@ -1,6 +1,7 @@
 import logging
 from contextlib import suppress
 from typing import Annotated
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, WebSocket
 from sqlalchemy import Row
@@ -29,7 +30,7 @@ from druks.browser.constants import (
     SIGNED_OUT_SHARED_MESSAGE,
 )
 from druks.browser.enums import BrowserProfilePayloadFormat
-from druks.browser.login import LoginWindow, is_same_origin
+from druks.browser.login import LoginWindow, is_same_origin, stream_screen
 from druks.browser.models import BrowserPermission, BrowserProfile
 from druks.browser.schemas import BrowserProfileResponse
 from druks.chat.dependencies import current_conversation, require_regular_conversation
@@ -44,7 +45,7 @@ from druks.registry import iter_browser_sessions
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/browser-profiles", tags=["browser-profiles"])
+router = APIRouter(prefix="/api/browsers/profiles", tags=["browser-profiles"])
 # The browser tools of Druks' MCP server: an agent call's key allows them, and a
 # person's agent uses them in a Chat turn. Docstrings are the tool descriptions and
 # operation_id is the tool name.
@@ -205,10 +206,7 @@ async def login_window_socket(websocket: WebSocket, profile_id: str) -> None:
     if not window:
         await websocket.close(code=1008)
         return
-    try:
-        await window.stream(websocket)
-    except Exception:
-        await websocket.close(code=1011)
+    await stream_screen(websocket, window.host_id)
 
 
 @router.post("/{profile_id}/login-window/save", status_code=204)
@@ -300,13 +298,22 @@ async def browser_navigate(
     browser tools act on the browser of the last page that this tool opened. When the
     person has not allowed you or has no profile that is ready, the answer says what to
     tell the person, and you end your turn. In a chat, when the profile is read only, the
-    answer says so in readOnly: tell the person before you try to act."""
+    answer says so in readOnly: tell the person before you try to act. The answer's
+    screenshot is a picture for the person. Do not open it."""
     if conversation:
         browser = await AgentBrowser.navigate_in_chat(session, conversation=conversation, url=url)
     else:
         browser = await AgentBrowser.get_for_key(request.state.pat.token_prefix)
-    async with browser.pinchtab() as pinchtab:
+    async with browser.pinchtab() as (pinchtab, host):
         page = await pinchtab.navigate(url)
+        address = urlsplit(page["url"])
+        page |= await browser.record(
+            pinchtab,
+            host,
+            f"Opened {address.hostname or browser.site}{address.path}",
+            tab_id=page["tabId"],
+            has_picture=True,
+        )
     if browser.is_read_only:
         page["readOnly"] = READ_ONLY_MESSAGE
     return page
@@ -341,7 +348,7 @@ async def browser_sign_in(session: SessionDep, conversation: TurnDep) -> dict:
                 admin.id,
                 reason=SIGNED_OUT_REASON,
                 body=SIGNED_OUT_NOTIFICATION.format(site=profile.site),
-                path="/settings/connections?tab=browser",
+                path="/browsers",
             )
     return {"result": SIGNED_OUT_SHARED_MESSAGE.format(site=profile.site)}
 
@@ -357,25 +364,32 @@ async def browser_evaluate(
     expression: Annotated[str, Body(embed=True, description="JavaScript to run in the page.")],
 ) -> dict:
     """Run JavaScript in the page and return its JSON value as result. A promise
-    resolves first. In a chat, the page is the one that browser_navigate opened last."""
-    async with browser.pinchtab() as pinchtab:
-        return {"result": await pinchtab.evaluate(expression)}
+    resolves first. In a chat, the page is the one that browser_navigate opened last.
+    The answer's screenshot is a picture for the person. Do not open it."""
+    async with browser.pinchtab() as (pinchtab, host):
+        answer = {"result": await pinchtab.evaluate(expression)}
+        return answer | await browser.record(pinchtab, host, "Ran a script", has_picture=True)
 
 
 @agent_browser_router.get("/snapshot", operation_id="browser_snapshot", tags=BROWSER_TOOL_TAGS)
 async def browser_snapshot(browser: AgentBrowserDep) -> dict:
     """The page's accessibility tree. Its refs name elements for browser_action. In a
     chat, the page is the one that browser_navigate opened last."""
-    async with browser.pinchtab() as pinchtab:
-        return await pinchtab.snapshot()
+    async with browser.pinchtab() as (pinchtab, host):
+        snapshot = await pinchtab.snapshot()
+        await browser.keep_names(snapshot["nodes"])
+        await browser.record(pinchtab, host, "Read the page")
+        return snapshot
 
 
 @agent_browser_router.get("/text", operation_id="browser_text", tags=BROWSER_TOOL_TAGS)
 async def browser_text(browser: AgentBrowserDep) -> dict:
     """The page's main text. In a chat, the page is the one that browser_navigate
     opened last."""
-    async with browser.pinchtab() as pinchtab:
-        return {"text": await pinchtab.text()}
+    async with browser.pinchtab() as (pinchtab, host):
+        text = await pinchtab.text()
+        await browser.record(pinchtab, host, "Read the page")
+        return {"text": text}
 
 
 @agent_browser_router.post(
@@ -393,6 +407,9 @@ async def browser_action(
     ],
 ) -> dict:
     """One PinchTab action on the page, such as click with a ref. In a chat, the page
-    is the one that browser_navigate opened last."""
-    async with browser.pinchtab() as pinchtab:
-        return await pinchtab.action(kind, **fields)
+    is the one that browser_navigate opened last. The answer's screenshot is a picture for
+    the person. Do not open it."""
+    async with browser.pinchtab() as (pinchtab, host):
+        answer = await pinchtab.action(kind, **fields)
+        step = browser.get_action_step(kind, fields)
+        return answer | await browser.record(pinchtab, host, step, has_picture=True)

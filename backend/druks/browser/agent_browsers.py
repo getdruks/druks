@@ -1,7 +1,8 @@
 import json
 import logging
 import secrets
-from contextlib import asynccontextmanager
+from base64 import b64decode
+from contextlib import asynccontextmanager, closing
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
@@ -9,13 +10,15 @@ from urllib.parse import urlsplit
 import asyncssh
 import httpx
 from drukbox_sdk.exceptions import SandboxNotFoundError
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.browser import constants, exceptions, sessions
 from druks.browser.enums import BrowserClient
-from druks.browser.models import BrowserPermission, BrowserProfile
+from druks.browser.models import BrowserPermission, BrowserProfile, BrowserRecording
 from druks.browser.pinchtab import PinchTab
+from druks.core.models import uuid7_str
 from druks.database import session_scope
 from druks.locks import lock
 from druks.mcp.constants import BROWSER_SERVER_NAME
@@ -32,6 +35,7 @@ from druks.settings import get_settings
 
 if TYPE_CHECKING:
     from druks.chat.models import Conversation
+    from druks.sandbox.host import Host
 
 logger = logging.getLogger(__name__)
 
@@ -68,16 +72,32 @@ class AgentBrowser:
         record_key: str,
         host_id: str,
         token: str,
-        profile_id: str = "",
+        *,
+        site: str,
+        recording_id: str,
+        profile_id: str | None = None,
+        conversation_id: str | None = None,
+        agent_call_id: str | None = None,
+        is_headless: bool = False,
         is_read_only: bool = False,
+        names: dict[str, str] | None = None,
     ) -> None:
         self.record_key = record_key
         self.host_id = host_id
         self.token = token
+        self.site = site
+        # The recording gets its row at the first step.
+        self.recording_id = recording_id
         self.profile_id = profile_id
+        # A chat's browser has the conversation, and an agent call's has the call.
+        self.conversation_id = conversation_id
+        self.agent_call_id = agent_call_id
+        self.is_headless = is_headless
         # How this browser started. A change of the profile's switch closes it at the
         # agent's next call.
         self.is_read_only = is_read_only
+        # The names of the page's elements by ref, from the last browser_snapshot.
+        self.names = names or {}
 
     @classmethod
     @asynccontextmanager
@@ -111,9 +131,21 @@ class AgentBrowser:
         )
         token = secrets.token_urlsafe(32)
         try:
-            async with session._borrow(client=client, token=token) as browser:
-                lent = cls(f"{constants.AGENT_BROWSER_KEY_PREFIX}{key_prefix}", browser.id, token)
-                await lent.save()
+            async with session._borrow(client=client, token=token, is_recorded=True) as (
+                browser,
+                profile,
+            ):
+                lent = cls(
+                    f"{constants.AGENT_BROWSER_KEY_PREFIX}{key_prefix}",
+                    browser.id,
+                    token,
+                    site=session.site,
+                    recording_id=uuid7_str(),
+                    profile_id=profile and profile.id,
+                    agent_call_id=call_id,
+                    is_headless=session.headless,
+                )
+                await lent.save(SANDBOX_HOST_LEASE_SECONDS)
                 try:
                     yield server, secret
                 finally:
@@ -236,12 +268,20 @@ class AgentBrowser:
                 client=BrowserClient.PINCHTAB,
                 token=token,
                 read_only=profile.is_read_only,
+                is_recorded=True,
             )
             host_id = await sessions.open_browser(
                 profile, env=env, proxy=proxy, lease_seconds=constants.CHAT_BROWSER_LEASE_SECONDS
             )
             browser = cls(
-                site_key, host_id, token, profile_id=profile.id, is_read_only=profile.is_read_only
+                site_key,
+                host_id,
+                token,
+                site=profile.site,
+                recording_id=uuid7_str(),
+                profile_id=profile.id,
+                conversation_id=conversation.id,
+                is_read_only=profile.is_read_only,
             )
             await browser.save(constants.CHAT_BROWSER_IDLE_SECONDS)
         await profile.mark_used()
@@ -254,28 +294,41 @@ class AgentBrowser:
             await sandbox_client.release(host_id=browser.host_id)
             await get_client().delete(browser.record_key)
 
-    async def save(self, seconds: int = SANDBOX_HOST_LEASE_SECONDS) -> None:
-        """Write the record, which lasts ``seconds``."""
+    async def save(self, seconds: int | None = None) -> None:
+        """Write the record, which lasts ``seconds``. Without them, a record that is still
+        there keeps its time."""
         record = {
             "host_id": self.host_id,
             "token": self.token,
+            "site": self.site,
+            "recording_id": self.recording_id,
             "profile_id": self.profile_id,
+            "conversation_id": self.conversation_id,
+            "agent_call_id": self.agent_call_id,
+            "is_headless": self.is_headless,
             "is_read_only": self.is_read_only,
+            "names": self.names,
         }
-        await get_client().set(self.record_key, json.dumps(record), ex=seconds)
+        await get_client().set(
+            self.record_key,
+            json.dumps(record),
+            ex=seconds,
+            xx=not seconds,
+            keepttl=not seconds,
+        )
 
     @asynccontextmanager
     async def pinchtab(self):
-        """The bridge in the browser's box. One tool at a time: a harness can call two
-        at once, and both would open a tab. When Chrome or its box dies, a chat's browser
-        closes, and the next browser_navigate starts a new one."""
+        """The bridge in the browser's box, and the box. One tool at a time: a harness can
+        call two at once, and both would open a tab. When Chrome or its box dies, a chat's
+        browser closes, and the next browser_navigate starts a new one."""
         try:
             async with (
                 lock(f"lock:{self.record_key}"),
                 sandbox_client.attach(host_id=self.host_id) as browser,
                 PinchTab.connect(browser, self.token) as pinchtab,
             ):
-                yield pinchtab
+                yield pinchtab, browser
         except (
             httpx.NetworkError,
             httpx.RemoteProtocolError,
@@ -283,10 +336,109 @@ class AgentBrowser:
             OSError,
             HostGone,
         ) as error:
-            # The browser of an agent call names no profile. Its box stays: Druks stores
-            # the profile from it after the call.
-            if self.profile_id:
+            # The box of an agent call stays: Druks stores the profile from it after the
+            # call.
+            if self.conversation_id:
                 logger.warning("the browser in sandbox host %s died: %r", self.host_id, error)
                 await sandbox_client.release(host_id=self.host_id)
+                await get_client().delete(self.record_key)
                 raise exceptions.AgentBrowserGoneError from error
             raise
+
+    async def record(
+        self,
+        pinchtab: PinchTab,
+        host: "Host",
+        step: str,
+        *,
+        tab_id: str = "",
+        has_picture: bool = False,
+    ) -> dict[str, str]:
+        """Record a step that the bridge answered, and the frames that the recorder kept
+        since the step before. ``tab_id`` is the tab that the recorder follows from now on.
+        Returns what the recording adds to the tool's answer. A failure here never fails
+        the tool."""
+        at = datetime.now(UTC)
+        address, picture, frames = None, None, []
+        try:
+            kept = await self._read_recorder(host, tab_id)
+            # An address can hold a secret in its query or its fragment.
+            page = urlsplit(kept["url"])
+            address = f"{page.hostname}{page.path}" if page.hostname else None
+            # The box has a clock of its own, so only the age of a frame counts.
+            frames = [
+                (at - timedelta(milliseconds=kept["now"] - frame["at"]), b64decode(frame["data"]))
+                for frame in kept["frames"]
+            ]
+            # PinchTab waits 30 seconds for a picture of a tab that closed.
+            if has_picture and kept["url"]:
+                response = await pinchtab.http.get(
+                    "/screenshot", params={"raw": "true", "quality": 60, "scale": 0.5}
+                )
+                picture = response.raise_for_status().content
+        except (OSError, asyncssh.Error, httpx.HTTPError) as error:
+            logger.warning("the recorder in sandbox host %s failed: %r", self.host_id, error)
+        try:
+            # The step commits before the next tool starts: both write the same recording.
+            async with session_scope() as session:
+                entry = await BrowserRecording.add_step(
+                    session, self, at=at, step=step, address=address, picture=picture, frames=frames
+                )
+                return {"screenshot": entry.picture.url} if entry.picture else {}
+        except (OSError, SQLAlchemyError) as error:
+            logger.warning("recording %s lost a step: %r", self.recording_id, error)
+            return {}
+
+    async def _read_recorder(self, host: "Host", tab_id: str) -> dict:
+        """The address of the tab, the time in the box, and the frames since the last read."""
+        with closing(await host.forward_local_port(constants.RECORDER_PORT)) as listener:
+            async with httpx.AsyncClient() as http:
+                response = await http.get(
+                    f"http://127.0.0.1:{listener.get_port()}/{tab_id}",
+                    headers={"Authorization": f"Bearer {self.token}"},
+                )
+        return response.raise_for_status().json()
+
+    async def keep_names(self, nodes: list[dict]) -> None:
+        """Keep the names of a snapshot's elements for the words of the next actions."""
+        self.names = {
+            node["ref"]: " ".join(node["name"].split())[: constants.ELEMENT_NAME_MAX_LENGTH]
+            for node in nodes
+            if node["name"]
+        }
+        await self.save()
+
+    def get_action_step(self, kind: str, fields: dict) -> str:
+        """The words of an action. They never hold a value that the agent typed or chose,
+        because it can be a secret."""
+        name = self.names.get(fields.get("ref", ""), "")
+        match kind:
+            case "click":
+                return f"Clicked {name}".strip()
+            case "type" | "fill":
+                return f"Typed in {name}" if name else "Typed"
+            case "select":
+                return f"Selected in {name}" if name else "Selected"
+            case "hover":
+                return f"Pointed at {name}" if name else "Pointed at the page"
+            case "press" if fields.get("key") in constants.NAMED_KEYS:
+                return f"Pressed {fields['key']}"
+            case "press":
+                return "Pressed a key"
+            case "scroll":
+                return "Scrolled"
+        return "Used the page"
+
+    @classmethod
+    async def list_open(cls, recordings: list[BrowserRecording]) -> dict[str, "AgentBrowser"]:
+        """The open browsers behind the recordings, by the id of the recording that each one
+        makes now. A read does not renew the life of a browser."""
+        if not recordings:
+            return {}
+        records = await get_client().mget([recording.browser_key for recording in recordings])
+        browsers = [
+            cls(recording.browser_key, **json.loads(record))
+            for recording, record in zip(recordings, records, strict=True)
+            if record
+        ]
+        return {browser.recording_id: browser for browser in browsers}

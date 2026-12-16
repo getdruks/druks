@@ -1567,10 +1567,10 @@ A profile belongs to one person, or it is a shared profile:
   it, changes it, and deletes it. Each person sees it, with its state. A site
   has at most one shared profile.
 
-You manage profiles in **Settings → Connections → Browser**. Each person makes
-profiles of their own and signs in to them. An admin makes a shared profile with
-**New profile** and the **Shared** switch. A profile does not change between
-shared and your own. Delete it and make it again.
+You manage profiles in **Browsers**. Each person makes profiles of their own and
+signs in to them. An admin makes a shared profile with **New profile** and the
+**Shared** switch. A profile does not change between shared and your own. Delete
+it and make it again.
 
 A browser reaches public addresses only. Drukbox loads rules into every browser
 container, the sign-in window and each borrow, before Druks gets the container.
@@ -1612,10 +1612,11 @@ A profile has one of three states:
 - **Ready.** A run can borrow the profile.
 - **Stale.** A run found that the site signed the profile out. Druks marks the
   profile that the run used. An agent in a chat also marks the person's own
-  profile. Sign in again with **Reconnect**.
+  profile. Select **Log in** under **Needs attention**.
 
 An agent in a chat uses a profile after the person allows it in that chat. Each
-profile lists the chats that you allowed. See [Browser](chat.md#browser).
+profile lists the chats that you allowed. See [Browser](chat.md#browser) for
+permissions and recordings.
 
 **Delete** removes the stored state and closes an open sign-in window. Druks
 keeps the row with a deleted mark. You can make a new profile for the same site.

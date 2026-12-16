@@ -51,20 +51,19 @@ class BrowserSessionNotReadyError(DruksError):
     def __init__(self, site: str, status: str | None) -> None:
         if status == BrowserSessionStatus.STALE:
             message = (
-                f"The browser profile for {site!r} is stale. Its person signs in again at "
-                "Settings → Connections → Browser. An admin does so for a shared profile."
+                f"The browser profile for {site!r} is stale. Its person logs in again on "
+                "the Browsers page. An admin does so for a shared profile."
             )
         elif status:
             message = (
                 f"Nobody has signed in to the browser profile for {site!r} yet. Its person "
-                "signs in at Settings → Connections → Browser. An admin does so for a shared "
-                "profile."
+                "logs in on the Browsers page. An admin does so for a shared profile."
             )
         else:
             message = (
                 f"No browser profile for {site!r} is ready: you have none, and this "
-                "installation has no shared one. Sign in at Settings → Connections → Browser, "
-                "or ask an admin to make a shared profile."
+                "installation has no shared one. Make a profile on the Browsers page, or ask "
+                "an admin to make a shared one."
             )
         super().__init__(message)
 
