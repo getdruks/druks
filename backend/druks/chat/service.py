@@ -62,6 +62,7 @@ from druks.sandbox.templates import get_template_id
 from druks.services.exceptions import ServiceNotConnectedError
 from druks.services.sign_ins import list_connections, list_sign_ins
 from druks.settings import get_settings
+from druks.user_settings.datastructures import list_efforts_down_from
 from druks.user_settings.models import InstallationSettings
 from druks.workspaces import Workspace
 
@@ -632,7 +633,7 @@ async def send_turn(
         setup=setup,
         harness=config.harness_class.name,
         command=config.harness_class.adapter_command,
-        effort=config.effort,
+        efforts=list_efforts_down_from(config.effort),
         fastMode=config.fast_mode,
         mcpUrl=server.url,
         bearerVariable=get_bearer_token_env_var(server.name),

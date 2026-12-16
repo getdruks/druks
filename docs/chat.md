@@ -20,10 +20,12 @@ leave unset uses the
 A conversation with an agent runs on the agent's harness and model: see
 [Talk to an agent](#talk-to-an-agent). You can choose what your own chats with Chat
 run on: see [Choose the model of your chats](#choose-the-model-of-your-chats).
-OpenCode ignores the effort. Its effort values are model variants. Druks's
-levels are not among them. OpenCode uses only the provider of Chat's model, also
-when it names a conversation. If OpenCode's model list does not have the model,
-OpenCode answers with another model of that provider.
+A chat runs at the highest effort that its model lists, at or below the
+configured one, also after a model change: see
+[Personal and installation settings](configuration.md#personal-and-installation-settings).
+OpenCode uses only the provider of Chat's model, also when it names a
+conversation. If OpenCode's model list does not have the model, OpenCode answers
+with another model of that provider.
 
 ## Set up Druks
 
