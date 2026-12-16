@@ -1,7 +1,8 @@
 import base64
 import json
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,6 +15,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from dbos import DBOS
 from druks import tracing, workflows
 from druks.accounts import jwt as assertion
+from druks.accounts.context import current_start_confirmed
 from druks.accounts.models import Account
 from druks.api.server import app
 from druks.apps import App
@@ -568,3 +570,13 @@ class Answer(dict):
 
     async def pages(self):
         yield self
+
+
+@contextmanager
+def confirmed_start() -> Iterator[None]:
+    """Start each thing in the block as Druks does after the person confirms it."""
+    token = current_start_confirmed.set(True)
+    try:
+        yield
+    finally:
+        current_start_confirmed.reset(token)

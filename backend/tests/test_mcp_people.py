@@ -25,7 +25,6 @@ from druks.durable.models import Run
 from druks.harnesses.exceptions import AgentConfigError
 from druks.mcp import server
 from druks.mcp.constants import RUN_FAILED_MESSAGE
-from druks.schedules.constants import SCHEDULE_HEADER, SCHEDULE_ITEM_HEADER
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
@@ -148,7 +147,6 @@ async def app(tmp_path, druks_db, monkeypatch, sign_in_service):
             "user": asdict(user),
             "body": body,
             "identity": request.headers.get(IDENTITY_HEADER),
-            "schedule": request.headers.get(SCHEDULE_HEADER),
         }
 
     @router.post("/admin", tags=["bot"], operation_id="admin_tool")
@@ -288,7 +286,7 @@ async def test_people_have_separate_conversations_and_reuse_their_own(
     ] == ["person-a-token", "person-b-token", "person-a-token"]
 
 
-async def test_person_headers_cannot_select_another_person_or_schedule(app, druks_db):
+async def test_person_headers_cannot_select_another_person(app, druks_db):
     await Mcp.link(druks_db, People)
 
     async with app.router.lifespan_context(app):
@@ -297,8 +295,6 @@ async def test_person_headers_cannot_select_another_person_or_schedule(app, druk
         other_run = await druks_db.get(Run, result.structured_content["run"])
         headers = {
             CONVERSATION_HEADER: other_run.conversation_id,
-            SCHEDULE_HEADER: "untrusted-schedule",
-            SCHEDULE_ITEM_HEADER: '{"item":"acme/web"}',
             IDENTITY_HEADER: "operator@example.com",
         }
         async with agent_client(app, headers=headers) as client:
@@ -308,9 +304,7 @@ async def test_person_headers_cannot_select_another_person_or_schedule(app, druk
     conversation = await druks_db.get(Conversation, run.conversation_id)
     assert result.structured_content["user"]["id"] == conversation.user_id == "person-a"
     assert run.conversation_id != other_run.conversation_id
-    assert not run.schedule_id
     assert not result.structured_content["identity"]
-    assert not result.structured_content["schedule"]
 
 
 @pytest.mark.parametrize("is_saved_agent", [False, True])

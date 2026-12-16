@@ -11,7 +11,7 @@ import httpx
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
-from conftest import Answer, bind_ambient_session, install_service
+from conftest import Answer, bind_ambient_session, confirmed_start, install_service
 from druks import ui
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
@@ -22,13 +22,14 @@ from druks.chat import service
 from druks.chat.bridge import Bridge
 from druks.chat.channels.slack.channel import SlackChannel
 from druks.chat.channels.slack.constants import LINK_KEY
-from druks.chat.constants import CONVERSATION_HEADER
+from druks.chat.constants import CHAT_KEY_NAME, CONVERSATION_HEADER
 from druks.chat.dependencies import current_conversation
-from druks.chat.enums import ConversationKind, ConversationSource, MessageRole
+from druks.chat.enums import ConversationKind, ConversationSource, MessageRole, MessageState
 from druks.chat.exceptions import ChannelHasNoThreadsError
 from druks.chat.models import Automation, Conversation, Message
 from druks.chat.routes import read_file, read_thread, require_tag
 from druks.files import File
+from druks.mcp.enums import Toolkit
 from druks.mcp.inbound import get_druks_mcp_server
 from druks.models import Base
 from druks.notifications.models import Notification
@@ -614,17 +615,63 @@ async def test_each_person_who_tags_the_bot_gets_their_own_conversation_for_the_
     await link_person(druks_db, ben, user_id="U200")
 
     await receive(room_event())
-    await receive(room_event(user="U200", ts="11.0", thread_ts="10.0"))
+    [original] = await Conversation.list_for_connection(druks_db, card.id)
+    question = await original.create_message(druks_db, "Start?", role=MessageRole.ASSISTANT)
+    question.unconfirmed_starts = [{"tool": "chat_run_task", "arguments": {"task": "Check"}}]
+    await druks_db.commit()
+    await receive(room_event(user="U200", text=f"<@{BOT}> yes", ts="11.0", thread_ts="10.0"))
 
     conversations = await Conversation.list_for_connection(druks_db, card.id)
     assert sorted((chat.account_id, chat.user_id, chat.thread_id) for chat in conversations) == (
         sorted([(ana.id, ANA, "C1:10.0"), (ben.id, "U200", "C1:10.0")])
     )
     assert delivery.await_count == 2
+    answer = await conversations[0].get_unanswered_message(druks_db)
+    assert answer.body == "yes"
+    assert not await answer.get_unconfirmed_starts(druks_db)
     reply = await conversations[0].create_message(druks_db, "Done.", role=MessageRole.ASSISTANT)
     await SlackChannel.send_reply(druks_db, conversations[0], reply)
     [(method, sent)] = slack
     assert (method, sent["channel"], sent["thread_ts"]) == ("chat.postMessage", "C1", "10.0")
+
+
+@pytest.mark.parametrize(
+    ("values", "is_complete"),
+    [('"acme/api" 12', True), ("acme/api", False), ("acme/api 12 x", False)],
+)
+async def test_a_tagged_command_gets_a_reply_in_the_thread_without_an_agent_turn(
+    card, druks_db, slack, delivery, monkeypatch, values, is_complete
+):
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    await link_person(druks_db, ana)
+    run_tool = AsyncMock(return_value="review-id")
+    monkeypatch.setattr(service, "run_tool", run_tool)
+    command = f"!software_factory.review {values}"
+    await receive(room_event(text=f"<@{BOT}> {command}"))
+    [conversation] = await Conversation.list_for_connection(druks_db, card.id)
+    await service.deliver_pending(druks_db, conversation)
+    await druks_db.refresh(conversation, ["messages"])
+    message, *notes, reply = conversation.messages
+    assert (message.body, message.state) == (command, MessageState.REPLIED)
+    assert (reply.role, reply.reply_to) == (MessageRole.ASSISTANT, message.id)
+    if not is_complete:
+        run_tool.assert_not_awaited()
+        assert "`!software_factory.review <repo> <prNumber>`" in reply.body
+    else:
+        run_tool.assert_awaited_once_with(
+            druks_db,
+            conversation,
+            "software_factory_review",
+            {"repo": "acme/api", "prNumber": 12},
+            allowed_tools=Toolkit.ALL,
+            key_name=CHAT_KEY_NAME,
+        )
+        [note] = notes
+        assert note.is_internal and note.state == MessageState.DEFERRED
+        assert "review-id" in note.body
+        assert reply.body == "`!software_factory.review` is done."
+    [(method, sent)] = slack
+    assert (method, sent["thread_ts"]) == ("chat.postMessage", "10.0")
 
 
 async def test_a_message_with_no_tag_in_a_room_reaches_no_agent(card, druks_db, slack, delivery):
@@ -1714,11 +1761,14 @@ async def test_a_schedule_with_a_room_reports_in_the_rooms_internal_conversation
     brief = {"tool": "list_schedules", "arguments": {}, "cron": "0 8 * * 1"}
 
     async with asgi_client(api) as client:
-        made = await client.post("/api/schedules", json={**brief, "room": "#eng"}, headers=headers)
-        again = await client.post(
-            "/api/schedules", json={**brief, "room": "<#C1|eng>"}, headers=headers
-        )
-        in_chat = await client.post("/api/schedules", json=brief, headers=headers)
+        with confirmed_start():
+            made = await client.post(
+                "/api/schedules", json={**brief, "room": "#eng"}, headers=headers
+            )
+            again = await client.post(
+                "/api/schedules", json={**brief, "room": "<#C1|eng>"}, headers=headers
+            )
+            in_chat = await client.post("/api/schedules", json=brief, headers=headers)
         session_headers = {"X-User": ana.username}
         rooms = await client.get("/api/schedules/rooms", headers=session_headers)
         assert rooms.json() == [ENG]

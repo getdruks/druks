@@ -5,8 +5,10 @@ from druks.schemas import InstructionOutput
 
 class AnswerOutput(InstructionOutput):
     # What an agent returns for a task that a person gave in a chat. When the agent could
-    # not do the task, ``is_done`` is false and ``answer`` gives the reason.
+    # not do the task, ``is_done`` is false and ``answer`` gives the reason. ``summary`` is
+    # the line that a list of runs shows.
     answer: str
+    summary: str
     is_done: bool
 
 

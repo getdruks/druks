@@ -11,5 +11,11 @@ Do it for this one only: {{ item }}
 Return what the person asked for as the `answer` field of your structured output.
 Write it for the person. Set `is_done` to true when you did the task.
 
+Return the outcome as the `summary` field: one plain sentence of at most 15 words, with no
+Markdown. The person reads it in a list of runs, without the answer. Say what changed or
+what you found, such as "Merged two Dependabot pull requests, and one still fails." Leave
+out the names of checks, tests, and files.
+
 When you could not do the task, set `is_done` to false and give the reason as the
-`answer`. The run then fails with that reason, and Druks tells the person.
+`answer`. Start it with one plain sentence that says why. The run then fails with that
+reason, and Druks tells the person.

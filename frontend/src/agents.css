@@ -187,6 +187,7 @@
 .agents-schedule-rows + .agents-schedule-title { padding-top: 20px; }
 .agents-schedule-rows > li + li { border-top: 1px solid var(--druks-color-border-default); }
 .agents-schedule-row { display: grid; grid-template-columns: minmax(0, 1fr) auto 16px; gap: 14px; align-items: baseline; width: 100%; padding: 13px 14px; border: 0; background: none; color: var(--druks-color-text-primary); font: 400 14px/1.45 var(--font-sans); text-align: left; text-wrap: pretty; overflow-wrap: anywhere; }
+.agents-schedule-row > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agents-schedule-row:has(code) { grid-template-columns: 104px minmax(0, 1fr) auto 16px; }
 .agents-schedule-row code { min-width: 0; font-size: 13px; overflow-wrap: anywhere; }
 .agents-schedule-row:disabled { opacity: 1; cursor: default; }
@@ -210,6 +211,7 @@
 .agents-add-form button { width: 100%; margin-top: 6px; padding: 9px 12px; border: 0; border-radius: var(--druks-radius-control); color: inherit; font: inherit; font-size: 13px; text-align: left; overflow-wrap: anywhere; }
 @media (max-width: 600px) {
   .agents-schedule-row:has(code) { grid-template-columns: minmax(0, 1fr) auto 16px; row-gap: 4px; }
+  .agents-schedule-row > span { white-space: normal; }
   .agents-schedule-row:has(code) span { grid-column: 1 / -1; grid-row: 2; }
   .agents-history li { grid-template-columns: 72px minmax(0, 1fr); }
   .agents-add-form input { font-size: 16px; }

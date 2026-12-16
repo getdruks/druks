@@ -38,7 +38,7 @@ def get_druks_mcp_server(*, allowed_tools: tuple[str, ...]) -> SandboxMcpServer:
 
 
 def get_druks_mcp_url() -> str:
-    """Druks' own `/mcp` at the address that the calls server and a schedule dial."""
+    """Druks' own `/mcp` at the address that the calls server dials."""
     urls = get_settings().urls
     if urls.mcp_url or urls.webhook_base:
         return urls.mcp_url or f"{urls.webhook_base}/mcp"

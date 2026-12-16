@@ -18,7 +18,7 @@ import '../workflows.css'
 
 const BLANK = `apiVersion: druks/v1
 kind: Workflow
-name: say-hello
+name: say-hello-world
 description: Says hello.
 runs:
   onDemand: true

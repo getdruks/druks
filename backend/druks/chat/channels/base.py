@@ -24,6 +24,8 @@ class Channel:
     # Whether chat runs agent turns on the channel's conversations. False when something
     # outside chat answers the people on the channel.
     has_turns: ClassVar[bool] = True
+    # Whether the person confirms each workflow that the agent starts.
+    workflows_need_confirmation: ClassVar[bool] = True
     # Whether chat_read_thread reads the channel's threads, where other people write too.
     has_readable_threads: ClassVar[bool] = False
     # Whether the channel shows a parked run's controls and the agent's choices as buttons.

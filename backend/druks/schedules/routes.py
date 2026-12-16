@@ -4,13 +4,13 @@ from typing import Annotated
 from dbos import DBOS
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Request
 
-from druks.accounts.context import current_conversation_id
 from druks.accounts.dependencies import current_account, current_session_account
 from druks.accounts.models import Account
 from druks.agents.models import Agent
 from druks.api.dependencies import SessionDep
-from druks.chat.dependencies import require_regular_conversation
+from druks.chat.dependencies import current_conversation, require_regular_conversation
 from druks.chat.models import Conversation
+from druks.chat.service import check_start_confirmation
 from druks.exceptions import PermissionDenied
 from druks.notifications.schemas import ChannelResponse
 from druks.services.exceptions import ServiceNotConnectedError
@@ -80,6 +80,7 @@ async def create_schedule(
         ),
     ] = None,
     account: Account = Depends(current_account),
+    conversation: Conversation | None = Depends(current_conversation),
 ) -> dict:
     """Call one of your tools again and again on a cron, as the person in this chat. For
     example, schedule a tool that starts a run. When none of your tools does the task,
@@ -92,21 +93,17 @@ async def create_schedule(
     must both be members of the room. Local time is the timezone that each turn opens
     with. The answer's nextRunAt is local. Tell the person that time as it is. When Druks
     refuses the time, ask the person rather than guess."""
-    conversation_id = current_conversation_id.get()
-    if not conversation_id:
-        raise HTTPException(422, "This call comes from no chat. Make a schedule from a chat.")
-    conversation = await Conversation.get_or_none(session, conversation_id)
     if not conversation:
-        raise HTTPException(404, "Conversation not found.")
+        raise HTTPException(422, "This call comes from no chat. Make a schedule from a chat.")
+    destination = conversation
     if room:
-        conversation = await service.get_room_channel().create_room_conversation(
+        destination = await service.get_room_channel().create_room_conversation(
             session, account_id=conversation.account_id, agent_id=conversation.agent_id, room=room
         )
-        conversation_id = conversation.id
     schedule = await Schedule.create(
         session,
         account=account,
-        conversation_id=conversation_id,
+        conversation_id=destination.id,
         tool=tool,
         arguments=arguments,
         for_each=for_each,
@@ -114,6 +111,11 @@ async def create_schedule(
         tool_names=request.app.state.agent_tools.values(),
     )
     schedule.check_calls(request.app.state.tool_parameters[tool])
+    await check_start_confirmation(
+        session,
+        conversation,
+        question=service.get_start_question(schedule, destination, title="Start this schedule?"),
+    )
     await service.apply_schedule(schedule)
     await session.commit()
     await session.refresh(schedule)
@@ -204,6 +206,7 @@ async def change_schedule(
     ],
     cron: Annotated[str, Body(description="A cron for when to call, local time.")],
     account: Account = Depends(current_account),
+    conversation: Conversation | None = Depends(current_conversation),
 ) -> dict:
     """Change one of your schedules. Give all four: the tool, its arguments, its items,
     and the cron. They replace the old ones. To do the same for one more thing, give every
@@ -220,6 +223,13 @@ async def change_schedule(
         tool_names=request.app.state.agent_tools.values(),
     )
     schedule.check_calls(request.app.state.tool_parameters[tool])
+    await check_start_confirmation(
+        session,
+        conversation,
+        question=service.get_start_question(
+            schedule, schedule.conversation, title="Start the changed schedule?"
+        ),
+    )
     # DBOS keeps a paused schedule paused.
     await service.apply_schedule(schedule)
     await session.commit()

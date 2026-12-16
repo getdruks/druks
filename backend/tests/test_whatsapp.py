@@ -1222,6 +1222,7 @@ async def test_operator_turns_use_the_apps_prompt_and_settings_without_a_timeout
         source=source,
         thread_id="",
         is_shared_thread=False,
+        workflows_need_confirmation=True,
         sign_ins=(),
         apps=ANY,
         unusable_apps=[],

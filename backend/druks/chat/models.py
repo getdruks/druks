@@ -74,6 +74,8 @@ class Message(Base, Uuid7Pk):
     harness: Mapped[str | None]
     # The question that a web reply asks: its prompt, and its choices or its fields.
     question: Mapped[dict | None] = mapped_column(JSONB, default=None)
+    # What the reply asks the person to start: each tool, with its arguments.
+    unconfirmed_starts: Mapped[list[dict] | None] = mapped_column(JSONB(none_as_null=True))
     # The druks.ui blocks that a reply shows after its text, as JSON.
     blocks: Mapped[list[dict] | None] = mapped_column(JSONB, default=None)
     # The address of the app page that the message shows after its text, such as
@@ -123,6 +125,21 @@ class Message(Base, Uuid7Pk):
             .order_by(cls.created_at.desc(), cls.id.desc())
         )
         return list(rows.tuples())
+
+    async def get_unconfirmed_starts(self, session: AsyncSession) -> list[dict]:
+        """What this message can confirm: the starts of the reply right before it. A note
+        that Druks wrote for the agent does not come between them."""
+        starts = await session.scalar(
+            select(Message.unconfirmed_starts)
+            .where(
+                Message.conversation_id == self.conversation_id,
+                Message.is_internal.is_(False),
+                tuple_(Message.created_at, Message.id) < (self.created_at, self.id),
+            )
+            .order_by(Message.created_at.desc(), Message.id.desc())
+            .limit(1)
+        )
+        return starts or []
 
     @property
     def answer(self) -> str:
@@ -286,6 +303,15 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
     def channel(self) -> "type[Channel] | None":
         """The channel that the conversation arrives through. A web conversation has none."""
         return channel_registry.get(self.source)
+
+    @property
+    def workflows_need_confirmation(self) -> bool:
+        """Whether the person confirms each workflow that the agent starts. The outside people
+        of an app's Bot confirm none."""
+        channel = self.channel
+        return self.account.kind == AccountKind.OPERATOR and (
+            not channel or (channel.has_turns and channel.workflows_need_confirmation)
+        )
 
     @property
     def channel_title(self) -> str | None:

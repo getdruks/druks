@@ -40,7 +40,12 @@ class RunTask(Workflow):
             # A schedule starts the run outside any turn, so the chat holds no call that
             # names this run. The task and the item in the result tell the agent which ask
             # the answer is for.
-            return {"task": task, "item": item, "answer": output.answer}
+            return {
+                "task": task,
+                "item": item,
+                "answer": output.answer,
+                "summary": output.summary,
+            }
         raise FatalError(output.answer)
 
 

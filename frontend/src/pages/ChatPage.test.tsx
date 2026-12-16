@@ -764,6 +764,19 @@ describe('Chat questions', () => {
     expect(other().value).toBe('')
   })
 
+  it('takes an answer to the newest question only', async () => {
+    const older = asked({})
+    vi.mocked(chatApi.get).mockResolvedValue({ ...older, messages: [
+      ...older.messages,
+      { ...message, id: '22', body: 'Run 7 ended.', state: 'replied', isInternal: true },
+      { ...message, id: '23', role: 'assistant', body: 'It is done.', state: null, replyTo: '22', deliveredAt: null, question: runs },
+    ] })
+    mount()
+    await connected()
+    expect((screen.getByRole('button', { name: 'Postgres' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: 'Build 7' }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
   it('submits a form of three fields as a message with a line for each field', async () => {
     const notify: Field = { field: 'checkbox', name: 'notify', label: 'Notify the owner', helpText: '', isRequired: false, value: false }
     const body = 'Title: Fix the gate\nWhere: Production\nNotify the owner: No'

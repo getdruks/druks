@@ -9,12 +9,17 @@ from uuid import uuid4
 
 import psycopg
 import pytest
-from conftest import capture_spans, make_agent_result, reset_tracing
+from conftest import capture_spans, confirmed_start, make_agent_result, reset_tracing
 from dbos import DBOS, DBOSClient
 from dbos import error as dbos_error
 from dbos._error import DBOSQueueDeduplicatedError
 from druks import exceptions, registry
-from druks.accounts.context import Actor, current_account_id, current_actor, current_conversation_id
+from druks.accounts.context import (
+    Actor,
+    current_account_id,
+    current_actor,
+    current_conversation_id,
+)
 from druks.accounts.dependencies import current_account, current_session_account
 from druks.accounts.enums import Role
 from druks.accounts.models import Account, PersonalAccessToken
@@ -1324,7 +1329,8 @@ async def test_an_ask_to_an_agent_starts_a_run_as_the_asker_who_can_use_the_app(
         account_token = current_account_id.set(asker_id)
         conversation_token = current_conversation_id.set(asked.id)
         try:
-            workflow_id = await runtime.RecordFeedback.start(subject=None, repo="owner/asked")
+            with confirmed_start():
+                workflow_id = await runtime.RecordFeedback.start(subject=None, repo="owner/asked")
         finally:
             current_account_id.reset(account_token)
             current_conversation_id.reset(conversation_token)
@@ -2576,7 +2582,8 @@ async def test_a_persons_schedule_runs_in_the_timezone_of_their_account(runtime)
         await client.patch(
             "/api/settings/personal", json={"timezone": "Asia/Kolkata"}, headers=owner
         )
-        made = await client.post("/api/schedules", json=daily, headers=owner)
+        with confirmed_start():
+            made = await client.post("/api/schedules", json=daily, headers=owner)
         name = f"schedule:{made.json()['id']}"
         made_in_dbos = await DBOS.get_schedule_async(name)
         async with session_scope(runtime.engine) as session:
@@ -2636,9 +2643,10 @@ async def test_a_person_makes_their_schedule_in_a_chat_and_only_they_change_it(
             json={**scan, "tool": "list_schedulez"},
             headers={**owner, CONVERSATION_HEADER: chat.id},
         )
-        made = await client.post(
-            "/api/schedules", json=scan, headers={**owner, CONVERSATION_HEADER: chat.id}
-        )
+        with confirmed_start():
+            made = await client.post(
+                "/api/schedules", json=scan, headers={**owner, CONVERSATION_HEADER: chat.id}
+            )
         schedule_id = made.json()["id"]
         name = f"schedule:{schedule_id}"
         made_in_dbos = await DBOS.get_schedule_async(name)
@@ -2748,7 +2756,8 @@ async def test_a_run_stops_after_its_chat_is_deleted_with_its_agent(runtime, dec
         )
     conversation_token = current_conversation_id.set(conversation.id)
     try:
-        workflow_id = await ChatRun.start(subject=None)
+        with confirmed_start():
+            workflow_id = await ChatRun.start(subject=None)
     finally:
         current_conversation_id.reset(conversation_token)
     await _wait_for_run(runtime.engine, workflow_id, lambda run: run.state == RunState.RUNNING)

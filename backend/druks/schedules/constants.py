@@ -3,8 +3,6 @@ from druks.mcp.constants import DRUKS_SERVER_NAME
 # A person's schedules fire through DBOS schedules with this name prefix, beside the
 # schedules that workflows and tasks declare.
 SCHEDULE_NAME_PREFIX = "schedule:"
-SCHEDULE_HEADER = "X-Druks-Schedule"
-SCHEDULE_ITEM_HEADER = "X-Druks-Schedule-Item"
 SKIPPED_CALLS_EVENT = "skipped_calls"
 # The state of a result whose call started no run.
 SKIPPED_STATE = "skipped"

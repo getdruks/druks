@@ -1,8 +1,11 @@
+import asyncio
 import inspect
 import json
+import re
 from collections import defaultdict
 from collections.abc import Callable, Generator
-from contextvars import ContextVar
+from contextlib import suppress
+from contextvars import Context, ContextVar
 from functools import partial
 from urllib.parse import urlsplit
 
@@ -11,7 +14,7 @@ from dbos import DBOS
 from fastapi import FastAPI
 from fastapi.routing import APIRoute, iter_route_contexts
 from fastmcp import FastMCP
-from fastmcp.exceptions import ToolError
+from fastmcp.exceptions import FastMCPError, NotFoundError, ToolError
 from fastmcp.server.auth import AccessToken, MultiAuth, TokenVerifier
 from fastmcp.server.dependencies import get_access_token, get_http_request
 from fastmcp.server.http import StarletteWithLifespan
@@ -20,10 +23,18 @@ from fastmcp.server.providers.openapi import MCPType, OpenAPIProvider, OpenAPITo
 from fastmcp.tools import ToolResult
 from fastmcp.utilities.authorization import AuthCheck, AuthContext
 from fastmcp.utilities.openapi import HTTPRoute
+from mcp.server.auth.middleware.auth_context import auth_context_var
+from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
 from mcp.types import CallToolRequestParams, ToolAnnotations
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.routing import Route
 
+from druks.accounts.context import (
+    current_schedule_id,
+    current_schedule_item,
+    current_start_confirmed,
+)
 from druks.accounts.exceptions import InvalidPatError
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.api.exceptions import (
@@ -42,16 +53,26 @@ from druks.chat.models import Conversation
 from druks.database import session_scope
 from druks.durable.enums import RunState
 from druks.durable.models import Run
+from druks.manifests.spec import make_label
 from druks.mcp.auth import SignInProxy, get_identity
-from druks.mcp.constants import RUN_FAILED_MESSAGE
-from druks.mcp.exceptions import IdentityLookupError, InvalidAgentToolError
+from druks.mcp.constants import ARGUMENT_TEXT_LIMIT, BEARER_PREFIX, RUN_FAILED_MESSAGE
+from druks.mcp.enums import AllowedTools, Toolkit
+from druks.mcp.exceptions import (
+    IdentityLookupError,
+    InvalidAgentToolError,
+    ToolCallRefused,
+)
 from druks.mcp.inbound import check_arguments, get_druks_account_token
+from druks.models import snake_name
 from druks.registry import get_app, iter_apps, iter_bots
-from druks.schedules.constants import SCHEDULE_HEADER, SCHEDULE_ITEM_HEADER
 from druks.settings import get_settings
 
-_bot_call_headers: ContextVar[dict[str, str] | None] = ContextVar(
-    "mcp_bot_call_headers", default=None
+# The key and the chat that a tool runs with, in place of those of the caller.
+_call_headers: ContextVar[dict[str, str] | None] = ContextVar("mcp_call_headers", default=None)
+# The tool that runs now and its arguments, for a route that keeps them until the person
+# confirms the start.
+current_tool_call: ContextVar[tuple[str, dict] | None] = ContextVar(
+    "current_tool_call", default=None
 )
 
 _INSTRUCTIONS = """\
@@ -100,15 +121,10 @@ class CallerPat(httpx2.Auth):
     def auth_flow(
         self, request: httpx2.Request
     ) -> Generator[httpx2.Request, httpx2.Response, None]:
-        if headers := _bot_call_headers.get():
+        if headers := _call_headers.get():
             # All people on an app's MCP connection share its bot account, so the account check
-            # cannot keep them apart. The caller's identity, conversation, and schedule never pass.
-            for name in (
-                get_settings().identity.header,
-                CONVERSATION_HEADER,
-                SCHEDULE_HEADER,
-                SCHEDULE_ITEM_HEADER,
-            ):
+            # cannot keep them apart. The caller's identity and conversation never pass.
+            for name in (get_settings().identity.header, CONVERSATION_HEADER):
                 request.headers.pop(name, None)
             request.headers.update(headers)
         else:
@@ -166,11 +182,11 @@ class PersonToolCall(Middleware):
             )
             headers = {"Authorization": key.secrets["value"], CONVERSATION_HEADER: conversation.id}
 
-        context_token = _bot_call_headers.set(headers)
+        context_token = _call_headers.set(headers)
         try:
             return await call_next(context)
         finally:
-            _bot_call_headers.reset(context_token)
+            _call_headers.reset(context_token)
 
 
 class ToolErrors(Middleware):
@@ -201,7 +217,9 @@ class StrictInputValidation(Middleware):
         call_next: CallNext[CallToolRequestParams, ToolResult],
     ) -> ToolResult:
         tool = await context.fastmcp_context.fastmcp.get_tool(context.message.name)
-        check_arguments(tool.name, tool.parameters, context.message.arguments or {})
+        arguments = context.message.arguments or {}
+        check_arguments(tool.name, tool.parameters, arguments)
+        token = current_tool_call.set((tool.name, arguments))
         try:
             return await call_next(context)
         except ToolError as error:
@@ -213,6 +231,120 @@ class StrictInputValidation(Middleware):
             if isinstance(error.__cause__, AgentApiError):
                 raise error.__cause__ from None
             raise InvalidToolArguments(tool.name, reason=str(error.__cause__.__cause__)) from error
+        finally:
+            current_tool_call.reset(token)
+
+
+async def run_tool(
+    session: AsyncSession,
+    conversation: Conversation,
+    tool: str,
+    arguments: dict,
+    *,
+    allowed_tools: AllowedTools,
+    key_name: str,
+    schedule_id: str | None = None,
+    schedule_item: dict | None = None,
+) -> object:
+    """Run a tool as the conversation's agent, for a person who confirmed the start or the
+    schedule, and return its answer. Raises ``ToolCallRefused`` when the tool refuses.
+    Commits ``session``.
+
+    The tool runs in this process, and its key passes the same checks as in a request from
+    outside. The confirmation and the schedule are context variables, so no such request
+    can set them."""
+    # The API builds this server after it mounts all apps.
+    from druks.api.server import app  # noqa: PLC0415
+
+    # The agent chose the tool and its arguments, so the tool acts only where the agent
+    # acts: in the chats of its box.
+    key = await get_druks_account_token(
+        session,
+        conversation.account_id,
+        allowed_tools,
+        name=key_name,
+        scoped_to=conversation.scoped_to,
+    )
+    # The route reads the key and locks the conversation in its own transaction.
+    await session.commit()
+    authorization = key.secrets["value"]
+    token = await PatTokenVerifier().verify_token(authorization.removeprefix(BEARER_PREFIX))
+    # The tool runs in a context of its own, as for a request from outside.
+    context = Context()
+    context.run(auth_context_var.set, AuthenticatedUser(token))
+    context.run(
+        _call_headers.set,
+        {"Authorization": authorization, CONVERSATION_HEADER: conversation.id},
+    )
+    context.run(current_start_confirmed.set, True)
+    context.run(current_schedule_id.set, schedule_id)
+    context.run(current_schedule_item.set, schedule_item)
+    try:
+        result = await asyncio.create_task(
+            app.state.mcp_server.call_tool(tool, arguments), context=context
+        )
+    except (FastMCPError, NotFoundError) as error:
+        reason = str(error)
+        # A refusal of the MCP layer itself is plain text.
+        with suppress(ValueError):
+            reason = json.loads(reason)["message"]
+        raise ToolCallRefused(reason) from error
+    # fastmcp wraps an answer that is not an object.
+    content = result.structured_content or {}
+    return content["result"] if content.keys() == {"result"} else content
+
+
+async def get_chat_command(
+    name: str, account: Account, allowed_tools: AllowedTools
+) -> tuple[str, dict] | None:
+    """The tool that ``name`` starts with ``!``, and its input schema. None when the
+    account or its agent cannot use it."""
+    # The API builds this server after it mounts all apps.
+    from druks.api.server import app  # noqa: PLC0415
+
+    tool = app.state.chat_commands.get(name)
+    if not tool or (allowed_tools is not Toolkit.ALL and tool not in allowed_tools):
+        return
+    owner = app.state.tool_apps[tool]
+    if owner and not await account.can_use_app(get_app(owner)):
+        return
+    if await is_available(app.state.tool_preconditions[tool]):
+        return tool, app.state.tool_parameters[tool]
+
+
+def get_command_name(tool: str) -> str | None:
+    """The name that a person types after ``!`` to start ``tool``."""
+    # The API builds this server after it mounts all apps.
+    from druks.api.server import app  # noqa: PLC0415
+
+    commands = app.state.chat_commands
+    return next((name for name, started in commands.items() if started == tool), None)
+
+
+def list_argument_rows(arguments: dict) -> list[str]:
+    """The arguments of a tool as a list for a person, in Markdown."""
+    return [
+        f"- {make_label(snake_name(name))}: {get_argument_text(value)}"
+        for name, value in arguments.items()
+    ]
+
+
+def get_argument_text(value: object) -> str:
+    """A value that an agent gave, on one line. It adds no formatting and no link to the
+    text around it."""
+    text = " ".join(str(value).split())
+    if len(text) > ARGUMENT_TEXT_LIMIT:
+        text = f"{text[:ARGUMENT_TEXT_LIMIT]}…"
+    return re.sub(r"([\\`*\[\]<>])", r"\\\1", text)
+
+
+async def is_available(preconditions: list[Callable]) -> bool:
+    try:
+        for check in preconditions:
+            await check()
+    except ToolNotAvailable:
+        return False
+    return True
 
 
 _TOOL_TAGS = frozenset({"agent", "bot", "browser", "rig"})
@@ -347,6 +479,33 @@ def _install_app_namespacing(api: FastAPI, app_names: set[str]) -> None:
     api.openapi = namespaced
 
 
+def _list_chat_commands(api: FastAPI, app_names: set[str]) -> dict[str, str]:
+    """The tool of each name that a person types after ``!`` in a chat: the workflows of the
+    files, and the agent tools of the Python apps."""
+    # Manifest actions import Workflow, which loads Chat and this server.
+    from druks.manifests.actions import get_start_operation, list_workflow_files  # noqa: PLC0415
+
+    commands = {file.name: get_start_operation(file) for _, file in list_workflow_files()}
+    python_apps = set()
+    for app in iter_apps():
+        if app.has_app_file:
+            for workflow in app.manifest.workflows:
+                if workflow.runs.on_demand:
+                    commands[f"{app.name}.{workflow.name}"] = get_tool_name(
+                        get_start_operation(workflow), [app.name], app_names
+                    )
+        elif not app.builtin:
+            python_apps.add(app.name)
+    for route in iter_route_contexts(api.routes):
+        if isinstance(route.original_route, APIRoute) and "agent" in route.tags:
+            app_name = _get_app_name(list(route.tags), app_names)
+            if app_name in python_apps:
+                commands[f"{app_name}.{route.operation_id}"] = get_tool_name(
+                    route.operation_id, [app_name], app_names
+                )
+    return commands
+
+
 def _list_tool_preconditions(api: FastAPI, app_names: set[str]) -> dict[str, list[Callable]]:
     # A coroutine dependency that takes no parameters can only check configuration
     # and raise. It is a precondition, not a request resource. The list of tools
@@ -367,10 +526,7 @@ def _visible_while(preconditions: list[Callable], app_name: str) -> AuthCheck:
     async def is_visible(context: AuthContext) -> bool:
         # The MCP layer binds no request session.
         async with session_scope() as session:
-            try:
-                for precondition in preconditions:
-                    await precondition()
-            except ToolNotAvailable:
+            if not await is_available(preconditions):
                 return False
             if context.token.claims.get("person"):
                 return bool(await Mcp.get_for_app(session, app_name))
@@ -487,7 +643,8 @@ def create_mcp_app(api: FastAPI) -> StarletteWithLifespan:
     _validate_agent_tools(api)
     app_names = {app.name for app in iter_apps()}
     _install_app_namespacing(api, app_names)
-    tool_preconditions = _list_tool_preconditions(api, app_names)
+    api.state.chat_commands = _list_chat_commands(api, app_names)
+    api.state.tool_preconditions = _list_tool_preconditions(api, app_names)
     # Druks builds the client here and not through from_fastapi, which owns the transport.
     # raise_app_exceptions=False makes an app crash reach the tool as the app's
     # sanitized 500. The tool needs no mask. The error codes reach the agent.
@@ -508,7 +665,7 @@ def create_mcp_app(api: FastAPI) -> StarletteWithLifespan:
             RouteMap(mcp_type=MCPType.EXCLUDE),
         ],
         mcp_component_fn=partial(
-            _prepare_tool, api.state.tool_parameters, tool_preconditions, app_names
+            _prepare_tool, api.state.tool_parameters, api.state.tool_preconditions, app_names
         ),
     )
     proxy = SignInProxy() if get_settings().manager.authorization_endpoint.strip() else None
@@ -530,6 +687,7 @@ def create_mcp_app(api: FastAPI) -> StarletteWithLifespan:
             StrictInputValidation(),
         ],
     )
+    api.state.mcp_server = server
     server.tool(
         get_run,
         annotations=ToolAnnotations(
