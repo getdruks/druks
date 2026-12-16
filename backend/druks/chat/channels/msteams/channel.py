@@ -1,3 +1,4 @@
+import contextlib
 import json
 import logging
 import mimetypes
@@ -5,19 +6,23 @@ import secrets
 from html.parser import HTMLParser
 
 from dbos import DBOS
-from microsoft_teams.api import Account as TeamsAccount
-from microsoft_teams.api import CreateConversationParams, MessageActivityInput
+from microsoft_teams import cards
+from microsoft_teams.api import MessageActivityInput
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from druks import ui
 from druks.accounts.models import Account
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.agents.models import Agent
 from druks.chat.channels.base import Channel
+from druks.chat.constants import QUESTION_LIMIT
 from druks.chat.enums import ConversationSource
-from druks.chat.exceptions import ChannelHasNoThreadsError
+from druks.chat.exceptions import ChannelHasNoThreadsError, FormError
 from druks.chat.models import Conversation, Message
 from druks.chat.service import deliver
 from druks.files.datastructures import File
+from druks.notifications.constants import CLOSED_MESSAGE
+from druks.notifications.models import Notification, mint_correlation_token
 from druks.prompts import render_prompt
 from druks.redis import get_client
 from druks.registry import iter_apps
@@ -28,7 +33,7 @@ from druks.services.microsoft_teams.client import MicrosoftTeamsClient
 from druks.services.microsoft_teams.webhooks import list_files
 from druks.settings import get_settings
 
-from . import constants
+from . import constants, delivery
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +83,25 @@ class MessageText(HTMLParser):
         self.text += data
 
 
+def list_card_words(element: dict) -> list[str]:
+    """The words of an element of an Adaptive Card and of the elements inside it. The agent
+    reads the words of a chart in its fallback."""
+    if element.get("type", "").startswith("Chart.") and "fallback" in element:
+        return list_card_words(element["fallback"])
+    words = []
+    for key in ("text", "title", "label", "altText", "codeSnippet"):
+        if element.get(key):
+            words.append(element[key])
+    for fact in element.get("facts", []):
+        words.append(f"{fact['title']}: {fact['value']}")
+    for key in ("body", "items", "columns", "rows", "cells", "actions", "choices"):
+        for child in element.get(key, []):
+            words.extend(list_card_words(child))
+    if "card" in element:
+        words.extend(list_card_words(element["card"]))
+    return words
+
+
 class MsteamsChannel(Channel):
     """The Druks bot in Microsoft Teams. A person writes to it in a personal chat, or tags it
     in a thread of a team channel."""
@@ -85,6 +109,9 @@ class MsteamsChannel(Channel):
     name = ConversationSource.MSTEAMS
     service = MicrosoftTeams
     has_readable_threads = True
+    has_buttons = True
+    has_inputs = True
+    has_blocks = True
     reaction_ack = "1f440_eyes"
 
     @classmethod
@@ -130,7 +157,7 @@ class MsteamsChannel(Channel):
             # A reply with no tag gets no refusal, because it can be for a person in the
             # thread.
             if is_addressed:
-                await cls.post(activity["conversation"]["id"], PRIVATE_AGENT_MESSAGE)
+                await delivery.post(activity["conversation"]["id"], PRIVATE_AGENT_MESSAGE)
             return
         return await cls.save_message(
             session, row, account, activity, agent_id=agent.id if agent else None
@@ -159,7 +186,7 @@ class MsteamsChannel(Channel):
                 contents.append(await MicrosoftTeams.download_file(shared))
             except MicrosoftError as error:
                 logger.warning("Chat could not save Teams message %s: %s", activity["id"], error)
-                await cls.post(
+                await delivery.post(
                     activity["conversation"]["id"],
                     constants.FILE_NOT_DOWNLOADED.format(name=shared["name"]),
                 )
@@ -219,26 +246,36 @@ class MsteamsChannel(Channel):
         }
 
     @classmethod
-    async def post(cls, chat_id: str, text: str) -> str:
-        """Post ``text`` in the chat ``chat_id``, and return the source ID of the message."""
-        client = await MicrosoftTeams.get_bot_client()
-        posted = await client.conversations.create_activity(
-            chat_id, MessageActivityInput(text=text, text_format="extendedmarkdown")
-        )
-        return f"{chat_id}:{posted.id}"
+    async def get_chat_id(cls, conversation: Conversation) -> str:
+        """The Teams chat where the conversation lives: its thread, or else the bot's personal
+        chat with the person."""
+        _, _, chat_id = conversation.thread_id.partition("/")
+        return chat_id or await delivery.get_personal_chat(conversation.user_id)
 
     @classmethod
-    async def get_personal_chat(cls, user_id: str) -> str:
-        """The ID of the personal chat of the bot with the Teams user ``user_id``. Teams gives
-        the chat that the bot and the person already have."""
-        card = await MicrosoftTeams.get()
-        client = await MicrosoftTeams.get_bot_client()
-        chat = await client.conversations.create(
-            CreateConversationParams(
-                members=[TeamsAccount(id=user_id)], tenant_id=card.identity["tenant_id"]
-            )
+    def validate_fields(cls, fields: list[dict]) -> None:
+        """Refuse fields that Teams has no input for, or whose message is too large with the
+        longest question that the agent can ask."""
+        form = delivery.get_question("x" * QUESTION_LIMIT, fields, [], mint_correlation_token())
+        message = MessageActivityInput().add_card(cards.AdaptiveCard(body=form))
+        if delivery.get_message_size(message) > constants.MESSAGE_BYTES_LIMIT:
+            raise FormError("The form is too large for Teams. Ask for fewer fields or options.")
+
+    @classmethod
+    async def post_buttons(
+        cls, session: AsyncSession, conversation: Conversation, notification: Notification
+    ) -> str:
+        chat_id = await cls.get_chat_id(conversation)
+        return await delivery.deliver_notification(session, notification, chat_id)
+
+    @classmethod
+    async def remove_buttons(
+        cls, session: AsyncSession, conversation: Conversation, notification: Notification
+    ) -> None:
+        chat_id, _, activity_id = notification.message_id.rpartition(":")
+        await delivery.deliver_notification(
+            session, notification, chat_id, activity_id=activity_id, outcome=CLOSED_MESSAGE
         )
-        return chat.id
 
     @classmethod
     async def get_welcome(cls) -> str:
@@ -264,8 +301,8 @@ class MsteamsChannel(Channel):
         person = activity["from"]
         chat_id = activity["conversation"]["id"]
         if get_thread_id(activity):
-            await cls.post(chat_id, constants.UNLINKED_REPLY)
-            chat_id = await cls.get_personal_chat(person["id"])
+            await delivery.post(chat_id, constants.UNLINKED_REPLY)
+            chat_id = await delivery.get_personal_chat(person["id"])
         is_first_contact = await get_client().set(
             name=constants.WELCOME_KEY.format(user=person["id"]),
             value="1",
@@ -273,9 +310,9 @@ class MsteamsChannel(Channel):
             ex=constants.WELCOME_TTL_SECONDS,
         )
         if is_first_contact:
-            await cls.post(chat_id, await cls.get_welcome())
+            await delivery.post(chat_id, await cls.get_welcome())
         endpoint = get_settings().urls.endpoint.rstrip("/")
-        await cls.post(
+        await delivery.post(
             chat_id,
             constants.LINK_MESSAGE.format(url=f"{endpoint}/api/chat/services/msteams/link/{token}"),
         )
@@ -284,15 +321,28 @@ class MsteamsChannel(Channel):
     async def send_reply(
         cls, session: AsyncSession, conversation: Conversation, reply: Message
     ) -> None:
-        """Post the reply where the conversation lives, in pieces that fit a Teams message.
-        The first piece's Teams ID is the reply's source ID."""
-        _, _, chat_id = conversation.thread_id.partition("/")
-        chat_id = chat_id or await cls.get_personal_chat(conversation.user_id)
-        source_ids = [
-            await cls.post(chat_id, reply.answer[start : start + constants.MESSAGE_TEXT_LIMIT])
-            for start in range(0, len(reply.answer), constants.MESSAGE_TEXT_LIMIT)
-        ]
-        reply.source_id = source_ids[0]
+        """Post the reply where the conversation lives: one card when it has blocks, or else
+        its text in pieces that fit a Teams message. The first piece's Teams ID is the
+        reply's source ID."""
+        chat_id = await cls.get_chat_id(conversation)
+        if reply.blocks:
+            stack = ui.Stack(reply.answer_blocks)
+            reply.source_id = await delivery.deliver(
+                session,
+                chat_id,
+                stack.to_markdown(),
+                account=conversation.account,
+                blocks=stack.blocks,
+                controls=[],
+            )
+        else:
+            source_ids = [
+                await delivery.post(
+                    chat_id, reply.answer[start : start + constants.MESSAGE_TEXT_LIMIT]
+                )
+                for start in range(0, len(reply.answer), constants.MESSAGE_TEXT_LIMIT)
+            ]
+            reply.source_id = source_ids[0]
         await session.commit()
 
     @classmethod
@@ -307,13 +357,21 @@ class MsteamsChannel(Channel):
 
     @classmethod
     def get_message_text(cls, message: dict) -> str:
-        """The text of a Graph message. Teams writes a message as HTML."""
+        """The text of a Graph message. Teams writes a message as HTML, and Graph gives its
+        Adaptive Cards as attachments."""
         content = message["body"]["content"]
-        if message["body"]["contentType"] != "html":
-            return content.strip()
-        parser = MessageText()
-        parser.feed(content)
-        return parser.text.strip()
+        if message["body"]["contentType"] == "html":
+            parser = MessageText()
+            parser.feed(content)
+            content = parser.text
+        words = [content.strip()]
+        for attachment in message.get("attachments", []):
+            if attachment["contentType"] == constants.ADAPTIVE_CARD_CONTENT_TYPE:
+                # Another bot's unreadable card must not hide the rest of the thread.
+                with contextlib.suppress(ValueError, KeyError, TypeError, AttributeError):
+                    card = json.loads(attachment["content"])
+                    words.append("\n".join(list_card_words(card)))
+        return "\n".join(filter(bool, words))
 
     @classmethod
     async def read_thread(cls, session: AsyncSession, conversation: Conversation) -> list[dict]:

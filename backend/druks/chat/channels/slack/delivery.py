@@ -9,28 +9,24 @@ from typing import Literal
 
 import aiohttp
 from slack_sdk.errors import SlackApiError, SlackRequestError
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks import ui
 from druks.accounts.models import Account
-from druks.browser.models import BrowserEntry
+from druks.chat.channels.constants import IMAGE_EXTENSIONS, TRUNCATION_MARKER
+from druks.chat.channels.delivery import cut_markdown, get_image_files
 from druks.chat.channels.slack import constants as slack
 from druks.chat.exceptions import FormError
-from druks.files import File
-from druks.files.constants import FILE_URL_PREFIX
-from druks.files.models import FileRecord
 from druks.files.storage import get_file_storage
+from druks.notifications import constants as notifications
 from druks.notifications.buttons import encode_action, encode_button
 from druks.notifications.exceptions import (
     BlocksRefusedError,
     ChannelUnavailableError,
     DeliveryError,
 )
-from druks.registry import app_registry
 from druks.services.slack.client import SlackClient
-from druks.settings import get_settings
-from druks.ui.blocks import get_absolute_url, iter_parts
+from druks.ui.blocks import get_absolute_url
 
 logger = logging.getLogger(__name__)
 
@@ -52,17 +48,11 @@ _BLOCK_REFUSALS = {
     "posting_to_channel_denied",
 }
 
-# A line that opens or closes a code fence: its indent, three or more backticks or
-# tildes, then the rest.
-_FENCE = re.compile(r"(\s*)(`{3,}|~{3,})(.*)")
-
 # A link as a text form writes it: its words, each bracket escaped, then its address.
 _MARKDOWN_LINK = re.compile(r"\[((?:\\.|[^\\\]])*)\]\(([^)\s]+)\)")
 
 # An outside http(s) address. Its path ends at the query or the fragment.
 _OUTSIDE_ADDRESS = re.compile(r"https?://[^/?#]*(?P<path>[^?#]*)", re.IGNORECASE)
-
-SUBMIT_ACTION = {"id": "submit", "label": "Submit"}
 
 # A number field takes text. Slack shows its number input only in a modal.
 FIELD_ELEMENTS = {
@@ -93,45 +83,6 @@ PLAN_OMISSION_MESSAGE = (
     "Druks did not send the first {left:,} of the {total:,} tasks of this plan because Slack "
     "limits its size."
 )
-
-
-def cut_markdown(text: str, limit: int) -> str:
-    """``text`` when it fits in ``limit`` characters. Otherwise, the most whole lines of
-    ``text`` that fit with the marker after them. A code fence that those lines leave open
-    closes before the marker. The marker and what follows it then stay outside the fence.
-    When not even the first line fits, its start replaces the lines. A first
-    line that opens a fence keeps no start, because a part of a fence closes nothing."""
-    if len(text) <= limit:
-        return text
-    room = limit - len(slack.TRUNCATION_MARKER)
-    lines: list[str] = []
-    # Each line except the first has a newline before it.
-    size = -1
-    open_fence = ""
-    for line in text.split("\n"):
-        fence_after = open_fence
-        if match := _FENCE.match(line):
-            indent, fence, rest = match.groups()
-            if open_fence:
-                if fence.startswith(open_fence.lstrip()) and not rest.strip():
-                    fence_after = ""
-            # Backticks with another backtick after them on the line are inline code.
-            elif fence[0] == "~" or "`" not in rest:
-                # The closer takes the opener's indent. A fence in a list item then closes in it.
-                fence_after = indent + fence
-        closer = f"\n{fence_after}" if fence_after else ""
-        if size + 1 + len(line) + len(closer) > room:
-            break
-        lines.append(line)
-        size += 1 + len(line)
-        open_fence = fence_after
-    if lines:
-        kept_text = "\n".join(lines).rstrip("\n")
-        return kept_text + (f"\n{open_fence}" if open_fence else "") + slack.TRUNCATION_MARKER
-    # The loop stopped at the first line. ``closer`` then says whether that line opens a fence.
-    if closer:
-        return slack.TRUNCATION_MARKER
-    return text[:room] + slack.TRUNCATION_MARKER
 
 
 def get_input(field: dict) -> dict:
@@ -240,7 +191,7 @@ def get_image_block(image: ui.Image, slack_file_ids: dict[str, str] | None) -> d
         source = {"slack_file": {"id": slack_file_ids[image.url]}}
     elif (
         outside_address
-        and outside_address["path"].lower().endswith(slack.IMAGE_EXTENSIONS)
+        and outside_address["path"].lower().endswith(IMAGE_EXTENSIONS)
         and len(address) <= slack.IMAGE_URL_LIMIT
     ):
         source = {"image_url": address}
@@ -296,7 +247,7 @@ def get_form(
         inputs = [
             {
                 **get_input(field.model_dump()),
-                "block_id": slack.INPUT_ID_PREFIX.format(position=position) + field.name,
+                "block_id": notifications.INPUT_ID_PREFIX.format(position=position) + field.name,
             }
             for field in fields
         ]
@@ -901,7 +852,7 @@ def get_blocks(
         controls += inputs if len(inputs) <= room else [*inputs[: room - 1], inputs[-1]]
     elif fields:
         controls += [get_input(field) for field in fields]
-        actions = [SUBMIT_ACTION]
+        actions = [notifications.SUBMIT_ACTION]
     if actions:
         controls.append(
             {
@@ -964,7 +915,7 @@ def get_blocks(
         # The content keeps its start, as a cut body does. Druks removes what follows the cut.
         for part in content:
             if part["type"] == "markdown" and len(part["text"]) > room:
-                if room > len(slack.TRUNCATION_MARKER):
+                if room > len(TRUNCATION_MARKER):
                     kept_parts.append(
                         {"type": "markdown", "text": cut_markdown(part["text"], room)}
                     )
@@ -1081,27 +1032,7 @@ async def deliver(
         draw = partial(
             message, blocks=druks_blocks, question=question.lstrip("\n"), deep_link=deep_link
         )
-        # An image names a Druks file by the address of the file, alone or after the endpoint.
-        endpoint = get_settings().urls.endpoint.rstrip("/")
-        files = {}
-        for image in iter_parts(druks_blocks, ui.Image):
-            path = image.url.removeprefix(endpoint)
-            if path.startswith(FILE_URL_PREFIX):
-                record = await session.get(FileRecord, path.removeprefix(FILE_URL_PREFIX))
-                if (
-                    record
-                    and not record.deleted_at
-                    and record.content_type in slack.IMAGE_CONTENT_TYPES
-                    and record.size <= slack.IMAGE_BYTES_LIMIT
-                    and (app := app_registry.get(record.app))
-                    and await account.can_use_app(app)
-                    # Everyone in the channel sees an upload. A recording's screenshot stays
-                    # a link, so Druks checks each person who opens it.
-                    and not await session.scalar(
-                        select(BrowserEntry.id).where(BrowserEntry.screenshot == File(id=record.id))
-                    )
-                ):
-                    files[image.url] = record
+        files = await get_image_files(session, druks_blocks, account, limit=slack.IMAGE_BYTES_LIMIT)
         # This layout uses the address of each file in place of a Slack file id. An image
         # that keeps its block then names its address.
         drawn = draw(slack_file_ids={url: url for url in files})

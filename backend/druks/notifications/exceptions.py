@@ -42,7 +42,7 @@ class ChannelUnavailableError(DeliveryError):
 
 
 class BlocksRefusedError(DeliveryError):
-    """Slack refuses the blocks of the message. The same message can still go as text."""
+    """The channel refuses the blocks of the message. The same message can still go as text."""
 
 
 class ActionRefusedError(NotificationError):

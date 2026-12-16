@@ -25,6 +25,7 @@ from druks.durable import Run
 from druks.locks import lock
 from druks.models import Base
 from druks.notifications.buttons import encode_action, encode_button
+from druks.notifications.clicks import call_action
 from druks.notifications.constants import (
     ACTION_RUNNING_MESSAGE,
     CLOSED_MESSAGE,
@@ -39,7 +40,6 @@ from druks.services.slack.webhooks import (
     CONNECT_IN_DRUKS_MESSAGE,
     CONNECT_MESSAGE,
     SlackInteractivity,
-    call_action,
     explain_reason,
     replace_buttons,
     run_action,
@@ -244,6 +244,7 @@ async def test_signed_click_routes_through_respond(
         channel="C1",
         message_ts=_MESSAGE_TS,
         outcome="<@U7> chose Approve.",
+        question=None,
     )
     # The request's own session committed the transition. Clear the cache of the ambient,
     # task-scoped session to read it.
@@ -331,7 +332,7 @@ async def test_click_that_is_not_the_clickers_to_answer_explains_it_to_the_click
     tmp_path, druks_db, slack_card, started, monkeypatch
 ):
     monkeypatch.setattr(
-        "druks.services.slack.webhooks.respond_to_notification",
+        "druks.notifications.services.respond_to_notification",
         AsyncMock(side_effect=AnswerNotAllowedError("Only the person who started it answers.")),
     )
     body = _interactivity_body(encode_button("token", "approve"))
@@ -435,6 +436,7 @@ async def test_a_submit_reads_the_inputs_and_shows_the_answers_in_their_place(
             channel="C1",
             message_ts=_MESSAGE_TS,
             outcome=f"<@U7> answered:\n{shown}",
+            question=None,
         ),
     ]
 
@@ -593,7 +595,14 @@ async def test_a_click_answers_the_run_with_the_inputs_and_shows_them_in_their_p
     assert resume_spy == [{"id": run.id, "note": "", "answered_by": answered_by, **reply}]
     # Druks does not ask the chat's agent.
     assert started.await_args_list == [
-        call(replace_buttons, approval.id, channel="C1", message_ts=_MESSAGE_TS, outcome=outcome)
+        call(
+            replace_buttons,
+            approval.id,
+            channel="C1",
+            message_ts=_MESSAGE_TS,
+            outcome=outcome,
+            question=None,
+        )
     ]
 
 
@@ -981,7 +990,7 @@ def called(monkeypatch):
         accounts.append(account_id)
         return await call_route(method, path, json=json, account_id=account_id)
 
-    monkeypatch.setattr("druks.services.slack.webhooks.call_route", call)
+    monkeypatch.setattr("druks.notifications.clicks.call_route", call)
     return accounts
 
 
