@@ -135,7 +135,7 @@ class App:
     # names a static top-level page. The tab shows that page's label. An app thus never
     # writes a label twice. An app that ships its own frontend declares its tabs there
     # instead.
-    navigation: ClassVar[list[str]] = []
+    navigation: ClassVar[Sequence[str]] = ()
     # The app's top-level package, which ``discover`` walks. It defaults to the package
     # that defines the subclass. By the ``<package>/app.py`` convention, that package is
     # always the app's root. An app thus sets it only when the class is outside its
@@ -158,9 +158,9 @@ class App:
     # the coherence of the resolved settings. An example is whether its provider
     # answers. ``druks doctor`` runs each one through the same ``CheckResult`` report
     # as its core checks. It reports a check that raises under this app's name, so that
-    # the check cannot hide a core failure. The default is none. Declare a list to add
+    # the check cannot hide a core failure. The default is none. Declare a tuple to add
     # them.
-    checks: "ClassVar[list[Check]]" = []
+    checks: "ClassVar[Sequence[Check]]" = ()
     # What this app's code declares. Each thing registers itself here when Python
     # defines it.
     workflows = _OwnRegistry("workflows", key=lambda cls: cls.kind)
