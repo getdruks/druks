@@ -67,8 +67,8 @@ CONNECT_MESSAGE = (
 # The same message, for an installation with no address for the link.
 CONNECT_IN_DRUKS_MESSAGE = (
     "Your Slack account is not connected to Druks. Druks thus cannot run this action as you. "
-    "After you connect it, click the button again. To connect it, select Connect Slack "
-    "under Chat → Channels in Druks."
+    "After you connect it, click the button again. To connect it, open the Slack card "
+    "under Settings → Connections → Services in Druks."
 )
 
 

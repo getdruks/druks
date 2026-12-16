@@ -1115,7 +1115,7 @@ session's key, and the webhook secret.
   [Bot](writing-an-app.md#answer-whatsapp-with-a-bot). Druks creates a bot
   account and a bot admin account for the number. These accounts never sign in.
   The number starts [closed](#open-a-number).
-- **A private number.** An admin opens **Chat → Channels**, selects **Add
+- **A private number.** An admin opens **Chat Settings → Channels**, selects **Add
   number** and scans the QR code. To pair your phone, open **Settings → Phones**
   and select **Pair my phone** beside the number. The page lists the private
   Bots of the apps that you can use. Send the one-time code to that number from
@@ -1299,13 +1299,14 @@ Slack is a source for Chat. You write to the Druks bot in a direct message, or
 tag it in a room. The Bot answers there, under your account and with your whole
 toolkit.
 One Slack app serves every app in Druks. Connect the Slack card first: see
-[Slack](configuration.md#slack). **Chat → Channels** shows the workspace, the
-bot, and your Slack account while the card is connected.
+[Slack](configuration.md#slack). While the card is connected, an admin sees the
+workspace, the bot, and their Slack account under **Chat Settings → Channels**.
 
 ### Link your account
 
-Druks knows you by your Slack account. Select **Connect Slack** on the Slack
-pane. Slack asks you to sign in. Druks saves your Slack token under your
+Druks knows you by your Slack account. Open the Slack card under **Settings →
+Connections → Services** and select **Connect your Slack account**. Slack asks
+you to sign in. Druks saves your Slack token under your
 account, like a Gmail connection. Other apps can use that grant. **Disconnect**
 revokes it. Druks refuses a Slack account from another workspace.
 
@@ -1414,7 +1415,7 @@ picture. The app needs the `chat:write.customize` scope: see
 Another app's bot or a Slack workflow can tag the bot in a room too, after an
 admin accepts it. Druks calls each of them an automation. The first time an
 automation tags the bot, the bot says in the thread that it does not answer this
-automation yet. It adds a link to the Slack pane of **Chat → Channels**. Under
+automation yet. It adds a link to the Slack pane of **Chat Settings → Channels**. Under
 **Automations**, the pane lists each automation that tagged the bot, by its name
 in Slack. An admin selects **Accept**. The agent then answers the tag that waited
 and each later tag of that automation, in the thread. **Remove** makes the
@@ -1451,13 +1452,14 @@ account and with your whole toolkit.
 One bot serves the installation, in one Microsoft tenant. An admin sets it up
 first: see
 [Set up the Microsoft Teams bot](services/microsoft.md#set-up-the-microsoft-teams-bot).
-**Chat → Channels** shows a Microsoft Teams pane with your Microsoft account
-while the Microsoft Teams card is connected.
+While the Microsoft Teams card is connected, an admin sees a Microsoft Teams pane
+with their Microsoft account under **Chat Settings → Channels**.
 
 ### Link your Microsoft account
 
-Druks knows you by your Microsoft account. Select **Connect Microsoft Teams**
-on the Microsoft Teams pane. Microsoft asks you to sign in. Druks saves the
+Druks knows you by your Microsoft account. Open the Microsoft Teams card under
+**Settings → Connections → Services** and select **Connect your Microsoft Teams
+account**. Microsoft asks you to sign in. Druks saves the
 sign-in under your account, with your Microsoft user ID in the tenant. Other
 apps can use that sign-in. **Disconnect** revokes it. A sign-in on another
 Microsoft card, such as Outlook Mail, does not link you.
@@ -1526,12 +1528,13 @@ GitHub is a source for Chat. You tag the operator App in an issue or pull reques
 comment. The Bot answers there, under your account and with your whole
 toolkit. The App's slug is the tag, for example `@druks-acme`. The channel is live
 while the GitHub card is connected: see [GitHub](configuration.md#github).
-**Chat → Channels** shows the tag and your GitHub account.
+An admin sees the tag and their GitHub account under **Chat Settings → Channels**.
 
 ### Link your account
 
-Druks knows you by your GitHub account. Select **Connect GitHub** on the GitHub
-pane. GitHub asks you to authorize the App. Druks saves your GitHub sign-in
+Druks knows you by your GitHub account. Open the GitHub card under **Settings →
+Connections → Services** and select **Connect your GitHub account**. GitHub asks
+you to authorize the App. Druks saves your GitHub sign-in
 under your account, like a Gmail connection. Other apps can use that grant.
 Your Chat sandbox acts on GitHub with it. **Disconnect** revokes it.
 
