@@ -117,8 +117,8 @@ async def test_build_invocation_uses_server_schema_and_env_auth(
     ):
         assert text in wrapper
     assert invocation.stdin == b"A large prompt stays on stdin."
-    assert invocation.credentials.home == (
-        HomeCopy(".config/opencode/skills", get_settings().skills_dir, members=("a", "b")),
+    assert invocation.credentials.home[-1] == HomeCopy(
+        ".config/opencode/skills", get_settings().skills_dir, members=("a", "b")
     )
     env = invocation.env
     assert env is not None
@@ -134,6 +134,8 @@ async def test_build_invocation_uses_server_schema_and_env_auth(
     }
     config = json.loads(env["OPENCODE_CONFIG_CONTENT"])
     assert config["enabled_providers"] == ["anthropic"]
+    # Nobody answers in a call: no rule asks, and the question tool is off.
+    assert list(config["permission"].items()) == [("*", "allow"), ("question", "deny")]
     assert config["mcp"]["github"]["headers"] == {
         "Authorization": "Bearer {env:MCP_GITHUB_TOKEN}",
         "X-Trace-Key": "{env:MCP_TRACE_KEY}",

@@ -1431,7 +1431,8 @@ saves an API key for a provider that the harness runs.
 
 `paths.harness_config_root` points at optional CLI configuration that Druks
 carries into sandboxes. The installer creates the root. Compose mounts it
-read-only at `/harnesses`. Claude and Codex each read their named directory:
+read-only at `/harnesses`. Claude, Codex, and OpenCode each read their named
+directory:
 
 ```text
 ~/.config/druks/harnesses/
@@ -1440,15 +1441,21 @@ read-only at `/harnesses`. Claude and Codex each read their named directory:
 │   ├── CLAUDE.md
 │   ├── settings.json
 │   └── plugins/
-└── codex/
-    ├── AGENTS.md
-    └── config.toml
+├── codex/
+│   ├── AGENTS.md
+│   └── config.toml
+└── opencode/
+    └── AGENTS.md
 ```
 
 Missing files are optional. Druks copies no credentials file. It removes the
 `mcpServers` block from `.claude.json` before the copy. MCP credentials are
-sandbox entries. Provider credentials do not belong in this root. OpenCode and
-Pi do not read it.
+sandbox entries. Provider credentials do not belong in this root. Pi does not
+read it.
+
+Nobody answers a question in a workflow call. An OpenCode call thus allows every
+action and has no `question` tool. Claude and Codex calls run with their
+permission prompts turned off.
 
 The default harness, model, billing, effort, and timeout live in **Settings →
 Instructions**. Each instruction can override each of them on its app's page.
