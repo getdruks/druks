@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 import secrets
 from base64 import b64decode
 from contextlib import asynccontextmanager
@@ -37,6 +38,9 @@ if TYPE_CHECKING:
     from druks.chat.models import Conversation
 
 logger = logging.getLogger(__name__)
+
+# The ref and the name in a line of a snapshot, such as: e3:textbox "Email" val="ana"
+SNAPSHOT_NAME = re.compile(r'^(e\d+):\S+ "(.*?)"(?= val="|[^"\n]*$)', re.MULTILINE)
 
 
 def get_card_message(conversation: "Conversation", *, button: str, action: str) -> str:
@@ -400,12 +404,11 @@ class AgentBrowser:
             logger.warning("recording %s lost a step: %r", self.recording_id, error)
             return {}
 
-    async def keep_names(self, nodes: list[dict]) -> None:
+    async def keep_names(self, snapshot: str) -> None:
         """Keep the names of a snapshot's elements for the words of the next actions."""
         self.names = {
-            node["ref"]: " ".join(node["name"].split())[: constants.ELEMENT_NAME_MAX_LENGTH]
-            for node in nodes
-            if node["name"]
+            ref: " ".join(name.split())[: constants.ELEMENT_NAME_MAX_LENGTH]
+            for ref, name in SNAPSHOT_NAME.findall(snapshot)
         }
         await self.save()
 

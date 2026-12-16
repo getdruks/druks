@@ -628,16 +628,18 @@ def bridge_requests(monkeypatch):
     """The requests the PinchTab bridge receives through the forward."""
     requests = []
     replies = {
-        "/navigate": {"tabId": "tab-1", "url": "https://journal.example/notes", "title": "Notes"},
-        "/evaluate": {"result": ["first", "second"]},
-        "/text": {"text": "Field notes"},
-        "/snapshot": {"nodes": [{"ref": "e1", "role": "link", "name": "More"}]},
-        "/action": {"success": True},
+        "/navigate": {
+            "json": {"tabId": "tab-1", "url": "https://journal.example/notes", "title": "Notes"}
+        },
+        "/evaluate": {"json": {"result": ["first", "second"]}},
+        "/text": {"json": {"text": "Field notes"}},
+        "/snapshot": {"text": 'e1:link "More"\n'},
+        "/action": {"json": {"success": True}},
     }
 
     def answer(request):
         requests.append(request)
-        return httpx.Response(200, json=replies[request.url.path])
+        return httpx.Response(200, **replies[request.url.path])
 
     transport = httpx.MockTransport(answer)
     monkeypatch.setattr(httpx, "AsyncClient", partial(httpx.AsyncClient, transport=transport))
@@ -655,9 +657,7 @@ async def test_pinchtab_drives_one_tab_through_the_bridge(borrow, bridge_request
             "second",
         ]
         assert await pinchtab.text() == "Field notes"
-        assert await pinchtab.snapshot() == {
-            "nodes": [{"ref": "e1", "role": "link", "name": "More"}]
-        }
+        assert await pinchtab.snapshot() == 'e1:link "More"\n'
         assert await pinchtab.action("click", ref="e1") == {"success": True}
 
     launch_script = browser.commands[0][2]
@@ -667,12 +667,13 @@ async def test_pinchtab_drives_one_tab_through_the_bridge(borrow, bridge_request
     token = re.search(r"DRUKS_BROWSER_CLIENT_TOKEN=(\S+)", launch_script).group(1)
     assert {request.headers["authorization"] for request in bridge_requests} == {f"Bearer {token}"}
     assert browser.forwarded_port == 9867
-    _, navigate, evaluate, _, _, action = bridge_requests
+    _, navigate, evaluate, _, snapshot, action = bridge_requests
     assert json.loads(navigate.content) == {"url": "https://journal.example/notes"}
     assert json.loads(evaluate.content) == {
         "expression": "[...document.links].map((link) => link.href)",
         "awaitPromise": True,
     }
+    assert snapshot.url.params["format"] == "compact"
     assert json.loads(action.content) == {"kind": "click", "ref": "e1"}
     assert browser.listener.is_closed
     assert browser.is_released

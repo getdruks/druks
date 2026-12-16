@@ -220,9 +220,11 @@ async function startPinchTab(proxyServer) {
       idpi: {
         enabled: true,
         strictMode: true,
-        scanContent: true,
+        // The scan matches word patterns. It refuses ordinary pages, such as the Python
+        // docs, and takes 30 seconds on a long one. wrapContent marks the text of a page
+        // as untrusted.
+        scanContent: false,
         wrapContent: true,
-        scanTimeoutSec: 5,
       },
       // PinchTab refuses a page that arrives from a private address, unless
       // the address is a trusted proxy. It takes addresses, not host names.

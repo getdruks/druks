@@ -369,13 +369,14 @@ async def browser_evaluate(
 
 @agent_browser_router.get("/snapshot", operation_id="browser_snapshot", tags=BROWSER_TOOL_TAGS)
 async def browser_snapshot(browser: AgentBrowserDep) -> dict:
-    """The page's accessibility tree. Its refs name elements for browser_action. In a
-    chat, the page is the one that browser_navigate opened last."""
+    """The page's accessibility tree, one line for each element: its ref, its role, its
+    name, and its value. The refs name elements for browser_action. In a chat, the page is
+    the one that browser_navigate opened last."""
     async with browser.pinchtab() as pinchtab:
         snapshot = await pinchtab.snapshot()
-        await browser.keep_names(snapshot["nodes"])
+        await browser.keep_names(snapshot)
         await browser.record(pinchtab, "Read the page")
-        return snapshot
+        return {"snapshot": snapshot}
 
 
 @agent_browser_router.get("/text", operation_id="browser_text", tags=BROWSER_TOOL_TAGS)

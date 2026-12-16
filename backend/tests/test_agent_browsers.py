@@ -112,7 +112,7 @@ def bridge(monkeypatch, recorder):
             return httpx.Response(200, content=b"last")
         requests.append(request)
         if request.url.path == "/snapshot":
-            return httpx.Response(200, json={"nodes": [{"ref": "e1", "name": "Email"}]})
+            return httpx.Response(200, text='e1:textbox "Email" val="secret" *\n')
         if request.url.path == "/evaluate":
             return httpx.Response(409, json={"error": "no current tab"})
         if request.url.path == "/text":
