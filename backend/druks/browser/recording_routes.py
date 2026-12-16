@@ -67,7 +67,7 @@ async def list_browser_recordings(
     return [
         {
             **_describe_recording(row, browsers.get(row.BrowserRecording.id)),
-            "picture": summaries[row.BrowserRecording.id].picture,
+            "screenshot": summaries[row.BrowserRecording.id].screenshot,
             "duration": summaries[row.BrowserRecording.id].duration,
         }
         for row in rows
@@ -83,8 +83,8 @@ async def get_browser_recording(
     entries = await BrowserEntry.list_for_recording(session, recording_id)
     return {
         **_describe_recording(row, browsers.get(recording_id)),
-        "picture": next((entry.picture for entry in entries if entry.picture), None),
-        "duration": entries[-1].elapsed,
+        "screenshot": next((entry.screenshot for entry in entries if entry.screenshot), None),
+        "duration": entries[-1].elapsed + entries[-1].duration,
         "entries": entries,
     }
 

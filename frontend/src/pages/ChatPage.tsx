@@ -15,7 +15,7 @@ import {
   compareConversations, conversationReducer, conversationTitle, formAnswer, formErrors, getUnansweredMessage, initialConversation, onboardingSteps, questionAnswer, savedReplyRows, threadRows,
   type ActiveRun, type Choice, type Conversation, type ConversationAction, type ConversationSummary, type Message, type Question, type ReplyBlock, type ReplyRow,
 } from '../chat/state'
-import { BrowserPicture } from '../components/BrowserPicture'
+import { BrowserScreenshot } from '../components/BrowserScreenshot'
 import { WatchBrowser } from '../components/WatchBrowser'
 import { browserScreenshot, browserTool } from '../lib/browser'
 import { Button, Select } from '../components/Control'
@@ -771,7 +771,7 @@ function ToolRow({ call }: { call: ToolCall }) {
   const status = call.status ?? 'pending'
   const labels = { pending: 'Pending', in_progress: 'Running', completed: 'Complete', failed: 'Failed' }
   const output = 'rawOutput' in call ? call.rawOutput : call.content
-  const picture = status === 'completed' && browserScreenshot(browserTool(call), output ?? call.content)
+  const screenshot = status === 'completed' && browserScreenshot(browserTool(call), output ?? call.content)
   return <>
     <details className="druks-disclosure druks-panel chat-tool">
       <summary>
@@ -786,6 +786,6 @@ function ToolRow({ call }: { call: ToolCall }) {
         {output === undefined ? <p>{status === 'completed' || status === 'failed' ? 'No output.' : 'Waiting for output.'}</p> : <pre>{JSON.stringify(output, null, 2)}</pre>}
       </div>
     </details>
-    {picture && <BrowserPicture {...picture} linked />}
+    {screenshot && <BrowserScreenshot {...screenshot} linked />}
   </>
 }

@@ -109,11 +109,14 @@ async def require_file_access(
     request: Request, session: SessionDep, account: Account = Depends(current_account)
 ) -> None:
     """The caller must be able to use the file's app, or to see the recording that the file
-    is a picture of. The route answers an unknown file."""
+    belongs to. The route answers an unknown file."""
     file_id = request.path_params["file_id"]
     record = await session.get(FileRecord, file_id)
     recording_id = await session.scalar(
-        select(BrowserEntry.recording_id).where(BrowserEntry.picture == File(id=file_id))
+        select(BrowserEntry.recording_id).where(
+            (BrowserEntry.screenshot == File(id=file_id))
+            | (BrowserEntry.screen_recording == File(id=file_id))
+        )
     )
     if recording_id:
         await BrowserRecording.get_for_account(session, recording_id, account)

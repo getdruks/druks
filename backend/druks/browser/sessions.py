@@ -11,7 +11,6 @@ from typing import ClassVar
 from druks.accounts.context import current_account_id
 from druks.browser.constants import (
     CDP_CONNECT_TIMEOUT_SECONDS,
-    RECORDER_PORT,
     SESSION_EXPORT_TIMEOUT_SECONDS,
     SESSION_LAUNCH_TIMEOUT_SECONDS,
 )
@@ -231,15 +230,15 @@ def get_launch_options(
     site: str, *, client: BrowserClient | None, token: str, read_only: bool, is_recorded: bool
 ) -> tuple[dict[str, str], str]:
     """The launcher's environment and proxy for a borrowed browser. ``client``
-    starts beside Chrome and answers only ``token``. A recorded browser keeps a picture
-    of each change of the page."""
+    starts beside Chrome and answers only ``token``. A recorded browser
+    records the screen while the agent works."""
     env: dict[str, str] = {}
     if client:
         env["DRUKS_BROWSER_CLIENT"] = client
         env["DRUKS_BROWSER_CLIENT_TOKEN"] = token
         env["DRUKS_BROWSER_SITE"] = site
     if is_recorded:
-        env["DRUKS_BROWSER_RECORDER_PORT"] = str(RECORDER_PORT)
+        env["DRUKS_BROWSER_RECORDED"] = "1"
     if read_only:
         env["DRUKS_BROWSER_READ_ONLY"] = "1"
     settings = get_settings()

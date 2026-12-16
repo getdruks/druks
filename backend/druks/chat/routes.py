@@ -936,7 +936,7 @@ async def answer_browser_card(
         # The person's browser reaches Druks at urls.endpoint. With none set, the Host
         # of this request is its address, the rule of is_same_origin.
         endpoint = get_settings().urls.endpoint.rstrip("/") or str(request.base_url).rstrip("/")
-        return {"url": f"{endpoint}/browser-profiles/{profile.id}/login?{query}"}
+        return {"url": f"{endpoint}/browsers/profiles/{profile.id}/login?{query}"}
 
 
 def _refuse_field(name: str, message: str) -> RequestValidationError:

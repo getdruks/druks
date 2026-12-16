@@ -95,7 +95,8 @@ async def account(druks_db):
 
 @pytest.fixture
 def recorder():
-    """The next answers of the recorder in a browser's box, which fails without one."""
+    """The next recordings from a browser's box, which fails without one. Druks asks for one
+    after each step."""
     return []
 
 
@@ -105,8 +106,8 @@ def bridge(monkeypatch, recorder):
     requests = []
 
     def answer(request):
-        if request.url.path in ("/", "/tab-1"):
-            return recorder.pop(0)(request) if recorder else httpx.Response(503)
+        if request.url.path == "/recording":
+            return httpx.Response(200, json=recorder.pop(0)) if recorder else httpx.Response(503)
         if request.url.path == "/screenshot":
             return httpx.Response(200, content=b"last")
         requests.append(request)
@@ -117,9 +118,9 @@ def bridge(monkeypatch, recorder):
         if request.url.path == "/text":
             return httpx.Response(200, json={"text": "Atlas"})
         if request.url.path == "/action":
-            if json.loads(request.content)["kind"] == "type":
-                return httpx.Response(200, json={"success": True, "result": {}, "route": "type"})
-            return httpx.Response(400, json={"error": "ref e9 not found in snapshot"})
+            if json.loads(request.content)["kind"] == "click":
+                return httpx.Response(400, json={"error": "ref e9 not found in snapshot"})
+            return httpx.Response(200, json={"success": True, "result": {}, "route": "type"})
         url = json.loads(request.content)["url"]
         return httpx.Response(200, json={"tabId": "tab-1", "url": url})
 
@@ -431,7 +432,7 @@ async def test_a_chat_turn_opens_the_page_with_the_person_s_profile(
     assert boxes.egress == ["public"]
     assert "DRUKS_BROWSER_READ_ONLY=1" in box.launch
     assert "DRUKS_BROWSER_SITE=atlas.example" in box.launch
-    assert "DRUKS_BROWSER_RECORDER_PORT=" in box.launch
+    assert "DRUKS_BROWSER_RECORDED=1" in box.launch
     await druks_db.refresh(profile)
     assert profile.last_used_at
 
@@ -755,7 +756,7 @@ async def test_a_signed_out_shared_profile_tells_the_admins_once_a_day(
     await druks_db.refresh(shared)
     assert shared.status == BrowserSessionStatus.READY
     [notification] = await Notification.list_for_account(druks_db, account.id)
-    assert notification.deep_link == "https://druks.example/browsers"
+    assert notification.deep_link == f"https://druks.example/browsers/profiles/{shared.id}/login"
     assert "atlas.example" in notification.body
     assert account.username not in notification.body
 
@@ -1055,7 +1056,7 @@ async def test_sign_in_makes_the_person_s_profile_and_opens_its_window(
     await druks_db.commit()
 
     own = await BrowserProfile.lookup(druks_db, account_id=account.id, host="atlas.example")
-    window = f"https://druks.example/browser-profiles/{own.id}/login?message={reply.id}"
+    window = f"https://druks.example/browsers/profiles/{own.id}/login?message={reply.id}"
     assert first.json() == second.json() == {"url": window}
     assert (own.account_id, own.is_read_only) == (account.id, True)
     # The save of the window gives the permission, not the click that opens it.
@@ -1081,7 +1082,7 @@ async def test_sign_in_opens_the_window_at_the_host_of_the_click_when_druks_has_
 
     own = await BrowserProfile.lookup(druks_db, account_id=account.id, host="atlas.example")
     assert answer.json() == {
-        "url": f"https://druks.test:8001/browser-profiles/{own.id}/login?message={reply.id}"
+        "url": f"https://druks.test:8001/browsers/profiles/{own.id}/login?message={reply.id}"
     }
 
 
@@ -1196,8 +1197,15 @@ async def test_steps_keep_the_field_name_and_drop_secrets(
 ):
     profile = await make_profile(druks_db, account)
     await allow(druks_db, turn, profile)
-    kept = {"now": 0, "frames": [], "url": "https://atlas.example/?token=secret#secret"}
-    recorder += [lambda request: httpx.Response(200, json=kept)] * 3
+    recording = {
+        "now": 0,
+        "url": "https://atlas.example/?token=secret#secret",
+        "isStep": False,
+        "click": None,
+        "screenRecording": None,
+        "pauses": [],
+    }
+    recorder += [recording, recording, recording]
     await chat.post(
         "/api/browser/navigate",
         headers=turn.headers,
@@ -1213,7 +1221,7 @@ async def test_steps_keep_the_field_name_and_drop_secrets(
         "/api/browser/action", headers=turn.headers, json={"kind": "click", "fields": {"ref": "e9"}}
     )
 
-    entries = (await druks_db.scalars(select(BrowserEntry).order_by(BrowserEntry.at))).all()
+    entries = (await druks_db.scalars(select(BrowserEntry).order_by(BrowserEntry.started_at))).all()
     assert [entry.step for entry in entries] == [
         "Opened atlas.example/",
         "Read the page",
@@ -1261,30 +1269,45 @@ async def test_a_reopened_chat_browser_starts_another_recording(
     assert await get_client().ttl(key) <= 60
 
 
-async def test_a_step_keeps_the_frames_since_the_step_before(
+async def test_a_step_keeps_its_screen_recording_and_the_one_before_it(
     druks_db, account, turn, boxes, chat, recorder
 ):
     profile = await make_profile(druks_db, account)
     await allow(druks_db, turn, profile)
-    requests = []
-
-    def answer(request):
-        requests.append(request)
-        # The box's clock differs from the one of Druks.
-        kept = {"now": 2500, "frames": [{"at": 1000, "data": "Zmlyc3Q="}]}
-        return httpx.Response(200, json=kept | {"url": "https://atlas.example/feed"})
-
-    recorder.append(answer)
-    opened = await chat.post(
+    await chat.post(
         "/api/browser/navigate", headers=turn.headers, json={"url": "https://atlas.example/feed"}
     )
     browser = await AgentBrowser.get_for_chat(druks_db, turn.conversation)
-    [request] = requests
-    assert request.url.path == "/tab-1"
-    assert request.headers["authorization"] == f"Bearer {browser.token}"
-    first, last = await BrowserEntry.list_for_recording(druks_db, browser.recording_id)
-    assert (first.elapsed, last.elapsed) == (0, 1.5)
-    assert last.picture.url == opened.json()["screenshot"]
+    await druks_db.execute(delete(BrowserRecording))
+    await druks_db.commit()
+    click = {"elapsed": 1, "x": 20, "y": 30, "pageWidth": 1904, "pageHeight": 990}
+    recorder.append(
+        {
+            # The box's clock differs from the one of Druks.
+            "now": 9000,
+            "url": "https://atlas.example/feed",
+            "isStep": True,
+            "click": click,
+            "screenRecording": {"startedAt": 5000, "duration": 2.5, "data": "c3RlcA=="},
+            "pauses": [{"startedAt": 1000, "duration": 0.5, "data": "cGF1c2U="}],
+        }
+    )
+    answer = await chat.post(
+        "/api/browser/action",
+        headers=turn.headers,
+        json={"kind": "scroll", "fields": {"scrollY": 700}},
+    )
+
     headers = {"X-User": account.username}
-    assert (await chat.get(first.picture.url, headers=headers)).content == b"first"
-    assert (await chat.get(last.picture.url, headers=headers)).content == b"last"
+    detail = await chat.get(f"/api/browsers/recordings/{browser.recording_id}", headers=headers)
+    pause, step = detail.json()["entries"]
+    assert (pause["elapsed"], step["elapsed"], detail.json()["duration"]) == (0, 3, 5.5)
+    assert (step["step"], step["click"]) == ("Scrolled", click)
+    assert step["screenshot"]["url"] == answer.json()["screenshot"]
+    paused = await chat.get(pause["screenRecording"]["url"], headers=headers)
+    assert paused.content == b"pause"
+    played = await chat.get(
+        step["screenRecording"]["url"], headers=headers | {"Range": "bytes=0-1"}
+    )
+    assert (played.status_code, played.content) == (206, b"st")
+    assert played.headers["content-disposition"].startswith("inline")

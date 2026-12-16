@@ -695,7 +695,7 @@ When the turn ends, Druks sends the blocks after the agent's text:
 
 In Slack, Druks uploads the image of a Druks file when the account of the conversation
 can use the app of the file. Each person who sees the message then sees that image.
-A picture of a browser recording goes as a link, because only some people can see the
+A screenshot of a browser recording goes as a link, because only some people can see the
 recording.
 
 A turn can show blocks and ask a question. In Slack, you then get one message: the
@@ -1105,9 +1105,8 @@ When the agent finds that the site signed the profile out, it calls
 `browser_sign_in`, and the browser closes. On the person's own profile, the
 profile becomes Stale. The reply then shows the card with **Sign in**. A shared
 profile does not change. The admins get a notification, at most one a day for
-each profile, and an admin selects **Log in again** in the profile. The agent
-tells the person so. The person can also make a profile of their own with
-**New profile**.
+each profile. Its link opens the login window of the profile. The agent tells the
+person so. The person can also make a profile of their own with **New profile**.
 
 Only a signed-in person gets a browser: in the web chat, and in a channel where
 the person linked their account. A Bot's account, a phone call, a schedule, a
@@ -1120,18 +1119,24 @@ explains the answers that ask the person to act.
 
 Open **Browsers** and select **Recordings**. Choose **Watch** in a chat or a run
 to see an open browser. You can stop the agent. You cannot control the browser.
-For a browser without a screen, Druks shows the latest picture.
+For a browser without a screen, Druks shows the latest screenshot.
 
 Druks makes one recording for each browser that an agent uses. Each successful
-browser tool call adds a step. Druks saves pictures when the page changes and
-when the agent opens a page, acts on it, or runs a script. Druks records
-nothing after the last step. It does not record sign-in windows or browsers
-that app code drives directly.
+browser tool call adds a step. Druks records the screen when the agent opens a page,
+acts on it, or runs a script. Before an action, Druks scrolls to the element and moves
+the mouse to it, so you can follow the agent. The player shows a ring where the
+agent clicked, and it shortens the time when nothing moves.
 
-The steps omit typed text, scripts, and the query and fragment of an address.
-Pictures can show sensitive information on the page.
+Between two steps, Druks records the first 10 seconds. The screen recording of one
+step is 60 seconds at most. Druks records nothing after the last step. A browser without a
+screen gets only a screenshot after each step. Druks does not record sign-in windows
+or browsers that app code drives directly.
 
-Only people who can see the chat or run can see its recordings and pictures.
+The steps omit typed text, scripts, and the query and fragment of an address. The
+screen recordings omit the address bar. Screen recordings and screenshots can show
+sensitive information on the page, such as text that the agent types in a field.
+
+Only people who can see the chat or run can see its recordings.
 For a private profile, only its owner can see them, even if an admin can see
 the run. A deleted chat hides its recordings. If Druks removes the run, only
 the owner of a private profile can still see its recordings.

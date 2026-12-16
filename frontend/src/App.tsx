@@ -602,7 +602,7 @@ function AppShell({
           <Route path="/browsers/recordings/:id">
             {(params) => <RecordingPage key={params.id} id={params.id} />}
           </Route>
-          <Route path="/browser-profiles/:id/login">
+          <Route path="/browsers/profiles/:id/login">
             {(params) => <LoginWindowPage id={params.id} />}
           </Route>
           {registered.flatMap((name) =>

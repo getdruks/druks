@@ -528,7 +528,8 @@ schedule gets no browser". An agent outside Chat gets no browser.
 
 A browser in a chat does not save its state back to the profile. On a site that
 renews its login at each visit, use in a chat does not keep the login fresh.
-Open the profile in **Browsers** and click **Log in again**.
+When an agent finds your profile signed out, click **Log in** in **Browsers**.
+For a shared profile, an admin opens the link in the notification.
 
 ### "nft could not load the ruleset"
 

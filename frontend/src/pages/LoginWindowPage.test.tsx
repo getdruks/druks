@@ -89,7 +89,7 @@ describe('LoginWindowPage', () => {
   })
 
   it('sends the reply of the browser card that opened it with Save', async () => {
-    window.history.pushState({}, '', '/browser-profiles/profile-1/login?message=reply-1')
+    window.history.pushState({}, '', '/browsers/profiles/profile-1/login?message=reply-1')
     const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(
       async (url) => {
         if (url === '/api/browsers/profiles') {

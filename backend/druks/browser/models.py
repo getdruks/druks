@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING
 
 import sqlalchemy
 from sqlalchemy import ForeignKey, Index, func, select, text
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.ext.hybrid import hybrid_property
@@ -315,7 +315,7 @@ class BrowserPermission(Base, Uuid7Pk):
 
 class BrowserRecording(Base, Uuid7Pk):
     """What an agent did in one open browser, as entries in order. It outlives its run, so
-    that the last reap finds its pictures."""
+    that the last reap finds its screenshots."""
 
     __tablename__ = "browser_recordings"
     __table_args__ = (
@@ -348,14 +348,12 @@ class BrowserRecording(Base, Uuid7Pk):
         session: AsyncSession,
         browser: "AgentBrowser",
         *,
-        at: datetime,
-        step: str,
-        address: str | None,
-        picture: bytes | None,
-        frames: list[tuple[datetime, bytes]],
+        started_at: datetime,
+        pauses: list[dict],
+        **fields,
     ) -> "BrowserEntry":
-        """Add a step and the frames before it. The first step makes the recording, so a
-        browser that no agent used has none."""
+        """Add a step and the pauses before it, each as the fields of its entry. The first
+        step makes the recording, so a browser that no agent used has none."""
         await session.execute(
             insert(cls)
             .values(
@@ -365,15 +363,15 @@ class BrowserRecording(Base, Uuid7Pk):
                 profile_id=browser.profile_id,
                 conversation_id=browser.conversation_id,
                 agent_call_id=browser.agent_call_id,
-                started_at=min([at, *(frame_at for frame_at, _ in frames)]),
-                last_step_at=at,
+                started_at=min([started_at, *(pause["started_at"] for pause in pauses)]),
+                last_step_at=started_at,
             )
-            .on_conflict_do_update(index_elements=["id"], set_={"last_step_at": at})
+            .on_conflict_do_update(index_elements=["id"], set_={"last_step_at": started_at})
         )
-        for frame_at, frame in frames:
-            await BrowserEntry.create(session, browser.recording_id, at=frame_at, picture=frame)
+        for pause in pauses:
+            await BrowserEntry.create(session, browser.recording_id, **pause)
         return await BrowserEntry.create(
-            session, browser.recording_id, at=at, picture=picture, step=step, address=address
+            session, browser.recording_id, started_at=started_at, **fields
         )
 
     @classmethod
@@ -451,12 +449,14 @@ class BrowserRecording(Base, Uuid7Pk):
         raise ObjectNotFound("browser recording", {"id": recording_id})
 
     async def delete(self) -> None:
-        """Delete the recording with its entries. The files task removes their pictures."""
-        pictures = select(BrowserEntry.picture).where(BrowserEntry.recording_id == self.id)
+        """Delete the recording with its entries. The files task removes their screenshots and
+        screen recordings."""
+        is_own_file = sqlalchemy.exists().where(
+            BrowserEntry.recording_id == self.id,
+            FileRecord.id.in_([BrowserEntry.screenshot, BrowserEntry.screen_recording]),
+        )
         await self.session.execute(
-            sqlalchemy.update(FileRecord)
-            .where(FileRecord.id.in_(pictures))
-            .values(deleted_at=Base.utc_now())
+            sqlalchemy.update(FileRecord).where(is_own_file).values(deleted_at=Base.utc_now())
         )
         await self.session.delete(self)
         await self.session.flush()
@@ -470,23 +470,31 @@ class BrowserRecording(Base, Uuid7Pk):
 
 
 class BrowserEntry(Base, Uuid7Pk):
-    """A moment of a recording: a picture of the page, a step of the agent, or a step with
-    its picture."""
+    """A moment of a recording: a step of the agent with its screen recording and a screenshot
+    of its result, or a screen recording of the pause between two steps."""
 
     __tablename__ = "browser_entries"
     __table_args__ = (
         sqlalchemy.CheckConstraint(
-            "num_nonnulls(picture, step) >= 1", name="browser_entries_content_check"
+            "num_nonnulls(screenshot, step, screen_recording) >= 1",
+            name="browser_entries_content_check",
         ),
-        Index("browser_entries_recording_id_at_idx", "recording_id", "at"),
-        Index("browser_entries_picture_key", "picture", unique=True),
+        Index("browser_entries_recording_id_started_at_idx", "recording_id", "started_at"),
+        Index("browser_entries_screenshot_key", "screenshot", unique=True),
+        Index("browser_entries_screen_recording_key", "screen_recording", unique=True),
     )
 
     recording_id: Mapped[str] = mapped_column(
         ForeignKey("browser_recordings.id", ondelete="CASCADE")
     )
-    at: Mapped[datetime]
-    picture: Mapped[File | None] = FileField()
+    started_at: Mapped[datetime]
+    screenshot: Mapped[File | None] = FileField()
+    screen_recording: Mapped[File | None] = FileField()
+    # In seconds.
+    screen_recording_duration: Mapped[float | None]
+    # Where the step clicked on the page, and the size of the page, in pixels. ``elapsed`` is
+    # the second of the screen recording.
+    click: Mapped[dict[str, float] | None] = mapped_column(JSONB(none_as_null=True))
     step: Mapped[str | None]
     address: Mapped[str | None]
 
@@ -496,42 +504,55 @@ class BrowserEntry(Base, Uuid7Pk):
         session: AsyncSession,
         recording_id: str,
         *,
-        at: datetime,
-        picture: bytes | None,
-        step: str | None = None,
-        address: str | None = None,
+        screenshot: bytes | None = None,
+        screen_recording: bytes | None = None,
+        **fields,
     ) -> "BrowserEntry":
-        file = None
-        if picture:
-            # The platform's own app keeps the picture, and no person uploaded it.
-            file = await File.create(
+        # The platform's own app keeps the files, and no person uploaded them.
+        if screenshot:
+            fields["screenshot"] = await File.create(
                 name="browser.jpg",
                 content_type="image/jpeg",
-                content=picture,
+                content=screenshot,
                 app="core",
                 uploaded_by=None,
             )
-        entry = cls(recording_id=recording_id, at=at, picture=file, step=step, address=address)
+        if screen_recording:
+            fields["screen_recording"] = await File.create(
+                name="browser.mp4",
+                content_type="video/mp4",
+                content=screen_recording,
+                app="core",
+                uploaded_by=None,
+            )
+        entry = cls(recording_id=recording_id, **fields)
         session.add(entry)
         await session.flush()
         return entry
 
     @classmethod
     def _timeline(cls, recording_ids: list[str]) -> sqlalchemy.Subquery:
-        """The entries with the seconds that the player waits before each one."""
-        previous_at = func.lag(cls.at).over(
-            partition_by=cls.recording_id, order_by=(cls.at, cls.id)
+        """The entries with the seconds that the player shows each one."""
+        next_started_at = func.lead(cls.started_at).over(
+            partition_by=cls.recording_id, order_by=(cls.started_at, cls.id)
         )
-        gap = func.coalesce(sqlalchemy.extract("epoch", cls.at - previous_at), 0)
+        wait = func.coalesce(sqlalchemy.extract("epoch", next_started_at - cls.started_at), 0)
         return (
             select(
                 cls.id,
                 cls.recording_id,
-                cls.at,
+                cls.started_at,
                 cls.step,
                 cls.address,
-                cls.picture,
-                func.least(gap, constants.MAX_PLAYED_GAP_SECONDS).label("gap"),
+                cls.screenshot,
+                cls.screen_recording,
+                cls.click,
+                # A screen recording plays to its end. Greatest ignores the null of an entry
+                # without one.
+                func.greatest(
+                    cls.screen_recording_duration,
+                    func.least(wait, constants.MAX_PLAYED_GAP_SECONDS),
+                ).label("duration"),
             )
             .where(cls.recording_id.in_(recording_ids))
             .subquery()
@@ -543,11 +564,10 @@ class BrowserEntry(Base, Uuid7Pk):
     ) -> Sequence[sqlalchemy.Row]:
         """The entries in order, each with its time in the player."""
         timeline = cls._timeline([recording_id]).c
-        order = (timeline.at, timeline.id)
+        order = (timeline.started_at, timeline.id)
+        end = func.sum(timeline.duration).over(order_by=order)
         rows = await session.execute(
-            select(timeline, func.sum(timeline.gap).over(order_by=order).label("elapsed")).order_by(
-                *order
-            )
+            select(timeline, (end - timeline.duration).label("elapsed")).order_by(*order)
         )
         return rows.all()
 
@@ -555,14 +575,14 @@ class BrowserEntry(Base, Uuid7Pk):
     async def list_summaries(
         cls, session: AsyncSession, recording_ids: list[str]
     ) -> dict[str, sqlalchemy.Row]:
-        """The first picture and the played length of each recording, keyed by its id."""
+        """The first screenshot and the played time of each recording, keyed by its id."""
         timeline = cls._timeline(recording_ids).c
         rows = await session.execute(
             select(
                 timeline.recording_id,
-                # uuid7 ids are time-ordered, so the smallest is the first picture.
-                func.min(timeline.picture).label("picture"),
-                func.sum(timeline.gap).label("duration"),
+                # uuid7 ids are time-ordered, so the smallest is the first screenshot.
+                func.min(timeline.screenshot).label("screenshot"),
+                func.sum(timeline.duration).label("duration"),
             ).group_by(timeline.recording_id)
         )
         return {row.recording_id: row for row in rows}

@@ -1237,7 +1237,7 @@ export interface BrowserRecording {
   isOpen: boolean
   hasScreen: boolean
   canDelete: boolean
-  picture: FileSummary | null
+  screenshot: FileSummary | null
   duration: number
 }
 
@@ -1245,11 +1245,23 @@ export interface BrowserRecordingDetail extends BrowserRecording {
   entries: BrowserEntry[]
 }
 
+/** Where a step clicked on the page, and the size of the page, in pixels. `elapsed` is the
+ * second of the screen recording. */
+export interface BrowserClick {
+  elapsed: number
+  x: number
+  y: number
+  pageWidth: number
+  pageHeight: number
+}
+
 /** A moment of a recording, with its time in the player. */
 export interface BrowserEntry {
-  at: string
+  startedAt: string
   elapsed: number
-  picture: FileSummary | null
+  screenshot: FileSummary | null
+  screenRecording: FileSummary | null
+  click: BrowserClick | null
   step: string | null
   address: string | null
 }

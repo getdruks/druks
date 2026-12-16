@@ -9,8 +9,8 @@ CDP_CONNECT_TIMEOUT_SECONDS = 30
 # PinchTab gives a page 60 seconds to load; a request waits longer than that.
 PINCHTAB_REQUEST_TIMEOUT_SECONDS = 90
 PINCHTAB_PORT = 9867
-# The recorder of session-launch, in the same box.
-RECORDER_PORT = 9868
+# A step waits this long at most for its screen recording.
+RECORDER_TIMEOUT_SECONDS = 20
 # Druks deletes a recording this long after its last step.
 RECORDING_DAYS = 7
 RECORDINGS_LISTED = 100
@@ -89,7 +89,7 @@ SIGNED_OUT_SHARED_MESSAGE = (
 )
 SIGNED_OUT_REASON = "browser.shared_profile_signed_out"
 SIGNED_OUT_NOTIFICATION = (
-    "An agent found the shared browser profile for {site} signed out. Log in again in Browsers."
+    "An agent found the shared browser profile for {site} signed out. Log in to it again."
 )
 # The admins get one notification for a shared profile in this time, however many agents
 # find it signed out. The key of the profile in Redis keeps the time.

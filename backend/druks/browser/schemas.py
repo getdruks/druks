@@ -57,16 +57,18 @@ class BrowserRecordingResponse(Schema):
     is_open: bool
     has_screen: bool
     can_delete: bool
-    picture: FileSummary | None
+    screenshot: FileSummary | None
     duration: float
 
 
 class BrowserEntryResponse(Schema):
     model_config = ConfigDict(from_attributes=True)
 
-    at: datetime
+    started_at: datetime
     elapsed: float
-    picture: FileSummary | None
+    screenshot: FileSummary | None
+    screen_recording: FileSummary | None
+    click: dict[str, float] | None
     step: str | None
     address: str | None
 

@@ -19,15 +19,15 @@ vi.mock('@novnc/novnc', () => ({
 }))
 
 const startedAt = '2026-12-16T11:00:00Z'
-const picture = (id: string): FileSummary => ({ id, name: 'browser.jpg', contentType: 'image/jpeg', size: 1, url: `/api/files/${id}` })
+const screenshot = (id: string): FileSummary => ({ id, name: 'browser.jpg', contentType: 'image/jpeg', size: 1, url: `/api/files/${id}` })
 const recording: BrowserRecordingDetail = {
   id: 'one', title: 'Find the invoice', agent: 'Scout', site: 'atlas.example',
   startedAt, expiresAt: '2026-12-23T11:03:00Z', duration: 3, isOpen: false, hasScreen: false,
   profileId: 'profile', conversationId: 'chat', agentCallId: null, runId: null,
-  canDelete: true, picture: picture('first'),
+  canDelete: true, screenshot: screenshot('first'),
   entries: [
-    { at: startedAt, elapsed: 0, step: 'Opened Atlas', picture: picture('first'), address: 'atlas.example/' },
-    { at: '2026-12-16T11:03:00Z', elapsed: 3, step: 'Clicked Invoices', picture: picture('last'), address: 'atlas.example/invoices' },
+    { startedAt, elapsed: 0, step: 'Opened Atlas', screenshot: screenshot('first'), screenRecording: null, click: null, address: 'atlas.example/' },
+    { startedAt: '2026-12-16T11:03:00Z', elapsed: 3, step: 'Clicked Invoices', screenshot: screenshot('last'), screenRecording: null, click: null, address: 'atlas.example/invoices' },
   ],
 }
 
@@ -45,7 +45,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-it('jumps to the picture and address of a step and uses played time', async () => {
+it('jumps to the screenshot and address of a step and uses played time', async () => {
   renderPage(recording)
   const invoices = await screen.findByRole('button', { name: /Clicked Invoices/ })
   expect(screen.getByRole('button', { name: 'Play' })).toBeTruthy()
@@ -57,6 +57,22 @@ it('jumps to the picture and address of a step and uses played time', async () =
   fireEvent.keyDown(window, { key: 'ArrowLeft' })
   expect(screen.getByRole('slider')).toHaveProperty('value', '0')
   expect(screen.getByAltText('Opened Atlas').getAttribute('src')).toBe('/api/files/first')
+})
+
+it('shows the screen recording of a step at the time of its click', async () => {
+  const screenRecording = { id: 'click', name: 'browser.mp4', contentType: 'video/mp4', size: 1, url: '/api/files/click' }
+  const click = { elapsed: 1, x: 20, y: 30, pageWidth: 1904, pageHeight: 990 }
+  const [opened, clicked] = recording.entries
+  renderPage({ ...recording, duration: 5, entries: [opened!, { ...clicked!, screenRecording, click }] })
+  const slider = await screen.findByRole('slider')
+  expect(document.querySelector('.br-video')).toHaveProperty('hidden', true)
+  fireEvent.change(slider, { target: { value: '4.2' } })
+  const video = screen.getByLabelText<HTMLVideoElement>('Clicked Invoices')
+  expect(video.getAttribute('src')).toBe('/api/files/click')
+  expect(video.currentTime).toBeCloseTo(1.2)
+  expect(document.querySelector('.br-click')?.getAttribute('cx')).toBe('20')
+  fireEvent.change(slider, { target: { value: '5' } })
+  expect(document.querySelector('.br-click')).toBeNull()
 })
 
 it('disconnects the view-only screen and shows the player when the browser closes', async () => {
@@ -72,7 +88,7 @@ it('disconnects the view-only screen and shows the player when the browser close
   expect(screens[0]!.disconnect).toHaveBeenCalledOnce()
 })
 
-it('shows the newest picture for a live browser without a screen', async () => {
+it('shows the newest screenshot for a live browser without a screen', async () => {
   renderPage({ ...recording, isOpen: true, canDelete: false })
   expect(await screen.findByAltText('Clicked Invoices')).toBeTruthy()
   expect(screens).toHaveLength(0)

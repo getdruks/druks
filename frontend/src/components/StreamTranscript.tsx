@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 
 import { browserScreenshot } from '../lib/browser'
-import { BrowserPicture } from './BrowserPicture'
+import { BrowserScreenshot } from './BrowserScreenshot'
 
 /**
  * Render the harness transcript (Claude or Codex) as readable rows.
@@ -98,7 +98,7 @@ type Row =
   | { kind: 'text'; text: string }
   | { kind: 'thinking'; text: string }
   | { kind: 'tool_use'; name: string; arg: string }
-  | { kind: 'tool_result'; text: string; isError: boolean; picture?: ReturnType<typeof browserScreenshot> }
+  | { kind: 'tool_result'; text: string; isError: boolean; screenshot?: ReturnType<typeof browserScreenshot> }
   | { kind: 'result'; durationMs: number | null; costUsd: number | null; tokens: number }
   | { kind: 'unknown'; label: string; detail: string }
   | { kind: 'raw'; line: string }
@@ -201,8 +201,8 @@ function rowsForEvent(event: Record<string, unknown>, raw: string, tools: Map<st
     const rows: Row[] = []
     for (const part of event.parts) {
       if (part?.type === 'tool' && part.state?.status === 'completed') {
-        const picture = browserScreenshot(part.tool, part.state.output)
-        if (picture) rows.push({ kind: 'tool_result', text: picture.alt, isError: false, picture })
+        const screenshot = browserScreenshot(part.tool, part.state.output)
+        if (screenshot) rows.push({ kind: 'tool_result', text: screenshot.alt, isError: false, screenshot })
       }
     }
     return rows
@@ -210,8 +210,8 @@ function rowsForEvent(event: Record<string, unknown>, raw: string, tools: Map<st
   if (eventType === 'message_end') {
     const message = event.message as Record<string, unknown> | undefined
     if (message?.role === 'toolResult' && !message.isError) {
-      const picture = browserScreenshot(stringOr(message.toolName, ''), message.content)
-      if (picture) return [{ kind: 'tool_result', text: picture.alt, isError: false, picture }]
+      const screenshot = browserScreenshot(stringOr(message.toolName, ''), message.content)
+      if (screenshot) return [{ kind: 'tool_result', text: screenshot.alt, isError: false, screenshot }]
     }
   }
   if (eventType === 'system') {
@@ -369,8 +369,8 @@ function sessionResponseItemRows(payload: unknown, tools: Map<string, string>): 
     const id = stringOr(obj.call_id, '')
     const name = tools.get(id) ?? ''
     tools.delete(id)
-    const picture = browserScreenshot(name, obj.output)
-    if (picture) return [{ kind: 'tool_result', text: name, isError: false, picture }]
+    const screenshot = browserScreenshot(name, obj.output)
+    if (screenshot) return [{ kind: 'tool_result', text: name, isError: false, screenshot }]
   }
   if (innerType === 'message') {
     const role = stringOr(obj.role, '')
@@ -454,7 +454,7 @@ function codexItemRows(item: unknown): Row[] {
       },
       {
         kind: 'tool_result',
-        picture: isError ? undefined : browserScreenshot(name, obj.result),
+        screenshot: isError ? undefined : browserScreenshot(name, obj.result),
         text: errorText || mcpResultText(obj.result) || '(no output)',
         isError,
       },
@@ -536,8 +536,8 @@ function userBlockRow(block: Record<string, unknown>, tool?: string): Row {
   }
   const isError = block.is_error === true
   const text = extractToolResultText(block.content)
-  const picture = isError ? undefined : browserScreenshot(tool ?? '', block.content)
-  return { kind: 'tool_result', text, isError, picture }
+  const screenshot = isError ? undefined : browserScreenshot(tool ?? '', block.content)
+  return { kind: 'tool_result', text, isError, screenshot }
 }
 
 function extractToolResultText(content: unknown): string {
@@ -694,7 +694,7 @@ function StreamRow({ row }: { row: Row }) {
           title={row.text}
         >
           <span className="stream-glyph">←</span> {truncated || '(empty)'}
-          {row.picture && <BrowserPicture {...row.picture} linked />}
+          {row.screenshot && <BrowserScreenshot {...row.screenshot} linked />}
         </div>
       )
     }

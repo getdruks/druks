@@ -2,7 +2,7 @@ import json
 import logging
 import secrets
 from base64 import b64decode
-from contextlib import asynccontextmanager, closing
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
@@ -35,7 +35,6 @@ from druks.settings import get_settings
 
 if TYPE_CHECKING:
     from druks.chat.models import Conversation
-    from druks.sandbox.host import Host
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +59,19 @@ def _site_key(conversation_id: str, site: str) -> str:
 def _last_key(conversation_id: str) -> str:
     """The key of the site of the chat's last browser_navigate."""
     return f"{constants.AGENT_BROWSER_KEY_PREFIX}chat:{conversation_id}:last"
+
+
+def _get_screen_recording_fields(
+    screen_recording: dict, clock_difference: timedelta
+) -> dict[str, object]:
+    """The fields of the screen recording's entry. The box has a clock of its own, and
+    ``clock_difference`` is how far the clock of Druks is ahead of it."""
+    started_at = datetime.fromtimestamp(screen_recording["startedAt"] / 1000, UTC)
+    return {
+        "started_at": started_at + clock_difference,
+        "screen_recording": b64decode(screen_recording["data"]),
+        "screen_recording_duration": screen_recording["duration"],
+    }
 
 
 class AgentBrowser:
@@ -319,8 +331,8 @@ class AgentBrowser:
 
     @asynccontextmanager
     async def pinchtab(self):
-        """The bridge in the browser's box, and the box. One tool at a time: a harness can
-        call two at once, and both would open a tab. When Chrome or its box dies, a chat's
+        """The bridge in the browser's box. One tool at a time: a harness can call two at
+        once, and both would open a tab. When Chrome or its box dies, a chat's
         browser closes, and the next browser_navigate starts a new one."""
         try:
             async with (
@@ -328,7 +340,7 @@ class AgentBrowser:
                 sandbox_client.attach(host_id=self.host_id) as browser,
                 PinchTab.connect(browser, self.token) as pinchtab,
             ):
-                yield pinchtab, browser
+                yield pinchtab
         except (
             httpx.NetworkError,
             httpx.RemoteProtocolError,
@@ -345,59 +357,48 @@ class AgentBrowser:
                 raise exceptions.AgentBrowserGoneError from error
             raise
 
-    async def record(
-        self,
-        pinchtab: PinchTab,
-        host: "Host",
-        step: str,
-        *,
-        tab_id: str = "",
-        has_picture: bool = False,
-    ) -> dict[str, str]:
-        """Record a step that the bridge answered, and the frames that the recorder kept
-        since the step before. ``tab_id`` is the tab that the recorder follows from now on.
-        Returns what the recording adds to the tool's answer. A failure here never fails
-        the tool."""
-        at = datetime.now(UTC)
-        address, picture, frames = None, None, []
+    async def record(self, pinchtab: PinchTab, step: str) -> dict[str, str]:
+        """Record a step that the browser did, with its screen recording and those of the
+        time since the step before. Returns what the recording adds to the tool's answer. A
+        failure here never fails the tool."""
+        fields: dict[str, object] = {"started_at": datetime.now(UTC), "step": step}
+        pauses = []
         try:
-            kept = await self._read_recorder(host, tab_id)
-            # An address can hold a secret in its query or its fragment.
-            page = urlsplit(kept["url"])
-            address = f"{page.hostname}{page.path}" if page.hostname else None
-            # The box has a clock of its own, so only the age of a frame counts.
-            frames = [
-                (at - timedelta(milliseconds=kept["now"] - frame["at"]), b64decode(frame["data"]))
-                for frame in kept["frames"]
+            response = await pinchtab.http.get(
+                "/recording", timeout=constants.RECORDER_TIMEOUT_SECONDS
+            )
+            recording = response.raise_for_status().json()
+            box_now = datetime.fromtimestamp(recording["now"] / 1000, UTC)
+            clock_difference = datetime.now(UTC) - box_now
+            pauses = [
+                _get_screen_recording_fields(pause, clock_difference)
+                for pause in recording["pauses"]
             ]
-            # PinchTab waits 30 seconds for a picture of a tab that closed.
-            if has_picture and kept["url"]:
-                response = await pinchtab.http.get(
-                    "/screenshot", params={"raw": "true", "quality": 60, "scale": 0.5}
-                )
-                picture = response.raise_for_status().content
-        except (OSError, asyncssh.Error, httpx.HTTPError) as error:
+            if screen_recording := recording["screenRecording"]:
+                fields |= _get_screen_recording_fields(screen_recording, clock_difference)
+                fields["click"] = recording["click"]
+            if url := recording["url"]:
+                # An address can hold a secret in its query or its fragment.
+                page = urlsplit(url)
+                if page.hostname:
+                    fields["address"] = f"{page.hostname}{page.path}"
+                # PinchTab waits 30 seconds for a screenshot of a tab that closed, which has no
+                # address.
+                if recording["isStep"]:
+                    response = await pinchtab.http.get(
+                        "/screenshot", params={"raw": "true", "quality": 60, "scale": 0.5}
+                    )
+                    fields["screenshot"] = response.raise_for_status().content
+        except httpx.HTTPError as error:
             logger.warning("the recorder in sandbox host %s failed: %r", self.host_id, error)
         try:
             # The step commits before the next tool starts: both write the same recording.
             async with session_scope() as session:
-                entry = await BrowserRecording.add_step(
-                    session, self, at=at, step=step, address=address, picture=picture, frames=frames
-                )
-                return {"screenshot": entry.picture.url} if entry.picture else {}
+                entry = await BrowserRecording.add_step(session, self, pauses=pauses, **fields)
+                return {"screenshot": entry.screenshot.url} if entry.screenshot else {}
         except (OSError, SQLAlchemyError) as error:
             logger.warning("recording %s lost a step: %r", self.recording_id, error)
             return {}
-
-    async def _read_recorder(self, host: "Host", tab_id: str) -> dict:
-        """The address of the tab, the time in the box, and the frames since the last read."""
-        with closing(await host.forward_local_port(constants.RECORDER_PORT)) as listener:
-            async with httpx.AsyncClient() as http:
-                response = await http.get(
-                    f"http://127.0.0.1:{listener.get_port()}/{tab_id}",
-                    headers={"Authorization": f"Bearer {self.token}"},
-                )
-        return response.raise_for_status().json()
 
     async def keep_names(self, nodes: list[dict]) -> None:
         """Keep the names of a snapshot's elements for the words of the next actions."""
