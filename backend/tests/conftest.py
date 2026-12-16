@@ -28,6 +28,7 @@ from druks.registry import (
     _app_classes,
     _app_packages,
     app_registry,
+    event_registry,
     instruction_registry,
     service_registry,
     workflow_registry,
@@ -45,6 +46,7 @@ from druks.testing import (
     seed_call,
     seed_run,
 )
+from druks.webhooks import WebhookEvent
 from druks.workflows import Workflow, current_workflow
 from druks_field_notes.models import Note
 from druks_field_notes.workflows import Summarize
@@ -320,8 +322,13 @@ def manifests(tmp_path, tmp_data_dir, registered_apps):
     folder.mkdir()
     restore_apps = snapshot_apps()
     tables = set(Base.metadata.tables)
+    events = set(event_registry)
     yield folder
     restore_apps()
+    # Python keeps the module of a webhook, so only the event of a Watcher file goes.
+    for name in set(event_registry) - events:
+        if not issubclass(event_registry[name], WebhookEvent):
+            del event_registry[name]
     for name in set(Base.metadata.tables) - tables:
         Base.metadata.remove(Base.metadata.tables[name])
     for name in [name for name in sys.modules if name.startswith("druks_manifest_")]:

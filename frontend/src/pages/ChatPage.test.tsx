@@ -905,7 +905,7 @@ describe('Run statuses', () => {
     vi.spyOn(api, 'listApps').mockResolvedValue(roster)
     vi.mocked(chatApi.listStatuses).mockResolvedValue([
       runStatus([link('Open the note')]),
-      runStatus([link('Open the old note')], { id: '01995a3c-0000-7000-8000-0000000000a2', app: '' }),
+      runStatus([link('Open the old note')], { id: '01995a3c-0000-7000-8000-0000000000a2', app: null }),
     ])
     await open()
 

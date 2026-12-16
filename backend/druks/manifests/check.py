@@ -1017,6 +1017,16 @@ class Installation:
                     f"'{workflow.name}' the record '{finished.record}', or remove '{name}' "
                     "from 'onWorkflowFinished'.",
                 )
+            followed = finished or self.workflows.get(name)
+            if not record and followed and self.sign_in_events.keys() & followed.runs.on_event:
+                yield (
+                    f"{place}runs.onWorkflowFinished",
+                    f"The workflow '{workflow.name}' runs after '{name}', and each run of "
+                    f"'{name}' is on the sign-in of a person. A run of '{workflow.name}' "
+                    "shows to more people, and it would get the values of the run of the "
+                    f"person who signed in. Remove '{name}' from 'onWorkflowFinished', and "
+                    f"do the work in a step of '{name}'.",
+                )
 
     def check_events_of_people(self, workflow, place, record, records):
         """A run on a sign-in is the run of the person who signed in, and each other run
@@ -1059,9 +1069,9 @@ class Installation:
                     "run of it is on a sign-in, and only such an event gives one. Remove "
                     f"{', '.join(others)}, or move them to another workflow.",
                 )
-        elif not record and workflow.runs.on_event:
+        if not record and workflow.runs.on_event:
             for index, entry in enumerate(workflow.inputs):
-                if entry.type in self.sign_in_services:
+                if entry.type in self.sign_in_services and entry.type not in services:
                     yield (
                         f"{place}inputs.{index}.type",
                         f"The workflow '{workflow.name}' runs 'onEvent', and its input "
@@ -1287,22 +1297,12 @@ class Installation:
         return reads
 
     def check_workflow_file(self, workflow):
-        """Check one Workflow file. It belongs to no app, and a person lets an app run on
-        a sign-in, so it takes no event of a sign-in."""
+        """Check one Workflow file, which belongs to no app and has no record."""
         yield from self.check_workflow(
             workflow, "", None, {}, workflow.instructions, {}, workflow.name
         )
-        for name in workflow.runs.on_event:
-            watcher = self.sign_in_events.get(name)
-            if watcher:
-                yield (
-                    f"runs.onEvent.{name}",
-                    f"The workflow '{workflow.name}' runs 'onEvent' on '{name}', the event of "
-                    f"the watcher '{watcher.name}' on each sign-in to '{watcher.watches}'. A "
-                    "person lets an app run on a sign-in, and a Workflow file belongs to no "
-                    "app. Take the event in a workflow of an App file, with no record and "
-                    f"an input typed with '{watcher.watches}'.",
-                )
+        yield from self.check_finished(workflow, "", None, {}, {})
+        yield from self.check_events_of_people(workflow, "", None, {})
         yield from self.check_instructions(workflow.instructions, [workflow], {})
 
     def check_workflow(self, workflow, place, record, records, instructions, named, kind):
@@ -1311,7 +1311,7 @@ class Installation:
         and ``kind`` is the kind of the workflow."""
         fields = {field.name: field for field in record.fields} if record else {}
         sign_ins = list_sign_ins(record, records)
-        if not record and any(name in self.sign_in_events for name in workflow.runs.on_event):
+        if not record and self.sign_in_events.keys() & workflow.runs.on_event:
             # A workflow on a sign-in holds it in its input typed with the service.
             sign_ins = {
                 entry.name: entry.type
@@ -1797,6 +1797,13 @@ class Installation:
                         "name. Give the workflow an input, a field of its record or an "
                         f"output of an earlier step with the name '{entry.name}'.",
                     )
+            if used.kind == "Workflow" and self.sign_in_events.keys() & used.runs.on_event:
+                yield (
+                    f"{key}.uses",
+                    f"Each run of the Workflow file '{step.uses}' is on the sign-in of a "
+                    "person, and only the event of a watcher gives one. Name another "
+                    "Workflow file.",
+                )
         elif step.uses:
             yield (
                 f"{key}.uses",

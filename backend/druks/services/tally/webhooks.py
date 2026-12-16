@@ -13,6 +13,7 @@ from .services import Tally
 
 class FormResponse(WebhookEvent):
     name = "tally.form_response"
+    event_label = "Somebody submits a form in Tally"
     event_id: str
     submission_id: str
     form_id: str

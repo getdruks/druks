@@ -1965,6 +1965,7 @@ from druks.webhooks import Webhook, WebhookEvent, verify_hmac_sha256
 
 class ReportApproved(WebhookEvent):
     name = "report.approved"
+    event_label = "Somebody approves a report"
     report_id: int
     approver: str
 
@@ -1992,11 +1993,14 @@ class NightWatchWebhook(Webhook):
 ```
 
 Declare each event as one `WebhookEvent` class: its `name` and its typed fields.
-Each field is at the top of the event. `publish()` sends the fields to each
-subscriber of the name. The class refuses a missing field or a value of another
-type when the webhook makes the event. One event name has one class in the
-installation. Two webhooks that publish one event fill the same class, and a
-second class with a name that a class has already taken raises at import.
+Each field is at the top of the event. `event_label` is a short sentence that
+says what happens and where, such as "A pull request opens in GitHub". The
+dashboard shows it after "When". It shows the name of an event with no label.
+`publish()` sends the fields to each subscriber of the name. The class refuses a
+missing field or a value of another type when the webhook makes the event. One
+event name has one class in the installation. Two webhooks that publish one event
+fill the same class, and a second class with a name that a class has already taken
+raises at import.
 [`druks check manifest`](manifest-files.md#check-a-manifest-file) reads the event classes to check
 each `onEvent` of a manifest file: the event, its fields, and the type of each filter
 value. Each published event starts the workflows of the files that name it
@@ -2797,9 +2801,10 @@ value is a list, or `None` when the provider did not report scopes.
 
 A connection can be the subject of a workflow: `subject = Connection`, from
 `druks.services`. A run on it belongs to the account that signed in, and only
-that account sees it. `row.apps` names the apps that the person lets run on the
-sign-in, which they choose in Settings. Settings offers an app there when it has
-such a workflow, or when it declares the service with `is_allowed_by_person`:
+that account sees it. `row.apps` names the apps and the Workflow files that the
+person lets run on the sign-in, which they choose in Settings. Settings offers an
+app there when it has such a workflow, or when it declares the service with
+`is_allowed_by_person`:
 
 ```python
 class NightWatch(App):
@@ -2847,9 +2852,10 @@ A change to a plain field of the service's card also publishes this signal.
 So does a token refresh that the provider answers with `invalid_grant`. Druks
 then revokes that connection, because the provider no longer accepts the grant.
 
-The platform publishes `oauth.apps_changed` after a person changes the apps
-that run on a sign-in of theirs in Settings. `apps` holds the names of the apps
-that the sign-in lists now, with `provider`, `connection_id` and `account_id`.
+The platform publishes `oauth.apps_changed` after a person changes what runs on
+a sign-in of theirs in Settings. `apps` holds the names of the apps and of the
+Workflow files that the sign-in lists now, with `provider`, `connection_id` and
+`account_id`.
 
 When
 the operator disconnects the service in Settings, Druks publishes the signal

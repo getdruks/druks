@@ -1479,7 +1479,7 @@ async def test_a_person_sets_the_apps_that_run_on_a_sign_in_of_theirs(
         # An app with no workflow on a sign-in of the service is no app of the list.
         refused = client.put(f"/api/oauth/connections/{mine.id}/apps", json={"apps": ["digest"]})
         assert refused.status_code == 422
-        assert "Name one of these apps: night_watch." in refused.json()["detail"]
+        assert "one of these apps or Workflow files: night_watch." in refused.json()["detail"]
         body = {"apps": ["night_watch"]}
         assert client.put(f"/api/oauth/connections/{theirs.id}/apps", json=body).status_code == 404
     # Only a change of the list publishes it.

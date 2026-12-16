@@ -74,8 +74,8 @@ export interface ActiveRun {
 export interface RunStatus {
   id: string
   run: string
-  /** The app of the run's workflow. Empty when no loaded app declares it. */
-  app: string
+  /** The app of the run's workflow. Null when no loaded app declares it. */
+  app: string | null
   blocks: Block[]
   /** When the first run of the retry chain started. */
   startedAt: string

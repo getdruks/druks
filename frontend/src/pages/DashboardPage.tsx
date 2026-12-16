@@ -147,7 +147,7 @@ function runLabel(row: DashboardRun): string {
 // The page of the subject of a run, or else the page of the run.
 function runPath(row: DashboardRun, parkedAt?: string): string {
   const subject = row.subjectType && row.subjectId ? { type: row.subjectType, id: row.subjectId } : null
-  return (subject && getAppUI(row.app)?.subjectPath?.(subject, { run: row.run, parkedAt })) || `/runs/${row.run}`
+  return (subject && row.app && getAppUI(row.app)?.subjectPath?.(subject, { run: row.run, parkedAt })) || `/runs/${row.run}`
 }
 
 /** A question that an agent asked in one of the person's web chats. The answer goes in the chat. */

@@ -9,6 +9,8 @@ from druks.accounts.dependencies import current_account, current_session_account
 from druks.accounts.models import Account
 from druks.apps import loader
 from druks.manifests.routes import router
+from druks.registry import event_registry
+from druks.services.github.webhooks import PullRequestOpened
 from druks.testing import asgi_client, seed_run
 from fastapi import FastAPI
 
@@ -36,6 +38,27 @@ apiVersion: druks/v1
 kind: Step
 name: say-hello-once
 run: echo hello
+"""
+MAILGUN = """\
+apiVersion: druks/v1
+kind: Service
+name: mailgun
+host: api.mailgun.net
+secrets:
+  - {name: api_key, label: API key}
+"""
+BOUNCES = """\
+apiVersion: druks/v1
+kind: Watcher
+name: mailgun-watch-bounces
+watches: mailgun
+runs:
+  onSchedule: "0 0 1 1 *"
+emits:
+  name: mailgun.bounced
+  label: An email bounces in Mailgun
+  fields: [address]
+run: echo
 """
 ADMIN = {IDENTITY_HEADER: "admin@example.com"}
 
@@ -103,6 +126,23 @@ async def test_an_invalid_file_keeps_the_workflow_that_druks_runs(manifests, dru
         "osv-scan-deps",
     )
     assert listed["invalid"] == []
+
+
+async def test_each_event_of_a_webhook_or_a_watcher_has_its_label(
+    manifests, declared_services, druks_db, monkeypatch
+):
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    monkeypatch.setitem(event_registry, PullRequestOpened.name, PullRequestOpened)
+    (manifests / "mailgun.yaml").write_text(MAILGUN)
+    # Nothing takes the event, and a new workflow can name it.
+    (manifests / "mailgun-watch-bounces.yaml").write_text(BOUNCES)
+    loader.load_installed_apps()
+
+    async with read_page_as(admin) as client:
+        labels = (await client.get("/api/workflow-events")).json()
+
+    assert labels["github.pr_opened"] == "A pull request opens in GitHub"
+    assert labels["mailgun.bounced"] == "An email bounces in Mailgun"
 
 
 async def test_the_page_of_a_workflow_has_its_start_form_or_its_next_runs(manifests, druks_db):

@@ -75,6 +75,15 @@ describe('WorkflowsPage', () => {
     expect(screen.queryByRole('link', { name: 'New workflow' })).toBeNull()
   })
 
+  it('says what starts a workflow in words, and names an event with no label', async () => {
+    vi.spyOn(api, 'listWorkflowEvents').mockResolvedValue({ 'github.pr_opened': 'A pull request opens in GitHub', 'report.approved': '' })
+    const onEvent = { 'github.pr_opened': {}, 'report.approved': {} }
+    renderPage({ workflows: [row('explain-change', { manifest: { name: 'explain-change', runs: { onEvent }, steps: [] } })], invalid: [] })
+
+    // The table, and the list of a narrow screen.
+    expect(await screen.findAllByText('When a pull request opens in GitHub or on report.approved')).toHaveLength(2)
+  })
+
   it('offers the examples when the folder has no workflow', async () => {
     renderPage({ workflows: [], invalid: [] })
 

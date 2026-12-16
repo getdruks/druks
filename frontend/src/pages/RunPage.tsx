@@ -20,7 +20,7 @@ export function RunPage({ id }: { id: string }) {
     refetchInterval: ({ state }) => (state.data && isActiveRun(state.data.run) ? 2_000 : false),
   })
   const data = query.data
-  const subjectPath = data?.subject
+  const subjectPath = data?.subject && data.run.app
     ? getAppUI(data.run.app)?.subjectPath?.(data.subject, { run: data.run.id })
     : undefined
   useEffect(() => {

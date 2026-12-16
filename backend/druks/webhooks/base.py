@@ -30,6 +30,9 @@ class WebhookEvent(BaseModel):
     to check each ``onEvent``."""
 
     name: ClassVar[str]
+    # What happens, as a person reads it: "A pull request opens in GitHub". An event can have
+    # a field with the name ``label``.
+    event_label: ClassVar[str] = ""
 
     @classmethod
     def __pydantic_init_subclass__(cls, **kwargs) -> None:

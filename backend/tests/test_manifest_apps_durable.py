@@ -88,7 +88,7 @@ from druks.services.github.client import GitHubAppClient, GitHubClient
 from druks.services.github.exceptions import RepositoryNotFoundError
 from druks.services.oauth import OauthClient
 from druks.services.routes import set_connection_apps
-from druks.services.schemas import ConnectionApps, ServiceResponse
+from druks.services.schemas import ServiceResponse
 from druks.settings import Settings, configure_settings, get_settings
 from druks.signals import publish
 from druks.skills.datastructures import InstalledSkill
@@ -984,6 +984,18 @@ workflows:
     steps:
       - {name: triage, run: triage, access: [mailhost.read]}
 """
+SORT_WORKFLOW_FILE = """
+apiVersion: druks/v1
+kind: Workflow
+name: sort-new-mail
+runs:
+  onEvent:
+    mailhost.mail_received: {}
+inputs:
+  - {name: account, type: mailhost}
+steps:
+  - {name: sort, run: sort, access: [mailhost.labels]}
+"""
 REPLY_APP_FILE = """
 apiVersion: druks/v1
 kind: App
@@ -1126,6 +1138,7 @@ async def runtime(tmp_path_factory):
         MAIL_WATCHER_FILE.replace("SCRIPT", str(scripts / "mailhost.py"))
     )
     (data_dir / "manifests" / "triage-mail.yaml").write_text(TRIAGE_APP_FILE)
+    (data_dir / "manifests" / "sort-new-mail.yaml").write_text(SORT_WORKFLOW_FILE)
     (data_dir / "manifests" / "reply-mail.yaml").write_text(REPLY_APP_FILE)
     (data_dir / "manifests" / "review-a-reply.yaml").write_text(REVIEW_WORKFLOW_FILE)
     (data_dir / "manifests" / "meeting-notes.yaml").write_text(MEETING_APP_FILE)
@@ -4899,7 +4912,7 @@ async def test_a_run_waits_for_a_user_who_does_not_allow_the_app_and_goes_on_whe
     token = current_account_id.set(owner.id)
     try:
         async with get_session(runtime.engine) as session:
-            await set_connection_apps(session, sign_in, ConnectionApps(apps=["lead_desk"]))
+            await set_connection_apps(session, sign_in, ["lead_desk"])
     finally:
         current_account_id.reset(token)
 
@@ -5104,6 +5117,30 @@ async def test_each_item_starts_the_workflow_on_its_sign_in_in_order_with_the_si
     # Each sign-in takes its own items, in their order.
     expected = [("a@example.com", "first"), ("b@example.com", "second")]
     assert read == {ana_sign_in: expected, ben_sign_in: expected}
+
+
+async def test_a_workflow_file_runs_on_the_sign_in_of_each_person_who_lets_it(
+    runtime, box, inboxes
+):
+    scopes = ["mail.labels", "mail.read", "mail.threads"]
+    ana, sign_in = await sign_in_to(runtime, "mailhost", "ana-sorts@example.com", scopes)
+    ben, _ = await sign_in_to(runtime, "mailhost", "ben-sorts-not@example.com", scopes)
+    assert "sort-new-mail" in service_registry.get("mailhost").list_sign_in_apps()
+    async with session_scope(runtime.engine) as session:
+        (await session.get(VaultSecret, sign_in)).apps = ["sort-new-mail"]
+    watching(runtime, "mailhost", prints({"position": "1", "events": [{"sender": "a"}]}))
+    before = await list_run_ids(runtime, "sort-new-mail")
+
+    [polled] = await tick_runs(runtime, WATCH)
+
+    assert polled.account_id == ana.id
+    [run] = await list_new_runs(runtime, "sort-new-mail", before)
+    run = await wait_for_the_end(runtime.engine, run.id)
+    assert (run.state, run.failure, run.account_id) == (RunState.FINISHED, None, ana.id)
+    assert run.is_hidden_from(ben.id)
+    assert await get_sign_in_refs(runtime.engine, run.id) == [
+        (sign_in, "api.mailhost.example", ["mail.labels", "mail.threads"])
+    ]
 
 
 async def test_an_event_of_a_sign_in_that_does_not_list_the_app_starts_nothing(runtime, inboxes):
@@ -5425,7 +5462,7 @@ async def test_the_schedules_page_lists_a_watcher_with_no_app(runtime):
         answered = await list_current_schedules(session, HTTPResponse(), account)
 
     [listed] = [row for row in answered.rows if row.kind == WATCH]
-    assert (listed.app, listed.cron) == ("", "0 0 1 1 *")
+    assert (listed.app, listed.cron) == (None, "0 0 1 1 *")
 
 
 async def check_step(name, sample=None, username="op@example.com", file="run-peers.yaml"):

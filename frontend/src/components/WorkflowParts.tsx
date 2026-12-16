@@ -1,8 +1,10 @@
+import { useQuery } from '@tanstack/react-query'
 import { Bot, CircleDashed, CircleHelp, CircleSlash, Clock, Play, Terminal, Workflow, Zap } from 'lucide-react'
 
+import { api } from '../api/client'
 import type { RunState, WorkflowManifest, WorkflowRun } from '../api/types'
 import { cronWords } from '../lib/cron'
-import { isFailed, LOOKS, workflowLabel } from '../lib/workflows'
+import { eventWords, isFailed, LOOKS, workflowLabel } from '../lib/workflows'
 
 /** The icon and the word of the state of a run. ``question`` is the run that waits for the person. */
 export function RunStateLabel({ run, question }: { run?: WorkflowRun; question?: string | null }) {
@@ -34,7 +36,7 @@ export function RunBars({ runs }: { runs: WorkflowRun[] }) {
 }
 
 /** What starts the workflow, in words, and a second line when it also runs on a schedule. */
-function startWords(manifest: WorkflowManifest, schedule: string | null, isPaused: boolean) {
+function startWords(manifest: WorkflowManifest, schedule: string | null, isPaused: boolean, labels?: Record<string, string>) {
   const runs = manifest.runs ?? {}
   const events = Object.keys(runs.onEvent ?? {})
   if (runs.onDemand) {
@@ -42,14 +44,15 @@ function startWords(manifest: WorkflowManifest, schedule: string | null, isPause
     return { Icon: Play, first: 'On demand', also }
   }
   if (schedule) return { Icon: Clock, first: cronWords(schedule), also: isPaused ? 'Paused' : '' }
-  if (events.length) return { Icon: Zap, first: `On ${events.join(', ')}`, also: '' }
+  if (events.length) return { Icon: Zap, first: eventWords(events, labels), also: '' }
   if (runs.onWorkflowFinished?.length)
     return { Icon: Workflow, first: `After ${runs.onWorkflowFinished.map(workflowLabel).join(', ')}`, also: '' }
   return { Icon: CircleSlash, first: 'Does not run', also: '' }
 }
 
 export function StartWhen({ manifest, schedule, isPaused }: { manifest: WorkflowManifest; schedule: string | null; isPaused: boolean }) {
-  const { Icon, first, also } = startWords(manifest, schedule, isPaused)
+  const labels = useQuery({ queryKey: ['workflowEvents'], queryFn: api.listWorkflowEvents })
+  const { Icon, first, also } = startWords(manifest, schedule, isPaused, labels.data)
   return (
     <span className="wf-with-icon">
       <Icon size={16} aria-hidden="true" />

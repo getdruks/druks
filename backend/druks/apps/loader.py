@@ -77,7 +77,7 @@ def load_installed_apps(checked: "dict[Path, Manifest] | None" = None) -> None:
             manifest_loader.declare_app(manifests[path], step_files, workflow_files, watchers)
     for manifest in manifests.values():
         if manifest.kind == "Workflow":
-            manifest_loader.declare_workflow_file(manifest, step_files, workflow_files)
+            manifest_loader.declare_workflow_file(manifest, step_files, workflow_files, watchers)
         elif manifest.kind == "Service":
             manifest_loader.declare_service(manifest)
         elif manifest.kind == "Step" and manifest.prompt:

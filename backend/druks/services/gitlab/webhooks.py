@@ -25,6 +25,7 @@ class ProjectEvent(WebhookEvent):
 
 class IssueChanged(ProjectEvent):
     name = "gitlab.issue_changed"
+    event_label = "An issue changes in GitLab"
     # The number of the issue in its project, which the calls of the client take.
     issue_iid: int
     # GitLab's action: open, close, reopen or update.
@@ -34,6 +35,7 @@ class IssueChanged(ProjectEvent):
 
 class MergeRequestChanged(ProjectEvent):
     name = "gitlab.merge_request_changed"
+    event_label = "A merge request changes in GitLab"
     merge_request_iid: int
     # GitLab's action, such as open, update, approved, merge or close.
     action: str
@@ -42,6 +44,7 @@ class MergeRequestChanged(ProjectEvent):
 
 class PipelineChanged(ProjectEvent):
     name = "gitlab.pipeline_changed"
+    event_label = "A pipeline changes in GitLab"
     pipeline_id: int
     ref: str
     sha: str

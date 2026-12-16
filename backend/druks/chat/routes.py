@@ -182,7 +182,7 @@ async def list_statuses(
             RunStatusResponse(
                 id=status.id,
                 run=run.id,
-                app=run.workflow.app if run.workflow else "",
+                app=run.workflow.app if run.workflow else None,
                 blocks=stack.blocks,
                 started_at=await run.get_first_started_at(),
             )

@@ -42,6 +42,7 @@ import {
   type UsageResponse,
 } from '../api/types'
 import { appLabel } from '../apps/registry'
+import { workflowLabel } from '../lib/workflows'
 import { money, relTimeFromIso, secondsUntil } from '../lib/format'
 import { useUsageToday } from '../lib/useUsage'
 import { useTicker } from '../lib/useTicker'
@@ -56,6 +57,9 @@ import {
   type CatalogChoice,
   type Defaults,
 } from './settings'
+
+/** The label of an app or of a Workflow file. Only the name of a Workflow file has a hyphen. */
+const declarerLabel = (name: string) => (name.includes('-') ? workflowLabel(name) : appLabel(name))
 
 const keyOnly = (harness: Harness | undefined) =>
   Boolean(harness) && !harness!.billingOptions.includes('subscription')
@@ -828,7 +832,7 @@ export function ServicesPane({ isAdmin }: { isAdmin: boolean }) {
                     <Markdown className="service-card-description" source={service.description} />
                     {service.usedBy.length > 0 && (
                       <p className="service-card-context">
-                        Used by {service.usedBy.map(appLabel).join(', ')}
+                        Used by {service.usedBy.map(declarerLabel).join(', ')}
                       </p>
                     )}
                     <p className="service-card-access">
@@ -1197,7 +1201,7 @@ function ServiceAccess({ service }: { service: Service }) {
       {service.usedBy.length > 0 && (
         <div className="svc-fact">
           <span className="svc-fact-key">used by</span>
-          <span className="svc-fact-val">{service.usedBy.map(appLabel).join(', ')}</span>
+          <span className="svc-fact-val">{service.usedBy.map(declarerLabel).join(', ')}</span>
         </div>
       )}
       {live.map((connection) => (
@@ -1217,13 +1221,14 @@ function ServiceAccess({ service }: { service: Service }) {
                   onChange={(event) =>
                     setApps(
                       connection,
-                      event.target.checked
-                        ? [...connection.apps, app]
-                        : connection.apps.filter((each) => each !== app),
+                      // A sign-in keeps the name of a removed app, which the server refuses.
+                      service.signInApps.filter((each) =>
+                        each === app ? event.target.checked : connection.apps.includes(each),
+                      ),
                     )
                   }
                 />{' '}
-                {appLabel(app)} runs on this sign-in
+                {declarerLabel(app)} runs on this sign-in
                 {service.sharedApps.includes(app) &&
                   ` and shares its items with the people who use ${appLabel(app)}`}
               </label>

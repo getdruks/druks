@@ -22,16 +22,19 @@ class BookingEvent(WebhookEvent):
 
 class BookingCreated(BookingEvent):
     name = "cal_com.booking_created"
+    event_label = "Somebody books a meeting in Cal.com"
 
 
 class BookingRescheduled(BookingEvent):
     name = "cal_com.booking_rescheduled"
+    event_label = "Somebody moves a meeting in Cal.com"
     # The booking that this one replaces. Cal.com cancelled it.
     previous_booking_uid: str
 
 
 class BookingCancelled(BookingEvent):
     name = "cal_com.booking_cancelled"
+    event_label = "Somebody cancels a meeting in Cal.com"
     cancellation_reason: str | None
 
 

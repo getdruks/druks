@@ -1154,12 +1154,10 @@ def misspell_a_value_of_a_prompt_that_two_steps_use(manifest):
         ),
         (
             "osv-scan-dependencies.yaml",
-            lambda manifest: manifest["runs"].update(onEvent={"gmail.email_received": {}}),
-            "runs.onEvent.gmail.email_received",
-            "The workflow 'osv-scan-dependencies' runs 'onEvent' on 'gmail.email_received', the "
-            "event of the watcher 'gmail-watch-inbox' on each sign-in to 'gmail'. A person lets "
-            "an app run on a sign-in, and a Workflow file belongs to no app. Take the event in "
-            "a workflow of an App file, with no record and an input typed with 'gmail'.",
+            lambda manifest: manifest.update(runs={"onEvent": {"gmail.email_received": {}}}),
+            "runs.onEvent",
+            "The workflow 'osv-scan-dependencies' runs 'onEvent' on gmail.email_received, of a "
+            "watcher on each sign-in to gmail, and it has 0 inputs typed with such a service.",
         ),
         (
             "peer-tracker.yaml",
@@ -1257,8 +1255,8 @@ def act_as_a_user_with_no_record(manifest):
             "osv-scan-dependencies.yaml",
             lambda manifest: manifest["steps"][0].update(actor="owner", access=["gmail.compose"]),
             "steps",
-            "The step 'scan' acts as a user, and a Workflow file belongs to no app that the "
-            "user can allow on a sign-in. Remove 'actor'. Give an App file a workflow on a "
+            "The step 'scan' acts as a user, and a Workflow file has no record to show its "
+            "question to that user on. Remove 'actor'. Give an App file a workflow on a "
             "record with this step.",
         ),
         (
@@ -1936,6 +1934,53 @@ def test_the_check_accepts_a_workflow_with_no_record_that_takes_the_watcher_of_i
     check_manifests(write_installation(tmp_path, "mailbox.yaml", take_mail))
 
 
+def read_each_email(manifest):
+    """The Workflow file takes the event of the watcher on gmail."""
+    manifest.update(
+        inputs=[{"name": "account", "type": "gmail"}],
+        runs={"onEvent": {"gmail.email_received": {}}},
+    )
+    manifest["steps"][0].update(access=["gmail.read"])
+
+
+def test_the_check_accepts_a_workflow_file_that_takes_the_watcher_of_its_sign_in(tmp_path):
+    check_manifests(write_installation(tmp_path, "osv-scan-dependencies.yaml", read_each_email))
+
+
+@pytest.mark.parametrize(
+    ("parts", "key", "reason"),
+    [
+        (
+            {"runs": {"onWorkflowFinished": ["osv-scan-dependencies"]}},
+            "runs.onWorkflowFinished",
+            "The workflow 'osv-report-findings' runs after 'osv-scan-dependencies', and each "
+            "run of 'osv-scan-dependencies' is on the sign-in of a person.",
+        ),
+        (
+            {"steps": [{"name": "scan", "uses": "osv-scan-dependencies"}]},
+            "steps.0.uses",
+            "Each run of the Workflow file 'osv-scan-dependencies' is on the sign-in of a person",
+        ),
+    ],
+)
+def test_the_check_refuses_a_workflow_that_takes_what_a_run_on_a_sign_in_gives(
+    tmp_path, parts, key, reason
+):
+    installation = tmp_path / "manifests"
+    installation.mkdir()
+    write_installation(installation, "osv-scan-dependencies.yaml", read_each_email)
+    given = write_manifest(
+        tmp_path,
+        "osv-scan-dependencies.yaml",
+        lambda manifest: manifest.update(name="osv-report-findings", **parts),
+    ).rename(tmp_path / "osv-report-findings.yaml")
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests([given], installation=installation)
+
+    assert f"{given}: {key}: {reason}" in str(refused.value)
+
+
 @pytest.mark.parametrize(
     ("parts", "key", "reason"),
     [
@@ -1972,6 +2017,25 @@ def test_the_check_refuses_a_workflow_on_a_sign_in_that_gets_no_sign_in(
         check_manifests(paths)
 
     assert f"{tmp_path / 'mailbox.yaml'}: {key}: {reason}" in str(refused.value)
+
+
+def test_the_check_refuses_a_second_sign_in_that_no_event_gives(tmp_path):
+    class Calendar(service_registry.get("gmail")):
+        host = "calendar.example"
+
+    second = {"name": "agenda", "type": "calendar", "optional": True}
+    paths = write_installation(
+        tmp_path,
+        "mailbox.yaml",
+        lambda manifest: take_mail(manifest, inputs=[{"name": "account", "type": "gmail"}, second]),
+    )
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests(paths)
+
+    assert "workflows.1.inputs.1.type: The workflow 'read_mail' runs 'onEvent'" in str(
+        refused.value
+    )
 
 
 def test_the_check_refuses_a_field_of_an_event_that_is_a_word_of_druks(tmp_path):

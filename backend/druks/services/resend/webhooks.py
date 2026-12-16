@@ -25,10 +25,12 @@ class EmailEvent(WebhookEvent):
 
 class EmailDelivered(EmailEvent):
     name = "resend.email_delivered"
+    event_label = "An email arrives at its recipient in Resend"
 
 
 class EmailBounced(EmailEvent):
     name = "resend.email_bounced"
+    event_label = "An email bounces in Resend"
     bounce_type: str
     bounce_subtype: str
     bounce_message: str

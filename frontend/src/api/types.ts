@@ -17,7 +17,7 @@ export type RunState =
   | 'orphaned'
 
 export interface DashboardRun {
-  app: string
+  app: string | null
   run: string
   kind: string
   state: RunState
@@ -84,7 +84,7 @@ export interface ScheduledRun {
 }
 
 export interface DashboardSchedule {
-  app: string
+  app: string | null
   kind: string
   cron: string | null
   defaultCron: string
@@ -223,8 +223,8 @@ export interface ArtifactContent {
 // One run on the subject's timeline, with its agent calls in execution order.
 export interface RunSummary {
   id: string
-  // The app that declares the kind of the run. It serves the transcripts of the run.
-  app: string
+  // The app that declares the kind of the run. Null for a Workflow file.
+  app: string | null
   // The durable kind, such as "field_notes.summarize". ``label`` is its display name
   // from the backend, such as "Summarize".
   kind: string
@@ -957,7 +957,7 @@ export interface Connection {
   id: string
   provider: string
   scopes: string[] | null
-  /** The apps that the person lets run on the sign-in. */
+  /** The apps and the Workflow files that the person lets run on the sign-in. */
   apps: string[]
   identity: Record<string, unknown> & {
     subject?: string
@@ -1048,7 +1048,7 @@ export interface Service {
   isOauth: boolean
   scopes: string[]
   usedBy: string[]
-  /** The apps with a workflow that runs on a sign-in of the service. */
+  /** The apps and the Workflow files that a person lets run on a sign-in of the service. */
   signInApps: string[]
   /** The apps of signInApps that show the items of a sign-in to each person who can use the app. */
   sharedApps: string[]

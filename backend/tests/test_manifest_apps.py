@@ -817,7 +817,7 @@ def test_a_workflow_file_is_a_workflow_of_the_installation(manifests):
 
     workflow = get_workflow("osv-scan-dependencies")
     triage = get_instruction("osv-scan-dependencies.triage")
-    assert not (workflow.app or triage.app)
+    assert (workflow.app, triage.app) == (None, None)
     assert workflow.every == "0 0 1 1 *"
     assert triage.prompt_text == "Sort the findings of the scan."
     assert workflow in iter_workflows()

@@ -17,6 +17,7 @@ SIGNATURE_TOLERANCE_SECONDS = 300
 
 class RecordingCompleted(WebhookEvent):
     name = "zoom.recording_completed"
+    event_label = "A cloud recording is ready in Zoom"
     meeting_id: str
     meeting_uuid: str
     topic: str

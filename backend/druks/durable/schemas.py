@@ -93,8 +93,9 @@ class RunResponse(Schema):
     model_config = ConfigDict(from_attributes=True)
 
     id: str
-    # The app that declares the run's kind. A subject's timeline lists the runs of every app.
-    app: str
+    # The app that declares the run's kind, or None for a Workflow file. A subject's timeline
+    # lists the runs of every app.
+    app: str | None
     # The durable kind ("software_factory.build"). ``label`` is its display name ("Build").
     kind: str
     label: DisplayLabel = Field(validation_alias="kind")

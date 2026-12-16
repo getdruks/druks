@@ -159,14 +159,14 @@ services of the apps that the installation enables and the Service files.
   and no event of another Watcher file. Each name in `emits.fields` is a slug,
   and none is `sign_in`. The check refuses a name that a pydantic model cannot
   take as a field, such as `model_dump`.
-- Only a workflow of an App file with no record, and the `saves` of a record
-  of an App file, take the event of a Watcher on a service that people sign in
-  to. The workflow has one input typed with that service, and it runs on
-  nothing else: no `onDemand`, no `onSchedule`, no `onWorkflowFinished` and no
-  other event. The record has exactly one field typed `user`, which takes the
+- Only a workflow with no record, of an App file or a Workflow file, and the
+  `saves` of a record of an App file, take the event of a Watcher on a service
+  that people sign in to. The workflow has one input typed with that service,
+  and it runs on nothing else: no `onDemand`, no `onSchedule`, no
+  `onWorkflowFinished` and no other event. The record has exactly one field typed `user`, which takes the
   person who signed in. The check refuses `saves` on that event in a record
   with no field typed `user` or with two or more, and `onEvent` on it in a
-  workflow with a record or in a Workflow file.
+  workflow with a record. No `uses` step names such a Workflow file.
   It also refuses `onEvent` in a workflow with no record and an input typed
   with a service, when no event is the event of a watcher on that service. See
   [A workflow on a sign-in](#a-workflow-on-a-sign-in).
@@ -247,7 +247,8 @@ services of the apps that the installation enables and the Service files.
   starts its runs as the person of the delivery or the default account, and a
   run on a sign-in must belong to the person who signed in.
 - A workflow with no record does not run `onWorkflowFinished` after a workflow
-  on a record whose rows hold a sign-in. Its run would get the values of the
+  on a record whose rows hold a sign-in, or after a
+  [workflow on a sign-in](#a-workflow-on-a-sign-in). Its run would get the values of the
   run of the person who signed in, and a run with no record shows to each
   person who can use the app.
 - An input with only a name has the name of a field of the record. An input
@@ -327,8 +328,8 @@ services of the apps that the installation enables and the Service files.
   [workflow on a sign-in](#a-workflow-on-a-sign-in) is. A Step file has an
   input typed with the service, and a workflow uses the Step file only when
   the key of its record, or its own input, has that name and that type. Each
-  other workflow with no record, also a Workflow file, gives no sign-in to a
-  box. A workflow that works in a repository gives no sign-in to `github`. See
+  other workflow with no record gives no sign-in to a box. A workflow that works
+  in a repository gives no sign-in to `github`. See
   [The sign-in in a box](#the-sign-in-in-a-box).
 - A field, an input or an output that links to one row of a record holds the
   key of that row. The check refuses it when the record has no `key` field.
@@ -1509,9 +1510,9 @@ The page of each other service lists the names that it gives: see
 provider. The step that writes the name gets a token with each of them, and a
 sign-in that lacks one of them does not grant the name.
 
-The App file asks for what each of its steps names, also in a Step file that a
-step uses, and for the `access` of each [Watcher file](#a-watcher-file) whose
-event one of its workflows takes. The consent screen of the service shows it
+The App file or the Workflow file asks for what each of its steps names, also in
+a Step file that a step uses, and for the `access` of each
+[Watcher file](#a-watcher-file) whose event it takes. The consent screen of the service shows it
 all. The box of a step gets a token for only the access of that step: the box
 of `fetch` reads mail and makes no draft. When the service does not give such a
 token, the box gets no token. A sign-in whose token does not expire, such as a
@@ -2228,6 +2229,7 @@ runs:
   onSchedule: "*/5 * * * *"
 emits:
   name: gmail.email_received
+  label: A new email arrives in Gmail
   fields: [sender, subject, snippet]
 shell: python
 run: |
@@ -2253,6 +2255,10 @@ polls:
 
 A sign-in has at most one run of the watcher at a time. A tick that comes while
 a run still goes starts no second run for that sign-in.
+
+`emits.label` is optional. It is a short sentence that says what happens and
+where. The dashboard shows it after "When": "When a new email arrives in Gmail".
+With no label, the dashboard shows `emits.name`.
 
 A run gives the script one JSON object on stdin, `{"position": ...}`, with the
 position that Druks kept for the watcher and that vault row. The first tick
@@ -2280,7 +2286,7 @@ Its variables are only `PATH` and the secrets of the polled vault row: a
 sign-in is one variable, the slug of the service in upper case (`GMAIL`), with
 a token that lasts at least the time limit. The token is for the `access` of
 the file, written as the `access` of a step and only of the service that the
-file watches. The app that takes the event asks for it, as
+file watches. The app or the Workflow file that takes the event asks for it, as
 [The access of a step](#the-access-of-a-step) says. For a service that cannot
 give a token with less than the sign-in holds, Druks checks that the sign-in
 grants the `access` of the file, and the token is the token of the whole
@@ -2304,8 +2310,8 @@ beside the fields of the item. Its items belong to the person who signed in. A
 [workflow on a sign-in](#a-workflow-on-a-sign-in) takes it, and so does the
 `saves` of a record with one field typed `user`, which shows the item to each
 person who can use the app; see [A row that an event saves](#a-row-that-an-event-saves).
-Each takes the event only for an app that the sign-in lists. A Python
-subscriber of such an event
+Each takes the event only for an app or a Workflow file that the sign-in lists. A
+Python subscriber of such an event
 takes the parameter `sign_in`. The event of a watcher on a card has no
 `sign_in`: each record with `saves` and each workflow with `onEvent` takes it as
 the event of a webhook. Druks drops an item that has `author_is_bot: true`,
@@ -2314,14 +2320,14 @@ webhook.
 
 #### A workflow on a sign-in
 
-A workflow of an App file with no record takes the event of a watcher on a
-sign-in. It has one input typed with the watched service, and each run is on
-the sign-in of the event:
+A workflow with no record takes the event of a watcher on a sign-in. It is a
+Workflow file, or a workflow of an App file. It has one input typed with the
+watched service, and each run is on the sign-in of the event:
 
 ```yaml
 apiVersion: druks/v1
 kind: App
-name: mail-digest
+name: mail_digest
 workflows:
   - name: summarize
     inputs:
@@ -2344,14 +2350,16 @@ gives its box the sign-in when its `access` names the service of the input, as
 [The sign-in in a box](#the-sign-in-in-a-box) says.
 
 A sign-in is one thing, and each app uses it: no app keeps a record of it. The
-person who signed in chooses the apps. In Settings, under Services, each
-sign-in to a service shows one checkbox for each app with such a workflow, or
-with a record that saves the event, such as "Mail digest runs on this sign-in".
+person who signed in chooses what runs on it. In Settings, under Services, each
+sign-in to a service shows one checkbox for each such Workflow file, and for each
+app with such a workflow or with a record that saves the event. The checkbox says
+"Mail Digest runs on this sign-in".
 For an app whose record saves the event, the checkbox also says "and shares its
-items with the people who use Mail digest". The event of a sign-in starts only
-the workflows, and saves only the rows, of the apps that the sign-in lists, and
-the watcher polls a sign-in only while it lists such an app. A new sign-in lists no app. Nothing but such
-an event starts the workflow, because only that event gives a sign-in.
+items with the people who use Mail Digest". The event of a sign-in starts only
+the Workflow files that the sign-in lists and the workflows of the apps that it
+lists, and saves only the rows of those apps. The watcher polls a sign-in only
+while it lists one that takes the event. A new sign-in lists nothing. Nothing but
+such an event starts the workflow, because only that event gives a sign-in.
 
 A watcher belongs to the installation, as a Workflow file does: its kind is
 the name of the file. The Schedules page lists it, one row for all its sign-ins.
@@ -2359,8 +2367,8 @@ Each account can press Run now; an admin pauses it or changes its cron there.
 
 Know these things when you write a Watcher file:
 
-- A sign-in is polled while it lists an app that takes the event. To stop,
-  clear the checkbox of each app in Settings, or remove the
+- A sign-in is polled while it lists an app or a Workflow file that takes the
+  event. To stop, clear the checkbox of each one in Settings, or remove the
   sign-in. A sign-in that its person disconnected is not polled. A sign-in that
   the provider revoked fails one tick with one notification, and Druks revokes
   it at that refresh, so no later tick polls it. When the person connects it

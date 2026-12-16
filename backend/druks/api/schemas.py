@@ -76,7 +76,7 @@ class IssuedSandboxSecretResponse(Schema):
 
 
 class OpenWorkflowResponse(Schema):
-    app: str
+    app: str | None
     state: RunState
     run: str = Field(description="What get_gate, cancel_run, and retry_run take.")
     latest_agent_call: str | None = Field(
@@ -98,7 +98,7 @@ class OpenSubjectsResponse(Schema):
 
 
 class DashboardRun(Schema):
-    app: str
+    app: str | None
     run: str
     kind: str
     state: RunState
@@ -172,7 +172,7 @@ class ScheduledRun(Schema):
 
 
 class DashboardSchedule(Schema):
-    app: str
+    app: str | None
     kind: str
     cron: str | None
     default_cron: str
