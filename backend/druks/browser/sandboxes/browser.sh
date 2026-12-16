@@ -5,7 +5,7 @@
 set -eu
 export DEBIAN_FRONTEND=noninteractive
 arch="$(dpkg --print-architecture)"
-pinchtab_version=0.15.1
+pinchtab_version=0.15.2
 playwright_version=1.62.0
 
 apt-get update

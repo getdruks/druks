@@ -1253,7 +1253,8 @@ The client has five methods: ``navigate``, ``evaluate``, ``snapshot``, ``text``,
 and ``action``. They work in one tab, which ``navigate`` opens.
 ``evaluate`` returns the JSON value of the expression and waits for a promise.
 ``action`` takes a PinchTab action, for example ``action("click", ref="e5")``.
-``snapshot`` supplies the refs.
+``snapshot`` returns the page as text, with one line for each element. The line
+of an element starts with its ref.
 
 If the browser refuses a command, the method
 raises ``BrowserCommandError``. Druks starts the bridge beside Chrome and stops

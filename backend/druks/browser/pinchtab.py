@@ -41,29 +41,35 @@ class PinchTab:
             await self.evaluate("1")
         except BrowserCommandError:
             page["newTab"] = True
-        return await self._send("POST", "/navigate", json=page)
+        response = await self._send("POST", "/navigate", json=page)
+        return response.json()
 
     async def evaluate(self, expression: str):
         """The JSON value of ``expression`` in the page. A promise resolves first."""
-        reply = await self._send(
+        response = await self._send(
             "POST", "/evaluate", json={"expression": expression, "awaitPromise": True}
         )
-        return reply["result"]
+        return response.json()["result"]
 
-    async def snapshot(self) -> dict:
-        """The accessibility tree. Its refs name elements for ``action``."""
-        return await self._send("GET", "/snapshot")
+    async def snapshot(self) -> str:
+        """The accessibility tree, one line for each element. Its refs name elements for
+        ``action``."""
+        # PinchTab's JSON format asks Chrome about each element in turn, 10 seconds on a
+        # long page.
+        response = await self._send("GET", "/snapshot", params={"format": "compact"})
+        return response.text
 
     async def text(self) -> str:
-        reply = await self._send("GET", "/text")
-        return reply["text"]
+        response = await self._send("GET", "/text")
+        return response.json()["text"]
 
     async def action(self, kind: str, **fields) -> dict:
         """One PinchTab action, such as ``action("click", selector="#more")``."""
-        return await self._send("POST", "/action", json={"kind": kind, **fields})
+        response = await self._send("POST", "/action", json={"kind": kind, **fields})
+        return response.json()
 
-    async def _send(self, method: str, path: str, **request) -> dict:
+    async def _send(self, method: str, path: str, **request) -> httpx.Response:
         response = await self.http.request(method, path, **request)
         if response.is_success:
-            return response.json()
+            return response
         raise BrowserCommandError(path.removeprefix("/"), response.json()["error"])
