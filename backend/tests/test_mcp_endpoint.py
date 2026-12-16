@@ -1260,5 +1260,4 @@ async def test_each_account_sees_the_start_tool_of_an_on_demand_workflow_file(ma
     )
     assert [path for path in api.openapi()["paths"] if path.startswith("/api/workflows/")] == [
         "/api/workflows/osv-scan-dependencies/start",
-        "/api/workflows/{name}",
     ]

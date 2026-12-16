@@ -8,7 +8,7 @@ import {
   type RefObject,
 } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Activity, ArrowLeft, Bot, CalendarDays, ChartNoAxesCombined, LayoutGrid, MessageSquare, Monitor, MonitorCheck, MonitorOff, Search, Settings, Workflow } from 'lucide-react'
+import { Activity, ArrowLeft, Bot, CalendarDays, LayoutGrid, MessageSquare, Monitor, MonitorCheck, MonitorOff, Search, Settings, Workflow } from 'lucide-react'
 import { Link, Redirect, Route, Router, Switch, useLocation, type RouterProps } from 'wouter'
 import { navigate as browserNavigate, useLocationProperty } from 'wouter/use-browser-location'
 
@@ -31,7 +31,7 @@ import { RunPage } from './pages/RunPage'
 import { DashboardPage } from './pages/DashboardPage'
 import { ChatPage } from './pages/ChatPage'
 import { LoginWindowPage } from './pages/LoginWindowPage'
-import { UsagePage } from './pages/UsagePage'
+import { StepPage } from './pages/StepPage'
 import { SchedulesPage } from './pages/SchedulesPage'
 import { WorkflowEditPage, WorkflowEditorPage } from './pages/WorkflowEditorPage'
 import { WorkflowPage } from './pages/WorkflowPage'
@@ -45,7 +45,7 @@ import { appHome, appLabel, appOwning, getAppUI, registeredApps } from './apps/r
 
 const ROUTER_BASE = import.meta.env.BASE_URL.replace(/\/$/, '')
 const SHELL_PAGES: Record<string, string> = {
-  '/': 'Dashboard', '/events': 'Activity', '/usage': 'Usage', '/schedules': 'Schedules',
+  '/': 'Dashboard', '/events': 'Activity', '/schedules': 'Schedules',
   '/workflows': 'Workflows',
 }
 
@@ -130,7 +130,7 @@ export function App({ account }: { account: Account }) {
     const proceed = () => {
       position.current += options?.replace ? 0 : 1
       const work =
-        !window.location.pathname.startsWith(settingsPath) && to.startsWith(settingsPath)
+        !window.location.pathname.startsWith(settingsPath) && window.location.pathname !== `${ROUTER_BASE}/usage` && to.startsWith(settingsPath)
           ? {
               path: window.location.pathname,
               search: window.location.search.slice(1),
@@ -183,7 +183,7 @@ function AppContexts({
   const [work, setWork] = useState<{ path: string; search: string; hash: string }>(
     () => window.history.state?.druksWork ?? { path: `${ROUTER_BASE}/`, search: '', hash: '' },
   )
-  if (!isSettings && (work.path !== rawPath || work.search !== search || work.hash !== hash))
+  if (location !== '/usage' && !isSettings && (work.path !== rawPath || work.search !== search || work.hash !== hash))
     setWork({ path: rawPath, search, hash })
   if (
     isSettings &&
@@ -203,6 +203,7 @@ function AppContexts({
 
   return (
     <>
+      {location === '/usage' && <Redirect to="/settings/usage" replace />}
       <Router base={ROUTER_BASE} hook={workLocation} searchHook={workQuery} aroundNav={aroundNav}>
         <AppShell account={account} hidden={isSettings} unsavedFormRef={unsavedFormRef} />
       </Router>
@@ -291,7 +292,7 @@ function AppShell({
       const isInField = event.target instanceof HTMLElement
         && (event.target.isContentEditable || event.target.matches('input, select, textarea'))
       if (event.key === 'Escape' && !isInField) {
-        const sharedDetail = location === '/usage' || location === '/events' || location === '/schedules' || location === '/agents'
+        const sharedDetail = location === '/events' || location === '/schedules' || location === '/agents'
         const parent = ui?.parentPath?.(location) ?? (sharedDetail && app ? appHome(app) : undefined)
         if (parent) {
           if (navCount.current > 0) window.history.back()
@@ -326,7 +327,8 @@ function AppShell({
   if (isChat && chatReturnPath !== location) setChatReturnPath(location)
   const isAgents = location === '/agents' || location.startsWith('/agents/')
   const isChatSettings = location === '/apps/chat/settings' || location.startsWith('/apps/chat/settings/')
-  const isMainPage = isChat || isAgents || isChatSettings || Object.hasOwn(SHELL_PAGES, location)
+  const isWorkflows = location === '/workflows' || location.startsWith('/workflows/')
+  const isMainPage = isChat || isAgents || isWorkflows || isChatSettings || Object.hasOwn(SHELL_PAGES, location)
 
   return (
     <div className="command-center" hidden={hidden}>
@@ -350,19 +352,11 @@ function AppShell({
             </Link>
             <Link
               href="/events"
-              className="sidebar-link"
+              className="sidebar-link sidebar-link--group"
               aria-current={location === '/events' ? 'page' : undefined}
             >
               <Activity size={17} aria-hidden="true" />
               Activity
-            </Link>
-            <Link
-              href="/usage"
-              className="sidebar-link"
-              aria-current={location === '/usage' ? 'page' : undefined}
-            >
-              <ChartNoAxesCombined size={17} aria-hidden="true" />
-              Usage
             </Link>
             <Link
               href="/schedules"
@@ -373,20 +367,20 @@ function AppShell({
               Schedules
             </Link>
             <Link
-              href="/workflows"
-              className="sidebar-link"
-              aria-current={location.startsWith('/workflows') ? 'page' : undefined}
-            >
-              <Workflow size={17} aria-hidden="true" />
-              Workflows
-            </Link>
-            <Link
               href="/agents"
-              className="sidebar-link"
+              className="sidebar-link sidebar-link--group"
               aria-current={isAgents ? 'page' : undefined}
             >
               <Bot size={17} aria-hidden="true" />
               Agents
+            </Link>
+            <Link
+              href="/workflows"
+              className="sidebar-link"
+              aria-current={isWorkflows ? 'page' : undefined}
+            >
+              <Workflow size={17} aria-hidden="true" />
+              Workflows
             </Link>
           </nav>
           <div className="sidebar-apps">
@@ -515,6 +509,7 @@ function AppShell({
           <Route path="/">
             {setupPath ? <Redirect to={setupPath} replace /> : (
               <DashboardPage
+                isAdmin={account.role === 'admin'}
                 apps={
                   rosterQuery.data?.filter((entry) => !entry.builtin).map((entry) => entry.name) ?? []
                 }
@@ -540,9 +535,6 @@ function AppShell({
                 active={!hidden}
               />
             )}
-          </Route>
-          <Route path="/usage">
-            <UsagePage />
           </Route>
           <Route path="/chat/:id?">
             {(params) => <ChatPage id={params.id} account={account} />}
@@ -582,8 +574,13 @@ function AppShell({
               <WorkflowEditPage />
             </Route>
           )}
+          {account.role === 'admin' && (
+            <Route path="/workflows/steps/:name">
+              {(params) => <StepPage name={params.name} />}
+            </Route>
+          )}
           <Route path="/workflows/:name">
-            {(params) => <WorkflowPage key={params.name} name={params.name} isAdmin={account.role === 'admin'} />}
+            {(params) => <WorkflowPage key={params.name} name={params.name} account={account} />}
           </Route>
           <Route path="/browser-profiles/:id/login">
             {(params) => <LoginWindowPage id={params.id} />}

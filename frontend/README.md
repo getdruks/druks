@@ -36,7 +36,7 @@ them, copy the same files from a newer release.
 
 - The work sidebar and searchable installed app roster
 - Settings
-- Dashboard, Chat, Activity, Usage, Schedules, and Agents
+- Dashboard, Chat, Activity, Schedules, Agents, and Workflows
 - Shared routing and fallback behavior.
 
 `src/components/Page.tsx` owns page width, outer spacing, and scrolling. Use
@@ -60,11 +60,20 @@ Import the module one time from `src/apps/index.ts`. The shell finds the
 registration and does not hardcode the app name.
 
 The work sidebar keeps the same destinations across app pages. The Dashboard
-opens at `/`. Activity, Usage, Schedules, and Agents have shared routes. Schedules appears
-directly below Usage, and Agents below Schedules. App-declared navigation appears below the page
+opens at `/`. Dashboard and Chat form the first group. Activity and Schedules
+come next, then Agents and Workflows, then Apps. Usage is a personal Settings
+section at `/settings/usage`. The route `/usage` redirects there.
+App-declared navigation appears below the page
 header. Settings opens from the bottom of the sidebar. Below 650 px, a
 navigation button opens a modal drawer. Escape closes the drawer and returns
 focus to the button.
+
+The Dashboard shows members the Workflows table with their own latest runs
+when no app filter is active. The Workflows page at `/workflows` adds List and
+Map tabs for an admin. The `tab` query selects the view. The map reads
+`/api/workflows/map` and links to shared steps at `/workflows/steps/<name>`.
+The file editor uses `/api/workflows/events` for the event picker. The server
+changes the YAML. See [Manifest files](../docs/manifest-files.md).
 
 Chat uses `/chat`, `/chat/new`, and `/chat/<id>`. Its conversation list and
 thread share the platform shell. Until the steps of Set up Druks are done, a
@@ -102,7 +111,9 @@ App settings use `/apps/<name>/settings` in the work context. A gear beside the
 app name in the header opens this route. Settings search also links to app settings.
 Options, Instructions, and Bots appear only when the app declares those controls. These
 sections share one app draft. Leaving the app form offers Save, Discard, and
-Stay. An app without controls has no Settings destination. Backend app schemas
+Stay. An App file also has a read-only Details tab for an admin at
+`/apps/<name>/settings/details`. This tab opens first if there are no other
+controls. A Python app without controls has no Settings destination. Backend app schemas
 supply these forms without a frontend module. Schedule controls use the
 existing workflow overrides. Channels at `/apps/<name>/settings/channels` appears
 only when the app declares a Bot. It links the Bot's WhatsApp numbers and opens
@@ -112,7 +123,7 @@ numbers, and the Chat page links to that tab.
 
 Schedules at `/schedules` lists each thing that runs at a set time, by the day of
 its next run: the schedules of workflows, and the person's schedules with agents and
-reminders from `GET /api/dashboard/schedules`. A window changes the time and the days,
+reminders from `GET /api/dashboard/schedules`. Watchers stay off this page. A window changes the time and the days,
 pauses, runs now, or deletes, when the person can. The schedule of a workflow saves
 through `PATCH /api/settings/apps`, an agent schedule through `PUT /api/schedules/{id}`,
 and a reminder through `PATCH /api/chat/reminders/{reminder_id}`. A failed save keeps

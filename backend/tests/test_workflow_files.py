@@ -7,10 +7,12 @@ from dbos import DBOS
 from druks.accounts.context import current_account_id
 from druks.accounts.dependencies import current_account, current_session_account
 from druks.accounts.models import Account
-from druks.apps import loader
+from druks.apps import App, loader
 from druks.manifests.routes import router
-from druks.registry import event_registry
+from druks.manifests.workflow_map import get_workflow_map
+from druks.registry import app_registry, event_registry
 from druks.services.github.webhooks import PullRequestOpened
+from druks.signals import subscribe
 from druks.testing import asgi_client, seed_run
 from fastapi import FastAPI
 
@@ -67,8 +69,8 @@ ADMIN = {IDENTITY_HEADER: "admin@example.com"}
 async def read_page_as(account):
     """A client of the Workflows page and of its writes, called by ``account``."""
     api = FastAPI()
-    loader.load(api)
     api.include_router(router)
+    loader.load(api)
     api.dependency_overrides[current_account] = lambda: account
     api.dependency_overrides[current_session_account] = lambda: account
     token = current_account_id.set(account.id)
@@ -139,10 +141,85 @@ async def test_each_event_of_a_webhook_or_a_watcher_has_its_label(
     loader.load_installed_apps()
 
     async with read_page_as(admin) as client:
-        labels = (await client.get("/api/workflow-events")).json()
+        labels = (await client.get("/api/workflows/events")).json()
 
-    assert labels["github.pr_opened"] == "A pull request opens in GitHub"
-    assert labels["mailgun.bounced"] == "An email bounces in Mailgun"
+    assert labels["github.pr_opened"]["label"] == "A pull request opens in GitHub"
+    assert "repo" in labels["github.pr_opened"]["fields"]
+    assert labels["github.pr_opened"]["schedule"] is None
+    assert labels["mailgun.bounced"] == {
+        "label": "An email bounces in Mailgun",
+        "service": "Mailgun",
+        "fields": ["address"],
+        "schedule": "0 0 1 1 *",
+    }
+
+
+async def test_the_map_links_a_workflow_to_its_step_and_watcher(
+    manifests, declared_services, druks_db
+):
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    (manifests / "service.yaml").write_text(MAILGUN)
+    (manifests / "watch.yaml").write_text(BOUNCES)
+    (manifests / "step.yaml").write_text(HELLO)
+    (manifests / "sweep.yaml").write_text(
+        SWEEP.replace('onSchedule: "0 3 * * *"', "onEvent: {mailgun.bounced: {}}")
+    )
+    loader.load_installed_apps()
+    await seed_run(druks_db, kind="nightly-sweep-repos", account_id=admin.id)
+
+    async with read_page_as(admin) as client:
+        parts = (await client.get("/api/workflows/map")).json()
+
+    workflow = parts["Workflow:nightly-sweep-repos"]
+    assert workflow["live"] == 1
+    assert workflow["uses"] == ["Step:say-hello-once", "Watcher:mailgun-watch-bounces"]
+    assert workflow["workflows"][0]["steps"] == {"hello": "Step:say-hello-once"}
+    watcher = parts["Watcher:mailgun-watch-bounces"]
+    assert not watcher["isIdle"]
+    assert watcher["uses"] == ["Service:mailgun"]
+
+
+async def test_the_map_links_an_app_to_the_watcher_whose_event_its_subscriber_takes(
+    manifests, declared_services, druks_db
+):
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    (manifests / "service.yaml").write_text(MAILGUN)
+    # Python keeps the subscribers of each test, so these two events are in no other test.
+    (manifests / "watch.yaml").write_text(
+        BOUNCES.replace("watch-bounces", "watch-opens").replace("bounced", "opened")
+    )
+    (manifests / "idle.yaml").write_text(
+        BOUNCES.replace("watch-bounces", "watch-clicks").replace("bounced", "clicked")
+    )
+    loader.load_installed_apps()
+
+    class Reports(App):
+        name = "reports"
+        package = __name__
+
+    app_registry.register(Reports)
+
+    @subscribe("mailgun.opened")
+    async def count_opened(address):
+        return
+
+    parts = await get_workflow_map(druks_db, admin)
+
+    assert parts["App:reports"].uses == ["Watcher:mailgun-watch-opens"]
+    assert not parts["Watcher:mailgun-watch-opens"].is_idle
+    assert parts["Watcher:mailgun-watch-clicks"].is_idle
+
+
+async def test_the_event_replaces_only_the_value_of_runs(manifests, druks_db, monkeypatch):
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    monkeypatch.setitem(event_registry, PullRequestOpened.name, PullRequestOpened)
+    old = 'onDemand: true\n  onSchedule: "0 9 * * *"'
+    text = SCAN.replace("onDemand: true", f"# Start here\n  {old} # Keep this\n# Steps")
+    async with read_page_as(admin) as client:
+        changed = await client.post(
+            "/api/workflows/files/event", json={"event": PullRequestOpened.name, "text": text}
+        )
+    assert changed.json()["text"] == text.replace(old, "{onEvent: {github.pr_opened: {}}}")
 
 
 async def test_the_page_of_a_workflow_has_its_start_form_or_its_next_runs(manifests, druks_db):
@@ -177,13 +254,11 @@ async def test_the_page_of_a_workflow_gives_the_first_input_of_each_run_that_has
     )
     loader.load_installed_apps()
     started = await seed_run(druks_db, kind="osv-scan-deps", account_id=admin.id, state="finished")
-    scheduled = await seed_run(
-        druks_db, kind="osv-scan-deps", account_id=admin.id, state="finished"
-    )
-    # The run of a schedule starts with the time of its tick and no input.
+    member = await Account.get_or_create(druks_db, "member@example.com")
+    other = await seed_run(druks_db, kind="osv-scan-deps", account_id=member.id, state="finished")
     given = {
         started.id: [None, {"depth": 3, "__account_id__": admin.id}],
-        scheduled.id: [None, None],
+        other.id: [None, {"depth": 6, "__account_id__": member.id}],
     }
     monkeypatch.setattr(
         DBOS,
@@ -199,7 +274,85 @@ async def test_the_page_of_a_workflow_gives_the_first_input_of_each_run_that_has
     async with read_page_as(admin) as client:
         page = (await client.get("/api/workflows/osv-scan-deps")).json()
 
-    assert page["inputs"] == {started.id: 3}
+    assert page["inputs"] == {started.id: 3, other.id: 6}
+    assert page["yourLastRun"]["id"] == started.id
+    assert page["lastInputs"] == {"depth": 3}
+
+
+async def test_the_page_gives_the_first_line_of_the_first_text_of_a_finished_run(
+    manifests, druks_db, monkeypatch
+):
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    (manifests / "osv-scan-deps.yaml").write_text(
+        SCAN.replace(
+            'run: "true"}',
+            'run: "true", outputs: [{name: links, type: text, many: true}, '
+            "{name: report, type: markdown}]}\noutputs: [{name: links}, {name: report}]",
+        )
+    )
+    loader.load_installed_apps()
+    run = await seed_run(druks_db, kind="osv-scan-deps", account_id=admin.id, state="finished")
+    output = {"links": ["https://example.com"], "report": "# Two old packages\n\nRaise both."}
+    monkeypatch.setattr(
+        DBOS,
+        "list_workflows_async",
+        AsyncMock(return_value=[SimpleNamespace(workflow_id=run.id, output=output)]),
+    )
+
+    async with read_page_as(admin) as client:
+        page = (await client.get("/api/workflows/osv-scan-deps")).json()
+
+    assert page["results"] == {run.id: "Two old packages"}
+
+
+async def test_the_page_says_at_which_step_a_run_is(manifests, druks_db, monkeypatch):
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    (manifests / "say-hello-once.yaml").write_text(HELLO)
+    (manifests / "sweep.yaml").write_text(
+        SWEEP.replace("steps:", "steps:\n  - {name: first, uses: say-hello-once}")
+    )
+    loader.load_installed_apps()
+    at_hello = await seed_run(druks_db, kind="nightly-sweep-repos", account_id=admin.id)
+    between = await seed_run(druks_db, kind="nightly-sweep-repos", account_id=admin.id)
+    first = [("first.read", {"workflow": {}}), ("first", {}), ("first.write", None)]
+    done = {
+        # The call of an agent has checkpoints of its own after the read.
+        at_hello.id: [*first, ("hello.read", {"workflow": {}}), ("sandbox", "box")],
+        between.id: first,
+    }
+    monkeypatch.setattr(
+        DBOS,
+        "list_workflow_steps_async",
+        AsyncMock(
+            side_effect=lambda run_id: [
+                {"function_name": f"nightly-sweep-repos.step.{name}", "output": output}
+                for name, output in done[run_id]
+            ]
+        ),
+    )
+
+    async with read_page_as(admin) as client:
+        page = (await client.get("/api/workflows/nightly-sweep-repos")).json()
+
+    assert page["currentSteps"] == {at_hello.id: "hello"}
+
+
+async def test_the_page_and_the_check_name_the_step_files_of_a_workflow(manifests, druks_db):
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    (manifests / "say-hello-once.yaml").write_text(HELLO)
+    (manifests / "osv-scan-deps.yaml").write_text(SCAN)
+    text = SWEEP + "  - {name: scan, uses: osv-scan-deps}\n"
+    (manifests / "sweep.yaml").write_text(text)
+
+    async with read_page_as(admin) as client:
+        page = (await client.get("/api/workflows/nightly-sweep-repos")).json()
+        check = (
+            await client.post(
+                "/api/workflows/files/check", json={"text": text, "file": "sweep.yaml"}
+            )
+        ).json()
+
+    assert page["stepFiles"] == check["stepFiles"] == ["say-hello-once"]
 
 
 async def test_the_check_refuses_a_file_that_is_not_in_the_folder(manifests, druks_db, tmp_path):
@@ -250,9 +403,10 @@ async def test_the_check_gives_each_problem_at_its_line_or_the_workflow(manifest
     assert [problem["line"] for problem in refused["problems"]] == [None, 7]
     [problem] = broken["problems"]
     assert problem["line"] == 2
+    assert valid["canPickEvent"] and not broken["canPickEvent"]
 
 
-async def test_an_admin_reads_the_text_of_a_workflow_file_and_of_no_other_kind(
+async def test_an_admin_reads_a_workflow_and_edits_a_step_under_its_name(
     manifests, druks_db, tmp_path
 ):
     await Account.get_or_create(druks_db, "admin@example.com")
@@ -263,8 +417,21 @@ async def test_an_admin_reads_the_text_of_a_workflow_file_and_of_no_other_kind(
         workflow = await client.get("/api/workflows/files/osv-scan-deps.yaml", headers=ADMIN)
         step = await client.get("/api/workflows/files/say-hello-once.yaml", headers=ADMIN)
 
-    assert workflow.json() == {"text": SCAN}
-    assert step.status_code == 404
+        refused = await client.put(
+            "/api/workflows/files/say-hello-once.yaml",
+            headers=ADMIN,
+            json={"text": HELLO.replace("say-hello-once", "say-hello-twice")},
+        )
+        edited = HELLO.replace("echo hello", "echo bye")
+        saved = await client.put(
+            "/api/workflows/files/say-hello-once.yaml", headers=ADMIN, json={"text": edited}
+        )
+
+    assert workflow.json()["text"] == SCAN
+    assert (step.json()["text"], step.json()["kind"]) == (HELLO, "Step")
+    assert refused.status_code == 422
+    assert saved.status_code == 200
+    assert (manifests / "say-hello-once.yaml").read_text() == edited
 
 
 async def test_a_save_of_a_new_workflow_makes_the_folder_and_the_file_of_its_name(
@@ -302,12 +469,18 @@ async def test_a_save_refuses_a_file_of_another_kind(manifests, druks_db, tmp_pa
     await Account.get_or_create(druks_db, "admin@example.com")
 
     async with asgi_client(header_app(tmp_path)) as client:
-        refused = await client.post("/api/workflows/files", json={"text": HELLO}, headers=ADMIN)
-
+        for text in [MAILGUN, BOUNCES, "apiVersion: druks/v1\nkind: App\nname: intake\n"]:
+            file = manifests / "read-only.yaml"
+            file.write_text(text)
+            address = "/api/workflows/files/read-only.yaml"
+            opened = await client.get(address, headers=ADMIN)
+            refused = await client.put(address, json={"text": HELLO}, headers=ADMIN)
+            assert opened.json()["text"] == text
+            assert refused.status_code == 422
+            assert file.read_text() == text
+            file.unlink()
+        refused = await client.post("/api/workflows/files", json={"text": MAILGUN}, headers=ADMIN)
     assert refused.status_code == 422
-    assert refused.json()["detail"].startswith(
-        "kind: The Workflows page saves only a Workflow file, and this file has the kind 'Step'."
-    )
     assert list(manifests.iterdir()) == []
 
 
@@ -387,6 +560,11 @@ async def test_a_member_is_refused_on_each_route_of_the_workflow_files(
 
     async with asgi_client(header_app(tmp_path)) as client:
         answers = [
+            await client.get("/api/workflows/map", headers=headers),
+            await client.get("/api/workflows/events", headers=headers),
+            await client.post(
+                "/api/workflows/files/event", json={"text": SCAN, "event": "x"}, headers=headers
+            ),
             await client.get("/api/workflows/files/osv-scan-deps.yaml", headers=headers),
             await client.post("/api/workflows/files", json={"text": SWEEP}, headers=headers),
             await client.put(
@@ -396,7 +574,7 @@ async def test_a_member_is_refused_on_each_route_of_the_workflow_files(
             await client.post("/api/workflows/files/check", json={"text": SCAN}, headers=headers),
         ]
 
-    assert [answer.status_code for answer in answers] == [403] * 5
+    assert [answer.status_code for answer in answers] == [403] * 8
     assert (manifests / "osv-scan-deps.yaml").read_text() == SCAN
 
 

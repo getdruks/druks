@@ -666,7 +666,10 @@ export interface WorkflowManifest {
   description?: string
   label?: string
   agent?: string
+  record?: string
   runs?: {
+    onRecordAdd?: boolean
+    onRecordChange?: string[]
     onDemand?: boolean
     onSchedule?: string
     onEvent?: Record<string, Record<string, unknown>>
@@ -696,7 +699,9 @@ export interface WorkflowRow {
   manifest: WorkflowManifest
   schedule: string | null
   isPaused: boolean
-  agent: string
+  agent: string | null
+  reconnect: { slug: string, title: string } | null
+  yourLastRun: WorkflowRun | null
   runs: WorkflowRun[]
   question: string | null
 }
@@ -710,6 +715,11 @@ export interface WorkflowDetail extends WorkflowRow {
   start: PageSnapshot | null
   operations: Operation[]
   signIns: Record<string, string>
+  lastInputs: Record<string, unknown> | null
+  currentSteps: Record<string, string>
+  /** The Step files that its steps use, by name. */
+  stepFiles: string[]
+  results: Record<string, string>
   changedAt: string | null
   nextRuns: string[]
   // The value of the first input of each run that has one.
@@ -720,9 +730,58 @@ export interface WorkflowDetail extends WorkflowRow {
   weekPeople: number
 }
 
+export interface WorkflowEventChoice {
+  service: string
+  label: string | null
+  fields: string[]
+  schedule: string | null
+}
+
+export type WorkflowEvents = Record<string, WorkflowEventChoice>
+
+export interface MappedWorkflow {
+  name: string
+  record: string | null
+  runs: NonNullable<WorkflowManifest['runs']>
+  steps: Record<string, string>
+  uses: string[]
+  live: number
+}
+
+export interface WorkflowMapPart {
+  kind: 'Agent' | 'App' | 'Workflow' | 'Step' | 'Watcher' | 'Service'
+  name: string
+  title: string
+  description: string | null
+  file: string | null
+  agentId: string | null
+  problems: number
+  uses: string[]
+  live: number
+  workflows: MappedWorkflow[]
+  records: Record<string, string[]>
+  inputs: string[]
+  outputs: string[]
+  event: string | null
+  isIdle: boolean
+  hasSignIn: boolean
+  isConnected: boolean
+}
+
+export type WorkflowMap = Record<string, WorkflowMapPart>
+
+export interface WorkflowFile {
+  name: string | null
+  kind: WorkflowMapPart['kind'] | null
+  text: string
+  changedAt: string
+}
+
 export interface WorkflowCheck {
+  canPickEvent: boolean
   problems: { line: number | null, message: string }[]
-  manifest: WorkflowManifest | null
+  manifest: (WorkflowManifest & { kind: 'Workflow' }) | { kind: 'Step', name: string, description?: string } | null
+  stepFiles: string[]
 }
 
 // The open gate of a parked run. ``parkedAt`` names the exact question. The answer

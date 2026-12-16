@@ -1,0 +1,289 @@
+import asyncio
+import contextlib
+from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import pydantic
+from croniter import CroniterBadDateError, croniter
+from dbos import DBOS
+from sqlalchemy import distinct, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from druks import registry, ui
+from druks.accounts.models import Account
+from druks.agents.models import Agent
+from druks.apps.schemas import Operation
+from druks.durable import Run
+from druks.durable.enums import RunState
+from druks.durable.models import AgentCall
+from druks.exceptions import ObjectNotFound
+from druks.secrets.models import VaultSecret
+from druks.settings import get_settings
+
+from . import actions, folder, pages, schemas, spec
+
+
+async def list_files(account: Account) -> list[dict]:
+    """Each file of ``folder.list_files`` for an admin, and for another account each workflow
+    that it can start."""
+    if account.is_admin:
+        return await asyncio.to_thread(folder.list_files)
+    return [
+        {"file": None, "workflow": manifest, "state": "loaded"}
+        for _, manifest in actions.list_workflow_files()
+    ]
+
+
+async def list_rows(
+    session: AsyncSession, account: Account, files: list[dict]
+) -> list[schemas.WorkflowRow]:
+    """The row of each of ``files`` that names a workflow, with the 10 newest runs that
+    ``account`` may see. A workflow that Druks does not run yet has the schedule of its
+    file."""
+    manifests = [file["workflow"] for file in files]
+    names = [manifest.name for manifest in manifests]
+    runs = await Run.list_latest_for_workflows(session, names, account.id, limit=10)
+    own_runs = await Run.list_latest_started_by(session, names, account.id)
+    reconnects = await list_reconnects(session, account, manifests, runs)
+    waiting = await session.execute(
+        select(Run.kind, Run.id)
+        .where(Run.kind.in_(names), Run.needs_answer_from(account))
+        .order_by(Run.created_at)
+    )
+    # A later row of a kind replaces an earlier one, so each kind keeps its newest question.
+    questions = dict(waiting.all())
+    agents = {agent.slug: agent.name for agent in await Agent.list_for_account(session, account)}
+    rows = []
+    for file in files:
+        manifest = file["workflow"]
+        loaded = registry.get_workflow(manifest.name)
+        schedule = manifest.runs.on_schedule
+        is_paused = False
+        if loaded and loaded.every:
+            schedule = await loaded.get_schedule(session)
+            is_paused = not await loaded.has_enabled_schedule(session)
+        rows.append(
+            schemas.WorkflowRow.model_validate(
+                {
+                    "file": file["file"],
+                    "state": file["state"],
+                    "manifest": manifest.model_dump(by_alias=True, exclude_defaults=True),
+                    "schedule": schedule,
+                    "is_paused": is_paused,
+                    "agent": agents.get(manifest.agent, manifest.agent),
+                    "reconnect": reconnects.get(manifest.name),
+                    "your_last_run": own_runs.get(manifest.name),
+                    "runs": runs.get(manifest.name, []),
+                    "question": questions.get(manifest.name),
+                }
+            )
+        )
+    return rows
+
+
+async def list_reconnects(
+    session: AsyncSession,
+    account: Account,
+    manifests: list[spec.Workflow],
+    runs: dict[str, list[Run]],
+) -> dict[str, dict[str, str]]:
+    """The service that ``account`` signs in to again, by the name of the workflow, when the
+    newest run of the workflow is of ``account``, failed, and took a revoked sign-in."""
+    failed = {
+        name: newest.id
+        for name, [newest, *_] in runs.items()
+        if newest.state == RunState.FAILED and newest.account_id == account.id
+    }
+    started = await Run.list_inputs(list(failed.values()))
+    revoked = {
+        secret.id: secret.audience_name
+        for secret in await VaultSecret.list_owned_by(session, account.id)
+        if not secret.is_live
+    }
+    titles = {service.slug: service.title for service in registry.service_registry.declared()}
+    reconnects = {}
+    for manifest in manifests:
+        given = started.get(failed.get(manifest.name)) or {}
+        for entry in manifest.inputs:
+            if entry.type in titles and revoked.get(given.get(entry.name)) == entry.type:
+                reconnects.setdefault(
+                    manifest.name, {"slug": entry.type, "title": titles[entry.type]}
+                )
+    return reconnects
+
+
+async def get_workflow(
+    session: AsyncSession, account: Account, name: str
+) -> schemas.WorkflowDetail:
+    """The workflow ``name`` of ``list_files``."""
+    files = [
+        file
+        for file in await list_files(account)
+        if file["workflow"] and file["workflow"].name == name
+    ]
+    if not files:
+        raise ObjectNotFound("workflow", {"name": name})
+    file = files[0]
+    manifest = file["workflow"]
+    is_loaded = bool(registry.get_workflow(name))
+    [row] = await list_rows(session, account, [file])
+    start = None
+    operations = []
+    if is_loaded and manifest.runs.on_demand:
+        [card], _ = await pages.get_workflow_cards(None, {name: manifest}, {})
+        # The first block of the card is its newest run, which the page shows apart.
+        start = ui.Page("Start it", blocks=card.blocks[1:])
+        operations = [
+            Operation(
+                id=actions.get_start_operation(manifest),
+                method="POST",
+                path=f"/api/workflows/{name}/start",
+            )
+        ]
+    titles = {service.slug: service.title for service in registry.service_registry.declared()}
+    run_ids = [run.id for run in row.runs]
+    last_run = row.your_last_run
+    given = {}
+    if manifest.inputs:
+        started = await Run.list_inputs([*run_ids, last_run.id] if last_run else run_ids)
+        # The run of a schedule starts with no input.
+        given = {run_id: values for run_id, values in started.items() if values}
+    last_inputs = None
+    if last_run and last_run.id in given:
+        last_inputs = await get_form_values(manifest, given[last_run.id], account)
+    changed_at = None
+    if file["file"]:
+        changed_at = folder.get_changed_at(file["file"])
+    next_runs = []
+    # Druks runs no schedule of a file that it has not loaded.
+    if row.schedule and is_loaded and not row.is_paused:
+        next_runs = list_next_runs(row.schedule)
+    return schemas.WorkflowDetail(
+        **dict(row),
+        **await get_week(session, account, name),
+        start=start,
+        operations=operations,
+        sign_ins={
+            entry.type: titles[entry.type] for entry in manifest.inputs if entry.type in titles
+        },
+        last_inputs=last_inputs,
+        inputs=list_first_inputs(
+            manifest, {run_id: given[run_id] for run_id in run_ids if run_id in given}
+        ),
+        results=await list_results(manifest, row.runs),
+        current_steps=await list_current_steps(manifest, row.runs),
+        step_files=await asyncio.to_thread(folder.list_step_files, manifest),
+        costs=await AgentCall.list_costs(session, run_ids),
+        changed_at=changed_at,
+        next_runs=next_runs,
+    )
+
+
+def list_next_runs(schedule: str) -> list[datetime]:
+    """The next three times of the cron ``schedule``, or none for a date that never comes."""
+    now = datetime.now(ZoneInfo(get_settings().timezone))
+    times = croniter(schedule, now, second_at_beginning=True)
+    with contextlib.suppress(CroniterBadDateError):
+        return [times.get_next(datetime) for _ in range(3)]
+    return []
+
+
+async def get_week(session: AsyncSession, account: Account, name: str) -> dict[str, int | float]:
+    """The runs of the last 7 days that ``account`` may see: how many, what they cost, and
+    how many people they are of."""
+    week = await session.execute(
+        select(
+            func.count(distinct(Run.id)).label("week_runs"),
+            func.coalesce(func.sum(AgentCall.cost_usd), 0.0).label("week_cost"),
+            func.count(distinct(Run.account_id)).label("week_people"),
+        )
+        .select_from(Run)
+        .outerjoin(AgentCall, AgentCall.run_id == Run.id)
+        .where(
+            Run.kind == name,
+            Run.created_at >= datetime.now(UTC) - timedelta(days=7),
+            Run.is_visible_to(account.id),
+        )
+    )
+    return dict(week.mappings().one())
+
+
+def list_first_inputs(
+    manifest: spec.Workflow, given: dict[str, dict]
+) -> dict[str, pydantic.JsonValue]:
+    """The value of the first input of each run of ``given``, by the id of the run. An input
+    with ``fields`` and a sign-in, whose value is a vault id, name no run."""
+    services = {service.slug for service in registry.service_registry.declared()}
+    return {
+        run_id: values[first.name]
+        for first in manifest.inputs[:1]
+        if not first.fields and first.type not in services
+        for run_id, values in given.items()
+        if first.name in values
+    }
+
+
+async def get_form_values(
+    manifest: spec.Workflow, given: dict, account: Account
+) -> dict[str, pydantic.JsonValue]:
+    """The inputs ``given`` of a run as the form that starts the workflow takes them. The form
+    takes the login of a sign-in, and the run holds its vault id."""
+    services = {service.slug: service for service in registry.service_registry.declared()}
+    values = {entry.name: given.get(entry.name) for entry in manifest.inputs}
+    for entry in manifest.inputs:
+        if entry.type in services:
+            connections = await services[entry.type].list_for_account(account.id)
+            logins = {connection.id: connection.login or None for connection in connections}
+            values[entry.name] = logins.get(values[entry.name])
+    return values
+
+
+async def list_results(manifest: spec.Workflow, runs: list[schemas.WorkflowRun]) -> dict[str, str]:
+    """The first line of the first text output of each finished run, by the id of the run."""
+    typed = {
+        output.name: output
+        for holder in [*manifest.steps, *manifest.instructions, manifest]
+        for output in holder.outputs
+        if output.is_typed
+    }
+    names = [
+        output.name
+        for output in manifest.outputs
+        if output.name in typed
+        and typed[output.name].type in ("text", "markdown")
+        and not typed[output.name].many
+    ]
+    finished = [run.id for run in runs if run.state == RunState.FINISHED]
+    results = {}
+    if names and finished:
+        for run_id, output in (await Run.list_outputs(finished)).items():
+            texts = [output[name].strip() for name in names if output.get(name)]
+            if texts:
+                # The first line of a markdown text is often a heading.
+                results[run_id] = texts[0].partition("\n")[0].lstrip("# ")
+    return results
+
+
+async def list_current_steps(
+    manifest: spec.Workflow, runs: list[schemas.WorkflowRun]
+) -> dict[str, str]:
+    """The step that each running run is at, by the id of the run, when its checkpoints say
+    so. An agent or another workflow answers a step between the checkpoints ``read`` and
+    ``write``, so a ``read`` with no ``write`` is the step of the run. A step with a script
+    has no checkpoint before its end, so a run in such a step has no entry."""
+    current_steps = {}
+    for run in runs:
+        if run.state == RunState.RUNNING:
+            # The read of a step that ``needs`` skip gives nothing.
+            done = {
+                checkpoint["function_name"]
+                for checkpoint in await DBOS.list_workflow_steps_async(run.id)
+                if checkpoint["output"] or checkpoint["function_name"].endswith(".write")
+            }
+            for step in manifest.steps:
+                checkpoint = f"{manifest.name}.step.{step.name}"
+                is_open = f"{checkpoint}.read" in done and f"{checkpoint}.write" not in done
+                # An ``ask`` step has no write, and its run is parked, not running.
+                if is_open and not step.ask:
+                    current_steps[run.id] = step.name
+    return current_steps

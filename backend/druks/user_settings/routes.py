@@ -134,12 +134,19 @@ async def get_app_settings(
     settings = await InstallationSettings.get_or_create(session)
     overrides = await SettingsOverride.list_by_key(session)
     projected = [
-        await reads.get_app_settings(session, app, settings=settings, overrides=overrides)
+        (app, await reads.get_app_settings(session, app, settings=settings, overrides=overrides))
         for app in await account.list_usable_apps()
     ]
     return AppsSettingsResponse(
         allowed_efforts=list(ALLOWED_EFFORTS),
-        apps=[app for app in projected if app.instructions or app.workflows or app.settings],
+        apps=[
+            entry
+            for app, entry in projected
+            if entry.instructions
+            or entry.workflows
+            or entry.settings
+            or (account.is_admin and app.has_app_file)
+        ],
         channels=[
             channel.name
             for channel in channel_registry.all()

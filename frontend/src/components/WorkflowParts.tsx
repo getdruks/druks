@@ -1,10 +1,10 @@
 import { useQuery } from '@tanstack/react-query'
-import { Bot, CircleDashed, CircleHelp, CircleSlash, Clock, Play, Terminal, Workflow, Zap } from 'lucide-react'
+import { Bot, CircleDashed, CircleHelp, CircleSlash, Clock, Play, Puzzle, Terminal, Workflow, Zap } from 'lucide-react'
+import { Link } from 'wouter'
 
-import { api } from '../api/client'
-import type { RunState, WorkflowManifest, WorkflowRun } from '../api/types'
+import type { RunState, WorkflowEvents, WorkflowManifest, WorkflowRun } from '../api/types'
 import { cronWords } from '../lib/cron'
-import { eventWords, isFailed, LOOKS, workflowLabel } from '../lib/workflows'
+import { eventWords, EXAMPLES, isFailed, LOOKS, uncapitalize, workflowEventsQuery, workflowLabel } from '../lib/workflows'
 
 /** The icon and the word of the state of a run. ``question`` is the run that waits for the person. */
 export function RunStateLabel({ run, question }: { run?: WorkflowRun; question?: string | null }) {
@@ -36,11 +36,11 @@ export function RunBars({ runs }: { runs: WorkflowRun[] }) {
 }
 
 /** What starts the workflow, in words, and a second line when it also runs on a schedule. */
-function startWords(manifest: WorkflowManifest, schedule: string | null, isPaused: boolean, labels?: Record<string, string>) {
+function startWords(manifest: WorkflowManifest, schedule: string | null, isPaused: boolean, labels?: WorkflowEvents) {
   const runs = manifest.runs ?? {}
   const events = Object.keys(runs.onEvent ?? {})
   if (runs.onDemand) {
-    const also = schedule && (isPaused ? 'Its schedule is paused' : `Also ${cronWords(schedule).replace(/^\w/, (letter) => letter.toLowerCase())}`)
+    const also = schedule && (isPaused ? 'Its schedule is paused' : `Also ${uncapitalize(cronWords(schedule))}`)
     return { Icon: Play, first: 'On demand', also }
   }
   if (schedule) return { Icon: Clock, first: cronWords(schedule), also: isPaused ? 'Paused' : '' }
@@ -50,8 +50,8 @@ function startWords(manifest: WorkflowManifest, schedule: string | null, isPause
   return { Icon: CircleSlash, first: 'Does not run', also: '' }
 }
 
-export function StartWhen({ manifest, schedule, isPaused }: { manifest: WorkflowManifest; schedule: string | null; isPaused: boolean }) {
-  const labels = useQuery({ queryKey: ['workflowEvents'], queryFn: api.listWorkflowEvents })
+export function StartWhen({ manifest, schedule, isPaused, isAdmin }: { manifest: WorkflowManifest; schedule: string | null; isPaused: boolean; isAdmin: boolean }) {
+  const labels = useQuery({ ...workflowEventsQuery, enabled: isAdmin && Boolean(manifest.runs?.onEvent) })
   const { Icon, first, also } = startWords(manifest, schedule, isPaused, labels.data)
   return (
     <span className="wf-with-icon">
@@ -61,8 +61,8 @@ export function StartWhen({ manifest, schedule, isPaused }: { manifest: Workflow
   )
 }
 
-/** Each step of the workflow: a script, an agent with its prompt, a question, or another workflow. */
-export function StepList({ manifest }: { manifest: WorkflowManifest }) {
+/** Each step of the workflow: a script, an agent with its prompt, a question, a shared step, or another workflow. */
+export function StepList({ manifest, stepFiles }: { manifest: WorkflowManifest; stepFiles: string[] }) {
   const prompts = Object.fromEntries((manifest.instructions ?? []).map((one) => [one.name, one.prompt ?? '']))
   return (
     <ol className="wf-steps">
@@ -73,7 +73,9 @@ export function StepList({ manifest }: { manifest: WorkflowManifest }) {
             ? [Bot, 'Agent', prompts[step.instruction]]
             : step.ask
               ? [CircleHelp, 'Question', 'Waits for your answer before it goes on.']
-              : [Workflow, 'Workflow', `Runs ${workflowLabel(step.uses ?? '')}.`]
+              : stepFiles.includes(step.uses!)
+                ? [Puzzle, 'Shared step', `Runs ${workflowLabel(step.uses!)}.`]
+                : [Workflow, 'Workflow', `Runs ${workflowLabel(step.uses!)}.`]
         return (
           <li key={step.name}>
             <span className="wf-mark" aria-hidden="true"><Icon size={16} /></span>
@@ -83,5 +85,20 @@ export function StepList({ manifest }: { manifest: WorkflowManifest }) {
         )
       })}
     </ol>
+  )
+}
+
+/** The examples of a new workflow, each a link that opens the editor with its file. */
+export function ExampleCards({ current }: { current?: string }) {
+  return (
+    <div className="wf-examples">
+      {EXAMPLES.map(({ Icon, title, text }) => (
+        <Link key={title} className="druks-choice-card" href={`/workflows/new?example=${encodeURIComponent(title)}`} aria-current={current === title || undefined}>
+          <Icon aria-hidden="true" />
+          <span className="druks-choice-card__title">{title}</span>
+          <span className="druks-choice-card__text">{text}</span>
+        </Link>
+      ))}
+    </div>
   )
 }

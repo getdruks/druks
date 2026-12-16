@@ -262,6 +262,14 @@ class Run(Base):
             inputs = {workflow.workflow_id: workflow.input["args"][1] for workflow in workflows}
         return inputs
 
+    @staticmethod
+    async def list_outputs(run_ids: Sequence[str]) -> dict[str, dict]:
+        """The output of each finished run that has one, by run id."""
+        workflows = await DBOS.list_workflows_async(
+            workflow_ids=list(run_ids), load_input=False, load_output=True
+        )
+        return {run.workflow_id: run.output for run in workflows if run.output}
+
     @classmethod
     async def list_stale_parked(cls, session: AsyncSession) -> list["Run"]:
         """The runs that are still parked one hour after their ask expired. A worker
@@ -452,6 +460,29 @@ class Run(Base):
         for run in await session.scalars(statement):
             runs.setdefault(run.kind, []).append(run)
         return runs
+
+    @classmethod
+    async def list_latest_started_by(
+        cls, session: AsyncSession, workflows: Sequence[str], account_id: str
+    ) -> dict[str, "Run"]:
+        """The newest run of each workflow of ``workflows`` that ``account_id`` started by
+        itself, keyed by kind. A schedule, an event and another workflow start a run for an
+        account too. Such a run has a schedule or a depth."""
+        runs = await session.scalars(
+            select(cls)
+            .join(workflow_status, workflow_status.c.workflow_uuid == cls.id)
+            .where(
+                cls.kind.in_(workflows),
+                cls.account_id == account_id,
+                cls.is_visible_to(account_id),
+                cls.schedule_id.is_(None),
+                workflow_status.c.schedule_name.is_(None),
+                workflow_status.c.attributes["depth"].as_integer().is_(None),
+            )
+            .distinct(cls.kind)
+            .order_by(cls.kind, cls.created_at.desc(), cls.id.desc())
+        )
+        return {run.kind: run for run in runs}
 
     @classmethod
     async def get_waiting_id(cls, session: AsyncSession, queue_partition_key: str) -> str | None:
@@ -1072,6 +1103,16 @@ class AgentCall(Base, Uuid7Pk):
     async def get_cost_for_run(cls, session: AsyncSession, run_id: str) -> float:
         statement = select(func.sum(cls.cost_usd)).where(cls.run_id == run_id)
         return await session.scalar(statement) or 0.0
+
+    @classmethod
+    async def list_costs(cls, session: AsyncSession, run_ids: Sequence[str]) -> dict[str, float]:
+        """The cost of each run of ``run_ids`` that has a call, by run id."""
+        costs = await session.execute(
+            select(cls.run_id, func.coalesce(func.sum(cls.cost_usd), 0.0))
+            .where(cls.run_id.in_(run_ids))
+            .group_by(cls.run_id)
+        )
+        return dict(costs.all())
 
     @classmethod
     async def list_for_run(cls, session: AsyncSession, run_id: str) -> list["AgentCall"]:

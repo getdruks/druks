@@ -1,15 +1,13 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import AliasPath, BaseModel, ConfigDict, Field, JsonValue
+from pydantic import AliasPath, BaseModel, ConfigDict, Field
 
-from druks.apps.schemas import Operation
 from druks.chat.schemas import ReminderResponse
 from druks.durable.enums import RunState
 from druks.durable.schemas import RunResponse
 from druks.schedules.schemas import ScheduleResponse
 from druks.schemas import Schema
-from druks.ui import Page
 
 
 class ResumeRequest(BaseModel):
@@ -212,69 +210,3 @@ class ArtifactContent(Schema):
     kind: str
     title: str
     content: str
-
-
-class WorkflowRun(Schema):
-    model_config = ConfigDict(from_attributes=True)
-
-    id: str
-    state: RunState
-    created_at: datetime
-    updated_at: datetime
-    failure: str | None
-    # The words of the question that the run waits on.
-    request_label: str | None = Field(
-        default=None, validation_alias=AliasPath("input_request", "label")
-    )
-    username: str = Field(validation_alias=AliasPath("account", "username"))
-    # The chat whose agent started the run.
-    conversation_id: str | None
-
-
-class WorkflowRow(Schema):
-    """A workflow of the Workflows page. ``manifest`` is its Workflow file as the check read
-    it, with the keys of the file. ``state`` is the state of ``folder.list_files``.
-    ``question`` is the run that waits for the answer of the caller."""
-
-    file: str | None
-    state: str
-    manifest: dict
-    schedule: str | None
-    is_paused: bool
-    agent: str
-    runs: list[WorkflowRun]
-    question: str | None
-
-
-class WorkflowList(Schema):
-    workflows: list[WorkflowRow]
-    # Each invalid file that names no workflow that Druks runs.
-    invalid: list[str]
-
-
-class WorkflowDetail(WorkflowRow):
-    """The page of one workflow. ``start`` holds the form that starts it, and is empty when
-    it does not run on demand. ``inputs`` holds the value of the first input of each run
-    that has one, and ``costs`` the cost of each run. The ``week_`` fields count the runs
-    of the last 7 days."""
-
-    start: Page | None
-    operations: list[Operation]
-    sign_ins: dict[str, str]
-    changed_at: datetime | None
-    next_runs: list[datetime]
-    inputs: dict[str, JsonValue]
-    costs: dict[str, float]
-    week_runs: int
-    week_cost: float
-    week_people: int
-
-
-class WorkflowProblem(Schema):
-    line: int | None
-    message: str
-
-
-class WorkflowCheck(Schema):
-    problems: list[WorkflowProblem]
-    manifest: dict | None

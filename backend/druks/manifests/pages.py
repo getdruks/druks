@@ -1,35 +1,22 @@
 """The pages that Druks makes for an App file."""
 
-import contextlib
 import dataclasses
 import sys
-from datetime import UTC, datetime, timedelta
 from types import ModuleType
-from zoneinfo import ZoneInfo
 
 import pydantic
 import pydantic_core
-from croniter import CroniterBadDateError, croniter
-from fastapi import APIRouter, Depends
-from sqlalchemy import distinct, func, inspect, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import func, inspect, select
 
 from druks import models, registry, ui
 from druks.accounts.context import current_account_id
-from druks.accounts.dependencies import current_account
 from druks.accounts.models import Account
-from druks.agents.models import Agent
-from druks.api import schemas
-from druks.api.dependencies import SessionDep
 from druks.apps import App
-from druks.apps.schemas import Operation
 from druks.db import db_session
 from druks.durable import Run
-from druks.durable.models import AgentCall
 from druks.exceptions import ObjectNotFound
-from druks.settings import get_settings
 
-from . import actions, folder, python_types, spec
+from . import actions, python_types, spec
 from .datastructures import BodyEntry
 
 
@@ -70,160 +57,6 @@ async def get_home_page(app: type[App], manifest: spec.App) -> ui.Page:
         ]
         sections.append(ui.Section(name="workflows", title="Workflows", blocks=[*cards, *links]))
     return ui.Page(app.name.replace("_", " "), description=app.description, blocks=sections)
-
-
-def get_workflow_routes() -> APIRouter:
-    """The Workflows page, and the start of each Workflow file that runs ``onDemand``. A
-    Workflow file belongs to no app, so each account that is signed in reads the page and
-    starts it."""
-    router = APIRouter(prefix="/api")
-    files = actions.list_workflow_files()
-    for started, manifest in files:
-        actions.declare_start(router, started, manifest, {})
-    operations = [
-        Operation(id=route.operation_id, method="POST", path=route.path) for route in router.routes
-    ]
-    # An account that is no admin sees each workflow that it can start.
-    startable = [{"file": None, "workflow": manifest, "state": "loaded"} for _, manifest in files]
-
-    @router.get("/workflows", response_model=schemas.WorkflowList, response_model_by_alias=True)
-    async def list_workflows(
-        session: SessionDep, account: Account = Depends(current_account)
-    ) -> schemas.WorkflowList:
-        """Each workflow that runs on demand, with its newest runs. An admin gets each file
-        of the manifests folder, as ``folder.list_files`` says."""
-        listed = folder.list_files() if account.is_admin else startable
-        return schemas.WorkflowList(
-            workflows=await list_rows(session, account, [one for one in listed if one["workflow"]]),
-            invalid=[one["file"] for one in listed if not one["workflow"]],
-        )
-
-    @router.get("/workflow-events")
-    async def list_workflow_events() -> dict[str, str]:
-        """The label of each event that ``onEvent`` can name, by the name of the event."""
-        return {name: event.event_label for name, event in registry.event_registry.items()}
-
-    @router.get(
-        "/workflows/{name}", response_model=schemas.WorkflowDetail, response_model_by_alias=True
-    )
-    async def read_workflow(
-        name: str, session: SessionDep, account: Account = Depends(current_account)
-    ) -> schemas.WorkflowDetail:
-        """The workflow ``name`` of ``list_workflows``, with the form that starts it, its next
-        runs, and the input and the cost of its newest runs."""
-        listed = folder.list_files() if account.is_admin else startable
-        named = [one for one in listed if one["workflow"] and one["workflow"].name == name]
-        if not named:
-            raise ObjectNotFound("workflow", {"name": name})
-        [row] = await list_rows(session, account, named[:1])
-        start = None
-        sign_ins = {}
-        if name in {manifest.name for _, manifest in files}:
-            [card], services = await get_workflow_cards(None, {name: named[0]["workflow"]}, {})
-            # The first block of the card is its newest run, which the page shows apart.
-            start = ui.Page("Start it", blocks=card.blocks[1:])
-            sign_ins = {service.slug: service.title for service in services}
-        changed_at = None
-        if named[0]["file"]:
-            path = get_settings().manifests_dir / named[0]["file"]
-            changed_at = datetime.fromtimestamp(path.stat().st_mtime, UTC)
-        next_runs = []
-        # A file that Druks has not loaded has a schedule that does not run yet.
-        if row.schedule and not row.is_paused and registry.get_workflow(name):
-            times = croniter(
-                row.schedule,
-                datetime.now(ZoneInfo(get_settings().timezone)),
-                second_at_beginning=True,
-            )
-            with contextlib.suppress(CroniterBadDateError):
-                next_runs = [times.get_next(datetime) for _ in range(3)]
-        run_ids = [run.id for run in row.runs]
-        costs = await session.execute(
-            select(AgentCall.run_id, func.coalesce(func.sum(AgentCall.cost_usd), 0.0))
-            .where(AgentCall.run_id.in_(run_ids))
-            .group_by(AgentCall.run_id)
-        )
-        week = await session.execute(
-            select(
-                func.count(distinct(Run.id)),
-                func.coalesce(func.sum(AgentCall.cost_usd), 0.0),
-                func.count(distinct(Run.account_id)),
-            )
-            .select_from(Run)
-            .outerjoin(AgentCall, AgentCall.run_id == Run.id)
-            .where(
-                Run.kind == name,
-                Run.created_at >= datetime.now(UTC) - timedelta(days=7),
-                Run.is_visible_to(account.id),
-            )
-        )
-        week_runs, week_cost, week_people = week.one()
-        inputs = {}
-        if named[0]["workflow"].inputs:
-            first = named[0]["workflow"].inputs[0].name
-            # The run of a schedule starts with no input.
-            inputs = {
-                run_id: given[first]
-                for run_id, given in (await Run.list_inputs(run_ids)).items()
-                if given and first in given
-            }
-        return schemas.WorkflowDetail(
-            **dict(row),
-            start=start,
-            operations=operations,
-            sign_ins=sign_ins,
-            changed_at=changed_at,
-            next_runs=next_runs,
-            inputs=inputs,
-            costs=dict(costs.all()),
-            week_runs=week_runs,
-            week_cost=week_cost,
-            week_people=week_people,
-        )
-
-    return router
-
-
-async def list_rows(
-    session: AsyncSession, account: Account, files: list[dict]
-) -> list[schemas.WorkflowRow]:
-    """The row of each file of ``folder.list_files`` that names a workflow, with the 10
-    newest runs that ``account`` may see. A workflow that Druks does not run yet has the
-    schedule of its file."""
-    kinds = [file["workflow"].name for file in files]
-    runs = await Run.list_latest_for_workflows(session, kinds, account.id, limit=10)
-    waiting = await session.execute(
-        select(Run.kind, Run.id)
-        .where(Run.kind.in_(kinds), Run.needs_answer_from(account))
-        .order_by(Run.created_at)
-    )
-    # A later row of a kind replaces an earlier one, so each kind keeps its newest question.
-    questions = dict(waiting.all())
-    agents = {agent.slug: agent.name for agent in await Agent.list_for_account(session, account)}
-    rows = []
-    for file in files:
-        workflow = file["workflow"]
-        loaded = registry.get_workflow(workflow.name)
-        schedule = workflow.runs.on_schedule
-        is_paused = False
-        if loaded and loaded.every:
-            schedule = await loaded.get_schedule(session)
-            is_paused = not await loaded.has_enabled_schedule(session)
-        rows.append(
-            schemas.WorkflowRow(
-                file=file["file"],
-                state=file["state"],
-                manifest=workflow.model_dump(by_alias=True, exclude_defaults=True),
-                schedule=schedule,
-                is_paused=is_paused,
-                agent=agents.get(workflow.agent, workflow.agent or ""),
-                runs=[
-                    schemas.WorkflowRun.model_validate(run) for run in runs.get(workflow.name, [])
-                ],
-                question=questions.get(workflow.name),
-            )
-        )
-    return rows
 
 
 async def get_workflow_cards(module, workflows: dict, records: dict) -> tuple[list[ui.Card], list]:

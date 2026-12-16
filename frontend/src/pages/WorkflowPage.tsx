@@ -1,14 +1,17 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, CircleHelp, CircleX, Pencil, Trash2 } from 'lucide-react'
+import { ArrowLeft, CircleHelp, CircleX, Ellipsis, Pencil } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { Link, useLocation } from 'wouter'
 
 import { api } from '../api/client'
-import type { WorkflowDetail, WorkflowRun } from '../api/types'
+import type { Account, Block, Field, WorkflowDetail, WorkflowRun } from '../api/types'
 import { Button } from '../components/Control'
+import { Menu } from '../components/Menu'
+import { Fields } from '../druksui/Fields'
+import { useAction, useFieldState } from '../druksui/Form'
 import { Page } from '../components/Page'
 import { StepList } from '../components/WorkflowParts'
-import { eventWords, isFailed, LOOKS, STATE_NOTES, workflowLabel } from '../lib/workflows'
+import { connectPath, editPath, eventWords, isFailed, LOOKS, STATE_NOTES, workflowEventsQuery, workflowLabel } from '../lib/workflows'
 import { Blocks } from '../druksui/Blocks'
 import { GateControls } from '../druksui/GateControls'
 import { PagesContext } from '../druksui/pages'
@@ -20,7 +23,7 @@ import '../workflows.css'
 
 /** One workflow: the question that waits for the person, the form that starts it, when
  * it runs, its newest runs, and its steps. */
-export function WorkflowPage({ name, isAdmin }: { name: string; isAdmin: boolean }) {
+export function WorkflowPage({ name, account }: { name: string; account: Account }) {
   // A start from the form reads each key under ['page', app] again, and this page's app is ''.
   const detail = useQuery({ queryKey: ['page', '', 'workflow', name], queryFn: () => api.readWorkflow(name), refetchInterval: 15_000 })
   return (
@@ -28,21 +31,25 @@ export function WorkflowPage({ name, isAdmin }: { name: string; isAdmin: boolean
       <Link className="agents-crumb" href="/workflows"><ArrowLeft size={16} aria-hidden="true" />Workflows</Link>
       {detail.isPending && <p role="status">Loading the workflow…</p>}
       {detail.isError && <p role="alert">{detail.error.message} <Button onClick={() => void detail.refetch()}>Try again</Button></p>}
-      {detail.data && <WorkflowBody workflow={detail.data} isAdmin={isAdmin} />}
+      {detail.data && <WorkflowBody workflow={detail.data} account={account} />}
     </Page>
   )
 }
 
-function WorkflowBody({ workflow, isAdmin }: { workflow: WorkflowDetail; isAdmin: boolean }) {
+function WorkflowBody({ workflow, account }: { workflow: WorkflowDetail; account: Account }) {
+  const isAdmin = account.role === 'admin'
   const queryClient = useQueryClient()
   const [, navigate] = useLocation()
   const { absTimeCompact } = useFormatters()
   const remove = useRef<HTMLDialogElement>(null)
+  const [menu, setMenu] = useState<HTMLButtonElement | null>(null)
+  const closeMenu = () => setMenu(null)
   const [shown, setShown] = useState(5)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const labels = useQuery({ queryKey: ['workflowEvents'], queryFn: api.listWorkflowEvents })
+  const labels = useQuery({ ...workflowEventsQuery, enabled: isAdmin && Boolean(workflow.manifest.runs?.onEvent) })
   const { manifest, runs } = workflow
+  const form = workflow.start?.blocks.find((block) => block.block === 'form')
   const label = workflowLabel(manifest.name)
   const latest = runs[0]
   const isLoaded = workflow.state !== 'new'
@@ -81,8 +88,12 @@ function WorkflowBody({ workflow, isAdmin }: { workflow: WorkflowDetail; isAdmin
         </div>
         {isAdmin && workflow.file && (
           <div className="agents-detail-actions">
-            <Link className="druks-button druks-button--compact" href={`/workflows/edit?file=${encodeURIComponent(workflow.file)}`}><Pencil size={16} aria-hidden="true" />Edit</Link>
-            <Button size="compact" variant="danger" onClick={() => remove.current!.showModal()}><Trash2 size={16} aria-hidden="true" />Delete</Button>
+            <Link className="druks-button druks-button--compact" href={editPath(workflow.file)}><Pencil size={16} aria-hidden="true" />Edit</Link>
+            <Button size="compact" iconOnly variant="quiet" aria-label={`More for ${label}`} aria-expanded={Boolean(menu)} onClick={(event) => setMenu(menu ? null : event.currentTarget)}><Ellipsis size={16} aria-hidden="true" /></Button>
+            {menu && <Menu anchor={menu} className="agents-menu" onClose={closeMenu}>
+              <Link className="druks-button druks-button--quiet" href={`/workflows/new?duplicate=${encodeURIComponent(workflow.file)}`} onClick={closeMenu}>Duplicate</Link>
+              <Button variant="danger" onClick={() => { closeMenu(); remove.current!.showModal() }}>Delete</Button>
+            </Menu>}
           </div>
         )}
       </header>
@@ -101,7 +112,9 @@ function WorkflowBody({ workflow, isAdmin }: { workflow: WorkflowDetail; isAdmin
           <CircleX size={20} aria-hidden="true" />
           <div><strong>The last run failed</strong><p>{latest.failure}</p></div>
           <div>
-            <Link className="druks-button druks-button--compact" href={`/runs/${latest.id}`}>Open the run</Link>
+            {workflow.reconnect
+              ? <a className="druks-button druks-button--primary druks-button--compact" href={connectPath(workflow.reconnect.slug, manifest.name)}>Sign in to {workflow.reconnect.title}</a>
+              : <Link className="druks-button druks-button--compact" href={`/runs/${latest.id}`}>Open the run</Link>}
             <Button size="compact" disabled={busy} onClick={() => void act(() => api.retryRun(latest.id))}>Try again</Button>
           </div>
         </section>
@@ -110,13 +123,12 @@ function WorkflowBody({ workflow, isAdmin }: { workflow: WorkflowDetail; isAdmin
         <aside>
           {workflow.start && (
             <section className="druks-panel wf-card" aria-labelledby="start">
-              <h2 id="start">Start it</h2>
-              <div className="wf-form">
-                <PagesContext.Provider value={{ app: '', pages: [], operations: workflow.operations }}>
+              <PagesContext.Provider value={{ app: '', pages: [], operations: workflow.operations }}>
+                {form ? <StartForm workflow={workflow} form={form} /> : <>
+                  <h2 id="start">Start it</h2>
                   <Blocks blocks={workflow.start.blocks} />
-                </PagesContext.Provider>
-                <p className="wf-note">You can also ask @Druks for it, in Chat or in Slack.</p>
-              </div>
+                </>}
+              </PagesContext.Provider>
             </section>
           )}
           {when.length > 0 && (
@@ -150,9 +162,13 @@ function WorkflowBody({ workflow, isAdmin }: { workflow: WorkflowDetail; isAdmin
             <dl className="wf-setup">
               <div><dt>Agent</dt><dd>{workflow.agent ? <span className="wf-person"><span className="druks-avatar druks-avatar--small" aria-hidden="true">{initials(workflow.agent)}</span><span>{workflow.agent}</span></span> : 'None'}</dd></div>
               {Object.keys(workflow.signIns).length > 0 && (
-                <div><dt>Services</dt><dd>{Object.entries(workflow.signIns).map(([slug, title]) => (
-                  <a key={slug} className="druks-action-link" href={`/api/oauth/${slug}/connect?next=${encodeURIComponent(`/workflows/${manifest.name}`)}`}>Connect a {title} sign-in</a>
-                ))}</dd></div>
+                <div><dt>Services</dt><dd>{Object.entries(workflow.signIns).map(([slug, title]) => {
+                  const input = manifest.inputs?.find((one) => one.type === slug)
+                  const field = form?.fields.find((one) => one.name === input?.name)
+                  return field?.field === 'select'
+                    ? <span key={slug}>{title}{field.options.length > 0 && <small>With your sign-in</small>}</span>
+                    : <a key={slug} className="druks-action-link" href={connectPath(slug, manifest.name)}>Connect a {title} sign-in</a>
+                })}</dd></div>
               )}
               {workflow.file && <div><dt>File</dt><dd><code>{workflow.file}</code>{workflow.changedAt && <small>Changed {relTimeFromIso(workflow.changedAt)}</small>}</dd></div>}
             </dl>
@@ -163,17 +179,17 @@ function WorkflowBody({ workflow, isAdmin }: { workflow: WorkflowDetail; isAdmin
             <div className="wf-card-head"><h2 id="runs">Recent runs</h2></div>
             {runs.length === 0 && <p className="wf-note">No runs yet.</p>}
             <ul className="wf-runs">
-              {runs.slice(0, shown).map((run) => <RunLine key={run.id} run={run} workflow={workflow} named={absTimeCompact(run.createdAt)} />)}
+              {runs.slice(0, shown).map((run) => <RunLine key={run.id} run={run} workflow={workflow} named={absTimeCompact(run.createdAt)} username={account.username} />)}
             </ul>
             {runs.length > shown && <div className="wf-more"><button type="button" className="wf-quiet" onClick={() => setShown(runs.length)}>Show more</button></div>}
           </section>
           <section className="druks-panel wf-card" aria-labelledby="steps">
             <h2 id="steps">What it does</h2>
-            <StepList manifest={manifest} />
+            <StepList manifest={manifest} stepFiles={workflow.stepFiles} />
           </section>
         </div>
       </div>
-      {workflow.file && (
+      {isAdmin && workflow.file && (
         <dialog ref={remove} className="druks-dialog agents-dialog agents-dialog--small" role="alertdialog" aria-labelledby="delete-title">
           <header className="agents-dialog-head"><div><h2 id="delete-title">Delete {label}?</h2><p>You cannot undo this.</p></div></header>
           <div className="agents-dialog-body">
@@ -200,18 +216,89 @@ function WorkflowBody({ workflow, isAdmin }: { workflow: WorkflowDetail; isAdmin
   )
 }
 
+function StartForm({ workflow, form }: { workflow: WorkflowDetail, form: Extract<Block, { block: 'form' }> }) {
+  const { fields, action } = form
+  const { values, change, clear, resets, fill } = useFieldState(fields)
+  const [started, setStarted] = useState<{ id: string, value: string } | null>(null)
+  const run = useAction(fields, (result) => {
+    const first = fields[0]
+    const value = first?.field === 'text' ? String(values[first.name] ?? '') : ''
+    setStarted({ id: String(result), value })
+    clear()
+  })
+  const optional = new Set(workflow.manifest.inputs?.filter((input) => input.optional).map((input) => input.name))
+  const extra = fields.filter((field) => optional.has(field.name))
+
+  function lastValues(fields: Field[], saved: Record<string, unknown>): Record<string, unknown> {
+    const inputs: Record<string, unknown> = {}
+    for (const field of fields) {
+      const value = saved[field.name]
+      if (field.field === 'select') {
+        inputs[field.name] = field.options.find((one) => one.value === value)?.value ?? ''
+      } else if (field.field === 'text_area' && field.isList) {
+        inputs[field.name] = value ?? []
+      } else if (field.field === 'rows') {
+        const rows = (field.isMany ? value ?? [] : value ? [value] : []) as Record<string, unknown>[]
+        const filled = rows.map((row) => lastValues(field.fields, row))
+        inputs[field.name] = field.isMany ? filled : filled[0] ?? null
+      } else {
+        inputs[field.name] = value
+      }
+    }
+    return inputs
+  }
+
+  function input(field: Field) {
+    const service = workflow.manifest.inputs?.find((one) => one.name === field.name)?.type
+    return <div key={field.name}>
+      <Fields fields={[field]} values={values} errors={run.fieldErrors} resets={resets} onChange={change} />
+      {service && workflow.signIns[service] && field.field === 'select' && !field.options.length &&
+        <a className="druks-action-link" href={connectPath(service, workflow.manifest.name)}>Connect a {workflow.signIns[service]} sign-in</a>}
+    </div>
+  }
+
+  return <>
+    <header className="wf-card-head">
+      <h2 id="start">Start it</h2>
+      {workflow.lastInputs && <button className="wf-quiet" type="button" onClick={() => fill(lastValues(fields, workflow.lastInputs!))}>Use my last inputs</button>}
+    </header>
+    <form className="wf-form" onSubmit={(event) => {
+      event.preventDefault()
+      setStarted(null)
+      void run.call(action, values)
+    }}>
+      {fields.filter((field) => !optional.has(field.name)).map(input)}
+      {extra.length > 0 && <details>
+        <summary>{extra.map((field, index) => index ? field.label.toLowerCase() : field.label).join(', ')} (optional)</summary>
+        <div className="wf-form">{extra.map(input)}</div>
+      </details>}
+      {run.problem && <p className="dui-form-error" role="alert">{run.problem}</p>}
+      <Button type="submit" variant="primary" disabled={run.blocked}>Start</Button>
+      {started ? <div className="druks-callout druks-callout--success" role="status">
+        <span>Started{started.value && ` for ${started.value}`}. See Recent runs. <Link className="druks-action-link" href={`/runs/${started.id}`}>Open the run</Link></span>
+      </div> : <p className="wf-note">You can also ask @Druks for it, in Chat or in Slack.</p>}
+    </form>
+  </>
+}
+
 /** A run: the first input of the workflow or else the time, what it waits on or why it
  * failed, who started it, how long it took, and its cost. */
-function RunLine({ run, workflow, named }: { run: WorkflowRun; workflow: WorkflowDetail; named: string }) {
+function RunLine({ run, workflow, named, username }: { run: WorkflowRun; workflow: WorkflowDetail; named: string; username: string }) {
   const [look, Icon, word] = LOOKS[run.state]
   const value = workflow.inputs[run.id]
   const waits = run.id === workflow.question ? 'Waits for your answer' : 'Waits for an answer'
-  const sub = isFailed(run) ? run.failure : run.state === 'parked' ? `${waits}: ${run.requestLabel}` : look === 'running' ? 'Running.' : ''
+  const steps = workflow.manifest.steps
+  const step = steps.findIndex((one) => one.name === workflow.currentSteps[run.id])
+  let sub = ''
+  if (isFailed(run)) sub = `Failed. ${run.failure ?? ''}`
+  if (run.state === 'parked') sub = `${waits}: ${run.requestLabel}`
+  if (look === 'running') sub = step < 0 ? 'Running.' : `Running. Step ${step + 1} of ${steps.length}, ${workflowLabel(steps[step]!.name)}`
+  if (run.state === 'finished') sub = `Finished. ${workflow.results[run.id] ?? ''}`
   return (
     <li>
       <span className={`wf-state wf-state--${look}`}><Icon size={16} aria-label={run.state === 'parked' ? waits : word} /></span>
-      <div><Link href={`/runs/${run.id}`}>{value ? String(value) : named}</Link>{sub && <span className={`wf-sub${isFailed(run) ? ' wf-bad' : ''}`}>{sub}</span>}</div>
-      <span className="wf-at">{relTimeFromIso(run.createdAt)}<span className="wf-sub">{run.username}{run.conversationId ? ' in Chat' : ''}</span></span>
+      <div><Link href={`/runs/${run.id}`}>{value == null ? named : String(value)}</Link>{sub && <span className={`wf-sub${isFailed(run) ? ' wf-bad' : ''}`}>{sub}</span>}</div>
+      <span className="wf-at">{relTimeFromIso(run.createdAt)}<span className="wf-sub">started by {run.username === username ? 'you' : run.username}{run.conversationId ? ' in Chat' : ''}</span></span>
       <span className="wf-num wf-took">{dur((Date.parse(run.updatedAt) - Date.parse(run.createdAt)) / 1000)}</span>
       <span className="wf-num">{money(workflow.costs[run.id] ?? 0)}</span>
     </li>

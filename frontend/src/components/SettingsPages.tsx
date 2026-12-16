@@ -14,6 +14,7 @@ import {
   ArrowLeft,
   ArrowUpRight,
   BookOpen,
+  ChartNoAxesCombined,
   Cpu,
   KeyRound,
   Link as LinkIcon,
@@ -43,7 +44,10 @@ import { useTicker } from '../lib/useTicker'
 import { absTime } from '../lib/format'
 import { harnessColors } from '../lib/harnessColors'
 import { useThemePreference } from '../lib/preferences'
+import { ManifestDetails } from './ManifestDetails'
 import { Page } from './Page'
+import { UsagePage } from '../pages/UsagePage'
+import { workflowMapQuery } from '../lib/workflows'
 import { PeoplePane } from './PeoplePane'
 import { PhonesPane } from './PhonesPane'
 import { TeamsPane } from './TeamsPane'
@@ -86,6 +90,7 @@ const SECTIONS: { id: string; label: string; group: string; icon: LucideIcon }[]
   { id: 'people', label: 'People', group: 'Organization', icon: Users },
   { id: 'teams', label: 'Teams', group: 'Organization', icon: UsersRound },
   { id: 'personal', label: 'Preferences', group: 'Personal', icon: SlidersHorizontal },
+  { id: 'usage', label: 'Usage', group: 'Personal', icon: ChartNoAxesCombined },
   { id: 'api-tokens', label: 'API tokens', group: 'Personal', icon: KeyRound },
   { id: 'phones', label: 'Phones', group: 'Personal', icon: Smartphone },
 ]
@@ -281,13 +286,16 @@ export function SettingsPages({
     (channel) => !['call', 'mcp'].includes(channel) || app?.botAccess === 'public',
   )
   const hasChannels = Boolean(app?.bot && channels.length)
-  const appTab = ['instructions', 'bots', 'channels'].find((tab) => location.endsWith(`/${tab}`)) ?? 'options'
+  const map = useQuery({ ...workflowMapQuery, enabled: Boolean(isAdmin && appName) })
+  const part = appName && isAdmin ? map.data?.[`App:${appName}`] : undefined
+  const appTab = ['instructions', 'bots', 'channels', 'details'].find((tab) => location.endsWith(`/${tab}`)) ?? 'options'
   const validAppPage =
     !appName ||
     (isAdmin &&
       (location === `/apps/${appName}/settings` ||
         (hasInstructions && location === `/apps/${appName}/settings/instructions`) ||
         Boolean(app?.bot && location === `/apps/${appName}/settings/bots`) ||
+        (part?.file && location === `/apps/${appName}/settings/details`) ||
         (hasChannels && location === `/apps/${appName}/settings/channels`)))
   const hasOptions = Boolean(
     app && (app.settings.length || app.workflows.some((workflow) => workflow.fields.length)),
@@ -296,6 +304,7 @@ export function SettingsPages({
   if (!hasOptions && appTab === 'options') {
     if (hasInstructions) paneSection = 'instructions'
     else if (app?.bot) paneSection = 'bots'
+    else if (part?.file) paneSection = 'details'
   }
   const executionPage = isAdmin && (section === 'instructions' || Boolean(appName && ['instructions', 'bots'].includes(paneSection)))
   const Content = appName ? 'section' : 'main'
@@ -303,7 +312,7 @@ export function SettingsPages({
     sections.find((entry) => entry.id === section)?.label ??
     (app && validAppPage ? appLabel(app.name) : 'Settings')
   const SectionIcon = sections.find((entry) => entry.id === section)?.icon
-  const formPage = (isAdmin && section === 'instructions') || section === 'personal' || Boolean(app && validAppPage)
+  const formPage = (isAdmin && section === 'instructions') || section === 'personal' || Boolean(app && validAppPage && paneSection !== 'details')
   const executionChanged =
     defaults &&
     savedDefaults &&
@@ -663,8 +672,13 @@ export function SettingsPages({
         id={appName ? 'app-settings-content' : 'settings-content'}
         tabIndex={-1}
       >
-        <Page inset>
-          {section !== 'teams' && <PageHeading
+        {section === 'usage' ? <UsagePage /> : <Page inset>
+          {paneSection === 'details' && part?.file ? (
+            <header className="wf-detail-head"><div>
+              <h1 ref={heading} tabIndex={-1}>{part.title}<span className="druks-badge">App</span></h1>
+              <p>{part.description}</p>
+            </div></header>
+          ) : section !== 'teams' && <PageHeading
             className="settings-page-heading"
             title={title}
             description={appName && app ? app.description : section === 'providers' ? 'Connect the accounts your agents use.' : undefined}
@@ -680,7 +694,7 @@ export function SettingsPages({
           />}
           {appName && app && validAppPage && (
             <>
-              {(app.bot || (hasOptions && hasInstructions)) && (
+              {(part?.file || app.bot || (hasOptions && hasInstructions)) && (
                 <nav className="settings-tabs druks-tabs" aria-label="App settings sections">
                   {hasOptions && (
                     <Link
@@ -718,7 +732,16 @@ export function SettingsPages({
                       Channels
                     </Link>
                   )}
+                  {part?.file && (
+                    <Link href={`/apps/${app.name}/settings/details`} className="druks-tab"
+                      aria-current={paneSection === 'details' ? 'page' : undefined}>
+                      Details
+                    </Link>
+                  )}
                 </nav>
+              )}
+              {paneSection === 'details' && part?.file && map.data && (
+                <ManifestDetails key={part.name} part={part} parts={map.data} />
               )}
             </>
           )}
@@ -978,11 +1001,13 @@ export function SettingsPages({
                 ))}
             </div>
           ))}
-          {appsQuery.isSuccess &&
+          {appTab === 'details' && isAdmin && map.isPending && <p role="status">Loading the app…</p>}
+          {appTab === 'details' && map.isError && <p role="alert">{map.error.message}</p>}
+          {appsQuery.isSuccess && (appTab !== 'details' || !isAdmin || map.isSuccess) &&
             (!validAppPage || (!sections.some((entry) => entry.id === section) && !app)) && (
               <p>No settings page matches this address.</p>
             )}
-        </Page>
+        </Page>}
       </Content>
       {formPage && (
         <footer className="settings-save-bar">
