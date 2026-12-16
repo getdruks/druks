@@ -10,9 +10,11 @@ from druks.sandbox.datastructures import (
     AgentInvocation,
     Credentials,
     HarnessRunResult,
+    HomeCopy,
     McpServer,
 )
 from druks.sandbox.layout import get_runs_root, get_work_root
+from druks.settings import get_settings
 
 from . import exceptions
 from .artifacts import call_dir, write_cost
@@ -49,6 +51,7 @@ class OpenCodeHarness(Harness):
     first_byte_seconds = None
     adapter_command = (command, "acp")
     reply_command = (command, "run")
+    skills_folder = ".config/opencode/skills"
 
     @classmethod
     def list_mcp_arguments(cls, tool_calls: list[dict], server: str, tool: str) -> list[dict]:
@@ -179,7 +182,15 @@ class OpenCodeHarness(Harness):
             name=self.name,
             args=("sh", "-c", wrapper),
             stdin=prompt.encode("utf-8"),
-            credentials=Credentials(),
+            credentials=Credentials(
+                home=(
+                    HomeCopy(
+                        self.skills_folder,
+                        get_settings().skills_dir,
+                        members=manifest.skills,
+                    ),
+                )
+            ),
             env=env,
             extra_artifact_filenames=("opencode.log", "messages.jsonl"),
         )
