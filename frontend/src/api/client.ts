@@ -20,8 +20,9 @@ import type {
   AgentChannel,
   AgentService,
   AgentUsage,
-  AgentAsk,
-  AgentRun,
+  AgentChat,
+  ScheduleCalls,
+  ScheduleResult,
   App,
   WorkflowCheck,
   WorkflowDetail,
@@ -392,12 +393,17 @@ export const api = {
     getJSON<AgentListEntry>(`/api/agents/${encodeURIComponent(agentId)}`),
   agentWaiting: (agentId: string) =>
     getJSON<RunSummary[]>(`/api/agents/${encodeURIComponent(agentId)}/waiting`),
-  agentRuns: (agentId: string, before?: string) =>
-    getJSON<{ runs: (AgentRun | AgentAsk)[]; nextCursor: string | null }>(`/api/agents/${encodeURIComponent(agentId)}/runs${before ? `?before=${encodeURIComponent(before)}` : ''}`),
+  agentConversations: (agentId: string) =>
+    getJSON<AgentChat[]>(`/api/agents/${encodeURIComponent(agentId)}/conversations`),
+  scheduleRooms: () => getJSON<NotificationChannel[]>('/api/schedules/rooms'),
+  createAgentSchedule: (agentId: string, schedule: { task: string; for_each: string[]; cron: string; room: string | null }) =>
+    postJSON<{ id: string }>(`/api/agents/${encodeURIComponent(agentId)}/schedules`, schedule),
+  scheduleRuns: (scheduleId: string, index: number, before?: string) =>
+    getJSON<{ runs: ScheduleResult[]; nextCursor: string | null }>(`/api/schedules/${encodeURIComponent(scheduleId)}/runs?index=${index}${before ? `&before=${encodeURIComponent(before)}` : ''}`),
   setScheduleEnabled: (scheduleId: string, isEnabled: boolean) =>
     postJSON<{ isEnabled: boolean }>(`/api/schedules/${encodeURIComponent(scheduleId)}`, { isEnabled }, 'PATCH'),
   // Only the owner of the schedule can change it.
-  changeSchedule: (scheduleId: string, change: { tool: string; arguments: Record<string, unknown>; cron: string }) =>
+  changeSchedule: (scheduleId: string, change: ScheduleCalls & { tool: string; cron: string }) =>
     postJSON<unknown>(`/api/schedules/${encodeURIComponent(scheduleId)}`, change, 'PUT'),
   // A reminder sends once at sendAt, or again and again on cron.
   changeReminder: (reminderId: string, change: { sendAt: string } | { cron: string }) =>

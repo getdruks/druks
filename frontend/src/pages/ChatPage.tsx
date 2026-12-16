@@ -56,6 +56,15 @@ export function ChatPage({ id, account }: { id?: string; account: Account }) {
   const [search, setSearch] = useState('')
   const [now, setNow] = useState(() => new Date())
   const list = useQuery({ queryKey: conversationListKey, queryFn: chatApi.list, refetchInterval: 10_000 })
+  const openingAgent = !id && Boolean(agentId)
+  useEffect(() => {
+    if (openingAgent && list.isSuccess && !list.isFetching) {
+      const current = list.data
+        .filter((chat) => chat.agentId === agentId && chat.source === 'web' && chat.kind === 'default')
+        .sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt) || right.id.localeCompare(left.id))[0]
+      navigate(current ? `/chat/${current.id}` : `/chat/new?agent=${encodeURIComponent(agentId)}`, { replace: true })
+    }
+  }, [agentId, list.data, list.isFetching, list.isSuccess, navigate, openingAgent])
   const pin = useMutation({
     mutationFn: ({ id, isPinned }: { id: string; isPinned: boolean }) => chatApi.setPinned(id, isPinned),
     onSuccess: (summary) => {
@@ -177,7 +186,10 @@ export function ChatPage({ id, account }: { id?: string; account: Account }) {
           </section>)}
         </div>
       </aside>
-      <ConversationThread
+      {openingAgent ? <section className="chat-thread">
+        {list.isError ? <p role="alert">Could not load conversations. <Button onClick={() => void list.refetch()}>Try again</Button></p>
+          : <p role="status">Opening chat…</p>}
+      </section> : <ConversationThread
         key={draftKey}
         id={conversationId}
         summary={openConversation}
@@ -194,7 +206,7 @@ export function ChatPage({ id, account }: { id?: string; account: Account }) {
           }))
           navigate(`/chat/${conversation.id}`)
         }}
-      />
+      />}
     </Page>
   )
 }

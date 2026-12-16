@@ -1,36 +1,138 @@
-import { useEffect, useRef, useState } from 'react'
-import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, CalendarClock, Check, CircleCheck, CircleHelp, Copy, Ellipsis, Hash, Lock, MessageSquare, Pencil, Trash2, Users } from 'lucide-react'
+import { Fragment, useEffect, useRef, useState } from 'react'
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ArrowLeft, Check, ChevronDown, ChevronRight, CircleCheck, CircleHelp, Copy, Ellipsis, Hash, Lock, MessageSquare, Pencil, Plus, Users } from 'lucide-react'
 import { Link, useLocation, useSearch } from 'wouter'
 
 import { api, ApiError } from '../api/client'
-import type { Account, AgentSchedule, MessageState, RunState, RunSummary } from '../api/types'
+import type { Account, AgentChat, AgentSchedule, ScheduleResult, RunSummary } from '../api/types'
 import { AgentDeleteDialog } from '../components/AgentDeleteDialog'
 import { Button } from '../components/Control'
 import { Menu } from '../components/Menu'
 import { Markdown } from '../components/Markdown'
 import { Page } from '../components/Page'
+import { ScheduleWindow } from '../components/ScheduleWindow'
 import { RelTime } from '../components/RelTime'
 import { canEditAgent, canTalkToAgent, serviceSignIn } from '../lib/agents'
-import { scheduleCadence } from '../lib/cron'
-import { absTimeCompact, calendarDaysSince, clockTime, initials, money, timeAway } from '../lib/format'
+import { cronWords, scheduleCadence } from '../lib/cron'
+import { calendarDaysSince, clockTime, initials, money } from '../lib/format'
 import { harnessLabel, payerLabel } from '../lib/harnessDisplay'
 import { useTimezone } from '../lib/preferences'
-import { STATES } from '../lib/states'
+import { refreshSchedules, reportPlace, scheduleEntry } from '../lib/schedules'
 import '../agents.css'
 
-// An ask shows the turn that answers it in the words and colors of a run.
-const ASK_STATES: Record<MessageState, RunState> = {
-  pending: 'scheduled', deferred: 'scheduled', delivered: 'running', replied: 'finished',
-  interrupted: 'cancelled', cancelled: 'cancelled', failed: 'failed',
+function dayLabel(at: string, timeZone: string, withTime = false) {
+  const date = new Date(at)
+  const age = calendarDaysSince(date, timeZone)
+  const day = age === 0 ? 'Today' : age === 1 ? 'Yesterday'
+    : new Intl.DateTimeFormat('en-GB', age < 7 && withTime
+      ? { timeZone, weekday: 'long' } : { timeZone, day: 'numeric', month: 'long' }).format(date)
+  return withTime ? `${day} ${clockTime(at, timeZone)}` : day
 }
 
-function RunOrigin({ run, account }: { run: Pick<RunSummary, 'accountUsername' | 'room' | 'source' | 'scheduleId' | 'scheduleCron'>; account: Account }) {
+function ResultText({ result }: { result: ScheduleResult | null }) {
+  if (!result) return <span className="agents-no-run">No run yet</span>
+  switch (result.state) {
+    case 'skipped': return <span className="agents-failure">Did not start. {result.text}</span>
+    case 'orphaned':
+    case 'failed': return <span className="agents-failure">Failed.{result.text && ` ${result.text}`}</span>
+    case 'finished': return <span>{result.text ?? 'Finished'}</span>
+    case 'parked': return <span>Waits for an answer</span>
+    case 'cancelled': return <span>Cancelled</span>
+    default: return <span>Running</span>
+  }
+}
+
+function ScheduleRow({ schedule, index, result }: { schedule: AgentSchedule; index: number; result: ScheduleResult | null }) {
+  const [open, setOpen] = useState(false)
+  const timezone = useTimezone()
+  const item = schedule.forEach[index]
+  const name = item && Object.values(item).filter((value) => typeof value !== 'object').join(' · ')
+  const history = useInfiniteQuery({
+    queryKey: ['scheduleRuns', schedule.id, index, item],
+    queryFn: ({ pageParam }) => api.scheduleRuns(schedule.id, index, pageParam),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (page) => page.nextCursor,
+    enabled: open,
+    refetchInterval: 30_000,
+  })
+  const mark = open ? <ChevronDown size={16} aria-hidden="true" /> : <ChevronRight size={16} aria-hidden="true" />
+  return <li>
+    <button className="agents-schedule-row" type="button" disabled={!result} aria-expanded={open} onClick={() => setOpen(!open)}>
+      {item && <code>{name || `Call ${index + 1}`}</code>}
+      <ResultText result={result} />
+      {result && <><time dateTime={result.createdAt}>{dayLabel(result.createdAt, timezone, true)}</time>{mark}</>}
+    </button>
+    {open && <div className="agents-history">
+      {history.isPending && <p role="status">Loading runs…</p>}
+      {history.isError && <p role="alert">Could not load the runs. <Button onClick={() => void (history.isFetchNextPageError ? history.fetchNextPage() : history.refetch())}>Try again</Button></p>}
+      <ul>{history.data?.pages.flatMap((page) => page.runs).map((run) => {
+        const when = <time dateTime={run.createdAt}>{dayLabel(run.createdAt, timezone, true)}</time>
+        return <li key={run.runId ?? run.createdAt}>
+          {run.runId ? <Link href={`/runs/${run.runId}`}>{when}</Link> : when}
+          <ResultText result={run} />
+        </li>
+      })}</ul>
+      <div>
+        {history.hasNextPage && <button className="druks-action-link" disabled={history.isFetchingNextPage} onClick={() => void history.fetchNextPage()}>Older runs</button>}
+        {!schedule.channel && schedule.conversationId && <Link className="druks-action-link" href={`/chat/${schedule.conversationId}`}>Reply in Chat</Link>}
+      </div>
+    </div>}
+  </li>
+}
+
+function AddItem({ schedule }: { schedule: AgentSchedule }) {
+  const client = useQueryClient()
+  const [text, setText] = useState<string | null>(null)
+  const add = useMutation({
+    mutationFn: (item: string) => api.changeSchedule(schedule.id, {
+      tool: schedule.tool, arguments: schedule.arguments!, cron: schedule.cron, for_each: [...schedule.forEach, { item }],
+    }),
+    onSuccess: async () => {
+      await refreshSchedules(client)
+      setText(null)
+    },
+  })
+  if (text === null) return <li>
+    <button type="button" className="agents-add-item" onClick={() => setText('')}><Plus size={16} aria-hidden="true" />Add another</button>
+  </li>
+  return <li>
+    <form className="agents-add-form" onSubmit={(event) => {
+      event.preventDefault()
+      if (text.trim() && !add.isPending) add.mutate(text.trim())
+    }}>
+      <label><Plus size={16} aria-hidden="true" />
+        <input aria-label="Add another" autoFocus value={text} disabled={add.isPending} onChange={(event) => setText(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              event.preventDefault()
+              add.reset()
+              setText(null)
+            }
+          }} />
+      </label>
+      {text.trim() && <button type="submit" disabled={add.isPending}>Add “{text.trim()}”</button>}
+      {add.isError && <p role="alert">{add.error.message}</p>}
+    </form>
+  </li>
+}
+
+function ChatRow({ chat }: { chat: AgentChat }) {
+  const timezone = useTimezone()
+  return <li className="agents-item">
+    <span className="agents-item-text">
+      <Link href={`/chat/${chat.id}`}>{chat.title ?? 'New conversation'}</Link>
+      <span>{[chat.channel && `In ${chat.channel}`, chat.reply].filter(Boolean).join(' · ')}</span>
+    </span>
+    <time dateTime={chat.lastMessageAt}>{dayLabel(chat.lastMessageAt, timezone)}</time>
+  </li>
+}
+
+function RunOrigin({ run, account }: { run: Pick<RunSummary, 'accountUsername' | 'room' | 'channel' | 'scheduleId' | 'scheduleCron'>; account: Account }) {
   if (run.scheduleId) {
     const name = run.scheduleCron ? scheduleCadence(run.scheduleCron).name : ''
     return <>on its {name && `${name} `}schedule</>
   }
-  return <>asked by {run.accountUsername === account.username ? 'you' : run.accountUsername} in {run.room ?? (run.source === 'slack' ? 'Slack' : 'Chat')}</>
+  return <>asked by {run.accountUsername === account.username ? 'you' : run.accountUsername} in {run.room ?? run.channel ?? 'Chat'}</>
 }
 
 export function AgentPage({ id, account }: { id: string; account: Account }) {
@@ -45,14 +147,11 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
   const schedulesQuery = useQuery({ queryKey: ['agentSchedules', id], queryFn: () => api.agentSchedules(id), enabled, refetchInterval: 30_000 })
   const servicesQuery = useQuery({ queryKey: ['agentServices'], queryFn: api.agentServices, enabled })
   const waitingQuery = useQuery({ queryKey: ['agentWaiting', id], queryFn: () => api.agentWaiting(id), enabled, refetchInterval: 30_000 })
-  const runsQuery = useInfiniteQuery({
-    queryKey: ['agentRuns', id],
-    queryFn: ({ pageParam }) => api.agentRuns(id, pageParam),
-    initialPageParam: undefined as string | undefined,
-    getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
-    enabled,
-    refetchInterval: 30_000,
-  })
+  const chats = useQuery({ queryKey: ['agentConversations', id], queryFn: () => api.agentConversations(id), enabled, refetchInterval: 30_000 })
+  const current = chats.data?.find((chat) => chat.isCurrent)
+  const older = chats.data?.filter((chat) => !chat.isCurrent) ?? []
+  const [showOlder, setShowOlder] = useState(false)
+  const [open, setOpen] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [menu, setMenu] = useState<HTMLButtonElement | null>(null)
@@ -62,9 +161,9 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
   const [isFolded, setIsFolded] = useState(false)
   const instructionText = useRef<HTMLDivElement>(null)
   const agent = agentQuery.data
-  const runs = runsQuery.data?.pages.flatMap((page) => page.runs) ?? []
   const waiting = waitingQuery.data ?? []
   const schedules = schedulesQuery.data ?? []
+  const opened = schedules.find((schedule) => schedule.id === open)
   const canEdit = agent && canEditAgent(account, agent)
   const canChat = agent && canTalkToAgent(account, agent)
   const chatPath = `/chat?agent=${encodeURIComponent(id)}`
@@ -95,17 +194,15 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
     setMenu(null)
   }
 
-  async function changeSchedule(schedule: AgentSchedule, action: 'switch' | 'delete') {
-    if (action === 'delete' && !window.confirm(`Delete the schedule ${schedule.task ?? schedule.tool}?`)) return
+  async function toggleSchedule(schedule: AgentSchedule) {
     setBusy(schedule.id)
     setError(null)
     try {
-      if (action === 'delete') await api.stopSchedule(schedule.id)
-      else await api.setScheduleEnabled(schedule.id, !schedule.isEnabled)
+      await api.setScheduleEnabled(schedule.id, !schedule.isEnabled)
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught))
     } finally {
-      await queryClient.invalidateQueries({ queryKey: ['agentSchedules', id] })
+      await refreshSchedules(queryClient)
       setBusy(null)
     }
   }
@@ -166,47 +263,45 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
       <Link className="druks-button druks-button--primary druks-button--compact" href={`/runs/${run.id}`}>Answer</Link>
     </div>)}
     <div className="agents-detail-columns"><div className="agents-detail-main">
-      <section className="druks-panel agents-card" aria-labelledby="agent-runs">
-        <div className="druks-section-header"><h2 id="agent-runs">Recent runs</h2></div>
-        {runsQuery.isPending && <p role="status">Loading runs…</p>}
-        {runsQuery.isError && <p role="alert">Could not load the runs. <Button onClick={() => void (runsQuery.isFetchNextPageError ? runsQuery.fetchNextPage() : runsQuery.refetch())}>Try again</Button></p>}
-        {runsQuery.isSuccess && runs.length === 0 && <p className="agents-card-empty">No runs yet. Ask it something in Chat, or tag it in Slack.</p>}
-        <ul className="agents-list">
-          {runs.map((run) => {
-            const runState = run.type === 'ask' ? ASK_STATES[run.state] : run.state
-            const state = run.type === 'run' && run.state === 'parked'
-              ? waiting.some((request) => request.id === run.id) ? 'Waits for your answer' : `Waits for ${run.inputRequest?.approver ?? run.accountUsername}'s answer`
-              : runState === 'scheduled' ? 'Queued' : runState.charAt(0).toUpperCase() + runState.slice(1)
-            return <li className="agents-item" key={run.id}>
-              <span className="agents-dot" style={{ background: STATES[runState].color }} aria-hidden="true" />
-              <span className="agents-item-text">{run.type === 'ask' ? <strong>{run.body || run.transcript || run.file?.name}</strong> : <Link href={`/runs/${run.id}`}>{run.task ?? run.label}</Link>}<span>{state} · <RunOrigin run={run} account={account} /> · {run.type === 'run' && run.scheduleId ? <time dateTime={run.createdAt}>{calendarDaysSince(new Date(run.createdAt), timezone) < 7 ? `${new Intl.DateTimeFormat('en-GB', { timeZone: timezone, weekday: 'long' }).format(new Date(run.createdAt))} ${clockTime(run.createdAt, timezone)}` : absTimeCompact(run.createdAt, timezone)}</time> : <RelTime iso={run.createdAt} />}</span></span>
-              <span className="agents-cost">{money(run.type === 'ask' ? run.costUsd : run.agentCalls.reduce((sum, call) => sum + (call.costUsd ?? 0), 0))}</span>
-            </li>
-          })}
-        </ul>
-        {runsQuery.hasNextPage && <p className="agents-more"><button className="druks-action-link" disabled={runsQuery.isFetchingNextPage} onClick={() => void runsQuery.fetchNextPage()}>{runsQuery.isFetchingNextPage ? 'Loading…' : 'Show more'}</button></p>}
-      </section>
       <section className="druks-panel agents-card" aria-labelledby="agent-schedules">
-        <div className="druks-section-header"><h2 id="agent-schedules">Schedules</h2></div>
+        <div className="druks-section-header">
+          <h2 id="agent-schedules">Schedules</h2>
+          {canChat && <Button size="compact" onClick={() => setOpen('new')}><Plus size={16} aria-hidden="true" />New schedule</Button>}
+        </div>
         {schedulesQuery.isPending && <p role="status">Loading schedules…</p>}
         {schedulesQuery.isError && <p role="alert">Could not load the schedules. <Button onClick={() => void schedulesQuery.refetch()}>Try again</Button></p>}
-        {schedulesQuery.isSuccess && schedules.length === 0 && <p className="agents-card-empty">No schedules yet. In a chat, ask it to do a task every day or every week.</p>}
-        <ul className="agents-list">
-          {schedules.map((schedule) => {
-            const title = schedule.task ?? schedule.tool
-            const owner = schedule.accountId === account.id ? 'you' : schedule.accountUsername
-            const daysAway = schedule.nextRunAt ? -calendarDaysSince(new Date(schedule.nextRunAt), timezone) : 0
-            const next = schedule.nextRunAt ? daysAway === 1 ? 'tomorrow' : daysAway > 1 ? `in ${daysAway} days` : timeAway(schedule.nextRunAt) : ''
-            return <li className="agents-item" key={schedule.id}>
-              <CalendarClock size={16} aria-hidden="true" />
-              <span className="agents-item-text"><strong>{title}</strong><span title={schedule.timezone}>{scheduleCadence(schedule.cron).description}{schedule.timezone !== timezone && ` (${schedule.timezone})`} · {schedule.room ? `reports in ${schedule.room}` : `reports to ${owner} in ${schedule.source === 'slack' ? 'Slack' : 'Chat'}`} · set by {owner} · {schedule.isEnabled ? `next ${next}` : 'Paused'}</span></span>
-              {(account.role === 'admin' || schedule.accountId === account.id) && <span className="agents-item-end">
-                <input type="checkbox" role="switch" className="druks-switch" checked={schedule.isEnabled} disabled={Boolean(busy)} aria-label={`Run ${title} on its schedule`} onChange={() => void changeSchedule(schedule, 'switch')} />
-                <Button variant="quiet" size="compact" iconOnly aria-label={`Delete the schedule ${title}`} title="Delete schedule" disabled={Boolean(busy)} onClick={() => void changeSchedule(schedule, 'delete')}><Trash2 size={16} aria-hidden="true" /></Button>
-              </span>}
-            </li>
-          })}
-        </ul>
+        {schedulesQuery.isSuccess && !schedules.length && <p className="agents-card-empty">No schedules yet.</p>}
+        {schedules.map((schedule) => {
+          const title = schedule.task ?? schedule.tool
+          const isOwner = schedule.accountId === account.id
+          return <Fragment key={schedule.id}>
+            <div className="agents-schedule-title">
+              <div>
+                <button type="button" onClick={() => setOpen(schedule.id)}>{title}</button>
+                <span>{cronWords(schedule.cron)} · reports in {reportPlace(schedule)}{!isOwner && ` · set by ${schedule.accountUsername}`}{schedule.timezone !== timezone && ` · ${schedule.timezone}`}{!schedule.isEnabled && ' · Paused'}</span>
+              </div>
+              {(isOwner || account.role === 'admin') && <input type="checkbox" role="switch" className="druks-switch" checked={schedule.isEnabled} disabled={Boolean(busy)} aria-label={`Run ${title} on its schedule`} onChange={() => void toggleSchedule(schedule)} />}
+            </div>
+            {schedule.results.length > 0 && <ul className="agents-schedule-rows">
+              {schedule.results.map((result, index) => <ScheduleRow key={JSON.stringify(schedule.forEach[index]) ?? 'single'} schedule={schedule} index={index} result={result} />)}
+              {isOwner && schedule.task && schedule.forEach.length > 0 && <AddItem schedule={schedule} />}
+            </ul>}
+          </Fragment>
+        })}
+      </section>
+      <section className="druks-panel agents-card" aria-labelledby="agent-chat">
+        <div className="druks-section-header">
+          <h2 id="agent-chat">Your chat</h2>
+          {canChat && <Link className="druks-button druks-button--compact" href={`/chat/new?agent=${encodeURIComponent(id)}`}><Plus size={16} aria-hidden="true" />New chat</Link>}
+        </div>
+        {chats.isPending && <p role="status">Loading chats…</p>}
+        {chats.isError && <p role="alert">Could not load your chats. <Button onClick={() => void chats.refetch()}>Try again</Button></p>}
+        {chats.isSuccess && !current && <p className="agents-card-empty">You have no chat with this agent in Druks yet.</p>}
+        {current && <ul className="agents-list"><ChatRow chat={current} /></ul>}
+        {older.length > 0 && <>
+          <p className="agents-more"><button type="button" className={showOlder ? 'agents-older' : 'druks-action-link'} aria-expanded={showOlder} onClick={() => setShowOlder(!showOlder)}>Older chats</button></p>
+          {showOlder && <ul className="agents-list">{older.map((chat) => <ChatRow key={chat.id} chat={chat} />)}</ul>}
+        </>}
       </section>
       <section className="druks-panel agents-card" aria-labelledby="agent-instructions">
         <div className="druks-section-header"><h2 id="agent-instructions">Instructions</h2>{canEdit && <div className="druks-section-header__actions"><Link className="druks-action-link" href={`/agents/${id}/edit`}>Edit</Link></div>}</div>
@@ -219,7 +314,6 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
         <div className="agents-handle"><code>{handle}</code><Button variant="quiet" size="compact" iconOnly aria-label={`Copy ${handle}`} title={copied ? 'Copied' : 'Copy'} onClick={() => void copyHandle()}>{copied ? <Check size={16} aria-hidden="true" /> : <Copy size={16} aria-hidden="true" />}</Button></div>
         {copied && <span className="mcp-sr-only" role="status">Copied</span>}
         <p className="agents-about-note">Write it before your ask, in any channel.{agent.channelName && ` In #${agent.channelName}, @Druks alone reaches it.`}</p>
-        <p className="agents-about-note">For a task every day or every week, ask it in a chat.</p>
       </section>
       <section className="druks-panel agents-about" aria-labelledby="agent-setup">
         <h2 id="agent-setup">Setup</h2>
@@ -240,6 +334,9 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
         {!canEdit && <p className="agents-about-note">Only {agent.owner.username} and the admins can change it. Duplicate it to make your own version.</p>}
       </section>
     </aside></div>
+    {(opened || (open === 'new' && canChat)) && <ScheduleWindow key={open} agentId={id}
+      entry={opened ? scheduleEntry(opened, account.id === opened.accountId || account.role === 'admin') : undefined}
+      onClose={() => setOpen('')} />}
     {deleting && <AgentDeleteDialog agent={agent} account={account} onClose={() => setDeleting(false)} onDeleted={() => navigate('/agents')} />}
   </Page>
 }

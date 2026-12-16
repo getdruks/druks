@@ -1,6 +1,6 @@
+import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -12,7 +12,9 @@ from druks.chat.channels.slack.channel import SlackChannel
 from druks.chat.constants import CONVERSATION_HEADER
 from druks.chat.enums import ConversationKind, ConversationSource, MessageRole
 from druks.chat.models import Conversation, Message
-from druks.schedules.constants import SCHEDULE_HEADER
+from druks.durable.dbos_state import workflow_events, workflow_status
+from druks.durable.models import Run
+from druks.schedules.constants import SCHEDULE_HEADER, SCHEDULE_ITEM_HEADER, SKIPPED_CALLS_EVENT
 from druks.schedules.models import Schedule
 from druks.services.exceptions import ServiceNotConnectedError
 from druks.teams.models import Team
@@ -40,9 +42,7 @@ async def page_agent(druks_db):
     return agent, owner
 
 
-async def test_waiting_matches_the_dashboard_beyond_recent_runs(
-    tmp_path: Path, druks_db, page_agent
-):
+async def test_waiting_matches_the_dashboard(tmp_path: Path, druks_db, page_agent):
     agent, default = page_agent
     viewer = await Account.get_or_create(druks_db, "viewer@example.com")
     other = await Account.get_or_create(druks_db, "other@example.com")
@@ -81,89 +81,123 @@ async def test_waiting_matches_the_dashboard_beyond_recent_runs(
     with header_client(tmp_path) as client:
         overview = client.get("/api/dashboard/overview", headers=headers).json()
         waiting = client.get(f"/api/agents/{agent.id}/waiting", headers=headers).json()
-        recent = client.get(f"/api/agents/{agent.id}/runs", headers=headers).json()["runs"]
     assert {row["id"] for row in waiting} == expected
     assert all(row["inputRequest"]["label"] == "Approve?" for row in waiting)
     assert {row["run"] for row in overview["needsYou"]["rows"]} == expected
-    assert not expected.intersection(row["id"] for row in recent)
-    assert len(recent) == 5
 
 
-async def test_runs_page_by_start_and_id_and_read_tasks_and_rooms_in_groups(
-    tmp_path: Path, druks_db, page_agent, monkeypatch
+async def test_each_item_of_a_schedule_shows_its_latest_result_and_pages_its_runs(
+    tmp_path, druks_db, page_agent, monkeypatch
 ):
     agent, owner = page_agent
-    conversation = await Conversation.create(
-        druks_db, account_id=owner.id, body="Private title", agent_id=agent.id
+    chat = await Conversation.create(
+        druks_db, account_id=owner.id, body="Review", agent_id=agent.id
     )
-    conversation.source = ConversationSource.SLACK
-    conversation.thread_id = "C1:123"
-    message = await druks_db.scalar(
-        select(Message).where(Message.conversation_id == conversation.id)
+    items = [{"item": "acme/api"}, {"item": "acme/web"}]
+    schedule = await Schedule.create(
+        druks_db,
+        account=owner,
+        conversation_id=chat.id,
+        tool="chat_run_task",
+        tool_names=["chat_run_task"],
+        arguments={"task": "Review"},
+        for_each=items,
+        cron="0 9 * * *",
     )
-    message.transcript = "Spoken title"
-    rooms = AsyncMock(return_value={"C1": "security"})
-    monkeypatch.setattr(SlackChannel, "list_channel_names", rooms)
     runs = []
-    for _ in range(3):
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    for index in range(7):
         run = await seed_run(druks_db, kind="chat.run_task", account_id=owner.id, state="finished")
-        run.conversation_id = conversation.id
-        run.created_at = datetime(2026, 1, 1, tzinfo=UTC)
+        run.schedule_id = schedule.id
+        run.conversation_id = chat.id
+        run.schedule_item = items[0 if index < 6 else 1]
+        run.created_at = start + timedelta(days=index)
         runs.append(run)
-    runs[-1].schedule_id = "stopped-schedule"
-    inputs = AsyncMock(
-        side_effect=lambda **query: [
-            SimpleNamespace(
-                workflow_id=run_id, input={"args": [None, {"task": f"Review {run_id}"}]}
-            )
-            for run_id in query["workflow_ids"]
-        ]
-    )
-    monkeypatch.setattr(DBOS, "list_workflows_async", inputs)
-    await druks_db.flush()
-    headers = {IDENTITY_HEADER: owner.username}
-    url = f"/api/agents/{agent.id}/runs"
-    with header_client(tmp_path) as client:
-        first = client.get(url, params={"limit": 1}, headers=headers)
-        older = client.get(
-            url, params={"before": first.json()["nextCursor"], "limit": 2}, headers=headers
+    await druks_db.execute(
+        workflow_status.insert().values(
+            workflow_uuid="tick",
+            schedule_name=schedule.schedule_name,
+            status="ERROR",
+            created_at=int((start + timedelta(days=7)).timestamp() * 1000),
         )
-        oldest = client.get(url, params={"before": older.json()["nextCursor"]}, headers=headers)
-        full_page = client.get(url, params={"limit": 4}, headers=headers)
-    ask, *rows = first.json()["runs"] + older.json()["runs"] + oldest.json()["runs"]
-    assert (
-        ask["type"],
-        ask["body"],
-        ask["transcript"],
-        ask["file"],
-        ask["state"],
-        ask["source"],
-        ask["room"],
-    ) == (
-        "ask",
-        "Private title",
-        "Spoken title",
-        None,
-        "pending",
-        "slack",
-        "#security",
     )
-    assert [row["id"] for row in rows] == [run.id for run in reversed(runs)]
-    assert rows[0]["task"] == f"Review {runs[-1].id}"
-    assert (rows[0]["source"], rows[0]["room"], rows[0]["scheduleId"]) == (
-        "slack",
-        "#security",
-        "stopped-schedule",
+    await druks_db.execute(
+        workflow_events.insert().values(
+            workflow_uuid="tick",
+            key=SKIPPED_CALLS_EVENT,
+            serialization="portable_json",
+            value=json.dumps([{"item": items[1], "reason": "Access denied."}]),
+        )
     )
-    assert not oldest.json()["nextCursor"]
-    assert len(full_page.json()["runs"]) == 4
-    assert not full_page.json()["nextCursor"]
+    await druks_db.flush()
+    outputs = AsyncMock(return_value={runs[5].id: {"answer": "## Ready\nMore"}})
+    monkeypatch.setattr(Run, "list_outputs", outputs)
+    monkeypatch.setattr(DBOS, "list_schedules_async", AsyncMock(return_value=[]))
+    headers = {IDENTITY_HEADER: owner.username}
+    with header_client(tmp_path) as client:
+        [shown] = client.get(f"/api/agents/{agent.id}/schedules", headers=headers).json()
+        outputs.assert_awaited_once_with([runs[5].id])
+        url = f"/api/schedules/{schedule.id}/runs"
+        first = client.get(url, params={"index": 0}, headers=headers).json()
+        rest = client.get(
+            url, params={"index": 0, "before": first["nextCursor"]}, headers=headers
+        ).json()
+    ready, refused = shown["results"]
+    assert (ready["runId"], ready["text"]) == (runs[5].id, "Ready")
+    assert (refused["state"], refused["text"]) == ("skipped", "Access denied.")
+    assert not refused["runId"]
+    assert [row["runId"] for row in first["runs"] + rest["runs"]] == [
+        run.id for run in reversed(runs[:6])
+    ]
+    assert not rest["nextCursor"]
+
+
+async def test_a_schedule_uses_the_current_chat_or_creates_an_empty_one(
+    tmp_path, druks_db, page_agent, monkeypatch
+):
+    agent, owner = page_agent
+    headers = {IDENTITY_HEADER: owner.username}
+    monkeypatch.setattr("druks.schedules.service.apply_schedule", AsyncMock())
+    request = {"task": "Check releases", "for_each": ["acme/api", "acme/web"], "cron": "0 9 * * *"}
+    url = f"/api/agents/{agent.id}"
+    with header_client(tmp_path) as client:
+        made = client.post(f"{url}/schedules", headers=headers, json=request)
+        assert made.status_code == 201
+        [chat] = client.get(f"{url}/conversations", headers=headers).json()
+        assert chat["isCurrent"] and chat["title"]
+        assert not await druks_db.scalar(
+            select(Message).where(Message.conversation_id == chat["id"])
+        )
+        saved = await druks_db.get(Schedule, made.json()["id"])
+        assert saved.conversation_id == chat["id"]
+        assert saved.for_each == [{"item": "acme/api"}, {"item": "acme/web"}]
+        current = await Conversation.create(
+            druks_db, account_id=owner.id, agent_id=agent.id, body="Review"
+        )
+        await current.create_message(
+            druks_db,
+            "Checking.Ready\nMore",
+            role=MessageRole.ASSISTANT,
+            tool_calls=[{"textOffset": 9}],
+        )
+        thread = await Conversation.create(
+            druks_db, account_id=owner.id, agent_id=agent.id, body="Ask"
+        )
+        thread.source = ConversationSource.SLACK
+        await druks_db.flush()
+        again = client.post(f"{url}/schedules", headers=headers, json=request)
+        assert (await druks_db.get(Schedule, again.json()["id"])).conversation_id == current.id
+        chats = client.get(f"{url}/conversations", headers=headers).json()
+        assert [(row["id"], row["reply"]) for row in chats if row["isCurrent"]] == [
+            (current.id, "Ready")
+        ]
+        assert len(chats) == 3
 
 
 @pytest.mark.parametrize(
     ("is_private", "viewer_name"), [(False, "member"), (True, "member"), (True, "admin")]
 )
-async def test_agent_reads_show_asks_and_keep_replies_and_schedule_arguments_private(
+async def test_agent_reads_keep_other_chats_and_hidden_runs_private(
     tmp_path: Path, druks_db, page_agent, monkeypatch, is_private: bool, viewer_name: str
 ):
     agent, owner = page_agent
@@ -183,18 +217,15 @@ async def test_agent_reads_show_asks_and_keep_replies_and_schedule_arguments_pri
         conversation_id=conversation.id,
         tool="chat_run_task",
         arguments={"task": "Private task", "secret": "Private argument"},
+        for_each=[{"item": "acme/api"}],
         cron="0 9 * * 1",
         tool_names=["chat_run_task"],
     )
     run = await seed_run(druks_db, kind="chat.run_task", account_id=owner.id, state="finished")
     run.conversation_id = conversation.id
     run.schedule_id = schedule.id
-    inputs = AsyncMock(
-        return_value=[
-            SimpleNamespace(workflow_id=run.id, input={"args": [None, {"task": "Private task"}]})
-        ]
-    )
-    monkeypatch.setattr(DBOS, "list_workflows_async", inputs)
+    run.schedule_item = schedule.for_each[0]
+    monkeypatch.setattr(Run, "_list_owned_kinds", staticmethod(lambda: ["chat.run_task"]))
     monkeypatch.setattr(
         DBOS,
         "list_schedules_async",
@@ -211,7 +242,7 @@ async def test_agent_reads_show_asks_and_keep_replies_and_schedule_arguments_pri
     with header_client(tmp_path) as client:
         responses = [
             client.get(f"/api/agents/{agent.id}{part}", headers={IDENTITY_HEADER: viewer.username})
-            for part in ("", "/runs", "/schedules", "/waiting")
+            for part in ("", "/conversations", "/schedules", "/waiting")
         ]
     expected_status = 404 if is_private and viewer_name == "member" else 200
     assert [response.status_code for response in responses] == [expected_status] * 4
@@ -220,13 +251,9 @@ async def test_agent_reads_show_asks_and_keep_replies_and_schedule_arguments_pri
             assert "Private reply" not in response.text
             assert "Private argument" not in response.text
             assert conversation.id not in response.text
-        assert [response for response in responses if "Private title" in response.text] == [
-            responses[1]
-        ]
-        assert [row.get("task") or row.get("body") for row in responses[1].json()["runs"]] == [
-            "Private task",
-            "Private title",
-        ]
+        assert responses[1].json() == []
+        assert responses[2].json()[0]["forEach"] == [{"item": "acme/api"}]
+        assert responses[2].json()[0]["results"] == [None]
         assert responses[2].json()[0]["task"] == "Private task"
         assert not responses[2].json()[0]["isEnabled"]
         assert not responses[2].json()[0]["nextRunAt"]
@@ -290,6 +317,7 @@ async def test_schedule_header_is_bound_to_its_account_and_conversation(
         conversation_id=conversation.id,
         tool="chat_run_task",
         arguments={"task": "Review"},
+        for_each=[{"item": "acme/api"}],
         cron="0 9 * * *",
         tool_names=["chat_run_task"],
     )
@@ -301,6 +329,15 @@ async def test_schedule_header_is_bound_to_its_account_and_conversation(
             json={"task": "Review"},
             headers={**headers, CONVERSATION_HEADER: other.id},
         )
+        unknown = client.post(
+            "/api/chat/tasks",
+            json={"task": "Review"},
+            headers={
+                **headers,
+                CONVERSATION_HEADER: conversation.id,
+                SCHEDULE_ITEM_HEADER: '{"item":"acme/web"}',
+            },
+        )
         foreign = client.post(
             "/api/chat/tasks",
             json={"task": "Review"},
@@ -310,7 +347,7 @@ async def test_schedule_header_is_bound_to_its_account_and_conversation(
                 CONVERSATION_HEADER: coworkers_chat.id,
             },
         )
-    assert (refused.status_code, foreign.status_code) == (403, 403)
+    assert (refused.status_code, foreign.status_code, unknown.status_code) == (403, 403, 403)
 
 
 @pytest.mark.parametrize("is_room", [False, True])
@@ -330,10 +367,10 @@ async def test_schedules_keep_their_source_without_slack_or_a_task(
         druks_db,
         account=owner,
         conversation_id=conversation.id,
-        tool="chat_run_task",
-        arguments={"note": "Not a task"},
+        tool="list_schedules",
+        arguments={},
         cron="0 9 * * *",
-        tool_names=["chat_run_task"],
+        tool_names=["list_schedules"],
     )
     states = AsyncMock(return_value=[{"schedule_name": schedule.schedule_name, "status": "ACTIVE"}])
     monkeypatch.setattr(DBOS, "list_schedules_async", states)
@@ -347,8 +384,7 @@ async def test_schedules_keep_their_source_without_slack_or_a_task(
         )
     assert response.status_code == 200
     [row] = response.json()
-    assert row["source"] == "slack"
+    assert row["channel"] == "Slack"
     assert row["room"] == ("#security" if is_room else None)
     assert not row["task"]
     assert "Private DM" not in response.text
-    assert "Not a task" not in response.text

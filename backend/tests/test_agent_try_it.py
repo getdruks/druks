@@ -349,7 +349,7 @@ async def test_preview_cost_and_work_stay_out_of_agent_reads(druks_db, editor, c
     assert (await client.get(f"/api/chat/conversations/{conversation.id}")).json()["costUsd"] == 3.5
     detail = (await client.get(f"/api/agents/{agent['id']}")).json()
     assert detail["activity"] == {"runs": 0, "people": 0, "lastAskAt": None, "costUsd": 0}
-    assert (await client.get(f"/api/agents/{agent['id']}/runs")).json()["runs"] == []
+    assert (await client.get(f"/api/agents/{agent['id']}/conversations")).json() == []
     usage = (await client.get(f"/api/agents/{agent['id']}/usage")).json()
     assert usage["conversations"] == []
     assert usage["runs"] == {"running": 0, "waiting": 0, "waitingForYou": 0}
@@ -364,12 +364,22 @@ async def test_three_tools_are_refused_for_a_preview(druks_db, editor, client):
         "create_schedule": (
             "POST",
             "/api/schedules",
-            {"tool": "chat_run_task", "arguments": {}, "cron": "0 9 * * *"},
+            {
+                "tool": "chat_run_task",
+                "arguments": {"task": "Review"},
+                "for_each": [],
+                "cron": "0 9 * * *",
+            },
         ),
         "change_schedule": (
             "PUT",
             "/api/schedules/missing",
-            {"tool": "chat_run_task", "arguments": {}, "cron": "0 9 * * *"},
+            {
+                "tool": "chat_run_task",
+                "arguments": {"task": "Review"},
+                "for_each": [],
+                "cron": "0 9 * * *",
+            },
         ),
         "chat_create_reminder": (
             "POST",

@@ -1,6 +1,7 @@
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.accounts.models import PersonalAccessToken
+from druks.api.exceptions import InvalidToolArguments
 from druks.mcp import constants
 from druks.mcp.enums import AllowedTools, Toolkit
 from druks.mcp.exceptions import MissingEndpointError
@@ -9,6 +10,21 @@ from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
 from druks.settings import get_settings
+
+
+def check_arguments(tool: str, parameters: dict, arguments: dict) -> None:
+    problems = [
+        f"unknown argument {name!r}"
+        for name in sorted(arguments.keys() - parameters["properties"].keys())
+    ]
+    problems += [
+        f"missing argument {name!r}"
+        for name in parameters["required"]
+        # ast-grep-ignore: rule-2 -- The request drops null but keeps zero and false.
+        if arguments.get(name) is None
+    ]
+    if problems:
+        raise InvalidToolArguments(tool, reason="; ".join(problems))
 
 
 def get_druks_mcp_server(*, allowed_tools: tuple[str, ...]) -> SandboxMcpServer:

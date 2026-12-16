@@ -322,6 +322,7 @@ async def test_stop_keeps_the_schedule_and_refuses_change_or_resume(
                 json={
                     "tool": schedule.tool,
                     "arguments": schedule.arguments,
+                    "for_each": schedule.for_each,
                     "cron": schedule.cron,
                 },
             ).status_code

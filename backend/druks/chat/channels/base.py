@@ -3,6 +3,7 @@ from typing import ClassVar
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from druks.accounts.models import Account
 from druks.chat.enums import ConversationKind
 from druks.chat.exceptions import ChannelHasNoThreadsError, ChannelStartsNoConversationsError
 from druks.chat.models import Conversation, Message
@@ -172,10 +173,17 @@ class Channel:
         )
 
     @classmethod
+    async def list_rooms(
+        cls, *, account: Account | None = None, members_only: bool = False
+    ) -> list[dict]:
+        """The id and name of each room that the bot joined. With ``account``, only the rooms
+        that the account can see. With ``members_only``, only the rooms that it joined too."""
+        raise NotImplementedError
+
+    @classmethod
     async def create_room_conversation(
-        cls, session: AsyncSession, conversation: Conversation, *, room: str
+        cls, session: AsyncSession, *, account_id: str, agent_id: str | None, room: str
     ) -> Conversation:
-        """The internal conversation at the top of a room on the channel, under the
-        conversation's account and with its agent. Each reply there is a new message in
-        the room."""
+        """The internal conversation at the top of a room on the channel, under the account
+        and with the agent. Each reply there is a new message in the room."""
         raise NotImplementedError

@@ -5,14 +5,13 @@ from operator import attrgetter
 from zoneinfo import ZoneInfo
 
 from croniter import CroniterBadDateError, croniter
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy import and_, case, func, select, tuple_
 
 from druks.accounts.dependencies import current_account
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
 from druks.api.schemas import (
-    DashboardAgentSchedule,
     DashboardOverview,
     DashboardQuestion,
     DashboardReminder,
@@ -22,6 +21,7 @@ from druks.api.schemas import (
     DashboardSection,
     ScheduledRun,
 )
+from druks.chat.channels.base import Channel
 from druks.chat.models import Message, Reminder
 from druks.durable.dbos_state import latest_invocations
 from druks.durable.engine import trigger_schedule
@@ -31,6 +31,8 @@ from druks.durable.models import Artifact, Run
 from druks.events.models import Event
 from druks.registry import get_workflow, workflow_registry
 from druks.schedules.models import Schedule
+from druks.schedules.schemas import ScheduleResponse
+from druks.schedules.service import get_details
 from druks.settings import get_settings
 from druks.teams.dependencies import require_schedule_access
 
@@ -64,7 +66,7 @@ async def get_overview(
                 id=message.id,
                 conversation=conversation.id,
                 title=conversation.title or "",
-                agent=conversation.agent.name if conversation.agent else "",
+                agent=conversation.agent.name if conversation.agent else None,
                 question=message.question["question"],
                 asked_at=message.created_at,
             )
@@ -197,7 +199,10 @@ async def get_overview(
 
 @router.get("/schedules", response_model=DashboardSchedules)
 async def list_current_schedules(
-    session: SessionDep, response: Response, account: Account = Depends(current_account)
+    request: Request,
+    session: SessionDep,
+    response: Response,
+    account: Account = Depends(current_account),
 ) -> DashboardSchedules:
     """The configured cadence and the recorded invocations of each schedule, not the
     health of the scheduler. The poll of a watcher is not in the list."""
@@ -212,6 +217,7 @@ async def list_current_schedules(
         if workflow.every and "watcher" not in vars(workflow)
     ]
     schedules = await Schedule.list_for_account(session, account.id)
+    rooms = await Channel.list_room_names([schedule.conversation for schedule in schedules])
     states = await Schedule.list_enabled(schedules)
     history = await session.execute(
         latest_invocations(
@@ -248,14 +254,17 @@ async def list_current_schedules(
     return DashboardSchedules(
         rows=rows,
         schedules=[
-            DashboardAgentSchedule.model_validate(schedule).model_copy(
-                update={
-                    # DBOS holds whether a schedule runs, and only one that runs has a next time.
-                    "next_run_at": schedule.next_run_at if states[schedule.schedule_name] else None,
-                    "is_enabled": states[schedule.schedule_name],
-                    "runs": runs.get(schedule.schedule_name, []),
-                }
-            )
+            {
+                **ScheduleResponse.model_validate(schedule).model_dump(),
+                "agent": schedule.conversation.agent.name if schedule.conversation.agent else None,
+                "channel": schedule.conversation.channel_title,
+                "timezone": schedule.account.local_timezone,
+                **get_details(schedule, account, request.app.state.tool_parameters),
+                "room": rooms.get(schedule.conversation_id),
+                "next_run_at": schedule.next_run_at if states[schedule.schedule_name] else None,
+                "is_enabled": states[schedule.schedule_name],
+                "runs": runs.get(schedule.schedule_name, []),
+            }
             for schedule in schedules
         ],
         reminders=[

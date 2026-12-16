@@ -4521,8 +4521,8 @@ async def test_an_agent_starts_a_task_run_only_from_a_chat(
 ):
     started_from = []
 
-    async def start(*, subject, task):
-        started_from.append((subject, task, current_conversation_id.get()))
+    async def start(*, subject, task, item):
+        started_from.append((subject, task, item, current_conversation_id.get()))
         return "run-1"
 
     monkeypatch.setattr(RunTask, "start", start)
@@ -4542,7 +4542,7 @@ async def test_an_agent_starts_a_task_run_only_from_a_chat(
 
     assert (nowhere.status_code, started.status_code) == (422, 202)
     assert started.json() == "run-1"
-    assert started_from == [(None, "Get the price of the blue kettle.", conversation.id)]
+    assert started_from == [(None, "Get the price of the blue kettle.", None, conversation.id)]
 
 
 async def test_a_task_run_refuses_once_a_public_agent_turns_private(druks_db, monkeypatch):
@@ -4611,15 +4611,18 @@ async def test_a_task_run_does_the_task_as_the_chats_agent(druks_db, monkeypatch
     answer = await run_workflow(
         RunTask,
         account_id=owner.id,
+        item="Contoso",
         task="Get the price of the blue kettle.",
         **{_CONVERSATION_INPUT_KEY: conversation.id},
     )
 
     assert answer == {
         "task": "Get the price of the blue kettle.",
+        "item": "Contoso",
         "answer": "The blue kettle costs 40 euros.",
     }
     kwargs = run_task.await_args.kwargs
+    assert kwargs["item"] == "Contoso"
     assert (kwargs["agent_id"], kwargs["task"]) == (
         agent.id,
         "Get the price of the blue kettle.",

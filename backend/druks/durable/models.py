@@ -128,6 +128,7 @@ class Run(Base):
     )
     # Stopping a schedule must not erase the origin of its runs.
     schedule_id: Mapped[str | None] = mapped_column(default=None)
+    schedule_item: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     # The run's agent calls in execution order. Druks never lazy-loads them. The reads
     # that hand a row to the status or the timeline eager-load them in one query.
     agent_calls: Mapped[list["AgentCall"]] = relationship(
@@ -198,6 +199,7 @@ class Run(Base):
         account_id: str,
         conversation_id: str | None = None,
         schedule_id: str | None = None,
+        schedule_item: dict | None = None,
     ) -> None:
         # Idempotent: a scheduled run creates its row inside the (replayable) body.
         # A start that races its own retry must not double-insert.
@@ -209,6 +211,7 @@ class Run(Base):
                 account_id=account_id,
                 conversation_id=conversation_id,
                 schedule_id=schedule_id,
+                schedule_item=schedule_item,
             )
             .on_conflict_do_nothing()
         )
@@ -309,14 +312,9 @@ class Run(Base):
         *,
         account: Account,
         workflows: Sequence[str],
-        limit: int | None = None,
-        before: tuple[datetime, str] | None = None,
         waiting: bool = False,
     ) -> list["Run"]:
-        """Runs of the given workflows in the agent's conversations that ``account`` sees,
-        newest first, with calls. ``before`` excludes that row and newer ones. ``waiting``
-        keeps current runs that need the answer of ``account``. Without ``limit``, return
-        every matching run."""
+        """The visible runs in this agent's chats, optionally only those that need an answer."""
         # The chat models import the durable package. This import cannot be at the top.
         from druks.chat.models import Conversation  # noqa: PLC0415
 
@@ -332,16 +330,12 @@ class Run(Base):
             .order_by(cls.created_at.desc(), cls.id.desc())
             .options(selectinload(cls.agent_calls))
         )
-        if before:
-            statement = statement.where(tuple_(cls.created_at, cls.id) < tuple_(*before))
         if waiting:
             current = cls.get_open_subjects(
                 workflows=workflows, include_subjectless=True, account_id=account.id
             )
             current = current.with_only_columns(current.selected_columns.run_id).order_by(None)
             statement = statement.where(cls.id.in_(current), cls.needs_answer_from(account))
-        if limit:
-            statement = statement.limit(limit)
         return list(await session.scalars(statement))
 
     @classmethod
@@ -859,6 +853,7 @@ class Run(Base):
                 account_id=self.account_id,
                 conversation_id=self.conversation_id,
                 schedule_id=self.schedule_id,
+                schedule_item=self.schedule_item,
             )
             # The fork reuses the steps that reported. It takes their status message.
             options: EnqueueOptions = {

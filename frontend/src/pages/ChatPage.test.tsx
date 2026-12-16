@@ -334,6 +334,22 @@ describe('Chat page', () => {
     expect(screen.queryByText('Private conversation')).toBeNull()
   })
 
+  it('opens the newest web chat with an agent after the list loads', async () => {
+    const current = { ...conversation, agentId: reviewer.id, agentName: reviewer.name, createdAt: '2026-12-10T09:00:00Z' }
+    vi.mocked(chatApi.list).mockResolvedValue([
+      { ...current, id: 'older', isPinned: true, createdAt: '2026-12-09T09:00:00Z' },
+      { ...current, id: 'slack', source: 'slack', createdAt: '2026-12-11T09:00:00Z' },
+      { ...current, id: 'schedule', kind: 'schedule', createdAt: '2026-12-12T09:00:00Z' },
+      current,
+    ])
+    vi.mocked(chatApi.get).mockResolvedValue(current)
+    mount('/chat?agent=agent-1')
+    expect(screen.queryByRole('textbox', { name: 'Message' })).toBeNull()
+    await waitFor(() => expect(window.location.pathname).toBe(`/chat/${current.id}`))
+    expect(window.location.search).toBe('')
+    expect(chatApi.create).not.toHaveBeenCalled()
+  })
+
   it('starts a conversation with an agent the person can talk to', async () => {
     vi.mocked(chatApi.list).mockResolvedValue([])
     vi.spyOn(api, 'agents').mockResolvedValue([
@@ -358,7 +374,7 @@ describe('Chat page', () => {
   it('waits for the URL-selected agent to load before sending', async () => {
     let resolveAgents!: (agents: AgentListEntry[]) => void
     vi.spyOn(api, 'agents').mockReturnValue(new Promise((resolve) => { resolveAgents = resolve }))
-    mount('/chat?agent=agent-1')
+    mount('/chat/new?agent=agent-1')
     fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: message.body } })
     expect(screen.getByRole('button', { name: 'Send' })).toHaveProperty('disabled', true)
     expect(chatApi.create).not.toHaveBeenCalled()

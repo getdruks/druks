@@ -9,6 +9,8 @@ import { SchedulesPage } from './SchedulesPage'
 
 vi.mock('../api/client', () => ({ api: {
   dashboardSchedules: vi.fn(),
+  agents: vi.fn(),
+  scheduleRooms: vi.fn(),
   listWorkflows: vi.fn(),
   updateAppSettings: vi.fn(),
   runSchedule: vi.fn(),
@@ -28,11 +30,12 @@ const digest: DashboardSchedule = {
 const nightly: DashboardSchedule = { ...digest, kind: 'notes.nightly', cron: '0 3 * * *', enabled: false, nextRunAt: null }
 const news: DashboardAgentSchedule = {
   id: 's1', conversationId: 'c1', agent: 'Sales researcher', tool: 'chat_run_task',
+  task: 'Find news about the companies I call today', fields: [], forEach: [], channel: null, room: null,
   arguments: { task: 'Find news about the companies I call today' }, cron: '30 8 * * 1-5',
   timezone: 'Europe/Madrid', nextRunAt: '2026-12-16T07:30:00Z', isEnabled: true, runs: [],
 }
 const call: DashboardReminder = {
-  id: 'm1', conversationId: 'c2', agent: '', body: 'Call Fabrikam about the renewal', cron: '',
+  id: 'm1', conversationId: 'c2', agent: null, body: 'Call Fabrikam about the renewal', cron: '',
   timezone: 'Europe/Madrid', nextSendAt: '2026-12-15T10:00:00Z',
 }
 
@@ -76,6 +79,7 @@ describe('SchedulesPage', () => {
       'Paused',
     ])
     expect(screen.getAllByRole('button').map((button) => button.textContent)).toEqual([
+      'New schedule',
       '09:00Daily DigestEvery day · Notes',
       '11:00Call Fabrikam about the renewalOnce · Reminder',
       '08:30Find news about the companies I call todayWeekdays · Sales researcher',
@@ -114,7 +118,7 @@ describe('SchedulesPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
     await waitFor(() => expect(api.changeSchedule).toHaveBeenCalledWith('s1', {
-      tool: 'chat_run_task', arguments: news.arguments, cron: '30 8 * * 1,2,3,4',
+      tool: 'chat_run_task', arguments: news.arguments, for_each: [], cron: '30 8 * * 1,2,3,4',
     }))
     expect(api.setScheduleEnabled).not.toHaveBeenCalled()
   })
@@ -127,8 +131,26 @@ describe('SchedulesPage', () => {
     fireEvent.change(screen.getByRole('textbox', { name: 'Time' }), { target: { value: '09:00' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
-    await waitFor(() => expect(api.setScheduleEnabled).toHaveBeenCalledWith('s1', false))
-    expect(api.changeSchedule).toHaveBeenCalledWith('s1', { tool: 'chat_run_task', arguments: news.arguments, cron: '0 9 * * 1,2,3,4,5' })
+    await waitFor(() => expect(api.changeSchedule).toHaveBeenCalledWith('s1', { tool: 'chat_run_task', arguments: news.arguments, for_each: [], cron: '0 9 * * 1,2,3,4,5' }))
+    expect(api.setScheduleEnabled).not.toHaveBeenCalled()
+  })
+
+  it('changes the calls of a tool and keeps the inputs that the table does not show', async () => {
+    const tool: DashboardAgentSchedule = {
+      ...news, tool: 'list_work', task: null, arguments: { repository: 'acme/api', options: ['open'] },
+      fields: [{ name: 'repository', title: 'Repository', type: 'string', required: true }],
+    }
+    vi.mocked(api.dashboardSchedules).mockResolvedValue({ rows: [], schedules: [tool], reminders: [] })
+    mount()
+    const dialog = await open('list_work')
+    expect(within(dialog).queryByRole('button', { name: 'Remove call 1' })).toBeNull()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Add another' }))
+    fireEvent.change(within(dialog).getAllByLabelText('Repository')[1]!, { target: { value: 'acme/web' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(api.changeSchedule).toHaveBeenCalledWith('s1', {
+      tool: 'list_work', arguments: { options: ['open'] }, for_each: [{ repository: 'acme/api' }, { repository: 'acme/web' }],
+      cron: '30 8 * * 1,2,3,4,5',
+    }))
   })
 
   it('moves a reminder that sends once to another day, and refuses a time that is not one', async () => {

@@ -48,6 +48,7 @@ from druks.accounts.context import (
     current_actor,
     current_conversation_id,
     current_schedule_id,
+    current_schedule_item,
 )
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
@@ -2055,6 +2056,7 @@ class Workflow:
                 account_id=account_id,
                 conversation_id=conversation_id,
                 schedule_id=current_schedule_id.get(),
+                schedule_item=current_schedule_item.get(),
             )
             if subject:
                 await Event.emit(

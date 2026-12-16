@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Router } from 'wouter'
 
 import { api, ApiError } from '../api/client'
-import type { Account, AgentAsk, AgentListEntry, AgentRun, AgentSchedule } from '../api/types'
+import type { Account, AgentListEntry, AgentSchedule, RunSummary } from '../api/types'
 import { UserPreferencesProvider } from '../lib/preferences'
 import { AgentPage } from './AgentPage'
 
@@ -19,14 +19,15 @@ const agent: AgentListEntry = {
 }
 const schedule: AgentSchedule = {
   id: 'sweep', accountId: admin.id, accountUsername: admin.username, tool: 'chat_run_task',
+  arguments: { task: 'Sweep the dependencies' }, forEach: [{ item: 'acme/api' }], results: [null], fields: [], conversationId: 'c1',
   task: 'Sweep the dependencies', cron: '0 9 * * 1', timezone: 'UTC',
-  nextRunAt: '2026-11-23T09:00:00Z', isEnabled: true, room: '#security', source: 'slack',
+  nextRunAt: '2026-11-23T09:00:00Z', isEnabled: true, room: '#security', channel: 'Slack',
 }
-function run(id: string): AgentRun {
+function run(id: string): RunSummary {
   return {
-    type: 'run', id, app: 'chat', kind: 'chat.run_task', label: 'Run task', task: `Review ${id}`,
+    id, app: 'chat', kind: 'chat.run_task', label: 'Run task', task: `Review ${id}`,
     retryFrom: null, state: 'finished', gate: null, createdAt: '2026-11-20T10:00:00Z', updatedAt: '2026-11-20T10:05:00Z',
-    accountUsername: member.username, source: 'web', scheduleId: null, room: null, agentCalls: [],
+    accountUsername: member.username, channel: null, scheduleId: null, room: null, agentCalls: [],
   }
 }
 function mount(account = admin, path = '/agents/agent-1', timezone?: string) {
@@ -41,7 +42,7 @@ beforeEach(() => {
   vi.spyOn(api, 'agent').mockResolvedValue(agent)
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
   vi.spyOn(api, 'agentSchedules').mockResolvedValue([schedule])
-  vi.spyOn(api, 'agentRuns').mockResolvedValue({ runs: [], nextCursor: null })
+  vi.spyOn(api, 'agentConversations').mockResolvedValue([])
   vi.spyOn(api, 'agentWaiting').mockResolvedValue([])
   vi.spyOn(api, 'agentServices').mockResolvedValue([
     { name: 'github', title: 'GitHub', credential: 'service_connection', connected: true, profile: { login: 'samlee' } },
@@ -100,56 +101,61 @@ describe('AgentPage', () => {
     expect(screen.getByText('Workflows').nextElementSibling).toHaveProperty('textContent', 'release.cutosv-scan')
   })
 
-  it('loads older runs in place and shows a waiting run beyond the first page', async () => {
+  it('keeps waiting work separate and loads results only when the row opens', async () => {
     const old = { ...run('old'), state: 'parked' as const, inputRequest: { presentation: 'in_app' as const, label: 'Open a fix?' } }
-    const first = Array.from({ length: 5 }, (_, index) => run(String(index)))
-    first[0] = { ...first[0]!, source: 'slack', room: '#security' }
-    first[1] = { ...first[1]!, scheduleId: 'sweep', scheduleCron: '0 9 * * 1', state: 'scheduled', createdAt: new Date(Date.now() - 2 * 86_400_000).toISOString() }
-    first[2] = { ...first[2]!, scheduleId: 'sweep', scheduleCron: '0 9 * * 1' }
-    vi.mocked(api.agentRuns).mockImplementation(async (_id, before) => before ? { runs: [old], nextCursor: null } : { runs: first, nextCursor: '4' })
     vi.mocked(api.agentWaiting).mockResolvedValue([old])
+    const result = { runId: 'latest', state: 'finished' as const, text: 'No changes', createdAt: old.createdAt }
+    vi.mocked(api.agentSchedules).mockResolvedValue([{ ...schedule, results: [result] }])
+    const history = vi.spyOn(api, 'scheduleRuns').mockResolvedValueOnce({ runs: [result], nextCursor: 'before' })
+      .mockResolvedValue({ runs: [{ ...result, runId: 'earlier', text: 'One change' }], nextCursor: null })
     mount(member)
-    const answer = await screen.findByRole('link', { name: 'Answer' })
-    expect(answer.getAttribute('href')).toBe('/runs/old')
-    expect(screen.queryByRole('link', { name: 'Review old' })).toBeNull()
-    expect(await screen.findByText(/asked by you in #security/)).toBeTruthy()
-    expect(screen.getByText(/Queued · on its Monday schedule/)).toBeTruthy()
-    expect(screen.getByText(/^\w+day \d\d:\d\d$/)).toBeTruthy()
-    expect(screen.getByText(/^(Nov 20 \d\d:00|2026-11-20)$/)).toBeTruthy()
-    expect(screen.queryByRole('main')).toBeNull()
-    expect(screen.getByRole('region', { name: 'Recent runs' }).compareDocumentPosition(screen.getByRole('complementary')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Show more' }))
-    expect(await screen.findByRole('link', { name: 'Review old' })).toBeTruthy()
-    expect(api.agentRuns).toHaveBeenLastCalledWith(agent.id, '4')
-    expect(screen.getByRole('link', { name: 'Review 0' })).toBeTruthy()
-    expect(window.location.pathname).toBe('/agents/agent-1')
-    expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull()
+    expect((await screen.findByRole('link', { name: 'Answer' })).getAttribute('href')).toBe('/runs/old')
+    expect(history).not.toHaveBeenCalled()
+    fireEvent.click(await screen.findByRole('button', { name: /acme\/api/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Older runs' }))
+    expect((await screen.findByText('One change')).closest('li')!.querySelector('a')?.getAttribute('href')).toBe('/runs/earlier')
+    expect(history).toHaveBeenLastCalledWith('sweep', 0, 'before')
+    expect(screen.queryByRole('button', { name: 'Add another' })).toBeNull()
   })
 
-  it('shows what a person asked in Slack as a run with the cost of the answer', async () => {
-    const ask: AgentAsk = {
-      type: 'ask', id: 'ask', body: 'Which topic should we cover?', transcript: '', file: null, state: 'replied', createdAt: new Date().toISOString(),
-      accountUsername: member.username, source: 'slack', room: null, costUsd: 1.65,
-    }
-    vi.mocked(api.agentRuns).mockResolvedValue({ runs: [ask, run('0')], nextCursor: null })
-    mount(member)
-    expect(await screen.findByText('Which topic should we cover?')).toBeTruthy()
-    expect(screen.queryByRole('link', { name: 'Which topic should we cover?' })).toBeNull()
-    expect(screen.getByText(/^Finished · asked by you in Slack/)).toBeTruthy()
-    expect(screen.getByText('$1.65')).toBeTruthy()
-    expect(screen.getByRole('link', { name: 'Review 0' })).toBeTruthy()
+  it('adds an item in place and keeps the other items', async () => {
+    const change = vi.spyOn(api, 'changeSchedule').mockResolvedValue({})
+    mount()
+    fireEvent.click(await screen.findByRole('button', { name: 'Add another' }))
+    const input = screen.getByRole('textbox', { name: 'Add another' })
+    fireEvent.change(input, { target: { value: 'acme/web' } })
+    fireEvent.submit(input.closest('form')!)
+    await waitFor(() => expect(change).toHaveBeenCalledWith('sweep', {
+      tool: schedule.tool, arguments: schedule.arguments, cron: schedule.cron, for_each: [{ item: 'acme/api' }, { item: 'acme/web' }],
+    }))
+    await waitFor(() => expect(api.agentSchedules).toHaveBeenCalledTimes(2))
   })
 
-  it('titles an ask that has no text with its voice note, or else with the name of its file', async () => {
-    const file = { id: 'file-1', name: 'audio_message.m4a', contentType: 'audio/mp4', size: 1, url: '/api/files/file-1' }
-    const spoken: AgentAsk = {
-      type: 'ask', id: 'spoken', body: '', transcript: 'What is the weather like?', file, state: 'replied', createdAt: new Date().toISOString(),
-      accountUsername: member.username, source: 'slack', room: null, costUsd: 0.35,
-    }
-    vi.mocked(api.agentRuns).mockResolvedValue({ runs: [spoken, { ...spoken, id: 'shared', transcript: '', file: { ...file, name: 'plan.pdf' } }], nextCursor: null })
-    mount(member)
-    expect(await screen.findByText('What is the weather like?')).toBeTruthy()
-    expect(screen.getByText('plan.pdf')).toBeTruthy()
+  it('creates one schedule for a list and a Slack channel', async () => {
+    vi.spyOn(api, 'scheduleRooms').mockResolvedValue([{ id: 'C1', name: 'releases' }])
+    const create = vi.spyOn(api, 'createAgentSchedule').mockResolvedValue({ id: 'new-id' })
+    mount()
+    fireEvent.click(await screen.findByRole('button', { name: 'New schedule' }))
+    expect(screen.getByText('First run Friday at 15:00')).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('What should it do?'), { target: { value: 'Check releases' } })
+    const input = screen.getByLabelText('Run it once for each (optional)')
+    fireEvent.paste(input, { clipboardData: { getData: () => 'acme/api\nacme/web' } })
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Report in' }), { target: { value: 'C1' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(create).toHaveBeenCalledWith(agent.id, {
+      task: 'Check releases', for_each: ['acme/api', 'acme/web'], cron: '0 15 * * 5', room: 'C1',
+    }))
+  })
+
+  it('shows the current chat and expands the older chats in place', async () => {
+    const chat = { id: 'c1', isCurrent: true, channel: null, lastMessageAt: '2026-11-20T10:00:00Z', title: 'Releases', reply: 'One change' }
+    vi.mocked(api.agentConversations).mockResolvedValue([chat, { ...chat, id: 'c2', title: 'Notes', channel: 'WhatsApp', isCurrent: false }])
+    mount()
+    expect((await screen.findByRole('link', { name: 'Releases' })).getAttribute('href')).toBe('/chat/c1')
+    expect(screen.getByRole('link', { name: 'New chat' }).getAttribute('href')).toBe('/chat/new?agent=agent-1')
+    expect(screen.queryByText('Notes')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Older chats' }))
+    expect(screen.getByText('In WhatsApp · One change')).toBeTruthy()
   })
 
   it('shows a coworker the owner and controls only on their own schedules', async () => {
@@ -176,14 +182,15 @@ describe('AgentPage', () => {
     mount()
     fireEvent.click(await screen.findByRole('switch'))
     await waitFor(() => expect(change).toHaveBeenCalledWith('sweep', false))
-    await screen.findByText(/set by you · Paused/)
+    await screen.findByText(/reports in #security.* · Paused/)
     cleanup()
     mount()
     expect(await screen.findByRole('switch')).toHaveProperty('checked', false)
     fireEvent.click(screen.getByRole('switch'))
     await waitFor(() => expect(change).toHaveBeenLastCalledWith('sweep', true))
     await waitFor(() => expect(screen.getByRole('switch')).toHaveProperty('checked', true))
-    fireEvent.click(screen.getByRole('button', { name: 'Delete the schedule Sweep the dependencies' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Sweep the dependencies' }))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete' }))
     await waitFor(() => expect(stop).toHaveBeenCalledWith('sweep'))
   })
 
@@ -205,6 +212,8 @@ describe('AgentPage', () => {
     mount()
     expect(await screen.findByRole('button', { name: 'Chat' })).toHaveProperty('disabled', true)
     expect(screen.getByText('Only the owner can talk to this private agent.')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'New schedule' })).toBeNull()
+    expect(screen.queryByRole('link', { name: 'New chat' })).toBeNull()
     expect(screen.getByText('Only Mei Chen')).toBeTruthy()
     expect(screen.getAllByRole('link', { name: 'Edit' })).toHaveLength(2)
   })
@@ -230,8 +239,8 @@ describe('AgentPage', () => {
     mount(admin, '/agents/agent-1?created=1')
     expect(await screen.findByText('Security engineer is ready')).toBeTruthy()
     expect(screen.getByRole('link', { name: 'Chat now' }).getAttribute('href')).toBe('/chat?agent=agent-1')
-    expect(await screen.findByText('No schedules yet. In a chat, ask it to do a task every day or every week.')).toBeTruthy()
-    expect(screen.getByText('No runs yet. Ask it something in Chat, or tag it in Slack.')).toBeTruthy()
+    expect(await screen.findByText('No schedules yet.')).toBeTruthy()
+    expect(screen.getByText('You have no chat with this agent in Druks yet.')).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Show all' })).toBeNull()
     expect(window.location.search).toBe('')
     fireEvent.click(screen.getByRole('button', { name: 'Copy @Druks Security engineer' }))
@@ -257,6 +266,6 @@ describe('AgentPage', () => {
   it('names a different schedule timezone and distinguishes a Slack DM from Chat', async () => {
     vi.mocked(api.agentSchedules).mockResolvedValue([{ ...schedule, room: null, timezone: 'Asia/Singapore' }])
     mount(admin, '/agents/agent-1', 'Europe/Athens')
-    expect(await screen.findByText(/Every Monday at 09:00 \(Asia\/Singapore\) · reports to you in Slack/)).toBeTruthy()
+    expect(await screen.findByText(/Every Monday at 09:00 · reports in Slack · Asia\/Singapore/)).toBeTruthy()
   })
 })

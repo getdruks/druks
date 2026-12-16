@@ -160,7 +160,7 @@ function runPath(row: DashboardRun, parkedAt?: string): string {
 
 /** A question that an agent asked in one of the person's web chats. The answer goes in the chat. */
 function QuestionCard({ question, isFirst }: { question: DashboardQuestion; isFirst: boolean }) {
-  const agent = question.agent || 'The Bot'
+  const agent = question.agent ?? 'The Bot'
   return (
     <article className="dashboard-card" aria-label={question.question}>
       <span className="dashboard-app-mark" aria-hidden="true">{initials(agent)}</span>

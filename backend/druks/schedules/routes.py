@@ -2,21 +2,24 @@ import asyncio
 from typing import Annotated
 
 from dbos import DBOS
-from fastapi import APIRouter, Body, Depends, HTTPException, Path, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Request
 
 from druks.accounts.context import current_conversation_id
 from druks.accounts.dependencies import current_account, current_session_account
 from druks.accounts.models import Account
+from druks.agents.models import Agent
 from druks.api.dependencies import SessionDep
 from druks.chat.dependencies import require_regular_conversation
 from druks.chat.models import Conversation
 from druks.exceptions import PermissionDenied
-from druks.registry import channel_registry
+from druks.notifications.schemas import ChannelResponse
+from druks.services.exceptions import ServiceNotConnectedError
 
+from . import service
 from .models import Schedule
-from .schemas import ScheduleListResponse, ScheduleResponse
-from .service import apply_schedule
+from .schemas import ScheduleListResponse, ScheduleResponse, ScheduleRunPage
 
+PAGE_SIZE = 5
 router = APIRouter(prefix="/api/schedules", tags=["schedules"])
 
 
@@ -60,22 +63,31 @@ async def create_schedule(
     tool: Annotated[str, Body(description="The name of one of your tools to call.")],
     arguments: Annotated[
         dict,
-        Body(description="The tool's arguments, the same at every call. Give {} for none."),
+        Body(description="The arguments common to all calls. Give {} for none."),
     ],
     cron: Annotated[str, Body(description="A cron for when to call, local time.")],
+    for_each: list[dict] = Body(
+        [],
+        description="One item for each call: the arguments that differ from call to call. "
+        "Leave it out for one call. For chat_run_task, put the task in arguments and give "
+        'each thing its own item, the first one too, such as {"item": "acme/api"}.',
+    ),
     room: Annotated[
-        str,
+        str | None,
         Body(
             description="A room where its runs report, as the person named it. Leave it "
             "out to report in this chat."
         ),
-    ] = "",
+    ] = None,
     account: Account = Depends(current_account),
 ) -> dict:
     """Call one of your tools again and again on a cron, as the person in this chat. For
     example, schedule a tool that starts a run. When none of your tools does the task,
-    schedule chat_run_task with the task in words. Each call goes through the same
-    checks as when you call the tool. Its runs report to this chat. With room, they
+    schedule chat_run_task with the task in words. To do the same for several things, such
+    as repositories or customers, make one schedule with an item for each thing in for_each.
+    When one of the person's schedules already does it for another thing, add an item to that
+    schedule with change_schedule, and make no second schedule. Each call goes through the
+    same checks as when you call the tool. Its runs report to this chat. With room, they
     report at the top of that room, where everyone in it reads them. The bot and the person
     must both be members of the room. Local time is the timezone that each turn opens
     with. The answer's nextRunAt is local. Tell the person that time as it is. When Druks
@@ -87,8 +99,9 @@ async def create_schedule(
     if not conversation:
         raise HTTPException(404, "Conversation not found.")
     if room:
-        (channel,) = [channel for channel in channel_registry.all() if channel.has_room_messaging]
-        conversation = await channel.create_room_conversation(session, conversation, room=room)
+        conversation = await service.get_room_channel().create_room_conversation(
+            session, account_id=conversation.account_id, agent_id=conversation.agent_id, room=room
+        )
         conversation_id = conversation.id
     schedule = await Schedule.create(
         session,
@@ -96,10 +109,12 @@ async def create_schedule(
         conversation_id=conversation_id,
         tool=tool,
         arguments=arguments,
+        for_each=for_each,
         cron=cron,
         tool_names=request.app.state.agent_tools.values(),
     )
-    await apply_schedule(schedule)
+    schedule.check_calls(request.app.state.tool_parameters[tool])
+    await service.apply_schedule(schedule)
     await session.commit()
     await session.refresh(schedule)
     [row] = await _schedule_rows([schedule])
@@ -116,9 +131,50 @@ async def create_schedule(
 async def list_schedules(
     session: SessionDep, account: Account = Depends(current_account)
 ) -> list[dict]:
-    """Your schedules, newest first: each one's conversation, tool, arguments, cron, and
+    """Your schedules, newest first: each one's conversation, tool, arguments, for_each, cron, and
     whether it is enabled. Only an enabled schedule has a next time."""
     return await _schedule_rows(await Schedule.list_for_account(session, account.id))
+
+
+@router.get("/rooms", response_model=list[ChannelResponse])
+async def list_schedule_rooms(account: Account = Depends(current_session_account)) -> list[dict]:
+    """The rooms where a schedule of the caller can report."""
+    try:
+        return await service.get_room_channel().list_rooms(account=account, members_only=True)
+    except ServiceNotConnectedError:
+        return []
+
+
+@router.get("/{schedule_id}/runs", response_model=ScheduleRunPage)
+async def list_schedule_runs(
+    request: Request,
+    session: SessionDep,
+    schedule_id: str,
+    index: int = Query(0, ge=0),
+    before: str | None = None,
+    account: Account = Depends(current_session_account),
+) -> dict:
+    """The results of the item at ``index``, newest first."""
+    schedule = await Schedule.get_or_none(session, schedule_id)
+    if (
+        not schedule
+        or not schedule.conversation.agent_id
+        or not service.can_read_calls(schedule, account)
+        or schedule.tool
+        not in await service.list_usable_tools(account, request.app.state.tool_apps)
+    ):
+        raise HTTPException(404, "Schedule not found.")
+    await Agent.get_for_account(session, schedule.conversation.agent_id, account)
+    if index >= len(schedule.items):
+        raise HTTPException(404, "The item is missing. Reload the page.")
+    results = await schedule.list_item_results(
+        session, account, schedule.items[index], limit=PAGE_SIZE + 1, before=before
+    )
+    page = results[:PAGE_SIZE]
+    return {
+        "runs": await service.describe_results(page),
+        "next_cursor": page[-1]["id"] if len(results) > PAGE_SIZE else None,
+    }
 
 
 @router.put(
@@ -136,13 +192,22 @@ async def change_schedule(
     tool: Annotated[str, Body(description="The name of one of your tools to call.")],
     arguments: Annotated[
         dict,
-        Body(description="The tool's arguments, the same at every call. Give {} for none."),
+        Body(description="The arguments common to all calls. Give {} for none."),
+    ],
+    for_each: Annotated[
+        list[dict],
+        Body(
+            description="One item for each call: the arguments that differ from call to call. "
+            "Give [] for one call. When the task itself names the first thing, take it out "
+            "of the task and give it an item."
+        ),
     ],
     cron: Annotated[str, Body(description="A cron for when to call, local time.")],
     account: Account = Depends(current_account),
 ) -> dict:
-    """Change one of your schedules. Give all three: the tool, its arguments, and the cron.
-    They replace the old ones."""
+    """Change one of your schedules. Give all four: the tool, its arguments, its items,
+    and the cron. They replace the old ones. To do the same for one more thing, give every
+    item that list_schedules shows, and the new one."""
     # The row lock makes a delete wait until this change has applied its DBOS schedule.
     schedule = await Schedule.get_for_account(session, schedule_id, account.id, for_update=True)
     if not schedule:
@@ -150,10 +215,13 @@ async def change_schedule(
     schedule.change(
         tool=tool,
         arguments=arguments,
+        for_each=for_each,
         cron=cron,
         tool_names=request.app.state.agent_tools.values(),
     )
-    await apply_schedule(schedule)
+    schedule.check_calls(request.app.state.tool_parameters[tool])
+    # DBOS keeps a paused schedule paused.
+    await service.apply_schedule(schedule)
     await session.commit()
     await session.refresh(schedule)
     [row] = await _schedule_rows([schedule])

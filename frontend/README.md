@@ -126,12 +126,15 @@ numbers, and the Chat page links to that tab.
 
 Schedules at `/schedules` lists each thing that runs at a set time, by the day of
 its next run: the schedules of workflows, and the person's schedules with agents and
-reminders from `GET /api/dashboard/schedules`. Watchers stay off this page. A window changes the time and the days,
+reminders from `GET /api/dashboard/schedules`. Watchers stay off this page.
+The agent page and Schedules share `ScheduleWindow`. **New schedule** sends the task,
+list, time, and destination to `POST /api/agents/{id}/schedules`. The window shows
+the task and its items or the editable inputs of each tool call. It changes the time and the days,
 pauses, runs now, or deletes, when the person can. The schedule of a workflow saves
 through `PATCH /api/settings/apps`, an agent schedule through `PUT /api/schedules/{id}`,
 and a reminder through `PATCH /api/chat/reminders/{reminder_id}`. A failed save keeps
-the window open with its error. The page invalidates the schedule and app settings
-caches after a save.
+the window open with its error. Both pages read the schedules again after a save. A workflow
+change also refreshes the app settings.
 
 Each time shows in the timezone of its schedule, which the window names. The window
 shows the newest DBOS invocation of a schedule, including a dispatch tick, and the rows
@@ -189,14 +192,17 @@ See [Try the draft](../docs/chat.md#try-the-draft) for access and tool limits.
 
 An agent's name opens its page at `/agents/:id`. One agent read supplies its header,
 activity, and Setup. A failed refresh of that read keeps the page and shows a message.
-A 404 removes the page. Waiting runs (`/waiting`), paged runs (`/runs`), and schedules
-(`/schedules`) have independent reads. Each run page holds five rows and a
-`nextCursor` for the `before` parameter. A null cursor means there are no older runs.
+A 404 removes the page. Waiting runs (`/waiting`), chats (`/conversations`), and schedules
+(`/schedules`) have independent reads. Each schedule includes the latest visible
+result per row. Opening a row reads `GET /api/schedules/{id}/runs` with its row
+number and a `before` cursor for older results. Each page holds up to five results.
 The waiting read has no page limit. Both it and the Dashboard use
 `Run.needs_answer_from`. Schedule switches use `PATCH /api/schedules/:id` with
 `isEnabled`; their read gets the state from DBOS. Create opens `?created=1`, which
 the page removes from history after it reads the success state.
-Chat links use `/chat?agent=:id`, which `ChatPage` reads for its agent picker.
+For `/chat?agent=:id`, `ChatPage` waits for the list and replaces the URL with the
+newest default web chat for that agent. With no such chat, it opens
+`/chat/new?agent=:id`, the same link as **New chat**.
 See [The agent page](../docs/chat.md#the-agent-page) for behavior and access rules.
 
 Normal interface text uses IBM Plex Sans at 15 px. Technical values use

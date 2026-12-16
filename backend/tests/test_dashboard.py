@@ -602,10 +602,10 @@ async def test_the_schedules_hold_the_agent_schedules_and_the_reminders_of_the_c
                 druks_db,
                 account=owner,
                 conversation_id=chat.id,
-                tool="chat_run_task",
-                arguments={"task": "Read the news"},
+                tool="removed_app_scan",
+                arguments={"repo": "acme/api"},
                 cron="0 8 * * 1-5",
-                tool_names=["chat_run_task"],
+                tool_names=["removed_app_scan"],
             )
         )
         Reminder.create(druks_db, chat, owner, body="Call Fabrikam", cron="30 8 * * *")
@@ -625,5 +625,7 @@ async def test_the_schedules_hold_the_agent_schedules_and_the_reminders_of_the_c
         False,
         None,
     )
+    # The owner can still delete a schedule whose tool is gone.
+    assert (schedule["tool"], schedule["fields"]) == ("removed_app_scan", [])
     [reminder] = answer["reminders"]
     assert (reminder["body"], reminder["cron"]) == ("Call Fabrikam", "30 8 * * *")

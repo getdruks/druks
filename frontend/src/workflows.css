@@ -256,7 +256,29 @@ a.druks-choice-card, a.druks-choice-card:hover { color: var(--druks-color-text-p
 .wf-agenda [data-paused] :is(h2, strong, .wf-at-time) { color: var(--druks-color-text-tertiary); }
 
 /* One schedule, as the alarm of a phone: the time, the days, Save. */
-.wf-alarm h2 { text-wrap: balance; }
+dialog.wf-alarm { padding: 0; }
+.wf-alarm h2 { text-wrap: balance; overflow-wrap: anywhere; }
+.wf-alarm-field { display: grid; gap: 6px; min-width: 0; color: var(--druks-color-text-secondary); font-size: 13px; }
+.wf-alarm-field textarea, .wf-alarm-chips { min-width: 0; border: 1px solid var(--druks-color-border-control); border-radius: var(--druks-radius-control); background: var(--druks-color-field-background); color: var(--druks-color-text-primary); }
+.wf-alarm-field textarea { min-height: 68px; resize: none; padding: 10px 12px; font: 400 14px/1.5 var(--font-sans); }
+.wf-alarm-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 44px; padding: 6px 8px; }
+.wf-alarm-field textarea:focus, .wf-alarm-chips:focus-within { border-color: var(--druks-color-accent); outline: 1px solid var(--druks-color-accent); }
+.wf-alarm-chips span { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 4px 8px; border-radius: 999px; background: var(--druks-color-surface-subtle); font: 12.5px var(--font-mono); overflow-wrap: anywhere; }
+.wf-alarm-chips button { display: inline-flex; padding: 0; border: 0; background: none; color: inherit; }
+.wf-alarm-chips input { flex: 1; min-width: 64px; padding: 0 4px; border: 0; outline: 0; background: none; color: inherit; font: inherit; }
+.wf-alarm-chips input::placeholder { color: var(--druks-color-text-tertiary); }
+.wf-alarm-calls { min-width: 0; overflow-x: auto; }
+.wf-alarm-calls table { width: 100%; border-collapse: collapse; }
+.wf-alarm-calls th, .wf-alarm-calls td { padding: 4px; font-size: 13px; font-weight: 400; text-align: left; }
+.wf-alarm-calls input { min-width: 96px; }
+@media (min-width: 520px) {
+  .wf-alarm-time:has(fieldset) { flex-wrap: nowrap; }
+}
+@media (max-width: 519px) {
+  .wf-alarm-field textarea, .wf-alarm-chips input, .wf-alarm-calls input { font-size: 16px; }
+  .wf-alarm .wf-alarm-time fieldset { gap: 4px; min-width: 0; }
+  .wf-alarm .wf-alarm-time fieldset label { width: min(36px, calc((100vw - 106px) / 7)); height: auto; aspect-ratio: 1; }
+}
 .wf-alarm .agents-dialog-body { display: grid; gap: 20px; padding: 12px 24px 20px; }
 .wf-alarm .agents-dialog-foot > div { display: flex; margin-left: -13px; }
 .wf-alarm .wf-alarm-fields { display: grid; gap: 16px; min-width: 0; margin: 0; padding: 0; border: 0; }

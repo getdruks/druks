@@ -1349,7 +1349,6 @@ async def test_an_ask_to_an_agent_starts_a_run_as_the_asker_who_can_use_the_app(
             agent.id,
             account=await session.get(Account, asker_id),
             workflows=[runtime.RecordFeedback.kind],
-            limit=20,
         )
     assert [(run.id, run.account_id) for run in runs] == [(workflow_id, asker_id)]
 
@@ -2500,18 +2499,23 @@ async def test_a_due_time_whose_tool_refuses_the_call_fails_and_is_told_in_the_c
     runtime, monkeypatch
 ):
     schedule = await _make_schedule(runtime)
+    items = [{"repo": "acme/api"}, {"repo": "acme/web"}]
+    async with session_scope(runtime.engine) as session:
+        saved = await session.get(Schedule, schedule.id)
+        saved.for_each = items
     called = []
 
-    async def call_tool(schedule_id):
-        called.append(schedule_id)
-        raise ScheduleSkipped("No repository is named payments.")
+    async def call_tool(schedule_id, item):
+        called.append((schedule_id, item))
+        if item == items[0]:
+            raise ScheduleSkipped("Access denied.")
 
     monkeypatch.setattr("druks.schedules.service.call_tool", call_tool)
 
-    with pytest.raises(ScheduleSkipped, match="No repository is named payments."):
+    with pytest.raises(ScheduleSkipped, match="Access denied"):
         await run_schedule(datetime.now(UTC), {"schedule_id": schedule.id})
 
-    assert called == [schedule.id]
+    assert called == [(schedule.id, item) for item in items]
     async with get_session(runtime.engine) as session:
         notes = list(
             await session.scalars(
@@ -2521,7 +2525,9 @@ async def test_a_due_time_whose_tool_refuses_the_call_fails_and_is_told_in_the_c
             )
         )
     assert notes == [
-        SKIPPED_MESSAGE.format(tool="field_notes_scan", reason="No repository is named payments.")
+        SKIPPED_MESSAGE.format(
+            tool="field_notes_scan", reason='{"repo": "acme/api"}: Access denied.'
+        )
     ]
     deliveries = await DBOS.list_workflows_async(name="chat.deliver")
     assert [each.input["args"] for each in deliveries].count((schedule.conversation_id,)) == 1
@@ -2621,7 +2627,7 @@ async def test_a_person_makes_their_schedule_in_a_chat_and_only_they_change_it(
     owner = {"Authorization": f"Bearer {owner_token}"}
     other = {"Authorization": f"Bearer {other_token}"}
     scan = {"tool": "list_schedules", "arguments": {}, "cron": "0 */2 * * *"}
-    change = {"tool": "list_schedules", "arguments": {"page": 2}, "cron": "0 9 * * *"}
+    change = {**scan, "for_each": [{}], "cron": "0 9 * * *"}
 
     async with asgi_client(api) as client:
         nowhere = await client.post("/api/schedules", json=scan, headers=owner)
@@ -2647,8 +2653,9 @@ async def test_a_person_makes_their_schedule_in_a_chat_and_only_they_change_it(
         paused_in_dbos = await DBOS.get_schedule_async(name)
         paused_tools = await client.get("/api/schedules", headers=owner)
         changed_while_paused = await client.put(
-            f"/api/schedules/{schedule_id}", json=scan, headers=owner
+            f"/api/schedules/{schedule_id}", json={**scan, "for_each": []}, headers=owner
         )
+        edited_in_dbos = await DBOS.get_schedule_async(name)
         resumed = await client.patch(
             f"/api/schedules/{schedule_id}", json={"isEnabled": True}, headers=owner
         )
@@ -2665,8 +2672,8 @@ async def test_a_person_makes_their_schedule_in_a_chat_and_only_they_change_it(
     assert [each["id"] for each in listed.json()] == [schedule_id]
     assert hidden.json() == []
     assert (refused.status_code, kept.status_code) == (404, 403)
-    assert (changed.json()["arguments"], changed_in_dbos["schedule"]) == (
-        {"page": 2},
+    assert (changed.json()["forEach"], changed_in_dbos["schedule"]) == (
+        [{}],
         "0 9 * * *",
     )
     assert stopped.status_code == 204
@@ -2674,6 +2681,7 @@ async def test_a_person_makes_their_schedule_in_a_chat_and_only_they_change_it(
     assert paused_in_dbos["status"] == "PAUSED"
     assert not paused_tools.json()[0]["isEnabled"]
     assert not paused_tools.json()[0]["nextRunAt"]
+    assert (edited_in_dbos["status"], edited_in_dbos["schedule"]) == ("PAUSED", scan["cron"])
     assert not changed_while_paused.json()["isEnabled"]
     assert not changed_while_paused.json()["nextRunAt"]
     assert made.json()["isEnabled"]
