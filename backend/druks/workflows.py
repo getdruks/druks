@@ -115,10 +115,11 @@ from druks.files.exceptions import FileUnavailableError
 from druks.files.models import FileRecord
 from druks.harnesses.artifacts import normalize_token_usage, read_cost
 from druks.harnesses.config import AgentConfig, check_billing, get_config
-from druks.harnesses.constants import RETRY_PROMPT
+from druks.harnesses.constants import RETRY_PROMPT, USAGE_LIMIT_RETRY_PROMPT
 from druks.harnesses.exceptions import (
     HarnessError,
     HarnessInvalidOutputError,
+    HarnessRateLimitError,
     HarnessSandboxProvisioningError,
     HarnessUsageLimitError,
     Retry,
@@ -223,6 +224,7 @@ _QUOTA_LONG_WAIT_SECONDS = 6 * 60 * 60
 # Runs that one usage limit refuses at the same time must not hammer the provider.
 _USAGE_FRESH_SECONDS = 60
 _REAP_BEFORE_WAIT_SECONDS = 120
+_QUOTA_FAILURE_CODES = frozenset({HarnessRateLimitError.code, HarnessUsageLimitError.code})
 # The length of a value of an answer that does not fit, in the failure that names it.
 _ANSWER_LENGTH = 80
 # The topic that a run listens on while it waits for the end of a quota window. A changed
@@ -2610,19 +2612,35 @@ class Instruction:
                 session, run_id=workflow_id, agent=self.id
             )
             # A later call of the instruction in a run is the next round of the same task.
-            # It continues the session of the last call that finished. A browser call and a
+            # It continues the session of the last call that succeeded. A browser call and a
             # call from an after-agent hook run on a box of their own. They start a session
             # there.
             continued_session = None
+            retry_prompt = RETRY_PROMPT
             session_filename = config.harness_class.session_filename
             if session_filename and not self.browser and not _in_after_agent.get():
+                # Count the calls that succeeded or failed: a call that a stopped process left
+                # running did neither, so the attempt after it picks the same session.
+                calls = [
+                    call
+                    for call in await AgentCall.list_for_run(session, workflow_id)
+                    if call.agent == self.id
+                    and call.status in (AgentCallStatus.SUCCEEDED, AgentCallStatus.FAILED)
+                ]
                 sessions = [
                     artifact_dir / call.id / session_filename
-                    for call in await AgentCall.list_for_run(session, workflow_id)
-                    if call.agent == self.id and call.status == AgentCallStatus.SUCCEEDED
+                    for call in calls
+                    if call.status == AgentCallStatus.SUCCEEDED
                 ]
                 if sessions and sessions[-1].is_file():
                     continued_session = sessions[-1]
+                # The retry after a usage limit continues the session of the call that the
+                # limit stopped, so the agent does not do its work before the limit again.
+                if last_failure and calls and calls[-1].failure_code in _QUOTA_FAILURE_CODES:
+                    stopped_session = artifact_dir / calls[-1].id / session_filename
+                    if stopped_session.is_file():
+                        continued_session = stopped_session
+                        retry_prompt = USAGE_LIMIT_RETRY_PROMPT
         model = config.model
         span.set_attributes({"druks.harness": config.harness, "druks.model": model})
         subscription_id = config.subscription.id if config.subscription else None
@@ -2830,7 +2848,7 @@ class Instruction:
                         workspace=runner,
                     )
                 if last_failure:
-                    prompt = f"{prompt}\n\n{RETRY_PROMPT.format(failure=last_failure)}"
+                    prompt = f"{prompt}\n\n{retry_prompt.format(failure=last_failure)}"
                 if resume_from:
                     await set_run_phase("agent_running")
                     attempt = runner.host.resume_agent(
