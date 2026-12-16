@@ -11,16 +11,15 @@
 run_dir="$DRUKS_RUN_DIR"
 
 write_request() {
-  jq -cn --rawfile text "$1" '{
+  jq -cn --rawfile text "$1" --arg variant "$variant" '{
     model: {providerID: env.DRUKS_PROVIDER, modelID: env.DRUKS_MODEL},
     parts: [{type: "text", text: $text}],
     format: {type: "json_schema", schema: env.DRUKS_SCHEMA | fromjson},
-  }' > "$run_dir/request.json"
+  } + if $variant == "" then {} else {variant: $variant} end' > "$run_dir/request.json"
 }
 
 mkdir -p "$run_dir" &&
-cat > "$run_dir/prompt.txt" &&
-write_request "$run_dir/prompt.txt" || exit $?
+cat > "$run_dir/prompt.txt" || exit $?
 
 opencode serve --hostname 127.0.0.1 --port 0 > "$run_dir/opencode.log" 2>&1 &
 server_pid=$!
@@ -45,6 +44,18 @@ if [ -z "$base_url" ]; then
   cat "$run_dir/opencode.log" >&2
   exit 1
 fi
+
+# An effort is a variant of the model. The call runs at the highest variant, at or below
+# the configured level, that the model lists.
+variant=""
+if [ "$DRUKS_EFFORTS" != "[]" ]; then
+  curl --fail --silent --show-error "$base_url/provider?directory=$DRUKS_WORKSPACE_QUERY" \
+    > "$run_dir/provider.json" || exit $?
+  variant=$(jq -r '(.all[] | select(.id == env.DRUKS_PROVIDER) | .models[env.DRUKS_MODEL].variants // {})
+    as $variants | first(env.DRUKS_EFFORTS | fromjson | .[] | select(in($variants))) // ""' \
+    "$run_dir/provider.json") || exit $?
+fi
+write_request "$run_dir/prompt.txt" || exit $?
 
 # opencode writes a title for an untitled session with one more model call,
 # and records no usage for it.

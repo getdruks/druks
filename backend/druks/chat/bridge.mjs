@@ -152,8 +152,12 @@ class Conversation {
     this.configOptions = configOptions;
     // The adapter offers effort and fast mode only for models that support them.
     const offered = new Set(configOptions.map(option => option.id));
-    if (request.effort && offered.has(request.options.effort)) {
-      await connection.setSessionConfigOption({ sessionId, configId: request.options.effort, value: request.effort });
+    // An adapter refuses an effort that its option does not list, so the session runs at
+    // the highest listed level at or below the configured one.
+    const listed = new Set(configOptions.find(option => option.id === request.options.effort)?.options.map(option => option.value));
+    const effort = request.efforts.find(level => listed.has(level));
+    if (effort) {
+      await connection.setSessionConfigOption({ sessionId, configId: request.options.effort, value: effort });
     }
     if (offered.has(request.options.fast)) {
       await connection.setSessionConfigOption({ sessionId, configId: request.options.fast, value: request.fastMode ? "on" : "off" });

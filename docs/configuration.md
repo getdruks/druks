@@ -275,9 +275,13 @@ instruction timeout also takes priority over the installation default. The one
 exception is what a person chooses for their own chats with Chat: see
 [Choose the model of your chats](chat.md#choose-the-model-of-your-chats).
 
-Effort is one of `low`, `medium`, `high`, `xhigh`, and `max`. Claude and Pi
-take the level as it is. Codex's scale ends at `xhigh`. It runs `max` as `xhigh`.
-OpenCode ignores the level. See [Chat](chat.md).
+Effort is one of `low`, `medium`, `high`, `xhigh`, and `max`. A workflow call on
+Claude or Pi takes the level as it is. A workflow call on Codex runs `max` as
+`xhigh`, where Codex's scale ends. A chat, and a workflow call on OpenCode, run at
+the highest level that the model lists, at or below the configured one. When the
+model lists no such level, Druks sets none. The harness then picks the effort. A
+live chat keeps the effort that it has. Druks does not say when it runs a lower
+level.
 
 **Include apps** is off by default. When it is on, a run loads the apps of the
 subscription that it runs on in its sandbox: claude.ai connectors or ChatGPT apps.

@@ -15,6 +15,7 @@ from druks.sandbox.datastructures import (
 )
 from druks.sandbox.layout import get_runs_root, get_work_root
 from druks.settings import get_settings
+from druks.user_settings.datastructures import list_efforts_down_from
 
 from . import exceptions
 from .artifacts import call_dir, write_cost
@@ -120,8 +121,7 @@ class OpenCodeHarness(Harness):
             "files": files,
             "mode": mode,
             "model": model,
-            # The effort option takes a model variant, and Druks's levels are not variants.
-            "options": {"model": "model"},
+            "options": {"model": "model", "effort": "effort"},
             "sessionFiles": [f"{conversation_root}/opencode.db*"],
         }
 
@@ -180,6 +180,7 @@ class OpenCodeHarness(Harness):
             "DRUKS_SCHEMA": json.dumps(schema, sort_keys=True),
             "DRUKS_PROVIDER": provider,
             "DRUKS_MODEL": model,
+            "DRUKS_EFFORTS": json.dumps(list_efforts_down_from(self.effort)),
             "DRUKS_WORKSPACE_QUERY": urllib.parse.quote(get_work_root(ssh_username), safe=""),
             "DRUKS_DEADLINE_SECONDS": str(max(1, timeout - _ABORT_MARGIN_SECONDS)),
         }

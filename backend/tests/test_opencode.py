@@ -36,11 +36,11 @@ class _Contract(BaseModel):
     count: int
 
 
-def _harness() -> OpenCodeHarness:
+def _harness(effort: str | None = None) -> OpenCodeHarness:
     return OpenCodeHarness(
         model=_MODEL,
         fast_mode=False,
-        effort=None,
+        effort=effort,
     )
 
 
@@ -224,6 +224,7 @@ _FAKE_CURL = r"""#!/bin/sh
 method=GET
 for argument; do case "$argument" in
   POST) method=POST ;;
+  *"/provider?"*) cat "$DRUKS_RUN_DIR/provider.answer" || exit 22; exit 0 ;;
   *"/session?"*) echo '{"id": "ses-1"}'; exit 0 ;;
   *"/children") cat "$DRUKS_RUN_DIR/children.answer"; exit 0 ;;
   *"/message") if [ "$method" = GET ]; then
@@ -252,9 +253,14 @@ _CHILD_SESSION = {
 
 
 async def _run_wrapper(
-    tmp_path: Path, *, message: bytes, message_status: int
+    tmp_path: Path,
+    *,
+    message: bytes,
+    message_status: int,
+    effort: str | None = None,
+    providers: list[dict] | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
-    invocation = await _harness().build_invocation(
+    invocation = await _harness(effort).build_invocation(
         _MANIFEST,
         prompt="Run it.",
         schema={"type": "object"},
@@ -279,6 +285,8 @@ async def _run_wrapper(
     (run_dir / "message.status").write_text(str(message_status))
     (run_dir / "session.answer").write_text(json.dumps(_SESSION))
     (run_dir / "children.answer").write_text(json.dumps([_CHILD_SESSION]))
+    if providers is not None:
+        (run_dir / "provider.answer").write_text(json.dumps({"all": providers}))
     env = {
         **invocation.env,
         "DRUKS_RUN_DIR": str(run_dir),
@@ -352,6 +360,50 @@ async def test_the_wrapper_records_the_spend_of_a_call_that_hits_the_deadline(
         )
     cost_usd, _ = read_cost(tmp_path / "run-1")
     assert cost_usd == 1.25
+
+
+def _providers(variants: list[str]) -> list[dict]:
+    provider, _, model = _MODEL.partition("/")
+    return [
+        {"id": "openai", "models": {model: {"variants": {"max": {}}}}},
+        {"id": provider, "models": {model: {"variants": dict.fromkeys(variants, {})}}},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("effort", "providers", "variant"),
+    [
+        ("high", _providers(["low", "high", "max"]), "high"),
+        ("max", _providers(["none", "low", "medium", "high", "xhigh"]), "xhigh"),
+        ("low", _providers(["high", "max"]), None),
+    ],
+)
+async def test_the_wrapper_sends_the_highest_variant_at_or_below_the_effort(
+    tmp_path: Path, effort: str, providers: list[dict], variant: str | None
+) -> None:
+    run = await _run_wrapper(
+        tmp_path,
+        message=_response(structured={}),
+        message_status=0,
+        effort=effort,
+        providers=providers,
+    )
+
+    assert run.returncode == 0, run.stderr
+    lines = (tmp_path / "run" / "sent.jsonl").read_text().splitlines()
+    turns = [json.loads(line) for line in lines]
+    sent = {"variant": variant} if variant else {}
+    # The after-agent message runs at the same variant.
+    assert [{key: turn[key] for key in turn.keys() & {"variant"}} for turn in turns] == [sent, sent]
+
+
+async def test_the_wrapper_fails_when_it_cannot_read_the_variants(tmp_path: Path) -> None:
+    run = await _run_wrapper(
+        tmp_path, message=_response(structured={}), message_status=0, effort="high"
+    )
+
+    assert run.returncode == 22
+    assert not (tmp_path / "run" / "sent.jsonl").exists()
 
 
 def test_parse_returns_contract_and_writes_cost_sidecars(tmp_path: Path) -> None:

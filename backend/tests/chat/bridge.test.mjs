@@ -56,7 +56,10 @@ test("The bridge streams detached turns, isolates archives, cancels, and reloads
     "import { homedir } from 'node:os'; import { randomUUID } from 'node:crypto';",
     "import { Readable, Writable } from 'node:stream';",
     "fs.appendFileSync('spawns.log', process.pid + '\\n');",
-    "let sessionId, cwd, release, memory = '';",
+    "let sessionId, cwd, release, model, memory = '';",
+    // As each real adapter, the fake lists the efforts of its model and refuses another one.
+    "const levels = () => model === 'no-effort' ? [] : model === 'claude-sonnet-5' ? ['low', 'medium', 'high'] : ['low', 'medium', 'high', 'xhigh', 'max'];",
+    "const configOptions = () => [{id: 'model'}, ...(levels().length ? [{id: 'effort', options: levels().map(value => ({value, name: value}))}] : []), {id: 'fast'}];",
     "const transcript = () => path.join(homedir(), '.claude/projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'), sessionId + '.jsonl');",
     "new AgentSideConnection(client => ({",
     "initialize: async () => ({protocolVersion: PROTOCOL_VERSION, agentCapabilities: {loadSession: true}}),",
@@ -65,15 +68,17 @@ test("The bridge streams detached turns, isolates archives, cancels, and reloads
     " if (p._meta.harness !== 'options') throw Error('meta');",
     " if (p.mcpServers[0].headers[0].value !== 'placeholder') throw Error('token');",
     " fs.writeFileSync(path.join(cwd, 'setup.json'), JSON.stringify(p.mcpServers));",
-    " return {sessionId, configOptions: [{id: 'model'}, {id: 'effort'}, {id: 'fast'}]}; },",
+    " return {sessionId, configOptions: configOptions()}; },",
     "loadSession: async p => { cwd=p.cwd; sessionId=p.sessionId; if (process.env.FAKE_FAIL) throw Error('load');",
     " if (process.env.FAKE_EXIT || !fs.existsSync(transcript())) throw RequestError.resourceNotFound(sessionId);",
     " memory=fs.readFileSync(transcript(), 'utf8');",
     " fs.writeFileSync(path.join(cwd, 'setup.json'), JSON.stringify(p.mcpServers));",
-    " await client.sessionUpdate({sessionId,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'replay'}}}); return {configOptions: [{id: 'model'}, {id: 'effort'}, {id: 'fast'}]}; },",
+    " await client.sessionUpdate({sessionId,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'replay'}}}); return {configOptions: configOptions()}; },",
     "setSessionMode: async p => { if (p.modeId !== 'bypassPermissions') throw Error('mode'); return {}; },",
     "setSessionConfigOption: async p => { fs.appendFileSync(path.join(cwd, 'config.log'), p.configId + '=' + p.value + '\\n');",
-    " return {configOptions: [{id: 'model'}, {id: 'effort'}, {id: 'fast'}]}; },",
+    " if (p.configId === 'model') model = p.value;",
+    " if (p.configId === 'effort' && !levels().includes(p.value)) throw RequestError.invalidParams();",
+    " return {configOptions: configOptions()}; },",
     "cancel: async () => { release?.(); },",
     "prompt: async p => {",
     " const permission = await client.requestPermission({sessionId,toolCall:{toolCallId:'permission',title:'Read'},options:[{optionId:'no',name:'Deny',kind:'reject_once'},{optionId:'yes',name:'Allow',kind:'allow_once'}]});",
@@ -145,7 +150,7 @@ test("The bridge streams detached turns, isolates archives, cancels, and reloads
     sessionFiles: [path.join(home, ".claude/projects/*/{sessionId}.jsonl"), path.join(home, ".claude/projects/*/{sessionId}")],
     mode: "bypassPermissions", model: "claude-opus-4-7", meta: { harness: "options" }, env: {}, files: {},
     options: { model: "model", effort: "effort", fast: "fast" },
-    effort: "high", fastMode: true, bearerVariable: "MCP_DRUKS_TOKEN", mcpUrl: "https://hooks.example.com/mcp",
+    efforts: ["high", "medium", "low"], fastMode: true, bearerVariable: "MCP_DRUKS_TOKEN", mcpUrl: "https://hooks.example.com/mcp",
     headers: [], mcpServers: [],
   });
   const status = conversation => request(port, { method: "status", conversationId: conversation });
@@ -177,10 +182,16 @@ test("The bridge streams detached turns, isolates archives, cancels, and reloads
   // An env value names a placeholder the same way, and null removes the variable.
   assert.equal((await request(port, { ...start(id(3)), env: { FAKE_TOKEN: "${MCP_DRUKS_TOKEN}", MCP_DRUKS_TOKEN: null } })).ok, true);
   assert.deepEqual(JSON.parse(await read(id(3), "env.json")), ["placeholder", false]);
-  assert.equal((await request(port, { ...start(id(1)), model: "claude-sonnet-5", effort: "low", fastMode: false })).ok, true);
+  // The new model lists no level above high, so the live adapter runs at high.
+  const efforts = ["max", "xhigh", "high", "medium", "low"];
+  assert.equal((await request(port, { ...start(id(1)), model: "claude-sonnet-5", efforts, fastMode: false })).ok, true);
+  // A model with no effort option gets none.
+  assert.equal((await request(port, { ...start(id(1)), model: "no-effort", efforts })).ok, true);
   const settings = await read(id(1), "config.log");
   // The session opens on its model at session/new; the model option only switches it.
-  assert.deepEqual(settings.trim().split("\n"), ["effort=high", "fast=on", "model=claude-sonnet-5", "effort=low", "fast=off"]);
+  assert.deepEqual(settings.trim().split("\n"), [
+    "effort=high", "fast=on", "model=claude-sonnet-5", "effort=high", "fast=off", "model=no-effort", "fast=on",
+  ]);
 
   await request(port, { method: "prompt", conversationId: id(1), messageId: message(1), content: [...text("remember-one"), { type: "image", data: "aGk=", mimeType: "image/png" }] }, true);
   await until(() => request(port, { method: "events", conversationId: id(1), after: 0 }), result => result.events.length > 0);
