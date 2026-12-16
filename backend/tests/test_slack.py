@@ -1197,6 +1197,37 @@ async def test_an_accepted_automation_reaches_the_bot_only_by_a_tag_in_a_room(
     assert not slack
 
 
+async def test_a_message_the_bot_ignores_in_a_room_logs_its_channel_and_reason(
+    card, druks_db, slack, delivery, caplog
+):
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    await link_person(druks_db, ana)
+
+    with caplog.at_level(logging.INFO):
+        await receive(room_event())
+        await receive(room_event(text="the plan", ts="11.0", channel="C2"))
+        await receive(bot_event(user=None, text="the plan", ts="12.0"))
+        await receive(room_event(user=None, text="the plan", ts="13.0", subtype="message_changed"))
+        await receive(room_event(ts="14.0", user_team="T2"))
+        await receive(message_event(text="the plan", ts="15.0", subtype="message_changed"))
+        await receive(room_event(user=BOT, text="the plan", ts="16.0"))
+        await receive(
+            room_event(user=None, ts="17.0", subtype="message_changed", message={"user": BOT})
+        )
+
+    assert [
+        record.getMessage()
+        for record in caplog.records
+        if record.getMessage().startswith("The bot ignores")
+    ] == [
+        "The bot ignores a message in Slack channel C2: untagged person.",
+        "The bot ignores a message in Slack channel C1: untagged bot.",
+        "The bot ignores a message in Slack channel C1: message_changed.",
+        "The bot ignores a message in Slack channel C1: other workspace.",
+    ]
+    delivery.assert_awaited_once()
+
+
 async def test_an_automations_tags_reach_the_agent_that_they_name(
     card, druks_db, druks_client, slack, delivery, endpoint
 ):

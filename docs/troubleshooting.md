@@ -156,6 +156,21 @@ Druks deduplicates webhook delivery in Redis. A handler failure releases the cla
 and returns an error so the provider can redeliver. App subscribers must
 be idempotent.
 
+## Slack sends many events that start nothing
+
+Slack sends the bot every message of each channel that the bot is in, tagged or
+not. Druks ignores most of them, such as an untagged message or an edit. For most
+ignored messages, the log has one info line with the channel id and the reason.
+The line does not have the text of the message. To count the lines by channel,
+run:
+
+```bash
+docker compose logs web | grep -o "ignores a message in Slack channel [A-Z0-9]*" | sort | uniq -c | sort -rn
+```
+
+Slack opens a channel by its id. If the bot is not needed in a noisy channel,
+remove it from that channel.
+
 ## An agent cannot connect to `/mcp`
 
 Examine the MCP path:
