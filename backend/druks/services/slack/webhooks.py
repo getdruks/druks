@@ -1,6 +1,7 @@
 import hashlib
 import hmac
 import json
+import logging
 import time
 from functools import partial
 from urllib.parse import parse_qs, quote, urlsplit
@@ -49,6 +50,8 @@ from druks.settings import get_settings
 from druks.webhooks import Webhook, WebhookEvent
 
 from .services import Slack
+
+logger = logging.getLogger(__name__)
 
 # Slack signs v0:{ts}:{body}. A timestamp outside the window is a replayed capture.
 _TIMESTAMP_TOLERANCE_SECONDS = 300
@@ -558,4 +561,22 @@ class SlackEvents(SlackWebhook):
             await SlackMessage(message=event).publish()
         elif event["type"] == "member_joined_channel" and event["user"] == bot_user_id:
             await SlackBotJoined(room=event["channel"]).publish()
+        elif (
+            event["type"] == "message"
+            and event.get("channel_type") != "im"
+            and bot_user_id not in (event.get("user"), event.get("message", {}).get("user"))
+        ):
+            # The bot's own messages are not a room's noise. An edit names the author
+            # only in its inner message. The text stays out of the log.
+            # The order matters: an untagged bot or a person of another workspace can send
+            # a subtype that is_fact allows, so the subtype is the reason only otherwise.
+            if event.get("user_team", self.data["team_id"]) != self.data["team_id"]:
+                reason = "other workspace"
+            elif event.get("bot_id"):
+                reason = "untagged bot"
+            else:
+                reason = event.get("subtype")
+            logger.info(
+                "The bot ignores a message in Slack channel %s: %s.", event["channel"], reason
+            )
         return JSONResponse({"accepted": True})

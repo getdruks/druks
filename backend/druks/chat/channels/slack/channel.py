@@ -155,6 +155,10 @@ class SlackChannel(Channel):
                 session, row, user_id=message["user"], thread_id=thread_id
             ):
                 # Most of a room's traffic: a message that names nobody.
+                logger.info(
+                    "The bot ignores a message in Slack channel %s: untagged person.",
+                    message["channel"],
+                )
                 return
             account = await cls.lookup_account(session, row, message)
             if not account:
