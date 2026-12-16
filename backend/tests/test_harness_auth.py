@@ -35,6 +35,7 @@ def config_root(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     )
     monkeypatch.setattr("druks.harnesses.claude.get_settings", lambda: settings)
     monkeypatch.setattr("druks.harnesses.codex.get_settings", lambda: settings)
+    monkeypatch.setattr("druks.harnesses.opencode.get_settings", lambda: settings)
     return settings.harness_config_root
 
 
@@ -155,19 +156,21 @@ async def test_credentials_builders_read_their_harness_config_directories(
 
 
 @pytest.mark.parametrize(
-    ("harness", "config_name", "auth_name"),
+    ("harness", "config_path", "auth_name"),
     [
         # Each CLI reads its key from a placeholder in the VM, so its invocation
         # carries no key and writes no credential file.
-        (ClaudeHarness, "settings.json", ".credentials.json"),
-        (CodexHarness, "config.toml", "auth.json"),
+        (ClaudeHarness, ".claude/settings.json", ".credentials.json"),
+        (CodexHarness, ".codex/config.toml", "auth.json"),
+        (OpenCodeHarness, ".config/opencode/AGENTS.md", "auth.json"),
     ],
 )
 @pytest.mark.parametrize("config_exists", [False, True])
 async def test_config_delivery_does_not_copy_host_provider_credentials(
-    druks_db, config_root, harness, config_name, auth_name, config_exists
+    druks_db, config_root, harness, config_path, auth_name, config_exists
 ):
     config_dir = config_root / harness.name
+    config_name = Path(config_path).name
     if config_exists:
         config_dir.mkdir(parents=True)
         (config_dir / config_name).write_text("")
@@ -189,7 +192,7 @@ async def test_config_delivery_does_not_copy_host_provider_credentials(
     if config_exists:
         host.upload_file.assert_awaited_once_with(
             local=config_dir / config_name,
-            remote=f"/home/druks/.{harness.name}/{config_name}",
+            remote=f"/home/druks/{config_path}",
         )
     else:
         host.upload_file.assert_not_awaited()

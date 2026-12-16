@@ -165,6 +165,9 @@ class OpenCodeHarness(Harness):
                     "$schema": "https://opencode.ai/config.json",
                     "enabled_providers": [provider],
                     "mcp": mcp,
+                    # Nobody answers a question in a call. OpenCode's own defaults ask, and
+                    # the question tool waits for a person; the last matching rule wins.
+                    "permission": {"*": "allow", "question": "deny"},
                     **_get_provider_config(provider, identity or {}),
                 },
                 sort_keys=True,
@@ -184,6 +187,10 @@ class OpenCodeHarness(Harness):
             stdin=prompt.encode("utf-8"),
             credentials=Credentials(
                 home=(
+                    HomeCopy(
+                        ".config/opencode/AGENTS.md",
+                        get_settings().harness_config_root / self.name / "AGENTS.md",
+                    ),
                     HomeCopy(
                         self.skills_folder,
                         get_settings().skills_dir,
