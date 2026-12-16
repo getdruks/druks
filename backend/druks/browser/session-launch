@@ -214,6 +214,9 @@ async function startPinchTab(proxyServer) {
     security: {
       allowEvaluate: true,
       allowCookies: false,
+      // This guard answers a click that opens a page with an error. PinchTab then clicks a
+      // similar element on the new page.
+      enableActionGuards: false,
       allowedDomains: [site, `*.${site}`],
       // This block replaces PinchTab's IDPI defaults, and IDPI is what holds a
       // navigation to the allowed domains.
