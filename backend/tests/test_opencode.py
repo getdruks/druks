@@ -13,7 +13,9 @@ from druks.harnesses.exceptions import (
     HarnessInvalidOutputError,
     HarnessNotConnectedError,
     HarnessOverloadedError,
+    HarnessRateLimitError,
     HarnessTimeoutError,
+    HarnessUsageLimitError,
 )
 from druks.harnesses.opencode import OpenCodeHarness
 from druks.harnesses.registry import get_harness
@@ -48,7 +50,6 @@ def test_class_facts_and_registration() -> None:
     assert OpenCodeHarness.provider is None
     assert OpenCodeHarness.billing_options == {"api_key"}
     assert OpenCodeHarness.first_byte_seconds is None
-    assert OpenCodeHarness.failure_markers == {}
     assert "_model_discovery_request" not in OpenCodeHarness.__dict__
     assert "_usage_request" not in OpenCodeHarness.__dict__
 
@@ -461,11 +462,30 @@ def test_parse_includes_stderr_when_failed_process_wrote_no_json(tmp_path: Path)
         ("ContextOverflowError", {"message": "too much context"}, HarnessError),
         ("ContentFilterError", {"message": "blocked"}, HarnessError),
         ("MessageOutputLengthError", {}, HarnessError),
-        ("MessageAborted", {"message": "deadline"}, HarnessTimeoutError),
         (
             "APIError",
             {"message": "busy", "isRetryable": True},
             HarnessOverloadedError,
+        ),
+        (
+            "APIError",
+            {"message": "Slow down", "statusCode": 429, "isRetryable": True},
+            HarnessRateLimitError,
+        ),
+        (
+            "APIError",
+            {"message": "Rate limit reached for requests", "isRetryable": True},
+            HarnessRateLimitError,
+        ),
+        ("APIError", {"message": "Too Many Requests"}, HarnessRateLimitError),
+        ("APIError", {"message": "rate_limit_exceeded"}, HarnessRateLimitError),
+        (
+            "APIError",
+            {
+                "message": "Quota exceeded. Check your plan and billing details.",
+                "isRetryable": False,
+            },
+            HarnessUsageLimitError,
         ),
         (
             "APIError",

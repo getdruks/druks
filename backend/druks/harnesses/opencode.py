@@ -28,7 +28,6 @@ _WRAPPER = (Path(__file__).parent / "opencode_wrapper.sh").read_text()
 _ERROR_TYPES = {
     "ProviderAuthError": exceptions.HarnessNotConnectedError,
     "StructuredOutputError": exceptions.HarnessInvalidOutputError,
-    "MessageAborted": exceptions.HarnessTimeoutError,
 }
 
 
@@ -52,6 +51,15 @@ class OpenCodeHarness(Harness):
     adapter_command = (command, "acp")
     reply_command = (command, "run")
     skills_folder = ".config/opencode/skills"
+    # OpenCode has no error of its own for a limit. A chat turn carries only the message of the
+    # provider's error: the adapter drops its HTTP status. OpenCode writes "Quota exceeded" for
+    # a used-up quota. A bare "429" is no marker: it also matches a count such as 14290 tokens.
+    failure_markers = {
+        "quota": exceptions.HarnessUsageLimitError,
+        "rate limit": exceptions.HarnessRateLimitError,
+        "rate_limit": exceptions.HarnessRateLimitError,
+        "too many requests": exceptions.HarnessRateLimitError,
+    }
 
     @classmethod
     def list_mcp_arguments(cls, tool_calls: list[dict], server: str, tool: str) -> list[dict]:
@@ -222,9 +230,16 @@ class OpenCodeHarness(Harness):
                 data = failure.get("data") or {}
                 message = data.get("message")
                 detail = f"{failure['name']}: {message}" if message else failure["name"]
+                if failure["name"] in _ERROR_TYPES:
+                    raise _ERROR_TYPES[failure["name"]](detail)
+                if limit := self.classify_failure(detail):
+                    raise limit(detail)
+                # The provider's own words need not name the limit.
+                if data.get("statusCode") == 429:
+                    raise exceptions.HarnessRateLimitError(detail)
                 if failure["name"] == "APIError" and data.get("isRetryable"):
                     raise exceptions.HarnessOverloadedError(detail)
-                raise _ERROR_TYPES.get(failure["name"], exceptions.HarnessError)(detail)
+                raise exceptions.HarnessError(detail)
             structured = info["structured"]
             self.check_returncode(result)
         except (ValueError, KeyError, TypeError, AttributeError) as error:
