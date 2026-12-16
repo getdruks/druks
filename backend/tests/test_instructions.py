@@ -680,6 +680,59 @@ async def test_a_secret_of_the_instruction_and_of_the_call_is_one_entry_with_the
     assert given["env"] == {"ACME_ACCOUNT_ID": "acct-7"}
 
 
+async def test_a_warm_run_gives_each_instruction_a_box_with_its_own_secrets(
+    druks_db, tmp_path, monkeypatch, current_run, declared_services
+):
+    class Acme(Service):
+        host = "api.acme.test"
+
+        class Settings(BaseModel):
+            api_key: SecretStr
+
+    class Spare(Service):
+        host = "api.spare.test"
+
+        class Settings(BaseModel):
+            api_key: SecretStr
+
+    class Paired(App):
+        name = "paired"
+        first = workflows.Instruction(
+            prompt="dummy/agent.md", contract=DummyOutput, secrets=(Acme.fields.api_key,)
+        )
+        second = workflows.Instruction(
+            prompt="dummy/agent.md", contract=DummyOutput, secrets=(Spare.fields.api_key,)
+        )
+
+    await connect_service("acme", identity={}, secrets={"api_key": "key-1"})
+    await connect_service("spare", identity={}, secrets={"api_key": "key-2"})
+    current_run.steps_reuse_sandbox = True
+    sandbox = _patch_runtime(monkeypatch, tmp_path, {"ok": True})
+    boxes = []
+    released = []
+
+    async def provision(self, *, secrets, **_given):
+        boxes.append(set(secrets))
+        return SimpleNamespace(id=f"host-{len(boxes)}", expires_at=None)
+
+    async def release(self, *, host_id):
+        released.append(host_id)
+
+    @asynccontextmanager
+    async def attach(self, *, host_id):
+        yield sandbox
+
+    monkeypatch.setattr("druks.sandbox.client.Client.provision", provision)
+    monkeypatch.setattr("druks.sandbox.client.Client.release", release)
+    monkeypatch.setattr("druks.sandbox.client.Client.attach", attach)
+
+    await Paired.first._run(workflow_id="wf-9")
+    await Paired.second._run(workflow_id="wf-9")
+
+    assert boxes == [{"anthropic", "acme_api_key"}, {"anthropic", "spare_api_key"}]
+    assert released == ["host-1"]
+
+
 async def test_a_call_refuses_a_field_of_a_card_that_is_not_a_secret(declared_services):
     class Acme(Service):
         host = "api.acme.test"
