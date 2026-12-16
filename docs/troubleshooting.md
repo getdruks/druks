@@ -156,6 +156,14 @@ Druks deduplicates webhook delivery in Redis. A handler failure releases the cla
 and returns an error so the provider can redeliver. App subscribers must
 be idempotent.
 
+### Slack sends many events that start nothing
+
+Slack sends the bot every message in each room that the bot is in. In
+`docker compose logs web`, they show as many POSTs to
+`/_external/slack/events/`. Most of them are messages that do not tag the bot.
+To find the rooms that send them, open the Slack pane of **Chat → Channels** as
+an admin and read **Messages the bot ignored**. See [Slack](chat.md#slack).
+
 ## An agent cannot connect to `/mcp`
 
 Examine the MCP path:

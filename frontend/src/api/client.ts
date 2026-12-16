@@ -41,6 +41,7 @@ import type {
   SubjectSummary,
   Team,
   TeamInput,
+  UnaddressedRoom,
   UpdateAppsSettingsRequest,
   UpdatePersonalSettingsRequest,
   UpdateSettingsRequest,
@@ -454,6 +455,9 @@ export const api = {
     ),
   removeSlackAutomation: (id: string) =>
     deleteRequest(`/api/chat/services/slack/automations/${encodeURIComponent(id)}`),
+  // The rooms that sent the Slack bot messages that were not for it in the last day.
+  slackUnaddressedRooms: () =>
+    getJSON<UnaddressedRoom[]>('/api/chat/services/slack/unaddressed'),
   // An app's linked WhatsApp numbers.
   wahaSessions: (app: string) =>
     getJSON<WahaSession[]>(`/api/chat/services/waha/sessions?app=${encodeURIComponent(app)}`),

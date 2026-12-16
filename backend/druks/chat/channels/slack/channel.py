@@ -1,6 +1,8 @@
 import json
 import logging
 import secrets
+from collections import Counter
+from datetime import UTC, datetime, timedelta
 from functools import partial
 
 from dbos import DBOS
@@ -38,6 +40,8 @@ from .constants import (
     MESSAGE_BLOCKS_LIMIT,
     THREAD_MESSAGES,
     UNACCEPTED_AUTOMATION_REPLY,
+    UNADDRESSED_HOURS,
+    UNADDRESSED_KEY,
     UNLINKED_REPLY,
     WELCOME_KEY,
     WELCOME_TEMPLATE,
@@ -99,6 +103,40 @@ class SlackChannel(Channel):
         return names
 
     @classmethod
+    async def count_unaddressed(cls, *, team_id: str, room_id: str) -> None:
+        """Count a message in the room that is not for the bot."""
+        hour = datetime.now(UTC).strftime("%Y%m%d%H")
+        key = UNADDRESSED_KEY.format(team_id=team_id, hour=hour)
+        async with get_client().pipeline(transaction=True) as transaction:
+            transaction.hincrby(key, room_id, 1)
+            transaction.expire(key, UNADDRESSED_HOURS * 60 * 60)
+            await transaction.execute()
+
+    @classmethod
+    async def list_unaddressed_rooms(cls, account: Account) -> list[dict]:
+        """The rooms that sent messages not for the bot in the last day, the most first,
+        with the count of each. A room has a name only when ``account`` can see it, as
+        ``list_rooms`` decides. A private room that the account is not in, and a room that
+        the bot left, have none."""
+        team_id = (await Slack.get()).identity["team_id"]
+        now = datetime.now(UTC)
+        async with get_client().pipeline() as pipeline:
+            for hours_ago in range(UNADDRESSED_HOURS):
+                hour = (now - timedelta(hours=hours_ago)).strftime("%Y%m%d%H")
+                pipeline.hgetall(UNADDRESSED_KEY.format(team_id=team_id, hour=hour))
+            counts_by_hour = await pipeline.execute()
+        counts = Counter()
+        for hour_counts in counts_by_hour:
+            counts.update({room_id.decode(): int(count) for room_id, count in hour_counts.items()})
+        names = {}
+        if counts:
+            names = {room["id"]: room["name"] for room in await cls.list_rooms(account=account)}
+        return [
+            {"id": room_id, "name": names.get(room_id), "count": count}
+            for room_id, count in counts.most_common()
+        ]
+
+    @classmethod
     async def list_conversation_rooms(cls, conversations: list[Conversation]) -> dict[str, str]:
         rooms = {}
         if any(conversation.thread_id for conversation in conversations):
@@ -155,6 +193,9 @@ class SlackChannel(Channel):
                 session, row, user_id=message["user"], thread_id=thread_id
             ):
                 # Most of a room's traffic: a message that names nobody.
+                await cls.count_unaddressed(
+                    team_id=row.identity["team_id"], room_id=message["channel"]
+                )
                 return
             account = await cls.lookup_account(session, row, message)
             if not account:

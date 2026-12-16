@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse, Response
 from druks.accounts.models import Account
 from druks.api.client import call_route
 from druks.api.exceptions import get_refusal
+from druks.chat.channels.slack.channel import SlackChannel
 from druks.chat.channels.slack.constants import INPUT_ID_PREFIX, LINK_BUTTON_ACTION_ID
 from druks.chat.channels.slack.delivery import deliver, escape_mrkdwn
 from druks.chat.forms import get_answer
@@ -534,26 +535,31 @@ class SlackEvents(SlackWebhook):
         """Publish a person's message, another bot's tag in a room, and the bot's own
         join to a room. Edits, deletes, other joins, hidden events, and the bot's own
         messages are not facts for anyone. Nor are the untagged or direct messages of
-        other bots, or the messages of people from other workspaces."""
+        other bots, or the messages of people from other workspaces. Druks counts the
+        untagged messages of other bots in a room, so that an admin sees which room
+        sends them."""
         event = self.data["event"]
         bot_user_id = (await Slack.get()).identity["bot_user_id"]
         # Another bot has no Slack account to link and no direct message to answer in. It
         # thus comes to the bot of Druks only through a tag in a room.
         is_tag = f"<@{bot_user_id}>" in event.get("text", "")
         is_tag_in_room = is_tag and event.get("channel_type") != "im"
-        is_fact = (
+        is_message = (
             event["type"] == "message"
             and (
                 not event.get("subtype")
                 or event["subtype"] in ("file_share", "thread_broadcast", "bot_message")
             )
             and not event.get("hidden")
-            and (not event.get("bot_id") or is_tag_in_room)
             and event.get("user") != bot_user_id
             and event.get("user_team", self.data["team_id"]) == self.data["team_id"]
         )
-        if is_fact:
+        if is_message and (not event.get("bot_id") or is_tag_in_room):
             await SlackMessage(message=event).publish()
+        elif is_message and event.get("channel_type") != "im":
+            await SlackChannel.count_unaddressed(
+                team_id=self.data["team_id"], room_id=event["channel"]
+            )
         elif event["type"] == "member_joined_channel" and event["user"] == bot_user_id:
             await SlackBotJoined(room=event["channel"]).publish()
         return JSONResponse({"accepted": True})

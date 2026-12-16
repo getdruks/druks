@@ -1612,6 +1612,45 @@ async def test_the_client_posts_a_message_again_when_slack_still_scans_its_file(
     assert posted["ts"] == "1.0"
 
 
+async def test_an_admin_sees_the_rooms_whose_messages_were_not_for_the_bot(
+    card, druks_db, druks_client, slack, delivery, monkeypatch
+):
+    # The admin has no Slack sign-in, so the private room keeps its name from them.
+    member_rooms(
+        monkeypatch, {"": [{**ENG, "is_private": False}, {**LEADERSHIP, "is_private": True}]}
+    )
+    await Account.get_or_create(druks_db, "op@example.com")
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    await link_person(druks_db, ana)
+
+    await receive(bot_event(text="build 41 passed"))
+    await receive(bot_event(text="build 42 passed", ts="11.0"))
+    await receive(room_event(text="lunch?", channel="C2"))
+    rooms = await druks_client.get("/api/chat/services/slack/unaddressed")
+
+    assert rooms.json() == [
+        {"id": "C1", "name": "eng", "count": 2},
+        {"id": "C2", "name": None, "count": 1},
+    ]
+
+
+async def test_a_message_for_the_bot_an_edit_and_a_bots_direct_message_are_not_counted(
+    card, druks_db, druks_client, slack, delivery
+):
+    await Account.get_or_create(druks_db, "op@example.com")
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    await link_person(druks_db, ana)
+
+    await receive(room_event())
+    await receive(room_event(user=BOT, text="here are your runs", bot_id="B1", ts="11.0"))
+    await receive(bot_event(ts="12.0"))
+    await receive(bot_event(text="build 41 passed", channel="D1", channel_type="im", ts="13.0"))
+    await receive(bot_event(text="build 41 passed", subtype="message_changed", ts="14.0"))
+    rooms = await druks_client.get("/api/chat/services/slack/unaddressed")
+
+    assert rooms.json() == []
+
+
 ENG = {"id": "C1", "name": "eng"}
 LEADERSHIP = {"id": "C2", "name": "leadership"}
 

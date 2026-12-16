@@ -1,16 +1,22 @@
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Info } from 'lucide-react'
 
 import { api } from '../api/client'
 import { Button } from './Control'
+import { Tooltip } from './Tooltip'
 
-/** The Slack workspace the bot answers in, the signed-in person's Slack account, and the
- * automations that tagged the bot. */
+/** The Slack workspace the bot answers in, the signed-in person's Slack account, the
+ * automations that tagged the bot, and the channels that send the bot messages it ignores. */
 export function SlackPane() {
   const queryClient = useQueryClient()
   const services = useQuery({ queryKey: ['services'], queryFn: api.services, staleTime: 60_000 })
   const connections = useQuery({ queryKey: ['connections'], queryFn: api.listConnections })
   const automations = useQuery({ queryKey: ['slackAutomations'], queryFn: api.slackAutomations })
+  const unaddressedRooms = useQuery({
+    queryKey: ['slackUnaddressedRooms'],
+    queryFn: api.slackUnaddressedRooms,
+  })
   const [isBusy, setIsBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const slack = services.data?.find((service) => service.slug === 'slack')
@@ -119,6 +125,35 @@ export function SlackPane() {
                       Accept
                     </Button>
                   )}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+      {unaddressedRooms.data && unaddressedRooms.data.length > 0 && (
+        <div className="set-group" data-setting="slack-unaddressed-rooms">
+          <span className="mcp-label">
+            Messages the bot ignored{' '}
+            <Tooltip label="Messages in the last 24 hours that did not tag the bot. A channel you can't see shows its Slack id.">
+              <span role="img" aria-label="What this list shows" tabIndex={0}>
+                <Info size={14} aria-hidden="true" />
+              </span>
+            </Tooltip>
+          </span>
+          <span className="set-field-help">
+            Slack sends the bot every message in each channel that the bot is in. In the last 24
+            hours, these channels sent messages that did not tag the bot, so the bot ignored them.
+            If the bot does not need to be in a channel, remove it from that channel in Slack.
+          </span>
+          <div className="druks-panel svc-facts">
+            {unaddressedRooms.data.map((room) => (
+              <div className="svc-fact" key={room.id}>
+                <span className="svc-fact-key">
+                  {room.name ? `#${room.name}` : `Channel ${room.id}`}
+                </span>
+                <span className="svc-fact-val">
+                  {room.count.toLocaleString()} {room.count === 1 ? 'message' : 'messages'}
                 </span>
               </div>
             ))}

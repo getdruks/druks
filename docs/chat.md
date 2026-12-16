@@ -1432,6 +1432,16 @@ only an automation whose input you trust. An automation's untagged
 message reaches nobody. Nobody can click the buttons of a question from such a
 run. A person answers it in the dashboard.
 
+Slack sends the bot every message in each room that the bot is in. The bot
+ignores a message in a room that does not tag it, from a person of the
+workspace or from another app's bot. Under **Messages the bot ignored**, the
+Slack pane shows an admin each room that sent such messages in the last 24
+hours, with their count, the most first. Edits, deletes, and the messages of
+people from other workspaces are not counted. A private room that the admin is
+not in, and a room that the bot left, show their Slack id instead of a name. A room with many of them, such as a room where another app posts
+alerts, is a room that the bot does not need to be in. Remove the bot from that
+room in Slack.
+
 The agent reads the thread with `chat_read_thread`. It returns the newest 200
 messages, oldest first. Each has its author's id and name, and the files on it.
 The author of a post from a workflow or another app's bot is that bot: its id

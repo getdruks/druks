@@ -8,7 +8,7 @@ from druks.accounts.dependencies import current_admin_account, current_session_a
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
 from druks.chat.models import Automation
-from druks.chat.schemas import AutomationResponse
+from druks.chat.schemas import AutomationResponse, UnaddressedRoomResponse
 from druks.redis import get_client
 from druks.services.exceptions import OauthPageError
 from druks.services.slack import Slack
@@ -57,6 +57,18 @@ async def list_automations(session: SessionDep) -> list[Automation]:
     """Every automation that tagged the bot: the ones an admin accepted, and the ones
     that wait."""
     return await Automation.list_for_connection(session, (await Slack.get()).id)
+
+
+@router.get(
+    "/unaddressed",
+    response_model=list[UnaddressedRoomResponse],
+    response_model_by_alias=True,
+)
+async def list_unaddressed_rooms(
+    account: Account = Depends(current_admin_account),
+) -> list[dict]:
+    """The rooms that sent the bot messages that were not for it in the last day."""
+    return await SlackChannel.list_unaddressed_rooms(account)
 
 
 @router.post(

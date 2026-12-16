@@ -26,6 +26,12 @@ class AutomationResponse(Schema):
     is_accepted: bool
 
 
+class UnaddressedRoomResponse(Schema):
+    id: str
+    name: str | None
+    count: int
+
+
 class ConversationResponse(Schema):
     model_config = ConfigDict(from_attributes=True)
 

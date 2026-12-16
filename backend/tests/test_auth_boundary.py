@@ -115,6 +115,7 @@ ADMIN_API_ROUTES = {
     ("GET", "/api/chat/services/slack/automations"),
     ("POST", "/api/chat/services/slack/automations/{automation_id}/accept"),
     ("DELETE", "/api/chat/services/slack/automations/{automation_id}"),
+    ("GET", "/api/chat/services/slack/unaddressed"),
     ("POST", "/api/chat/services/waha/sessions"),
     ("DELETE", "/api/chat/services/waha/sessions/{session_id}"),
     ("GET", "/api/chat/services/waha/sessions/{session_id}/qr"),

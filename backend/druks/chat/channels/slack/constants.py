@@ -4,6 +4,10 @@ LINK_KEY = "chat:slack:link:{token}"
 # A person who stays unlinked gets the welcome again after this long.
 WELCOME_TTL_SECONDS = 30 * 24 * 60 * 60
 WELCOME_KEY = "chat:slack:welcome:{user}"
+# The messages in a room that are not for the bot, counted per room in a hash for each hour.
+# The pane reads the last day of them.
+UNADDRESSED_KEY = "chat:slack:unaddressed:{team_id}:{hour}"
+UNADDRESSED_HOURS = 24
 # How much of a thread the agent reads.
 THREAD_MESSAGES = 200
 LINK_MESSAGE = (

@@ -10,6 +10,7 @@ const ana = { id: 'grant-1', provider: 'slack', identity: { subject: 'U100', nam
 function renderPane(
   connections: object[],
   automations: { id: string; name: string; isAccepted: boolean }[] = [],
+  unaddressedRooms?: { id: string; name: string | null; count: number }[],
 ) {
   const fetchMock = vi.fn(async (url: string, request?: RequestInit) => {
     if (url === '/api/services') return new Response(JSON.stringify([slack]))
@@ -20,6 +21,9 @@ function renderPane(
     }
     if (url === '/api/chat/services/slack/automations') {
       return new Response(JSON.stringify(automations))
+    }
+    if (url === '/api/chat/services/slack/unaddressed' && unaddressedRooms) {
+      return new Response(JSON.stringify(unaddressedRooms))
     }
     if (url === '/api/chat/services/slack/automations/a1/accept' && request?.method === 'POST') {
       automations[0]!.isAccepted = true
@@ -80,4 +84,16 @@ it('accepts an automation that waits for an admin, then removes it', async () =>
   fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
 
   await waitFor(() => expect(screen.queryByText('Support form')).toBeNull())
+})
+
+it('lists the channels whose messages the bot ignored, with their counts', async () => {
+  renderPane([ana], [], [
+    { id: 'C1', name: 'alerts', count: 1240 },
+    { id: 'C9', name: null, count: 1 },
+  ])
+
+  expect(await screen.findByText('#alerts')).toBeTruthy()
+  expect(screen.getByText('1,240 messages')).toBeTruthy()
+  expect(screen.getByText('Channel C9')).toBeTruthy()
+  expect(screen.getByText('1 message')).toBeTruthy()
 })

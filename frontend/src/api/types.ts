@@ -1000,6 +1000,13 @@ export interface Automation {
   isAccepted: boolean
 }
 
+/** A Slack room that sent the bot messages that were not for it in the last day. */
+export interface UnaddressedRoom {
+  id: string
+  name: string | null
+  count: number
+}
+
 /** A Twilio number linked to an app's Bot. A removed one keeps its calls. */
 export interface LinkedNumber {
   id: string
