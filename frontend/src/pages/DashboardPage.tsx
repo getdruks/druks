@@ -8,6 +8,7 @@ import { appLabel, getAppUI } from '../apps/registry'
 import { Select } from '../components/Control'
 import { Page } from '../components/Page'
 import { PageHeading } from '../components/PageHeading'
+import { StartWorkflows } from '../components/WorkflowTable'
 import { workflowLabel } from '../lib/workflows'
 import { httpUrl, initials, relTimeFromIso } from '../lib/format'
 import { useFormatters } from '../lib/preferences'
@@ -15,9 +16,13 @@ import '../dashboard.css'
 
 const POLL = { refetchInterval: 30_000, refetchOnWindowFocus: true, retry: false } as const
 
-export function DashboardPage({ apps }: { apps: string[] }) {
+export function DashboardPage({ apps, isAdmin }: { apps: string[], isAdmin: boolean }) {
   const [, navigate] = useLocation()
   const app = new URLSearchParams(useSearch()).get('app') ?? ''
+  const showWorkflows = !isAdmin && !app
+  const workflows = useQuery({
+    queryKey: ['page', '', 'workflows'], queryFn: api.listWorkflows, enabled: showWorkflows, ...POLL,
+  })
   const overview = useQuery({
     queryKey: ['dashboard', 'overview', app],
     queryFn: () => api.dashboardOverview(app || undefined),
@@ -100,6 +105,9 @@ export function DashboardPage({ apps }: { apps: string[] }) {
           </ul>
         </section>
       </>}
+      {showWorkflows && workflows.data && workflows.data.workflows.length > 0 && (
+        <StartWorkflows rows={workflows.data.workflows} personal />
+      )}
     </Page>
   )
 }

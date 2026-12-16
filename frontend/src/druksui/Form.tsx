@@ -343,6 +343,10 @@ export function useFieldState(fields: Field[]) {
     values,
     resets,
     change: (name: string, value: unknown) => setEdits({ ...values, [name]: value }),
+    fill: (next: Payload) => {
+      setEdits(next)
+      setResets((count) => count + 1)
+    },
     clear: () => {
       setEdits(null)
       setResets((count) => count + 1)
@@ -376,7 +380,7 @@ function Confirm({ action, run }: { action: Action; run: ReturnType<typeof useAc
 // send the one payload, keep a second press out while it runs, and then stay,
 // refresh, or navigate. A form shares one run; `call` takes the action.
 // eslint-disable-next-line react-refresh/only-export-components -- drop zones run the same action hook
-export function useAction(fields: Field[] = [], clear?: () => void) {
+export function useAction(fields: Field[] = [], onSuccess?: (result: unknown) => void) {
   const [pending, setPending] = useState(false)
   const [saved, setSaved] = useState(false)
   const [problem, setProblem] = useState('')
@@ -444,7 +448,7 @@ export function useAction(fields: Field[] = [], clear?: () => void) {
     setPending(false)
     try {
       await finish(next, result)
-      clear?.()
+      onSuccess?.(result)
       setNote(`${next.label} — done`)
       setSaved(false)
     } catch (error) {

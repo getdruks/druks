@@ -1,4 +1,11 @@
+from datetime import datetime
+
 import pydantic
+
+from druks.apps.schemas import Operation
+from druks.durable.enums import RunState
+from druks.schemas import Schema
+from druks.ui import Page
 
 
 class ManifestInput(pydantic.BaseModel):
@@ -28,3 +35,137 @@ class ListQuery(pydantic.BaseModel):
         description="Only the rows older than this id. Give the next_cursor of the last "
         "answer to read the next part.",
     )
+
+
+class WorkflowRun(Schema):
+    model_config = pydantic.ConfigDict(from_attributes=True)
+
+    id: str
+    state: RunState
+    created_at: datetime
+    updated_at: datetime
+    failure: str | None
+    # The words of the question that the run waits on.
+    request_label: str | None = pydantic.Field(
+        default=None, validation_alias=pydantic.AliasPath("input_request", "label")
+    )
+    username: str = pydantic.Field(validation_alias=pydantic.AliasPath("account", "username"))
+    # The chat whose agent started the run.
+    conversation_id: str | None
+
+
+class WorkflowRow(Schema):
+    """A workflow of the Workflows page. ``manifest`` is its Workflow file as the check read
+    it, with the keys of the file. ``state`` is the state of ``folder.list_files``.
+    ``question`` is the run that waits for the answer of the caller."""
+
+    file: str | None
+    state: str
+    manifest: dict
+    schedule: str | None
+    is_paused: bool
+    agent: str | None
+    reconnect: dict[str, str] | None
+    your_last_run: WorkflowRun | None
+    runs: list[WorkflowRun]
+    question: str | None
+
+
+class WorkflowList(Schema):
+    workflows: list[WorkflowRow]
+    # Each invalid file that names no workflow that Druks runs.
+    invalid: list[str]
+
+
+class WorkflowDetail(WorkflowRow):
+    """The page of one workflow. ``start`` holds the form that starts it, and is empty when
+    it does not run on demand. ``inputs`` holds the value of the first input of each run
+    that has one, and ``costs`` the cost of each run. ``step_files`` names the Step files
+    that its steps use. The ``week_`` fields count the runs of the last 7 days."""
+
+    start: Page | None
+    operations: list[Operation]
+    sign_ins: dict[str, str]
+    last_inputs: dict[str, pydantic.JsonValue] | None
+    results: dict[str, str]
+    current_steps: dict[str, str]
+    step_files: list[str]
+    changed_at: datetime | None
+    next_runs: list[datetime]
+    inputs: dict[str, pydantic.JsonValue]
+    costs: dict[str, float]
+    week_runs: int
+    week_cost: float
+    week_people: int
+
+
+class WorkflowProblem(Schema):
+    line: int | None
+    message: str
+
+
+class WorkflowCheck(Schema):
+    """``can_pick_event`` says whether Druks can change the event of the text: the text is
+    YAML, and its kind is Workflow. ``step_files`` names the Step files that the steps of
+    ``manifest`` use."""
+
+    can_pick_event: bool
+    problems: list[WorkflowProblem]
+    manifest: dict | None
+    step_files: list[str]
+
+
+class WorkflowFile(Schema):
+    """A file of the manifests folder. ``kind`` and ``name`` are ``None`` when the text does
+    not give them."""
+
+    text: str
+    kind: str | None
+    name: str | None
+    changed_at: datetime
+
+
+class WorkflowEventChoice(Schema):
+    """An event that can start a workflow. ``service`` is the title of the service that it
+    happens in. ``schedule`` is the cron of its watcher, or ``None`` when a webhook
+    publishes it."""
+
+    service: str
+    label: str | None
+    fields: list[str]
+    schedule: str | None
+
+
+class MappedWorkflow(Schema):
+    """A workflow inside a part of the map. ``steps`` gives the key of the part that each
+    ``uses`` step runs, by the name of the step."""
+
+    name: str
+    record: str | None
+    runs: dict
+    steps: dict[str, str]
+    uses: list[str]
+    live: int
+
+
+class WorkflowMapPart(Schema):
+    """A part of the map of the Workflows page. ``uses`` holds the keys of the parts that it
+    uses. ``is_idle`` is a watcher whose event nothing takes."""
+
+    name: str
+    title: str
+    kind: str
+    description: str | None
+    file: str | None = None
+    problems: int = 0
+    uses: list[str] = []
+    live: int = 0
+    workflows: list[MappedWorkflow] = []
+    records: dict[str, list[str]] = {}
+    inputs: list[str] = []
+    outputs: list[str] = []
+    event: str | None = None
+    is_idle: bool = False
+    agent_id: str | None = None
+    has_sign_in: bool = False
+    is_connected: bool = False

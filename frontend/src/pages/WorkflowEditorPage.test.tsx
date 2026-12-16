@@ -9,6 +9,9 @@ import { ApiError, api } from '../api/client'
 import { WorkflowEditPage, WorkflowEditorPage } from './WorkflowEditorPage'
 
 function renderEditor(editor: ReactElement, path = '/workflows/new') {
+  vi.spyOn(api, 'listWorkflowEvents').mockResolvedValue({
+    'mail.arrived': { label: 'Mail arrives in Mail', service: 'Mail', fields: ['address'], schedule: '*/5 * * * *' },
+  })
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const location = memoryLocation({ path, record: true })
   render(
@@ -24,7 +27,8 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-const VALID = { problems: [], manifest: { name: 'osv-scan-deps', steps: [] } }
+const SAVED = { kind: 'Workflow' as const, name: 'osv-scan-deps', changedAt: '2026-12-10T00:00:00Z' }
+const VALID = { canPickEvent: true, problems: [], manifest: { kind: 'Workflow' as const, name: 'osv-scan-deps', steps: [] }, stepFiles: [] }
 
 async function clickSave() {
   const save = screen.getByRole<HTMLButtonElement>('button', { name: 'Save' })
@@ -64,20 +68,57 @@ describe('WorkflowEditorPage', () => {
 
   it('shows each problem of the check at its line, and saves no file with one', async () => {
     vi.spyOn(api, 'checkWorkflowFile').mockResolvedValue({
+      canPickEvent: false,
       problems: [{ line: 7, message: "stops: The format has no key 'stops' here." }],
       manifest: null,
+      stepFiles: [],
     })
 
     renderEditor(<WorkflowEditorPage />)
 
-    const problems = within(await screen.findByRole('alert')).getAllByRole('listitem')
-    expect(problems[0]!.textContent).toBe("Line 7: stops: The format has no key 'stops' here.")
+    const problem = await screen.findByRole('alert')
+    expect(problem.parentElement!.firstElementChild!.textContent).toBe('7')
+    expect(problem.previousElementSibling!.textContent).toBe('steps:')
+    expect(problem.textContent).toBe("stops: The format has no key 'stops' here.")
+    expect(screen.getAllByRole('textbox')).toHaveLength(1)
+    expect(screen.queryByRole('button', { name: 'Change' })).toBeNull()
     expect(screen.getByText('1 problem, at line 7. Fix it to save the file.')).toBeTruthy()
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Save' }).disabled).toBe(true)
   })
 
+  it('tells a shared step from another workflow', async () => {
+    const steps = [{ name: 'send', uses: 'send-one-email' }, { name: 'scan', uses: 'osv-scan-deps' }]
+    vi.spyOn(api, 'checkWorkflowFile').mockResolvedValue({
+      ...VALID, manifest: { ...VALID.manifest, steps }, stepFiles: ['send-one-email'],
+    })
+    renderEditor(<WorkflowEditorPage />)
+
+    const send = (await screen.findByText('Runs Send one email.')).closest('li')!
+    expect(within(send).getByText('Shared step')).toBeTruthy()
+    const scan = screen.getByText('Runs Osv scan deps.').closest('li')!
+    expect(within(scan).getByText('Workflow')).toBeTruthy()
+  })
+
+  it('selects an event and puts the text from the server in the editor', async () => {
+    vi.spyOn(api, 'checkWorkflowFile').mockResolvedValue(VALID)
+    const text = 'runs: {onEvent: {mail.arrived: {}}}'
+    const change = vi.spyOn(api, 'changeWorkflowEvent').mockResolvedValue({ text })
+    renderEditor(<WorkflowEditorPage />)
+    const editor = screen.getByLabelText<HTMLTextAreaElement>('Workflow')
+    const before = editor.value
+    const button = await screen.findByRole<HTMLButtonElement>('button', { name: 'Change' })
+    await waitFor(() => expect(button.disabled).toBe(false))
+    fireEvent.click(button)
+    const dialog = within(screen.getByRole('dialog', { name: 'What starts this workflow?' }))
+    expect(dialog.getByRole('radio', { name: 'Mail arrives' })).toBeTruthy()
+    expect(dialog.getByText('Druks checks every 5 minutes.')).toBeTruthy()
+    fireEvent.click(dialog.getByRole('button', { name: 'Use this' }))
+    await waitFor(() => expect(editor.value).toBe(text))
+    expect(change).toHaveBeenCalledWith(before, 'mail.arrived')
+  })
+
   it('opens the text of a workflow, says what a save does, and saves it under its file', async () => {
-    vi.spyOn(api, 'readWorkflowFile').mockResolvedValue({ text: 'name: osv-scan-deps' })
+    vi.spyOn(api, 'readWorkflowFile').mockResolvedValue({ ...SAVED, text: 'name: osv-scan-deps' })
     vi.spyOn(api, 'checkWorkflowFile').mockResolvedValue(VALID)
     const update = vi.spyOn(api, 'updateWorkflowFile').mockResolvedValue({ file: 'scan.yaml' })
 
@@ -96,7 +137,7 @@ describe('WorkflowEditorPage', () => {
     vi.spyOn(api, 'checkWorkflowFile').mockResolvedValue(VALID)
     const read = vi
       .spyOn(api, 'readWorkflowFile')
-      .mockResolvedValueOnce({ text: 'name: osv-scan-deps' })
+      .mockResolvedValueOnce({ ...SAVED, text: 'name: osv-scan-deps' })
       .mockRejectedValue(new ApiError('Failed to fetch', 0, null))
 
     const { queryClient } = renderEditor(<WorkflowEditorPage file="scan.yaml" />)
@@ -112,7 +153,7 @@ describe('WorkflowEditorPage', () => {
 
   it('edits the workflow whose file the address names, with each character of its name', async () => {
     vi.spyOn(api, 'checkWorkflowFile').mockResolvedValue(VALID)
-    const read = vi.spyOn(api, 'readWorkflowFile').mockResolvedValue({ text: 'name: daily-read-mail' })
+    const read = vi.spyOn(api, 'readWorkflowFile').mockResolvedValue({ ...SAVED, text: 'name: daily-read-mail' })
 
     renderEditor(<WorkflowEditPage />, '/workflows/edit?file=daily%23read.yaml')
 

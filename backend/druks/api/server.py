@@ -49,7 +49,7 @@ from druks.files.routes import router as files_router
 from druks.harnesses.exceptions import AgentConfigError, CatalogError
 from druks.harnesses.routes import router as providers_router
 from druks.manifests.exceptions import ManifestError
-from druks.manifests.routes import router as workflow_files_router
+from druks.manifests.routes import router as workflows_router
 from druks.manifests.tables import check_file_tables
 from druks.mcp.catalog import load_mcp_catalog
 from druks.mcp.gateway import exceptions as gate_errors
@@ -381,7 +381,7 @@ app.include_router(notifications_external_router)
 app.include_router(webhooks_router)
 app.include_router(auth_router)
 app.include_router(teams_router)
-app.include_router(workflow_files_router)
+app.include_router(workflows_router)
 app.include_router(agents_router)
 app.include_router(agents_media_router)
 app.include_router(providers_router)

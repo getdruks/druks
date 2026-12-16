@@ -200,14 +200,17 @@ async def list_current_schedules(
     session: SessionDep, response: Response, account: Account = Depends(current_account)
 ) -> DashboardSchedules:
     """The configured cadence and the recorded invocations of each schedule, not the
-    health of the scheduler. The workflow of a Workflow or a Watcher file has no
-    app."""
+    health of the scheduler. The poll of a watcher is not in the list."""
     response.headers["Cache-Control"] = "no-store"
     timezone = get_settings().timezone
     usable = [
         workflow for app in await account.list_usable_apps() for workflow in app.workflows.all()
     ]
-    declared = [workflow for workflow in [*usable, *workflow_registry.all()] if workflow.every]
+    declared = [
+        workflow
+        for workflow in [*usable, *workflow_registry.all()]
+        if workflow.every and "watcher" not in vars(workflow)
+    ]
     schedules = await Schedule.list_for_account(session, account.id)
     states = await Schedule.list_enabled(schedules)
     history = await session.execute(

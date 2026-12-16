@@ -1,0 +1,209 @@
+"""The parts of an installation and the parts that each one uses, for the map of the
+Workflows page. ``<kind>:<name>`` is the key of a part, such as ``Step:send-email``."""
+
+import asyncio
+from collections.abc import Sequence
+
+from blinker import signal
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from druks import registry
+from druks.accounts.models import Account
+from druks.agents.models import Agent
+from druks.durable import Run
+from druks.durable.enums import ACTIVE_STATES
+
+from . import folder, spec, watchers
+from .events import get_event_service, list_webhook_events
+from .schemas import WorkflowMapPart
+
+
+def list_value_links(entries: Sequence[spec.Entry]) -> set[str]:
+    """The service that types each value, also inside its ``fields``."""
+    links = {f"Service:{entry.type}" for entry in entries if entry.type}
+    for entry in entries:
+        links |= list_value_links(entry.fields)
+    return links
+
+
+def list_access_links(names: list[str]) -> set[str]:
+    """The service of each name of ``access`` or ``secrets``: Gmail for ``gmail.read``."""
+    return {f"Service:{name.partition('.')[0]}" for name in names}
+
+
+def list_workflow_links(
+    workflow: spec.Workflow | spec.AppWorkflow, files: dict[str, str], events: dict[str, str]
+) -> set[str]:
+    """What ``workflow`` uses. ``files`` gives the part of each Step and Workflow file by its
+    name, and ``events`` gives the part that each event comes from."""
+    links = list_value_links(workflow.inputs)
+    if workflow.agent:
+        links.add(f"Agent:{workflow.agent}")
+    links |= {f"Workflow:{name}" for name in workflow.runs.on_workflow_finished}
+    links |= {events[name] for name in workflow.runs.on_event if name in events}
+    for step in workflow.steps:
+        links |= list_access_links([*step.access, *step.secrets])
+        if step.uses in files:
+            links.add(files[step.uses])
+    return links
+
+
+def list_file_parts(
+    manifests: dict[str, spec.Manifest], events: dict[str, str], live: dict[str, int]
+) -> dict[str, dict]:
+    """The part of each file of ``manifests``. ``live`` gives the number of live runs of each
+    kind of run."""
+    files = {
+        manifest.name: f"{manifest.kind}:{manifest.name}"
+        for manifest in manifests.values()
+        if manifest.kind in ("Step", "Workflow")
+    }
+    parts = {}
+    for file_name, manifest in manifests.items():
+        part = {
+            "kind": manifest.kind,
+            "name": manifest.name,
+            "title": spec.make_label(manifest.name),
+            "description": manifest.description,
+            "file": file_name,
+            "uses": set(),
+        }
+        parts[f"{manifest.kind}:{manifest.name}"] = part
+        workflows = {}
+        match manifest.kind:
+            case "Step":
+                part["uses"] |= list_value_links(manifest.inputs)
+                part["uses"] |= list_access_links([*manifest.access, *manifest.secrets])
+                part["inputs"] = [entry.name for entry in manifest.inputs]
+                part["outputs"] = [entry.name for entry in manifest.outputs]
+            case "Watcher":
+                part["uses"] |= list_access_links([manifest.watches, *manifest.access])
+                part["event"] = manifest.emits.name
+                part["live"] = live.get(manifest.name, 0)
+            case "Workflow":
+                workflows = {manifest.name: manifest}
+            case "App":
+                workflows = {f"{manifest.name}.{one.name}": one for one in manifest.workflows}
+                part["title"] = manifest.name.replace("_", " ").title()
+                part["records"] = {
+                    record.name: [field.name for field in record.fields]
+                    for record in manifest.records
+                }
+                for record in manifest.records:
+                    part["uses"] |= list_value_links(record.fields)
+                    if record.saves:
+                        part["uses"] |= {
+                            events[name] for name in record.saves.on_event if name in events
+                        }
+        if workflows:
+            part["workflows"] = [
+                {
+                    "name": workflow.name,
+                    "record": workflow.record,
+                    "runs": workflow.runs.model_dump(by_alias=True, exclude_defaults=True),
+                    "steps": {
+                        step.name: files[step.uses] for step in workflow.steps if step.uses in files
+                    },
+                    "uses": list_workflow_links(workflow, files, events),
+                    "live": live.get(kind, 0),
+                }
+                for kind, workflow in workflows.items()
+            ]
+            part["uses"] |= set().union(*(one["uses"] for one in part["workflows"]))
+            part["live"] = sum(one["live"] for one in part["workflows"])
+    return parts
+
+
+async def get_workflow_map(session: AsyncSession, account: Account) -> dict[str, WorkflowMapPart]:
+    """Each part by its key. ``uses`` holds the keys of the parts that it uses. ``live``
+    counts the live runs that ``account`` may see."""
+    manifests, problems = await asyncio.to_thread(folder.read_folder)
+    counts = await session.execute(
+        select(Run.kind, func.count())
+        .where(Run.state.in_(ACTIVE_STATES), Run.is_visible_to(account.id))
+        .group_by(Run.kind)
+    )
+    live = dict(counts.all())
+    events = {
+        name: f"Service:{service.slug}"
+        for name, event in list_webhook_events().items()
+        if (service := get_event_service(event))
+    }
+    for manifest in manifests.values():
+        if manifest.kind == "Watcher":
+            events[manifest.emits.name] = f"Watcher:{manifest.name}"
+    parts = list_file_parts(manifests, events, live)
+    for file_name in problems.keys() - manifests.keys():
+        kind, name = folder.get_identity(folder.get_file(file_name).read_text())
+        # A file that gives no kind can be a Workflow file, as ``folder.list_files`` reads it.
+        kind = kind if kind in ("App", "Step", "Watcher", "Service") else "Workflow"
+        name = name or file_name.removesuffix(".yaml")
+        parts[f"{kind}:{name}"] = {
+            "kind": kind,
+            "name": name,
+            "title": spec.make_label(name),
+            "description": None,
+            "file": file_name,
+            "uses": set(),
+        }
+
+    services = {service.slug: service for service in registry.service_registry.declared()}
+    for app in registry.app_registry.all():
+        if not (app.builtin or app.has_app_file):
+            parts[f"App:{app.name}"] = {
+                "kind": "App",
+                "name": app.name,
+                "title": app.title,
+                "description": app.description or None,
+                "live": sum(live.get(workflow.kind, 0) for workflow in app.workflows.all()),
+                "uses": {
+                    f"Service:{slug}"
+                    for slug, service in services.items()
+                    if any(one.owner is app for one in service.declarations())
+                },
+            }
+        if f"App:{app.name}" in parts:
+            parts[f"App:{app.name}"]["uses"] |= {
+                source
+                for name, source in events.items()
+                for receiver in signal(name).receivers_for(name)
+                if f"{receiver.__module__}.".startswith(f"{app.package}.")
+            }
+
+    used = set().union(*(part["uses"] for part in parts.values()))
+    for agent in await Agent.list_for_account(session, account):
+        if f"Agent:{agent.slug}" in used:
+            parts[f"Agent:{agent.slug}"] = {
+                "kind": "Agent",
+                "name": agent.slug,
+                "title": agent.name,
+                "description": agent.description or None,
+                "agent_id": agent.id,
+                "uses": set(),
+            }
+    for slug, service in services.items():
+        key = f"Service:{slug}"
+        if key in used:
+            parts[key] = {
+                "kind": "Service",
+                "name": slug,
+                "title": service.title,
+                "description": service.description or None,
+                "file": parts[key]["file"] if key in parts else None,
+                "has_sign_in": service.Authentication.has_sign_in(),
+                "is_connected": await service.is_connected(),
+                "uses": set(),
+            }
+    listed = {}
+    for key, part in parts.items():
+        part["problems"] = problems.get(part.get("file"), 0)
+        if part["kind"] != "Service" or key in used or part["problems"]:
+            listed[key] = part
+    for key, part in listed.items():
+        part["uses"] = sorted(part["uses"] & listed.keys())
+        for workflow in part.get("workflows", []):
+            workflow["uses"] = sorted(workflow["uses"] & listed.keys())
+        if event := part.get("event"):
+            part["is_idle"] = not (key in used or watchers.is_taken(event))
+    return {key: WorkflowMapPart.model_validate(part) for key, part in listed.items()}

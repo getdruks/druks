@@ -23,6 +23,9 @@ import type {
   App,
   WorkflowCheck,
   WorkflowDetail,
+  WorkflowEvents,
+  WorkflowFile,
+  WorkflowMap,
   WorkflowList,
   FeedResponse,
   FeedDestinations,
@@ -300,16 +303,15 @@ export const api = {
   listApps: () => getJSON<App[]>('/api/apps'),
   listWorkflows: () => getJSON<WorkflowList>('/api/workflows'),
   readWorkflow: (name: string) => getJSON<WorkflowDetail>(`/api/workflows/${encodeURIComponent(name)}`),
-  // The label of each event that can start a workflow, by the name of the event.
-  listWorkflowEvents: () => getJSON<Record<string, string>>('/api/workflow-events'),
-  // The problems of the text of a workflow, each at its line, for an admin.
-  checkWorkflowFile: (text: string, file: string) =>
+  readWorkflowMap: () => getJSON<WorkflowMap>('/api/workflows/map'),
+  listWorkflowEvents: () => getJSON<WorkflowEvents>('/api/workflows/events'),
+  changeWorkflowEvent: (text: string, event: string) =>
+    postJSON<{ text: string }>('/api/workflows/files/event', { text, event }),
+  checkWorkflowFile: (text: string, file: string | null) =>
     postJSON<WorkflowCheck>('/api/workflows/files/check', { text, file }),
   deleteWorkflowFile: (file: string) => deleteRequest(`/api/workflows/files/${encodeURIComponent(file)}`),
-  // The text of a workflow, and its save, for an admin. The server names the file of a
-  // new workflow.
-  readWorkflowFile: (file: string) =>
-    getJSON<{ text: string }>(`/api/workflows/files/${encodeURIComponent(file)}`),
+  readWorkflowFile: (file: string, duplicate = false) =>
+    getJSON<WorkflowFile>(`/api/workflows/files/${encodeURIComponent(file)}${duplicate ? '?duplicate=true' : ''}`),
   createWorkflowFile: (text: string) => postJSON<{ file: string }>('/api/workflows/files', { text }),
   updateWorkflowFile: (file: string, text: string) =>
     postJSON<{ file: string }>(`/api/workflows/files/${encodeURIComponent(file)}`, { text }, 'PUT'),

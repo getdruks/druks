@@ -45,7 +45,7 @@ function mount(apps: string[] = ['notes'], timezone = 'UTC') {
   render(
     <QueryClientProvider client={client}>
       <UserPreferencesProvider accountId="operator">
-        <Router><DashboardPage apps={apps} /></Router>
+        <Router><DashboardPage apps={apps} isAdmin /></Router>
       </UserPreferencesProvider>
     </QueryClientProvider>,
   )

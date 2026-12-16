@@ -35,7 +35,6 @@ vi.mock('./pages/ChatPage', () => ({
 }))
 vi.mock('./pages/DashboardPage', () => ({ DashboardPage: () => <h1>Dashboard page</h1> }))
 vi.mock('./pages/EventsPage', () => ({ EventsPage: () => <h1>Activity feed</h1> }))
-vi.mock('./pages/UsagePage', () => ({ UsagePage: () => <h1>Usage report</h1> }))
 vi.mock('./pages/SchedulesPage', () => ({ SchedulesPage: () => <h1>Schedule list</h1> }))
 vi.mock('./pages/WorkflowsPage', () => ({ WorkflowsPage: () => <h1>Workflow list</h1> }))
 vi.mock('./pages/WorkflowPage', () => ({ WorkflowPage: ({ name }: { name: string }) => <h1>Workflow {name}</h1> }))
@@ -147,19 +146,19 @@ beforeEach(() => {
 })
 
 describe('command center navigation', () => {
-  it('puts Schedules below Usage in the shared navigation and phone drawer', async () => {
+  it('groups the work pages in the shared navigation and phone drawer', async () => {
     renderApp('/schedules?app=notes')
     await screen.findByRole('heading', { name: 'Schedule list' })
     const navigation = screen.getByRole('navigation', { name: 'Work' })
     expect(within(navigation).getAllByRole('link').map((link) => link.textContent)).toEqual([
-      'Dashboard', 'Chat', 'Activity', 'Usage', 'Schedules', 'Workflows', 'Agents',
+      'Dashboard', 'Chat', 'Activity', 'Schedules', 'Agents', 'Workflows',
     ])
     expect(within(navigation).getByRole('link', { name: 'Schedules' }).getAttribute('aria-current')).toBe('page')
     fireEvent.click(screen.getByRole('button', { name: 'Open navigation' }))
     const drawer = screen.getByRole('dialog', { name: 'Druks navigation' })
     const phoneNavigation = within(drawer).getByRole('navigation', { name: 'Work' })
     expect(within(phoneNavigation).getAllByRole('link').map((link) => link.textContent)).toEqual([
-      'Dashboard', 'Chat', 'Activity', 'Usage', 'Schedules', 'Workflows', 'Agents',
+      'Dashboard', 'Chat', 'Activity', 'Schedules', 'Agents', 'Workflows',
     ])
     fireEvent.click(within(drawer).getByRole('link', { name: 'Schedules' }))
     await waitFor(() => expect(drawer.hasAttribute('open')).toBe(false))

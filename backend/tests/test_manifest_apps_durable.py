@@ -5456,13 +5456,12 @@ async def test_a_watcher_whose_event_nothing_takes_is_not_declared_and_logs_one_
     ]
 
 
-async def test_the_schedules_page_lists_a_watcher_with_no_app(runtime):
+async def test_the_schedules_page_lists_no_watcher(runtime):
     async with session_scope(runtime.engine) as session:
         account = await session.scalar(select(Account).where(Account.is_default))
         answered = await list_current_schedules(session, HTTPResponse(), account)
 
-    [listed] = [row for row in answered.rows if row.kind == WATCH]
-    assert (listed.app, listed.cron) == (None, "0 0 1 1 *")
+    assert WATCH not in {row.kind for row in answered.rows}
 
 
 async def check_step(name, sample=None, username="op@example.com", file="run-peers.yaml"):

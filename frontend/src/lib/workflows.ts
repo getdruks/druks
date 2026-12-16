@@ -1,8 +1,12 @@
 import { CircleCheck, CircleDot, CircleHelp, CircleSlash, CircleX, Clock, Play, Zap } from 'lucide-react'
 
-import type { RunState, WorkflowRow, WorkflowRun } from '../api/types'
+import { appHome } from '../apps/registry'
+import { api } from '../api/client'
+import { cronWords } from './cron'
+import type { MappedWorkflow, RunState, WorkflowEvents, WorkflowMap, WorkflowMapPart, WorkflowRow, WorkflowRun } from '../api/types'
 
 const capitalize = (words: string) => words.charAt(0).toUpperCase() + words.slice(1)
+export const uncapitalize = (words: string) => words.charAt(0).toLowerCase() + words.slice(1)
 
 export function workflowLabel(name: string): string {
   return capitalize(name.replaceAll(/[-_]/g, ' '))
@@ -10,13 +14,58 @@ export function workflowLabel(name: string): string {
 
 /** The start by one of ``events``, such as "When a pull request opens in GitHub". An event
  * with no label shows its name. */
-export function eventWords(events: string[], labels: Record<string, string> = {}): string {
+export function eventWords(events: string[], labels: WorkflowEvents = {}): string {
   const words = events.map((event) => {
-    const label = labels[event]
-    return label ? `when ${label.charAt(0).toLowerCase()}${label.slice(1)}` : `on ${event}`
+    const label = labels[event]?.label
+    return label ? `when ${uncapitalize(label)}` : `on ${event}`
   })
   return capitalize(words.join(' or '))
 }
+
+export const workflowMapQuery = { queryKey: ['page', '', 'workflow-map'], queryFn: () => api.readWorkflowMap() }
+export const workflowEventsQuery = { queryKey: ['workflowEvents'], queryFn: () => api.listWorkflowEvents() }
+
+export const editPath = (file: string) => `/workflows/edit?file=${encodeURIComponent(file)}`
+
+export function partPath(part: WorkflowMapPart) {
+  switch (part.kind) {
+    case 'Agent': return `/agents/${part.agentId}`
+    case 'Workflow': return part.problems ? editPath(part.file!) : `/workflows/${part.name}`
+    case 'App': return part.problems ? editPath(part.file!) : part.file ? `/apps/${part.name}/settings/details` : appHome(part.name)
+    case 'Step': return `/workflows/steps/${encodeURIComponent(part.name)}`
+    case 'Service': return '/settings/connections?tab=services'
+    case 'Watcher': return editPath(part.file!)
+  }
+}
+
+export function changeReaches(parts: WorkflowMap, key: string) {
+  const reached = new Set([key])
+  for (const source of reached) {
+    for (const [id, part] of Object.entries(parts)) {
+      if (part.uses.includes(source)) reached.add(id)
+    }
+  }
+  reached.delete(key)
+  return [...reached].map((id) => parts[id]!)
+}
+
+export function whenItRuns({ runs, record }: MappedWorkflow, events?: WorkflowEvents) {
+  const starts = []
+  if (runs.onDemand) starts.push('On demand')
+  if (runs.onRecordAdd && record) starts.push(`When a ${workflowLabel(record)} is added`)
+  if (runs.onRecordChange?.length) starts.push(`When ${runs.onRecordChange.map(workflowLabel).join(', ')} changes`)
+  if (runs.onSchedule) starts.push(cronWords(runs.onSchedule))
+  if (runs.onEvent) starts.push(eventWords(Object.keys(runs.onEvent), events))
+  if (runs.onWorkflowFinished) starts.push(`After ${runs.onWorkflowFinished.map(workflowLabel).join(', ')}`)
+  return starts.join(' · ') || 'Does not run'
+}
+
+export function liveWords(live: number) {
+  return live === 1 ? '1 run goes on now' : `${live} runs go on now`
+}
+
+export const connectPath = (slug: string, name: string) =>
+  `/api/oauth/${slug}/connect?next=${encodeURIComponent(`/workflows/${name}`)}`
 
 export const isFailed = (run: WorkflowRun) => run.state === 'failed' || run.state === 'orphaned'
 

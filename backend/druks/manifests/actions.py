@@ -58,6 +58,15 @@ def get_routes(app: type[App], manifest: spec.App) -> APIRouter:
     return router
 
 
+def get_workflow_routes() -> APIRouter:
+    """The start of each Workflow file that runs ``onDemand``. A Workflow file belongs to
+    no app, so each account that is signed in starts it."""
+    router = APIRouter(prefix="/api")
+    for started, manifest in list_workflow_files():
+        declare_start(router, started, manifest, {})
+    return router
+
+
 def list_workflow_files() -> list[tuple[type[Workflow], spec.Workflow]]:
     """Each Workflow file that runs ``onDemand``, with its class, by name. Its start and
     the Workflows page list the same files."""

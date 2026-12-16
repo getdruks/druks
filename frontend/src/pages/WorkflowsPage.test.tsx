@@ -1,9 +1,12 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { Router } from 'wouter'
+import { memoryLocation } from 'wouter/memory-location'
+
 import { api } from '../api/client'
-import type { WorkflowList, WorkflowRow, WorkflowRun } from '../api/types'
+import type { WorkflowList, WorkflowMapPart, WorkflowRow, WorkflowRun } from '../api/types'
 import { WorkflowsPage } from './WorkflowsPage'
 
 afterEach(() => {
@@ -29,7 +32,9 @@ function row(name: string, changes: Partial<WorkflowRow> = {}): WorkflowRow {
     manifest: { name, runs: { onDemand: true }, steps: [] },
     schedule: null,
     isPaused: false,
-    agent: '',
+    agent: null,
+    reconnect: null,
+    yourLastRun: null,
     runs: [],
     question: null,
     ...changes,
@@ -37,6 +42,7 @@ function row(name: string, changes: Partial<WorkflowRow> = {}): WorkflowRow {
 }
 
 function renderPage(listed: WorkflowList, isAdmin = true) {
+  vi.spyOn(api, 'readWorkflowMap').mockResolvedValue({})
   vi.spyOn(api, 'listWorkflows').mockResolvedValue(listed)
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
@@ -76,12 +82,42 @@ describe('WorkflowsPage', () => {
   })
 
   it('says what starts a workflow in words, and names an event with no label', async () => {
-    vi.spyOn(api, 'listWorkflowEvents').mockResolvedValue({ 'github.pr_opened': 'A pull request opens in GitHub', 'report.approved': '' })
+    vi.spyOn(api, 'listWorkflowEvents').mockResolvedValue({
+      'github.pr_opened': { label: 'A pull request opens in GitHub', service: 'GitHub', fields: ['repo'], schedule: null },
+      'report.approved': { label: null, service: 'Report', fields: [], schedule: null },
+    })
     const onEvent = { 'github.pr_opened': {}, 'report.approved': {} }
     renderPage({ workflows: [row('explain-change', { manifest: { name: 'explain-change', runs: { onEvent }, steps: [] } })], invalid: [] })
 
     // The table, and the list of a narrow screen.
     expect(await screen.findAllByText('When a pull request opens in GitHub or on report.approved')).toHaveLength(2)
+  })
+
+  it('shows each user of a picked step, also through another workflow, until Escape', async () => {
+    const part: WorkflowMapPart = {
+      kind: 'Step', name: 'send', title: 'Send', file: 'send.yaml', description: 'Sends mail.',
+      uses: [], workflows: [], records: {}, problems: 0, agentId: null, inputs: [], outputs: [],
+      event: null, live: 0, isIdle: false, hasSignIn: false, isConnected: false,
+    }
+    const workflow = { name: 'notify', runs: {}, record: null, uses: ['Step:send'], steps: {}, live: 1 }
+    vi.spyOn(api, 'listWorkflowEvents').mockResolvedValue({})
+    vi.spyOn(api, 'listWorkflows').mockResolvedValue({ workflows: [], invalid: [] })
+    vi.spyOn(api, 'readWorkflowMap').mockResolvedValue({
+      'Step:send': part,
+      'Workflow:notify': { ...part, kind: 'Workflow', name: 'notify', title: 'Notify', uses: workflow.uses, workflows: [workflow], live: 1 },
+      'App:reports': { ...part, kind: 'App', name: 'reports', title: 'Reports', uses: ['Workflow:notify'] },
+    })
+    const location = memoryLocation({ path: '/workflows?tab=map' })
+    render(<QueryClientProvider client={new QueryClient()}>
+      <Router hook={location.hook}><WorkflowsPage isAdmin /></Router>
+    </QueryClientProvider>)
+    fireEvent.click(await screen.findByRole('button', { name: /Send/ }))
+    const card = within(screen.getByRole('region', { name: 'Send' }))
+    expect(card.getByText(/A change reaches 2: Notify and Reports/)).toBeTruthy()
+    expect(card.getByText('1 run goes on now.')).toBeTruthy()
+    expect(card.getByRole('link', { name: 'Open' }).getAttribute('href')).toBe('/workflows/steps/send')
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByRole('region', { name: 'Send' })).toBeNull()
   })
 
   it('offers the examples when the folder has no workflow', async () => {

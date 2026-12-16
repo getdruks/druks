@@ -487,26 +487,51 @@ The page of a workflow, at `/workflows/<name>`, has the form that starts it,
 as [the home page of an App file](#the-home-page-of-an-app-file) shows a
 workflow with no record. It also shows when the workflow runs, its next three
 runs on a schedule, its steps, and its recent runs with their cost. A member
-reads the steps of each workflow that the member can start.
+reads the steps of each workflow that the member can start. The Dashboard
+lists these workflows and the last run that the member started. **Use my last
+inputs** fills the form from that run. An option that is no longer available
+stays empty. If you have no sign-in, the field has a link to connect one.
+
+A running run shows the step that an agent or another workflow works on. A
+finished run shows the first line of its first text output. If your last run failed and
+Druks knows that the sign-in it used is revoked, you can sign in again
+from the failure panel or from **Needs attention**.
 
 An admin installs a Workflow file on the page Workflows. The page shows an
 admin every workflow of the folder `<DRUKS_DATA_DIR>/manifests/`, with when it
 runs and its agent. It also shows a workflow that runs on a schedule, on an
 event, or only through a `uses` step. The page of that workflow has no form.
 
-**New workflow** opens the YAML text of an example, and **Edit** on the page
-of a workflow opens its text. The editor checks the text while the admin
-writes it, together with the installed files, as `druks check manifest
---no-lint` does. It shows each problem under the editor, at the line of its
-key. **Save** stays off until the check finds no problem. The save checks the
-text again. When that check refuses the text, the page shows each refusal, and
-the folder does not change.
+An admin can switch between **List** and **Map**. The map shows how apps,
+workflows, agents, shared steps, watchers and services connect. Select a part
+to see who uses it, also through other parts. **Open** goes to the part.
+**Close** or Escape clears the selection. **Needs attention** also lists
+watchers whose events nothing takes.
 
-The page saves only a Workflow file. Druks gives a new file the name
-`<name>.yaml`, from the `name` of the workflow, and makes the folder when it
-is not there. An edit keeps the `name`, because each run has it as its kind. A
-workflow with another name is a new workflow. Druks replaces the file in one
-step, so the folder never holds a part of a file.
+A shared step at `/workflows/steps/<name>` shows its inputs, outputs, services,
+file and the workflows that use it. After you edit a Step file, the next start
+of Druks cancels the live runs of each workflow whose fingerprint changed.
+For an App file, **Details** in the app settings shows its workflows, records
+and file. Change the file on the server. Run `druks init-db` to apply the
+table changes before you restart Druks.
+
+**New workflow** opens the YAML text of an example, and **Edit** on the page
+of a workflow or a shared step opens its text. **Duplicate** starts a new
+workflow with a copy of the file and adds `-copy` to its name. In the preview,
+**Change** under **When it runs** lets you select an event. **Use this**
+replaces all starts in `runs` with that event. Fix a YAML error first.
+
+The editor checks the text together with the installed files as you write,
+as `druks check manifest --no-lint` does. Each problem appears below its line.
+A problem with no line appears below the file. **Save** stays off until the
+check finds no problem. The save checks the text again. When that check refuses
+the text, the page shows each refusal, and the folder does not change.
+
+The page saves only Workflow and Step files. App, Service and Watcher files
+open for reading only. Druks gives a new file the name `<name>.yaml` and makes
+the folder if necessary. An edit keeps the `kind` and the `name`, because each
+run has the name as its kind. A workflow with another name is a new workflow.
+Druks replaces the file in one step, so the folder never holds a part of a file.
 
 **Delete** on the page of a workflow deletes the file of that workflow. Druks
 refuses when another file of the folder names it, in a `uses` step or in
@@ -523,8 +548,8 @@ A file that someone copied to the folder by hand can have the wrong shape.
 **Needs attention** shows it as not valid, by the name of the file, and **Fix
 the file** opens its text.
 
-Only an admin reads the text of a workflow, saves it and deletes it, and no
-token can. A member sees only the workflows that run on demand.
+Only an admin signed in through the browser can read, check or save a file, or
+delete a Workflow file. A member sees only the workflows that run on demand.
 
 You can also copy a Workflow file to `<DRUKS_DATA_DIR>/manifests/` by hand,
 and restart Druks. The page shows that workflow too.
@@ -2216,8 +2241,8 @@ Know these things when you write `onEvent`:
 A Watcher file polls a service on a cron and publishes one event for each new
 item. Druks runs it only when something takes its event: the `saves` of a
 record, the `onEvent` of a workflow, or a Python subscriber. A watcher whose
-event nothing takes gives one log line when Druks starts, and it is not on the
-Schedules page.
+event nothing takes gives one log line when Druks starts. The map marks it
+**Starts nothing**.
 
 ```yaml
 apiVersion: druks/v1
@@ -2362,8 +2387,8 @@ while it lists one that takes the event. A new sign-in lists nothing. Nothing bu
 such an event starts the workflow, because only that event gives a sign-in.
 
 A watcher belongs to the installation, as a Workflow file does: its kind is
-the name of the file. The Schedules page lists it, one row for all its sign-ins.
-Each account can press Run now; an admin pauses it or changes its cron there.
+the name of the file. The Schedules page omits all watchers. To change the
+poll interval, change the cron in the Watcher file and restart Druks.
 
 Know these things when you write a Watcher file:
 

@@ -26,6 +26,7 @@ from druks.events.models import Event
 from druks.exceptions import ObjectNotFound
 from druks.manifests.check import check_manifests
 from druks.manifests.exceptions import ManifestError, TableChangeError, TableMismatchError
+from druks.manifests.routes import router as workflows_router
 from druks.manifests.steps import get_box_secrets
 from druks.manifests.tables import change_file_tables, check_file_tables, list_table_changes
 from druks.mcp.gateway import routes as gateway
@@ -1269,6 +1270,7 @@ workflows:
 def mount_app_files(account=None) -> FastAPI:
     """The web app with each loaded app, called by ``account``, or else by an admin."""
     api = FastAPI()
+    api.include_router(workflows_router)
     loader.load(api)
     api.dependency_overrides[current_account] = lambda: account or Account(role=Role.ADMIN)
     return api
