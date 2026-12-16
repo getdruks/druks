@@ -17,7 +17,8 @@ from druks.harnesses.exceptions import (
 )
 from druks.harnesses.opencode import OpenCodeHarness
 from druks.harnesses.registry import get_harness
-from druks.sandbox.datastructures import HarnessRunResult, McpServer
+from druks.sandbox.datastructures import HarnessRunResult, HomeCopy, McpServer
+from druks.settings import get_settings
 from pydantic import BaseModel
 
 # A manifest for a call with no skills.
@@ -88,7 +89,7 @@ async def test_build_invocation_uses_server_schema_and_env_auth(
         env_headers={"X-Trace-Key": "MCP_TRACE_KEY"},
     )
     invocation = await _harness().build_invocation(
-        _MANIFEST,
+        Manifest(model="", harness="", mcp_servers=(), skills=("a", "b")),
         prompt="A large prompt stays on stdin.",
         schema={"type": "object", "properties": {"answer": {"type": "string"}}},
         run_id="run-1",
@@ -115,7 +116,9 @@ async def test_build_invocation_uses_server_schema_and_env_auth(
     ):
         assert text in wrapper
     assert invocation.stdin == b"A large prompt stays on stdin."
-    assert invocation.credentials.home == ()
+    assert invocation.credentials.home == (
+        HomeCopy(".config/opencode/skills", get_settings().skills_dir, members=("a", "b")),
+    )
     env = invocation.env
     assert env is not None
     # The key is a placeholder in the VM environment; opencode reads it from there.

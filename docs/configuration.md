@@ -1910,13 +1910,14 @@ such as a [task run](chat.md#tasks), receives only the enabled skills that its
 agent picks. It receives none when the agent picks none.
 
 Druks uploads no other installed skill. The capability manifest records the
-delivered set for each agent call.
+delivered set for each agent call. OpenCode loads a skill only when the
+frontmatter of its `SKILL.md` has a `name`, and it lists the skill to the model
+only when it also has a `description`.
 
 Before each turn of a conversation with an agent, Druks copies those skills into
-the agent's sandbox. An agent on OpenCode gets none. Druks removes from the
-sandbox each skill that it copied earlier and that the agent no longer gets. A skill
-that an admin removed from Druks is one of them. A chat without an agent gets no
-skills.
+the agent's sandbox. Druks removes from the sandbox each skill that it copied
+earlier and that the agent no longer gets. A skill that an admin removed from
+Druks is one of them. A chat without an agent gets no skills.
 
 ## Credential custody and secrets at rest
 
