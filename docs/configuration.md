@@ -1409,12 +1409,14 @@ subscription that signs in with a setup token has no usage reading either, so
 Druks cannot know when its limit resets. A call that the provider refuses on
 such a subscription fails at once.
 
-With the `claude` and `opencode` harnesses, the call after the wait continues the
-session of the call that the provider refused, when that call left a session and
-the agent drives no browser. The agent keeps its conversation and the results of
-its tools, so it does not do that work again. The wait releases the agent's box,
-and the call runs on a new one: a file that the agent wrote and did not push is
-gone.
+With the `claude`, `codex`, and `opencode` harnesses, the call after the wait
+continues the session of the call that the provider refused, when that call left
+a session and the agent drives no browser. The agent keeps its conversation and
+the results of its tools, so it does not do that work again. The wait releases
+the agent's box, and the call runs on a new one: a file that the agent wrote and
+did not push is gone. With `codex`, the call continues the session only on the
+same account. On another account, or after a change between a subscription and
+an API key, the call starts a new session.
 
 The `claude` and `codex` CLIs run on their own vendor's subscription or key.
 `pi` runs on an Anthropic or OpenAI key only. `opencode` runs on an API key only,

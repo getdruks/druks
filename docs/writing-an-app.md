@@ -625,8 +625,8 @@ The later call records only its own cost.
 Druks prepares the workspace before every call. Keep work that must stay in a
 place that the preparation does not reset, such as a pushed branch. Write the
 prompt so that it holds for every round and for a call that cannot continue.
-Claude Code and OpenCode keep a session. With another CLI, every call starts a
-new one.
+Claude Code, Codex, and OpenCode keep a session. With another CLI, every call
+starts a new one.
 To give work a conversation of its own, start it as its own run.
 
 Override `InstructionOutput.to_result()` to map

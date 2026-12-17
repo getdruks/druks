@@ -159,7 +159,7 @@ async def test_codex_build_invocation_carries_every_flag():
         "touch /home/exedev/work/runs/run-1/session.marker",
         "trap : TERM",
         "-newer /home/exedev/work/runs/run-1/session.marker",
-        "session.jsonl",
+        "codex-session.jsonl",
         "refusing to guess",
     ):
         assert token in wrapper, f"missing from codex argv: {token}"
@@ -173,7 +173,7 @@ async def test_codex_build_invocation_carries_every_flag():
     assert "CODEX_HOME" not in wrapper
     assert "druks-after-agent" not in wrapper
     assert inv.env == {"TOK": "secret"}
-    assert inv.extra_artifact_filenames == ("output.json", "session.jsonl", "subagents.jsonl")
+    assert inv.extra_artifact_filenames == ("output.json", "codex-session.jsonl", "subagents.jsonl")
 
 
 async def test_codex_blocks_the_first_stop_of_a_hooked_call():

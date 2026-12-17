@@ -1,11 +1,13 @@
 import json
+import shutil
 import subprocess
 from pathlib import Path
 
+import pytest
 from druks.harnesses import codex
 from druks.harnesses.codex import CodexHarness, read_codex_cost_from_jsonl
 from druks.harnesses.datastructures import Manifest
-from druks.sandbox.datastructures import HarnessRunResult
+from druks.sandbox.datastructures import HarnessRunResult, HomeCopy
 
 
 def test_read_from_jsonl_handles_event_msg_payload_wrapper(tmp_path: Path) -> None:
@@ -101,13 +103,18 @@ def test_dated_nano_variant_uses_nano_rates_not_generic_gpt5(tmp_path: Path) -> 
     assert cost == 0.45
 
 
-def _parse_codex_call(tmp_path: Path, stdout: bytes) -> dict:
+def _parse_codex_call(tmp_path: Path, stdout: bytes, continued_session: Path | None = None) -> dict:
     call_dir = tmp_path / "call"
     call_dir.mkdir(exist_ok=True)
     (call_dir / "output.json").write_text("{}")
     # _tee_stream writes the whole stream to stdout.jsonl beside the call's files.
     (call_dir / "stdout.jsonl").write_bytes(stdout)
-    harness = CodexHarness(model="openai/gpt-5.5", fast_mode=False, effort=None)
+    harness = CodexHarness(
+        model="openai/gpt-5.5",
+        fast_mode=False,
+        effort=None,
+        continued_session=continued_session,
+    )
     harness.parse(
         HarnessRunResult(returncode=0, stdout=stdout, stderr=b""),
         artifact_dir=tmp_path,
@@ -138,12 +145,28 @@ def test_parse_prices_turn_completed_without_a_session_file(tmp_path: Path) -> N
 
 def test_parse_falls_back_to_the_session_file_without_turn_completed(tmp_path: Path) -> None:
     (tmp_path / "call").mkdir()
-    _write_token_count_event(tmp_path / "call" / "session.jsonl", "gpt-5.5")
+    _write_token_count_event(tmp_path / "call" / "codex-session.jsonl", "gpt-5.5")
     stdout = b'{"type":"turn.failed","error":{"message":"stream disconnected"}}\n'
 
     cost = _parse_codex_call(tmp_path, stdout)
 
     assert cost["cost_usd"] == 11.25
+
+
+def test_a_continued_call_records_only_its_own_tokens(tmp_path: Path) -> None:
+    continued = tmp_path / "codex-session.jsonl"
+    _write_token_count_event(continued, "gpt-5.5")
+    turn = {
+        "type": "turn.completed",
+        "usage": {"input_tokens": 3_000_000, "cached_input_tokens": 0, "output_tokens": 3_000_000},
+    }
+
+    cost = _parse_codex_call(tmp_path, json.dumps(turn).encode() + b"\n", continued)
+
+    # 2M uncached input at $1.25 + 2M output at $10.00, per-million.
+    assert cost["cost_usd"] == 22.5
+    assert cost["metadata"]["input_tokens"] == 2_000_000
+    assert cost["metadata"]["output_tokens"] == 2_000_000
 
 
 def _compact(event: dict) -> str:
@@ -288,9 +311,114 @@ async def test_the_wrapper_sends_subagent_usage_beside_the_session(
     )
 
     call_dir = tmp_path / "runs" / "call"
-    assert (call_dir / "session.jsonl").read_text().splitlines() == main
+    assert (call_dir / "codex-session.jsonl").read_text().splitlines() == main
     assert (call_dir / "subagents.jsonl").read_text().splitlines() == [
         child[0],
         child[4],
         child[5],
     ]
+
+
+_SESSION_ID = "019b2a4e-6f8e-7c11-9a3e-5d2f4c7b8a90"
+_EARLIER_CALL = [
+    _compact(
+        {
+            "type": "session_meta",
+            "payload": {"id": _SESSION_ID, "timestamp": "2026-12-17T03:39:48.697Z"},
+        }
+    ),
+    _turn_context("gpt-5.5"),
+]
+_NEXT_TURN = _turn_context("gpt-5.5-next")
+
+
+@pytest.mark.parametrize(
+    ("creator", "identity", "continues"),
+    [
+        ({"creator_account_id": "account-1"}, {"account_id": "account-1"}, True),
+        ({"creator_account_id": "account-1"}, {"account_id": "account-2"}, False),
+        # The billing moved from the subscription to an API key, and back.
+        ({"creator_account_id": "account-1"}, {}, False),
+        ({}, {"account_id": "account-1"}, False),
+        ({}, {}, True),
+    ],
+)
+def test_a_session_continues_only_on_the_account_that_made_it(
+    tmp_path: Path, creator: dict, identity: dict, continues: bool
+) -> None:
+    session = tmp_path / "codex-session.jsonl"
+    meta = {"type": "session_meta", "payload": {"id": _SESSION_ID, **creator}}
+    session.write_text(_compact(meta) + "\n")
+
+    assert CodexHarness.can_continue(session, identity) is continues
+
+
+async def _run_continued_call(tmp_path: Path, monkeypatch) -> tuple[list[str], list[str]]:
+    """Run the wrapper of a call that continues ``_EARLIER_CALL``, with a Codex that appends a
+    turn to the file of the session that it finds by name. Return Codex's arguments and the
+    session that the call saved."""
+    home = tmp_path / "home"
+    monkeypatch.setattr(codex, "get_remote_home", lambda _: str(home))
+    monkeypatch.setattr(codex, "get_runs_root", lambda _: str(home / "work" / "runs"))
+    saved = tmp_path / "codex-session.jsonl"
+    saved.write_text("\n".join(_EARLIER_CALL) + "\n")
+    fake_codex = tmp_path / "bin" / "codex"
+    fake_codex.parent.mkdir()
+    fake_codex.write_text(
+        "#!/bin/sh\n"
+        f"printf '%s\\n' \"$@\" > {tmp_path}/args\n"
+        f"rollout=$(find \"$HOME/.codex/sessions\" -name '*-{_SESSION_ID}.jsonl')\n"
+        f"echo '{_NEXT_TURN}' >> \"$rollout\"\n"
+    )
+    fake_codex.chmod(0o755)
+    invocation = await CodexHarness(
+        model="openai/gpt-5.5", fast_mode=False, effort=None, continued_session=saved
+    ).build_invocation(
+        Manifest(model="", harness="", mcp_servers=(), skills=()),
+        prompt="hello",
+        schema={"type": "object"},
+        run_id="call",
+        ssh_username="exedev",
+    )
+    copy = invocation.credentials.home[-1]
+    assert copy == HomeCopy("work/runs/call/continued-codex-session.jsonl", saved)
+    (home / copy.path).parent.mkdir(parents=True)
+    shutil.copy(saved, home / copy.path)
+
+    subprocess.run(
+        invocation.args,
+        input=b"",
+        env={"HOME": str(home), "PATH": f"{fake_codex.parent}:/usr/bin:/bin"},
+        check=True,
+    )
+
+    session = home / "work" / "runs" / "call" / "codex-session.jsonl"
+    return (tmp_path / "args").read_text().splitlines(), session.read_text().splitlines()
+
+
+async def test_a_continued_call_resumes_the_session_in_a_new_box(
+    tmp_path: Path, monkeypatch
+) -> None:
+    args, session = await _run_continued_call(tmp_path, monkeypatch)
+
+    assert args[-3:] == ["resume", _SESSION_ID, "-"]
+    assert session == [*_EARLIER_CALL, _NEXT_TURN]
+    sessions = tmp_path / "home" / ".codex" / "sessions"
+    assert list(sessions.rglob("*.jsonl")) == [
+        sessions / f"rollout-2026-12-17T03-39-48-{_SESSION_ID}.jsonl"
+    ]
+
+
+async def test_a_continued_call_replaces_the_file_that_the_box_holds(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # The box ran the session before, on its own clock, and a call that failed added a turn.
+    held = tmp_path / "home" / ".codex" / "sessions" / "2026" / "12" / "17"
+    held.mkdir(parents=True)
+    held_file = held / f"rollout-2026-12-17T09-09-48-{_SESSION_ID}.jsonl"
+    held_file.write_text("\n".join([*_EARLIER_CALL, _turn_context("failed")]) + "\n")
+
+    _, session = await _run_continued_call(tmp_path, monkeypatch)
+
+    assert session == [*_EARLIER_CALL, _NEXT_TURN]
+    assert list(held.parents[2].rglob("*.jsonl")) == [held_file]

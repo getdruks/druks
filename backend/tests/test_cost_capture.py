@@ -173,7 +173,7 @@ def test_failed_codex_call_writes_cost_before_raising(tmp_path: Path):
             },
         },
     }
-    (call_dir / "session.jsonl").write_text(json.dumps(event) + "\n")
+    (call_dir / "codex-session.jsonl").write_text(json.dumps(event) + "\n")
     harness = CodexHarness(model="openai/gpt-5.5", fast_mode=False, effort=None)
 
     with pytest.raises(HarnessError):
