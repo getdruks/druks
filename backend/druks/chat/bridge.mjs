@@ -166,14 +166,15 @@ class Conversation {
 
   async start(request) {
     if (this.starting) await this.starting;
-    if (this.connection && request.setup === this.setup) {
+    if (this.connection && request.setup === this.setup && request.harness === this.state.harness) {
       await this.configure(this.connection, request, this.configOptions);
       return this.state;
     }
     if (this.connection) {
       if (this.state.status === "running") throw new Error("A turn is already running.");
       // The adapter's own session fingerprint ignores the system prompt, so changed
-      // instructions take a new adapter process. That one path serves every harness.
+      // instructions take a new adapter process. That one path serves every harness,
+      // and a changed harness takes the adapter of the new one.
       this.child.kill();
       this.connection = undefined;
     }
@@ -187,6 +188,11 @@ class Conversation {
   }
 
   async open(request) {
+    // An adapter cannot load the session of another harness, and the new session counts its cost from zero.
+    if (this.state.harness !== request.harness) {
+      this.state.sessionId = "";
+      this.state.cost = 0;
+    }
     if (!this.state.sessionId && request.archivePath) {
       const restored = path.join(this.root, "restored");
       fs.mkdirSync(restored, { recursive: true });

@@ -345,6 +345,18 @@ test("The bridge streams detached turns, isolates archives, cancels, and reloads
     assert.equal((await status(conversation)).sessionId, sessionId);
   }
 
+  // A conversation that moves to another harness on the same setup gets the adapter of that
+  // harness and a fresh session, whose cost starts from zero, in the running bridge and in a new one.
+  assert.equal((await request(port, start(id(12)))).ok, true);
+  await request(port, { method: "prompt", conversationId: id(12), messageId: message(31), content: text("cost-claude") });
+  const claudeTurn = await until(() => status(id(12)), result => result.messageId === message(31) && result.status === "replied");
+  assert.equal((await request(port, { ...start(id(12)), harness: "opencode" })).ok, true);
+  assert.equal(await spawns(id(12)), 2);
+  await request(port, { method: "prompt", conversationId: id(12), messageId: message(32), content: text("cost-opencode") });
+  const opencodeTurn = await until(() => status(id(12)), result => result.messageId === message(32) && result.status === "replied");
+  assert.notEqual(opencodeTurn.sessionId, claudeTurn.sessionId);
+  assert.equal(opencodeTurn.costBefore, 0);
+
   await request(port, { method: "prompt", conversationId: id(1), messageId: message(6), content: text("wait") });
   await request(port, { method: "cancel", conversationId: id(1), messageId: message(5) });
   assert.equal((await status(id(1))).status, "running");
@@ -353,6 +365,9 @@ test("The bridge streams detached turns, isolates archives, cancels, and reloads
   await once(second, "exit");
   await launch(home, "two");
   assert.equal((await status(id(1))).status, "interrupted");
+  // The new bridge does not load the OpenCode session in Claude's adapter.
+  assert.equal((await request(port, start(id(12)))).ok, true);
+  assert.notEqual((await status(id(12))).sessionId, opencodeTurn.sessionId);
   // A session whose files left the sandbox fails the start and loses its id, so the next start
   // restores the archive and the agent keeps its memory.
   const sessionFiles = start(id(1)).sessionFiles.map(pattern => pattern.replaceAll("{sessionId}", saved.sessionId));
