@@ -1,9 +1,24 @@
+from datetime import datetime
+
 from druks import registry
 from druks.services import Service
 from druks.webhooks import WebhookEvent
 
 from . import spec
 from .schemas import WorkflowEventChoice
+
+# What an input declares for a field of each type. A description can be longer than a
+# ``text`` holds, and then no run starts, so a text is ``markdown``. An ``ask`` takes no
+# list of ``markdown``, so a list of texts stays ``text``.
+INPUT_TYPES = {
+    str: {"type": "markdown"},
+    list[str]: {"type": "text", "many": True},
+    int: {"type": "number"},
+    float: {"type": "number"},
+    bool: {"type": "boolean"},
+    datetime: {"type": "time"},
+}
+INPUT_TYPES |= {python_type | None: declaration for python_type, declaration in INPUT_TYPES.items()}
 
 
 def list_webhook_events() -> dict[str, type[WebhookEvent]]:
@@ -25,6 +40,17 @@ def get_event_service(event: type[WebhookEvent]) -> type[Service] | None:
     return
 
 
+def list_event_values(event: type[WebhookEvent]) -> list[dict]:
+    """The fields of ``event`` that an input of a Workflow file can take. Each one is
+    optional, because a delivery can leave a field empty, and Druks gives no empty value
+    to a start."""
+    return [
+        {"name": name, "optional": True} | INPUT_TYPES[field.annotation]
+        for name, field in event.model_fields.items()
+        if field.annotation in INPUT_TYPES
+    ]
+
+
 def list_events(manifests: dict[str, spec.Manifest]) -> dict[str, WorkflowEventChoice]:
     """Each event that can start a workflow, by its name."""
     events = {}
@@ -33,16 +59,26 @@ def list_events(manifests: dict[str, spec.Manifest]) -> dict[str, WorkflowEventC
         events[name] = {
             "service": service.title if service else spec.make_label(name.partition(".")[0]),
             "label": event.event_label or None,
-            "fields": list(event.model_fields),
+            "inputs": list_event_values(event),
+            "sign_in": None,
             "schedule": None,
         }
-    titles = {service.slug: service.title for service in registry.service_registry.declared()}
+    services = {service.slug: service for service in registry.service_registry.declared()}
     for manifest in manifests.values():
         if manifest.kind == "Watcher":
+            service = services.get(manifest.watches)
+            sign_in = None
+            if service and service.Authentication.has_sign_in():
+                access = list(service.Authentication.get_client().access)
+                sign_in = {"slug": service.slug, "access": access}
             events[manifest.emits.name] = {
-                "service": titles.get(manifest.watches, spec.make_label(manifest.watches)),
+                "service": service.title if service else spec.make_label(manifest.watches),
                 "label": manifest.emits.label,
-                "fields": manifest.emits.fields,
+                "inputs": [
+                    {"name": field, "optional": True} | INPUT_TYPES[str]
+                    for field in manifest.emits.fields
+                ],
+                "sign_in": sign_in,
                 "schedule": manifest.runs.on_schedule,
             }
     return {name: WorkflowEventChoice.model_validate(event) for name, event in events.items()}

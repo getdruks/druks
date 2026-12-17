@@ -72,8 +72,8 @@ The Dashboard shows members the Workflows table with their own latest runs
 when no app filter is active. The Workflows page at `/workflows` adds List and
 Map tabs for an admin. The `tab` query selects the view. The map reads
 `/api/workflows/map` and links to shared steps at `/workflows/steps/<name>`.
-The file editor uses `/api/workflows/events` for the event picker. The server
-changes the YAML. See [Manifest files](../docs/manifest-files.md).
+The **Steps** and **YAML** tabs edit the same text. The editor reads events at
+`/api/workflows/events`. See [Manifest files](../docs/manifest-files.md).
 
 Chat uses `/chat`, `/chat/new`, and `/chat/<id>`. Its conversation list and
 thread share the platform shell. Until the steps of Set up Druks are done, a

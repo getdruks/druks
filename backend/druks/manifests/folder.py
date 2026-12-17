@@ -165,7 +165,9 @@ async def check_workflow(text: str, file_name: str | None = None) -> spec.Workfl
         given = Path(staging) / (file_name or "new")
         given.write_text(text, encoding="utf-8")
         try:
-            checked = await asyncio.to_thread(check_manifests, [given], folder)
+            # A new installation has no folder until its first workflow is saved.
+            installed = folder if folder.is_dir() else None
+            checked = await asyncio.to_thread(check_manifests, [given], installed)
         except ManifestError as error:
             raise ManifestError(str(error).replace(f"{given}: ", "")) from error
     manifest = checked[given]
@@ -183,45 +185,23 @@ async def check_workflow(text: str, file_name: str | None = None) -> spec.Workfl
     return manifest
 
 
-def replace_value(text: str, field: str, replacement: str) -> str:
-    """``text`` with ``replacement`` as the value of its top-level key ``field``. Each other
-    character stays, so the comments and the order of the file stay too."""
+def replace_name(text: str, name: str) -> str:
+    """``text``, a file that gives a name, with ``name`` in its place. Each other character
+    stays, so the comments and the order of the file stay too."""
     try:
         root = yaml.compose(text, Loader=UniqueKeyLoader)
-        yaml.load(text, Loader=UniqueKeyLoader)
     except (yaml.YAMLError, RecursionError) as error:
-        raise ManifestError("Fix the YAML before you change the workflow.") from error
-    if not root or root.id != "mapping":
-        raise ManifestError("Write a workflow before you change it.")
-    for key, value in root.value:
-        if key.value != field:
-            continue
-        start = value.start_mark.index
-        end = value.end_mark.index
-        if start < key.end_mark.index:
-            raise ManifestError(f"Write the value of '{field}' here. Remove its alias.")
-        if value.id != "scalar" and not value.flow_style:
-            # YAML ends a block at the next key, after the comments between the two.
-            end = max(
-                token.end_mark.index
-                for token in yaml.scan(text, Loader=UniqueKeyLoader)
-                if start <= token.start_mark.index < end and token.id != "<block end>"
-            )
-        if text[:start].endswith(":"):
-            replacement = " " + replacement
-        return text[:start] + replacement + text[end:]
-    if root.flow_style:
-        start = root.start_mark.index + 1
-        return text[:start] + f"{field}: {replacement}, " + text[start:]
-    start = root.start_mark.index
-    newline = "\r\n" if "\r\n" in text else "\n"
-    indent = " " * root.start_mark.column
-    return text[:start] + f"{field}: {replacement}{newline}{indent}" + text[start:]
+        raise ManifestError("Fix the YAML before you duplicate the workflow.") from error
+    key, value = next(entry for entry in root.value if entry[0].value == "name")
+    start = value.start_mark.index
+    if start < key.end_mark.index:
+        raise ManifestError("Write the value of 'name' here. Remove its alias.")
+    return text[:start] + name + text[value.end_mark.index :]
 
 
 def list_problems(text: str, error: ManifestError) -> list[dict]:
-    """Each refusal of ``error`` for the manifest file ``text``, with the line of the key
-    that it starts with. A refusal of YAML has the line that YAML names, and a refusal
+    """Each refusal of ``error`` for the manifest file ``text``, with the path and the line of
+    the key that it starts with. A refusal of YAML has the line that YAML names, and a refusal
     of a key that the file does not have, or of another file, has no line."""
     try:
         root = yaml.compose(text, Loader=UniqueKeyLoader)
@@ -254,7 +234,8 @@ def list_problems(text: str, error: ManifestError) -> list[dict]:
             line = key.start_mark.line + 1
             if node.id == "scalar":
                 break
-        problems.append({"line": line, "message": refusal.removeprefix(folder)})
+        path = named.group(1) if named and is_own else None
+        problems.append({"line": line, "path": path, "message": refusal.removeprefix(folder)})
     return problems
 
 
@@ -291,10 +272,16 @@ async def create_file(text: str) -> str:
     return target.name
 
 
-async def update_file(file_name: str, text: str) -> None:
+async def update_file(file_name: str, text: str, changed_at: datetime) -> None:
     """Replace the file ``file_name`` of the folder with ``text``, when it passes
-    ``check_workflow``."""
+    ``check_workflow``. Raise ``ManifestError`` when the file changed after
+    ``changed_at``, the time that its reader got with it."""
     async with lock(FOLDER_LOCK):
+        if get_changed_at(file_name) != changed_at:
+            raise ManifestError(
+                "The file changed after you opened it. Copy your text, open the file "
+                "again, and put your change in the new text."
+            )
         await check_workflow(text, file_name)
         await asyncio.to_thread(write_file, get_file(file_name), text)
 

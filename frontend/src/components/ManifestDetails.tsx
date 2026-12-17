@@ -45,8 +45,8 @@ export function ManifestDetails({ part, parts }: { part: WorkflowMapPart, parts:
         <h2>Setup</h2>
         <dl className="wf-setup">
           {!isApp && <>
-            <div><dt>Takes</dt><dd>{part.inputs.join(', ') || 'None'}</dd></div>
-            <div><dt>Gives</dt><dd>{part.outputs.join(', ') || 'None'}</dd></div>
+            <div><dt>Takes</dt><dd>{part.inputs.map((entry) => entry.name).join(', ') || 'None'}</dd></div>
+            <div><dt>Gives</dt><dd>{part.outputs.map((entry) => entry.name).join(', ') || 'None'}</dd></div>
           </>}
           {agents.length > 0 && <div><dt>Agent</dt><dd>{agents.map((agent) => (
             <Link key={agent.name} href={partPath(agent)} className="wf-person">

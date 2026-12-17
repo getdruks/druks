@@ -624,18 +624,7 @@ def list_typed_values(workflow, records, instructions, step_files, workflow_file
         if step.uses in step_files:
             givers += step_files[step.uses].outputs
         if step.uses in workflow_files:
-            called = workflow_files[step.uses]
-            # A file that calls itself through other files would be read with no end.
-            # Each file is read once on the way down.
-            others = {name: other for name, other in workflow_files.items() if name != step.uses}
-            typed = list_typed_values(
-                called,
-                {},
-                {instruction.name: instruction for instruction in called.instructions},
-                step_files,
-                others,
-            )
-            givers += [find_declaration(output, typed) or output for output in called.outputs]
+            givers += workflow_files[step.uses].list_typed_outputs(step_files, workflow_files)
     return [giver for giver in givers if giver.is_typed]
 
 
@@ -811,6 +800,24 @@ class Workflow(WorkflowPart, Manifest):
                     {"step": step.name},
                 )
         return steps
+
+    def list_typed_outputs(
+        self, step_files: dict[str, "Step"], workflow_files: dict[str, "Workflow"]
+    ) -> list[Entry]:
+        """Each output as the part that gives its type, or the output itself when no part
+        does."""
+        givers = list_typed_values(
+            self,
+            records={},
+            instructions={instruction.name: instruction for instruction in self.instructions},
+            step_files=step_files,
+            # A file that calls itself through other files would be read with no end.
+            # Each file is read once on the way down.
+            workflow_files={
+                name: other for name, other in workflow_files.items() if name != self.name
+            },
+        )
+        return [find_declaration(output, givers) or output for output in self.outputs]
 
 
 class Step(Manifest):

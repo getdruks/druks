@@ -28,7 +28,7 @@ def list_value_links(entries: Sequence[spec.Entry]) -> set[str]:
 
 
 def list_access_links(names: list[str]) -> set[str]:
-    """The service of each name of ``access`` or ``secrets``: Gmail for ``gmail.read``."""
+    """The service of each name of ``access`` or ``secrets``."""
     return {f"Service:{name.partition('.')[0]}" for name in names}
 
 
@@ -59,6 +59,8 @@ def list_file_parts(
         for manifest in manifests.values()
         if manifest.kind in ("Step", "Workflow")
     }
+    step_files = {part.name: part for part in manifests.values() if part.kind == "Step"}
+    workflow_files = {part.name: part for part in manifests.values() if part.kind == "Workflow"}
     parts = {}
     for file_name, manifest in manifests.items():
         part = {
@@ -75,14 +77,16 @@ def list_file_parts(
             case "Step":
                 part["uses"] |= list_value_links(manifest.inputs)
                 part["uses"] |= list_access_links([*manifest.access, *manifest.secrets])
-                part["inputs"] = [entry.name for entry in manifest.inputs]
-                part["outputs"] = [entry.name for entry in manifest.outputs]
+                part["inputs"] = manifest.inputs
+                part["outputs"] = manifest.outputs
             case "Watcher":
                 part["uses"] |= list_access_links([manifest.watches, *manifest.access])
                 part["event"] = manifest.emits.name
                 part["live"] = live.get(manifest.name, 0)
             case "Workflow":
                 workflows = {manifest.name: manifest}
+                part["inputs"] = manifest.inputs
+                part["outputs"] = manifest.list_typed_outputs(step_files, workflow_files)
             case "App":
                 workflows = {f"{manifest.name}.{one.name}": one for one in manifest.workflows}
                 part["title"] = manifest.name.replace("_", " ").title()

@@ -12,7 +12,9 @@ const CRON_PRESETS: [cron: string, label: string][] = [
   ['0 */12 * * *', 'Every 12 hours'],
   ['0 0 * * *', 'Daily at midnight'],
   ['0 3 * * *', 'Daily at 03:00'],
+  ['0 9 * * *', 'Daily at 09:00'],
   ['0 4 * * 1', 'Weekly · Mon 04:00'],
+  ['0 9 * * 1', 'Weekly · Mon 09:00'],
 ]
 
 export function CronField({
@@ -21,18 +23,22 @@ export function CronField({
   onChange,
   onCommit,
   disabled,
+  ...validation
 }: {
   label: string
   value: string
   onChange: (value: string) => void
   onCommit?: (value: string) => void
   disabled: boolean
+  'aria-invalid'?: boolean
+  'aria-describedby'?: string
 }) {
   const [custom, setCustom] = useState(false)
   const showCustom = custom || !CRON_PRESETS.some(([cron]) => cron === value)
   return (
     <>
       <Select
+        {...validation}
         aria-label={label}
         value={showCustom ? 'custom' : value}
         onChange={(event) => {
@@ -55,6 +61,7 @@ export function CronField({
       </Select>
       {showCustom && (
         <TextInput
+          {...validation}
           type="text"
           aria-label={`${label} (cron)`}
           value={value}

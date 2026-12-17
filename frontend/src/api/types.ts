@@ -744,10 +744,22 @@ export interface WorkflowDetail extends WorkflowRow {
   weekPeople: number
 }
 
+export interface WorkflowValue {
+  name: string
+  type?: string | null
+  many?: boolean
+  optional?: boolean
+  fields?: WorkflowValue[]
+  choices?: string[]
+  value?: string
+  label?: string
+}
+
 export interface WorkflowEventChoice {
   service: string
   label: string | null
-  fields: string[]
+  inputs: WorkflowValue[]
+  signIn: { slug: string, access: string[] } | null
   schedule: string | null
 }
 
@@ -774,8 +786,8 @@ export interface WorkflowMapPart {
   live: number
   workflows: MappedWorkflow[]
   records: Record<string, string[]>
-  inputs: string[]
-  outputs: string[]
+  inputs: WorkflowValue[]
+  outputs: WorkflowValue[]
   event: string | null
   isIdle: boolean
   hasSignIn: boolean
@@ -792,8 +804,7 @@ export interface WorkflowFile {
 }
 
 export interface WorkflowCheck {
-  canPickEvent: boolean
-  problems: { line: number | null, message: string }[]
+  problems: { path: string | null, line: number | null, message: string }[]
   manifest: (WorkflowManifest & { kind: 'Workflow' }) | { kind: 'Step', name: string, description?: string } | null
   stepFiles: string[]
 }

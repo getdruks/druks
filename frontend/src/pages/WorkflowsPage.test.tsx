@@ -83,8 +83,8 @@ describe('WorkflowsPage', () => {
 
   it('says what starts a workflow in words, and names an event with no label', async () => {
     vi.spyOn(api, 'listWorkflowEvents').mockResolvedValue({
-      'github.pr_opened': { label: 'A pull request opens in GitHub', service: 'GitHub', fields: ['repo'], schedule: null },
-      'report.approved': { label: null, service: 'Report', fields: [], schedule: null },
+      'github.pr_opened': { label: 'A pull request opens in GitHub', service: 'GitHub', inputs: [{ name: 'repo', type: 'text', many: false, optional: false }], signIn: null, schedule: null },
+      'report.approved': { label: null, service: 'Report', inputs: [], signIn: null, schedule: null },
     })
     const onEvent = { 'github.pr_opened': {}, 'report.approved': {} }
     renderPage({ workflows: [row('explain-change', { manifest: { name: 'explain-change', runs: { onEvent }, steps: [] } })], invalid: [] })
