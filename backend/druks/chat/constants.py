@@ -71,6 +71,8 @@ BROWSER_ALLOWED_MESSAGE = (
     "[Internal: The person allowed you to use the browser profile for {site} in this chat. "
     "Go on with what they asked.]"
 )
+# The longest question that chat_ask takes.
+QUESTION_LIMIT = 500
 # The tool whose call gives a reply its tools card.
 CONNECT_TOOL = "chat_connect"
 # Connect a model, choose a first job, connect its tools, and start a first run.

@@ -1,4 +1,5 @@
 from druks.chat.channels.msteams.channel import MsteamsChannel
+from druks.chat.channels.msteams.delivery import post
 from druks.db import db_session
 from druks.services.microsoft_teams import MicrosoftTeams
 from druks.signals import subscribe
@@ -11,4 +12,4 @@ async def route_msteams_message(*, activity: dict, **_: object) -> None:
 
 @subscribe("msteams.bot_joined")
 async def send_team_welcome(*, conversation_id: str, **_: object) -> None:
-    await MsteamsChannel.post(conversation_id, await MsteamsChannel.get_welcome())
+    await post(conversation_id, await MsteamsChannel.get_welcome())

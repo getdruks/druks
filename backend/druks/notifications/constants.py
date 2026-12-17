@@ -21,6 +21,7 @@ NOTE_FIELD = "note"
 # message of an `ask` step, which shows one question at a time.
 BACK_LABEL = "Back"
 NEXT_LABEL = "Next"
+SUBMIT_ACTION = {"id": "submit", "label": "Submit"}
 
 # What a person reads who clicks a control that needs a note with an empty note input.
 NOTE_REQUIRED_MESSAGE = "This button needs a note. Write the note, then click the button again."
@@ -97,3 +98,8 @@ ACCOUNT_ONLY_MESSAGE = "Only {username} or an admin can answer this run."
 
 # What a person reads when the run works on a row that belongs to another account.
 OWNER_ONLY_MESSAGE = "Only the person who owns {key} can answer this run."
+
+# The id of each input of a block of a notification starts with the position of the block.
+# Two blocks can then have fields of one name. The inputs of an approval keep the names of
+# their fields.
+INPUT_ID_PREFIX = "{position}."

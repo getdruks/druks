@@ -41,6 +41,7 @@ from druks.settings import get_settings
 
 from .blocks import parse_blocks
 from .channels.whatsapp.exceptions import NumberNotOnWhatsAppError, WahaError
+from .constants import QUESTION_LIMIT
 from .dependencies import current_conversation, require_regular_conversation
 from .enums import ConversationKind, MessageState
 from .exceptions import (
@@ -396,7 +397,7 @@ async def ask(
     session: SessionDep,
     question: Annotated[
         str,
-        StringConstraints(strip_whitespace=True, min_length=1, max_length=500),
+        StringConstraints(strip_whitespace=True, min_length=1, max_length=QUESTION_LIMIT),
         Body(description="The question, as the person reads it."),
     ],
     choices: Annotated[
@@ -420,10 +421,10 @@ async def ask(
     answer of their own. A channel with buttons shows a button for each label.
     The web chat and a channel with inputs show an input for each field and a
     Submit button. Elsewhere the choices, each with its description, or the
-    fields, are a numbered list. The person answers in their own words. In Slack, Druks
-    checks a form's answers against its fields. In the web chat, the browser checks that
-    each required field has an answer. Druks does not check the answers again. Write the
-    fields as one Python list of TextField, TextAreaField, NumberField, SelectField,
+    fields, are a numbered list. The person answers in their own words. In Slack and
+    Teams, Druks checks a form's answers against its fields. In the web chat, the browser
+    checks that each required field has an answer. Druks does not check the answers again.
+    Write the fields as one Python list of TextField, TextAreaField, NumberField, SelectField,
     MultiSelectField, RadioField, and CheckboxField calls of druks.ui. Give each argument
     by its druks.ui name, except the label of an Option, as in [TextField(name="title",
     label="Title"), SelectField(name="where", label="Where", options=[Option("Staging",
@@ -490,7 +491,7 @@ async def show(
     not change after Druks sends it. It takes no Form, Action, GateControls, or
     SubjectStatus, and no subject=, page=, or follows=. When Druks refuses the blocks, the
     answer says why. Correct them and call again. A second call in the turn replaces the
-    blocks. Slack and the web chat draw the blocks. The other channels show their text
+    blocks. Slack, Teams, and the web chat draw the blocks. Other channels show their text
     form. With chat_ask in the same turn, the person gets one message: your text, the
     blocks, then the question. Call it before you write your reply. Write the reply after
     your last tool call. The text before it stays your notes. Do not repeat the blocks in

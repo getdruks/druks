@@ -10,40 +10,25 @@ from dbos import DBOS
 from fastapi import HTTPException, status
 from fastapi.responses import JSONResponse, Response
 
-from druks.accounts.models import Account
-from druks.api.client import call_route
-from druks.api.exceptions import get_refusal
-from druks.chat.channels.slack.constants import INPUT_ID_PREFIX, LINK_BUTTON_ACTION_ID
+from druks.chat.channels.slack.constants import LINK_BUTTON_ACTION_ID
 from druks.chat.channels.slack.delivery import deliver, escape_mrkdwn
-from druks.chat.forms import get_answer
 from druks.db import db_session
 from druks.durable.engine import step_session
-from druks.exceptions import LockHeldError, ObjectNotFound
+from druks.exceptions import ObjectNotFound
 from druks.locks import lock
-from druks.notifications.buttons import decode_action, decode_button, is_action_button
-from druks.notifications.constants import (
-    ACTION_RUNNING_MESSAGE,
-    CLOSED_MESSAGE,
-    NOTIFICATION_LOCK,
-    QUESTION_FIELD_PREFIX,
-)
+from druks.notifications.buttons import decode_click
+from druks.notifications.clicks import call_action, check_action, take_choice
+from druks.notifications.constants import CLOSED_MESSAGE, NOTIFICATION_LOCK
 from druks.notifications.exceptions import (
     ActionRefusedError,
     AlreadyAcknowledgedError,
     AnswerNotAllowedError,
     InvalidChoiceError,
     MalformedButtonError,
-    NotificationError,
     StaleRoundError,
     UnknownTokenError,
 )
 from druks.notifications.models import Notification
-from druks.notifications.services import (
-    check_answerer,
-    get_action_request,
-    get_open_notification,
-    respond_to_notification,
-)
 from druks.secrets.models import VaultSecret
 from druks.services.exceptions import ServiceNotConnectedError
 from druks.settings import get_settings
@@ -55,12 +40,6 @@ logger = logging.getLogger(__name__)
 
 # Slack signs v0:{ts}:{body}. A timestamp outside the window is a replayed capture.
 _TIMESTAMP_TOLERANCE_SECONDS = 300
-
-# What a clicked message says in place of its buttons.
-CHOICE_MESSAGE = "<@{user}> chose {choice}."
-
-# What a submitted form's message says in place of its inputs.
-ANSWER_MESSAGE = "<@{user}> answered:\n{answers}"
 
 # What a person with no linked account reads by DM after a click on an action.
 CONNECT_MESSAGE = (
@@ -215,36 +194,29 @@ class SlackInteractivity(SlackWebhook):
         # A slow or refused post then cannot make the click fail. A queue adds a delay of at
         # most a second before the person sees it.
         try:
-            if is_action_button(action_id):
-                token, position = decode_action(action_id)
+            token, choice, position = decode_click(action_id)
+            if position:
+                notification, answers = await check_action(
+                    db_session(), token, position, user=user, values=values
+                )
                 return await self.start_action(
-                    token,
+                    notification,
                     position,
-                    values=values,
+                    values=answers,
                     account_id=account_id,
                     user=user,
                     channel=channel,
                     message=message,
                 )
-            token, choice_id = decode_button(action_id)
-            if choice_id.startswith(QUESTION_FIELD_PREFIX):
-                return await self.show_question(
-                    token,
-                    choice_id,
-                    values=values,
-                    account_id=account_id,
-                    user=user,
-                    channel=channel,
-                    message_ts=message_ts,
-                )
-            notification = await respond_to_notification(
+            notification, outcome = await take_choice(
                 db_session(),
                 token,
-                {"control": choice_id},
-                user_id=user,
+                choice,
+                user=user,
                 account_id=account_id,
                 values=values,
-                has_inputs=True,
+                person=f"<@{user}>",
+                escape=escape_mrkdwn,
             )
         except MalformedButtonError as error:
             raise HTTPException(
@@ -281,68 +253,20 @@ class SlackInteractivity(SlackWebhook):
                 thread_ts=message.get("thread_ts", ""),
             )
             return JSONResponse({"accepted": False})
-        # Druks escapes the person's words. They thus cannot mention anyone or link anywhere
-        # in the message.
-        answers = escape_mrkdwn(
-            get_answer(notification.fields or [], notification.get_values(values))
-        )
-        if notification.fields and not notification.run_id:
-            outcome = ANSWER_MESSAGE.format(user=user, answers=answers)
-        else:
-            outcome = CHOICE_MESSAGE.format(
-                user=user, choice=notification.get_action(choice_id)["label"]
-            )
-            if answers:
-                outcome += f"\n{answers}"
         await DBOS.start_workflow_async(
             replace_buttons,
             notification.id,
             channel=channel,
             message_ts=message_ts,
             outcome=outcome,
-        )
-        return JSONResponse({"accepted": True})
-
-    async def show_question(
-        self,
-        token: str,
-        question: str,
-        *,
-        values: dict,
-        account_id: str | None,
-        user: str,
-        channel: str,
-        message_ts: str,
-    ) -> Response:
-        """Back or Next of an ``ask`` step: keep what the person typed, and show ``question``
-        in the same message. The run gets the answers at Continue. Raises as an answer
-        does, and when the message has no such question."""
-        session = db_session()
-        notification, conversation, run = await get_open_notification(session, token, user_id=user)
-        # Only the questions of a run show one at a time.
-        if not run or question not in [field["name"] for field in notification.fields or []]:
-            raise InvalidChoiceError(
-                f"This message has no question {question!r}. Click a button of the message "
-                "that shows the question now."
-            )
-        # The person of the chat answers its run as the chat's account.
-        await check_answerer(session, run, conversation.account_id if conversation else account_id)
-        await notification.keep_answers(values)
-        # The edit of the message reads the answers in a session of its own.
-        await session.commit()
-        await DBOS.start_workflow_async(
-            replace_buttons,
-            notification.id,
-            channel=channel,
-            message_ts=message_ts,
-            outcome="",
-            question=question,
+            # Back and Next name the question to show. They have no outcome.
+            question=None if outcome else choice,
         )
         return JSONResponse({"accepted": True})
 
     async def start_action(
         self,
-        token: str,
+        notification: Notification,
         position: list[int],
         *,
         values: dict,
@@ -351,20 +275,9 @@ class SlackInteractivity(SlackWebhook):
         channel: str,
         message: dict,
     ) -> Response:
-        """Start the action at ``position`` in the blocks of the notification of ``token``, as
-        the clicker's account. ``values`` holds the answers in every input of the message.
-        The action uses those of its own block. A person with no linked account gets a DM
-        that says how to connect one. Nothing then runs."""
-        prefix = INPUT_ID_PREFIX.format(position=position[0])
-        values = {
-            block_id.removeprefix(prefix): value
-            for block_id, value in values.items()
-            if block_id.startswith(prefix)
-        }
-        request = await get_action_request(
-            db_session(), token, position, user_id=user, values=values
-        )
-        notification = request["notification"]
+        """Start the action at ``position`` in the notification's blocks, as the clicker's
+        account. A person with no linked account gets a DM that says how to connect one.
+        Nothing then runs."""
         if account_id:
             await DBOS.start_workflow_async(
                 run_action,
@@ -415,42 +328,6 @@ async def run_action(
         await explain_reason(channel, user=user, reason=str(error), thread_ts=thread_ts)
     else:
         await replace_buttons(notification_id, channel=channel, message_ts=message_ts, outcome="")
-
-
-@DBOS.step(name="slack.call_action")
-async def call_action(
-    notification_id: str, position: list[int], *, values: dict, account_id: str, user: str
-) -> None:
-    """Call the route of the action at ``position`` in the notification's blocks as the
-    account, with ``values``. Then store the line that replaces the action, or the form of
-    the action. The call holds the notification's lock. Under it, the call reads the action
-    and checks the values again. Raises ActionRefusedError with what the person who clicked
-    reads."""
-    async with step_session() as session:
-        notification = await session.get(Notification, notification_id)
-    try:
-        async with lock(
-            NOTIFICATION_LOCK.format(run=notification.run_id, notification=notification.id),
-            blocking=False,
-        ):
-            async with step_session() as session:
-                request = await get_action_request(
-                    session, notification.correlation_token, position, user_id=user, values=values
-                )
-            response = await call_route(
-                request["method"], request["path"], json=request["body"], account_id=account_id
-            )
-            if response.is_success:
-                async with step_session() as session:
-                    account = await session.get(Account, account_id)
-                    notification = await session.get(Notification, notification_id)
-                    await notification.mark_action_run(position, username=account.username)
-                return
-    except LockHeldError as error:
-        raise ActionRefusedError(ACTION_RUNNING_MESSAGE) from error
-    except (NotificationError, ObjectNotFound) as error:
-        raise ActionRefusedError(str(error)) from error
-    raise ActionRefusedError(get_refusal(response)["message"])
 
 
 # DBOS runs a lone step as a workflow of its own. The click handler thus starts these two

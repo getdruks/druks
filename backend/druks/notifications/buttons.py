@@ -50,6 +50,16 @@ def is_action_button(action_id: str) -> bool:
     return isinstance(action_id, str) and action_id.count(".") == 2
 
 
+def decode_click(action_id: str) -> tuple[str, str, list[int]]:
+    """The token of the clicked button, the choice that it answers, and the position of the
+    action that it runs. A button has one of the two. The other is empty."""
+    if is_action_button(action_id):
+        token, position = decode_action(action_id)
+        return token, "", position
+    token, choice = decode_button(action_id)
+    return token, choice, []
+
+
 def _encode_part(value: str) -> str:
     return base64.urlsafe_b64encode(value.encode()).decode().rstrip("=")
 

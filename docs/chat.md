@@ -554,9 +554,9 @@ messages. **Latest message** returns to the bottom.
 
 Nothing starts on the agent's word alone. When the agent chooses a workflow, Druks asks
 you first. The question gives the name of the workflow and the values that the agent
-chose. Select **Start**, or reply `yes` or `start`. In WhatsApp and Microsoft Teams, the
-reply ends with **Reply yes to start.** in place of the buttons. **Not now** or any other
-message starts nothing and goes to the agent.
+chose. Select **Start**, or reply `yes` or `start`. In WhatsApp, the reply ends with
+**Reply yes to start.** in place of the buttons. **Not now** or any other message starts
+nothing and goes to the agent.
 
 Only you can confirm, and only with a message that comes right after the question. When
 another message comes between them, Druks starts nothing and your answer goes to the
@@ -597,15 +597,15 @@ When the turn ends, Druks sends the question after the agent's reply:
   blocks. Each choice is a numbered row with its description. The last row is
   **Other**, where you write an answer of your own. A form shows an input for each
   field and one **Submit** button. The question stays out of the reply's text.
-- In Slack, the reply, the question, and a button for each choice come in one
-  message. A button shows only the label of its choice. A form comes the same way,
-  with an input for each field and a **Submit** button. Druks cuts the end of a reply
-  that is too long for one message. The question, the buttons, and the inputs stay
-  whole.
-- In WhatsApp, Microsoft Teams, and GitHub, the reply ends with the question. Its
-  choices, each with its description, or its fields follow as a numbered list, with the
-  options of a field below the field. Answer with a number or in your own words. The
-  agent reads your message as your answer.
+- In Slack and Microsoft Teams, one message holds the reply, the question,
+  and a button for each choice. A button shows only the label of its choice.
+  A form has an input for each field and a **Submit** button. Druks cuts the
+  end of a reply that is too long for one message. The question, the buttons,
+  and the inputs stay whole.
+- In WhatsApp and GitHub, the reply ends with the question. Its choices, each with
+  its description, or its fields follow as a numbered list, with the options of a
+  field below the field. Answer with a number or in your own words. The agent reads
+  your message as your answer.
 
 In the web chat, select a row to answer with the label of its choice. Click the row,
 or press its number. You can also move between the rows with the up and down arrow
@@ -621,10 +621,9 @@ one that started the turn. You can send it while the agent replies. It then wait
 A message that Druks writes for the agent answers nothing. The page finds the answer in
 the saved messages. A reload shows the same answer.
 
-In Slack, when you select a button, its choice reaches the agent as your next
-message. The message then shows your choice in place of the buttons. Only the
-person of the conversation can select one. When you write an answer instead, it
-reaches the agent as any message does. When your message reaches the agent, Druks
+In Slack and Teams, select a button to send your choice as your next message.
+Your name and choice replace the buttons. Only you can answer your question.
+You can also write an answer. When your message reaches the agent, Druks
 takes the buttons off each open question of the conversation. The message of each
 question then says that the question is closed. When you write while the agent
 asks, your message can close the question before Druks posts it. Druks then posts
@@ -649,15 +648,14 @@ the `ui.` prefix. Each argument has the name that `druks.ui` gives it, such as
 `help_text`. Only the label of an `Option` goes without its name. Druks reads the
 list with Python's `ast` module and runs no code. It takes only literals, lists,
 and these calls. Pydantic checks each field. A form takes no `SecretField`,
-because a secret that you type in Slack stays in Slack. It takes no `UploadField`
-or `MultiUploadField`, because Slack shows a file input only in a modal. In a
-Slack conversation, Druks also refuses a form that Slack cannot show in one
-message, such as a form of more than 48 fields. The agent gets the reason in the
-same turn.
+because the chat would keep the secret. It takes no `UploadField` or
+`MultiUploadField`. In Slack and Teams, Druks refuses a form that the channel
+cannot show in one message. For example, Slack takes up to 48 fields. Neither
+channel takes a text area with `is_list`. The agent gets the reason in the same turn.
 
-In Slack, fill in the inputs and select **Submit**. Druks checks your answers. A
-required field needs an answer. A number field takes a number within its minimum,
-its maximum, and its step. A choice takes one of its options. When an answer
+In Slack and Teams, fill in the inputs and select **Submit**. Druks checks your
+answers. A required field needs an answer. A number must meet the minimum,
+maximum, and step of its field. A choice takes one of its options. When an answer
 does not fit, only you see why. The form stays open for you to correct it.
 Your answers reach the agent as your next message, with one line for each field:
 its label, then your answer. A checkbox reads Yes or No. A field that you
@@ -673,7 +671,7 @@ its maximum, or its step. The page then checks the answers that the browser lets
 through, such as text of only spaces or a multi-select with no option checked. It
 says what is wrong under the field. In both cases, the page sends nothing. Druks
 does not check the answers again. They go as an ordinary message, with the same
-lines as a Slack Submit. The reply then shows your answers in place of the inputs.
+lines as in Slack and Teams. The reply then shows your answers in place of the inputs.
 When the page cannot send the message, the inputs keep your answers. You can
 select **Submit** again.
 
@@ -718,23 +716,26 @@ When the turn ends, Druks sends the blocks after the agent's text:
   [text form](druks-ui.md#text-forms). Druks cuts the end of a reply that is too long
   for one message. When Slack refuses the blocks, Druks sends their text form in
   their place.
+- In Teams, an [Adaptive Card](druks-ui.md#adaptive-cards-in-microsoft-teams)
+  shows the reply and the blocks. If the card is too large or Teams refuses it,
+  Druks sends the text form.
 - In the web chat, the Chat page draws the blocks after the reply's text when the
   turn ends. It draws them as an app page does. While the reply streams, the page
   shows no blocks. When the page cannot draw a block, it shows the block's
   [text form](druks-ui.md#text-forms) instead. It still shows the text and draws the
-  other blocks. The Chat page also draws the blocks of a Slack reply.
+  other blocks. The Chat page also draws the blocks of replies in Slack and Teams.
 - In WhatsApp and GitHub, the reply ends with the text form of the blocks.
 
-In Slack, Druks uploads the image of a Druks file when the account of the conversation
-can use the app of the file. Each person who sees the message then sees that image.
-A screenshot of a browser recording goes as a link, because only some people can see the
-recording.
+In Slack and Teams, Druks can show an image from a Druks file when the account
+of the conversation can use the app of the file. Everyone who can read the
+message can see that image. Druks sends a link to a screenshot of a browser
+recording because only some people can see the recording.
 
-A turn can show blocks and ask a question. In Slack, you then get one message: the
-text, the blocks, the question, and its buttons or inputs. When Druks cuts the rest to
-fit, the question, the buttons, and the inputs stay whole. They also stay whole when
-Slack refuses the blocks, when the question closes, and when you answer it. In the web
-chat, the question follows the blocks. In WhatsApp and GitHub, the numbered question
+A turn can show blocks and ask a question. In Slack and Teams, one message
+holds the text, the blocks, the question, and its buttons or inputs. The
+question and its controls stay whole when Druks cuts the text or the channel
+refuses the blocks. An answer replaces the controls. In the web chat, the
+question follows the blocks. In WhatsApp and GitHub, the numbered question
 follows the text form of the blocks. A turn that you stop shows no blocks.
 
 ## Agent access
@@ -798,19 +799,24 @@ account is the exception. Druks asks there, as it does for a question with no
 approver. The request is the ask as JSON, as
 `get_gate` gives it. A review's context is text, or the JSON of its
 [blocks](writing-an-app.md#wait-for-input). Druks reads each subject status in the
-blocks when it writes the message. In a Slack conversation, you also get the
+blocks when it writes the message. In Slack and Teams, you also get the
 question of a run that waits for an answer in the dashboard. You do not get a question
 that names another account as its approver. The question that you get comes in the
-thread or direct message, with a button for each choice. Only the person who started the
+thread or private chat, with a button for each choice. Only the person who started the
 run can click them. The question with its buttons is the only message that you get
 about it. Druks keeps the internal message for the agent's next turn, such as the
 turn of your next message there, and starts no turn for it. The agent then knows
-that the run waits and what it waits for. The Slack message also has an input for
-each of the question's own questions. The input is a menu of its options or a box
-for your own words. A last box takes your note. A click sends them with your choice and answers
-the run. The agent does not ask for them. When the run waits for the provider's
-usage limit to reset, Druks itself posts a line. The line gives the day and the time the run
-continues, in the installation's timezone. Druks posts the line again when that time changes.
+that the run waits and what it waits for.
+
+Each question has a menu of options or a box for your own words. If the run
+takes a note, a last box holds it. Select a button to send your answers and
+note. An `ask` step shows one question at a time. **Back** and **Next**
+keep your answers. **Continue** sends them. An answer on the dashboard
+removes the buttons from the chat. The agent does not ask for the answers.
+
+When the run waits for the provider's usage limit to reset, Druks posts a
+line. It gives the day and time the run continues, in the installation's
+timezone. Druks posts the line again when that time changes.
 The agent shares the run's login. Its own turn fails
 on the same limit. When the run continues, Druks adds an internal message that
 says so. When the run fails, Druks adds an internal message with the failure to that
@@ -849,9 +855,9 @@ opens an SSH channel only when it communicates with the bridge.
 Postgres stores conversations and messages. A reply links to the message it
 answers. It keeps the tool calls that it made and the harness that wrote it. A
 web reply also keeps its question.
-A web or Slack reply keeps its blocks. The tools card of a reply comes from the
-`chat_connect` call that the reply keeps among its tool calls. Thus, Druks stores
-nothing else for the card. Your messages have seven durable
+Replies on the web, in Slack, and in Teams keep their blocks. The tools card
+of a reply comes from the `chat_connect` call that the reply keeps among its
+tool calls. Druks stores nothing else for the card. Your messages have seven durable
 states: `pending`, `deferred`, `delivered`, `replied`, `interrupted`,
 `cancelled`, and `failed`. A `delivered` message is the one the agent is
 answering. A `deferred` message is an internal message that waits for the
@@ -1105,7 +1111,7 @@ profile". The card has two buttons:
 and the agent can ask again the next time. A later message ends the buttons of
 the card.
 
-A channel, such as WhatsApp or Slack, draws no card. There the agent answers
+Only the web chat shows this permission card. In other channels, the agent answers
 with a link to the same chat in the web chat, which shows the card. The person
 answers the card there, and the agent goes on in the channel. With no
 `urls.endpoint`, the agent has no link. It tells the person to open the chat in
@@ -1571,12 +1577,18 @@ If you signed in to the Microsoft Teams card before your installation had the
 bot, the sign-in does not hold your Microsoft user ID. The bot sends you the
 link once, and the new sign-in holds it.
 
+The bot sends [questions](#questions), [forms](#forms), and [blocks](#blocks)
+as Adaptive Cards in personal chats and channel threads. You can also approve
+a run in the chat that started it. Only you can answer your question. Other
+people in the thread can read the answer. If someone else clicks a button,
+only that person sees the reason for the refusal.
+
 ### Personal chat
 
 You have one conversation with the Bot in your personal chat. The bot reacts
 to your message with 👀 when the agent has it. The agent writes Markdown, and
-Teams shows its tables and its code blocks. Druks posts each reply in the
-chat, in pieces of at most 20,000 characters. Druks drops a repeated message
+Teams shows its tables and its code blocks. Druks splits a text reply without a
+card into pieces of at most 20,000 characters. Druks drops a repeated message
 by its Teams ID. Druks ignores a message with no text and no file, an edit, a
 delete, a reaction, and a message from another tenant.
 
@@ -1600,14 +1612,14 @@ answer your replies in the thread without a tag. One rule differs: no agent
 belongs to a Teams channel, so a tag in a thread with no agent reaches the Bot.
 
 Before it answers, the agent reads the first message of the thread and its
-newest 200 replies from Microsoft Graph.
+newest 200 replies from Microsoft Graph. It reads the text, facts, table cells,
+and button labels of Adaptive Cards too.
 
 ### Not in Microsoft Teams yet
 
 The bot does not answer in a group chat. It reads no file of a team channel,
-and no picture that you paste in a message. It shows no buttons and sends no
-notifications. A [block](#blocks) or a [question](#questions) of the agent
-reaches you as text, and you answer a question in a message.
+and no picture that you paste in a message. Teams gets no account
+notifications, status updates in one message, or reports at the top of a channel.
 
 If the bot does not answer, see
 [When the bot does not answer in Teams](services/microsoft.md#when-the-bot-does-not-answer-in-teams).

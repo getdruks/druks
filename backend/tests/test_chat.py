@@ -1773,7 +1773,12 @@ async def finish_turn_with_calls(
 
 @pytest.mark.parametrize(
     ("source", "status"),
-    [("slack", "replied"), ("msteams", "replied"), ("slack", "cancelled")],
+    [
+        ("slack", "replied"),
+        ("msteams", "replied"),
+        ("whatsapp", "replied"),
+        ("slack", "cancelled"),
+    ],
 )
 async def test_an_unconfirmed_start_replaces_the_form_and_only_the_person_can_answer(
     druks_db, slack_conversation, monkeypatch, source, status
@@ -1799,7 +1804,7 @@ async def test_an_unconfirmed_start_replaces_the_form_and_only_the_person_can_an
         send_reply.assert_not_awaited()
         return
     assert reply.unconfirmed_starts == [start]
-    if source == "msteams":
+    if source == "whatsapp":
         assert not notices
         assert reply.body.endswith(f"{question}\n\nReply yes to start.")
         send_reply.assert_awaited_once()

@@ -373,11 +373,12 @@ them to a team that lists the app.
 A run belongs to the app that declares its kind. Only a person who can use that
 app reads the transcripts, files, and artifact of the run's agent calls.
 
-The same rule decides who answers a parked run of the app. A Slack button
-answers as the account linked to the Slack user who clicked. Druks shows a
-refusal only to that person, and the message stays open for someone else's
-click. An answer link names nobody, so it answers only a run of an app that no
-team lists. A chat's question stays its own person's to answer.
+The same rule decides who answers a parked run of the app. In Slack and
+Microsoft Teams, only the person who started the chat can answer its question.
+The answer uses the account of the chat. A click on a Slack account notification
+uses the account linked to the person who clicked. Only that person sees a
+refusal. The question stays open. An answer link names nobody, so it answers
+only a run of an app that no team lists.
 
 A pull request review answers a build of Software Factory when the reviewer can
 write to the repository. Druks does not check the reviewer's team.

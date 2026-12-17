@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { createServer } from 'node:https'
-import { homedir } from 'node:os'
+import { homedir, platform } from 'node:os'
 import { join } from 'node:path'
 
 import { test as base, expect, type APIRequestContext, type Page } from '@playwright/test'
@@ -60,9 +60,11 @@ export const test = base.extend<
     })
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject)
-      // Every interface: a container reaches this process at the Docker bridge address on Linux,
-      // and through the host address of Docker Desktop on macOS.
-      server.listen(443, '0.0.0.0', resolve)
+      // On Linux, a container reaches this process at the Docker bridge address. Some GitHub
+      // runners hold 127.0.0.2:443, so every interface is not free there. Docker Desktop on
+      // macOS has no bridge address on the host.
+      const address = process.env.E2E_MOCK_ADDRESS ?? '172.17.0.1'
+      server.listen(443, platform() === 'linux' ? address : '0.0.0.0', resolve)
     })
     await provide()
     server.closeAllConnections()

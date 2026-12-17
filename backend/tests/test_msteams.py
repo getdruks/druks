@@ -1,3 +1,4 @@
+import inspect
 import json
 import logging
 import time
@@ -9,6 +10,7 @@ import httpx2
 import jwt as pyjwt
 import pytest
 from conftest import MANAGER_KEY, bind_ambient_session, connect_service, set_endpoint
+from druks import ui
 from druks.accounts.models import Account
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.agents.models import Agent
@@ -16,14 +18,23 @@ from druks.chat import service
 from druks.chat.channels.msteams.channel import MsteamsChannel
 from druks.chat.channels.msteams.constants import LINK_KEY
 from druks.chat.enums import ConversationSource, MessageRole
+from druks.chat.exceptions import FormError
 from druks.chat.models import Conversation
+from druks.durable import Run
+from druks.files import File
 from druks.files.storage import get_file_storage
+from druks.notifications.exceptions import DeliveryError
+from druks.notifications.models import Notification
+from druks.notifications.outbox import close_notifications
+from druks.notifications.services import create_park_notification
 from druks.redis import get_client
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.services.microsoft_teams import MicrosoftTeams
 from druks.services.microsoft_teams.services import SERVICE_URL_KEY
-from druks.services.microsoft_teams.webhooks import FILE_DOWNLOAD_INFO, KEYS_KEY
+from druks.services.microsoft_teams.webhooks import FILE_DOWNLOAD_INFO, KEYS_KEY, replace_buttons
+from druks.testing import seed_run
+from druks_field_notes.workflows import Summarize
 
 TENANT = "0f3c5b2a-1111-4222-8333-444455556666"
 CLIENT = "6731de76-14a6-49ae-97bc-6eba6914391e"
@@ -54,7 +65,12 @@ async def card(druks_db, manager_keys):
 
 
 @pytest.fixture
-def teams(monkeypatch):
+def refusals():
+    return []
+
+
+@pytest.fixture
+def teams(monkeypatch, refusals):
     """Answer the bot's calls to Teams locally, and record each request. Teams gives the
     one chat of the bot with Ana, and numbers the messages that the bot posts."""
     requests = []
@@ -65,6 +81,8 @@ def teams(monkeypatch):
             return httpx2.Response(200, json={"id": CHAT})
         if "/v3/teams/" in request.url.path:
             return httpx2.Response(200, json={"id": TEAM, "aadGroupId": GROUP})
+        if refusals:
+            return httpx2.Response(refusals.pop(0), json={"error": {"code": "MessageSizeTooBig"}})
         return httpx2.Response(200, json={"id": f"{len(requests)}000"})
 
     async def handle_async_request(self, request):
@@ -456,7 +474,7 @@ async def test_a_forwarded_link_links_only_the_person_who_opens_it(
     assert await get_client().get(LINK_KEY.format(token=link.rpartition("/")[2]))
 
 
-async def create_conversation(session, card, account) -> Conversation:
+async def create_conversation(session, card, account, *, thread_id="") -> Conversation:
     conversation = await Conversation.get_or_create_for_user(
         session,
         card,
@@ -465,7 +483,7 @@ async def create_conversation(session, card, account) -> Conversation:
         user_id=ANA,
         user_name="Ana Lima",
         user_phone="",
-        thread_id="",
+        thread_id=thread_id,
     )
     await session.commit()
     return conversation
@@ -832,3 +850,571 @@ async def test_the_agent_in_a_team_channel_thread_reads_it_first(card, druks_db)
     assert "call chat_read_thread and read the thread" in thread_prompt
     assert "ask them to tag you in the answer" in thread_prompt
     assert "call chat_read_thread" not in personal_prompt
+
+
+@pytest.fixture
+async def thread(card, druks_db):
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    return await create_conversation(druks_db, card, ana, thread_id=f"{TEAM}/{THREAD}")
+
+
+async def post_notice(session, conversation, notice):
+    message_id = await MsteamsChannel.post_buttons(session, conversation, notice)
+    await notice.mark_delivered(message_id)
+    await session.commit()
+
+
+async def ask(session, conversation, *blocks, fields=(), question="Which plan?") -> Notification:
+    stack = ui.Stack(blocks)
+    text = stack.to_markdown()
+    notice = await Notification.create(
+        session,
+        conversation_id=conversation.id,
+        reason="question.asked",
+        body=f"{text}\n\n{question}" if text else question,
+        blocks=[block.model_dump(mode="json", by_alias=True) for block in blocks] or None,
+        question_offset=len(text),
+        actions=None if fields else [{"id": "1", "label": "Basic"}, {"id": "2", "label": "Pro"}],
+        fields=[field.model_dump() for field in fields] or None,
+    )
+    await post_notice(session, conversation, notice)
+    return notice
+
+
+def card_body(request) -> list[dict]:
+    [attachment] = json.loads(request.content)["attachments"]
+    assert attachment["contentType"] == "application/vnd.microsoft.card.adaptive"
+    return attachment["content"]["body"]
+
+
+async def invoke(client, notice, button, *, data=None, **changes):
+    chat_id, _, activity_id = notice.message_id.rpartition(":")
+    activity = channel_activity() if chat_id == THREAD else message_activity()
+    activity.update(
+        type="invoke",
+        name="adaptiveCard/action",
+        replyToId=activity_id,
+        # Teams adds the inputs to the data of the button.
+        value={"action": {**button, "data": {**button.get("data", {}), **(data or {})}}},
+    )
+    activity.update(changes)
+    return await client.post(WEBHOOK, json=activity, headers=sign())
+
+
+async def run_started(started):
+    await inspect.unwrap(started.args[0])(*started.args[1:], **started.kwargs)
+
+
+async def test_a_personal_chat_choice_reaches_the_agent_and_replaces_the_buttons(
+    card, druks_db, druks_client, teams, delivery
+):
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    await link_person(druks_db, ana)
+    conversation = await create_conversation(druks_db, card, ana)
+    notice = await ask(
+        druks_db, conversation, question="Start **a plan**?\n\n- Name: a\\*b\n- Seats: 3"
+    )
+    assert notice.message_id == f"{CHAT}:2000"
+    *question, buttons = card_body(teams[-1])
+    # The question is Markdown, so its words keep their bold and their escapes.
+    assert [part["text"] for part in question] == [
+        "Start **a plan**?",
+        "- Name: a\\*b\n- Seats: 3",
+    ]
+    assert [button["title"] for button in buttons["actions"]] == ["Basic", "Pro"]
+
+    response = await invoke(druks_client, notice, buttons["actions"][1])
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "statusCode": 200,
+        "type": "application/vnd.microsoft.activity.message",
+        "value": "Druks has your answer.",
+    }
+    await druks_db.refresh(conversation, ["messages"])
+    assert [message.body for message in conversation.messages] == ["Pro"]
+    turn, edit = delivery.await_args_list
+    assert turn.args == (service.deliver, conversation.id)
+    assert edit.args == (replace_buttons, notice.id)
+    await run_started(edit)
+    assert (teams[-1].method, teams[-1].url.path) == (
+        "PUT",
+        f"/emea/v3/conversations/{CHAT}/activities/2000",
+    )
+    *prompt, outcome = card_body(teams[-1])
+    assert (prompt, outcome["text"]) == (question, "Ana Lima chose Pro.")
+
+
+async def test_two_clicks_in_a_thread_give_one_answer(
+    thread, druks_db, druks_client, teams, delivery
+):
+    notice = await ask(druks_db, thread)
+    assert notice.message_id == f"{THREAD}:1000"
+    assert teams[0].url.path.endswith(f"/conversations/{THREAD}/activities")
+    buttons = card_body(teams[0])[-1]["actions"]
+    await invoke(druks_client, notice, buttons[0])
+    second = await invoke(druks_client, notice, buttons[1])
+
+    assert second.json()["value"] == "This notification was already acknowledged."
+    await druks_db.refresh(thread, ["messages"])
+    assert [message.body for message in thread.messages] == ["Basic"]
+
+
+async def test_another_person_gets_the_reason_and_the_question_stays_open(
+    thread, druks_db, druks_client, teams, delivery
+):
+    notice = await ask(druks_db, thread)
+    button = card_body(teams[0])[-1]["actions"][0]
+    response = await invoke(
+        druks_client, notice, button, **{"from": {"id": BEN, "aadObjectId": BEN_OBJECT_ID}}
+    )
+
+    assert response.status_code == 200
+    assert "Only the person of this conversation" in response.json()["value"]
+    await druks_db.refresh(notice)
+    assert not notice.is_acknowledged
+    delivery.assert_not_awaited()
+    assert len(teams) == 1
+
+
+@pytest.mark.parametrize(
+    ("changes", "code"),
+    [
+        ({"name": "other"}, 200),
+        ({"channelData": {"tenant": {"id": "other"}}}, 200),
+        ({"value": {"action": {"verb": "bad"}}}, 400),
+    ],
+)
+async def test_the_webhook_ignores_other_invokes_and_refuses_a_bad_card_action(
+    thread, druks_db, druks_client, teams, delivery, changes, code
+):
+    notice = await ask(druks_db, thread)
+    button = card_body(teams[0])[-1]["actions"][0]
+    response = await invoke(druks_client, notice, button, **changes)
+    assert response.status_code == code
+    if code == 200:
+        assert response.json()["handled"] is False
+    delivery.assert_not_awaited()
+
+
+async def test_a_form_keeps_a_comma_in_an_option_and_accepts_a_missing_input(
+    thread, druks_db, druks_client, teams, delivery
+):
+    fields = [
+        ui.MultiSelectField(
+            name="sites",
+            label="Sites",
+            is_required=True,
+            options=[ui.Option("East", value="a,b"), ui.Option("West", value="c")],
+        ),
+        ui.CheckboxField(name="notify", label="Notify"),
+        ui.TextAreaField(name="reason", label="Reason"),
+    ]
+    notice = await ask(druks_db, thread, fields=fields)
+    _, sites, notify, reason, buttons = card_body(teams[0])
+    assert sites["isMultiSelect"] and "isRequired" not in sites
+    assert notify["type"] == "Input.Toggle"
+    assert reason["isMultiline"] and reason["label"] == "Reason (optional)"
+    [submit] = buttons["actions"]
+    assert submit["title"] == "Submit"
+    data = {"sites": ",".join(option["value"] for option in sites["choices"]), "notify": "false"}
+
+    await invoke(druks_client, notice, submit, data=data)
+
+    await druks_db.refresh(thread, ["messages"])
+    assert [message.body for message in thread.messages] == [
+        "Sites: East, West\nNotify: No\nReason: (no answer)"
+    ]
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        ui.TextAreaField(name="tags", label="Tags", is_list=True),
+        ui.TextField(name="notes", label="Notes", value="x" * 50_000),
+    ],
+)
+def test_the_channel_refuses_a_form_that_cannot_fit_or_has_no_input(field):
+    with pytest.raises(FormError):
+        MsteamsChannel.validate_fields([field.model_dump()])
+
+
+async def approval(session, conversation, *blocks, gate="review") -> Notification:
+    controls = [{"id": "approve", "note_required": True}]
+    reply_fields = ["action", "answers", "note"]
+    if gate == "ask":
+        controls = [
+            {"id": "continue", "note_required": False},
+            {"id": "stop", "note_required": False},
+        ]
+        reply_fields = ["answers"]
+    run = await seed_run(
+        session,
+        kind=Summarize.kind,
+        state="parked",
+        account_id=conversation.account_id,
+        input_gate=gate,
+        input_request={
+            "presentation": "in_app",
+            "context": [
+                block.model_dump(mode="json", by_alias=True, context={"action_url": "/review"})
+                for block in blocks
+            ],
+            "controls": controls,
+            "questions": [
+                {"id": "plan", "prompt": "Which plan?", "options": [{"id": "pro", "label": "Pro"}]},
+                {"id": "when", "prompt": "When?", "options": []},
+            ],
+            "reply_fields": reply_fields,
+        },
+    )
+    run.conversation_id = conversation.id
+    notice_id = await create_park_notification(
+        session, run, None, conversation_id=conversation.id, deep_link=run.get_link()
+    )
+    notice = await session.get(Notification, notice_id)
+    await post_notice(session, conversation, notice)
+    return notice
+
+
+async def test_a_thread_approval_needs_its_note_and_resumes_the_run_as_the_chat_account(
+    thread, druks_db, druks_client, teams, delivery, monkeypatch
+):
+    resume = AsyncMock()
+    monkeypatch.setattr(Run, "resume", resume)
+    notice = await approval(druks_db, thread)
+    plan, when, note, buttons = card_body(teams[0])[-4:]
+    assert [field["id"] for field in (plan, when, note)] == [
+        "question:plan",
+        "question:when",
+        "note",
+    ]
+    [approve] = buttons["actions"]
+    refusal = await invoke(druks_client, notice, approve)
+    assert "needs a note" in refusal.json()["value"]
+    resume.assert_not_awaited()
+    response = await invoke(
+        druks_client, notice, approve, data={"question:plan": "pro", "note": "Today"}
+    )
+
+    assert response.status_code == 200
+    resume.assert_awaited_once_with(
+        action="approve", answers={"plan": "pro"}, note="Today", answered_by="ana@example.com"
+    )
+    await run_started(delivery.await_args)
+    assert teams[-1].url.path.endswith(f"/conversations/{THREAD}/activities/1000")
+    assert card_body(teams[-1])[-1]["text"] == (
+        "Ana Lima chose Approve.\n\nWhich plan?: Pro\n\nWhen?: (no answer)\n\nNote: Today"
+    )
+
+
+async def test_next_and_back_keep_an_answer_until_the_person_clears_it(
+    thread, druks_db, druks_client, teams, delivery
+):
+    notice = await approval(druks_db, thread, gate="ask")
+    first, buttons = card_body(teams[0])[-2:]
+    assert first["id"] == "question:plan"
+    await invoke(druks_client, notice, buttons["actions"][0], data={"question:plan": "pro"})
+    await run_started(delivery.await_args)
+    second, buttons = card_body(teams[-1])[-2:]
+    assert second["id"] == "question:when"
+    assert [action["title"] for action in buttons["actions"]] == ["Back", "Continue", "Stop"]
+    await invoke(druks_client, notice, buttons["actions"][0])
+    await run_started(delivery.await_args)
+    first, buttons = card_body(teams[-1])[-2:]
+    assert first["value"] == "pro"
+
+    # Teams leaves out the input that the person cleared.
+    await invoke(druks_client, notice, buttons["actions"][0])
+    await druks_db.refresh(notice)
+    assert notice.get_values({}) == {}
+
+
+async def test_an_action_in_a_cell_asks_for_confirmation_before_it_runs(
+    thread, druks_db, druks_client, teams, delivery, monkeypatch
+):
+    await link_person(druks_db, thread.account)
+    archive = ui.Action(
+        label="Archive",
+        confirm="Archive this note?",
+        operation="archive_note",
+        arguments={"note_id": 7},
+    )
+    table = ui.Table(
+        columns=[ui.TableColumn("Note"), ui.TableColumn("Action")],
+        rows=[ui.TableRow(["Plan", ui.ControlsValue([archive])])],
+    )
+    notice = await approval(druks_db, thread, table)
+    table = next(element for element in card_body(teams[0]) if element["type"] == "Table")
+    [button] = table["rows"][1]["cells"][1]["items"][0]["actions"]
+    assert (button["type"], button["title"]) == ("Action.ShowCard", "Archive")
+    prompt, buttons = button["card"]["body"]
+    assert prompt["text"] == "Archive this note?"
+    [confirm] = buttons["actions"]
+    assert confirm["type"] == "Action.Execute"
+    route = AsyncMock(return_value=httpx.Response(204))
+    monkeypatch.setattr("druks.notifications.clicks.call_route", route)
+
+    response = await invoke(druks_client, notice, confirm)
+
+    assert response.json()["value"] == "Druks runs the action."
+    route.assert_not_awaited()
+    await run_started(delivery.await_args)
+    assert route.await_args.kwargs["account_id"] == thread.account_id
+    await druks_db.refresh(notice)
+    assert "ana@example.com ran Archive." in notice.body
+    assert "ana@example.com ran Archive." in teams[-1].content.decode()
+
+
+async def test_only_the_clicked_actions_fields_reach_its_route(
+    thread, druks_db, druks_client, teams, delivery, monkeypatch
+):
+    await link_person(druks_db, thread.account)
+    form = ui.Form(
+        fields=[
+            ui.CheckboxField(name="notify", label="Notify"),
+            ui.MultiSelectField(
+                name="sites", label="Sites", options=[ui.Option("Both", value="a,b")]
+            ),
+            ui.TextField(name="body", label="Note"),
+        ],
+        action=ui.Action(label="Write", operation="write_note"),
+    )
+    notice = await approval(druks_db, thread, form, form)
+    buttons = [part for part in card_body(teams[0]) if part["type"] == "ActionSet"]
+    route = AsyncMock(return_value=httpx.Response(204))
+    monkeypatch.setattr("druks.notifications.clicks.call_route", route)
+
+    await invoke(
+        druks_client,
+        notice,
+        buttons[1]["actions"][0],
+        data={"1.body": "Other", "2.sites": "a%2Cb", "2.notify": "true", "note": "Today"},
+    )
+    await run_started(delivery.await_args)
+
+    assert route.await_args.kwargs["json"] == {"body": "", "sites": ["a,b"], "notify": True}
+    inputs = [part["id"] for part in card_body(teams[-1]) if part["type"].startswith("Input.")]
+    assert inputs == ["1.notify", "1.sites", "1.body", "question:plan", "question:when", "note"]
+
+
+async def test_an_unlinked_clicker_gets_the_connect_link_only_in_their_personal_chat(
+    thread, druks_db, druks_client, teams, delivery
+):
+    set_endpoint("https://druks.example")
+    action = ui.Action(label="Archive", operation="archive_note", arguments={"note_id": 7})
+    notice = await approval(druks_db, thread, action)
+    buttons = next(part for part in card_body(teams[0]) if part["type"] == "ActionSet")
+
+    response = await invoke(druks_client, notice, buttons["actions"][0])
+
+    assert "personal chat" in response.json()["value"]
+    await run_started(delivery.await_args)
+    assert json.loads(teams[1].content)["members"] == [{"id": ANA}]
+    assert teams[2].url.path.endswith(f"/conversations/{CHAT}/activities")
+    link = f"https://druks.example/api/oauth/microsoft_teams/connect?next=%2Fruns%2F{notice.run_id}"
+    assert link in json.loads(teams[2].content)["text"]
+    assert len(teams) == 3
+
+
+async def test_only_the_clicker_gets_a_late_refusal_from_the_app(
+    thread, druks_db, druks_client, teams, delivery, monkeypatch
+):
+    await link_person(druks_db, thread.account)
+    action = ui.Action(label="Archive", operation="archive_note", arguments={"note_id": 7})
+    notice = await approval(druks_db, thread, action)
+    buttons = next(part for part in card_body(teams[0]) if part["type"] == "ActionSet")
+    refusal = httpx.Response(403, json={"code": "DENIED", "message": "Only the owner can archive."})
+    monkeypatch.setattr("druks.notifications.clicks.call_route", AsyncMock(return_value=refusal))
+
+    await invoke(druks_client, notice, buttons["actions"][0])
+    await run_started(delivery.await_args)
+
+    _, personal, reason = teams
+    assert json.loads(personal.content)["members"] == [{"id": ANA}]
+    assert reason.url.path.endswith(f"/conversations/{CHAT}/activities")
+    assert json.loads(reason.content)["text"] == "Only the owner can archive."
+
+
+async def test_an_oversize_card_keeps_the_question_and_buttons_with_the_start_of_the_text(
+    thread, druks_db, teams
+):
+    await ask(druks_db, thread, ui.Text("🌍" * 25_000))
+
+    [post] = teams
+    message = json.loads(post.content)
+    assert message["textFormat"] == "extendedmarkdown"
+    assert message["text"].startswith("🌍") and message["text"].endswith("…")
+    assert len(post.content.decode().encode("utf-16-le")) <= 80 * 1024
+    prompt, buttons = card_body(post)
+    assert prompt["text"] == "Which plan?"
+    assert [button["title"] for button in buttons["actions"]] == ["Basic", "Pro"]
+
+
+@pytest.mark.parametrize("code", [400, 413])
+async def test_a_refused_card_keeps_the_form_with_the_text(thread, druks_db, teams, refusals, code):
+    refusals.append(code)
+    facts = ui.Facts([ui.Fact("Owner", "Ana")])
+    await ask(druks_db, thread, facts, fields=[ui.TextField(name="name", label="Name")])
+
+    card, fallback = teams
+    assert card.url == fallback.url
+    assert card_body(card)[0]["type"] == "FactSet"
+    assert json.loads(fallback.content)["text"] == facts.to_markdown()
+    assert card_body(fallback) == card_body(card)[1:]
+
+
+async def test_a_second_refusal_leaves_a_short_reason_for_the_outbox(
+    thread, druks_db, teams, refusals
+):
+    refusals.extend([413, 400])
+    with pytest.raises(DeliveryError) as failure:
+        await ask(druks_db, thread, ui.Text("Private data"))
+
+    assert len(teams) == 2
+    assert str(failure.value) == "Delivery failed: Teams HTTP 400."
+
+
+async def test_a_large_review_keeps_the_form_and_all_its_buttons_in_order(thread, druks_db, teams):
+    set_endpoint("https://druks.example")
+    actions = [ui.Action(label=f"Write {number}", operation="write_note") for number in range(7)]
+    form = ui.Form(
+        fields=[ui.TextField(name="body", label="Note")],
+        action=actions[0],
+        extra_actions=actions[1:],
+    )
+    notice = await approval(druks_db, thread, ui.Text("x" * 50_000), form)
+
+    [post] = teams
+    assert json.loads(post.content)["text"].endswith(f"…\n{notice.deep_link}")
+    field, first, second, *approval_inputs = card_body(post)
+    assert field["id"] == "2.body"
+    assert [button["title"] for button in first["actions"]] == [
+        f"Write {number}" for number in range(6)
+    ]
+    assert [button["title"] for button in second["actions"]] == ["Write 6"]
+    assert approval_inputs[-1]["actions"][0]["title"] == "Approve"
+
+
+async def test_a_question_closed_before_delivery_shows_no_buttons(thread, druks_db, teams):
+    notice = await Notification.create(
+        druks_db,
+        conversation_id=thread.id,
+        reason="question.asked",
+        body="Plans\n\nWhich plan?",
+        question_offset=len("Plans"),
+        actions=[{"id": "1", "label": "Basic"}, {"id": "2", "label": "Pro"}],
+    )
+    await notice.mark_acknowledged()
+    await post_notice(druks_db, thread, notice)
+
+    [post] = teams
+    assert json.loads(post.content)["text"] == "Plans"
+    assert [part["text"] for part in card_body(post)] == ["Which plan?", "This question is closed."]
+
+
+async def test_a_written_answer_closes_the_question_in_its_thread(thread, druks_db, teams):
+    notice = await ask(druks_db, thread)
+    await notice.mark_acknowledged()
+    await MsteamsChannel.remove_buttons(druks_db, thread, notice)
+
+    _, edit = teams
+    assert (edit.method, edit.url.path) == (
+        "PUT",
+        f"/teams/v3/conversations/{THREAD}/activities/1000",
+    )
+    assert [part["text"] for part in card_body(edit)] == ["Which plan?", "This question is closed."]
+
+
+async def test_a_dashboard_answer_removes_the_actions_and_approval_inputs(thread, druks_db, teams):
+    action = ui.Action(label="Archive", operation="archive_note", arguments={"note_id": 7})
+    notice = await approval(druks_db, thread, action)
+    await inspect.unwrap(close_notifications)(notice.run_id, notice.run_parked_at.isoformat())
+
+    post, edit = teams
+    assert edit.method == "PUT" and edit.url.path == f"{post.url.path}/1000"
+    body = card_body(edit)
+    assert body[-1]["text"] == "This question is closed."
+    assert all(part["type"] not in ("ActionSet", "Input.Text", "Input.ChoiceSet") for part in body)
+
+
+async def test_a_reply_draws_headings_tables_quotes_and_code_in_order(thread, druks_db, teams):
+    text = "# Plan\n\n| Part | Count |\n| --- | ---: |\n| Fan | 2 |\n\n> Ready\n\n```\na\nb\n```"
+    reply = await thread.create_message(
+        druks_db,
+        text,
+        role=MessageRole.ASSISTANT,
+        blocks=[ui.Text("[Ana](https://example.com)").model_dump()],
+    )
+    await MsteamsChannel.send_reply(druks_db, thread, reply)
+
+    [post] = teams
+    assert json.loads(post.content)["summary"].startswith("# Plan")
+    heading, table, quote, code, plain = card_body(post)
+    assert (heading["style"], heading["text"]) == ("heading", "Plan")
+    assert table["rows"][1]["cells"][0]["items"][0]["text"] == "Fan"
+    assert quote["style"] == "emphasis"
+    assert (code["type"], code["codeSnippet"]) == ("CodeBlock", "a\nb")
+    assert (code["fallback"]["fontType"], code["fallback"]["text"]) == ("Monospace", "a\n\nb")
+    assert plain["text"] == r"\[Ana\](https://example.com)"
+    assert reply.source_id == f"{THREAD}:1000"
+
+
+async def test_a_table_and_a_chart_keep_their_values_and_the_chart_has_a_text_form(
+    thread, druks_db, teams
+):
+    table = ui.Table(
+        columns=[ui.TableColumn("Weight")], rows=[ui.TableRow([ui.NumberValue(15, unit="kg")])]
+    )
+    chart = ui.Chart(
+        kind="bar",
+        title="Builds",
+        categories=["Day"],
+        series=[ui.ChartSeries(label="OK", points=[7])],
+    )
+    await ask(druks_db, thread, table, chart)
+
+    grid, bars, *_ = card_body(teams[0])
+    assert grid["firstRowAsHeaders"]
+    [number] = grid["rows"][1]["cells"][0]["items"]
+    assert (number["text"], number["horizontalAlignment"]) == ("15 kg", "Right")
+    assert (bars["type"], bars["data"]) == ("Chart.VerticalBar", [{"x": "Day", "y": 7}])
+    title, values = bars["fallback"]["items"]
+    assert (title["text"], values["type"]) == ("Builds", "Table")
+
+
+@pytest.mark.usefixtures("tmp_data_dir")
+async def test_a_druks_image_does_not_use_the_text_budget(thread, druks_db, teams):
+    photo = await File.create(
+        name="rack.png",
+        content_type="image/png",
+        content=b"a" * 90_000,
+        app="field_notes",
+        uploaded_by=None,
+    )
+    await ask(druks_db, thread, ui.Image(url=photo.url, alternative_text="Rack", caption="Rear"))
+
+    image, caption, *_ = card_body(teams[0])
+    assert image["url"].startswith("data:image/png;base64,")
+    assert (image["altText"], caption["text"]) == ("Rack", "Rear")
+
+
+async def test_the_agent_reads_the_card_in_its_own_thread_message(
+    thread, druks_db, teams, microsoft
+):
+    table = ui.Table(columns=[ui.TableColumn("Part")], rows=[ui.TableRow(["Fan"])])
+    await ask(druks_db, thread, ui.Facts([ui.Fact("Owner", "Ana")]), table)
+    [attachment] = json.loads(teams[0].content)["attachments"]
+    attachment["content"] = json.dumps(attachment["content"])
+    bot = {"user": None, "application": {"id": CLIENT, "displayName": "Druks"}}
+    microsoft.answers = [
+        httpx.Response(200, json=graph_message("1700000000000", bot, "Read this.")),
+        httpx.Response(
+            200, json={"value": [graph_message("1000", bot, "", attachments=[attachment])]}
+        ),
+    ]
+
+    _, reply = await MsteamsChannel.read_thread(druks_db, thread)
+
+    assert reply["is_from_you"]
+    assert reply["text"] == "Owner: Ana\nPart\nFan\nWhich plan?\nBasic\nPro"

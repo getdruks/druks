@@ -460,8 +460,8 @@ Every block and value except `GateControls` has a text form. An `Action` and a
 It writes the text form as markdown that names no channel.
 
 An approval keeps the blocks of a review's context beside their text form. A
-channel that draws no blocks sends the text. Slack draws some of the blocks with
-its own blocks. See [Approvals in Slack](#approvals-in-slack).
+channel that draws no blocks sends the text. See how [Slack](#approvals-in-slack) and
+[Microsoft Teams](#adaptive-cards-in-microsoft-teams) draw the blocks.
 
 | Block or value | Text form |
 | --- | --- |
@@ -518,8 +518,8 @@ A `Form` in a review's context gets the page of the run on its action and on eac
 extra action too. Its text form is its title as a heading, its description, and
 the label of each of its actions, linked to that page. A channel that shows no
 inputs then shows the form as a link to the page where the person completes it.
-Slack draws some actions and forms with inputs and buttons. See
-[Actions in Slack](#actions-in-slack).
+[Slack](#actions-in-slack) and [Microsoft Teams](#adaptive-cards-in-microsoft-teams)
+draw some actions and forms with inputs and buttons.
 
 In any other place, the `to_markdown()` of an `Action` or a `Form` raises
 `NoTextFormError` too. `report` refuses a [status](#status-in-slack) that holds
@@ -914,6 +914,40 @@ says so.
 
 Druks does not try a refused or failed action again. When Druks stops after the
 route answers and before it records the line, the action can run once more.
+
+## Adaptive Cards in Microsoft Teams
+
+Druks sends one Adaptive Card for a reply with blocks or an approval in a
+[Teams chat](chat.md#microsoft-teams). The blocks stay in order.
+
+| Block | In Teams |
+| --- | --- |
+| `Text`, `Markdown`, `Quote` | Text that wraps. Headings have sizes. Code becomes a code block. On a phone, it can show as text in a fixed-width font. A quote has a shaded background. A Markdown table becomes a table. |
+| `Callout`, `EmptyState` | A title, text, and links. The tone sets the background of a callout. |
+| `Facts`, `Metrics` | A fact set under the title. A value keeps its link. |
+| `Divider`, `Link` | A separator or a button that opens the link. |
+| `Table` | A header row and cells. Numbers align to the right. |
+| `Chart` | A line, bar, or pie chart. An area chart uses lines. Teams groups bars for more than one series. A client that cannot draw the chart can show its numbers in a table. |
+| `Progress`, `Timeline` | A line for each step or event, with the status in words. |
+| `Image`, `ImageGallery` | Images in order, with alternative text and a caption below each image. |
+| `Card`, `Cards`, `Section`, `Stack`, `Columns` | Cards and sections with titles group their blocks. Cards and stacks read from top to bottom. Columns sit side by side. Groups can contain other groups. |
+| `Action`, `Form` | The [same inputs and buttons as in Slack](#actions-in-slack). A button with `confirm` opens a card with the question and a second button. |
+
+Other blocks use their [text form](#text-forms). An outside image needs HTTPS
+and a PNG, JPEG, or GIF address. Druks applies the
+[same file and access checks as in Slack](#approvals-in-slack) and puts the
+image data in the card for a file of at most 1 MiB. Other images keep their links.
+
+Druks puts up to six buttons in each group. It checks the inputs of the
+selected action on the server. Only the person who clicked sees a refusal.
+The bot sends a link to connect an account or a later refusal from the app
+to that person's personal chat.
+
+Druks allows 80 KB for the message in UTF-16, excluding inline image data.
+If the card exceeds this limit or Teams refuses it, Druks sends the body as
+text. It cuts the end of the body if necessary. The link, question, inputs,
+and buttons stay. After an answer, the card shows who answered and what they
+chose or wrote. An answer in Druks closes the question in Teams.
 
 ## Status in Slack
 

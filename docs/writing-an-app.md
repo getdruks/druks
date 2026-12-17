@@ -1504,24 +1504,23 @@ reply = await self.review(
 )
 ```
 
-The dashboard draws the blocks as a page draws them. Slack draws some blocks of
-an approval with its own blocks. These are the facts, metrics, dividers, links,
-tables, charts, progress steps, timelines, images, image galleries, cards,
-sections, columns, and stacks. Slack shows the other blocks as their
-[text forms](druks-ui.md#text-forms). See
-[Approvals in Slack](druks-ui.md#approvals-in-slack).
+The dashboard draws the blocks as a page draws them.
+[Slack](druks-ui.md#approvals-in-slack) and
+[Microsoft Teams](druks-ui.md#adaptive-cards-in-microsoft-teams) draw the
+blocks that they support. They show the other blocks as their
+[text forms](druks-ui.md#text-forms).
 
 An `Action` or a `Form` in the blocks names the app's own writes. At the top of
-the blocks, Slack draws an input for each of its fields and a button for each of
+the blocks, Slack and Teams draw an input for each field and a button for each of
 its actions. A form's `extra_actions` are more buttons that send the same
 fields. An action with no fields alone in a cell of a table is a button too. The
 table must be at the top of the blocks and select no rows.
 
 A click runs the operation through its route, as the person who clicks. The
-click sends the answers in the inputs of its block. Slack uses the `label` and
+click sends the answers in the inputs of its block. Both channels use the `label` and
 the `confirm` of the action. `tone`, `refresh`, and `link` have no effect there.
 
-Any other action, and a form with `submit="change"`, shows in Slack as its
+Any other action, and a form with `submit="change"`, shows in both channels as its
 label, linked to the run's page. The person runs it there as on a page. See
 [Actions in Slack](druks-ui.md#actions-in-slack).
 
@@ -1554,7 +1553,7 @@ whose username names no person. `answered_by` is empty when no account answered:
 
 - an answer from outside Druks
 - a link in a notification
-- a click in Slack by a person whose Slack account is not linked
+- a click on a Slack account notification by a person with no linked account
 
 Only Druks sets it. `answer()` refuses `answered_by`.
 
@@ -1697,10 +1696,10 @@ post the message a second time.
 - A workflow that no chat started shows its status where its account's
   notifications go. That is the Slack channel that its account chose, else the
   account's direct message. See [Notifications](configuration.md#notifications).
-- A web chat keeps the status in Druks. So does a chat on a channel that cannot
-  edit a message, such as WhatsApp. So does an account with no Slack channel and
-  no linked Slack account. Druks sends no message. It does not send the status of
-  a chat to the account instead.
+- A web chat keeps the status in Druks. So does a chat on a channel that shows
+  no status message, such as WhatsApp or Teams. So does an account with no
+  Slack channel and no linked Slack account. Druks sends no message. It does
+  not send the status of a chat to the account instead.
 
 The first report posts the message. Each later report edits it. The bell in the
 dashboard does not show a status, because the workflow changes it in place.

@@ -22,3 +22,15 @@ WELCOME_TEMPLATE = "chat/channels/msteams/welcome.md"
 MESSAGE_TEXT_LIMIT = 20_000
 # How many replies of a thread the agent reads, after the thread's first message.
 THREAD_MESSAGES = 200
+
+# Teams counts the JSON in UTF-16 and leaves out the bytes of inline images.
+MESSAGE_BYTES_LIMIT = 80 * 1024
+IMAGE_BYTES_LIMIT = 1024 * 1024
+# Teams shows this many buttons of one set.
+ACTIONS_PER_SET = 6
+# What each button of a question sends with the name of the first field that its card shows.
+SHOWN_FIELD_KEY = "druks:shown"
+# How much of the text of a card the notification of the message shows.
+SUMMARY_LIMIT = 256
+# The kind of an attachment that is a card.
+ADAPTIVE_CARD_CONTENT_TYPE = "application/vnd.microsoft.card.adaptive"

@@ -21,8 +21,6 @@ WELCOME_TEMPLATE = "chat/channels/slack/welcome.md"
 MARKDOWN_TEXT_LIMIT = 12_000
 # Slack's limit for the text field of an edit. The blocks of the edit show the whole message.
 EDIT_TEXT_LIMIT = 4_000
-# What ends a message that Druks cut to fit, in a paragraph of its own.
-TRUNCATION_MARKER = "\n\n…"
 # Slack's limits for a message of inputs, from the Block Kit reference.
 MESSAGE_BLOCKS_LIMIT = 50
 BLOCK_ID_LIMIT = 255
@@ -84,9 +82,7 @@ CONFIRM_TEXT_LIMIT = 300
 CONFIRM_BUTTON_LIMIT = 30
 # What the button that closes the dialog says, as on the dashboard.
 CONFIRM_DENY_TEXT = "Back"
-# The image formats that Slack draws, and its limits for an image, from the Block Kit reference.
-IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif")
-IMAGE_CONTENT_TYPES = ("image/png", "image/jpeg", "image/gif")
+# Slack's limits for an image, from the Block Kit reference.
 IMAGE_URL_LIMIT = 3000
 IMAGE_ALT_TEXT_LIMIT = 2000
 IMAGE_TITLE_LIMIT = 2000
@@ -95,7 +91,3 @@ IMAGE_TITLE_LIMIT = 2000
 IMAGE_BYTES_LIMIT = 10 * 1024 * 1024
 # What a button that opens a link sends as its action. A click on it answers no notification.
 LINK_BUTTON_ACTION_ID = "link"
-# The id of each input of a block of a notification starts with the position of the block.
-# Two blocks can then have fields of one name. The inputs of an approval keep the names of
-# their fields.
-INPUT_ID_PREFIX = "{position}."

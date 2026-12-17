@@ -1,15 +1,29 @@
 import json
+from urllib.parse import quote, unquote, urlsplit
 
 import httpx
+from dbos import DBOS
 from fastapi import HTTPException, status
 from fastapi.responses import JSONResponse, Response
 from joserfc import jws
+from microsoft_teams.api.models.adaptive_card import AdaptiveCardActionMessageResponse
 
 from druks.accounts.exceptions import InvalidAssertionError
 from druks.accounts.jwt import verify_claims
+from druks.chat.channels.msteams.constants import SHOWN_FIELD_KEY
+from druks.chat.channels.msteams.delivery import deliver_notification, get_personal_chat, post
+from druks.durable.engine import step_session
+from druks.exceptions import ObjectNotFound
+from druks.locks import lock
+from druks.notifications import exceptions
+from druks.notifications.buttons import decode_click
+from druks.notifications.clicks import call_action, check_action, take_choice
+from druks.notifications.constants import CLOSED_MESSAGE, INPUT_ID_PREFIX, NOTIFICATION_LOCK
+from druks.notifications.models import Notification
 from druks.redis import get_client
 from druks.secrets.models import VaultSecret
 from druks.services.exceptions import ServiceNotConnectedError
+from druks.settings import get_settings
 from druks.webhooks import Webhook, WebhookEvent
 
 from .services import SERVICE_URL_KEY, MicrosoftTeams
@@ -24,6 +38,28 @@ KEYS_TTL_SECONDS = 60 * 60
 TEAMS = "msteams"
 # The kind of an attachment that is a file that a person uploaded.
 FILE_DOWNLOAD_INFO = "application/vnd.microsoft.teams.file.download.info"
+# The name of the invoke activity that a click on a button of a card sends.
+CARD_ACTION = "adaptiveCard/action"
+
+# What a person reads right after their click.
+ANSWERED_MESSAGE = "Druks has your answer."
+KEPT_MESSAGE = "Druks keeps your answer until you select Continue."
+STARTED_MESSAGE = "Druks runs the action."
+NOT_CONNECTED_MESSAGE = (
+    "Your Microsoft Teams account is not connected to Druks. The bot tells you in your "
+    "personal chat how to connect it."
+)
+# What a person with no linked account reads in their personal chat after a click on an action.
+CONNECT_MESSAGE = (
+    "Your Microsoft Teams account is not connected to Druks, so Druks cannot run this action "
+    "as you. Connect it here, then click the button again: {url}"
+)
+# The same message, for an installation with no address for the link.
+CONNECT_IN_DRUKS_MESSAGE = (
+    "Your Microsoft Teams account is not connected to Druks, so Druks cannot run this action "
+    "as you. Open the Microsoft Teams card under Settings → Connections → Services in Druks "
+    "and connect it. Then click the button again."
+)
 
 
 async def get_endorsements(key_id: str) -> list[str]:
@@ -54,6 +90,36 @@ def list_files(activity: dict) -> list[dict]:
     ]
 
 
+def get_values(notification: Notification, position: list[int], data: dict[str, str]) -> dict:
+    """The answers to the fields of the clicked block or question, in the shapes that a form's
+    fields read. Teams sends each answer as text, and leaves out an empty one."""
+    fields, prefix = notification.fields or [], ""
+    if position:
+        fields = notification.blocks[position[0]].get("fields", [])
+        prefix = INPUT_ID_PREFIX.format(position=position[0])
+    values = {}
+    for field in fields:
+        name = prefix + field["name"]
+        is_shown = name in data or name == data.get(SHOWN_FIELD_KEY)
+        if notification.run_id and not position and not is_shown:
+            # Back and Next kept the answer to a question that the card does not show.
+            continue
+        value = data.get(name, "")
+        match field["field"]:
+            case "multi_select":
+                values[name] = [unquote(option) for option in value.split(",") if option]
+            case "checkbox":
+                values[name] = value == "true"
+            case _:
+                values[name] = value
+    return values
+
+
+def get_click_response(text: str) -> JSONResponse:
+    """The answer to a click. Teams shows its text only to the person who clicked."""
+    return JSONResponse(AdaptiveCardActionMessageResponse(value=text).model_dump(by_alias=True))
+
+
 class MsteamsMessage(WebhookEvent):
     name = "msteams.message"
     event_label = "Somebody writes a message in Microsoft Teams"
@@ -70,7 +136,7 @@ class MsteamsBotJoined(WebhookEvent):
 class MsteamsMessages(Webhook):
     """Publishes each message that a person of the card's tenant writes in a personal chat
     with the bot or in a team channel, and the bot's join to a team, as facts. It does not
-    handle conversations."""
+    handle conversations. A click on a card of the bot answers its notification."""
 
     provider = MicrosoftTeams.slug
     path = "msteams/messages/"
@@ -120,6 +186,126 @@ class MsteamsMessages(Webhook):
         """Replies go to the address that the newest activity names, so Redis keeps it."""
         await get_client().set(SERVICE_URL_KEY, self.data["serviceUrl"])
 
+    async def on_invoke(self) -> Response:
+        """Answer a click on a button of a card. The edit of the card and the action run after
+        the response, because Teams waits for it."""
+        activity = self.data
+        card = await MicrosoftTeams.get()
+        if activity.get("name") != CARD_ACTION or not self.is_from_tenant(card):
+            return await self.on_unhandled("invoke")
+        try:
+            person = activity["from"]
+            user, microsoft_id = person["id"], person["aadObjectId"]
+            chat_id = activity["conversation"]["id"]
+            activity_id = activity["replyToId"]
+            action = activity["value"]["action"]
+            data = {name: str(value) for name, value in (action.get("data") or {}).items()}
+            token, choice, position = decode_click(action["verb"])
+        except (KeyError, TypeError, AttributeError, exceptions.MalformedButtonError) as error:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                "Druks cannot read this button. Click a button of a message that Druks posted.",
+            ) from error
+        await self.keep_service_url()
+        session = card.session
+        account_id = await VaultSecret.get_owner_id(
+            session,
+            authority=MicrosoftTeams.Authentication.get_authority(card.identity["tenant_id"]),
+            subject=microsoft_id,
+        )
+        try:
+            notification = await Notification.get_for_token(session, token)
+            if not notification:
+                raise exceptions.UnknownTokenError()
+            values = get_values(notification, position, data)
+            if position:
+                notification, answers = await check_action(
+                    session, token, position, user=user, values=values
+                )
+                return await self.start_action(
+                    notification,
+                    position,
+                    values=answers,
+                    account_id=account_id,
+                    user=user,
+                    chat_id=chat_id,
+                    activity_id=activity_id,
+                )
+            notification, outcome = await take_choice(
+                session,
+                token,
+                choice,
+                user=user,
+                account_id=account_id,
+                values=values,
+                person=person.get("name") or "Someone",
+                # The card escapes the whole outcome.
+                escape=str,
+            )
+        except exceptions.StaleRoundError as error:
+            # The round ended. The clicked message thus loses its buttons.
+            self.log_ignored(event=CARD_ACTION, reason=type(error).__name__)
+            await DBOS.start_workflow_async(
+                replace_buttons,
+                notification.id,
+                chat_id=chat_id,
+                activity_id=activity_id,
+                outcome=CLOSED_MESSAGE,
+            )
+            return get_click_response(str(error))
+        except (exceptions.NotificationError, ObjectNotFound) as error:
+            # The question can still be open. The message thus stays.
+            self.log_ignored(event=CARD_ACTION, reason=type(error).__name__)
+            return get_click_response(str(error))
+        await DBOS.start_workflow_async(
+            replace_buttons,
+            notification.id,
+            chat_id=chat_id,
+            activity_id=activity_id,
+            outcome=outcome,
+            # Back and Next name the question to show. They have no outcome.
+            question=None if outcome else choice,
+        )
+        return get_click_response(ANSWERED_MESSAGE if outcome else KEPT_MESSAGE)
+
+    async def start_action(
+        self,
+        notification: Notification,
+        position: list[int],
+        *,
+        values: dict,
+        account_id: str | None,
+        user: str,
+        chat_id: str,
+        activity_id: str,
+    ) -> Response:
+        """Start the action at ``position`` in the notification's blocks, as the clicker's
+        account. A person with no linked account reads in their personal chat how to connect
+        one. Nothing then runs."""
+        if account_id:
+            await DBOS.start_workflow_async(
+                run_action,
+                notification.id,
+                position,
+                values=values,
+                account_id=account_id,
+                user=user,
+                chat_id=chat_id,
+                activity_id=activity_id,
+            )
+            return get_click_response(STARTED_MESSAGE)
+        reason = CONNECT_IN_DRUKS_MESSAGE
+        # The link connects the account, then opens the page of the notification.
+        if notification.deep_link:
+            page = quote(urlsplit(notification.deep_link).path, safe="")
+            endpoint = get_settings().urls.endpoint.rstrip("/")
+            reason = CONNECT_MESSAGE.format(
+                url=f"{endpoint}/api/oauth/microsoft_teams/connect?next={page}"
+            )
+        self.log_ignored(event=CARD_ACTION, reason="NoLinkedAccount")
+        await DBOS.start_workflow_async(explain_reason, user, reason)
+        return get_click_response(NOT_CONNECTED_MESSAGE)
+
     async def on_message(self) -> Response:
         """Publish a message with text or a file that a person of the card's tenant wrote
         in a personal chat or a team channel. Only a person has a Microsoft user ID: a bot
@@ -154,3 +340,65 @@ class MsteamsMessages(Webhook):
             await self.keep_service_url()
             await MsteamsBotJoined(conversation_id=activity["conversation"]["id"]).publish()
         return JSONResponse({"accepted": True})
+
+
+@DBOS.workflow(name="msteams.run_action")
+async def run_action(
+    notification_id: str,
+    position: list[int],
+    *,
+    values: dict,
+    account_id: str,
+    user: str,
+    chat_id: str,
+    activity_id: str,
+) -> None:
+    """Run the action that a person clicked, then draw its card again, or tell only that
+    person why it did not run. DBOS tries only the edit and the reply again."""
+    try:
+        await call_action(
+            notification_id, position, values=values, account_id=account_id, user=user
+        )
+    except exceptions.ActionRefusedError as error:
+        await explain_reason(user, str(error))
+    else:
+        await replace_buttons(notification_id, chat_id=chat_id, activity_id=activity_id, outcome="")
+
+
+# DBOS runs a lone step as a workflow of its own. The click handler thus starts these two
+# and does not wait for them.
+@DBOS.step(name="msteams.replace_buttons", retries_allowed=True, max_attempts=5)
+async def replace_buttons(
+    notification_id: str,
+    *,
+    chat_id: str,
+    activity_id: str,
+    outcome: str,
+    question: str | None = None,
+) -> None:
+    """Replace the buttons of the card with the outcome, or show the selected question of an
+    open ask. The lock makes the edit include the result of each action."""
+    async with step_session() as session:
+        notification = await session.get(Notification, notification_id)
+    async with (
+        lock(NOTIFICATION_LOCK.format(run=notification.run_id, notification=notification.id)),
+        step_session() as session,
+    ):
+        notification = await session.get(Notification, notification_id)
+        if outcome or not notification.is_acknowledged:
+            await deliver_notification(
+                session,
+                notification,
+                chat_id,
+                activity_id=activity_id,
+                outcome=outcome,
+                question=question,
+            )
+
+
+@DBOS.step(name="msteams.explain_reason", retries_allowed=True, max_attempts=5)
+async def explain_reason(user: str, reason: str) -> None:
+    """Tell ``reason`` to the person who clicked, in their personal chat. Nobody else reads
+    it there."""
+    async with step_session():
+        await post(await get_personal_chat(user), reason)
