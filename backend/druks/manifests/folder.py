@@ -278,8 +278,6 @@ async def create_file(text: str) -> str:
     the folder has a file of that name."""
     folder = get_settings().manifests_dir
     async with lock(FOLDER_LOCK):
-        # The first workflow of an installation makes the folder.
-        folder.mkdir(exist_ok=True)
         manifest = await check_workflow(text)
         target = folder / f"{manifest.name}.yaml"
         if target.exists():
