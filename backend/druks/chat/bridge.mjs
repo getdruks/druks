@@ -7,7 +7,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { Readable, Writable } from "node:stream";
 import { promisify } from "node:util";
-import { ClientSideConnection, ndJsonStream, PROTOCOL_VERSION, RequestError } from "/opt/druks-chat/node_modules/@agentclientprotocol/sdk/dist/acp.js";
+import { ClientSideConnection, ndJsonStream, PROTOCOL_VERSION } from "/opt/druks-chat/node_modules/@agentclientprotocol/sdk/dist/acp.js";
 
 const execute = promisify(execFile);
 const home = homedir();
@@ -255,11 +255,12 @@ class Conversation {
       };
       const session = this.state.sessionId
         ? await connection.loadSession({ ...setup, sessionId: this.state.sessionId }).catch(error => {
-          // Claude's adapter also answers "not found" when its CLI exits early, so only a
-          // session whose files are gone loses its id. The next attempt has no id: Druks
-          // uploads the archive and the bridge restores it, or opens a new session.
+          // A session with none of its files here cannot load, whatever the adapter answers.
+          // One whose files are here keeps its id: Claude's adapter also answers "not found"
+          // when its CLI exits early. The next attempt has no id: Druks uploads the archive
+          // and the bridge restores it, or opens a new session.
           const files = request.sessionFiles.map(pattern => pattern.replaceAll("{sessionId}", this.state.sessionId));
-          if (error.code === RequestError.resourceNotFound().code && !fs.globSync(files).length) this.state.sessionId = "";
+          if (!fs.globSync(files).length) this.state.sessionId = "";
           throw error;
         })
         : await connection.newSession(setup);

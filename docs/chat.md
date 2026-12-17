@@ -878,14 +878,12 @@ sandbox lease and its identity expiry. The lease is 270 minutes.
 
 ### The saved session cannot load
 
-The adapter can answer that it cannot find the saved session (ACP error
-`-32002`). When the sandbox also holds none of that session's files, the
-bridge forgets the session and the attempt fails. The delivery tries again.
-The next attempt restores the saved session files, or opens a new session
-when the conversation has none. Every other load error fails the attempt and
-keeps the session. Claude's adapter gives this answer. Codex and OpenCode
-conversations still fail the delivery: the Codex adapter does not answer
-`-32002`, and the OpenCode database file stays in the sandbox.
+When the adapter cannot load the saved session and the sandbox holds none of
+that session's files, the bridge forgets the session and the attempt fails,
+whatever error the adapter gives. The delivery tries again. The next attempt
+restores the saved session files, or opens a new session when the
+conversation has none. A load that fails while a file of the session is in
+the sandbox fails the attempt and keeps the session.
 
 ## Reminders
 
