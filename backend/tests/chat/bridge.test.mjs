@@ -333,14 +333,14 @@ test("The bridge streams detached turns, isolates archives, cancels, and reloads
   await until(() => status(id(3)), result => result.status === "replied");
   const fresh = (await request(port, { method: "events", conversationId: id(3), after: 0 })).events;
   assert.equal(fresh[0].notification.update.content.text, "fresh");
-  // Every other load failure fails the start and keeps the id: "not found" for a session whose
-  // files are there, and another error for a session whose files are gone.
+  // A load failure fails the start. A session whose files are there keeps its id, even on "not
+  // found"; a session whose files are gone loses it, whatever the error.
   const lost = path.join(temporary, "lost");
   await fs.mkdir(path.join(lost, "files"), { recursive: true });
   await fs.writeFile(path.join(lost, "session.json"), JSON.stringify({ sessionId: id(99), harness: "claude", cost: 0 }));
   const lostArchive = path.join(temporary, "lost-session.tar.gz");
   await execute("tar", ["-czf", lostArchive, "-C", lost, "session.json", "files"]);
-  for (const [conversation, archivePath, env, sessionId] of [[id(9), archive, { FAKE_EXIT: "1" }, saved.sessionId], [id(10), lostArchive, { FAKE_FAIL: "1" }, id(99)]]) {
+  for (const [conversation, archivePath, env, sessionId] of [[id(9), archive, { FAKE_EXIT: "1" }, saved.sessionId], [id(10), lostArchive, { FAKE_FAIL: "1" }, ""]]) {
     assert.equal((await request(port, { ...start(conversation), archivePath, env })).ok, false);
     assert.equal((await status(conversation)).sessionId, sessionId);
   }
