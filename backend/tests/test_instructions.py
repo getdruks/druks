@@ -25,7 +25,11 @@ from druks.files import File
 from druks.harnesses.artifacts import write_cost
 from druks.harnesses.claude import ClaudeHarness
 from druks.harnesses.config import get_config
-from druks.harnesses.constants import RETRY_PROMPT, USAGE_LIMIT_RETRY_PROMPT
+from druks.harnesses.constants import (
+    INVALID_OUTPUT_RETRY_PROMPT,
+    RETRY_PROMPT,
+    USAGE_LIMIT_RETRY_PROMPT,
+)
 from druks.harnesses.exceptions import (
     HarnessAuthError,
     HarnessError,
@@ -1367,6 +1371,39 @@ async def test_body_level_invalid_output_retries_once_then_reraises(
     calls = await AgentCall.list_for_run(db_session(), "wf-9")
     assert len(calls) == 2
     assert all(call.status == "failed" for call in calls)
+
+
+async def test_the_retry_after_a_refused_result_continues_the_session_of_that_call(
+    druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps
+):
+    sandbox = _patch_runtime(monkeypatch, tmp_path, {"ok": True})
+    _patch_ephemeral(monkeypatch, sandbox)
+    results = iter(
+        [
+            make_agent_result({"unexpected": True}, agent=DUMMY_INSTRUCTION.id),
+            make_agent_result({"ok": True}, agent=DUMMY_INSTRUCTION.id),
+        ]
+    )
+
+    async def run_agent(*_args, artifact_dir, call_id, **_kwargs):
+        # The host downloads the session of a call however the call ends.
+        session = artifact_dir / call_id / ClaudeHarness.session_filename
+        session.parent.mkdir(parents=True)
+        session.write_text("")
+        return next(results)
+
+    sandbox.run_agent = AsyncMock(side_effect=run_agent)
+
+    assert await DUMMY_INSTRUCTION() == DummyOutput(ok=True)
+
+    refused, retry = sandbox.run_agent.await_args_list
+    assert retry.args[0].continued_session == (
+        refused.kwargs["artifact_dir"] / refused.kwargs["call_id"] / ClaudeHarness.session_filename
+    )
+    failure = (await AgentCall.list_for_run(db_session(), "wf-9"))[0].last_error
+    assert retry.kwargs["prompt"] == (
+        f"PROMPT:dummy/agent.md:repo=None\n\n{INVALID_OUTPUT_RETRY_PROMPT.format(failure=failure)}"
+    )
 
 
 def _patch_quota(monkeypatch, tmp_path, current_run, failures, *, now, scrapes=()):

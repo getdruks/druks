@@ -1059,16 +1059,18 @@ class AgentCall(Base, Uuid7Pk):
         *,
         call_id: str,
         error: BaseException,
+        failure_code: str | None,
         cost_usd: float | None,
         cost_metadata: dict | None,
     ) -> None:
-        # The run raised after the call started (a cancel, or a crash past the
-        # agent body). Close the row so it does not linger as a phantom step.
+        # The run raised after the call started (a cancel, a refused result, or a crash
+        # past the agent body). Close the row so it does not linger as a phantom step.
         async with get_session(engine) as session:
             call = await session.get(cls, call_id)
             call.status = AgentCallStatus.FAILED.value
             call.finished_at = Base.utc_now()
             call.last_error = str(error)
+            call.failure_code = failure_code
             call.cost_usd = cost_usd
             call.cost_metadata = cost_metadata
             await session.commit()
