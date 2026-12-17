@@ -25,7 +25,7 @@ apt-get update
 # nftables: Drukbox loads the rules that keep the browser to public addresses
 # with nft in the container.
 apt-get install -y --no-install-recommends \
-    ffmpeg fonts-liberation fonts-noto-cjk fonts-noto-color-emoji \
+    ffmpeg fonts-dejavu-core fonts-liberation fonts-noto-cjk fonts-noto-color-emoji \
     google-chrome-stable nftables nodejs tzdata x11vnc xdotool xvfb
 rm -rf /var/lib/apt/lists/*
 
