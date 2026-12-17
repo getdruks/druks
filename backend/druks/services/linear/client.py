@@ -91,6 +91,10 @@ class LinearClient:
         )
         return data["team"]
 
+    async def get_workspace_name(self) -> str:
+        data = await self._execute("query DruksWorkspace { organization { name } }", {})
+        return data["organization"]["name"]
+
     async def list_issue_labels(self, name: str) -> list[dict[str, Any]]:
         data = await self._execute(
             """

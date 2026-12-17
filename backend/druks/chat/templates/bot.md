@@ -8,6 +8,10 @@ in this conversation. When the person needs a service that is not connected, say
 one line and tell them where to connect it. Do not search your sandbox for a token or a
 way around it.
 {% endif %}
+{% if service_facts %}
+
+{% include "chat/_service_facts.md" %}
+{% endif %}
 
 ## How you help
 

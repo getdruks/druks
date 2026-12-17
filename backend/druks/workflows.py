@@ -158,7 +158,7 @@ from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
 from druks.services.base import Connection
 from druks.services.exceptions import ServiceNotConnectedError
-from druks.services.sign_ins import list_connections, list_sign_ins
+from druks.services.sign_ins import list_connections, list_service_facts, list_sign_ins
 from druks.settings import get_settings
 from druks.signals import publish
 from druks.skills.models import Skill
@@ -2753,7 +2753,8 @@ class Instruction:
                     *(SecretRef.from_secret(secret) for secret in workspace_secrets),
                     *mcp_secret_refs,
                 ]
-                agent_prompt = ""
+                # What the call is told before its template: the agent, then its environment.
+                preamble = []
                 # The workspace's own credentials prepare the box before any sign-in does, so
                 # that the co-author line of a sign-in is the one that stays.
                 connections = []
@@ -2763,7 +2764,7 @@ class Instruction:
                     if service and row.audience == Audience.service(service.slug):
                         connections.append(Connection(service, row))
                 if agent:
-                    agent_prompt = agent.prompt
+                    preamble.append(agent.prompt)
                     account = await session.get(Account, workflow.account_id)
                     # Only an operator holds sign-ins of their own.
                     if account.kind == AccountKind.OPERATOR:
@@ -2786,7 +2787,13 @@ class Instruction:
                         sign_ins = await list_sign_ins(session, account.id, services)
                         if sign_ins:
                             facts = await render_prompt("chat/_sign_ins.md", sign_ins=sign_ins)
-                            agent_prompt = f"{agent_prompt}\n\n{facts.rstrip()}"
+                            preamble.append(facts.rstrip())
+                service_facts = await list_service_facts(session, connections, mcp_servers)
+                if service_facts:
+                    block = await render_prompt(
+                        "chat/_service_facts.md", service_facts=service_facts
+                    )
+                    preamble.append(block.rstrip())
                 # A File argument that someone deleted, or that does not exist, stops the call
                 # before the box exists. The workspace ships the rest when the box runs. The
                 # template reads each file as its path in the VM.
@@ -2872,8 +2879,7 @@ class Instruction:
                 context_on_box.setdefault("workflow", workflow)
                 context_on_box["workspace"] = runner
                 prompt = await template.render_async(**context_on_box)
-                if agent_prompt:
-                    prompt = f"{agent_prompt}\n\n{prompt}"
+                prompt = "\n\n".join([*preamble, prompt])
                 hooks = {}
                 if self._after_agent:
                     hooks["after_agent"] = partial(

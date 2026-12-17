@@ -2490,6 +2490,12 @@ If the provider runs an MCP server that the service's identity also signs in to,
 set `mcp_host` to the host of that server. An OAuth MCP server at that host then
 uses the service's credential.
 
+Set `agent_facts` to the facts in the card's identity that help an agent, each
+with the words that the agent reads, such as `agent_facts = {"installations": "installed on"}`
+for a fact that `verify` returns or that `Authentication.complete_install` records.
+Druks tells them to each agent call whose sandbox reaches the service. Leave out a
+fact that only matches or reaches the provider, such as a client ID.
+
 If the service has OAuth endpoints, each account
 uses its own sign-in at the service, with no second consent. If not, the
 default account sends the service's pasted login. Every other account connects

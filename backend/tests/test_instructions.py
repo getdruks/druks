@@ -39,6 +39,7 @@ from druks.harnesses.exceptions import (
     Retry,
 )
 from druks.harnesses.providers import AnthropicProvider
+from druks.prompts import render_prompt
 from druks.registry import service_registry
 from druks.sandbox import Sandbox
 from druks.sandbox.client import sandbox_client
@@ -533,6 +534,55 @@ async def test_a_call_prepares_the_box_for_its_workspace_rows_before_the_sign_in
         (host, connection.id, connection.account_id)
         for (host, connection), _ in prepare_sandbox.await_args_list
     ] == [(sandbox, card.id, None), (sandbox, sign_in.id, current_run.account_id)]
+
+
+async def test_a_call_is_told_what_druks_knows_about_the_services_that_its_box_reaches(
+    druks_db, tmp_path, monkeypatch, current_run
+):
+    sandbox = _patch_runtime(monkeypatch, tmp_path, {"ok": True})
+    _patch_ephemeral(monkeypatch, sandbox)
+    monkeypatch.setattr(service_registry.get("github"), "prepare_sandbox", AsyncMock())
+    github = await connect_service(
+        "github",
+        identity={"app_id": "7", "slug": "druks", "installations": ["acme", "globex"]},
+        secrets={"private_key": "pem"},
+    )
+    linear = await connect_service(
+        "linear", identity={"actor": "Druks", "workspace": "Acme"}, secrets={"api_key": "lin"}
+    )
+    secrets = [SandboxSecret(name="github", secret_id=github.id, host="github.com")]
+    monkeypatch.setattr(Workspace, "get_secrets", AsyncMock(return_value=secrets))
+    tracker = McpServer(name="linear", url="https://mcp.linear.app/mcp")
+    monkeypatch.setattr(Workspace, "get_all_mcp_servers", AsyncMock(return_value=((tracker,), [])))
+
+    await DUMMY_INSTRUCTION._run(workflow_id="wf-9")
+
+    prompt = sandbox.run_agent.await_args.kwargs["prompt"]
+    github_stored_at = github.updated_at.strftime("%Y-%m-%d %H:%M UTC")
+    linear_stored_at = linear.updated_at.strftime("%Y-%m-%d %H:%M UTC")
+    assert (
+        f"- GitHub, stored {github_stored_at}: GitHub App: druks; installed on: acme, globex\n"
+        f"- Linear, stored {linear_stored_at}: workspace: Acme\n"
+    ) in prompt
+
+
+async def test_a_long_service_line_stays_under_its_cap_and_keeps_the_next_service():
+    stored_at = datetime(2026, 12, 16, tzinfo=UTC)
+    service_facts = [
+        {
+            "title": "GitHub",
+            "facts": {"installed on": [f"organization-{index}" for index in range(500)]},
+            "stored_at": stored_at,
+        },
+        {"title": "Linear", "facts": {"workspace": "Acme"}, "stored_at": stored_at},
+    ]
+
+    facts = await render_prompt("chat/_service_facts.md", service_facts=service_facts)
+
+    *_, github, linear = facts.splitlines()
+    assert github.startswith("- GitHub, stored 2026-12-16 00:00 UTC: installed on: organization-0")
+    assert len(github) <= 402
+    assert linear == "- Linear, stored 2026-12-16 00:00 UTC: workspace: Acme"
 
 
 async def test_a_call_as_an_agent_with_no_skills_gets_none(

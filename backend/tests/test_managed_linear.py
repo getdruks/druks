@@ -47,6 +47,7 @@ client_id = "{CLIENT_ID}"
 MANAGED_FACTS = {"url": LINEAR_URL, "client_id": CLIENT_ID}
 EVENTS = "/_external/linear/events/"
 ANSWERS = {
+    "DruksWorkspace": {"organization": {"name": "Acme"}},
     "DruksIssueWorkflowStates": {
         "issue": {
             "id": "issue-1",
@@ -232,7 +233,7 @@ async def test_linear_waits_for_its_install_and_keeps_its_grant_across_a_restart
 
         entry = await _get_entry(client)
         assert entry["connected"]
-        assert entry["facts"] == MANAGED_FACTS
+        assert entry["facts"] == {**MANAGED_FACTS, "workspace": "Acme"}
 
     [exchange] = servers.exchanges
     assert exchange.pop("code_verifier")
@@ -246,7 +247,7 @@ async def test_linear_waits_for_its_install_and_keeps_its_grant_across_a_restart
     }
     [token_request] = servers.token_requests
     assert token_request.headers["Authorization"] == f"Bearer {MANAGER_TOKEN}"
-    assert servers.calls == []
+    assert servers.calls == [("at-1", "DruksWorkspace")]
     db_session().expunge_all()
     grant = await Linear.get_grant()
     assert (grant.account_id, grant.secrets) == (None, {"refresh_token": "rt-1"})
@@ -254,9 +255,33 @@ async def test_linear_waits_for_its_install_and_keeps_its_grant_across_a_restart
     await Service.sync_configuration(db_session())
 
     assert (await Linear.get()).secrets == {}
+    assert (await Linear.get()).identity["workspace"] == "Acme"
     assert (await Linear.get_grant()).id == grant.id
     assert await Linear.is_connected()
     assert len(servers.token_requests) == 1
+
+
+async def test_an_install_whose_workspace_read_fails_answers_with_the_oauth_error_page(
+    managed_linear, servers, monkeypatch
+):
+    handle = servers.handle
+
+    async def time_out_the_workspace(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == LINEAR_GRAPHQL_URL:
+            raise httpx.ReadTimeout("no answer", request=request)
+        return await handle(request)
+
+    monkeypatch.setattr(servers, "handle", time_out_the_workspace)
+
+    async with asgi_client(configure_app_for_test(settings=managed_linear)) as client:
+        consent = urlparse((await client.get("/api/oauth/linear/install")).headers["location"])
+        state = dict(parse_qsl(consent.query))["state"]
+        page = await client.get("/api/oauth/callback", params={"state": state, "code": "c-1"})
+
+    assert page.status_code == 400
+    assert page.headers["content-type"].startswith("text/html")
+    assert "Druks could not reach Linear" in page.text
+    assert not await Linear.is_connected()
 
 
 async def test_the_tracker_reads_and_writes_with_the_apps_token(linear_after_install, servers):

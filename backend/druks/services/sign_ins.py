@@ -1,13 +1,16 @@
-"""The sign-ins of a person that a sandbox of their agent holds. Druks reads them for a
-chat turn and for a task of a saved agent. App code does not."""
+"""What an agent's prompt says about the services that its sandbox reaches: the sign-ins
+of a person that a sandbox of their agent holds, and the facts that Druks keeps about each
+service. App code reads none of them."""
 
 from collections.abc import Sequence
+from urllib.parse import urlsplit
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.mcp import models as mcp_models
 from druks.mcp.enums import Credential
 from druks.registry import service_registry
+from druks.sandbox.datastructures import McpServer
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 
@@ -73,3 +76,30 @@ async def list_connections(
             # A sandbox has one variable per service, so it holds one sign-in.
             connections.extend(Connection(service, row) for row in rows[:1])
     return connections
+
+
+async def list_service_facts(
+    session: AsyncSession, connections: Sequence[Connection], mcp_servers: Sequence[McpServer]
+) -> list[dict]:
+    """The ``agent_facts`` of the card of each service that a box reaches, through one of
+    its ``connections`` or one of its ``mcp_servers``, each under its label, with the time
+    that Druks last stored the card."""
+    reached = {connection.service for connection in connections}
+    mcp_hosts = {urlsplit(server.url).hostname for server in mcp_servers}
+    service_facts = []
+    for service in service_registry.all():
+        if service.agent_facts and (service in reached or service.mcp_host in mcp_hosts):
+            card = await VaultSecret.lookup(
+                session, service.secret_kind, Audience.service(service.slug)
+            )
+            identity = card.identity if card else {}
+            facts = {
+                label: identity[name]
+                for name, label in service.agent_facts.items()
+                if name in identity
+            }
+            if facts:
+                service_facts.append(
+                    {"title": service.title, "facts": facts, "stored_at": card.updated_at}
+                )
+    return service_facts

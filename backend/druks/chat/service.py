@@ -69,7 +69,7 @@ from druks.sandbox.layout import get_remote_home, get_work_root
 from druks.sandbox.models import SandboxIdentity, SecretRef
 from druks.sandbox.templates import get_template_id
 from druks.services.exceptions import ServiceNotConnectedError
-from druks.services.sign_ins import list_connections, list_sign_ins
+from druks.services.sign_ins import list_connections, list_service_facts, list_sign_ins
 from druks.settings import get_settings
 from druks.user_settings.datastructures import list_efforts_down_from
 from druks.user_settings.models import InstallationSettings
@@ -233,10 +233,15 @@ async def send_assistant_message(
 
 
 async def get_agent(
-    session: AsyncSession, conversation: Conversation, *, sign_ins: Sequence[dict] = ()
+    session: AsyncSession,
+    conversation: Conversation,
+    *,
+    sign_ins: Sequence[dict] = (),
+    service_facts: Sequence[dict] = (),
 ) -> tuple[str, str, AllowedTools]:
     """The conversation's agent: its Bot's id, its system prompt, and the tools its key
-    allows. ``sign_ins`` are the facts of ``list_sign_ins``, for an operator."""
+    allows. ``sign_ins`` are the facts of ``list_sign_ins`` and ``service_facts`` those of
+    ``list_service_facts``, for an operator."""
     account_type = conversation.account.kind
     bot = _get_bot(conversation)
     template = bot.prompt
@@ -250,6 +255,7 @@ async def get_agent(
         "is_shared_thread": is_shared_thread,
         "workflows_need_confirmation": conversation.workflows_need_confirmation,
         "sign_ins": sign_ins,
+        "service_facts": service_facts,
         "apps": [app for app in usable_apps if app.description and not app.builtin],
         "unusable_apps": [app for app in iter_apps() if app not in usable_apps],
     }
@@ -651,7 +657,7 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
             await reset_live_stream(conversation.id)
             # A bot serves outside people, so only the operator reaches the enabled MCP
             # servers and holds their own sign-ins.
-            mcp_servers, secret_refs, connections, sign_ins = (), [], [], []
+            mcp_servers, secret_refs, connections, sign_ins, service_facts = (), [], [], [], []
             # A saved agent reaches only the services that it lists. The Bot reaches all.
             services = None
             if conversation.agent:
@@ -688,7 +694,10 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
                     ]
                 )
                 sign_ins = await list_sign_ins(session, conversation.account_id, services)
-            bot_id, prompt, tools = await get_agent(session, conversation, sign_ins=sign_ins)
+                service_facts = await list_service_facts(session, connections, mcp_servers)
+            bot_id, prompt, tools = await get_agent(
+                session, conversation, sign_ins=sign_ins, service_facts=service_facts
+            )
             try:
                 if conversation.agent:
                     config = await conversation.agent.get_config(session)

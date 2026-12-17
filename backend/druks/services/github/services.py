@@ -39,6 +39,7 @@ class GithubApp(Service):
     abstract = True
     # Drukbox knows this host: a token for it reaches git and gh.
     host = "github.com"
+    agent_facts = {"slug": "GitHub App", "installations": "installed on"}
 
     class Settings(BaseModel):
         app_id: str = Field(title="App ID")

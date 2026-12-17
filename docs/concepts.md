@@ -233,6 +233,14 @@ secret-free capability manifest. The model choice determines the harness.
 With no value, the configured Drukbox service uses its default. Workflow
 authors do not write provider-specific execution code.
 
+Druks puts what it knows about each service that the sandbox reaches before the
+prompt of every agent call. The sandbox reaches a service through a vault row that
+the workspace gives, through a person's sign-in, or through the service's MCP server.
+Druks writes the facts that the service's card holds for agents, such as the Linear
+workspace and the accounts that the GitHub App is installed on, each with the time
+that Druks last stored the card. A fact can have changed at the provider since then.
+Druks cuts each service's line at 400 characters and the block at 2,000.
+
 By default, each agent call uses an ephemeral sandbox. A workflow can retain one
 warm sandbox across a segment. Druks releases it before a gate, during a
 `sleep`, at workflow exit, and when an agent call needs other secrets than the

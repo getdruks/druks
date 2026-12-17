@@ -4379,6 +4379,51 @@ async def test_each_agent_turn_answers_by_the_agents_instructions_at_that_turn(
     assert "Answer as a security engineer." not in second
 
 
+async def test_an_agent_turn_is_told_what_druks_knows_about_its_services_by_its_sign_ins(
+    druks_db, monkeypatch
+):
+    subscription = await connect_anthropic_subscription("owner@example.com")
+    owner = await Account.get(druks_db, id=subscription.account_id)
+    card = await connect_service(
+        "github",
+        identity={"app_id": "7", "slug": "druks", "installations": ["acme"]},
+        secrets={"private_key": "pem"},
+    )
+    await VaultSecret.connect(
+        druks_db,
+        Audience.service("github"),
+        account_id=owner.id,
+        refresh_token="ghr_one",
+        scopes=[],
+        identity={"authority": "https://github.com", "subject": "1", "login": "octocat"},
+    )
+    agent = await Agent.create(druks_db, owner=owner, **{**AGENT, "services": ["github"]})
+    conversation = await Conversation.create(
+        druks_db, account_id=owner.id, body="Review this", agent_id=agent.id
+    )
+    await druks_db.commit()
+    prompts = []
+
+    async def send_turn(session, _conversation, message, *, prompt, **values):
+        prompts.append(prompt)
+        message.state = MessageState.REPLIED
+        await session.commit()
+
+    host = SimpleNamespace(aclose=AsyncMock())
+    monkeypatch.setattr(service, "get_sandbox", AsyncMock(return_value=(host, None)))
+    monkeypatch.setattr(service, "send_turn", send_turn)
+    monkeypatch.setattr(service_registry.get("github"), "prepare_sandbox", AsyncMock())
+    monkeypatch.setattr(service, "step_session", session_scope)
+
+    await service.deliver_turns(conversation.id)
+
+    [prompt] = prompts
+    stored_at = card.updated_at.strftime("%Y-%m-%d %H:%M UTC")
+    sign_in = "- GitHub is connected as the person's own account (login: octocat)."
+    facts = f"- GitHub, stored {stored_at}: GitHub App: druks; installed on: acme\n"
+    assert prompt.index(sign_in) < prompt.index(facts)
+
+
 async def test_an_agent_turn_runs_on_the_agents_harness_in_the_agents_box(druks_db, monkeypatch):
     subscription = await connect_anthropic_subscription("owner@example.com")
     owner = await Account.get(druks_db, id=subscription.account_id)

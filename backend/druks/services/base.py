@@ -233,6 +233,10 @@ class Service:
     # The host of the MCP server that this identity also signs in to. That
     # server uses the service's credential instead of registering its own client.
     mcp_host: ClassVar[str] = ""
+    # The facts of the card's ``identity`` that an agent is told when its box reaches the
+    # service, each by the words that the agent reads. The other facts only match or reach
+    # the provider, such as a client ID.
+    agent_facts: ClassVar[dict[str, str]] = {}
     # The app that the create page registers at the provider. A service with one
     # offers that page on its card; without one, the person pastes credentials.
     manifest: ClassVar[dict[str, Any]] = {}

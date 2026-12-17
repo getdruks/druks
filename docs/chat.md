@@ -766,7 +766,9 @@ sandbox has no access to that service: see
 [GitHub](#github). With a Gmail sign-in, a command that calls
 `gmail.googleapis.com` reads and writes your mail with each scope that the
 sign-in grants. The agent's prompt names each MCP server and sign-in it holds,
-and tells it where you connect a missing one. A Bot's sandbox never holds a sign-in.
+and tells it where you connect a missing one. After that list, the prompt gives
+[what Druks knows about each service](concepts.md#instructions-harnesses-workspaces-and-sandboxes)
+that the sandbox reaches. A Bot's sandbox never holds a sign-in.
 The Bot of an operator reaches all of these. A saved agent reaches only the MCP
 servers and the sign-ins at the services that it lists. A server that it does not
 list never stops its turn or its task.

@@ -5,8 +5,10 @@ import httpx
 from pydantic import BaseModel, Field, SecretStr
 
 from druks.services import Service, ServiceConnectError, auth
+from druks.services.exceptions import OauthExchangeError
 
 from .client import LINEAR_AUTHORITY, LINEAR_GRAPHQL_URL, LinearClient
+from .exceptions import LinearAPIError
 
 logger = logging.getLogger(__name__)
 
@@ -20,6 +22,7 @@ class Linear(Service):
     )
     required = False
     mcp_host = "mcp.linear.app"
+    agent_facts = {"workspace": "workspace"}
 
     class Settings(BaseModel):
         webhook_secret: SecretStr = Field(title="Webhook secret")
@@ -61,6 +64,24 @@ class Linear(Service):
                 "name": viewer["name"],
                 "email": viewer["email"],
             }
+
+        @classmethod
+        async def complete_install(cls, tokens: dict[str, Any]) -> None:
+            client = LinearClient(authorization=f"Bearer {tokens['access_token']}")
+            try:
+                workspace = await client.get_workspace_name()
+            except LinearAPIError as error:
+                raise OauthExchangeError(cls.service.slug, str(error), context={}) from error
+            except httpx.HTTPError as error:
+                # The message of a transport error can quote a header, and so the access token.
+                logger.warning("Druks could not reach Linear: %s", type(error).__name__)
+                raise OauthExchangeError(
+                    cls.service.slug, "Druks could not reach Linear", context={}
+                ) from error
+            finally:
+                await client.aclose()
+            row = await cls.service.get()
+            row.identity = {**row.identity, "workspace": workspace}
 
         @classmethod
         def is_grant_revoked(cls, response: httpx.Response) -> bool:
