@@ -639,3 +639,4 @@ def ensure_data_dirs(settings: Settings) -> None:
     settings.artifacts_dir.mkdir(parents=True, exist_ok=True)
     settings.files_dir.mkdir(parents=True, exist_ok=True)
     settings.skills_dir.mkdir(parents=True, exist_ok=True)
+    settings.manifests_dir.mkdir(parents=True, exist_ok=True)

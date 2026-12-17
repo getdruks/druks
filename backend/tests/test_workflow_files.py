@@ -12,6 +12,7 @@ from druks.manifests.routes import router
 from druks.manifests.workflow_map import get_workflow_map
 from druks.registry import app_registry, event_registry
 from druks.services.github.webhooks import PullRequestOpened
+from druks.settings import ensure_data_dirs, get_settings
 from druks.signals import subscribe
 from druks.testing import asgi_client, seed_run
 from fastapi import FastAPI
@@ -383,6 +384,19 @@ async def test_the_check_marks_no_line_of_the_text_for_a_problem_of_another_file
     ] == [None]
 
 
+async def test_the_first_workflow_of_an_installation_passes_the_check(manifests, druks_db):
+    # A new installation has no manifests folder until Druks starts.
+    manifests.rmdir()
+    ensure_data_dirs(get_settings())
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+
+    async with read_page_as(admin) as client:
+        checked = (await client.post("/api/workflows/files/check", json={"text": SCAN})).json()
+
+    assert checked["problems"] == []
+    assert checked["manifest"]["name"] == "osv-scan-deps"
+
+
 async def test_the_check_gives_each_problem_at_its_line_or_the_workflow(manifests, druks_db):
     admin = await Account.get_or_create(druks_db, "admin@example.com")
     (manifests / "say-hello-once.yaml").write_text(HELLO)
@@ -434,11 +448,8 @@ async def test_an_admin_reads_a_workflow_and_edits_a_step_under_its_name(
     assert (manifests / "say-hello-once.yaml").read_text() == edited
 
 
-async def test_a_save_of_a_new_workflow_makes_the_folder_and_the_file_of_its_name(
-    manifests, druks_db, tmp_path
-):
+async def test_a_save_of_a_new_workflow_makes_the_file_of_its_name(manifests, druks_db, tmp_path):
     await Account.get_or_create(druks_db, "admin@example.com")
-    manifests.rmdir()
 
     async with asgi_client(header_app(tmp_path)) as client:
         created = await client.post("/api/workflows/files", json={"text": SCAN}, headers=ADMIN)

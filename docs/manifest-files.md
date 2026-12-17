@@ -528,8 +528,8 @@ check finds no problem. The save checks the text again. When that check refuses
 the text, the page shows each refusal, and the folder does not change.
 
 The page saves only Workflow and Step files. App, Service and Watcher files
-open for reading only. Druks gives a new file the name `<name>.yaml` and makes
-the folder if necessary. An edit keeps the `kind` and the `name`, because each
+open for reading only. Druks gives a new file the name `<name>.yaml`. Druks
+makes the folder when it starts. An edit keeps the `kind` and the `name`, because each
 run has the name as its kind. A workflow with another name is a new workflow.
 Druks replaces the file in one step, so the folder never holds a part of a file.
 
