@@ -92,6 +92,12 @@ class Harness(ABC):
         available cost sidecar before a run failure raises."""
 
     @classmethod
+    def can_continue(cls, session: Path, identity: dict) -> bool:
+        """Whether a call can continue the session in the file ``session``, when ``identity``
+        describes the credential that the call runs on."""
+        return True
+
+    @classmethod
     def classify_failure(cls, text: str) -> "type[exceptions.HarnessError] | None":
         """The failure ``text`` names, by the first marker found in declaration order, or
         None when none matches. The one place that reads this CLI's terminal vocabulary."""

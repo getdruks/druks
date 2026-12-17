@@ -2616,7 +2616,8 @@ class Instruction:
                 session, run_id=workflow_id, agent=self.id
             )
             # A later call of the instruction in a run is the next round of the same task.
-            # It continues the session of the last call that succeeded. A browser call and a
+            # It continues the session of the last call that succeeded, when the harness can
+            # continue that session with the credential of this call. A browser call and a
             # call from an after-agent hook run on a box of their own. They start a session
             # there.
             continued_session = None
@@ -2636,13 +2637,19 @@ class Instruction:
                     for call in calls
                     if call.status == AgentCallStatus.SUCCEEDED
                 ]
-                if sessions and sessions[-1].is_file():
+                if (
+                    sessions
+                    and sessions[-1].is_file()
+                    and config.harness_class.can_continue(sessions[-1], config.identity)
+                ):
                     continued_session = sessions[-1]
                 # The retry after a usage limit continues the session of the call that the
                 # limit stopped, so the agent does not do its work before the limit again.
                 if last_failure and calls and calls[-1].failure_code in _QUOTA_FAILURE_CODES:
                     stopped_session = artifact_dir / calls[-1].id / session_filename
-                    if stopped_session.is_file():
+                    if stopped_session.is_file() and config.harness_class.can_continue(
+                        stopped_session, config.identity
+                    ):
                         continued_session = stopped_session
                         retry_prompt = USAGE_LIMIT_RETRY_PROMPT
         model = config.model

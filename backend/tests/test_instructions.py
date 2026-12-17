@@ -25,7 +25,7 @@ from druks.files import File
 from druks.harnesses.artifacts import write_cost
 from druks.harnesses.claude import ClaudeHarness
 from druks.harnesses.config import get_config
-from druks.harnesses.constants import USAGE_LIMIT_RETRY_PROMPT
+from druks.harnesses.constants import RETRY_PROMPT, USAGE_LIMIT_RETRY_PROMPT
 from druks.harnesses.exceptions import (
     HarnessAuthError,
     HarnessError,
@@ -1066,6 +1066,54 @@ async def test_the_attempt_after_a_stopped_retry_continues_the_session_that_the_
     )
     assert sandbox.run_agent.await_args.kwargs["prompt"] == (
         f"PROMPT:dummy/agent.md:repo=None\n\n{USAGE_LIMIT_RETRY_PROMPT}"
+    )
+
+
+async def test_a_call_starts_a_session_when_the_harness_cannot_continue_the_saved_ones(
+    druks_db, tmp_path, monkeypatch, current_run
+):
+    """The harness refuses the sessions of the run for the credential of the call, as Codex
+    does for a session of another account. The retry after a usage limit starts a session,
+    and its prompt does not say that the session holds the work so far."""
+    sandbox = _patch_runtime(monkeypatch, tmp_path, {"ok": True})
+    _patch_ephemeral(monkeypatch, sandbox)
+    config = await get_config(
+        db_session(), agent_name=DUMMY_INSTRUCTION.id, account_id=current_run.account_id
+    )
+    refused = []
+
+    def can_continue(session, identity):
+        refused.append((session, identity))
+        return False
+
+    monkeypatch.setattr(ClaudeHarness, "can_continue", can_continue)
+    sessions = []
+    for call_id, error in [("call-0", None), ("call-1", HarnessUsageLimitError("limit"))]:
+        await AgentCall.start(
+            _step_engine(),
+            call_id=call_id,
+            run_id="wf-9",
+            model=config.model,
+            agent=DUMMY_INSTRUCTION.id,
+            host_id="host-gone",
+            subscription_id=config.subscription.id,
+            api_key_id=None,
+        )
+        sessions.append(tmp_path / "run-wf-9" / call_id / ClaudeHarness.session_filename)
+        sessions[-1].parent.mkdir(parents=True)
+        sessions[-1].write_text("")
+        await AgentCall.finish(
+            _step_engine(),
+            call_id=call_id,
+            result=make_agent_result(None, agent=DUMMY_INSTRUCTION.id, error=error),
+        )
+
+    await DUMMY_INSTRUCTION._run(workflow_id="wf-9", last_failure="limit")
+
+    assert refused == [(session, config.identity) for session in sessions]
+    assert sandbox.run_agent.await_args.args[0].continued_session is None
+    assert sandbox.run_agent.await_args.kwargs["prompt"] == (
+        f"PROMPT:dummy/agent.md:repo=None\n\n{RETRY_PROMPT.format(failure='limit')}"
     )
 
 

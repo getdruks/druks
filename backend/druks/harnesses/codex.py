@@ -21,7 +21,7 @@ from druks.sandbox.datastructures import (
     HomeCopy,
     McpServer,
 )
-from druks.sandbox.layout import get_runs_root, get_work_root
+from druks.sandbox.layout import get_remote_home, get_runs_root, get_work_root
 from druks.sandbox.models import SecretRef
 from druks.secrets.models import VaultSecret
 from druks.settings import get_settings
@@ -381,7 +381,8 @@ def _load_overrides() -> dict[str, _Rate]:
 class CodexHarness(Harness):
     # With ``--json``, codex streams its rollout (reasoning, tool calls,
     # messages) to stdout as it runs — so stdout.jsonl is the live transcript,
-    # symmetric with claude. session.jsonl is snapshotted as its cost fallback.
+    # symmetric with claude. codex-session.jsonl is snapshotted: the cost fallback, and the
+    # session that a later call continues.
     name = "codex"
     provider = OpenAiProvider.id
     billing_options = frozenset({"subscription", "api_key"})
@@ -390,6 +391,15 @@ class CodexHarness(Harness):
     adapter_command = ("/opt/druks-chat/node_modules/.bin/codex-acp",)
     reply_command = (command, "exec", "--skip-git-repo-check")
     skills_folder = ".codex/skills"
+    session_filename = "codex-session.jsonl"
+
+    @classmethod
+    def can_continue(cls, session: Path, identity: dict) -> bool:
+        # OpenAI encrypts the reasoning in a session for the account that made it, and refuses
+        # it from another account. A session that an API key made names no account.
+        with session.open(encoding="utf-8") as lines:
+            meta = json.loads(lines.readline())["payload"]
+        return meta.get("creator_account_id") == identity.get("account_id")
 
     @classmethod
     def get_token_cost(cls, usage: dict, *, before: dict) -> float:
@@ -498,6 +508,7 @@ class CodexHarness(Harness):
         identity: dict | None,
         hooks: Collection[str],
         timeout: int,
+        continued_copy: str | None,
     ) -> list[str]:
         # In-VM paths under <get_runs_root>/<run_id>/. Schema is inlined via
         # printf (~few KB); the prompt rides as stdin via the helper.
@@ -505,7 +516,7 @@ class CodexHarness(Harness):
         in_vm_schema = f"{in_vm_run_dir}/schema.json"
         in_vm_output = f"{in_vm_run_dir}/output.json"
         in_vm_marker = f"{in_vm_run_dir}/session.marker"
-        in_vm_session = f"{in_vm_run_dir}/session.jsonl"
+        in_vm_session = f"{in_vm_run_dir}/{self.session_filename}"
         in_vm_subagents = f"{in_vm_run_dir}/subagents.jsonl"
         write_hook = ""
         if "after_agent" in hooks:
@@ -528,14 +539,34 @@ class CodexHarness(Harness):
         # node.
         schema_body = json.dumps(schema, indent=2, sort_keys=True)
 
+        prompt_args = ["-"]
+        place_session = ""
+        if continued_copy:
+            with self.continued_session.open(encoding="utf-8") as session:
+                meta = json.loads(session.readline())["payload"]
+            session_id = meta["id"]
+            started = meta["timestamp"][:19].replace(":", "-")
+            sessions = '"$HOME/.codex/sessions"'
+            # Codex finds a session by the name of its file, anywhere in its sessions folder.
+            # A box that ran the session already holds its file, and Codex continues that one,
+            # so the copy goes over it.
+            place_session = (
+                f"rollout=$(find {sessions} -type f "
+                f"-name {shlex.quote(f'*-{session_id}.jsonl')} 2>/dev/null | head -n 1) && "
+                f'{{ [ -n "$rollout" ] || '
+                f"rollout={sessions}/{shlex.quote(f'rollout-{started}-{session_id}.jsonl')}; }} && "
+                f'mkdir -p {sessions} && cp {shlex.quote(continued_copy)} "$rollout" && '
+            )
+            prompt_args = ["resume", session_id, "-"]
+
         # The codex CLI invocation with all flags rewired to in-VM
         # paths. ``--cd`` points at the in-VM working dir; ``-`` tells
         # codex to read the prompt from stdin — the helper script
         # redirects stdin from the SFTP-uploaded prompt file via
-        # ``--stdin-from``, so no explicit redirect here.
+        # ``--stdin-from``, so no explicit redirect here. ``resume`` takes
+        # no ``--cd``, so the options come before it.
         codex_argv = [
             *codex_flags,
-            "-",
             "--cd",
             cwd,
             "--skip-git-repo-check",
@@ -544,6 +575,7 @@ class CodexHarness(Harness):
             in_vm_schema,
             "--output-last-message",
             in_vm_output,
+            *prompt_args,
         ]
         codex_cmdline = " ".join(shlex.quote(a) for a in codex_argv)
         marker_q = shlex.quote(in_vm_marker)
@@ -572,6 +604,9 @@ class CodexHarness(Harness):
             f"printf %s {shlex.quote(schema_body)} > {shlex.quote(in_vm_schema)} && "
             f"{write_hook}"
             f"{login}"
+            # Before the marker: the continued file counts as this call's only once Codex
+            # writes to it.
+            f"{place_session}"
             f"touch {marker_q} && "
             # The kill stops codex, and the wrapper lives on to copy.
             "trap : TERM && "
@@ -615,6 +650,17 @@ class CodexHarness(Harness):
         timeout: int = Harness.default_timeout,
         hooks: Collection[str] = (),
     ) -> AgentInvocation:
+        credentials = self._get_credentials(manifest)
+        continued_copy = None
+        if self.continued_session:
+            # The box gets a copy of the session, so the call continues it there, whichever
+            # box ran it.
+            continued_copy = (
+                f"{get_runs_root(ssh_username)}/{run_id}/continued-{self.session_filename}"
+            )
+            in_home = continued_copy.removeprefix(f"{get_remote_home(ssh_username)}/")
+            copy = HomeCopy(in_home, self.continued_session)
+            credentials = Credentials(home=(*credentials.home, copy))
         cmd = self._build_codex_wrapper(
             ssh_username=ssh_username,
             schema=schema,
@@ -627,6 +673,7 @@ class CodexHarness(Harness):
             identity=identity,
             hooks=hooks,
             timeout=timeout,
+            continued_copy=continued_copy,
         )
         # --output-schema constrains EVERY agent_message mechanically (the
         # "final response shape" in its docs is inaccurate — verified by
@@ -638,9 +685,9 @@ class CodexHarness(Harness):
             name=self.name,
             args=tuple(cmd),
             stdin=_with_final_message_note(prompt).encode("utf-8"),
-            credentials=self._get_credentials(manifest),
+            credentials=credentials,
             env=extra_env,
-            extra_artifact_filenames=("output.json", "session.jsonl", "subagents.jsonl"),
+            extra_artifact_filenames=("output.json", self.session_filename, "subagents.jsonl"),
         )
 
     def parse(self, result: HarnessRunResult, *, artifact_dir: Path, run_id: str) -> Any:
@@ -648,9 +695,21 @@ class CodexHarness(Harness):
         cost_usd, cost_metadata = read_codex_cost_from_stdout(result.stdout, model=self.model_id)
         if not cost_metadata:
             cost_usd, cost_metadata = read_codex_cost_from_jsonl(
-                call_dir / "session.jsonl",
+                call_dir / self.session_filename,
                 model=self.model_id,
             )
+        if cost_metadata and self.continued_session:
+            # Codex counts the tokens of a session since it began. The tokens come off, not
+            # the dollars: the earlier calls may have run another model.
+            _, continued = read_codex_cost_from_jsonl(self.continued_session, model=self.model_id)
+            if continued:
+                usage = _normalize_usage(
+                    {
+                        field.name: cost_metadata[field.name] - continued[field.name]
+                        for field in fields(_Usage)
+                    }
+                )
+                cost_usd, cost_metadata = _price(usage, model=cost_metadata["model"])
         if cost_metadata:
             for subagent_cost, subagent_metadata in read_codex_subagent_costs(
                 call_dir / "subagents.jsonl",
