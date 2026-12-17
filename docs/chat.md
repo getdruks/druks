@@ -849,9 +849,11 @@ completed turn, Druks saves the adapter's session files as a Druks file. The nex
 archive replaces the previous archive. A conversation that moves to another harness
 starts a fresh agent session and keeps its messages.
 
-Before each turn, the bridge compares the conversation's instructions and MCP
-servers with the ones its adapter opened with. When they differ, it starts a
-new adapter and loads the same agent session. A deployed prompt change or a
+Before each turn, the bridge compares the conversation's harness, instructions
+and MCP servers with the ones its adapter opened with. When the instructions or
+MCP servers differ, it starts a new adapter and loads the same agent session.
+When the harness differs, it starts the new harness's adapter with a fresh
+agent session. A deployed prompt change or a
 newly connected MCP server thus reaches the next message. The history
 stays. A model or effort change applies to the live adapter. Each Druks release
 carries its own bridge program. A bridge of an older release exits once no turn
