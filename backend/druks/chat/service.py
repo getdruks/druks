@@ -244,12 +244,17 @@ async def get_agent(
         template = ADMIN_PROMPT
     is_shared_thread = bool(conversation.thread_id) and conversation.channel.has_readable_threads
     usable_apps = await conversation.account.list_usable_apps()
+    browser_profiles = []
+    # A bot's turn cannot open a browser profile.
+    if account_type == AccountKind.OPERATOR:
+        browser_profiles = await BrowserProfile.list_for_account(session, conversation.account)
     context = {
         "source": conversation.source,
         "thread_id": conversation.thread_id,
         "is_shared_thread": is_shared_thread,
         "workflows_need_confirmation": conversation.workflows_need_confirmation,
         "sign_ins": sign_ins,
+        "browser_profiles": browser_profiles,
         "apps": [app for app in usable_apps if app.description and not app.builtin],
         "unusable_apps": [app for app in iter_apps() if app not in usable_apps],
     }
