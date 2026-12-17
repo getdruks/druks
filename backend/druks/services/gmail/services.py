@@ -12,20 +12,13 @@ GMAIL_READONLY_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
 
 
 class Gmail(Service):
-    """The appliance's own Google OAuth client — the name on the consent screen.
-    The platform renders the connect card, owns the sign-in flow, and stamps
-    each mailbox the user signs in as a platform ``oauth_connections`` row."""
-
     description = (
         "This install's Google Cloud OAuth client — the name on the consent "
         "screen. In Google Cloud Console, enable the Gmail API, create an "
         "OAuth 2.0 Client ID of type Web application, and add the authorized "
-        "redirect URI shown under Client ID. Paste the ID and secret here. "
-        "On the OAuth consent screen, leave Publishing status as Testing and "
-        "add the Google account you'll sign in as a Test user — Gmail scopes "
-        "are restricted, so anyone else gets 403 access_denied. Signing a "
-        "mailbox in then opens Google."
+        "redirect URI shown under Client ID. Paste the ID and secret here."
     )
+    required = False
     host = "gmail.googleapis.com"
 
     class Authentication(auth.Authentication):

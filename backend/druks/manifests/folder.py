@@ -17,8 +17,7 @@ from druks.exceptions import ObjectNotFound
 from druks.locks import lock
 from druks.settings import get_settings
 
-from . import spec
-from .check import Installation, UniqueKeyLoader, check_manifests
+from . import check, spec
 from .exceptions import ManifestError
 
 # A save and a remove each check the folder and then change it, so one runs at a time.
@@ -26,7 +25,7 @@ FOLDER_LOCK = "manifests"
 
 
 def read_folder() -> tuple[dict[str, spec.Manifest], dict[str, int]]:
-    """The manifest of each file that has the shape of its kind, by file name. Then the
+    """Local manifests by file name and packaged watchers by absolute path. Then the
     number of problems of each invalid file, by file name. A file with the right shape is
     invalid too when a name in it is taken or points to nothing. A file that is no UTF-8
     text is in neither, because no editor holds it."""
@@ -36,8 +35,8 @@ def read_folder() -> tuple[dict[str, spec.Manifest], dict[str, int]]:
         if path.is_symlink() or not path.is_file():
             continue
         try:
-            manifests[path.name] = spec.MANIFEST.validate_python(
-                yaml.load(path.read_text(), Loader=UniqueKeyLoader)
+            manifests[Path(path.name)] = spec.MANIFEST.validate_python(
+                yaml.load(path.read_text(), Loader=check.UniqueKeyLoader)
             )
         except pydantic.ValidationError as error:
             problems[path.name] = error.error_count()
@@ -45,21 +44,21 @@ def read_folder() -> tuple[dict[str, spec.Manifest], dict[str, int]]:
             problems[path.name] = 1
         except UnicodeDecodeError:
             continue
+    manifests.update(check.read_packaged_watchers(manifests))
     if manifests:
-        installation = Installation(
-            {Path(name): part for name, part in manifests.items()}, lint=False
-        )
+        installation = check.Installation(manifests, lint=False)
         for refusal in installation.list_refusals():
             name = refusal.partition(": ")[0]
-            problems[name] = problems.get(name, 0) + 1
-    return manifests, problems
+            if not Path(name).is_absolute():
+                problems[name] = problems.get(name, 0) + 1
+    return {str(path): part for path, part in manifests.items()}, problems
 
 
 def get_identity(text: str) -> tuple[str | None, str | None]:
     """The ``kind`` and the ``name`` that ``text`` gives, with no check of the text. Each is
     ``None`` when the text does not give it."""
     try:
-        root = yaml.compose(text, Loader=UniqueKeyLoader)
+        root = yaml.compose(text, Loader=check.UniqueKeyLoader)
     except (RecursionError, yaml.YAMLError):
         # The two keys are at the top of a file, so a problem below them does not hide them.
         fields = dict(re.findall(r"""^(kind|name):[ \t]+["']?([\w-]+)""", text, re.MULTILINE))
@@ -167,7 +166,7 @@ async def check_workflow(text: str, file_name: str | None = None) -> spec.Workfl
         try:
             # A new installation has no folder until its first workflow is saved.
             installed = folder if folder.is_dir() else None
-            checked = await asyncio.to_thread(check_manifests, [given], installed)
+            checked = await asyncio.to_thread(check.check_manifests, [given], installed)
         except ManifestError as error:
             raise ManifestError(str(error).replace(f"{given}: ", "")) from error
     manifest = checked[given]
@@ -189,7 +188,7 @@ def replace_name(text: str, name: str) -> str:
     """``text``, a file that gives a name, with ``name`` in its place. Each other character
     stays, so the comments and the order of the file stay too."""
     try:
-        root = yaml.compose(text, Loader=UniqueKeyLoader)
+        root = yaml.compose(text, Loader=check.UniqueKeyLoader)
     except (yaml.YAMLError, RecursionError) as error:
         raise ManifestError("Fix the YAML before you duplicate the workflow.") from error
     key, value = next(entry for entry in root.value if entry[0].value == "name")
@@ -204,7 +203,7 @@ def list_problems(text: str, error: ManifestError) -> list[dict]:
     the key that it starts with. A refusal of YAML has the line that YAML names, and a refusal
     of a key that the file does not have, or of another file, has no line."""
     try:
-        root = yaml.compose(text, Loader=UniqueKeyLoader)
+        root = yaml.compose(text, Loader=check.UniqueKeyLoader)
     # ``compose`` goes one level deeper for each value inside another, so a text with
     # too many levels stops it.
     except (yaml.YAMLError, RecursionError):
@@ -303,5 +302,5 @@ async def remove_file(file_name: str) -> None:
                 for other in sorted(folder.glob("*.yaml"))
                 if other != path and not other.is_symlink()
             ]
-            await asyncio.to_thread(check_manifests, others)
+            await asyncio.to_thread(check.check_manifests, others)
         path.unlink()

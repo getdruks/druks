@@ -3,6 +3,7 @@ Workflows page. ``<kind>:<name>`` is the key of a part, such as ``Step:send-emai
 
 import asyncio
 from collections.abc import Sequence
+from pathlib import Path
 
 from blinker import signal
 from sqlalchemy import func, select
@@ -14,7 +15,7 @@ from druks.agents.models import Agent
 from druks.durable import Run
 from druks.durable.enums import ACTIVE_STATES
 
-from . import folder, spec, watchers
+from . import folder, spec
 from .events import get_event_service, list_webhook_events
 from .schemas import WorkflowMapPart
 
@@ -68,7 +69,7 @@ def list_file_parts(
             "name": manifest.name,
             "title": spec.make_label(manifest.name),
             "description": manifest.description,
-            "file": file_name,
+            "file": None if Path(file_name).is_absolute() else file_name,
             "uses": set(),
         }
         parts[f"{manifest.kind}:{manifest.name}"] = part
@@ -176,6 +177,12 @@ async def get_workflow_map(session: AsyncSession, account: Account) -> dict[str,
             }
 
     used = set().union(*(part["uses"] for part in parts.values()))
+    for key, part in list(parts.items()):
+        if part.get("event"):
+            part["is_idle"] = key not in used
+            if part["is_idle"] and not part["file"]:
+                del parts[key]
+    used = set().union(*(part["uses"] for part in parts.values()))
     for agent in await Agent.list_for_account(session, account):
         if f"Agent:{agent.slug}" in used:
             parts[f"Agent:{agent.slug}"] = {
@@ -204,10 +211,8 @@ async def get_workflow_map(session: AsyncSession, account: Account) -> dict[str,
         part["problems"] = problems.get(part.get("file"), 0)
         if part["kind"] != "Service" or key in used or part["problems"]:
             listed[key] = part
-    for key, part in listed.items():
+    for part in listed.values():
         part["uses"] = sorted(part["uses"] & listed.keys())
         for workflow in part.get("workflows", []):
             workflow["uses"] = sorted(workflow["uses"] & listed.keys())
-        if event := part.get("event"):
-            part["is_idle"] = not (key in used or watchers.is_taken(event))
     return {key: WorkflowMapPart.model_validate(part) for key, part in listed.items()}

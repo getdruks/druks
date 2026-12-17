@@ -1,3 +1,4 @@
+import sys
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -162,6 +163,68 @@ async def test_each_event_of_a_webhook_or_a_watcher_has_its_label(
         "signIn": None,
         "schedule": "0 0 1 1 *",
     }
+
+
+async def test_the_editor_offers_an_enabled_service_event_before_the_first_file_or_sign_in(
+    manifests, declared_services, druks_db, monkeypatch
+):
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    manifests.rmdir()
+    for module in ("druks.services.gmail", "druks.services.gmail.services"):
+        monkeypatch.delitem(sys.modules, module, raising=False)
+    services = get_settings().services
+    monkeypatch.setitem(services, "gmail", {"enabled": True})
+    loader.load_installed_apps()
+
+    assert "gmail.email_received" in event_registry
+    async with read_page_as(admin) as client:
+        events = (await client.get("/api/workflows/events")).json()
+        parts = (await client.get("/api/workflows/map")).json()
+        assert events["gmail.email_received"]["signIn"]["slug"] == "gmail"
+        assert "Watcher:gmail-inbox-arrivals" not in parts
+        assert "Service:gmail" not in parts
+
+        monkeypatch.setitem(services, "gmail", {"enabled": False})
+        loader.load_installed_apps()
+        assert "gmail.email_received" not in (await client.get("/api/workflows/events")).json()
+
+
+async def test_a_local_watcher_replaces_the_packaged_watcher_of_the_same_event(
+    manifests, declared_services, druks_db, monkeypatch
+):
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    for module in ("druks.services.gmail", "druks.services.gmail.services"):
+        monkeypatch.delitem(sys.modules, module, raising=False)
+    loader.register_enabled_services({"gmail"})
+    (manifests / "mail.yaml").write_text(
+        """apiVersion: druks/v1
+kind: Workflow
+name: read-new-mail
+inputs: [{name: account, type: gmail}]
+runs: {onEvent: {gmail.email_received: {}}}
+steps: [{name: read, run: "true"}]
+"""
+    )
+    async with read_page_as(admin) as client:
+        parts = (await client.get("/api/workflows/map")).json()
+        assert parts["Watcher:gmail-inbox-arrivals"]["file"] is None
+        (manifests / "local.yaml").write_text(
+            """apiVersion: druks/v1
+kind: Watcher
+name: local-inbox-arrivals
+watches: gmail
+access: [gmail.read]
+runs: {onSchedule: "0 * * * *"}
+emits: {name: gmail.email_received}
+run: echo
+"""
+        )
+        events = (await client.get("/api/workflows/events")).json()
+        parts = (await client.get("/api/workflows/map")).json()
+
+    assert events["gmail.email_received"]["schedule"] == "0 * * * *"
+    assert "Watcher:gmail-inbox-arrivals" not in parts
+    assert parts["Watcher:local-inbox-arrivals"]["file"] == "local.yaml"
 
 
 async def test_an_event_lists_the_values_that_an_input_takes_and_its_sign_in(

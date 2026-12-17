@@ -34,7 +34,7 @@ export function partPath(part: WorkflowMapPart) {
     case 'App': return part.problems ? editPath(part.file!) : part.file ? `/apps/${part.name}/settings/details` : appHome(part.name)
     case 'Step': return `/workflows/steps/${encodeURIComponent(part.name)}`
     case 'Service': return '/settings/connections?tab=services'
-    case 'Watcher': return editPath(part.file!)
+    case 'Watcher': return part.file ? editPath(part.file) : '/settings/connections?tab=services'
   }
 }
 
