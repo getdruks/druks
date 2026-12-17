@@ -73,9 +73,11 @@ export function StepList({ manifest, stepFiles }: { manifest: WorkflowManifest; 
             ? [Bot, 'Agent', prompts[step.instruction]]
             : step.ask
               ? [CircleHelp, 'Question', 'Waits for your answer before it goes on.']
-              : stepFiles.includes(step.uses!)
-                ? [Puzzle, 'Shared step', `Runs ${workflowLabel(step.uses!)}.`]
-                : [Workflow, 'Workflow', `Runs ${workflowLabel(step.uses!)}.`]
+              : !step.uses
+                ? [CircleSlash, 'Results', 'Gives the results in the file.']
+                : stepFiles.includes(step.uses)
+                  ? [Puzzle, 'Shared step', `Runs ${workflowLabel(step.uses)}.`]
+                  : [Workflow, 'Workflow', `Runs ${workflowLabel(step.uses)}.`]
         return (
           <li key={step.name}>
             <span className="wf-mark" aria-hidden="true"><Icon size={16} /></span>
@@ -89,11 +91,11 @@ export function StepList({ manifest, stepFiles }: { manifest: WorkflowManifest; 
 }
 
 /** The examples of a new workflow, each a link that opens the editor with its file. */
-export function ExampleCards({ current }: { current?: string }) {
+export function ExampleCards({ current, onSelect }: { current?: string, onSelect?: () => void }) {
   return (
     <div className="wf-examples">
       {EXAMPLES.map(({ Icon, title, text }) => (
-        <Link key={title} className="druks-choice-card" href={`/workflows/new?example=${encodeURIComponent(title)}`} aria-current={current === title || undefined}>
+        <Link key={title} onClick={onSelect} className="druks-choice-card" href={`/workflows/new?example=${encodeURIComponent(title)}`} aria-current={current === title || undefined}>
           <Icon aria-hidden="true" />
           <span className="druks-choice-card__title">{title}</span>
           <span className="druks-choice-card__text">{text}</span>

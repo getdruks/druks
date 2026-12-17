@@ -11,10 +11,12 @@ from druks.apps import App, loader
 from druks.manifests.routes import router
 from druks.manifests.workflow_map import get_workflow_map
 from druks.registry import app_registry, event_registry
+from druks.services import Service, auth
 from druks.services.github.webhooks import PullRequestOpened
 from druks.settings import ensure_data_dirs, get_settings
 from druks.signals import subscribe
 from druks.testing import asgi_client, seed_run
+from druks.webhooks import WebhookEvent
 from fastapi import FastAPI
 
 SCAN = """\
@@ -82,6 +84,13 @@ async def read_page_as(account):
         current_account_id.reset(token)
 
 
+async def save_file(client, name, text):
+    address = f"/api/workflows/files/{name}"
+    opened = (await client.get(address, headers=ADMIN)).json()
+    body = {"text": text, "changedAt": opened.get("changedAt", "2026-01-01T00:00:00Z")}
+    return await client.put(address, json=body, headers=ADMIN)
+
+
 async def test_an_admin_sees_each_workflow_of_the_folder_with_its_state(manifests, druks_db):
     admin = await Account.get_or_create(druks_db, "admin@example.com")
     (manifests / "osv-scan-deps.yaml").write_text(SCAN)
@@ -145,14 +154,55 @@ async def test_each_event_of_a_webhook_or_a_watcher_has_its_label(
         labels = (await client.get("/api/workflows/events")).json()
 
     assert labels["github.pr_opened"]["label"] == "A pull request opens in GitHub"
-    assert "repo" in labels["github.pr_opened"]["fields"]
     assert labels["github.pr_opened"]["schedule"] is None
     assert labels["mailgun.bounced"] == {
         "label": "An email bounces in Mailgun",
         "service": "Mailgun",
-        "fields": ["address"],
+        "inputs": [{"name": "address", "type": "markdown", "many": False, "optional": True}],
+        "signIn": None,
         "schedule": "0 0 1 1 *",
     }
+
+
+async def test_an_event_lists_the_values_that_an_input_takes_and_its_sign_in(
+    manifests, declared_services, druks_db, monkeypatch
+):
+    class Counted(WebhookEvent):
+        tags: list[str]
+        count: int
+        total: float | None
+        title: str
+        body: dict
+        number: int | str
+
+    class Postbox(Service):
+        host = "postbox.example.com"
+
+        class Authentication(auth.Authentication):
+            sign_in = auth.SignIn(
+                authorization_endpoint="https://postbox.example.com/auth",
+                token_endpoint="https://postbox.example.com/token",
+                identity_endpoint="https://postbox.example.com/me",
+                identity_key="email",
+                access={"read": ("mail.read",), "send": ("mail.send",)},
+            )
+
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    monkeypatch.setitem(event_registry, "items.counted", Counted)
+    watcher = BOUNCES.replace("mailgun", "postbox")
+    watcher = watcher.replace("runs:", "access: [postbox.read]\nruns:")
+    (manifests / "watch.yaml").write_text(watcher)
+
+    async with read_page_as(admin) as client:
+        events = (await client.get("/api/workflows/events")).json()
+
+    assert events["items.counted"]["inputs"] == [
+        {"name": "tags", "type": "text", "many": True, "optional": True},
+        {"name": "count", "type": "number", "many": False, "optional": True},
+        {"name": "total", "type": "number", "many": False, "optional": True},
+        {"name": "title", "type": "markdown", "many": False, "optional": True},
+    ]
+    assert events["postbox.bounced"]["signIn"] == {"slug": "postbox", "access": ["read", "send"]}
 
 
 async def test_the_map_links_a_workflow_to_its_step_and_watcher(
@@ -161,9 +211,12 @@ async def test_the_map_links_a_workflow_to_its_step_and_watcher(
     admin = await Account.get_or_create(druks_db, "admin@example.com")
     (manifests / "service.yaml").write_text(MAILGUN)
     (manifests / "watch.yaml").write_text(BOUNCES)
-    (manifests / "step.yaml").write_text(HELLO)
+    (manifests / "step.yaml").write_text(
+        HELLO + "outputs: [{name: names, type: text, many: true}]\n"
+    )
     (manifests / "sweep.yaml").write_text(
         SWEEP.replace('onSchedule: "0 3 * * *"', "onEvent: {mailgun.bounced: {}}")
+        + "outputs: [{name: names}]\n"
     )
     loader.load_installed_apps()
     await seed_run(druks_db, kind="nightly-sweep-repos", account_id=admin.id)
@@ -172,6 +225,11 @@ async def test_the_map_links_a_workflow_to_its_step_and_watcher(
         parts = (await client.get("/api/workflows/map")).json()
 
     workflow = parts["Workflow:nightly-sweep-repos"]
+    assert (
+        workflow["outputs"]
+        == parts["Step:say-hello-once"]["outputs"]
+        == [{"name": "names", "type": "text", "many": True, "optional": False}]
+    )
     assert workflow["live"] == 1
     assert workflow["uses"] == ["Step:say-hello-once", "Watcher:mailgun-watch-bounces"]
     assert workflow["workflows"][0]["steps"] == {"hello": "Step:say-hello-once"}
@@ -209,18 +267,6 @@ async def test_the_map_links_an_app_to_the_watcher_whose_event_its_subscriber_ta
     assert parts["App:reports"].uses == ["Watcher:mailgun-watch-opens"]
     assert not parts["Watcher:mailgun-watch-opens"].is_idle
     assert parts["Watcher:mailgun-watch-clicks"].is_idle
-
-
-async def test_the_event_replaces_only_the_value_of_runs(manifests, druks_db, monkeypatch):
-    admin = await Account.get_or_create(druks_db, "admin@example.com")
-    monkeypatch.setitem(event_registry, PullRequestOpened.name, PullRequestOpened)
-    old = 'onDemand: true\n  onSchedule: "0 9 * * *"'
-    text = SCAN.replace("onDemand: true", f"# Start here\n  {old} # Keep this\n# Steps")
-    async with read_page_as(admin) as client:
-        changed = await client.post(
-            "/api/workflows/files/event", json={"event": PullRequestOpened.name, "text": text}
-        )
-    assert changed.json()["text"] == text.replace(old, "{onEvent: {github.pr_opened: {}}}")
 
 
 async def test_the_page_of_a_workflow_has_its_start_form_or_its_next_runs(manifests, druks_db):
@@ -417,7 +463,8 @@ async def test_the_check_gives_each_problem_at_its_line_or_the_workflow(manifest
     assert [problem["line"] for problem in refused["problems"]] == [None, 7]
     [problem] = broken["problems"]
     assert problem["line"] == 2
-    assert valid["canPickEvent"] and not broken["canPickEvent"]
+    assert problem["path"] is None
+    assert [problem["path"] for problem in refused["problems"]] == ["steps", "stops"]
 
 
 async def test_an_admin_reads_a_workflow_and_edits_a_step_under_its_name(
@@ -431,15 +478,11 @@ async def test_an_admin_reads_a_workflow_and_edits_a_step_under_its_name(
         workflow = await client.get("/api/workflows/files/osv-scan-deps.yaml", headers=ADMIN)
         step = await client.get("/api/workflows/files/say-hello-once.yaml", headers=ADMIN)
 
-        refused = await client.put(
-            "/api/workflows/files/say-hello-once.yaml",
-            headers=ADMIN,
-            json={"text": HELLO.replace("say-hello-once", "say-hello-twice")},
+        refused = await save_file(
+            client, "say-hello-once.yaml", HELLO.replace("say-hello-once", "say-hello-twice")
         )
         edited = HELLO.replace("echo hello", "echo bye")
-        saved = await client.put(
-            "/api/workflows/files/say-hello-once.yaml", headers=ADMIN, json={"text": edited}
-        )
+        saved = await save_file(client, "say-hello-once.yaml", edited)
 
     assert workflow.json()["text"] == SCAN
     assert (step.json()["text"], step.json()["kind"]) == (HELLO, "Step")
@@ -452,11 +495,49 @@ async def test_a_save_of_a_new_workflow_makes_the_file_of_its_name(manifests, dr
     await Account.get_or_create(druks_db, "admin@example.com")
 
     async with asgi_client(header_app(tmp_path)) as client:
+        checked = await client.post(
+            "/api/workflows/files/check", json={"text": SCAN}, headers=ADMIN
+        )
         created = await client.post("/api/workflows/files", json={"text": SCAN}, headers=ADMIN)
 
+    assert checked.json()["problems"] == []
     assert (created.status_code, created.json()) == (201, {"file": "osv-scan-deps.yaml"})
     assert (manifests / "osv-scan-deps.yaml").read_text() == SCAN
     assert [path.name for path in tmp_path.iterdir()] == ["manifests"]
+
+
+async def test_a_duplicate_differs_from_its_file_only_in_the_name(manifests, druks_db, tmp_path):
+    await Account.get_or_create(druks_db, "admin@example.com")
+    (manifests / "scan.yaml").write_text(SCAN)
+
+    async with asgi_client(header_app(tmp_path)) as client:
+        copy = await client.get(
+            "/api/workflows/files/scan.yaml", params={"duplicate": True}, headers=ADMIN
+        )
+
+    assert copy.json()["text"] == SCAN.replace("name: osv-scan-deps", "name: osv-scan-deps-copy")
+
+
+async def test_a_save_does_not_replace_a_change_that_its_reader_did_not_see(
+    manifests, druks_db, tmp_path
+):
+    await Account.get_or_create(druks_db, "admin@example.com")
+    (manifests / "scan.yaml").write_text(SCAN)
+    address = "/api/workflows/files/scan.yaml"
+
+    async with asgi_client(header_app(tmp_path)) as client:
+        opened = (await client.get(address, headers=ADMIN)).json()
+        theirs = SCAN + "# Theirs\n"
+        (await save_file(client, "scan.yaml", theirs)).raise_for_status()
+        refused = await client.put(
+            address,
+            json={"text": SCAN + "# Mine\n", "changedAt": opened["changedAt"]},
+            headers=ADMIN,
+        )
+
+    assert refused.status_code == 422
+    assert refused.json()["detail"].startswith("The file changed after you opened it.")
+    assert (manifests / "scan.yaml").read_text() == theirs
 
 
 async def test_a_save_that_the_check_refuses_gives_each_refusal_and_leaves_the_folder(
@@ -485,7 +566,7 @@ async def test_a_save_refuses_a_file_of_another_kind(manifests, druks_db, tmp_pa
             file.write_text(text)
             address = "/api/workflows/files/read-only.yaml"
             opened = await client.get(address, headers=ADMIN)
-            refused = await client.put(address, json={"text": HELLO}, headers=ADMIN)
+            refused = await save_file(client, "read-only.yaml", HELLO)
             assert opened.json()["text"] == text
             assert refused.status_code == 422
             assert file.read_text() == text
@@ -521,15 +602,9 @@ async def test_a_save_of_an_edit_replaces_the_file_and_keeps_its_name(
     renamed = SCAN.replace("osv-scan-deps", "osv-scan-repos")
 
     async with asgi_client(header_app(tmp_path)) as client:
-        saved = await client.put(
-            "/api/workflows/files/scan.yaml", json={"text": edited}, headers=ADMIN
-        )
-        refused = await client.put(
-            "/api/workflows/files/scan.yaml", json={"text": renamed}, headers=ADMIN
-        )
-        missing = await client.put(
-            "/api/workflows/files/other.yaml", json={"text": edited}, headers=ADMIN
-        )
+        saved = await save_file(client, "scan.yaml", edited)
+        refused = await save_file(client, "scan.yaml", renamed)
+        missing = await save_file(client, "other.yaml", edited)
 
     assert (saved.status_code, saved.json()) == (200, {"file": "scan.yaml"})
     assert refused.status_code == 422
@@ -573,9 +648,6 @@ async def test_a_member_is_refused_on_each_route_of_the_workflow_files(
         answers = [
             await client.get("/api/workflows/map", headers=headers),
             await client.get("/api/workflows/events", headers=headers),
-            await client.post(
-                "/api/workflows/files/event", json={"text": SCAN, "event": "x"}, headers=headers
-            ),
             await client.get("/api/workflows/files/osv-scan-deps.yaml", headers=headers),
             await client.post("/api/workflows/files", json={"text": SWEEP}, headers=headers),
             await client.put(
@@ -585,7 +657,7 @@ async def test_a_member_is_refused_on_each_route_of_the_workflow_files(
             await client.post("/api/workflows/files/check", json={"text": SCAN}, headers=headers),
         ]
 
-    assert [answer.status_code for answer in answers] == [403] * 8
+    assert [answer.status_code for answer in answers] == [403] * 7
     assert (manifests / "osv-scan-deps.yaml").read_text() == SCAN
 
 
@@ -600,9 +672,8 @@ async def test_an_edit_of_an_invalid_file_keeps_the_name_of_the_workflow_that_dr
     renamed = SCAN.replace("osv-scan-deps", "osv-scan-repos")
 
     async with asgi_client(api) as client:
-        address = "/api/workflows/files/scan.yaml"
-        refused = await client.put(address, json={"text": renamed}, headers=ADMIN)
-        saved = await client.put(address, json={"text": SCAN}, headers=ADMIN)
+        refused = await save_file(client, "scan.yaml", renamed)
+        saved = await save_file(client, "scan.yaml", SCAN)
 
     assert refused.status_code == 422
     assert refused.json()["detail"].startswith(

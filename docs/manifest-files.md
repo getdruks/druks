@@ -515,17 +515,17 @@ For an App file, **Details** in the app settings shows its workflows, records
 and file. Change the file on the server. Run `druks init-db` to apply the
 table changes before you restart Druks.
 
-**New workflow** opens the YAML text of an example, and **Edit** on the page
-of a workflow or a shared step opens its text. **Duplicate** starts a new
-workflow with a copy of the file and adds `-copy` to its name. In the preview,
-**Change** under **When it runs** lets you select an event. **Use this**
-replaces all starts in `runs` with that event. Fix a YAML error first.
+**New workflow** opens an empty workflow. Select an example to replace it.
+**Duplicate** copies a workflow and adds `-copy` to its name. **Edit** opens
+the workflow or shared step. Use **Steps** to change the start and the steps
+of a workflow. **YAML** shows the same file with all its keys. Use it to
+edit a shared step or fix a YAML error.
 
-The editor checks the text together with the installed files as you write,
-as `druks check manifest --no-lint` does. Each problem appears below its line.
-A problem with no line appears below the file. **Save** stays off until the
-check finds no problem. The save checks the text again. When that check refuses
-the text, the page shows each refusal, and the folder does not change.
+Druks checks the text with the installed files as you write, as
+`druks check manifest --no-lint` does. Select a problem to open its step.
+**YAML** shows each problem at its line or below the file. **Save** stays
+off until the check passes. Druks checks again before it writes the file. It
+refuses the save when the file changed after you opened it.
 
 The page saves only Workflow and Step files. App, Service and Watcher files
 open for reading only. Druks gives a new file the name `<name>.yaml`. Druks

@@ -100,16 +100,17 @@ class WorkflowDetail(WorkflowRow):
 
 
 class WorkflowProblem(Schema):
+    """``path`` names the key that is wrong, such as ``steps.0.run``. It is ``None`` when
+    the problem is in another file or the text is no YAML."""
+
+    path: str | None
     line: int | None
     message: str
 
 
 class WorkflowCheck(Schema):
-    """``can_pick_event`` says whether Druks can change the event of the text: the text is
-    YAML, and its kind is Workflow. ``step_files`` names the Step files that the steps of
-    ``manifest`` use."""
+    """``step_files`` names the Step files that the steps of ``manifest`` use."""
 
-    can_pick_event: bool
     problems: list[WorkflowProblem]
     manifest: dict | None
     step_files: list[str]
@@ -125,14 +126,36 @@ class WorkflowFile(Schema):
     changed_at: datetime
 
 
+class WorkflowValue(Schema):
+    """A value that a start or a step gives, with the keys that its entry has in a file."""
+
+    model_config = pydantic.ConfigDict(from_attributes=True)
+
+    name: str
+    type: str | None
+    many: bool = False
+    optional: bool = False
+    fields: list["WorkflowValue"] = pydantic.Field(default=[], exclude_if=lambda fields: not fields)
+    choices: list[str] = pydantic.Field(default=[], exclude_if=lambda choices: not choices)
+
+
+class WorkflowSignIn(Schema):
+    """The service that a person signs in to, and each access that a step can ask for."""
+
+    slug: str
+    access: list[str]
+
+
 class WorkflowEventChoice(Schema):
     """An event that can start a workflow. ``service`` is the title of the service that it
-    happens in. ``schedule`` is the cron of its watcher, or ``None`` when a webhook
-    publishes it."""
+    happens in. ``inputs`` are the values that it gives. ``sign_in`` is ``None`` when the
+    event is not about one sign-in. ``schedule`` is the cron of its watcher, or ``None``
+    when a webhook publishes it."""
 
     service: str
     label: str | None
-    fields: list[str]
+    inputs: list[WorkflowValue]
+    sign_in: WorkflowSignIn | None
     schedule: str | None
 
 
@@ -162,8 +185,8 @@ class WorkflowMapPart(Schema):
     live: int = 0
     workflows: list[MappedWorkflow] = []
     records: dict[str, list[str]] = {}
-    inputs: list[str] = []
-    outputs: list[str] = []
+    inputs: list[WorkflowValue] = []
+    outputs: list[WorkflowValue] = []
     event: str | None = None
     is_idle: bool = False
     agent_id: str | None = None

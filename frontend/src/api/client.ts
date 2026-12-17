@@ -308,16 +308,14 @@ export const api = {
   readWorkflow: (name: string) => getJSON<WorkflowDetail>(`/api/workflows/${encodeURIComponent(name)}`),
   readWorkflowMap: () => getJSON<WorkflowMap>('/api/workflows/map'),
   listWorkflowEvents: () => getJSON<WorkflowEvents>('/api/workflows/events'),
-  changeWorkflowEvent: (text: string, event: string) =>
-    postJSON<{ text: string }>('/api/workflows/files/event', { text, event }),
   checkWorkflowFile: (text: string, file: string | null) =>
     postJSON<WorkflowCheck>('/api/workflows/files/check', { text, file }),
   deleteWorkflowFile: (file: string) => deleteRequest(`/api/workflows/files/${encodeURIComponent(file)}`),
   readWorkflowFile: (file: string, duplicate = false) =>
     getJSON<WorkflowFile>(`/api/workflows/files/${encodeURIComponent(file)}${duplicate ? '?duplicate=true' : ''}`),
   createWorkflowFile: (text: string) => postJSON<{ file: string }>('/api/workflows/files', { text }),
-  updateWorkflowFile: (file: string, text: string) =>
-    postJSON<{ file: string }>(`/api/workflows/files/${encodeURIComponent(file)}`, { text }, 'PUT'),
+  updateWorkflowFile: (file: string, text: string, changedAt: string) =>
+    postJSON<{ file: string }>(`/api/workflows/files/${encodeURIComponent(file)}`, { text, changedAt }, 'PUT'),
   // ``path`` is the location under the app's own root: "" for the landing
   // page, "/notes/7" for a detail page.
   readPage: (app: string, path: string, search?: string) =>

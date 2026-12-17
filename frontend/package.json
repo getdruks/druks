@@ -31,7 +31,8 @@
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
     "use-stick-to-bottom": "1.1.6",
-    "wouter": "^3.13.0"
+    "wouter": "^3.13.0",
+    "yaml": "^2.9.1"
   },
   "devDependencies": {
     "@agentclientprotocol/sdk": "2.12.1",

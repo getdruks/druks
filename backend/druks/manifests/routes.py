@@ -1,8 +1,8 @@
 """The Workflows page for each account, and the manifest files for an admin."""
 
 import asyncio
+from datetime import datetime
 
-import yaml
 from fastapi import APIRouter, Body, Depends
 
 from druks.accounts.dependencies import current_account, current_admin_account
@@ -10,7 +10,6 @@ from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
 
 from . import events, folder, schemas, workflow_map, workflow_pages
-from .check import UniqueKeyLoader
 from .exceptions import ManifestError
 
 router = APIRouter(prefix="/api/workflows", tags=["workflows"])
@@ -42,15 +41,6 @@ async def list_workflow_events() -> dict[str, schemas.WorkflowEventChoice]:
     return events.list_events(manifests)
 
 
-@router.post("/files/event", dependencies=[Depends(current_admin_account)])
-async def change_workflow_event(text: str = Body(...), event: str = Body(...)) -> dict[str, str]:
-    """The text with ``event`` as the only start of its workflow. It saves nothing."""
-    if event not in await list_workflow_events():
-        raise ManifestError("Druks has no such event. Select an event from the list.")
-    runs = yaml.safe_dump({"onEvent": {event: {}}}, default_flow_style=True, width=1000)
-    return {"text": folder.replace_value(text, "runs", runs.strip())}
-
-
 @router.post("/files/check", dependencies=[Depends(current_admin_account)])
 async def check_workflow_file(
     text: str = Body(...), file: str | None = Body(None)
@@ -58,16 +48,10 @@ async def check_workflow_file(
     try:
         manifest = await folder.check_workflow(text, file)
     except ManifestError as error:
-        try:
-            root = yaml.load(text, Loader=UniqueKeyLoader)
-            can_pick = type(root) is dict and root.get("kind") == "Workflow"
-        except (yaml.YAMLError, RecursionError):
-            can_pick = False
         return schemas.WorkflowCheck.model_validate(
             {
                 "problems": folder.list_problems(text, error),
                 "manifest": None,
-                "can_pick_event": can_pick,
                 "step_files": [],
             }
         )
@@ -78,7 +62,6 @@ async def check_workflow_file(
         {
             "problems": [],
             "manifest": manifest.model_dump(by_alias=True, exclude_defaults=True),
-            "can_pick_event": manifest.kind == "Workflow",
             "step_files": step_files,
         }
     )
@@ -87,16 +70,17 @@ async def check_workflow_file(
 @router.get("/files/{file_name}", dependencies=[Depends(current_admin_account)])
 async def read_workflow_file(file_name: str, duplicate: bool = False) -> schemas.WorkflowFile:
     """The file, or with ``duplicate`` the text for a new workflow with another name."""
-    text = folder.get_file(file_name).read_text()
+    # The time comes first, so that a change during the read makes the save of it fail.
+    changed_at = folder.get_changed_at(file_name)
+    # ``read_text`` drops the line ends of Windows, and an edit keeps them.
+    text = folder.get_file(file_name).read_bytes().decode("utf-8")
     kind, name = folder.get_identity(text)
     if duplicate:
         if kind != "Workflow" or not name:
             raise ManifestError("Select a Workflow file with a name.")
         name = f"{name}-copy"
-        text = folder.replace_value(text, "name", name)
-    return schemas.WorkflowFile(
-        text=text, kind=kind, name=name, changed_at=folder.get_changed_at(file_name)
-    )
+        text = folder.replace_name(text, name)
+    return schemas.WorkflowFile(text=text, kind=kind, name=name, changed_at=changed_at)
 
 
 @router.post("/files", status_code=201, dependencies=[Depends(current_admin_account)])
@@ -105,8 +89,10 @@ async def create_workflow_file(text: str = Body(..., embed=True)) -> dict[str, s
 
 
 @router.put("/files/{file_name}", dependencies=[Depends(current_admin_account)])
-async def update_workflow_file(file_name: str, text: str = Body(..., embed=True)) -> dict[str, str]:
-    await folder.update_file(file_name, text)
+async def update_workflow_file(
+    file_name: str, text: str = Body(...), changed_at: datetime = Body(..., alias="changedAt")
+) -> dict[str, str]:
+    await folder.update_file(file_name, text, changed_at)
     return {"file": file_name}
 
 
