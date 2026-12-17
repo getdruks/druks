@@ -238,19 +238,14 @@ class Conversation {
     child.once("close", stopped);
     try {
       await connection.initialize({ protocolVersion: PROTOCOL_VERSION, clientInfo: { name: "druks-chat", version: "1" }, clientCapabilities: {} });
-      const bearer = process.env[request.bearerVariable];
-      if (!bearer) throw new Error("The Druks MCP placeholder is missing.");
       const setup = {
         cwd: this.root,
-        mcpServers: [
-          { name: "druks", type: "http", url: request.mcpUrl, headers: [{ name: "Authorization", value: bearer }, ...request.headers] },
-          ...request.mcpServers.map(server => ({
-            name: server.name,
-            type: "http",
-            url: server.url,
-            headers: Object.entries(server.headers).map(([name, value]) => ({ name, value: fillPlaceholders(value) })),
-          })),
-        ],
+        mcpServers: request.mcpServers.map(server => ({
+          name: server.name,
+          type: "http",
+          url: server.url,
+          headers: Object.entries(server.headers).map(([name, value]) => ({ name, value: fillPlaceholders(value) })),
+        })),
         _meta: request.meta,
       };
       const session = this.state.sessionId

@@ -145,13 +145,13 @@ test("The bridge streams detached turns, isolates archives, cancels, and reloads
     );
     return child;
   }
+  const druks = { name: "druks", url: "https://hooks.example.com/mcp", headers: { Authorization: "${MCP_DRUKS_TOKEN}" } };
   const start = conversation => ({
     method: "start", conversationId: conversation, archivePath: "", setup: "one", harness: "claude", command: [adapter],
     sessionFiles: [path.join(home, ".claude/projects/*/{sessionId}.jsonl"), path.join(home, ".claude/projects/*/{sessionId}")],
     mode: "bypassPermissions", model: "claude-opus-4-7", meta: { harness: "options" }, env: {}, files: {},
     options: { model: "model", effort: "effort", fast: "fast" },
-    efforts: ["high", "medium", "low"], fastMode: true, bearerVariable: "MCP_DRUKS_TOKEN", mcpUrl: "https://hooks.example.com/mcp",
-    headers: [], mcpServers: [],
+    efforts: ["high", "medium", "low"], fastMode: true, mcpServers: [druks],
   });
   const status = conversation => request(port, { method: "status", conversationId: conversation });
   const read = (conversation, name) => fs.readFile(path.join(home, "work", "chat", conversation, name), "utf8");
@@ -172,7 +172,7 @@ test("The bridge streams detached turns, isolates archives, cancels, and reloads
   const conversationHeader = { name: "X-Druks-Conversation", value: id(2) };
   const login = path.join(home, ".fake/login.json");
   const linear = { name: "linear", url: "https://mcp.linear.app/mcp", headers: { Authorization: "Bearer ${MCP_DRUKS_TOKEN}" } };
-  assert.equal((await request(port, { ...start(id(2)), headers: [conversationHeader], mcpServers: [linear], files: { [login]: '{"token": "${MCP_DRUKS_TOKEN}"}' } })).ok, true);
+  assert.equal((await request(port, { ...start(id(2)), mcpServers: [{ ...druks, headers: { ...druks.headers, [conversationHeader.name]: conversationHeader.value } }, linear], files: { [login]: '{"token": "${MCP_DRUKS_TOKEN}"}' } })).ok, true);
   const servers = JSON.parse(await read(id(2), "setup.json"));
   assert.deepEqual(servers[0].headers[1], conversationHeader);
   // A registry server's header names its placeholder, and the bridge fills it the same way.
@@ -235,11 +235,11 @@ test("The bridge streams detached turns, isolates archives, cancels, and reloads
   await fs.copyFile((await status(id(4))).archivePath, costArchive);
 
   // A changed setup opens the same session in a new adapter with the current servers.
-  assert.equal((await request(port, { ...start(id(1)), setup: "two", mcpServers: [linear] })).ok, true);
+  assert.equal((await request(port, { ...start(id(1)), setup: "two", mcpServers: [druks, linear] })).ok, true);
   assert.equal(await spawns(id(1)), 2);
   assert.equal(JSON.parse(await read(id(1), "setup.json"))[1].name, "linear");
   // The same setup with another model keeps the adapter.
-  assert.equal((await request(port, { ...start(id(1)), setup: "two", mcpServers: [linear], model: "claude-opus-4-7" })).ok, true);
+  assert.equal((await request(port, { ...start(id(1)), setup: "two", mcpServers: [druks, linear], model: "claude-opus-4-7" })).ok, true);
   assert.equal(await spawns(id(1)), 2);
   await request(port, { method: "prompt", conversationId: id(1), messageId: message(9), content: text("after-reload") });
   await until(() => status(id(1)), result => result.status === "replied");

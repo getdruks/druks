@@ -745,7 +745,8 @@ or proposal mode. Claude runs in bypass mode and cannot call `AskUserQuestion`,
 Codex runs in full-access mode for an operator. For a Bot it runs in read-only
 mode without shell, web, or image tools. OpenCode runs its default agent with
 every permission allowed for an operator. For a Bot it runs an agent that
-denies the file, shell, and web tools.
+denies the file, shell, and web tools, and subagents: a subagent would run with
+every tool.
 
 A run that the agent starts with a tool records its conversation. When the run
 parks with a question, Druks adds an internal message with the request to that

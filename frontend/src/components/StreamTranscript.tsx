@@ -197,11 +197,12 @@ function tryParse(line: string): Record<string, unknown> | null {
 
 function rowsForEvent(event: Record<string, unknown>, raw: string, tools: Map<string, string>): Row[] {
   const eventType = event.type
-  if (event.info && Array.isArray(event.parts)) {
+  // A message of an OpenCode session. Claude's lines have the same types, but no time.
+  if (event.time) {
     const rows: Row[] = []
-    for (const part of event.parts) {
-      if (part?.type === 'tool' && part.state?.status === 'completed') {
-        const screenshot = browserScreenshot(part.tool, part.state.output)
+    for (const block of Array.isArray(event.content) ? event.content : []) {
+      if (block.type === 'tool' && block.state.status === 'completed') {
+        const screenshot = browserScreenshot(block.name, block.state.content)
         if (screenshot) rows.push({ kind: 'tool_result', text: screenshot.alt, isError: false, screenshot })
       }
     }

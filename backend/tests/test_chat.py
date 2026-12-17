@@ -130,7 +130,7 @@ CODEX_KEY_LOGIN = json.dumps({"auth_mode": "apikey", "OPENAI_API_KEY": "${CODEX_
 OPENCODE_BOT_AGENT = (
     "---\nmode: primary\npermission: "
     '{"edit": "deny", "bash": "deny", "read": "deny", "glob": "deny", "grep": "deny", '
-    '"list": "deny", "webfetch": "deny", "websearch": "deny"}\n---\nBe kind.\n'
+    '"list": "deny", "webfetch": "deny", "websearch": "deny", "task": "deny"}\n---\nBe kind.\n'
 )
 OPENCODE_GLOBAL_CONFIG = json.dumps(
     {
@@ -2016,7 +2016,7 @@ async def test_new_sandbox_restores_archive_and_drains_pending_messages(
     assert first.state == second.state == "replied"
     assert starts[0]["archivePath"].endswith("/restore.tar.gz")
     assert starts[1]["archivePath"] == ""
-    assert starts[0]["headers"] == [{"name": CONVERSATION_HEADER, "value": conversation.id}]
+    assert starts[0]["mcpServers"][0]["headers"][CONVERSATION_HEADER] == conversation.id
     assert host.upload_file.await_count == 1
     assert previous.deleted_at
     assert conversation.title == "Gate check"
@@ -2098,6 +2098,15 @@ LINEAR = {
     "url": "https://mcp.linear.app/mcp",
     "headers": {"Authorization": "${MCP_LINEAR_HEADER_0}"},
 }
+OPENCODE_MCP = {
+    "linear": {
+        "type": "remote",
+        "url": "https://mcp.linear.app/mcp",
+        "headers": {"Authorization": "${MCP_LINEAR_HEADER_0}"},
+        "oauth": False,
+        "codemode": False,
+    }
+}
 
 
 @pytest.mark.parametrize(
@@ -2155,7 +2164,15 @@ async def test_only_the_operator_reaches_the_connected_mcp_servers_and_holds_the
     assert [ref.key for ref in refs if ref.name == "github"] == [
         ("github", sign_in.id, (), "github.com")
     ] * ref_names.count("github")
-    assert starts[0]["mcpServers"] == expected
+    druks = {
+        "name": "druks",
+        "url": get_druks_mcp_server(allowed_tools=()).url,
+        "headers": {
+            "Authorization": "${MCP_DRUKS_TOKEN}",
+            CONVERSATION_HEADER: conversation.id,
+        },
+    }
+    assert starts[0]["mcpServers"] == [druks, *expected]
     sign_ins = [
         {
             "name": "linear",
@@ -2243,6 +2260,7 @@ async def test_only_the_operator_reaches_the_connected_mcp_servers_and_holds_the
                 "files": {},
                 "mode": "bypassPermissions",
                 "model": "claude-opus-4-7",
+                "mcpServers": [LINEAR],
                 "options": {"model": "model", "effort": "effort", "fast": "fast"},
                 "sessionFiles": [
                     "/home/druks/.claude/projects/*/{sessionId}.jsonl",
@@ -2278,6 +2296,7 @@ async def test_only_the_operator_reaches_the_connected_mcp_servers_and_holds_the
                 "files": {},
                 "mode": "bypassPermissions",
                 "model": "claude-opus-4-7",
+                "mcpServers": [LINEAR],
                 "options": {"model": "model", "effort": "effort", "fast": "fast"},
                 "sessionFiles": [
                     "/home/druks/.claude/projects/*/{sessionId}.jsonl",
@@ -2300,6 +2319,7 @@ async def test_only_the_operator_reaches_the_connected_mcp_servers_and_holds_the
                 },
                 "mode": "agent-full-access",
                 "model": "gpt-5.5",
+                "mcpServers": [LINEAR],
                 "options": {"model": "model", "effort": "reasoning_effort", "fast": "fast-mode"},
                 "sessionFiles": ["/home/druks/.codex/sessions/**/rollout-*{sessionId}.jsonl"],
                 "tokenFiles": ["/home/druks/.codex/sessions/**/rollout-*.jsonl"],
@@ -2329,6 +2349,7 @@ async def test_only_the_operator_reaches_the_connected_mcp_servers_and_holds_the
                 },
                 "mode": "read-only",
                 "model": "gpt-5.5",
+                "mcpServers": [LINEAR],
                 "options": {"model": "model", "effort": "reasoning_effort", "fast": "fast-mode"},
                 "sessionFiles": ["/home/druks/.codex/sessions/**/rollout-*{sessionId}.jsonl"],
                 "tokenFiles": ["/home/druks/.codex/sessions/**/rollout-*.jsonl"],
@@ -2344,8 +2365,10 @@ async def test_only_the_operator_reaches_the_connected_mcp_servers_and_holds_the
                         {
                             "$schema": "https://opencode.ai/config.json",
                             "instructions": ["/home/druks/work/chat/one/instructions.md"],
+                            "mcp": OPENCODE_MCP,
                             "permission": "allow",
-                        }
+                        },
+                        sort_keys=True,
                     ),
                     "OPENCODE_DB": "/home/druks/work/chat/one/opencode.db",
                 },
@@ -2355,6 +2378,7 @@ async def test_only_the_operator_reaches_the_connected_mcp_servers_and_holds_the
                 },
                 "mode": "build",
                 "model": "anthropic/claude-sonnet-4-6",
+                "mcpServers": [],
                 "options": {"model": "model", "effort": "effort"},
                 "sessionFiles": ["/home/druks/work/chat/one/opencode.db*"],
             },
@@ -2366,7 +2390,8 @@ async def test_only_the_operator_reaches_the_connected_mcp_servers_and_holds_the
                 "meta": {},
                 "env": {
                     "OPENCODE_CONFIG_CONTENT": json.dumps(
-                        {"$schema": "https://opencode.ai/config.json"}
+                        {"$schema": "https://opencode.ai/config.json", "mcp": OPENCODE_MCP},
+                        sort_keys=True,
                     ),
                     "OPENCODE_DB": "/home/druks/work/chat/one/opencode.db",
                 },
@@ -2376,6 +2401,7 @@ async def test_only_the_operator_reaches_the_connected_mcp_servers_and_holds_the
                 },
                 "mode": "druks",
                 "model": "anthropic/claude-sonnet-4-6",
+                "mcpServers": [],
                 "options": {"model": "model", "effort": "effort"},
                 "sessionFiles": ["/home/druks/work/chat/one/opencode.db*"],
             },
@@ -2388,7 +2414,13 @@ def test_the_harness_answers_the_chat_contract_for_an_operator_and_a_bot(
     sandbox_home = "/home/druks"
     conversation_root = f"{sandbox_home}/work/chat/one"
     session = harness.get_acp_session(
-        account_type, harness.default_model, "Be kind.", {}, sandbox_home, conversation_root
+        account_type,
+        harness.default_model,
+        "Be kind.",
+        {},
+        sandbox_home,
+        conversation_root,
+        mcp_servers=[LINEAR],
     )
     assert session == expected
 
@@ -2396,7 +2428,13 @@ def test_the_harness_answers_the_chat_contract_for_an_operator_and_a_bot(
 def test_a_codex_subscription_writes_its_login_before_the_spawn():
     identity = {"email": "op@example.com", "account_id": "acc-1", "plan": "pro"}
     session = CodexHarness.get_acp_session(
-        AccountKind.OPERATOR, "openai/gpt-5.5", "Be kind.", identity, "/home/druks", "/root/one"
+        AccountKind.OPERATOR,
+        "openai/gpt-5.5",
+        "Be kind.",
+        identity,
+        "/home/druks",
+        "/root/one",
+        mcp_servers=[],
     )
     login = json.loads(session["files"]["/home/druks/.codex/auth.json"])
     assert login["tokens"]["access_token"] == "${CODEX_SUBSCRIPTION_TOKEN}"
@@ -2412,6 +2450,7 @@ def test_a_claude_subscription_moves_its_login_for_the_adapter():
         identity,
         "/home/druks",
         "/root/one",
+        mcp_servers=[],
         include_apps=True,
     )
     assert session["env"] == {

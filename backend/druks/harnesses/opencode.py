@@ -1,6 +1,6 @@
 import json
 import logging
-import urllib.parse
+import shlex
 from collections.abc import Collection
 from pathlib import Path
 from typing import Any
@@ -21,14 +21,23 @@ from . import exceptions
 from .artifacts import call_dir, write_cost
 from .base import Harness
 from .datastructures import Manifest
+from .subprocess import read_result_json
 
 logger = logging.getLogger(__name__)
 
 _ABORT_MARGIN_SECONDS = 5
 _WRAPPER = (Path(__file__).parent / "opencode_wrapper.sh").read_text()
+_PLUGIN = (Path(__file__).parent / "opencode_output.ts").read_text()
 _ERROR_TYPES = {
-    "ProviderAuthError": exceptions.HarnessNotConnectedError,
-    "StructuredOutputError": exceptions.HarnessInvalidOutputError,
+    "provider.auth": exceptions.HarnessNotConnectedError,
+    "provider.rate-limit": exceptions.HarnessRateLimitError,
+    "provider.quota": exceptions.HarnessUsageLimitError,
+    # The limits of OpenCode's own provider, which a key of that provider reaches.
+    "provider.free-limit": exceptions.HarnessUsageLimitError,
+    "provider.go-limit": exceptions.HarnessUsageLimitError,
+    "provider.budget-limit": exceptions.HarnessUsageLimitError,
+    "provider.internal": exceptions.HarnessOverloadedError,
+    "provider.timeout": exceptions.HarnessOverloadedError,
 }
 
 
@@ -58,14 +67,16 @@ class OpenCodeHarness(Harness):
     has_directory_providers = True
     default_model = "anthropic/claude-sonnet-4-6"
     command = "opencode"
-    # The server writes nothing until the message POST completes; the wrapper
-    # owns an earlier deadline so it can abort the OpenCode session cleanly.
+    # The wrapper prints nothing until the session ends. It owns an earlier deadline, so it
+    # can interrupt the OpenCode session cleanly.
     first_byte_seconds = None
     adapter_command = (command, "acp")
-    reply_command = (command, "run")
+    # Without --standalone, `run` uses the background service of OpenCode when one is up,
+    # with the database of that service.
+    reply_command = (command, "run", "--standalone")
     skills_folder = ".config/opencode/skills"
     session_filename = "export.json"
-    # OpenCode has no error of its own for a limit. A chat turn carries only the message of the
+    # A call reads the type of OpenCode's error. A chat turn carries only the message of the
     # provider's error: the adapter drops its HTTP status. OpenCode writes "Quota exceeded" for
     # a used-up quota. A bare "429" is no marker: it also matches a count such as 14290 tokens.
     failure_markers = {
@@ -94,11 +105,15 @@ class OpenCodeHarness(Harness):
         sandbox_home: str,
         conversation_root: str,
         *,
+        mcp_servers: list[dict],
         include_apps: bool = False,
     ) -> dict:
         """The adapter reads no _meta: the config rides OPENCODE_CONFIG_CONTENT, and a mode
         is an agent. A database under the conversation root keeps its session apart. The model
-        and the key's variable ride the global config file, which the naming call reads too."""
+        and the key's variable ride the global config file, which the naming call reads too.
+        OpenCode calls a server that ACP names through its code tool, whose title names no
+        tool, so the servers ride the config, where code mode is off. The bridge fills their
+        placeholders, as in every env value."""
         config_schema = "https://opencode.ai/config.json"
         # OpenCode replaces a model that its model list lacks with a model of its own hosted
         # provider, which needs no key. With one provider enabled, every call stays on the
@@ -111,7 +126,18 @@ class OpenCodeHarness(Harness):
             **_get_provider_config(provider, identity),
         }
         files = {f"{sandbox_home}/.config/opencode/opencode.json": json.dumps(global_config)}
-        config: dict[str, object] = {"$schema": config_schema}
+        mcp = {
+            server["name"]: {
+                "type": "remote",
+                "url": server["url"],
+                "headers": server["headers"],
+                # Druks owns the credential of each server; OpenCode starts no OAuth for one.
+                "oauth": False,
+                "codemode": False,
+            }
+            for server in mcp_servers
+        }
+        config: dict[str, object] = {"$schema": config_schema, "mcp": mcp}
         if account_type == AccountKind.OPERATOR:
             files[f"{conversation_root}/instructions.md"] = prompt
             config |= {
@@ -120,7 +146,18 @@ class OpenCodeHarness(Harness):
             }
             mode = "build"
         else:
-            denied = ("edit", "bash", "read", "glob", "grep", "list", "webfetch", "websearch")
+            # A subagent runs as an agent of its own, with every tool: these rules do not reach it.
+            denied = (
+                "edit",
+                "bash",
+                "read",
+                "glob",
+                "grep",
+                "list",
+                "webfetch",
+                "websearch",
+                "task",
+            )
             permission = json.dumps(dict.fromkeys(denied, "deny"))
             agent = f"---\nmode: primary\npermission: {permission}\n---\n{prompt}\n"
             files[f"{conversation_root}/.opencode/agents/druks.md"] = agent
@@ -134,6 +171,7 @@ class OpenCodeHarness(Harness):
             "files": files,
             "mode": mode,
             "model": model,
+            "mcpServers": [],
             "options": {"model": "model", "effort": "effort"},
             "sessionFiles": [f"{conversation_root}/opencode.db*"],
         }
@@ -166,6 +204,8 @@ class OpenCodeHarness(Harness):
                 "type": "remote",
                 "url": server.url,
                 "enabled": True,
+                # As in get_acp_session: the agent calls each tool by its name.
+                "codemode": False,
             }
             if headers:
                 entry["headers"] = headers
@@ -176,7 +216,15 @@ class OpenCodeHarness(Harness):
 
         provider, _, model = self.model.partition("/")
         run_dir = f"{get_runs_root(ssh_username)}/{run_id}"
-        wrapper = _WRAPPER
+        schema_path = f"{run_dir}/schema.json"
+        # OpenCode loads a local plugin from a folder.
+        plugin_dir = f"{run_dir}/druks-output"
+        schema_body = json.dumps(schema, sort_keys=True)
+        writes = [
+            f"mkdir -p {shlex.quote(plugin_dir)}",
+            f"printf %s {shlex.quote(schema_body)} > {shlex.quote(schema_path)}",
+            f"printf %s {shlex.quote(_PLUGIN)} > {shlex.quote(f'{plugin_dir}/index.ts')}",
+        ]
         env = {
             **(extra_env or {}),
             "DRUKS_RUN_DIR": run_dir,
@@ -189,6 +237,7 @@ class OpenCodeHarness(Harness):
                     "$schema": "https://opencode.ai/config.json",
                     "enabled_providers": [provider],
                     "mcp": mcp,
+                    "plugins": [plugin_dir],
                     # Nobody answers a question in a call. OpenCode's own defaults ask, and
                     # the question tool waits for a person; the last matching rule wins.
                     "permission": {"*": "allow", "question": "deny"},
@@ -196,16 +245,19 @@ class OpenCodeHarness(Harness):
                 },
                 sort_keys=True,
             ),
-            "DRUKS_SCHEMA": json.dumps(schema, sort_keys=True),
+            "DRUKS_SCHEMA_PATH": schema_path,
+            "DRUKS_RESULT_PATH": f"{run_dir}/output.json",
+            "DRUKS_DONE_PATH": f"{run_dir}/done",
             "DRUKS_PROVIDER": provider,
             "DRUKS_MODEL": model,
             "DRUKS_EFFORTS": json.dumps(list_efforts_down_from(self.effort)),
-            "DRUKS_WORKSPACE_QUERY": urllib.parse.quote(get_work_root(ssh_username), safe=""),
+            "DRUKS_WORK_ROOT": get_work_root(ssh_username),
             "DRUKS_DEADLINE_SECONDS": str(max(1, timeout - _ABORT_MARGIN_SECONDS)),
         }
         if "after_agent" in hooks:
-            wrapper = f"{self.write_after_agent_hook(run_dir)} || exit $?\n{_WRAPPER}"
+            writes.append(self.write_after_agent_hook(run_dir))
             env["DRUKS_AFTER_AGENT"] = self.after_agent_hook_path(run_dir)
+        wrapper = "".join(f"{write} || exit $?\n" for write in writes) + _WRAPPER
         home = (
             HomeCopy(
                 ".config/opencode/AGENTS.md",
@@ -228,7 +280,7 @@ class OpenCodeHarness(Harness):
                 "opencode.log",
                 "messages.jsonl",
                 self.session_filename,
-                "export.log",
+                "output.json",
             ),
         )
 
@@ -236,10 +288,13 @@ class OpenCodeHarness(Harness):
         try:
             info = json.loads(result.stdout)["info"]
             spend = _get_spend(info)
-            # OpenCode counts the spend of a session since it began.
+            # OpenCode counts the spend of a session since it began. The wrapper starts a new
+            # session for a call that continues a session of OpenCode 1.
             if self.continued_session:
-                continued = _get_spend(json.loads(self.continued_session.read_text())["info"])
-                spend = {name: spend[name] - continued[name] for name in spend}
+                continued = json.loads(self.continued_session.read_text())["info"]
+                if continued["id"] == info["id"]:
+                    before = _get_spend(continued)
+                    spend = {name: spend[name] - before[name] for name in spend}
             cost_usd = spend.pop("cost_usd")
             metadata = {"provider": self.name, "model": self.model, **spend}
             output_dir = call_dir(artifact_dir, run_id)
@@ -249,30 +304,25 @@ class OpenCodeHarness(Harness):
                 self.check_returncode(result)
             if result.returncode == 124:
                 raise exceptions.HarnessTimeoutError(
-                    "opencode hit the agent deadline; the session was aborted."
+                    "opencode hit the agent deadline; the session was interrupted."
                 )
-            if failure := info.get("error"):
-                data = failure.get("data") or {}
-                message = data.get("message")
-                detail = f"{failure['name']}: {message}" if message else failure["name"]
-                if failure["name"] in _ERROR_TYPES:
-                    raise _ERROR_TYPES[failure["name"]](detail)
+            if failure := info["error"]:
+                detail = f"{failure['type']}: {failure['message']}"
+                if failure["type"] in _ERROR_TYPES:
+                    raise _ERROR_TYPES[failure["type"]](detail)
                 if limit := self.classify_failure(detail):
                     raise limit(detail)
                 # The provider's own words need not name the limit.
-                if data.get("statusCode") == 429:
+                if failure.get("status") == 429:
                     raise exceptions.HarnessRateLimitError(detail)
-                if failure["name"] == "APIError" and data.get("isRetryable"):
-                    raise exceptions.HarnessOverloadedError(detail)
                 raise exceptions.HarnessError(detail)
-            structured = info["structured"]
             self.check_returncode(result)
         except (ValueError, KeyError, TypeError, AttributeError) as error:
             if result.timed_out:
                 self.check_returncode(result)
             if result.returncode == 124:
                 raise exceptions.HarnessTimeoutError(
-                    "opencode hit the agent deadline; the session was aborted."
+                    "opencode hit the agent deadline; the session was interrupted."
                 ) from error
             try:
                 self.check_returncode(result)
@@ -282,5 +332,7 @@ class OpenCodeHarness(Harness):
                 "opencode wrote no usable response.",
             ) from error
 
-        (output_dir / "output.json").write_text(json.dumps(structured, indent=2, sort_keys=True))
-        return structured
+        output_path = output_dir / "output.json"
+        payload = read_result_json(output_path, name=self.name)
+        output_path.write_text(json.dumps(payload, indent=2, sort_keys=True))
+        return payload
