@@ -120,7 +120,7 @@ class ClaudeHarness(Harness):
             "mode": cls.no_ask_mode,
             "model": model_id,
             "mcpServers": mcp_servers,
-            "options": {"model": "model", "effort": "effort", "fast": "fast"},
+            "options": {"model": "model", "effort": "effort", "fast": "fast", "fastOn": "on"},
             "sessionFiles": [
                 f"{sandbox_home}/.claude/projects/*/{{sessionId}}.jsonl",
                 f"{sandbox_home}/.claude/projects/*/{{sessionId}}",

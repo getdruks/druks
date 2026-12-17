@@ -475,7 +475,12 @@ class CodexHarness(Harness):
             "mode": mode,
             "model": model_id,
             "mcpServers": mcp_servers,
-            "options": {"model": "model", "effort": "reasoning_effort", "fast": "fast-mode"},
+            "options": {
+                "model": "model",
+                "effort": "reasoning_effort",
+                "fast": "fast-mode",
+                "fastOn": "fast",
+            },
             "sessionFiles": [f"{sandbox_home}/.codex/sessions/**/rollout-*{{sessionId}}.jsonl"],
             "tokenFiles": [f"{sandbox_home}/.codex/sessions/**/rollout-*.jsonl"],
         }

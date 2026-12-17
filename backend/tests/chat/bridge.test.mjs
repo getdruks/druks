@@ -150,7 +150,7 @@ test("The bridge streams detached turns, isolates archives, cancels, and reloads
     method: "start", conversationId: conversation, archivePath: "", setup: "one", harness: "claude", command: [adapter],
     sessionFiles: [path.join(home, ".claude/projects/*/{sessionId}.jsonl"), path.join(home, ".claude/projects/*/{sessionId}")],
     mode: "bypassPermissions", model: "claude-opus-4-7", meta: { harness: "options" }, env: {}, files: {},
-    options: { model: "model", effort: "effort", fast: "fast" },
+    options: { model: "model", effort: "effort", fast: "fast", fastOn: "on" },
     efforts: ["high", "medium", "low"], fastMode: true, mcpServers: [druks],
   });
   const status = conversation => request(port, { method: "status", conversationId: conversation });
