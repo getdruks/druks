@@ -159,8 +159,9 @@ class Conversation {
     if (effort) {
       await connection.setSessionConfigOption({ sessionId, configId: request.options.effort, value: effort });
     }
+    // Each adapter has its own value that turns fast mode on, and all take "off".
     if (offered.has(request.options.fast)) {
-      await connection.setSessionConfigOption({ sessionId, configId: request.options.fast, value: request.fastMode ? "on" : "off" });
+      await connection.setSessionConfigOption({ sessionId, configId: request.options.fast, value: request.fastMode ? request.options.fastOn : "off" });
     }
   }
 
