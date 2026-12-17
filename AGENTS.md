@@ -67,6 +67,10 @@ For app-surface changes, inspect the proof app at
 - Derive liveness from run state. Do not mirror it in a column. Store an external
   outcome after its owner announces it. Do not infer that outcome from run
   lifecycle. A merge can occur after Druks stops the related run.
+- A package keeps each `@DBOS.workflow` and `@DBOS.step` that it defines in its
+  `workflows.py`. DBOS knows a workflow only after Python imports its module. An app
+  and a service load their `workflows.py` by discovery. `druks/api/server.py` imports
+  the `workflows.py` of a platform package whose workflows start only by name.
 - Use `@step` to mark a replay checkpoint, not an expensive call. On replay the body
   re-executes from the top and completed steps return cached results, so code outside a
   step runs again. Moving the boundary changes correctness, not performance.
@@ -121,7 +125,8 @@ For app-surface changes, inspect the proof app at
 - **Services:** `backend/druks/services/` contains the base that every service
   shares and one package for each service of Druks, such as
   `backend/druks/services/github/`. A package holds the card of the service in
-  `services.py`, its client in `client.py`, and its webhooks in `webhooks.py`.
+  `services.py`, its client in `client.py`, its webhooks in `webhooks.py`, and its
+  durable workflows in `workflows.py`.
   When a provider has more than one service, the package of the provider holds
   what they share: the sign-in, the request, and the errors, as
   `backend/druks/services/google/` does. A service package then holds only what

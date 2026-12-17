@@ -11,7 +11,6 @@ from typing import Any
 from urllib.parse import urlencode
 
 import httpx
-from dbos import DBOS, StepOptions
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,7 +19,7 @@ from druks.durable.engine import step_session
 from druks.exceptions import LockHeldError
 from druks.locks import lock
 from druks.redis import get_client
-from druks.secrets.constants import REVOKE_GRANT_WORKFLOW, TOKEN_MIN_TTL_SECONDS
+from druks.secrets.constants import TOKEN_MIN_TTL_SECONDS
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 
@@ -444,28 +443,6 @@ async def fetch_identity(endpoint: str, access_token: str) -> dict:
         except (httpx.HTTPError, ValueError):
             return {}
     return payload if isinstance(payload, dict) else {}
-
-
-# Eight attempts, 2 seconds apart at first and then twice as long each time. The waits
-# add up to about four minutes, which outlasts a short outage of the provider.
-_REVOKE_RETRIES: StepOptions = {
-    "retries_allowed": True,
-    "max_attempts": 8,
-    "interval_seconds": 2.0,
-}
-
-
-@DBOS.workflow(name=REVOKE_GRANT_WORKFLOW)
-async def revoke_grant_at_provider(grant_id: str) -> None:
-    """End a revoked grant at its provider, after the revoke commits. The call runs
-    again while the provider does not confirm, and the workflow fails when its attempts
-    run out. In both cases the row then loses what it kept for the call."""
-    try:
-        await DBOS.run_step_async(_REVOKE_RETRIES, post_revocation, grant_id)
-    finally:
-        await DBOS.run_step_async(
-            StepOptions(name="forget_revocation"), forget_revocation, grant_id
-        )
 
 
 async def post_revocation(grant_id: str) -> None:

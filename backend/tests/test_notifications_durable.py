@@ -39,12 +39,12 @@ from druks.notifications.exceptions import (
     DeliveryError,
 )
 from druks.notifications.models import Notification
-from druks.notifications.outbox import send_notification
 from druks.notifications.services import respond_to_notification
+from druks.notifications.workflows import send_notification
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.services.slack import Slack
-from druks.services.slack import webhooks as slack_webhooks
+from druks.services.slack import workflows as slack_workflows
 from druks.settings import Settings, configure_settings, get_settings
 from druks.testing import configure_app_for_test, init_db, make_settings, worker_name
 from druks.workflows import Gate, OperatorReply, Run, Workflow, YesNo
@@ -235,7 +235,7 @@ async def runtime():
             await self.review()
 
     configure_settings(Settings(database_url=URL))  # pyright: ignore[reportCallIssue]
-    # The import of the outbox module at the top registers its queue and its workflow
+    # The import of the notification workflows at the top registers them
     # before launch(). This whole module runs through that wiring. An earlier module can
     # leave a client that it built on its own database, so the cache clears first.
     get_dbos_client.cache_clear()
@@ -329,7 +329,7 @@ class _DeliverSpy:
 async def deliver_spy(monkeypatch):
     spy = _DeliverSpy()
     monkeypatch.setattr(slack_channel, "deliver_notification", spy)
-    monkeypatch.setattr(slack_webhooks, "deliver", spy)
+    monkeypatch.setattr(slack_workflows, "deliver", spy)
     return spy
 
 
@@ -444,13 +444,13 @@ async def test_what_a_click_starts_reaches_slack_with_the_bot_token(runtime, del
     notification_id = await _deliver(runtime, to="clicked", body="review the plan")
     await _wait_for(runtime, notification_id, lambda snapshot: snapshot["state"] == "delivered")
 
-    await slack_webhooks.replace_buttons(
+    await slack_workflows.replace_buttons(
         notification_id,
         channel="C1",
         message_ts="1700000000.000200",
         outcome="Answer: Approve",
     )
-    await slack_webhooks.explain_reason(
+    await slack_workflows.explain_reason(
         "C1",
         user="U7",
         reason="This notification was already acknowledged.",
@@ -492,7 +492,9 @@ async def test_terminal_failure_marks_failed_sanitized_and_reads_back(
     deliver_spy.always_fail = True
     deliver_spy.error = DeliveryError("is_archived")
     # Two attempts, not five: the terminal path is the same, and the backoff is shorter.
-    monkeypatch.setattr(outbox, "_SEND_RETRIES", {"retries_allowed": True, "max_attempts": 2})
+    monkeypatch.setattr(
+        "druks.notifications.workflows._SEND_RETRIES", {"retries_allowed": True, "max_attempts": 2}
+    )
     await _seed_person(runtime, "doomed")
 
     notification_id = await _deliver(runtime, to="doomed")
@@ -518,7 +520,9 @@ async def test_unexpected_error_reduces_to_class_name(runtime, deliver_spy, monk
     # verbatim.
     deliver_spy.always_fail = True
     deliver_spy.error = RuntimeError(f"boom at {_BOT_TOKEN}")
-    monkeypatch.setattr(outbox, "_SEND_RETRIES", {"retries_allowed": True, "max_attempts": 2})
+    monkeypatch.setattr(
+        "druks.notifications.workflows._SEND_RETRIES", {"retries_allowed": True, "max_attempts": 2}
+    )
     await _seed_person(runtime, "leaky")
 
     notification_id = await _deliver(runtime, to="leaky")
@@ -530,7 +534,9 @@ async def test_unexpected_error_reduces_to_class_name(runtime, deliver_spy, monk
 async def test_a_send_without_slack_records_that_slack_is_not_connected(
     runtime, deliver_spy, monkeypatch
 ):
-    monkeypatch.setattr(outbox, "_SEND_RETRIES", {"retries_allowed": True, "max_attempts": 2})
+    monkeypatch.setattr(
+        "druks.notifications.workflows._SEND_RETRIES", {"retries_allowed": True, "max_attempts": 2}
+    )
     await _seed_person(runtime, "unplugged")
 
     async def revoke_grant():
@@ -847,7 +853,9 @@ async def test_a_slack_chat_s_run_with_no_subject_offers_its_buttons_in_its_thre
 
 async def test_failed_delivery_leaves_run_parked_and_resumable(runtime, deliver_spy, monkeypatch):
     deliver_spy.always_fail = True
-    monkeypatch.setattr(outbox, "_SEND_RETRIES", {"retries_allowed": True, "max_attempts": 2})
+    monkeypatch.setattr(
+        "druks.notifications.workflows._SEND_RETRIES", {"retries_allowed": True, "max_attempts": 2}
+    )
     await _set_notification_channel(runtime, "C-inbox-flaky")
 
     workflow_id = await runtime.InAppFlow.start(subject=NotificationProbe(id=9006))

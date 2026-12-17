@@ -20,6 +20,7 @@ from druks.api.dependencies import request_session
 from druks.apps import App
 from druks.apps.exceptions import AppBotError
 from druks.chat import Bot, BotUser, service
+from druks.chat import workflows as chat_workflows
 from druks.chat.app import Chat
 from druks.chat.bots import routes as bot_routes
 from druks.chat.bots import service as bot_service
@@ -1360,7 +1361,7 @@ async def test_a_phone_message_pauses_its_chat_and_the_next_one_restarts_the_clo
     await druks_db.refresh(conversation, ["messages"])
     assert [message.is_internal for message in conversation.messages] == [True, True]
     assert "I'll call you." in conversation.messages[0].body
-    enqueue.assert_awaited_once_with(bot_service.PAUSE_QUEUE, bot_service.pause, conversation.id)
+    enqueue.assert_awaited_once_with(bot_service.PAUSE_QUEUE, chat_workflows.pause, conversation.id)
     send.assert_awaited_once_with("PHONE1", PauseSignal.EXTEND, topic=PAUSE_TOPIC)
 
 

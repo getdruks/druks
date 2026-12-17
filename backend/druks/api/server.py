@@ -12,6 +12,12 @@ from starlette.datastructures import MutableHeaders
 from starlette.routing import Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+# A durable workflow registers when Python imports its module. DBOS starts these by
+# name, so no other module imports them.
+import druks.manifests.workflows  # noqa: F401
+import druks.sandbox.workflows  # noqa: F401
+import druks.schedules.workflows  # noqa: F401
+import druks.services.workflows  # noqa: F401
 from druks.accounts.dependencies import current_account, resolve_single_operator
 from druks.accounts.exceptions import AuthConfigurationError
 from druks.accounts.routes import router as auth_router

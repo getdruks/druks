@@ -39,7 +39,7 @@ exceptions:
     - backend/druks/mcp/oauth.py
     - backend/druks/mcp/server.py
     - backend/druks/notifications/buttons.py
-    - backend/druks/notifications/outbox.py
+    - backend/druks/notifications/workflows.py
     - backend/druks/sandbox/client.py
     - backend/druks/sandbox/host.py
     - backend/druks/sandbox/runner.py
@@ -198,7 +198,7 @@ exceptions:
   R5:
     - backend/druks/browser/routes.py
     - backend/druks/chat/service.py
-    - backend/druks/notifications/outbox.py
+    - backend/druks/notifications/workflows.py
     - backend/druks/sandbox/host.py
   # Sync helpers in workflows.py and tasks.py that predate the rule.
   R13:

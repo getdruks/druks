@@ -14,6 +14,7 @@ from druks.chat.constants import CANCEL_TURNS_WORKFLOW, CONVERSATION_HEADER
 from druks.chat.enums import ConversationSource, MessageState
 from druks.chat.exceptions import ChatBridgeUnavailable
 from druks.chat.models import Conversation, Message, Reminder
+from druks.chat.workflows import cancel_turns
 from druks.durable.dbos_state import workflow_status
 from druks.events.models import Event
 from druks.exceptions import ObjectNotFound, PermissionDenied
@@ -23,6 +24,7 @@ from druks.notifications import outbox
 from druks.notifications.exceptions import AnswerNotAllowedError
 from druks.notifications.models import Notification
 from druks.notifications.services import get_action_request, respond_to_notification
+from druks.notifications.workflows import close_question, send_notification
 from druks.schedules import service as schedule_service
 from druks.schedules.models import Schedule
 from sqlalchemy import select
@@ -185,11 +187,11 @@ async def test_delete_keeps_links_and_stops_runs_turns_schedules_and_reports(
     bridge.request.assert_not_awaited()
     bridge.request.side_effect = ChatBridgeUnavailable("No answer")
     with pytest.raises(ChatBridgeUnavailable):
-        await inspect.unwrap(service.cancel_turns)(conversations[0].id)
-    await inspect.unwrap(service.cancel_turns)(conversations[1].id)
+        await inspect.unwrap(cancel_turns)(conversations[0].id)
+    await inspect.unwrap(cancel_turns)(conversations[1].id)
     bridge.request.side_effect = None
     bridge.request.reset_mock()
-    await inspect.unwrap(service.cancel_turns)(conversations[0].id)
+    await inspect.unwrap(cancel_turns)(conversations[0].id)
     bridge.request.assert_awaited_once_with(
         "cancel", conversationId=conversations[0].id, messageId=messages[-1].id
     )
@@ -403,9 +405,9 @@ async def test_deleted_chats_close_posted_questions_and_status_but_post_nothing_
     await druks_db.commit()
     assert question.is_acknowledged
     assert (await question.get_account(druks_db)).id == owner.id
-    await inspect.unwrap(outbox.close_question)(question.id)
+    await inspect.unwrap(close_question)(question.id)
     await outbox.send_status(status.id)
-    await inspect.unwrap(outbox.send_notification)(pending.id)
+    await inspect.unwrap(send_notification)(pending.id)
     remove.assert_awaited_once()
     show.assert_awaited_once()
     assert "cancel" in show.call_args.kwargs["body"].lower()

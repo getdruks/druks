@@ -25,14 +25,15 @@ from druks.files import File
 from druks.files.storage import get_file_storage
 from druks.notifications.exceptions import DeliveryError
 from druks.notifications.models import Notification
-from druks.notifications.outbox import close_notifications
 from druks.notifications.services import create_park_notification
+from druks.notifications.workflows import close_notifications
 from druks.redis import get_client
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.services.microsoft_teams import MicrosoftTeams
 from druks.services.microsoft_teams.services import SERVICE_URL_KEY
-from druks.services.microsoft_teams.webhooks import FILE_DOWNLOAD_INFO, KEYS_KEY, replace_buttons
+from druks.services.microsoft_teams.webhooks import FILE_DOWNLOAD_INFO, KEYS_KEY
+from druks.services.microsoft_teams.workflows import replace_buttons
 from druks.testing import seed_run
 from druks_field_notes.workflows import Summarize
 
@@ -1153,7 +1154,7 @@ async def test_an_action_in_a_cell_asks_for_confirmation_before_it_runs(
     [confirm] = buttons["actions"]
     assert confirm["type"] == "Action.Execute"
     route = AsyncMock(return_value=httpx.Response(204))
-    monkeypatch.setattr("druks.notifications.clicks.call_route", route)
+    monkeypatch.setattr("druks.notifications.workflows.call_route", route)
 
     response = await invoke(druks_client, notice, confirm)
 
@@ -1183,7 +1184,7 @@ async def test_only_the_clicked_actions_fields_reach_its_route(
     notice = await approval(druks_db, thread, form, form)
     buttons = [part for part in card_body(teams[0]) if part["type"] == "ActionSet"]
     route = AsyncMock(return_value=httpx.Response(204))
-    monkeypatch.setattr("druks.notifications.clicks.call_route", route)
+    monkeypatch.setattr("druks.notifications.workflows.call_route", route)
 
     await invoke(
         druks_client,
@@ -1225,7 +1226,7 @@ async def test_only_the_clicker_gets_a_late_refusal_from_the_app(
     notice = await approval(druks_db, thread, action)
     buttons = next(part for part in card_body(teams[0]) if part["type"] == "ActionSet")
     refusal = httpx.Response(403, json={"code": "DENIED", "message": "Only the owner can archive."})
-    monkeypatch.setattr("druks.notifications.clicks.call_route", AsyncMock(return_value=refusal))
+    monkeypatch.setattr("druks.notifications.workflows.call_route", AsyncMock(return_value=refusal))
 
     await invoke(druks_client, notice, buttons["actions"][0])
     await run_started(delivery.await_args)

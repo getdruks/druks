@@ -25,7 +25,6 @@ from druks.durable import Run
 from druks.locks import lock
 from druks.models import Base
 from druks.notifications.buttons import encode_action, encode_button
-from druks.notifications.clicks import call_action
 from druks.notifications.constants import (
     ACTION_RUNNING_MESSAGE,
     CLOSED_MESSAGE,
@@ -34,17 +33,16 @@ from druks.notifications.constants import (
 from druks.notifications.exceptions import AnswerNotAllowedError, DeliveryError
 from druks.notifications.models import Notification
 from druks.notifications.services import create_park_notification, get_action_request
+from druks.notifications.workflows import call_action
 from druks.secrets.models import Audience, VaultSecret
 from druks.services.slack.client import SLACK_AUTHORITY, SlackClient
 from druks.services.slack.webhooks import (
     CONNECT_IN_DRUKS_MESSAGE,
     CONNECT_MESSAGE,
     SlackInteractivity,
-    explain_reason,
-    replace_buttons,
-    run_action,
     verify_slack_signature,
 )
+from druks.services.slack.workflows import explain_reason, replace_buttons, run_action
 from druks.settings import configure_settings, get_settings
 from druks.teams.models import Team
 from druks.testing import (
@@ -990,7 +988,7 @@ def called(monkeypatch):
         accounts.append(account_id)
         return await call_route(method, path, json=json, account_id=account_id)
 
-    monkeypatch.setattr("druks.notifications.clicks.call_route", call)
+    monkeypatch.setattr("druks.notifications.workflows.call_route", call)
     return accounts
 
 

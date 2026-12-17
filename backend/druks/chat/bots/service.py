@@ -2,7 +2,7 @@ import logging
 import secrets
 import string
 
-from dbos import DBOS, SetEnqueueOptions, SetWorkflowAttributes, SetWorkflowID, StepOptions
+from dbos import DBOS, SetEnqueueOptions, SetWorkflowAttributes, SetWorkflowID
 from pydantic_core import to_json
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -226,6 +226,9 @@ async def take_over(
     if pause_id := await conversation.get_pause_id(session):
         await DBOS.send_async(pause_id, PauseSignal.EXTEND, topic=PAUSE_TOPIC)
     else:
+        # druks.workflows imports this module, and the module of pause imports druks.workflows.
+        from druks.chat.workflows import pause  # noqa: PLC0415
+
         # The typed message names the pause, and the conversation holds one open pause.
         with (
             SetWorkflowID(key),
@@ -236,19 +239,6 @@ async def take_over(
             ),
         ):
             await DBOS.enqueue_workflow_async(PAUSE_QUEUE, pause, conversation.id)
-
-
-@DBOS.workflow(name="chat.pause")
-async def pause(conversation_id: str) -> None:
-    """Hold the chat's turns while a person answers it from the number's phone. The
-    pause ends when the phone stays quiet for a time, or when the admin resumes the chat."""
-    admin_id = await DBOS.run_step_async(
-        StepOptions(name="chat.pause.report"), report_pause, conversation_id
-    )
-    if admin_id:
-        await DBOS.start_workflow_async(deliver, admin_id)
-    while await DBOS.recv_async(PAUSE_TOPIC, timeout_seconds=PAUSE_SECONDS) == PauseSignal.EXTEND:
-        continue
 
 
 async def report_pause(conversation_id: str) -> str | None:

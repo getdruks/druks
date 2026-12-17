@@ -1,6 +1,8 @@
+from contextlib import suppress
 from datetime import UTC, datetime
 
 from dbos import DBOS, StepOptions
+from sqlalchemy import select, update
 
 from druks.accounts.models import Account
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
@@ -19,7 +21,12 @@ from druks.workflows import FatalError, Workflow
 
 from . import service
 from .app import Chat
-from .models import Conversation
+from .bots import service as bot_service
+from .bots.constants import PAUSE_SECONDS, PAUSE_TOPIC
+from .constants import CANCEL_TURNS_WORKFLOW, POST_CANCEL_WORKFLOW
+from .enums import MessageState, PauseSignal
+from .exceptions import ChatSandboxGone
+from .models import Conversation, Message
 
 
 class RunTask(Workflow):
@@ -175,3 +182,64 @@ async def poll_sign_in(account_id: str, flow_id: str) -> dict:
         conversation_id = await service.write_model_message(session, account_id)
     await OpenAiProvider.end_sign_in(account_id)
     return {"is_waiting": False, "conversation_id": conversation_id}
+
+
+@DBOS.workflow(name=POST_CANCEL_WORKFLOW)
+async def post_cancel(run_id: str) -> None:
+    """Post a cancelled run's report to the chat that started it. `Run.cancel` queues it
+    by name."""
+    conversation_id = await DBOS.run_step_async(
+        StepOptions(name="chat.post_cancel.report", retries_allowed=True, max_attempts=5),
+        service.report_cancel,
+        run_id,
+    )
+    if conversation_id:
+        await DBOS.start_workflow_async(service.deliver, conversation_id)
+
+
+@DBOS.workflow(name=CANCEL_TURNS_WORKFLOW)
+async def cancel_turns(conversation_id: str) -> None:
+    async def cancel() -> None:
+        await service.publish(conversation_id, {"type": "messages"})
+        async with step_session() as session:
+            conversation = await session.get(Conversation, conversation_id)
+            message = await session.scalar(
+                select(Message)
+                .where(
+                    Message.conversation_id == conversation_id,
+                    Message.state == MessageState.DELIVERED,
+                )
+                .order_by(Message.created_at.desc(), Message.id.desc())
+                .limit(1)
+            )
+            if message:
+                with suppress(ChatSandboxGone):
+                    await service.cancel_turn(session, conversation, message)
+            await session.execute(
+                update(Message)
+                .where(
+                    Message.conversation_id == conversation_id,
+                    Message.state.in_(
+                        (MessageState.PENDING, MessageState.DEFERRED, MessageState.DELIVERED)
+                    ),
+                )
+                .values(state=MessageState.CANCELLED)
+            )
+
+    await DBOS.run_step_async(
+        StepOptions(name="chat.cancel_turns.cancel", retries_allowed=True, max_attempts=5),
+        cancel,
+    )
+
+
+@DBOS.workflow(name="chat.pause")
+async def pause(conversation_id: str) -> None:
+    """Hold the chat's turns while a person answers it from the number's phone. The
+    pause ends when the phone stays quiet for a time, or when the admin resumes the chat."""
+    admin_id = await DBOS.run_step_async(
+        StepOptions(name="chat.pause.report"), bot_service.report_pause, conversation_id
+    )
+    if admin_id:
+        await DBOS.start_workflow_async(service.deliver, admin_id)
+    while await DBOS.recv_async(PAUSE_TOPIC, timeout_seconds=PAUSE_SECONDS) == PauseSignal.EXTEND:
+        continue

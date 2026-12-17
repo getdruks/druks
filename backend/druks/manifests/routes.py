@@ -1,6 +1,5 @@
 """The Workflows page for each account, and the manifest files for an admin."""
 
-import asyncio
 from datetime import datetime
 
 from fastapi import APIRouter, Body, Depends
@@ -19,7 +18,7 @@ router = APIRouter(prefix="/api/workflows", tags=["workflows"])
 async def list_workflows(
     session: SessionDep, account: Account = Depends(current_account)
 ) -> schemas.WorkflowList:
-    files = await workflow_pages.list_files(account)
+    files = workflow_pages.list_files(account)
     return schemas.WorkflowList(
         workflows=await workflow_pages.list_rows(
             session, account, [file for file in files if file["workflow"]]
@@ -37,7 +36,7 @@ async def read_workflow_map(
 
 @router.get("/events", dependencies=[Depends(current_admin_account)])
 async def list_workflow_events() -> dict[str, schemas.WorkflowEventChoice]:
-    manifests, _ = await asyncio.to_thread(folder.read_folder)
+    manifests, _ = folder.read_folder()
     return events.list_events(manifests)
 
 
@@ -46,7 +45,7 @@ async def check_workflow_file(
     text: str = Body(...), file: str | None = Body(None)
 ) -> schemas.WorkflowCheck:
     try:
-        manifest = await folder.check_workflow(text, file)
+        manifest = folder.check_workflow(text, file)
     except ManifestError as error:
         return schemas.WorkflowCheck.model_validate(
             {
@@ -57,7 +56,7 @@ async def check_workflow_file(
         )
     step_files = []
     if manifest.kind == "Workflow":
-        step_files = await asyncio.to_thread(folder.list_step_files, manifest)
+        step_files = folder.list_step_files(manifest)
     return schemas.WorkflowCheck.model_validate(
         {
             "problems": [],
