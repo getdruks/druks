@@ -1400,7 +1400,7 @@ async def test_the_retry_after_a_refused_result_continues_the_session_of_that_ca
     assert retry.args[0].continued_session == (
         refused.kwargs["artifact_dir"] / refused.kwargs["call_id"] / ClaudeHarness.session_filename
     )
-    failure = (await AgentCall.list_for_run(db_session(), "wf-9"))[0].last_error
+    failure = (await AgentCall.get(db_session(), refused.kwargs["call_id"])).last_error
     assert retry.kwargs["prompt"] == (
         f"PROMPT:dummy/agent.md:repo=None\n\n{INVALID_OUTPUT_RETRY_PROMPT.format(failure=failure)}"
     )

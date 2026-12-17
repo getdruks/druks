@@ -1140,40 +1140,35 @@ textarea.set-textarea { background-image: none; height: auto; min-height: 96px; 
 }
 .us-section-sub { font-family: var(--font-sans); font-size: 13px; color: var(--druks-color-text-tertiary); }
 
-.us-today { display: grid; grid-template-columns: 1fr 1fr 1.3fr; gap: 16px; }
-.us-tile {
-  background: var(--druks-color-surface);
-  border: 1px solid var(--druks-color-border-default);
-  border-radius: 4px;
-  padding: 16px 18px;
-  display: flex; flex-direction: column; gap: 14px;
-}
-.us-tile-top { display: flex; align-items: baseline; justify-content: space-between; }
+.us-today { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 16px; }
 .us-tile-label {
   font-family: var(--font-sans); font-size: 13px; letter-spacing: 0;
   color: var(--druks-color-text-tertiary);
 }
-.us-tile-value {
-  font-size: 30px; font-weight: 500; color: var(--druks-color-text-primary);
-  line-height: 1; font-variant-numeric: tabular-nums;
+.us-spend-swatch {
+  display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 8px;
+  background: var(--druks-color-text-tertiary);
 }
 
-.us-split { display: flex; flex-direction: column; gap: 8px; }
-.us-split-bar {
-  display: flex; height: 10px; border-radius: 5px; overflow: hidden;
-  background: var(--druks-color-surface-subtle); border: 1px solid var(--druks-color-border-default);
+/* The spend table is a .dui-table. These rules add only what it lacks:
+   the tile radius, a total row, the count line and the narrow layout. */
+.dui-table-scroll.us-spend { border-radius: 4px; }
+.us-spend-table thead th { font-family: var(--font-sans); }
+.us-spend-table .us-hours-key { display: inline-block; margin-right: 6px; }
+.us-spend-table th[scope="row"] { text-align: left; white-space: nowrap; }
+.us-spend-table tbody tr.is-zero > * { color: var(--druks-color-text-tertiary); }
+.us-spend-table.dui-table tfoot > tr > * {
+  padding: 12px 16px; font-weight: 600; border-bottom: 0;
+  border-top: 1px solid var(--druks-color-border-default); background: var(--druks-color-surface-subtle);
 }
-
-.us-split-seg { height: 100%; background: var(--druks-color-text-tertiary); }
-.us-split-legend { display: flex; flex-direction: column; gap: 5px; }
-.us-split-row {
-  display: grid; grid-template-columns: 10px 1fr auto; align-items: center; gap: 8px;
-  font-size: 11px;
+.us-spend-total { font-weight: 500; }
+.us-spend-count { font-size: 12px; line-height: 16px; font-weight: 400; color: var(--druks-color-text-tertiary); white-space: nowrap; }
+.us-spend-narrow { display: none; }
+@media (max-width: 720px) {
+  .us-spend-wide { display: none; }
+  .us-spend-narrow { display: block; }
+  .us-spend-table.dui-table tfoot > tr > * { padding: 10px 12px; }
 }
-.us-split-swatch { width: 8px; height: 8px; border-radius: 2px; background: var(--druks-color-text-tertiary); }
-.us-split-name { color: var(--druks-color-text-secondary); }
-.us-split-amt { color: var(--druks-color-text-primary); font-variant-numeric: tabular-nums; }
-.us-split-amt.is-zero { color: var(--druks-color-text-tertiary); }
 
 .us-hours {
   background: var(--druks-color-surface); border: 1px solid var(--druks-color-border-default); border-radius: 4px;
@@ -1188,6 +1183,13 @@ textarea.set-textarea { background-image: none; height: auto; min-height: 96px; 
 .us-hour-bar.is-empty { background: var(--druks-color-surface-raised); }
 .us-hour-bar.is-now { box-shadow: 0 0 8px color-mix(in oklch, var(--druks-color-status-warning) 50%, transparent); }
 .us-hour-seg { width: 100%; background: color-mix(in oklch, var(--druks-color-text-tertiary) 70%, var(--druks-color-surface-raised)); }
+.us-hours-legend { display: flex; gap: 16px; font-size: 11px; color: var(--druks-color-text-secondary); }
+.us-hours-legend > span { display: inline-flex; align-items: center; gap: 6px; }
+.us-hours-key { width: 14px; height: 8px; border-radius: 2px; background-color: var(--druks-color-chart-series-1); }
+/* Chat is its provider's colour with stripes, so the chart tells both apart. */
+.us-hours-key.is-chat, .us-hour-seg.is-chat {
+  background-image: repeating-linear-gradient(135deg, rgb(0 0 0 / 0.45) 0 3px, transparent 3px 6px);
+}
 .us-hours-axis { display: flex; justify-content: space-between; font-size: 9px; color: var(--druks-color-text-tertiary); letter-spacing: 0.04em; }
 
 @media (max-width: 920px) {

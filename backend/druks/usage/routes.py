@@ -7,14 +7,13 @@ from druks.accounts.dependencies import current_account
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
 from druks.core.utils.time import operator_local_day
-from druks.harnesses.artifacts import normalize_token_usage
 from druks.harnesses.providers import Provider, get_providers
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
 from druks.settings import get_settings
 from druks.usage.models import UsageScrape
-from druks.usage.reads import list_finished_calls
+from druks.usage.reads import list_finished_calls, list_finished_turns
 from druks.usage.schemas import (
     UsageHistoryPoint,
     UsageHistoryResponse,
@@ -115,54 +114,60 @@ async def get_usage_today(
     # Deriving the operator-local-day window here (the query just takes it) keeps
     # this total identical to the sys-strip's and the agent surface's figures.
     timezone, local_start = operator_local_day(get_settings().timezone, datetime.now(UTC))
-    rows = await list_finished_calls(
-        session, account.id, since=local_start, until=local_start + timedelta(days=1)
-    )
+    until = local_start + timedelta(days=1)
     timezone_name = str(timezone)
 
-    # Every call counts, even one whose model names no provider (a pre-namespace
+    # Every call and turn counts, even one whose model names no provider (a pre-namespace
     # id): money spent must not vanish from the display.
-    # Unclaimed calls land in an extra "unattributed" entry — the panel's
+    # Unclaimed ones land in an extra "unattributed" entry — the panel's
     # per-provider cards look up by id and skip it, its grand total sums the
     # whole list.
     ids = [provider.id for provider in get_providers()]
-    totals = {name: {"spend": 0.0, "tokens": 0, "runs": 0} for name in [*ids, UNATTRIBUTED]}
-    hours: dict[str, list[float]] = {name: [0.0] * 24 for name in [*ids, UNATTRIBUTED]}
-    for model, cost_usd, cost_metadata, finished_at in rows:
-        provider = model.partition("/")[0]
-        name = provider if provider in totals else UNATTRIBUTED
-        bucket = totals[name]
-        bucket["runs"] += 1
-        usage = normalize_token_usage(cost_metadata)
-        if usage:
-            bucket["tokens"] += usage["total_tokens"]
-        if cost_usd is not None:
-            bucket["spend"] += cost_usd
-            hours[name][finished_at.astimezone(timezone).hour] += cost_usd
-
-    # A call billed to the API key is charged to the installation.
-    key_spend = dict.fromkeys(ids, 0.0)
-    for model, cost_usd, _metadata, _finished_at in await list_finished_calls(
-        session, None, since=local_start, until=local_start + timedelta(days=1)
+    names = [*ids, UNATTRIBUTED]
+    runs = {name: {"spend": 0.0, "tokens": 0, "count": 0, "hours": [0.0] * 24} for name in names}
+    chat = {name: {"spend": 0.0, "tokens": 0, "count": 0, "hours": [0.0] * 24} for name in names}
+    for totals, rows in (
+        (runs, await list_finished_calls(session, account.id, since=local_start, until=until)),
+        (chat, await list_finished_turns(session, account.id, since=local_start, until=until)),
     ):
-        provider = model.partition("/")[0]
-        if provider in key_spend and cost_usd is not None:
-            key_spend[provider] += cost_usd
+        for model, cost_usd, tokens, at in rows:
+            provider = model.partition("/")[0]
+            bucket = totals[provider if provider in totals else UNATTRIBUTED]
+            bucket["count"] += 1
+            bucket["tokens"] += tokens
+            if cost_usd is not None:
+                bucket["spend"] += cost_usd
+                bucket["hours"][at.astimezone(timezone).hour] += cost_usd
 
-    included = [*ids, UNATTRIBUTED] if totals[UNATTRIBUTED]["runs"] else ids
+    # A call or a turn billed to the API key is charged to the installation.
+    key_spend = dict.fromkeys(ids, 0.0)
+    for rows in (
+        await list_finished_calls(session, None, since=local_start, until=until),
+        await list_finished_turns(session, None, since=local_start, until=until),
+    ):
+        for model, cost_usd, _tokens, _at in rows:
+            provider = model.partition("/")[0]
+            if provider in key_spend and cost_usd is not None:
+                key_spend[provider] += cost_usd
+
+    has_unattributed = runs[UNATTRIBUTED]["count"] or chat[UNATTRIBUTED]["count"]
     return UsageTodayResponse(
         day=local_start.date().isoformat(),
         timezone=timezone_name,
         providers=[
             UsageProviderToday(
                 id=name,
-                spend_usd=round(float(totals[name]["spend"]), 4),
+                spend_usd=round(runs[name]["spend"], 4),
                 key_spend_usd=round(key_spend.get(name, 0.0), 4),
-                tokens=int(totals[name]["tokens"]),
-                runs=int(totals[name]["runs"]),
-                hours=[round(v, 4) for v in hours[name]],
+                tokens=runs[name]["tokens"],
+                runs=runs[name]["count"],
+                hours=[round(v, 4) for v in runs[name]["hours"]],
+                chat_spend_usd=round(chat[name]["spend"], 4),
+                chat_tokens=chat[name]["tokens"],
+                chat_turns=chat[name]["count"],
+                chat_hours=[round(v, 4) for v in chat[name]["hours"]],
             )
-            for name in included
+            for name in (names if has_unattributed else ids)
         ],
     )
 

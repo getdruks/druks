@@ -1489,14 +1489,19 @@ export interface UsageHistoryResponse {
 
 export interface UsageProviderToday {
   id: string
-  /** The spend of the viewer's own runs on their subscription. */
+  /** The spend of the viewer's own workflow runs on their subscription. */
   spendUsd: number
-  /** The spend of all runs on the API key of the installation. */
+  /** The spend of all runs and chat turns on the API key of the installation. */
   keySpendUsd: number
   tokens: number
   runs: number
   // The spend in each local hour, 24 buckets for the histogram.
   hours: number[]
+  /** The spend of the viewer's own chat turns on their subscription. */
+  chatSpendUsd: number
+  chatTokens: number
+  chatTurns: number
+  chatHours: number[]
 }
 
 export interface UsageTodayResponse {

@@ -502,8 +502,9 @@ function UnmeteredWindow({ today }: { today: UsageProviderToday | undefined }) {
         <div className="us-unmetered-used mono">
           <span className="us-unmetered-used-label">used today</span>
           <span className="us-unmetered-used-val">
-            {fmtUsd(today.spendUsd)} · {fmtTokens(today.tokens)} tokens · {today.runs}{' '}
-            {today.runs === 1 ? 'run' : 'runs'}
+            {fmtUsd(today.spendUsd + today.chatSpendUsd)} ·{' '}
+            {fmtTokens(today.tokens + today.chatTokens)} tokens · {fmtCount(today.runs, 'run')} ·{' '}
+            {fmtCount(today.chatTurns, 'chat turn')}
           </span>
         </div>
       )}
@@ -566,38 +567,18 @@ function Spark({ data, tone, id }: { data: number[]; tone: UsageTone; id: string
 
 
 function TodaySection({ today }: { today: UsageTodayResponse }) {
-  const totalSpend = today.providers.reduce((sum, h) => sum + h.spendUsd, 0)
-  const totalTokens = today.providers.reduce((sum, h) => sum + h.tokens, 0)
+  const totalSpend = today.providers.reduce((sum, h) => sum + h.spendUsd + h.chatSpendUsd, 0)
   const harnessColor = harnessColors(today.providers.map((provider) => provider.id))
 
   return (
     <>
       <div className="us-section-head">
         <span className="us-section-rule" />
-        <span className="us-section-title mono">druks runs · today</span>
+        <span className="us-section-title mono">druks spend · today</span>
         <span className="us-section-sub mono">{describeLoad(today)}</span>
       </div>
       <div className="us-today">
-        <SplitTile
-          label="spend today"
-          value={fmtUsd(totalSpend)}
-          entries={today.providers.map((h) => ({
-            name: h.id,
-            amount: h.spendUsd,
-            color: harnessColor[h.id],
-          }))}
-          fmt={fmtUsd}
-        />
-        <SplitTile
-          label="tokens today"
-          value={fmtTokens(totalTokens)}
-          entries={today.providers.map((h) => ({
-            name: h.id,
-            amount: h.tokens,
-            color: harnessColor[h.id],
-          }))}
-          fmt={fmtTokens}
-        />
+        <SpendTable today={today} harnessColor={harnessColor} />
         <HoursTile today={today} harnessColor={harnessColor} total={`${fmtUsd(totalSpend)} today`} />
       </div>
     </>
@@ -605,55 +586,89 @@ function TodaySection({ today }: { today: UsageTodayResponse }) {
 }
 
 function describeLoad(today: UsageTodayResponse): string {
-  const active = today.providers.filter((h) => h.spendUsd + h.tokens > 0)
-  if (active.length === 0) return 'no finished runs today'
+  const active = today.providers.filter(
+    (h) => h.spendUsd + h.tokens + h.chatSpendUsd + h.chatTokens > 0,
+  )
+  if (active.length === 0) return 'no finished runs or chat turns today'
   if (active.length === 1 && active[0]) return `all load on ${active[0].id} · others idle`
   return 'load split across providers'
 }
 
-function SplitTile({
-  label,
-  value,
-  entries,
-  fmt,
+function SpendTable({
+  today,
+  harnessColor,
 }: {
-  label: string
-  value: string
-  entries: Array<{ name: string; amount: number; color: string | undefined }>
-  fmt: (v: number) => string
+  today: UsageTodayResponse
+  harnessColor: Record<string, string>
 }) {
-  const total = entries.reduce((sum, e) => sum + e.amount, 0) || 1
+  const sum = (pick: (h: UsageProviderToday) => number) =>
+    today.providers.reduce((total, h) => total + pick(h), 0)
+  // On a narrow screen the tokens column folds under the provider name.
   return (
-    <div className="us-tile">
-      <div className="us-tile-top">
-        <span className="us-tile-label mono">{label}</span>
-      </div>
-      <div className="us-tile-value mono">{value}</div>
-      <div className="us-split">
-        <div className="us-split-bar">
-          {entries.map(
-            (e) =>
-              e.amount > 0 && (
-                <div
-                  key={e.name}
-                  className="us-split-seg"
-                  style={{ width: `${(e.amount / total) * 100}%`, background: e.color }}
-                />
-              ),
-          )}
-        </div>
-        <div className="us-split-legend mono">
-          {entries.map((e) => (
-            <div key={e.name} className="us-split-row">
-              <span className="us-split-swatch" style={{ background: e.color }} />
-              <span className="us-split-name">{e.name}</span>
-              <span className={`us-split-amt ${e.amount === 0 ? 'is-zero' : ''}`}>
-                {fmt(e.amount)}
-              </span>
-            </div>
-          ))}
-        </div>
-      </div>
+    <div className="dui-table-scroll us-spend">
+      <table className="dui-table us-spend-table mono">
+        <thead>
+          <tr>
+            <th scope="col">provider</th>
+            <th scope="col" data-align="end">
+              <span className="us-hours-key" />
+              <span className="us-spend-wide">workflow </span>runs
+            </th>
+            <th scope="col" data-align="end">
+              <span className="us-hours-key is-chat" />
+              chat
+            </th>
+            <th scope="col" data-align="end" className="us-spend-wide">tokens</th>
+            <th scope="col" data-align="end">total</th>
+          </tr>
+        </thead>
+        <tbody>
+          {today.providers.map((h) => {
+            const total = h.spendUsd + h.chatSpendUsd
+            return (
+              <tr key={h.id} className={total + h.tokens + h.chatTokens === 0 ? 'is-zero' : ''}>
+                <th scope="row">
+                  <span className="us-spend-swatch" style={{ background: harnessColor[h.id] }} />
+                  {h.id}
+                  <div className="us-spend-count us-spend-narrow">
+                    {fmtTokens(h.tokens + h.chatTokens)} tokens
+                  </div>
+                </th>
+                <td data-align="end">
+                  {fmtUsd(h.spendUsd)}
+                  <div className="us-spend-count">{fmtCount(h.runs, 'run')}</div>
+                </td>
+                <td data-align="end">
+                  {fmtUsd(h.chatSpendUsd)}
+                  <div className="us-spend-count">{fmtCount(h.chatTurns, 'turn')}</div>
+                </td>
+                <td data-align="end" className="us-spend-wide">{fmtTokens(h.tokens + h.chatTokens)}</td>
+                <td data-align="end" className="us-spend-total">{fmtUsd(total)}</td>
+              </tr>
+            )
+          })}
+        </tbody>
+        <tfoot>
+          <tr>
+            <th scope="row">
+              total
+              <div className="us-spend-count us-spend-narrow">
+                {fmtTokens(sum((h) => h.tokens + h.chatTokens))} tokens
+              </div>
+            </th>
+            <td data-align="end">
+              {fmtUsd(sum((h) => h.spendUsd))}
+              <div className="us-spend-count">{fmtCount(sum((h) => h.runs), 'run')}</div>
+            </td>
+            <td data-align="end">
+              {fmtUsd(sum((h) => h.chatSpendUsd))}
+              <div className="us-spend-count">{fmtCount(sum((h) => h.chatTurns), 'turn')}</div>
+            </td>
+            <td data-align="end" className="us-spend-wide">{fmtTokens(sum((h) => h.tokens + h.chatTokens))}</td>
+            <td data-align="end" className="us-spend-total">{fmtUsd(sum((h) => h.spendUsd + h.chatSpendUsd))}</td>
+          </tr>
+        </tfoot>
+      </table>
     </div>
   )
 }
@@ -668,7 +683,7 @@ function HoursTile({
   total: string
 }) {
   const stacked = Array.from({ length: 24 }, (_, i) =>
-    today.providers.reduce((sum, h) => sum + (h.hours[i] ?? 0), 0),
+    today.providers.reduce((sum, h) => sum + (h.hours[i] ?? 0) + (h.chatHours[i] ?? 0), 0),
   )
   const max = Math.max(...stacked, 0.01)
   const nowHour = currentHourIn(today.timezone)
@@ -680,6 +695,10 @@ function HoursTile({
         <span className="us-tile-label mono">spend · per hour ({tzLabel})</span>
         <span className="us-section-sub mono">{total}</span>
       </div>
+      <div className="us-hours-legend mono">
+        <span><span className="us-hours-key" />workflow runs</span>
+        <span><span className="us-hours-key is-chat" />chat</span>
+      </div>
       <div className="us-hours-chart">
         {stacked.map((v, i) => (
           <div
@@ -688,23 +707,24 @@ function HoursTile({
             style={{ height: `${Math.max((v / max) * 100, v > 0 ? 6 : 2)}%` }}
             title={`${String(i).padStart(2, '0')}:00 — $${v.toFixed(2)}`}
           >
-            {today.providers.map((h) => {
-              const amount = h.hours[i] ?? 0
+            {today.providers.flatMap((h) => {
               const color = harnessColor[h.id]
-              return (
-                amount > 0 && (
-                  <div
-                    key={h.id}
-                    className="us-hour-seg"
-                    style={{
-                      height: `${(amount / v) * 100}%`,
-                      background:
-                        color && i !== nowHour
-                          ? `color-mix(in oklch, ${color} 70%, var(--druks-color-surface-raised))`
-                          : color,
-                    }}
-                  />
-                )
+              const background =
+                color && i !== nowHour
+                  ? `color-mix(in oklch, ${color} 70%, var(--druks-color-surface-raised))`
+                  : color
+              return [
+                { key: `${h.id}-runs`, amount: h.hours[i] ?? 0, chat: false },
+                { key: `${h.id}-chat`, amount: h.chatHours[i] ?? 0, chat: true },
+              ].map(
+                (segment) =>
+                  segment.amount > 0 && (
+                    <div
+                      key={segment.key}
+                      className={`us-hour-seg ${segment.chat ? 'is-chat' : ''}`}
+                      style={{ height: `${(segment.amount / v) * 100}%`, backgroundColor: background }}
+                    />
+                  ),
               )
             })}
           </div>
@@ -820,6 +840,10 @@ function fmtHours(h: number): string {
 
 function fmtUsd(v: number): string {
   return `$${v.toFixed(2)}`
+}
+
+function fmtCount(count: number, noun: string): string {
+  return `${count} ${count === 1 ? noun : `${noun}s`}`
 }
 
 function fmtTokens(v: number): string {

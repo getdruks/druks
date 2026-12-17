@@ -6,6 +6,8 @@ from zoneinfo import ZoneInfo
 import pytest
 from conftest import connect_anthropic_subscription, connect_provider
 from druks.accounts.models import Account
+from druks.chat.enums import MessageState
+from druks.chat.models import Conversation
 from druks.db import db_session
 from druks.harnesses.datastructures import ParsedMetric, ParsedUsage
 from druks.harnesses.providers import AnthropicProvider, OpenAiProvider
@@ -98,6 +100,54 @@ async def test_usage_today_splits_the_shared_keys_spend_from_the_viewers(client,
     assert anthropic["spendUsd"] == 1.5
     assert anthropic["keySpendUsd"] == 4.0
     assert _provider(body, "openai")["keySpendUsd"] == 0.0
+
+
+async def _seed_chat_turn(
+    druks_db,
+    *,
+    state: MessageState,
+    subscription_id: str | None = None,
+):
+    conversation = await Conversation.create(
+        druks_db, account_id=await _account_id(), body="Find the facts"
+    )
+    message = await conversation.get_unanswered_message(druks_db)
+    assert await message.mark_delivered(druks_db)
+    message.state = state
+    message.model = "anthropic/claude-opus-4-7"
+    message.subscription_id = subscription_id
+    return message
+
+
+async def test_usage_today_counts_ended_chat_turns_apart_from_runs(client, druks_db) -> None:
+    subscription = await connect_anthropic_subscription("op@example.com")
+    call = await _seed_agent_call(
+        druks_db, model="anthropic/claude-opus-4-7", subscription_id=subscription.id
+    )
+    call.finished_at = datetime.now(UTC)
+    call.cost_usd = 1.5
+    mine = await _seed_chat_turn(
+        druks_db, state=MessageState.REPLIED, subscription_id=subscription.id
+    )
+    mine.cost_usd = 0.25
+    mine.token_count = 3000
+    running = await _seed_chat_turn(
+        druks_db, state=MessageState.DELIVERED, subscription_id=subscription.id
+    )
+    running.cost_usd = 9.0
+    keyed = await _seed_chat_turn(druks_db, state=MessageState.INTERRUPTED)
+    keyed.cost_usd = 4.0
+    await druks_db.flush()
+
+    anthropic = _provider(client.get("/api/usage/today").json(), "anthropic")
+    assert (anthropic["spendUsd"], anthropic["runs"]) == (1.5, 1)
+    assert (anthropic["chatSpendUsd"], anthropic["chatTokens"], anthropic["chatTurns"]) == (
+        0.25,
+        3000,
+        1,
+    )
+    assert sum(anthropic["chatHours"]) == 0.25
+    assert anthropic["keySpendUsd"] == 4.0
 
 
 def test_get_usage_empty_returns_available_false(client) -> None:

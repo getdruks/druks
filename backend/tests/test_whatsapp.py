@@ -695,6 +695,7 @@ async def test_one_turn_answers_every_pending_message_and_knows_its_own_reply(
     config = SimpleNamespace(
         harness_class=ClaudeHarness,
         model="anthropic/m",
+        subscription=None,
         identity={},
         effort="",
         fast_mode=False,
@@ -1183,6 +1184,7 @@ async def test_operator_turns_use_the_apps_prompt_and_settings_without_a_timeout
     config = SimpleNamespace(
         harness_class=ClaudeHarness,
         model="anthropic/m",
+        subscription=None,
         identity={},
         effort="low",
         fast_mode=False,

@@ -189,6 +189,7 @@ async def sandbox(druks_db, conversation, monkeypatch):
     config = SimpleNamespace(
         harness_class=ClaudeHarness,
         model="anthropic/claude-opus-4-7",
+        subscription=None,
         identity={},
         billing="api_key",
         effort="",
@@ -2194,6 +2195,44 @@ async def test_name_arrives_while_the_first_reply_runs(
 
     assert conversation.title == "Gate check"
     assert message.state == "replied"
+
+
+async def test_a_turn_keeps_the_model_the_sign_in_and_the_tokens_that_ran_it(
+    druks_db, conversation, sandbox, monkeypatch
+):
+    subscription = await connect_anthropic_subscription("owner@example.com")
+    service.get_config.return_value.subscription = subscription
+    message = await conversation.get_unanswered_message(druks_db)
+    state = {
+        "cost": 0.3,
+        "costBefore": 0,
+        "tokenCount": 1100,
+        "usage": {},
+        "status": "idle",
+        "sessionId": "one",
+        "messageId": "",
+        "harness": "claude",
+        "epoch": "sandbox-one",
+        "sequence": 0,
+        "archivePath": "",
+    }
+
+    async def request(self, method, **values):
+        if method == "prompt":
+            state.update(status="replied", messageId=values["messageId"])
+        elif method == "events":
+            return {"events": []}
+        return state
+
+    monkeypatch.setattr(Bridge, "request", request)
+
+    await service.deliver_pending(druks_db, conversation)
+
+    assert (message.model, message.subscription_id) == (
+        "anthropic/claude-opus-4-7",
+        subscription.id,
+    )
+    assert (message.cost_usd, message.token_count) == (pytest.approx(0.3), 1100)
 
 
 async def test_failed_naming_leaves_the_reply_saved_and_the_conversation_unnamed(
