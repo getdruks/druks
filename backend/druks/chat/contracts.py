@@ -6,10 +6,12 @@ from druks.schemas import InstructionOutput
 class AnswerOutput(InstructionOutput):
     # What an agent returns for a task that a person gave in a chat. When the agent could
     # not do the task, ``is_done`` is false and ``answer`` gives the reason. ``summary`` is
-    # the line that a list of runs shows.
+    # the line that a list of runs shows. ``has_report`` says whether the person should get a
+    # message about the run, when a schedule started it.
     answer: str
     summary: str
     is_done: bool
+    has_report: bool
 
 
 class AgentDraftOutput(InstructionOutput):

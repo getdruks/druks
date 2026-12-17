@@ -1012,9 +1012,14 @@ conversation's agent. The call goes through the same checks as in the chat: the
 owner's app check, the tool's input check, and the route's own checks. A run that the
 call starts reports to the conversation, the same as a run that the chat started. When
 that run fails, Druks also sends the owner a notification, because nobody reads the
-chat at a due time. When the tool refuses the call, Druks skips it. The agent tells the
-person why in the conversation. When the agent no longer answers the
-schedule's owner, Druks skips the call and tells the person itself. No agent
+chat at a due time. A `chat_run_task` run whose agent has nothing to report posts
+nothing, in the chat or in the room. The words of the task decide: for "if payments
+fail, open an issue", a run where no payment failed posts nothing. "Get the price
+every 2 hours" posts each price. The run still shows among the schedule's results
+with its summary. A retry of a failed run always posts its result. When the tool
+refuses the call, Druks skips it. The agent tells the person why in the
+conversation. When the agent no longer answers the schedule's owner, Druks skips
+the call and tells the person itself. No agent
 turn runs in that case. Each notice names the skipped item if there is one.
 Druks continues with the other items. If it skipped any call, DBOS records
 the due time as failed after the last item. The schedule continues.
@@ -1072,11 +1077,13 @@ In a chat without an agent, the call uses the model that Settings gives the
 `chat.run_task` instruction, and every enabled skill. The run
 belongs to the person in the chat and reports the task with its answer, or its
 failure, to the conversation. When the agent could not do the task, it gives the
-reason, and the run fails with that reason.
+reason, and the run fails with that reason. A run that a schedule starts posts
+nothing when its agent has nothing to report: see [Schedules](#schedules).
 
 The optional `item` tells the agent to do the task for that item only. The
-result gives the task, the item, the answer, and a summary of one sentence. To check
-two repositories each morning, the agent schedules one task with two items.
+result gives the task, the item, the answer, a summary of one sentence, and
+`has_report`. To check two repositories each morning, the agent schedules one
+task with two items.
 
 ```json
 {

@@ -24,10 +24,11 @@ from .models import Conversation
 
 class RunTask(Workflow):
     """Does a task that a person gave in a chat, in a fresh box, as the chat's agent. The
-    run reports the task and its answer to the chat. A task that the agent could not do
-    fails the run with the agent's reason."""
+    run reports the task and its answer to the chat, unless a schedule started it and the
+    agent has nothing to report. A task that the agent could not do fails the run with the
+    agent's reason."""
 
-    async def run(self, task: str, item: str | None = None) -> dict[str, str | None]:
+    async def run(self, task: str, item: str | None = None) -> dict[str, str | bool | None]:
         conversation = await db_session().get(Conversation, self.conversation_id)
         if not conversation.is_active:
             raise FatalError("The conversation was deleted.")
@@ -45,6 +46,7 @@ class RunTask(Workflow):
                 "item": item,
                 "answer": output.answer,
                 "summary": output.summary,
+                "has_report": output.has_report,
             }
         raise FatalError(output.answer)
 
