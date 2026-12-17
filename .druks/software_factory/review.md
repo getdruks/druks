@@ -59,6 +59,16 @@ and in scope for review even on lines the diff leaves alone.
 21. a test checks what our code does: never a declaration restated as an assert
     (a mapping, a constant), never the absence of a behavior that no line of the
     code has (a retry with no retry code)
+22. a function that takes a parameter only to pass it on is in the wrong place:
+    move it to the code that uses the parameter
+23. a new name never reuses a word that already means something else in Druks:
+    `held_calls` reads as phone calls
+24. each new header, column, setting or context variable says what breaks without
+    it; when a change needs a second one of the same kind, rethink the design
+25. no regular expression where a plain string method works, and never a chain of
+    them
+26. read each new prompt line as the agent does, with no other context; two lines
+    must not seem to contradict each other
 
 Process: never pipe a test run that gates a commit — run tests as their own step.
 After any scripted edit, grep that it landed. As the last step before commit,
@@ -160,5 +170,8 @@ Examples:
 - A Slack block type (`markdown`, `section`, `actions`) and Slack's mrkdwn syntax
   appear only in Slack's files.
 
-Before you report done: read every file you touched end to end, not the diff. If
-any line makes you wince, that's the finding — fix it or say it out loud.
+Before you report done: list each function, parameter, constant, column and header
+that the change adds. For each one, say whose job it is and who needs it. Move what
+sits with the wrong owner, and delete what nobody needs. Then read every file you
+touched end to end, not the diff. If any line makes you wince, that's the finding —
+fix it or say it out loud.
