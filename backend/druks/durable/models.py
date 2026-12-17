@@ -942,6 +942,11 @@ class AgentCall(Base, Uuid7Pk):
     # The VM this run executed on. Resolve via the sandbox service when needed
     # and treat 404 as the host being gone.
     sandbox_host_id: Mapped[str]
+    # The ids of the saved agent's lessons that the call read after the agent's
+    # instructions. The run's read and get_agent_call return them.
+    lessons: Mapped[list[str]] = mapped_column(
+        JSONB, default=list, server_default=sqlalchemy.text("'[]'::jsonb")
+    )
 
     @property
     def live_status(self) -> AgentCallStatus:
@@ -1006,6 +1011,7 @@ class AgentCall(Base, Uuid7Pk):
         host_id: str,
         subscription_id: str | None,
         api_key_id: str | None,
+        lessons: Sequence[str] = (),
     ) -> None:
         # Record the call as RUNNING once the agent starts on its host, in a committed
         # transaction of its own. Its id names its on-disk transcript dir. The live step
@@ -1035,6 +1041,7 @@ class AgentCall(Base, Uuid7Pk):
                     sandbox_host_id=host_id,
                     subscription_id=subscription_id,
                     api_key_id=api_key_id,
+                    lessons=list(lessons),
                 )
             )
             await session.commit()

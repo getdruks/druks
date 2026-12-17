@@ -91,6 +91,11 @@ class Message(Base, Uuid7Pk):
     transcript: Mapped[str] = mapped_column(default="", server_default=text("''"))
     # The cost in dollars of the turn that answered the message.
     cost_usd: Mapped[float] = mapped_column(default=0.0, server_default=text("0"))
+    # The ids of the saved agent's lessons that the turn which answered the message read
+    # after the agent's instructions. The conversation's read returns them.
+    lessons: Mapped[list[str]] = mapped_column(
+        JSONB, default=list, server_default=text("'[]'::jsonb")
+    )
     created_at: Mapped[datetime] = mapped_column(default=Base.utc_now)
     delivered_at: Mapped[datetime | None]
 

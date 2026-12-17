@@ -121,6 +121,8 @@ class MessageResponse(Schema):
     is_internal: bool
     file: FileSummary | None
     transcript: str
+    # The ids of the saved agent's lessons that the turn which answered the message read.
+    lessons: list[str]
     created_at: datetime
     delivered_at: datetime | None
 

@@ -313,10 +313,20 @@ Druks drops an unknown skill from the draft. An unavailable model falls back to 
 form's model and access when they can run, or to the first available choice.
 Only **Create agent** or **Save changes** saves the form, with the usual validation.
 
+### Lessons
+
+A lesson is a short rule that a person taught the agent, with one clause of why.
+The agent reads its accepted lessons after its instructions, in every chat, every
+task, and every workflow step that it does. The accepted lessons of one agent hold
+at most 2,000 characters. Druks records which lessons each chat turn and each agent
+call read. The API returns them as `lessons` on each message of a conversation and
+on each agent call of a run.
+
 ### Try the draft
 
 **Try it** beside New agent and Edit runs a real chat with the form's current
-instructions, skills, services, model, and access. It saves no change to the agent.
+instructions, skills, services, model, and access, and the saved agent's
+[lessons](#lessons). It saves no change to the agent.
 Druks keeps the form as a draft agent. No list of agents shows a draft.
 It runs as you, in a sandbox for you and this draft, apart from your other chats.
 The panel says who pays and shows the cost of its chat turns as they run.

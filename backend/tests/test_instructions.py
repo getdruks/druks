@@ -12,7 +12,8 @@ from drukbox_sdk import Secret
 from drukbox_sdk.exceptions import SandboxConflictError, SandboxValidationError
 from druks import workflows
 from druks.accounts.models import Account
-from druks.agents.models import Agent
+from druks.agents.enums import LessonState
+from druks.agents.models import Agent, Lesson
 from druks.apps import App
 from druks.browser import BrowserClient, BrowserSession
 from druks.browser.agent_browsers import AgentBrowser
@@ -406,6 +407,40 @@ async def test_a_call_as_an_agent_runs_its_prompt_model_and_skills(
     assert manifest.skills == ("alpha",)
     prompt = sandbox.run_agent.await_args.kwargs["prompt"]
     assert prompt.startswith("You are Price watcher.\n\nWatches prices.\n\nReport prices in euros.")
+
+
+async def test_a_call_as_an_agent_reads_its_accepted_lessons_after_its_prompt_and_records_them(
+    druks_db, tmp_path, monkeypatch, current_run
+):
+    sandbox = _patch_runtime(monkeypatch, tmp_path, {"ok": True})
+    _patch_ephemeral(monkeypatch, sandbox)
+    agent = await _create_agent(skills=[])
+    accepted = Lesson(
+        agent_id=agent.id,
+        text="Round each price to the cent.",
+        state=LessonState.ACCEPTED,
+        corrected_by=agent.owner_id,
+    )
+    retired = Lesson(
+        agent_id=agent.id,
+        text="Report prices in dollars.",
+        state=LessonState.RETIRED,
+        corrected_by=agent.owner_id,
+    )
+    db_session().add_all([accepted, retired])
+    await db_session().flush()
+
+    await DUMMY_INSTRUCTION._run(workflow_id="wf-9", agent_id=agent.id)
+
+    prompt = sandbox.run_agent.await_args.kwargs["prompt"]
+    assert prompt.startswith(
+        "You are Price watcher.\n\nWatches prices.\n\nReport prices in euros.\n\n"
+        "The people who work with you taught you these rules. Follow each one:\n"
+        "- Round each price to the cent.\n\n"
+    )
+    assert "Report prices in dollars." not in prompt
+    [call] = await AgentCall.list_for_run(db_session(), "wf-9")
+    assert call.lessons == [accepted.id]
 
 
 async def test_a_call_as_an_agent_holds_the_sign_in_at_the_services_that_it_lists(

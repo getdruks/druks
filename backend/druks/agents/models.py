@@ -11,8 +11,8 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
-from druks.agents.constants import PICTURE_CONTENT_TYPES, PRIVATE_AGENT_MESSAGE
-from druks.agents.enums import AgentKind
+from druks.agents.constants import LESSONS_CAP, PICTURE_CONTENT_TYPES, PRIVATE_AGENT_MESSAGE
+from druks.agents.enums import AgentKind, LessonState
 from druks.chat.enums import ConversationKind, MessageRole
 from druks.chat.models import Conversation, Message
 from druks.core.models import SoftDelete, Uuid7Pk
@@ -645,6 +645,20 @@ class Agent(Model, Uuid7Pk, SoftDelete):
                 "subscription, in Settings → Providers."
             ) from error
 
+    async def list_lessons(self, session: AsyncSession) -> list["Lesson"]:
+        """The accepted lessons that the agent reads after its instructions, oldest first. A
+        draft reads the lessons of the agent that it edits."""
+        return list(
+            await session.scalars(
+                select(Lesson)
+                .where(
+                    Lesson.agent_id == (self.published_id or self.id),
+                    Lesson.state == LessonState.ACCEPTED,
+                )
+                .order_by(Lesson.created_at, Lesson.id)
+            )
+        )
+
     async def list_enabled_skills(self, session: AsyncSession) -> list[str]:
         """The picked skills that are still enabled in Settings → Skills."""
         enabled = {skill.name for skill in await Skill.list_enabled(session)}
@@ -714,6 +728,114 @@ class Agent(Model, Uuid7Pk, SoftDelete):
                     "an enabled MCP server. Remove it from the agent's services."
                 )
         return list(dict.fromkeys(names))
+
+
+class Lesson(Model, Uuid7Pk):
+    """A short rule that a person taught a saved agent: the rule and one clause of why. Every
+    call of the agent reads its accepted lessons after its instructions."""
+
+    __tablename__ = "agent_lessons"
+    __table_args__ = (sqlalchemy.Index("agent_lessons_agent_idx", "agent_id", "state"),)
+
+    agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"))
+    text: Mapped[str]
+    state: Mapped[str] = mapped_column(default=LessonState.PROPOSED)
+    # The accepted lessons of the same agent that this one takes the place of: a patch of
+    # one rule, or a merge of several. Accepting it retires them.
+    replaces: Mapped[list[str]] = mapped_column(
+        JSONB, default=list, server_default=text("'[]'::jsonb")
+    )
+    # The conversation where the person made the correction. The lesson stays when the
+    # conversation goes.
+    conversation_id: Mapped[str | None] = mapped_column(
+        ForeignKey("chat_conversations.id", ondelete="SET NULL")
+    )
+    corrected_by: Mapped[str] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"))
+    decided_by: Mapped[str | None] = mapped_column(
+        ForeignKey("accounts.id", ondelete="RESTRICT"), default=None
+    )
+    decided_at: Mapped[datetime | None] = mapped_column(default=None)
+    # The owner changed the proposed text before accepting it.
+    is_edited: Mapped[bool] = mapped_column(default=False)
+    # The conversation read outside content, such as a mail, a ticket or a web page. A typed
+    # "OK" never accepts a flagged lesson.
+    is_flagged: Mapped[bool] = mapped_column(default=False)
+    created_at: Mapped[datetime] = mapped_column(default=Model.utc_now)
+
+    async def accept(self, session: AsyncSession, *, decided_by: Account) -> None:
+        """Make the agent read the lesson, and retire the lessons that it replaces. Each of
+        them must still be accepted. The accepted lessons must stay within the cap."""
+        accepted = await self._lock_accepted(session)
+        if self.state != LessonState.PROPOSED:
+            raise ValidationError(
+                f"The lesson is {self.state} already. Propose a new lesson to change it."
+            )
+        if missing := [lesson_id for lesson_id in self.replaces if lesson_id not in accepted]:
+            raise ValidationError(
+                f"The lesson replaces lessons that are no longer accepted: {', '.join(missing)}. "
+                "Propose it again against the current lessons."
+            )
+        replaced = [accepted.pop(lesson_id) for lesson_id in self.replaces]
+        self.check_cap([*accepted.values(), self])
+        for lesson in replaced:
+            lesson.state = LessonState.RETIRED
+        self.state = LessonState.ACCEPTED
+        self.decided_by = decided_by.id
+        self.decided_at = self.utc_now()
+        await session.flush()
+
+    async def roll_back(self, session: AsyncSession) -> None:
+        """Undo the acceptance of this lesson: retire it, and restore the lessons that it
+        replaced. A chain of replacements unwinds one step at a time from its newest
+        lesson. ``decided_by`` and ``decided_at`` keep the acceptance."""
+        accepted = await self._lock_accepted(session)
+        if self.state != LessonState.ACCEPTED:
+            raise ValidationError(
+                f"The lesson is {self.state}. Only an accepted lesson that replaced others "
+                "rolls back."
+            )
+        if not self.replaces:
+            raise ValidationError("The lesson replaced no lesson. Retire it instead.")
+        replaced = list(
+            await session.scalars(
+                select(Lesson)
+                .where(Lesson.id.in_(self.replaces))
+                .execution_options(populate_existing=True)
+            )
+        )
+        del accepted[self.id]
+        self.check_cap([*accepted.values(), *replaced])
+        for lesson in replaced:
+            lesson.state = LessonState.ACCEPTED
+        self.state = LessonState.RETIRED
+        await session.flush()
+
+    @staticmethod
+    def check_cap(lessons: Sequence["Lesson"]) -> None:
+        """The lessons that an agent would read must stay within the cap."""
+        size = sum(len(lesson.text) for lesson in lessons)
+        if size > LESSONS_CAP:
+            raise ValidationError(
+                f"The agent's accepted lessons would hold {size} characters, over the cap of "
+                f"{LESSONS_CAP}. Replace or retire a lesson first."
+            )
+
+    async def _lock_accepted(self, session: AsyncSession) -> dict[str, "Lesson"]:
+        """The agent's accepted lessons by id, read again with this lesson. The agent's row
+        stays locked until the transaction ends, so two decisions cannot both pass the cap."""
+        if not await session.scalar(
+            select(Agent.id).where(Agent.id == self.agent_id, Agent.is_active).with_for_update()
+        ):
+            raise ObjectNotFound("agent", {"id": self.agent_id})
+        await session.refresh(self)
+        return {
+            lesson.id: lesson
+            for lesson in await session.scalars(
+                select(Lesson)
+                .where(Lesson.agent_id == self.agent_id, Lesson.state == LessonState.ACCEPTED)
+                .execution_options(populate_existing=True)
+            )
+        }
 
 
 sqlalchemy.Index(

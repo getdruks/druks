@@ -1684,14 +1684,16 @@ workflows:
 
 Each step that an agent answers then works as that agent: an `instruction`
 step, and a `uses` step on a Step file with a `prompt`. The agent reads its
-name, its description and its instructions before the prompt of the step. The
+name, its description, its instructions and its [lessons](chat.md#lessons)
+before the prompt of the step. The
 call uses the harness and the model of the agent, and not those that Settings
 gives the instruction. Its box holds only the skills of the agent, so no
 instruction and no Step file of the workflow has `skills`. The box also holds
 the sign-ins of the account that the workflow runs for, only at the services
 that the agent lists. [Talk to an agent](chat.md#talk-to-an-agent) says who
 pays for a public agent. `druks check manifest --step` prints the prompt of
-the step without the name, the description and the instructions of the agent.
+the step without the name, the description, the instructions and the lessons of
+the agent.
 
 A Workflow file takes `agent` too. A `uses` step on a Workflow file starts a
 workflow of its own, and the steps of that workflow work as the agent of that

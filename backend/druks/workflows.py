@@ -2753,8 +2753,10 @@ class Instruction:
                     *(SecretRef.from_secret(secret) for secret in workspace_secrets),
                     *mcp_secret_refs,
                 ]
-                # What the call is told before its template: the agent, then its environment.
+                # What the call is told before its template: the agent and its lessons, then its
+                # environment.
                 preamble = []
+                lesson_ids = []
                 # The workspace's own credentials prepare the box before any sign-in does, so
                 # that the co-author line of a sign-in is the one that stays.
                 connections = []
@@ -2765,6 +2767,11 @@ class Instruction:
                         connections.append(Connection(service, row))
                 if agent:
                     preamble.append(agent.prompt)
+                    lessons = await agent.list_lessons(session)
+                    lesson_ids = [lesson.id for lesson in lessons]
+                    if lessons:
+                        block = await render_prompt("chat/_lessons.md", lessons=lessons)
+                        preamble.append(block.rstrip())
                     account = await session.get(Account, workflow.account_id)
                     # Only an operator holds sign-ins of their own.
                     if account.kind == AccountKind.OPERATOR:
@@ -2915,6 +2922,7 @@ class Instruction:
                         host_id=runner.host_id,
                         subscription_id=subscription_id,
                         api_key_id=api_key_id,
+                        lessons=lesson_ids,
                     )
                     attempt = runner.run_agent(
                         harness=harness,

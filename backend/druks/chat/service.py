@@ -25,6 +25,7 @@ from druks.accounts.context import current_key_scope, current_start_confirmed
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
+from druks.agents.models import Lesson
 from druks.browser.exceptions import BrowserCardAnsweredError
 from druks.browser.models import BrowserPermission, BrowserProfile
 from druks.durable.engine import step_session
@@ -238,10 +239,12 @@ async def get_agent(
     *,
     sign_ins: Sequence[dict] = (),
     service_facts: Sequence[dict] = (),
+    lessons: Sequence[Lesson] = (),
 ) -> tuple[str, str, AllowedTools]:
     """The conversation's agent: its Bot's id, its system prompt, and the tools its key
     allows. ``sign_ins`` are the facts of ``list_sign_ins`` and ``service_facts`` those of
-    ``list_service_facts``, for an operator."""
+    ``list_service_facts``, for an operator. ``lessons`` are the saved agent's accepted
+    lessons, which follow its instructions."""
     account_type = conversation.account.kind
     bot = _get_bot(conversation)
     template = bot.prompt
@@ -266,6 +269,9 @@ async def get_agent(
         prompt = f"{prompt}\n\n{THREAD_PROMPT}"
     if conversation.agent:
         prompt = f"{prompt}\n\n{conversation.agent.prompt}"
+    if lessons:
+        block = await render_prompt("chat/_lessons.md", lessons=lessons)
+        prompt = f"{prompt}\n\n{block.rstrip()}"
     if conversation.kind == ConversationKind.ONBOARDING:
         instruction = await render_prompt(
             ONBOARDING_PROMPT, account=conversation.account, services=service_registry.all()
@@ -660,6 +666,7 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
             mcp_servers, secret_refs, connections, sign_ins, service_facts = (), [], [], [], []
             # A saved agent reaches only the services that it lists. The Bot reaches all.
             services = None
+            lessons = []
             if conversation.agent:
                 # One delivery sends several turns, and each turn reads the agent again.
                 await session.refresh(conversation.agent)
@@ -669,6 +676,7 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
                     owner = await session.get(Account, conversation.agent.owner_id)
                     reason = PRIVATE_AGENT_MESSAGE.format(owner=owner.username)
                     raise ChatAgentRefusedError(f"The agent cannot answer: {reason}")
+                lessons = await conversation.agent.list_lessons(session)
             if conversation.account.kind == AccountKind.OPERATOR:
                 if not message.is_internal:
                     await deliver_start(session, conversation, message)
@@ -696,7 +704,11 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
                 sign_ins = await list_sign_ins(session, conversation.account_id, services)
                 service_facts = await list_service_facts(session, connections, mcp_servers)
             bot_id, prompt, tools = await get_agent(
-                session, conversation, sign_ins=sign_ins, service_facts=service_facts
+                session,
+                conversation,
+                sign_ins=sign_ins,
+                service_facts=service_facts,
+                lessons=lessons,
             )
             try:
                 if conversation.agent:
@@ -749,6 +761,7 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
                     config=config,
                     prompt=prompt,
                     mcp_servers=mcp_servers,
+                    lesson_ids=[lesson.id for lesson in lessons],
                 )
                 if turn:
                     if not conversation.connection and not conversation.title:
@@ -787,9 +800,11 @@ async def send_turn(
     config: AgentConfig,
     prompt: str,
     mcp_servers: tuple[McpServer, ...],
+    lesson_ids: Sequence[str],
 ) -> Message | None:
     """Start the agent, transcribe the pending voice notes, and send the pending
-    messages, with the deferred messages that wait for them. Return the turn's message,
+    messages, with the deferred messages that wait for them. The turn's message records
+    ``lesson_ids``, the lessons in ``prompt``. Return the turn's message,
     unless a Stop or pause came first."""
     host = bridge.host
     status = await bridge.request("status", conversationId=conversation.id)
@@ -922,6 +937,7 @@ async def send_turn(
             if pending.state == MessageState.DEFERRED and await pending.mark_delivered(session)
         ]
         delivered_messages.sort(key=attrgetter("created_at", "id"))
+        delivered_messages[-1].lessons = list(lesson_ids)
     # What the person writes answers the agent's open questions, so their buttons go.
     if any(not delivered.is_internal for delivered in delivered_messages):
         await close_questions(session, conversation.id)

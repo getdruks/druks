@@ -1213,6 +1213,7 @@ async def test_operator_turns_use_the_apps_prompt_and_settings_without_a_timeout
         config=config,
         prompt=prompt,
         mcp_servers=(),
+        lesson_ids=[],
     )
 
     bot = helpdesk.bot if app == "helpdesk" else Chat.bot

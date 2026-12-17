@@ -54,6 +54,8 @@ class AgentCallResponse(Schema):
     last_error: str | None = None
     cost_usd: float | None = None
     tokens: TokenUsage | None = Field(default=None, validation_alias="token_usage")
+    # The ids of the saved agent's lessons that the call read.
+    lessons: list[str]
 
 
 class ArtifactFile(Schema):

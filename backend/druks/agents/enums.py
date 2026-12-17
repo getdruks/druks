@@ -5,3 +5,16 @@ class AgentKind(StrEnum):
     # The form of the agent editor, as Try it runs it. It stays out of every list of agents.
     DRAFT = "draft"
     PUBLISHED = "published"
+
+
+class LessonState(StrEnum):
+    # The owner has not decided yet.
+    PROPOSED = "proposed"
+    # The agent reads it in every call.
+    ACCEPTED = "accepted"
+    DECLINED = "declined"
+    # A lesson that replaced it took it out, or a rollback undid its acceptance. A rollback
+    # of the lesson that replaced it restores it.
+    RETIRED = "retired"
+    # Its text is part of the agent's instructions now.
+    MOVED = "moved"

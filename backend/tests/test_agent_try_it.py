@@ -11,7 +11,8 @@ from conftest import (
 from dbos import DBOS
 from druks.accounts.models import Account
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
-from druks.agents.models import Agent
+from druks.agents.enums import LessonState
+from druks.agents.models import Agent, Lesson
 from druks.chat import service
 from druks.chat.bridge import Bridge
 from druks.chat.constants import CONVERSATION_HEADER
@@ -172,6 +173,41 @@ async def test_a_real_turn_uses_the_draft_and_keeps_the_saved_agent_unchanged(
     assert [each["id"] for each in listed] == ([agent_id] if saved else [])
     if saved:
         assert {field: listed[0][field] for field in AGENT} == AGENT
+
+
+async def test_a_preview_reads_the_accepted_lessons_of_the_agent_that_its_draft_edits(
+    druks_db, editor, client, monkeypatch
+):
+    agent = (await client.post("/api/agents", json={**AGENT, "isPrivate": True})).json()
+    for text, state in (
+        ("Cite the line.", LessonState.ACCEPTED),
+        ("Be terse.", LessonState.RETIRED),
+    ):
+        druks_db.add(Lesson(agent_id=agent["id"], text=text, state=state, corrected_by=editor.id))
+    await druks_db.commit()
+    draft = {**AGENT, "ownerId": editor.id, "isPrivate": True}
+    preview = (
+        await client.post(
+            f"/api/agents/previews/{agent['id']}", json={"draft": draft, "body": "Hello"}
+        )
+    ).json()
+    conversation = await Conversation.get_or_none(druks_db, preview["id"])
+    prompts = []
+
+    async def send_turn(session, _conversation, message, *, prompt, **values):
+        prompts.append(prompt)
+        message.state = MessageState.REPLIED
+        await session.commit()
+
+    host = SimpleNamespace(aclose=AsyncMock())
+    monkeypatch.setattr(service, "get_sandbox", AsyncMock(return_value=(host, None)))
+    monkeypatch.setattr(service, "send_turn", send_turn)
+
+    await service.deliver_pending(druks_db, conversation)
+
+    [prompt] = prompts
+    assert "- Cite the line." in prompt
+    assert "Be terse." not in prompt
 
 
 async def test_only_who_can_change_and_talk_to_an_agent_previews_its_draft(
