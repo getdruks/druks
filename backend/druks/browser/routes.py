@@ -360,8 +360,10 @@ async def browser_evaluate(
     expression: Annotated[str, Body(embed=True, description="JavaScript to run in the page.")],
 ) -> dict:
     """Run JavaScript in the page and return its JSON value as result. A promise
-    resolves first. In a chat, the page is the one that browser_navigate opened last.
-    The answer's screenshot is a picture for the person. Do not open it."""
+    resolves first. Use it to read the page. Do not scroll, click, or type in a script: a
+    site can see that no person did it. browser_action does them with the mouse and the
+    keyboard. In a chat, the page is the one that browser_navigate opened last. The
+    answer's screenshot is a picture for the person. Do not open it."""
     async with browser.pinchtab() as pinchtab:
         answer = {"result": await pinchtab.evaluate(expression)}
         return answer | await browser.record(pinchtab, "Ran a script")
@@ -403,9 +405,11 @@ async def browser_action(
         Body(description="The action's fields, such as a ref from browser_snapshot."),
     ],
 ) -> dict:
-    """One PinchTab action on the page, such as click with a ref. In a chat, the page
-    is the one that browser_navigate opened last. The answer's screenshot is a picture for
-    the person. Do not open it."""
+    """One PinchTab action on the page, such as click with a ref. To scroll the page, give
+    scrollY in pixels: a screen is about 1000. One call can scroll up to 20 screens. It
+    stops after each one, so that a page such as a feed loads more. Then read the page
+    once. In a chat, the page is the one that browser_navigate opened last. The answer's
+    screenshot is a picture for the person. Do not open it."""
     async with browser.pinchtab() as pinchtab:
         answer = await pinchtab.action(kind, **fields)
         return answer | await browser.record(pinchtab, browser.get_action_step(kind, fields))

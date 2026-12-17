@@ -1164,8 +1164,9 @@ For a browser without a screen, Druks shows the latest screenshot.
 Druks makes one recording for each browser that an agent uses. Each successful
 browser tool call adds a step. Druks records the screen when the agent opens a page,
 acts on it, or runs a script. Before an action, Druks scrolls to the element and moves
-the mouse to it, so you can follow the agent. The player shows a ring where the
-agent clicked, and it shortens the time when nothing moves.
+the mouse to it, so you can follow the agent. A long scroll stops after each screen, so
+that a feed can load more. The player shows a ring where the agent clicked, and it
+shortens the time when nothing moves.
 
 Between two steps, Druks records the first 10 seconds. The screen recording of one
 step is 60 seconds at most. Druks records nothing after the last step. A browser without a

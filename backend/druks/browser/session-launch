@@ -26,6 +26,8 @@ const SCREEN = { width: 1920, height: 1080 };
 // A screen recording ends after this time, so a page that moves all the time fills no disk.
 const STEP_RECORDING_SECONDS = 60;
 const PAUSE_RECORDING_SECONDS = 10;
+// A long scroll stops this many times at most, so it ends before Druks stops waiting.
+const SCROLL_STOPS = 20;
 // The egress proxy. druks writes it for the launches its proxy scope covers.
 // It can hold a password, so it comes as a file and never enters an environment.
 // With no file, the browser uses the box IP.
@@ -416,8 +418,12 @@ async function startRecorder() {
   }
 
   // PinchTab scrolls at the middle of the page when an action names no place.
-  async function scroll({ x = 0, y = 0 }, at = { x: area.width / 2, y: area.height / 2 }) {
-    await movePointer({ x: area.left + at.x, y: area.top + at.y });
+  async function scroll({ x = 0, y = 0 }, at) {
+    const { width, height } = area ?? SCREEN;
+    at ??= { x: width / 2, y: height / 2 };
+    if (area) {
+      await movePointer({ x: area.left + at.x, y: area.top + at.y });
+    }
     const tab = await getTab();
     const distance = Math.max(Math.abs(x), Math.abs(y));
     await Promise.race([
@@ -432,6 +438,17 @@ async function startRecorder() {
       // A page that hangs does not answer.
       sleep(3000),
     ]);
+  }
+
+  // A page such as a feed loads more only when its end comes near, so a long way stops
+  // after each screen.
+  async function scrollFar({ x = 0, y = 0 }, at) {
+    const screens = Math.ceil(Math.max(Math.abs(x), Math.abs(y)) / SCREEN.height);
+    const stops = Math.min(screens, SCROLL_STOPS);
+    for (let stop = 0; stop < stops; stop++) {
+      await scroll({ x: x / stops, y: y / stops }, at);
+      await sleep(stops > 1 ? 300 : 0);
+    }
   }
 
   async function findElement(element) {
@@ -476,9 +493,6 @@ async function startRecorder() {
       click = null;
       await startNextScreenRecording(STEP_RECORDING_SECONDS);
     }
-    if (!area) {
-      return;
-    }
     const point =
       Number.isFinite(fields.x) && Number.isFinite(fields.y)
         ? { x: fields.x, y: fields.y }
@@ -487,7 +501,7 @@ async function startRecorder() {
     // PinchTab says what is wrong when there is no such element.
     if (box) {
       isPointed = await pointAt(element, box);
-    } else if (point && !element) {
+    } else if (area && point && !element) {
       await movePointer({ x: area.left + point.x, y: area.top + point.y });
       isPointed = true;
     }
@@ -503,7 +517,7 @@ async function startRecorder() {
     const distance = { x: fields.scrollX || fields.deltaX, y: fields.scrollY || fields.deltaY };
     const isScroll = Number.isFinite(distance.x) || Number.isFinite(distance.y);
     if (kind === "scroll" && !element && isScroll) {
-      await scroll(distance, point);
+      await scrollFar(distance, point);
       return { success: true, result: { scrolled: true } };
     }
   }

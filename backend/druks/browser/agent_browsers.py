@@ -389,8 +389,9 @@ class AgentBrowser:
                 # PinchTab waits 30 seconds for a screenshot of a tab that closed, which has no
                 # address.
                 if recording["isStep"]:
+                    # A screenshot with a scale shrinks the page on the screen for a moment.
                     response = await pinchtab.http.get(
-                        "/screenshot", params={"raw": "true", "quality": 60, "scale": 0.5}
+                        "/screenshot", params={"raw": "true", "quality": 30}
                     )
                     fields["screenshot"] = response.raise_for_status().content
         except httpx.HTTPError as error:
