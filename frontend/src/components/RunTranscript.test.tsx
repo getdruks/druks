@@ -32,12 +32,13 @@ describe('RunTranscript', () => {
   it('shows the screenshot from the OpenCode session beside the final result', async () => {
     const screenshot = '/api/files/019b2011-c378-7211-afcc-9401b3ca3220'
     const tool = {
-      type: 'tool', tool: 'browser_browser_evaluate',
-      state: { status: 'completed', output: JSON.stringify({ screenshot }) },
+      type: 'tool', name: 'browser_browser_evaluate',
+      state: { status: 'completed', content: [{ type: 'text', text: JSON.stringify({ screenshot }) }] },
     }
+    const message = { type: 'assistant', time: { created: 1 }, content: [tool] }
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(chunkResponse('{"info":{"cost":1}}\n', 20, true))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ info: {}, parts: [tool] })))
+      .mockResolvedValueOnce(new Response(JSON.stringify(message)))
     vi.stubGlobal('fetch', fetchMock)
     render(<RunTranscript basePath="/api/transcripts/call" isLive={false} />)
     expect((await screen.findByAltText('Ran a script')).getAttribute('src')).toBe(screenshot)

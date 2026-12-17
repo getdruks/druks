@@ -783,7 +783,7 @@ async def test_one_turn_answers_every_pending_message_and_knows_its_own_reply(
     [upload] = host.upload_file.await_args_list
     assert (upload.kwargs["local"].is_file(), upload.kwargs["remote"]) == (True, copy)
     [start] = [values for method, values in requests if method == "start"]
-    assert start["headers"] == [{"name": CONVERSATION_HEADER, "value": conversation.id}]
+    assert start["mcpServers"][0]["headers"][CONVERSATION_HEADER] == conversation.id
     assert start["meta"]["claudeCode"]["options"]["systemPrompt"] == "Be kind."
     assert [message.state for message in asked] == [MessageState.REPLIED] * 8
     assert reply.source_id == "REPLY1"

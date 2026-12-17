@@ -437,6 +437,7 @@ class CodexHarness(Harness):
         sandbox_home: str,
         conversation_root: str,
         *,
+        mcp_servers: list[dict],
         include_apps: bool = False,
     ) -> dict:
         """The adapter reads no _meta: the config rides CODEX_CONFIG and the starting mode
@@ -473,6 +474,7 @@ class CodexHarness(Harness):
             "files": files,
             "mode": mode,
             "model": model_id,
+            "mcpServers": mcp_servers,
             "options": {"model": "model", "effort": "reasoning_effort", "fast": "fast-mode"},
             "sessionFiles": [f"{sandbox_home}/.codex/sessions/**/rollout-*{{sessionId}}.jsonl"],
             "tokenFiles": [f"{sandbox_home}/.codex/sessions/**/rollout-*.jsonl"],

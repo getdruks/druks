@@ -138,10 +138,13 @@ class Harness(ABC):
         sandbox_home: str,
         conversation_root: str,
         *,
+        mcp_servers: list[dict],
         include_apps: bool = False,
     ) -> dict:
         """The ACP session of an ``account_type`` conversation: what the bridge spawns
-        the adapter with, and the session's file patterns, as absolute paths."""
+        the adapter with, the MCP servers it opens the session with, and the session's file
+        patterns, as absolute paths. ``mcp_servers`` are the conversation's servers, each a
+        name, a URL and headers whose secrets are ${VAR} placeholders."""
         raise exceptions.HarnessError(f"{cls.name} has no ACP adapter.")
 
     @classmethod

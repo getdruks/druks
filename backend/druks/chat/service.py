@@ -823,6 +823,19 @@ async def send_turn(
         }
         for mcp_server in mcp_servers
     ]
+    acp_servers = [
+        {
+            "name": server.name,
+            "url": server.url,
+            "headers": {
+                # The box holds the placeholder of Druks' token as the whole header.
+                "Authorization": f"${{{get_bearer_token_env_var(server.name)}}}",
+                # Each tool call names its conversation, so a run that it starts reports back.
+                CONVERSATION_HEADER: conversation.id,
+            },
+        },
+        *session_servers,
+    ]
     # The bridge reopens a live session when its instructions, MCP servers or skills change.
     setup_values = [prompt, server.url, session_servers]
     if conversation.agent:
@@ -837,11 +850,6 @@ async def send_turn(
         command=config.harness_class.adapter_command,
         efforts=list_efforts_down_from(config.effort),
         fastMode=config.fast_mode,
-        mcpUrl=server.url,
-        bearerVariable=get_bearer_token_env_var(server.name),
-        # Each tool call names its conversation, so a run that it starts reports back here.
-        headers=[{"name": CONVERSATION_HEADER, "value": conversation.id}],
-        mcpServers=session_servers,
         **config.harness_class.get_acp_session(
             account_type,
             config.model,
@@ -849,6 +857,7 @@ async def send_turn(
             config.identity,
             sandbox_home,
             conversation_root,
+            mcp_servers=acp_servers,
             include_apps=config.include_apps,
         ),
     )

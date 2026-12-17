@@ -75,6 +75,7 @@ class ClaudeHarness(Harness):
         sandbox_home: str,
         conversation_root: str,
         *,
+        mcp_servers: list[dict],
         include_apps: bool = False,
     ) -> dict:
         """Chat has no asks, and the model goes in the _meta because the adapter's model
@@ -118,6 +119,7 @@ class ClaudeHarness(Harness):
             "files": {},
             "mode": cls.no_ask_mode,
             "model": model_id,
+            "mcpServers": mcp_servers,
             "options": {"model": "model", "effort": "effort", "fast": "fast"},
             "sessionFiles": [
                 f"{sandbox_home}/.claude/projects/*/{{sessionId}}.jsonl",

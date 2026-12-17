@@ -878,7 +878,7 @@ Each harness gives the agent the text in its own way:
 | Claude Code | it records its result | the reason that Druks refuses that result |
 | Codex | it stops | a message from a Stop hook |
 | pi | it calls `submit_result` | the answer of `submit_result` |
-| OpenCode | its message completes | the next message in the session |
+| OpenCode | it calls `submit_result`, or ends without it after two reminders | the next message in the session |
 
 ## Answer WhatsApp with a Bot
 

@@ -16,6 +16,7 @@ from druks.harnesses.claude import (
 from druks.harnesses.codex import CodexHarness
 from druks.harnesses.exceptions import (
     HarnessError,
+    HarnessOverloadedError,
     HarnessSpendLimitError,
     HarnessTimeoutError,
     StreamJsonError,
@@ -251,9 +252,7 @@ def test_failed_pi_call_writes_cost_before_raising(tmp_path: Path):
 def test_failed_opencode_call_writes_cost_before_raising(tmp_path: Path):
     response = {
         "info": {
-            "role": "assistant",
-            "providerID": "anthropic",
-            "modelID": "claude-sonnet-4-5",
+            "id": "ses-1",
             "cost": 0.75,
             "tokens": {
                 "input": 100,
@@ -261,12 +260,8 @@ def test_failed_opencode_call_writes_cost_before_raising(tmp_path: Path):
                 "reasoning": 3,
                 "cache": {"read": 5, "write": 2},
             },
-            "error": {
-                "name": "APIError",
-                "data": {"message": "busy", "isRetryable": True},
-            },
+            "error": {"type": "provider.internal", "message": "busy", "status": 503},
         },
-        "parts": [],
     }
     harness = OpenCodeHarness(
         model="anthropic/claude-sonnet-4-5",
@@ -274,7 +269,7 @@ def test_failed_opencode_call_writes_cost_before_raising(tmp_path: Path):
         effort=None,
     )
 
-    with pytest.raises(HarnessError):
+    with pytest.raises(HarnessOverloadedError):
         harness.parse(
             HarnessRunResult(
                 returncode=1,
