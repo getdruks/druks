@@ -66,6 +66,7 @@ from druks.chat.bots.service import ask_for_answer, request_approval
 from druks.chat.constants import REFUSED_FIELDS
 from druks.chat.models import Conversation
 from druks.chat.service import (
+    check_start_confirmation,
     deliver,
     report_failure,
     report_quota_resume,
@@ -108,6 +109,7 @@ from druks.durable.schemas import (
     RunResponse,
     SubjectStatus,
     SubjectSummary,
+    get_display_label,
 )
 from druks.events.models import Event
 from druks.exceptions import ObjectNotFound, PermissionDenied
@@ -126,6 +128,7 @@ from druks.harnesses.exceptions import (
     Retry,
 )
 from druks.harnesses.providers import get_provider
+from druks.mcp.server import current_tool_call, get_command_name, list_argument_rows
 from druks.models import StoredSubject, snake_name
 from druks.notifications.constants import RUN_FAILED_MESSAGE, RUN_QUOTA_WAIT_MESSAGE, STATUS_REASON
 from druks.notifications.models import Notification
@@ -1878,6 +1881,22 @@ class Workflow:
         )
 
     @classmethod
+    def _get_start_question(cls) -> str:
+        """What a person reads before the tool of their chat's agent starts the workflow."""
+        tool, arguments = current_tool_call.get() or (None, {})
+        label = get_display_label(cls.kind)
+        description = None
+        # Only a file describes its workflow in words for a person.
+        if manifest := vars(cls).get("manifest"):
+            description = manifest.description
+        # A tool of a Python app can start another workflow first, such as the one that
+        # prepares a new repository. The question then names the tool.
+        elif tool and (command := get_command_name(tool)):
+            label = command
+        parts = [f"Start **{label}**?", description, "\n".join(list_argument_rows(arguments))]
+        return "\n\n".join(filter(None, parts))
+
+    @classmethod
     async def start(
         cls,
         inputs: Mapping[str, object] | None = None,
@@ -1938,6 +1957,7 @@ class Workflow:
                 )
             arguments[_ACCOUNT_INPUT_KEY] = account_id
             conversation_id = current_conversation_id.get()
+            conversation = None
             if conversation_id:
                 conversation = await Conversation.get_locked(session, conversation_id)
                 if not conversation.is_active:
@@ -1945,6 +1965,10 @@ class Workflow:
                         "This agent was deleted. Start a new chat with another agent."
                     )
                 arguments[_CONVERSATION_INPUT_KEY] = conversation_id
+            if not current_workflow.get(None):
+                await check_start_confirmation(
+                    session, conversation, question=cls._get_start_question()
+                )
             key = f"{cls.kind}:{subject['type']}:{subject['id']}" if subject else None
             if cls._runs_wait_in_line and key and not input_:
                 # A run that waits has not read its record yet. It reads it when it begins,

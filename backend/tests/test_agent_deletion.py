@@ -200,11 +200,11 @@ async def test_delete_keeps_links_and_stops_runs_turns_schedules_and_reports(
     assert not await Reminder.list_for_account(druks_db, owner.id)
     assert not await service.report_run(druks_db, runs[0], "Cancelled", outcome="cancelled")
     assert len(list(await druks_db.scalars(select(Message)))) == len(messages)
-    token = AsyncMock()
-    monkeypatch.setattr(schedule_service, "get_druks_account_token", token)
+    run_tool = AsyncMock()
+    monkeypatch.setattr(schedule_service, "run_tool", run_tool)
     await schedule_service.call_tool(schedules[0].id)
     assert not await schedule_service.report_skip(schedules[0].id, "Skip")
-    token.assert_not_awaited()
+    run_tool.assert_not_awaited()
 
 
 async def test_delete_cancels_a_run_whose_app_is_no_longer_loaded(druks_db, agent_and_owner):

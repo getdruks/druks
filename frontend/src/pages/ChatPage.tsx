@@ -420,6 +420,8 @@ export function ConversationThread({ id, summary, onPin, pinPending = false, dra
   const replies = new Map(messages.filter((message) => message.role === 'assistant').map((message) => [message.replyTo, message]))
   const userMessages = messages.filter((message) => message.role === 'user')
   const lastReply = messages.findLast((message) => message.role === 'assistant')
+  // A yes confirms the newest question, so an older one takes no answer.
+  const lastQuestion = messages.findLast((message) => message.question)
   const unansweredMessage = getUnansweredMessage(messages)
   const watchTurn = unansweredMessage?.id ?? lastReply?.replyTo ?? lastReply?.id ?? userMessages.at(-1)?.id
   const browser = id && !preview && <WatchBrowser conversationId={id} />
@@ -531,7 +533,7 @@ export function ConversationThread({ id, summary, onPin, pinPending = false, dra
                   <Reply rows={rows} />
                   {reply && <ReplyBlocks blocks={reply.blocks} />}
                   {reply?.shownPage && <ShownPage address={reply.shownPage} />}
-                  {reply?.question && <ReplyQuestion key={reply.id} question={reply.question} answer={questionAnswer(messages, reply)} sending={sending || Boolean(preview?.disabledReason) || Boolean(preview && unansweredMessage)} onAnswer={(body) => void send(body)} />}
+                  {reply?.question && <ReplyQuestion key={reply.id} question={reply.question} answer={questionAnswer(messages, reply)} sending={sending || reply !== lastQuestion || Boolean(preview?.disabledReason) || Boolean(preview && unansweredMessage)} onAnswer={(body) => void send(body)} />}
                   {isWaiting && <p className="chat-waiting" role="status"><span className="chat-activity-dot" />{message.state === 'delivered' ? `${conversation?.agentName ?? 'Agent'} is replying…` : 'Connecting…'}</p>}
                   {stoppedTurn && <div className="chat-interrupted" role="status">
                     <p>{stoppedTurn.detail}</p>

@@ -32,6 +32,9 @@ RIG_SERVER_NAME = "rig"
 # answers the name. The proxy serves its /mcp from web on the host loopback.
 PROXY_MCP_URL = "https://druks.internal/mcp"
 
+# The longest text of one tool argument in a question to a person.
+ARGUMENT_TEXT_LIMIT = 400
+
 # What get_run gives a person for a failed run. The error can hold paths on the host and
 # the provider's words. The other channels tell the person with no error details too.
 RUN_FAILED_MESSAGE = "The run failed. Only the app's operator can see why."

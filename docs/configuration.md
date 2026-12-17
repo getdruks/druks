@@ -494,7 +494,7 @@ A call through httpx sends only `traceparent`, never the `tracestate` or the
 | --- | --- |
 | `urls.endpoint` | Browser-visible dashboard URL and MCP OAuth callback base. It is also the `/mcp` base when `urls.mcp_url` and `urls.webhook_host` are empty. WebSocket upgrades must come from its host. When it is empty, they must come from the request's `Host` |
 | `urls.webhook_host` | Public webhook hostname and the HTTPS host for this installation's `/mcp` endpoint. Druks uses `/mcp` there when `urls.mcp_url` is empty |
-| `urls.mcp_url` | The URL of this installation's `/mcp` endpoint. A box, the calls server, and Druks's own schedule calls dial it, for the Druks tools and the agent browser. When it is empty, the default, they use `/mcp` on the webhook address: `urls.webhook_host`, else `urls.endpoint`. A box that sends through the secrets proxy then uses `https://druks.internal/mcp`. Druks does not start when it is set and is not an absolute `http` or `https` URL |
+| `urls.mcp_url` | The URL of this installation's `/mcp` endpoint. A box and the calls server dial it, for the Druks tools and the agent browser. When it is empty, the default, they use `/mcp` on the webhook address: `urls.webhook_host`, else `urls.endpoint`. A box that sends through the secrets proxy then uses `https://druks.internal/mcp`. Druks does not start when it is set and is not an absolute `http` or `https` URL |
 | `identity.mode` | `none` (default, no authentication, single operator), `header` (edge-asserted identity), or `jwt` (validated edge-signed assertion) |
 | `identity.header` | The trusted identity header. The shipped Caddy edge also uses it. Header and JWT modes have no default and require it |
 | `identity.jwks_url` | `jwt` mode: where the edge publishes its signing keys |
@@ -517,8 +517,7 @@ Set `urls.mcp_url` when a box reaches Druks's `/mcp` at an address that the
 providers do not reach, such as a private network. Slack, GitHub, Twilio, and
 WhatsApp keep the webhook address. The key that a box holds for `/mcp` goes only
 to the host of `urls.mcp_url`. The [calls
-server](deployment.md#the-calls-server), and Druks itself when it makes a
-schedule's tool call, must also reach this address.
+server](deployment.md#the-calls-server) must also reach this address.
 
 A box sends its `/mcp` requests through the secrets proxy. The proxy swaps the
 box's key on HTTPS only, so the address must be `https`. An address on a
@@ -527,9 +526,8 @@ private network also needs `SECRETS_PROXY_PRIVATE_NETWORKS` on `drukbox-proxy`.
 When `urls.mcp_url` is empty, a box that sends through the secrets proxy
 reaches `/mcp` at `https://druks.internal/mcp`. No DNS answers that name. The
 proxy answers it, swaps the key, and forwards only `/mcp` to the web port on the
-host loopback. `deploy/compose.yaml` sets this route. The calls server and
-Druks's schedule calls do not send through the proxy. They keep the webhook
-address.
+host loopback. `deploy/compose.yaml` sets this route. The calls server does not
+send through the proxy. It keeps the webhook address.
 
 The listener at this address must serve only `/mcp`, like the webhook listener.
 It must not be the `:8000` dashboard listener or the web port. A box that reaches

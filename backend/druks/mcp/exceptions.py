@@ -7,6 +7,10 @@ class McpServerError(DruksError):
     pass
 
 
+class ToolCallRefused(McpServerError):
+    """Druks could not call the tool, or the tool refused."""
+
+
 class InvalidAgentToolError(McpServerError):
     def __init__(self, route: str, reason: str):
         super().__init__(f"Invalid agent tool route {route}: {reason}.")

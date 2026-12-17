@@ -19,6 +19,14 @@ TRANSCRIPTION_TIMEOUT_SECONDS = 120.0
 SHOWN_PAGE_ADDRESS = re.compile(r"(/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)+")
 # The header an agent's MCP calls carry to name their conversation.
 CONVERSATION_HEADER = "X-Druks-Conversation"
+# The answers that confirm a start. The second one is the label of the button.
+CONFIRMATIONS = ("yes", "start")
+# Longer than any retry of a delivery, so that a message never starts anything twice.
+START_CLAIM_KEY = "chat:start:{message}"
+START_CLAIM_SECONDS = 7 * 24 * 60 * 60
+MAX_UNCONFIRMED_STARTS = 10
+# The longest question. Its buttons need the whole question in one message.
+START_QUESTION_LIMIT = 10_000
 # Every agent's prompt ends with this, so the agent knows an internal message when it
 # reads one.
 INTERNAL_MESSAGES_PROMPT = (
@@ -78,6 +86,14 @@ MODEL_MESSAGE = (
 # The instruction that the agent of Set up Druks gets beside the Bot's prompt, a template
 # of the chat app.
 ONBOARDING_PROMPT = "chat/onboarding.md"
+# Druks tells the agent what it started for the person.
+START_RESULTS_MESSAGE = (
+    "[Internal: Druks used these tools for the person. Do not use them again for the same "
+    "request.\n{results}]"
+)
+UNKNOWN_START_MESSAGE = (
+    "Druks does not know if this started. Look at the Dashboard before you try again."
+)
 # Druks tells a run's conversation how the run ended with one of these templates.
 RESULT_MESSAGE = "[Internal: Run {run} ended. Its result:\n{result}]"
 NO_RESULT_MESSAGE = "[Internal: Run {run} ended with no result. Tell the person it is done.]"

@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import secrets
+import shlex
 import tempfile
 from collections.abc import Sequence
 from contextlib import suppress
@@ -20,6 +21,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks import ui
+from druks.accounts.context import current_key_scope, current_start_confirmed
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
@@ -27,6 +29,7 @@ from druks.browser.exceptions import BrowserCardAnsweredError
 from druks.browser.models import BrowserPermission, BrowserProfile
 from druks.durable.engine import step_session
 from druks.durable.models import Run
+from druks.durable.schemas import get_display_label
 from druks.exceptions import ObjectNotFound
 from druks.files.constants import MAX_UPLOAD_BYTES
 from druks.files.datastructures import File
@@ -42,9 +45,15 @@ from druks.harnesses.exceptions import AgentConfigError, HarnessNotConnectedErro
 from druks.harnesses.registry import get_harness, get_harnesses
 from druks.locks import lock
 from druks.mcp.enums import AllowedTools, Toolkit
+from druks.mcp.exceptions import ToolCallRefused
 from druks.mcp.helpers import get_bearer_token_env_var
 from druks.mcp.inbound import get_druks_account_token, get_druks_mcp_server
-from druks.mcp.server import get_tool_name
+from druks.mcp.server import (
+    current_tool_call,
+    get_chat_command,
+    get_tool_name,
+    run_tool,
+)
 from druks.models import Base
 from druks.notifications.models import Notification
 from druks.notifications.outbox import close_questions, queue_send
@@ -76,11 +85,13 @@ from .constants import (
     CANCEL_TURNS_WORKFLOW,
     CANCELLED_MESSAGE,
     CHAT_KEY_NAME,
+    CONFIRMATIONS,
     CONVERSATION_HEADER,
     DELIVERY_FAILED_MESSAGE,
     FAILURE_MESSAGE,
     INTERNAL_MESSAGES_PROMPT,
     INTERRUPTED_MESSAGE,
+    MAX_UNCONFIRMED_STARTS,
     MODEL_MESSAGE,
     NAMING_PROMPT,
     NO_ANSWER_MESSAGE,
@@ -94,9 +105,14 @@ from .constants import (
     QUOTA_WAIT_MESSAGE,
     REFUSED_RUN_MESSAGE,
     RESULT_MESSAGE,
+    START_CLAIM_KEY,
+    START_CLAIM_SECONDS,
+    START_QUESTION_LIMIT,
+    START_RESULTS_MESSAGE,
     TIME_MESSAGE,
     TOOLS_CARD_PAGE,
     TRANSCRIPTION_FAILED_MESSAGE,
+    UNKNOWN_START_MESSAGE,
     USAGE_LIMIT_INTERRUPTED_MESSAGE,
     VOICE_NOTE_MARKER,
 )
@@ -107,6 +123,7 @@ from .exceptions import (
     ChatHarnessError,
     ChatHarnessNotConnectedError,
     ChatSandboxGone,
+    StartConfirmationRequired,
     TranscriptionError,
 )
 from .models import Conversation, Message
@@ -122,6 +139,58 @@ def events_key(conversation_id: str) -> str:
 def question_key(conversation_id: str, message_id: str) -> str:
     """The key that holds the question of the turn of ``message_id`` until the turn ends."""
     return f"chat:{conversation_id}:question:{message_id}"
+
+
+def unconfirmed_starts_key(conversation_id: str, message_id: str) -> str:
+    """The key that holds what the turn of ``message_id`` asks the person to start, until
+    the turn ends."""
+    return f"chat:{conversation_id}:unconfirmed-starts:{message_id}"
+
+
+async def check_start_confirmation(
+    session: AsyncSession, conversation: Conversation | None, *, question: str
+) -> None:
+    """Refuse a start by a chat's agent until the person confirms it. Druks asks them
+    ``question`` when the turn ends."""
+    if not conversation:
+        # An agent has the key of its box, so it left out the header of its chat.
+        if current_key_scope.get():
+            raise StartConfirmationRequired("Nothing started. Use this tool from a chat.")
+        return
+    if conversation.workflows_need_confirmation and not current_start_confirmed.get():
+        await keep_start(session, conversation, question)
+        raise StartConfirmationRequired(
+            "Nothing started. Druks asks the person to confirm when your turn ends. Its "
+            "question takes the place of a question of yours. End your turn now, and never say "
+            "that it runs."
+        )
+
+
+async def keep_start(session: AsyncSession, conversation: Conversation, question: str) -> None:
+    """Keep the tool that runs now and its arguments, with the question, until the turn
+    ends."""
+    tool_call = current_tool_call.get()
+    message = await conversation.get_unanswered_message(session)
+    if not tool_call or not message or message.state != MessageState.DELIVERED:
+        raise StartConfirmationRequired(
+            "Nothing started. Call the tool of the Druks MCP server during a turn."
+        )
+    tool, arguments = tool_call
+    start = {"tool": tool, "arguments": arguments}
+    key = unconfirmed_starts_key(conversation.id, message.id)
+    redis = get_client()
+    # An agent can use several tools at the same time.
+    async with lock(f"{key}:lock"):
+        entries = [json.loads(entry) for entry in await redis.lrange(key, 0, -1)]
+        if start in [entry["start"] for entry in entries]:
+            return
+        if len(entries) == MAX_UNCONFIRMED_STARTS:
+            raise StartConfirmationRequired(
+                f"Nothing started. One question holds {MAX_UNCONFIRMED_STARTS} starts. End your "
+                "turn, and use this tool again after the person answers."
+            )
+        await redis.rpush(key, json.dumps({"start": start, "question": question}))
+        await redis.expire(key, SANDBOX_HOST_LEASE_SECONDS)
 
 
 def blocks_key(conversation_id: str, message_id: str) -> str:
@@ -179,6 +248,7 @@ async def get_agent(
         "source": conversation.source,
         "thread_id": conversation.thread_id,
         "is_shared_thread": is_shared_thread,
+        "workflows_need_confirmation": conversation.workflows_need_confirmation,
         "sign_ins": sign_ins,
         "apps": [app for app in usable_apps if app.description and not app.builtin],
         "unusable_apps": [app for app in iter_apps() if app not in usable_apps],
@@ -438,6 +508,135 @@ async def acknowledge_pending(session: AsyncSession, conversation: Conversation)
                 logger.warning("Chat could not acknowledge message %s: %s", message.id, error)
 
 
+def get_command_arguments(text: str, parameters: dict) -> dict:
+    """The values after the name of a command, as the required arguments of its tool."""
+    try:
+        _, *values = shlex.split(text)
+        arguments = dict(zip(parameters["required"], values, strict=True))
+    except ValueError as error:
+        raise ToolCallRefused("Give one value for each input.") from error
+    for name, value in arguments.items():
+        if parameters["properties"][name].get("type", "string") != "string":
+            # The tool refuses a value of the wrong type and says why.
+            with suppress(ValueError):
+                arguments[name] = json.loads(value)
+    return arguments
+
+
+async def deliver_start(
+    session: AsyncSession, conversation: Conversation, message: Message
+) -> None:
+    """Start what the person's message names with ``!``, or what it confirms."""
+    text = message.body.strip()
+    if text.startswith("!"):
+        await deliver_command(session, conversation, message)
+    elif text.casefold().removesuffix(".") in CONFIRMATIONS:
+        await deliver_confirmation(session, conversation, message)
+
+
+async def deliver_command(
+    session: AsyncSession, conversation: Conversation, message: Message
+) -> None:
+    """Run the tool that the message names, and answer the person with no turn of the agent.
+    A name that Druks does not know stays for the agent."""
+    text = message.body.strip()
+    word = text.split(maxsplit=1)[0]
+    allowed_tools = get_agent_tools(conversation)
+    command = await get_chat_command(word[1:], conversation.account, allowed_tools)
+    if not command:
+        return
+    await close_questions(session, conversation.id)
+    tool, parameters = command
+    answer = UNKNOWN_START_MESSAGE
+    if await claim_start(message):
+        try:
+            result = await run_tool(
+                session,
+                conversation,
+                tool,
+                get_command_arguments(text, parameters),
+                allowed_tools=allowed_tools,
+                key_name=CHAT_KEY_NAME,
+            )
+        except ToolCallRefused as error:
+            usage = " ".join([word, *(f"<{name}>" for name in parameters["required"])])
+            answer = f"{error}\n\n`{usage}`"
+        else:
+            await save_start_results(
+                session, conversation, message, [f"{tool} returned {to_json(result).decode()}."]
+            )
+            answer = f"`{word}` is done."
+            # A tool that starts a run returns the id of the run.
+            if run := await session.get(Run, str(result)):
+                answer = f"{get_display_label(run.kind)} started."
+                if link := run.get_link():
+                    answer += f" [Open the run]({link})"
+    message.state = MessageState.REPLIED
+    reply = await conversation.create_message(
+        session, answer, role=MessageRole.ASSISTANT, reply_to=message
+    )
+    await session.commit()
+    await send_assistant_message(session, conversation, reply)
+
+
+async def deliver_confirmation(
+    session: AsyncSession, conversation: Conversation, message: Message
+) -> None:
+    """Start what the reply before the message asks about. The agent reads the results in the
+    turn of the message."""
+    starts = await message.get_unconfirmed_starts(session)
+    if not starts:
+        return
+    await close_questions(session, conversation.id)
+    results = []
+    if await claim_start(message):
+        for start in starts:
+            try:
+                result = await run_tool(
+                    session,
+                    conversation,
+                    start["tool"],
+                    start["arguments"],
+                    allowed_tools=get_agent_tools(conversation),
+                    key_name=CHAT_KEY_NAME,
+                )
+            except ToolCallRefused as error:
+                results.append(f"{start['tool']} refused: {error}")
+            else:
+                results.append(f"{start['tool']} returned {to_json(result).decode()}.")
+    elif not any(
+        pending.reply_to == message.id
+        for pending in await conversation.list_pending_messages(session)
+    ):
+        results = [f"{start['tool']}: {UNKNOWN_START_MESSAGE}" for start in starts]
+    if results:
+        await save_start_results(session, conversation, message, results)
+    await session.commit()
+
+
+async def claim_start(message: Message) -> bool:
+    """Whether this delivery is the first one to start something for the message. A delivery
+    can stop after a start and before it saves the result. It then runs again."""
+    return bool(
+        await get_client().set(
+            START_CLAIM_KEY.format(message=message.id), "1", nx=True, ex=START_CLAIM_SECONDS
+        )
+    )
+
+
+async def save_start_results(
+    session: AsyncSession, conversation: Conversation, message: Message, results: list[str]
+) -> None:
+    """Keep the results of what the message started, for the agent's next turn."""
+    await conversation.create_message(
+        session,
+        START_RESULTS_MESSAGE.format(results="\n".join(results)),
+        reply_to=message,
+        is_internal=True,
+        state=MessageState.DEFERRED,
+    )
+
+
 async def deliver_pending(session: AsyncSession, conversation: Conversation) -> None:
     await session.commit()
     while message := await conversation.get_unanswered_message(session):
@@ -459,7 +658,16 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
                 # One delivery sends several turns, and each turn reads the agent again.
                 await session.refresh(conversation.agent)
                 services = conversation.agent.services
+                # The agent can change owner or turn private after the conversation began.
+                if not conversation.account.can_talk_to(conversation.agent):
+                    owner = await session.get(Account, conversation.agent.owner_id)
+                    reason = PRIVATE_AGENT_MESSAGE.format(owner=owner.username)
+                    raise ChatAgentRefusedError(f"The agent cannot answer: {reason}")
             if conversation.account.kind == AccountKind.OPERATOR:
+                if not message.is_internal:
+                    await deliver_start(session, conversation, message)
+                    if message.state == MessageState.REPLIED:
+                        continue
                 # A server the operator has not connected must not stop the chat.
                 mcp_servers, secret_refs = await Workspace.get_all_mcp_servers(
                     session,
@@ -481,12 +689,6 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
                 )
                 sign_ins = await list_sign_ins(session, conversation.account_id, services)
             bot_id, prompt, tools = await get_agent(session, conversation, sign_ins=sign_ins)
-            # The agent can change owner or turn private after the conversation began.
-            if conversation.agent and not conversation.account.can_talk_to(conversation.agent):
-                owner = await session.get(Account, conversation.agent.owner_id)
-                raise ChatAgentRefusedError(
-                    f"The agent cannot answer: {PRIVATE_AGENT_MESSAGE.format(owner=owner.username)}"
-                )
             try:
                 if conversation.agent:
                     config = await conversation.agent.get_config(session)
@@ -656,12 +858,25 @@ async def send_turn(
     # The account's other conversations write this row too. Release it before the
     # transcription calls.
     await session.commit()
-    messages = [message]
-    if conversation.connection:
-        # The sandbox can take seconds to start, and a person can take the chat over meanwhile.
-        if await conversation.is_held(session):
-            return
-        messages = await conversation.list_pending_messages(session)
+    # The sandbox can take seconds to start, and a person can take the chat over meanwhile.
+    if conversation.connection and await conversation.is_held(session):
+        return
+    messages = []
+    # A web turn takes one message of the person. A channel's turn takes all that wait, up to
+    # the next command, which Druks answers itself.
+    collect_pending = bool(conversation.connection)
+    for pending in await conversation.list_pending_messages(session):
+        if pending.state == MessageState.DEFERRED or pending.id == message.id:
+            messages.append(pending)
+        elif collect_pending:
+            if (
+                account_type == AccountKind.OPERATOR
+                and not pending.is_internal
+                and pending.body.lstrip().startswith("!")
+            ):
+                collect_pending = False
+            else:
+                messages.append(pending)
     notes = []
     for pending in messages:
         file = pending.file
@@ -857,9 +1072,12 @@ async def follow_turn(
     while True:
         status = await bridge.request("status", conversationId=conversation.id)
         if status["messageId"] != message.id and status["status"] in BRIDGE_SETTLED_STATUSES:
-            # The bridge never got the prompt: the turn's messages go back to pending,
-            # and the delivery loop sends them again.
-            await conversation.end_turn(session, MessageState.PENDING)
+            # The bridge never got the prompt: the turn's messages go back to pending, and the
+            # delivery loop sends them again. The results of a start begin no turn of their
+            # own, so they wait for the person's message.
+            for pending in await conversation.end_turn(session, MessageState.PENDING):
+                if pending.is_internal and pending.reply_to:
+                    pending.state = MessageState.DEFERRED
             await session.commit()
             return
         if status["status"] in ("missing", "interrupted"):
@@ -921,15 +1139,17 @@ async def finish_turn(
 ) -> None:
     """Save the reply and the agent's session files, and send a channel's reply to its
     person. The blocks that the agent showed in the turn follow the reply's text, and the
-    question that it asked follows both. A web reply keeps the blocks and the question, and
-    the web chat shows the question's choices or its fields. A channel that draws blocks
-    gets the text and the blocks in one message. A channel with buttons gets the question
-    in that message too, with a button for each choice's label, and a channel with inputs
-    gets a form's fields as inputs. Elsewhere the reply ends with the text form of the
-    blocks, then the question and its numbered choices with their descriptions, or its
-    numbered fields."""
+    question that it asked follows both. When the person must confirm a start, Druks asks
+    about the start in place of the agent's question. A web reply keeps the blocks and the
+    question, and the web chat shows the question's choices or its fields. A channel that
+    draws blocks gets the text and the blocks in one message. A channel with buttons gets
+    the question in that message too, with a button for each choice's label, and a channel
+    with inputs gets a form's fields as inputs. Elsewhere the reply ends with the text form
+    of the blocks, then the question and its numbered choices with their descriptions, or
+    its numbered fields."""
     body, tool_calls = await bridge.reply(conversation.id, message.id)
     message.cost_usd = get_turn_cost(status)
+    starts_key = unconfirmed_starts_key(conversation.id, message.id)
     conversation = await Conversation.get_locked(session, conversation.id)
     if not conversation.is_active:
         logger.info(
@@ -940,7 +1160,9 @@ async def finish_turn(
         await conversation.end_turn(session, MessageState.CANCELLED)
         await session.commit()
         await get_client().delete(
-            question_key(conversation.id, message.id), blocks_key(conversation.id, message.id)
+            question_key(conversation.id, message.id),
+            blocks_key(conversation.id, message.id),
+            starts_key,
         )
         await reset_live_stream(conversation.id)
         return
@@ -950,12 +1172,28 @@ async def finish_turn(
     saved = await redis.get(question_key(conversation.id, message.id))
     shown = await redis.get(blocks_key(conversation.id, message.id))
     ask, blocks = {}, None
+    unconfirmed = []
     # A turn that the person stopped asks nothing and shows nothing.
-    if saved and state == MessageState.REPLIED:
-        # A question that the release before forms staged has no fields.
-        ask = {"fields": [], **json.loads(saved)}
-    if shown and state == MessageState.REPLIED:
-        blocks = json.loads(shown)
+    if state == MessageState.REPLIED:
+        unconfirmed = [json.loads(entry) for entry in await redis.lrange(starts_key, 0, -1)]
+        if unconfirmed:
+            limit = START_QUESTION_LIMIT // len(unconfirmed)
+            questions = []
+            if len(unconfirmed) > 1:
+                questions.append(f"One answer is for all {len(unconfirmed)} of these.")
+            for entry in unconfirmed:
+                text = entry["question"]
+                questions.append(text if len(text) <= limit else text[:limit] + "…")
+            ask = {
+                "question": "\n\n".join(questions),
+                "choices": [{"label": label, "description": ""} for label in ("Start", "Not now")],
+                "fields": [],
+            }
+        elif saved:
+            # A question that the release before forms staged has no fields.
+            ask = {"fields": [], **json.loads(saved)}
+        if shown:
+            blocks = json.loads(shown)
     channel = conversation.channel
     question = None
     # A web conversation has no channel. Its reply keeps the question for the web chat.
@@ -973,6 +1211,10 @@ async def finish_turn(
         question=question,
         blocks=blocks if is_stored else None,
     )
+    if unconfirmed:
+        reply.unconfirmed_starts = [entry["start"] for entry in unconfirmed]
+        # A yes is for the newest question, so no older question keeps its buttons.
+        await close_questions(session, conversation.id)
     if (
         state == MessageState.REPLIED
         and conversation.kind == ConversationKind.ONBOARDING
@@ -1003,7 +1245,9 @@ async def finish_turn(
     is_shown = False
     if ask and channel:
         is_shown = channel.has_inputs if ask["fields"] else channel.has_buttons
-    if ask and channel and not is_shown:
+    if unconfirmed and channel and not is_shown:
+        reply.body += separator + ask["question"] + "\n\nReply yes to start."
+    elif ask and channel and not is_shown:
         # The person answers in their own words, with a choice's number or field by field.
         questions = [
             " — ".join(part for part in (choice["label"], choice["description"]) if part)
@@ -1024,7 +1268,9 @@ async def finish_turn(
         await conversation.set_session_file(session, session_file)
     await session.commit()
     await redis.delete(
-        question_key(conversation.id, message.id), blocks_key(conversation.id, message.id)
+        question_key(conversation.id, message.id),
+        blocks_key(conversation.id, message.id),
+        starts_key,
     )
     await reset_live_stream(conversation.id)
     # A person who took the chat over during the turn answers it instead.

@@ -32,6 +32,7 @@ def is_tagged(body: str, handle: str) -> bool:
 class GitHubChannel(Channel):
     name = ConversationSource.GITHUB
     service = Github
+    workflows_need_confirmation = False
     has_readable_threads = True
     reaction_ack = "eyes"
 

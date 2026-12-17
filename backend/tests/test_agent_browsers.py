@@ -11,6 +11,7 @@ import httpx
 import pytest
 from dbos import DBOS
 from drukbox_sdk.exceptions import SandboxNotFoundError
+from druks.accounts.context import current_schedule_id
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.agents.models import Agent
 from druks.browser import agent_browsers, routes, sessions
@@ -41,8 +42,6 @@ from druks.chat.models import Conversation, Message
 from druks.mcp.exceptions import MissingEndpointError
 from druks.notifications.models import Notification
 from druks.redis import get_client
-from druks.schedules.constants import SCHEDULE_HEADER
-from druks.schedules.models import Schedule
 from druks.secrets.models import VaultSecret
 from druks.settings import get_settings
 from druks.testing import configure_app_for_test, make_settings, seed_call, seed_run
@@ -675,22 +674,15 @@ async def test_only_a_person_s_agent_in_a_running_turn_gets_a_browser(
     _, bot_key = await PersonalAccessToken.create(
         druks_db, account_id=account.id, name="bot", allowed_tools=["chat_ask"]
     )
-    schedule = await Schedule.create(
-        druks_db,
-        account=account,
-        conversation_id=turn.conversation.id,
-        tool="chat_run_task",
-        arguments={"task": "Read my feed"},
-        cron="0 9 * * *",
-        tool_names=["chat_run_task"],
-    )
     # A chat whose message waits: no turn runs in it.
     waiting = await Conversation.create(druks_db, account_id=account.id, body="Later")
     await druks_db.commit()
     no_turn = BrowserOutsideTurnError().args[0]
 
     bot = await navigate({**turn.headers, "Authorization": f"Bearer {bot_key}"})
-    scheduled = await navigate({**turn.headers, SCHEDULE_HEADER: schedule.id})
+    schedule = current_schedule_id.set("schedule")
+    scheduled = await navigate(turn.headers)
+    current_schedule_id.reset(schedule)
     no_running_turn = await navigate({**turn.headers, CONVERSATION_HEADER: waiting.id})
     no_chat = await navigate({"Authorization": turn.headers["Authorization"]})
     turn.conversation.kind = ConversationKind.PREVIEW

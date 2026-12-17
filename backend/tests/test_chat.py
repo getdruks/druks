@@ -15,6 +15,7 @@ import pytest
 from conftest import (
     FORM_TEXT,
     IDENTITY_HEADER,
+    confirmed_start,
     connect_anthropic_subscription,
     connect_provider,
     connect_service,
@@ -78,11 +79,14 @@ from druks.harnesses.datastructures import CompletedConnect
 from druks.harnesses.opencode import OpenCodeHarness
 from druks.harnesses.providers import AnthropicProvider, OpenAiProvider
 from druks.mcp.enums import Credential, Toolkit
+from druks.mcp.exceptions import ToolCallRefused
 from druks.mcp.inbound import get_druks_account_token, get_druks_mcp_server
 from druks.mcp.models import McpServer
 from druks.models import Base
 from druks.notifications.constants import CLOSE_QUESTION_WORKFLOW, SEND_WORKFLOW
+from druks.notifications.exceptions import AlreadyAcknowledgedError, AnswerNotAllowedError
 from druks.notifications.models import Notification
+from druks.notifications.services import respond_to_notification
 from druks.prompts import render_prompt
 from druks.redis import get_client
 from druks.registry import channel_registry, service_registry
@@ -1765,6 +1769,133 @@ async def finish_turn_with_calls(
         },
     )
     return (await list_messages(session, conversation))[-1]
+
+
+@pytest.mark.parametrize(
+    ("source", "status"),
+    [("slack", "replied"), ("msteams", "replied"), ("slack", "cancelled")],
+)
+async def test_an_unconfirmed_start_replaces_the_form_and_only_the_person_can_answer(
+    druks_db, slack_conversation, monkeypatch, source, status
+):
+    conversation = slack_conversation
+    conversation.source = source
+    send_reply = AsyncMock()
+    monkeypatch.setattr(conversation.channel, "send_reply", send_reply)
+    monkeypatch.setattr(DBOS, "start_workflow_async", AsyncMock())
+    message = await start_turn(druks_db, conversation)
+    await record_question(conversation, message, FORM)
+    start = {"tool": "chat_run_task", "arguments": {"task": "Check the release"}}
+    question = "Start **Run task**?\n\n- Task: Check the release"
+    key = service.unconfirmed_starts_key(conversation.id, message.id)
+    await get_client().rpush(key, json.dumps({"start": start, "question": question}))
+    reply = await finish_turn_with_calls(
+        druks_db, monkeypatch, conversation, message, [], status=status
+    )
+    assert not await get_client().exists(key)
+    notices = list(await druks_db.scalars(select(Notification)))
+    if status == "cancelled":
+        assert not reply.unconfirmed_starts and not notices
+        send_reply.assert_not_awaited()
+        return
+    assert reply.unconfirmed_starts == [start]
+    if source == "msteams":
+        assert not notices
+        assert reply.body.endswith(f"{question}\n\nReply yes to start.")
+        send_reply.assert_awaited_once()
+        return
+    [notice] = notices
+    assert notice.body.endswith(question)
+    assert [action["label"] for action in notice.actions] == ["Start", "Not now"]
+    token = notice.correlation_token
+    with pytest.raises(AnswerNotAllowedError):
+        await respond_to_notification(
+            druks_db, token, {"control": "1"}, user_id="U2", account_id=None
+        )
+    await respond_to_notification(druks_db, token, {"control": "1"}, user_id="U1", account_id=None)
+    with pytest.raises(AlreadyAcknowledgedError):
+        await respond_to_notification(
+            druks_db, token, {"control": "1"}, user_id="U1", account_id=None
+        )
+    answer = await conversation.get_unanswered_message(druks_db)
+    assert answer.body == "Start"
+    assert await answer.get_unconfirmed_starts(druks_db) == [start]
+
+
+@pytest.mark.parametrize(
+    ("text", "source", "expected"),
+    [
+        ("  yes  ", "slack", True),
+        ("Yes.", "msteams", True),
+        ("Start", "web", True),
+        ("yes please", "slack", False),
+        ("Not now", "web", False),
+        ("!nice work", "slack", False),
+    ],
+)
+async def test_only_a_confirmation_runs_each_tool_once_before_the_agent_answers(
+    druks_db, conversation, thread_run, monkeypatch, text, source, expected
+):
+    _, prompts = thread_run
+    conversation.source = source
+    if source == "web":
+        conversation.connection = None
+        conversation.title = "Release"
+    if source == "msteams":
+        monkeypatch.setattr(conversation.channel, "send_reply", AsyncMock())
+    first = await conversation.get_unanswered_message(druks_db)
+    first.state = MessageState.REPLIED
+    reply = await conversation.create_message(
+        druks_db, "Start?", role=MessageRole.ASSISTANT, reply_to=first
+    )
+    arguments = {"task": "Check the release"}
+    review = {"repo": "acme/api", "prNumber": 12}
+    reply.unconfirmed_starts = [
+        {"tool": "chat_run_task", "arguments": arguments},
+        {"tool": "software_factory_review", "arguments": review},
+    ]
+    answer = await conversation.create_message(druks_db, text)
+    run_tool = AsyncMock(side_effect=["run-id", ToolCallRefused("No such repository.")])
+    monkeypatch.setattr(service, "run_tool", run_tool)
+    if expected:
+        await service.deliver_start(druks_db, conversation, answer)
+    await service.deliver_pending(druks_db, conversation)
+    [prompt] = prompts
+    _, person, *notes = prompt["content"]
+    assert text in person["text"]
+    if expected:
+        key = {"allowed_tools": Toolkit.ALL, "key_name": CHAT_KEY_NAME}
+        assert run_tool.await_args_list == [
+            call(druks_db, conversation, "chat_run_task", arguments, **key),
+            call(druks_db, conversation, "software_factory_review", review, **key),
+        ]
+        [note] = notes
+        assert 'chat_run_task returned "run-id"' in note["text"]
+        assert "software_factory_review refused: No such repository." in note["text"]
+    else:
+        run_tool.assert_not_awaited()
+        assert not notes
+
+
+@pytest.mark.parametrize("early", [True, False], ids=["before-question", "internal"])
+async def test_a_yes_must_come_from_the_person_after_the_question(
+    druks_db, conversation, thread_run, monkeypatch, early
+):
+    _, prompts = thread_run
+    message = await start_turn(druks_db, conversation)
+    if early:
+        await conversation.create_message(druks_db, "yes")
+    reply = await finish_turn_with_calls(druks_db, monkeypatch, conversation, message, [])
+    reply.unconfirmed_starts = [
+        {"tool": "chat_run_task", "arguments": {"task": "Check the release"}}
+    ]
+    if not early:
+        await conversation.create_message(druks_db, "yes", is_internal=True)
+    run_tool = AsyncMock()
+    monkeypatch.setattr(service, "run_tool", run_tool)
+    await service.deliver_pending(druks_db, conversation)
+    run_tool.assert_not_awaited()
+    assert "yes" in prompts[0]["content"][1]["text"]
 
 
 async def test_connect_answers_whether_each_service_is_connected(
@@ -4534,11 +4665,12 @@ async def test_an_agent_starts_a_task_run_only_from_a_chat(
     task = {"task": "Get the price of the blue kettle."}
     async with asgi_client(api) as client:
         nowhere = await client.post("/api/chat/tasks", json=task, headers=owner)
-        started = await client.post(
-            "/api/chat/tasks",
-            json=task,
-            headers={**owner, CONVERSATION_HEADER: conversation.id},
-        )
+        with confirmed_start():
+            started = await client.post(
+                "/api/chat/tasks",
+                json=task,
+                headers={**owner, CONVERSATION_HEADER: conversation.id},
+            )
 
     assert (nowhere.status_code, started.status_code) == (422, 202)
     assert started.json() == "run-1"
@@ -4604,7 +4736,9 @@ async def test_a_task_run_does_the_task_as_the_chats_agent(druks_db, monkeypatch
     )
     await druks_db.commit()
     run_task = AsyncMock(
-        return_value=AnswerOutput(answer="The blue kettle costs 40 euros.", is_done=True)
+        return_value=AnswerOutput(
+            answer="The blue kettle costs 40 euros.", summary="It costs 40 euros.", is_done=True
+        )
     )
     monkeypatch.setattr(Chat, "run_task", run_task)
 
@@ -4620,6 +4754,7 @@ async def test_a_task_run_does_the_task_as_the_chats_agent(druks_db, monkeypatch
         "task": "Get the price of the blue kettle.",
         "item": "Contoso",
         "answer": "The blue kettle costs 40 euros.",
+        "summary": "It costs 40 euros.",
     }
     kwargs = run_task.await_args.kwargs
     assert kwargs["item"] == "Contoso"
@@ -4634,7 +4769,9 @@ async def test_a_task_run_fails_with_the_agents_reason_when_it_could_not_do_the_
 ):
     await druks_db.commit()
     run_task = AsyncMock(
-        return_value=AnswerOutput(answer="The box has no GitHub sign-in.", is_done=False)
+        return_value=AnswerOutput(
+            answer="The box has no GitHub sign-in.", summary="Nothing merged.", is_done=False
+        )
     )
     monkeypatch.setattr(Chat, "run_task", run_task)
 

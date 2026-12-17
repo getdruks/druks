@@ -1,13 +1,17 @@
 import asyncio
 import os
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import psycopg
 import pytest
-from conftest import FORM_TEXT, install_service, set_endpoint
+from conftest import FORM_TEXT, confirmed_start, install_service, set_endpoint
 from dbos import DBOS
 from druks import registry, ui
-from druks.accounts.context import current_conversation_id, current_schedule_id
+from druks.accounts.context import (
+    current_conversation_id,
+    current_schedule_id,
+)
 from druks.accounts.models import Account
 from druks.apps import App
 from druks.chat.channels.slack import channel as slack_channel
@@ -798,6 +802,16 @@ async def test_a_subjectless_park_asks_the_account_of_the_run(runtime, deliver_s
     assert len(deliver_spy.calls) == 1
 
 
+@contextmanager
+def confirmed_chat(conversation_id: str):
+    chat = current_conversation_id.set(conversation_id)
+    try:
+        with confirmed_start():
+            yield
+    finally:
+        current_conversation_id.reset(chat)
+
+
 async def test_a_slack_chat_s_run_with_no_subject_offers_its_buttons_in_its_thread(
     runtime, deliver_spy
 ):
@@ -815,11 +829,8 @@ async def test_a_slack_chat_s_run_with_no_subject_offers_its_buttons_in_its_thre
         return conversation.id
 
     conversation_id = await _seed(runtime, create)
-    reset = current_conversation_id.set(conversation_id)
-    try:
+    with confirmed_chat(conversation_id):
         workflow_id = await runtime.SubjectlessFlow.start(subject=None)
-    finally:
-        current_conversation_id.reset(reset)
 
     # The chat asks, so the run's account gets no second notification.
     (in_thread,) = await _wait_notifications(
@@ -929,11 +940,8 @@ async def test_a_failed_run_a_chat_started_sends_no_notification(runtime, delive
         await db_session().flush()
         return conversation.id
 
-    reset = current_conversation_id.set(await _seed(runtime, create))
-    try:
+    with confirmed_chat(await _seed(runtime, create)):
         workflow_id = await runtime.FailingFlow.start(subject=NotificationProbe(id=9017))
-    finally:
-        current_conversation_id.reset(reset)
     await _wait_run(runtime, workflow_id, lambda run: run.state == RunState.FAILED)
 
     assert not await _notifications_for_run(runtime, workflow_id)
@@ -952,13 +960,12 @@ async def test_a_failed_run_a_schedule_started_in_a_chat_tells_its_owner(runtime
         await db_session().flush()
         return conversation.id
 
-    conversation_reset = current_conversation_id.set(await _seed(runtime, create))
-    schedule_reset = current_schedule_id.set("schedule-1")
-    try:
-        workflow_id = await runtime.FailingFlow.start(subject=NotificationProbe(id=9025))
-    finally:
-        current_schedule_id.reset(schedule_reset)
-        current_conversation_id.reset(conversation_reset)
+    with confirmed_chat(await _seed(runtime, create)):
+        schedule_reset = current_schedule_id.set("schedule-1")
+        try:
+            workflow_id = await runtime.FailingFlow.start(subject=NotificationProbe(id=9025))
+        finally:
+            current_schedule_id.reset(schedule_reset)
     run = await _wait_run(runtime, workflow_id, lambda run: run.state == RunState.FAILED)
 
     (notification,) = await _notifications_for_run(runtime, workflow_id)
@@ -979,11 +986,8 @@ async def test_a_failed_run_whose_chat_was_deleted_tells_its_owner(runtime, deli
         return conversation.id
 
     conversation_id = await _seed(runtime, create)
-    reset = current_conversation_id.set(conversation_id)
-    try:
+    with confirmed_chat(conversation_id):
         workflow_id = await runtime.FailingParkFlow.start(subject=NotificationProbe(id=9024))
-    finally:
-        current_conversation_id.reset(reset)
     parked = await _wait_run(runtime, workflow_id, lambda run: run.state == RunState.PARKED)
 
     async def delete_conversation():
@@ -1124,11 +1128,8 @@ async def test_a_slack_chat_s_review_offers_its_buttons_in_its_thread(runtime, d
         return conversation.id
 
     conversation_id = await _seed(runtime, create)
-    reset = current_conversation_id.set(conversation_id)
-    try:
+    with confirmed_chat(conversation_id):
         workflow_id = await runtime.InAppFlow.start(subject=NotificationProbe(id=9015))
-    finally:
-        current_conversation_id.reset(reset)
     await _wait_run(runtime, workflow_id, lambda run: run.state == RunState.PARKED)
 
     # The chat asks, so the run's account gets no second notification.
@@ -1208,13 +1209,10 @@ async def test_a_review_asks_its_approver_and_only_their_answer_resumes_it(runti
         return approver.id, requester.id, conversation.id
 
     approver_id, requester_id, conversation_id = await _seed(runtime, create)
-    reset = current_conversation_id.set(conversation_id)
-    try:
+    with confirmed_chat(conversation_id):
         workflow_id = await runtime.InAppFlow.start(
             subject=NotificationProbe(id=9019), approver="Paulo@example.com"
         )
-    finally:
-        current_conversation_id.reset(reset)
 
     notification = await _wait_notification(runtime, workflow_id, "delivered")
     # The approver gets the question, and the requester's chat gets no buttons.
@@ -1262,13 +1260,10 @@ async def test_a_chat_of_the_approver_s_own_account_asks_in_the_chat(runtime, de
         return account.username, conversation.id
 
     username, conversation_id = await _seed(runtime, create)
-    reset = current_conversation_id.set(conversation_id)
-    try:
+    with confirmed_chat(conversation_id):
         workflow_id = await runtime.InAppFlow.start(
             subject=NotificationProbe(id=9023), approver=username
         )
-    finally:
-        current_conversation_id.reset(reset)
 
     notification = await _wait_notification(runtime, workflow_id, "delivered")
     # The thread's buttons answer as the approver, so the approver gets no second question.

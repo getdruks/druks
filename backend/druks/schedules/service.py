@@ -2,24 +2,22 @@ import json
 from datetime import datetime
 
 from dbos import DBOS, StepOptions, WorkflowSerializationFormat
-from fastmcp import Client
-from fastmcp.client.transports import StreamableHttpTransport
 
 from druks.accounts.models import Account
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.chat import service as chat_service
 from druks.chat.channels.base import Channel
-from druks.chat.constants import CONVERSATION_HEADER, REFUSED_MESSAGE, SKIPPED_MESSAGE
-from druks.chat.enums import MessageRole
+from druks.chat.constants import REFUSED_MESSAGE, SKIPPED_MESSAGE
+from druks.chat.enums import ConversationKind, MessageRole
+from druks.chat.models import Conversation
 from druks.chat.workflows import RunTask
 from druks.durable.engine import step_session
 from druks.durable.enums import RunState
 from druks.durable.models import Run
 from druks.manifests.spec import make_label
 from druks.manifests.workflow_pages import first_line, list_text_outputs
-from druks.mcp.constants import BEARER_PREFIX
-from druks.mcp.exceptions import MissingEndpointError
-from druks.mcp.inbound import get_druks_account_token, get_druks_mcp_url
+from druks.mcp.exceptions import ToolCallRefused
+from druks.mcp.server import get_argument_text, list_argument_rows, run_tool
 from druks.models import snake_name
 from druks.registry import channel_registry, workflow_registry
 
@@ -91,9 +89,8 @@ async def list_items(schedule_id: str) -> list[dict | None]:
 
 
 async def call_tool(schedule_id: str, item: dict | None = None) -> None:
-    """Call the schedule's tool for ``item`` through Druks' own MCP server, as its
-    conversation's agent calls it. Raises ``ScheduleSkipped`` when the call cannot be made
-    or the tool refuses."""
+    """Call the schedule's tool for ``item``, as its conversation's agent calls it. Raises
+    ``ScheduleSkipped`` when the agent no longer answers the owner, or the tool refuses."""
     async with step_session() as session:
         schedule = await Schedule.get_or_none(session, schedule_id)
         if not schedule:
@@ -103,47 +100,19 @@ async def call_tool(schedule_id: str, item: dict | None = None) -> None:
         if conversation.agent and not conversation.account.can_talk_to(conversation.agent):
             owner = await session.get(Account, conversation.agent.owner_id)
             raise ScheduleSkipped(PRIVATE_AGENT_MESSAGE.format(owner=owner.username))
-        # The agent chose the tool and its arguments, so the call acts only where the
-        # agent acts: in the chats of its box.
-        key = await get_druks_account_token(
-            session,
-            schedule.account_id,
-            chat_service.get_agent_tools(conversation),
-            name=constants.SCHEDULE_KEY_NAME,
-            scoped_to=conversation.scoped_to,
-        )
-        bearer = key.secrets["value"].removeprefix(BEARER_PREFIX)
-        tool, arguments, conversation_id = (
-            schedule.tool,
-            schedule.get_arguments(item),
-            schedule.conversation_id,
-        )
-    headers = {
-        CONVERSATION_HEADER: conversation_id,
-        constants.SCHEDULE_HEADER: schedule_id,
-        constants.SCHEDULE_ITEM_HEADER: json.dumps(item),
-    }
-    try:
-        transport = StreamableHttpTransport(
-            get_druks_mcp_url(),
-            headers=headers,
-            auth=bearer,
-        )
-        async with Client(transport) as client:
-            result = await client.call_tool(tool, arguments, raise_on_error=False)
-    # fastmcp raises RuntimeError when it cannot reach the server.
-    except (MissingEndpointError, RuntimeError) as error:
-        raise ScheduleSkipped(f"Druks could not reach its own tools: {error}") from error
-    if result.is_error:
-        reason = " ".join(block.text for block in result.content if block.type == "text")
         try:
-            refusal = json.loads(reason)
-        except ValueError as error:
-            raise ScheduleSkipped(reason) from error
-        match refusal:
-            case {"message": str(message)}:
-                raise ScheduleSkipped(message)
-        raise ScheduleSkipped(reason)
+            await run_tool(
+                session,
+                conversation,
+                schedule.tool,
+                schedule.get_arguments(item),
+                allowed_tools=chat_service.get_agent_tools(conversation),
+                key_name=constants.SCHEDULE_KEY_NAME,
+                schedule_id=schedule_id,
+                schedule_item=item,
+            )
+        except ToolCallRefused as error:
+            raise ScheduleSkipped(str(error)) from error
 
 
 async def report_skip(schedule_id: str, reason: str) -> str | None:
@@ -229,10 +198,29 @@ def get_details(schedule: Schedule, account: Account, parameters: dict[str, dict
     return details
 
 
+def get_start_question(schedule: Schedule, destination: Conversation, *, title: str) -> str:
+    """What the person reads before the schedule starts. ``destination`` is where its runs
+    report."""
+    rows = list_argument_rows(schedule.arguments)
+    # The task says what its tool does.
+    if schedule.tool != constants.TASK_TOOL:
+        rows.insert(0, f"- Tool: {get_argument_text(schedule.tool)}")
+    if destination.kind == ConversationKind.SCHEDULE:
+        rows.append(f"- Reports in: {get_argument_text(destination.title)}")
+    rows += [
+        f"- Next time: {schedule.next_run_at:%A %d %B, %H:%M} ({schedule.account.local_timezone})",
+        f"- Cron: `{schedule.cron}`",
+    ]
+    for item in schedule.for_each:
+        rows.append(f"- For: {', '.join(get_argument_text(value) for value in item.values())}")
+    return "\n\n".join([title, "\n".join(rows)])
+
+
 def list_answer_names(kind: str) -> list[str]:
     """The outputs of a workflow that can hold its answer in text, the first choice first."""
     if kind == RunTask.kind:
-        return ["answer"]
+        # A run from before the summary has only its answer.
+        return ["summary", "answer"]
     if kind in workflow_registry:
         workflow = workflow_registry.get(kind)
         if "manifest" in vars(workflow):

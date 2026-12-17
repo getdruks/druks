@@ -170,9 +170,10 @@ The first task starts only when each service that it requires is connected. Unti
 the agent asks for no inputs. It says which service the task waits for, and points to
 the tools card. When each one is connected, the agent asks for the inputs of the first
 task, such as which issue goes first. It asks with a [question](#questions) or a
-[form](#forms). Then it starts the task as a run from the conversation. It starts the
-run with a tool of the app that you chose, or as a [task](#tasks) of your own. The agent
-does not do the task in its own turn, because the last step needs a run.
+[form](#forms). Then it starts the task as a run from the conversation, and Druks asks
+you to [confirm it](#start-a-workflow-from-a-chat). The run comes from a tool of the app
+that you chose, or it is a [task](#tasks) of your own. The agent does not do the task
+in its own turn, because the last step needs a run.
 
 The run reports in the conversation: see
 [Read replies and tool calls](#read-replies-and-tool-calls). Its status shows there and
@@ -181,7 +182,7 @@ while it runs. When the run waits for an approval, the agent asks you in the
 conversation: see [Agent access](#agent-access). The run also shows on the
 [Dashboard](concepts.md#current-work-on-the-dashboard).
 
-When the run starts, every step is done. In the same reply, the agent asks
+When the run starts, every step is done. In its next reply, the agent asks
 **What next?** with three choices:
 
 - **Get asked in Slack**: "Connect Slack, then answer from Slack."
@@ -549,6 +550,37 @@ ends. Only the Chat page shows it.
 The page stays at the bottom while text arrives. Scroll up to read earlier
 messages. **Latest message** returns to the bottom.
 
+## Start a workflow from a chat
+
+Nothing starts on the agent's word alone. When the agent chooses a workflow, Druks asks
+you first. The question gives the name of the workflow and the values that the agent
+chose. Select **Start**, or reply `yes` or `start`. In WhatsApp and Microsoft Teams, the
+reply ends with **Reply yes to start.** in place of the buttons. **Not now** or any other
+message starts nothing and goes to the agent.
+
+Only you can confirm, and only with a message that comes right after the question. When
+another message comes between them, Druks starts nothing and your answer goes to the
+agent. When the agent chooses several workflows in one turn, one question lists them all
+and one answer starts them all. One question holds ten at most.
+
+Druks also asks before the agent makes or changes a [schedule](#schedules). At each due
+time, the schedule then runs with no question. On GitHub, where you tag the Bot to ask,
+the agent starts a workflow at once. Ask in words there: a comment takes no `!` command.
+
+To start a workflow yourself, write `!`, its name, and a value for each required input, in
+their order. Put a value that has spaces in quotes:
+
+- A Workflow file: `!release-druks-app acme/web`
+- A workflow of an App file: `!vendor_review.research_vendor acme`
+- A tool of a Python app: `!software_factory.review acme/api 12` or
+  `!software_factory.start ENG-831 acme/api`
+
+It starts at once, and Druks answers with a link to the run. When a value is missing or
+wrong, Druks shows how to write the command. A name that Druks does not know, or that you
+or the agent cannot use, goes to the agent as text.
+
+Phone calls and an app's public Bot never ask.
+
 ## Questions
 
 The agent can ask you a question with two to four short choices, or with a
@@ -570,10 +602,10 @@ When the turn ends, Druks sends the question after the agent's reply:
   with an input for each field and a **Submit** button. Druks cuts the end of a reply
   that is too long for one message. The question, the buttons, and the inputs stay
   whole.
-- In WhatsApp and GitHub, the reply ends with the question. Its choices, each with
-  its description, or its fields follow as a numbered list, with the options of a
-  field below the field. Answer with a number or in your own words. The agent reads
-  your message as your answer.
+- In WhatsApp, Microsoft Teams, and GitHub, the reply ends with the question. Its
+  choices, each with its description, or its fields follow as a numbered list, with the
+  options of a field below the field. Answer with a number or in your own words. The
+  agent reads your message as your answer.
 
 In the web chat, select a row to answer with the label of its choice. Click the row,
 or press its number. You can also move between the rows with the up and down arrow
@@ -739,9 +771,11 @@ servers and the sign-ins at the services that it lists. A server that it does no
 list never stops its turn or its task.
 A build still acts as the App: see [GitHub](configuration.md#github).
 
-The agent can change Druks through those tools. Chat has no permission dialog
-or proposal mode. Claude runs in bypass mode and cannot call `AskUserQuestion`,
-`CronCreate`, `CronDelete`, `CronList`, `Monitor`, or `ScheduleWakeup`.
+The agent can change Druks through those tools. Druks asks you before
+[a workflow starts](#start-a-workflow-from-a-chat) and before the agent makes or changes
+a schedule. Every other tool acts with no question. Claude runs in bypass mode and cannot
+call `AskUserQuestion`, `CronCreate`, `CronDelete`, `CronList`, `Monitor`, or
+`ScheduleWakeup`.
 Codex runs in full-access mode for an operator. For a Bot it runs in read-only
 mode without shell, web, or image tools. OpenCode runs its default agent with
 every permission allowed for an operator. For a Bot it runs an agent that
@@ -944,7 +978,8 @@ For **Chat**, Druks uses your current web chat with the agent. If you have none,
 Druks creates an empty one. The schedule keeps this chat when you start a new one.
 
 You can also ask in a chat. Say "check releases of acme/api every morning".
-The agent calls `create_schedule`. Say "do the same for acme/web" to add an
+The agent calls `create_schedule`, and Druks shows you the schedule to
+[confirm](#start-a-workflow-from-a-chat). Say "do the same for acme/web" to add an
 item to that schedule. The schedule belongs to you. Its runs report in the
 chat where you asked, or at the top of a Slack channel.
 
@@ -965,15 +1000,13 @@ person changes that timezone in **Settings → Preferences**, the schedule moves
 with it.
 
 Each schedule has its own DBOS schedule. At each due time, Druks makes each
-call through its own MCP server. It calls as the owner, from the
-conversation, with the tools of the conversation's agent. The call goes
-through the same checks as in the chat: the owner's app check, the tool's input
-check, and the route's own checks. A run that the call starts reports to the
-conversation, the same as a run that the chat started. When that run fails, Druks
-also sends the owner a notification, because nobody reads the chat at a due
-time. When the tool refuses the
-call, or Druks cannot reach its own MCP server, Druks skips the call. The agent
-tells the person why in the conversation. When the agent no longer answers the
+call itself. It calls as the owner, from the conversation, with the tools of the
+conversation's agent. The call goes through the same checks as in the chat: the
+owner's app check, the tool's input check, and the route's own checks. A run that the
+call starts reports to the conversation, the same as a run that the chat started. When
+that run fails, Druks also sends the owner a notification, because nobody reads the
+chat at a due time. When the tool refuses the call, Druks skips it. The agent tells the
+person why in the conversation. When the agent no longer answers the
 schedule's owner, Druks skips the call and tells the person itself. No agent
 turn runs in that case. Each notice names the skipped item if there is one.
 Druks continues with the other items. If it skipped any call, DBOS records
@@ -1005,7 +1038,8 @@ it reports, and who set it if someone else did. A different timezone and
 the task and its items. For other tools, only the owner can see the arguments
 and items.
 
-Each item shows the latest result or state that you can see. Select the item
+Each item shows the latest result or state that you can see, in one line. A task
+shows its summary. Another run shows the first line of its text. Select the item
 to read earlier results. Select a time to open the run. Only the owner sees
 why a call did not start. **Add another** adds an item to your task list.
 Select the task or tool name to open the schedule. Only the owner can change
@@ -1034,8 +1068,8 @@ failure, to the conversation. When the agent could not do the task, it gives the
 reason, and the run fails with that reason.
 
 The optional `item` tells the agent to do the task for that item only. The
-result gives the task, the item, and the answer. To check two repositories
-each morning, the agent schedules one task with two items.
+result gives the task, the item, the answer, and a summary of one sentence. To check
+two repositories each morning, the agent schedules one task with two items.
 
 ```json
 {
@@ -1607,7 +1641,8 @@ can each talk to the Bot in one thread. Druks saves a comment once, whatever
 GitHub delivers.
 
 The agent decides what to do: answer, open a ticket, start a build, or start a
-review. To review, it calls `software_factory_review` and passes your comment as
+review. It starts them with no question, because your tag is the request.
+To review, the agent calls `software_factory_review` and passes your comment as
 the note. A tag starts no review by itself. When a run the agent started fails, the
 agent says so in one short line, without error details, and does not retry. Tag
 it again to try again.

@@ -266,7 +266,7 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
       <section className="druks-panel agents-card" aria-labelledby="agent-schedules">
         <div className="druks-section-header">
           <h2 id="agent-schedules">Schedules</h2>
-          {canChat && <Button size="compact" onClick={() => setOpen('new')}><Plus size={16} aria-hidden="true" />New schedule</Button>}
+          {canChat && <Button size="compact" aria-label="New schedule" onClick={() => setOpen('new')}><Plus size={16} aria-hidden="true" />New</Button>}
         </div>
         {schedulesQuery.isPending && <p role="status">Loading schedules…</p>}
         {schedulesQuery.isError && <p role="alert">Could not load the schedules. <Button onClick={() => void schedulesQuery.refetch()}>Try again</Button></p>}
@@ -292,7 +292,7 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
       <section className="druks-panel agents-card" aria-labelledby="agent-chat">
         <div className="druks-section-header">
           <h2 id="agent-chat">Your chat</h2>
-          {canChat && <Link className="druks-button druks-button--compact" href={`/chat/new?agent=${encodeURIComponent(id)}`}><Plus size={16} aria-hidden="true" />New chat</Link>}
+          {canChat && <Link className="druks-button druks-button--compact" aria-label="New chat" href={`/chat/new?agent=${encodeURIComponent(id)}`}><Plus size={16} aria-hidden="true" />New</Link>}
         </div>
         {chats.isPending && <p role="status">Loading chats…</p>}
         {chats.isError && <p role="alert">Could not load your chats. <Button onClick={() => void chats.refetch()}>Try again</Button></p>}

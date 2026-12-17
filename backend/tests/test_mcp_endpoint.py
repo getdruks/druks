@@ -8,6 +8,7 @@ from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Literal
+from unittest.mock import AsyncMock
 
 import httpx
 import httpx2
@@ -18,19 +19,23 @@ from conftest import (
     make_test_note,
     seed_note_agent_run,
     seed_note_run,
+    set_endpoint,
 )
 from druks.accounts.context import current_conversation_id
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.agents.models import Agent
-from druks.api.server import mcp_app
+from druks.api.exceptions import AgentApiError
+from druks.api.server import _agent_api_error_handler, mcp_app
 from druks.apps import App, loader
 from druks.browser.constants import BROWSER_TOOLS
+from druks.chat import service as chat
 from druks.chat.channels.whatsapp.constants import WAHA_AUDIENCE
-from druks.chat.constants import CONVERSATION_HEADER, REFUSED_MESSAGE
-from druks.chat.enums import ConversationSource, MessageRole
+from druks.chat.constants import CHAT_KEY_NAME, CONVERSATION_HEADER, REFUSED_MESSAGE
+from druks.chat.enums import ConversationSource, MessageRole, MessageState
 from druks.chat.models import Conversation, Message, Reminder
+from druks.chat.workflows import RunTask
 from druks.contrib.software_factory.app import SoftwareFactory
 from druks.contrib.software_factory.models import Project, ProjectRepo, Ticket
 from druks.contrib.software_factory.ticketing.base import Tracker
@@ -38,19 +43,21 @@ from druks.contrib.software_factory.workflows import Build
 from druks.durable.models import Artifact, Run
 from druks.manifests.tables import change_file_tables
 from druks.mcp import server
+from druks.mcp.enums import Toolkit
 from druks.mcp.exceptions import InvalidAgentToolError
 from druks.mcp.server import create_mcp_app
+from druks.redis import get_client
 from druks.schedules.exceptions import ScheduleSkipped
 from druks.schedules.models import Schedule
 from druks.schedules.service import call_tool, report_skip
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
 from druks.services.exceptions import UnknownTicketError
-from druks.settings import Urls
+from druks.services.github import Github
 from druks.teams.models import Team
 from druks.testing import asgi_client, configure_app_for_test, make_settings
 from druks.usage.models import UsageScrape
-from druks.workflows import Workflow
+from druks.workflows import Workflow, current_workflow
 from druks_field_notes.models import Note
 from fastapi import APIRouter, FastAPI
 from fastmcp.client import Client
@@ -872,10 +879,10 @@ async def test_software_factory_start_embeds_the_typed_ticket_error(
 
 
 async def test_software_factory_start_opens_the_build_in_the_calling_chat(
-    app, account, pat_token, druks_db, monkeypatch
+    app, account, druks_db, monkeypatch
 ):
-    # The chat agent calls the tool with its conversation. The build starts in that
-    # request, so the run records the conversation that its park and result go back to.
+    # Druks calls the tool from the conversation. The build starts in that call, so the run
+    # records the conversation that its park and result go back to.
     project = await Project.create(name="Acme")
     await ProjectRepo.create(project_id=project.id, full_name="acme/app")
     await connect_service(
@@ -924,13 +931,17 @@ async def test_software_factory_start_opens_the_build_in_the_calling_chat(
     monkeypatch.setattr(SoftwareFactory, "get_tracker", classmethod(_get_tracker))
     monkeypatch.setattr(Build, "start", classmethod(start))
 
-    headers = {CONVERSATION_HEADER: conversation.id}
-    async with live(app), _client(app, pat_token, headers=headers) as client:
-        result = await client.call_tool(
-            "software_factory_start", {"ticket": "ENG-831", "repo": "acme/app"}
+    async with live(app):
+        result = await server.run_tool(
+            druks_db,
+            conversation,
+            "software_factory_start",
+            {"ticket": "ENG-831", "repo": "acme/app"},
+            allowed_tools=Toolkit.ALL,
+            key_name=CHAT_KEY_NAME,
         )
 
-    assert result.data == "build-run-id"
+    assert result == "build-run-id"
     assert started_in == [conversation.id]
 
 
@@ -967,15 +978,138 @@ async def test_mcp_server_registry_routes_stay_untouched(tmp_path, druks_db):
     assert "druks" not in {server["name"] for server in listed.json()}
 
 
-def _call_schedules_in_process(app, monkeypatch) -> None:
-    # A schedule reaches Druks' own /mcp at its public address; here that is the test app.
-    monkeypatch.setattr(
-        "druks.mcp.inbound.get_settings",
-        lambda: SimpleNamespace(urls=Urls(endpoint="http://druks.test", webhook_host="")),
+@pytest.mark.parametrize("source", ["page", "github", "workflow", "bot", "bot_admin"])
+async def test_a_start_outside_an_operators_agent_turn_needs_no_confirmation(
+    source, account, druks_db, monkeypatch
+):
+    monkeypatch.setattr(Workflow, "start", classmethod(_START_WORKFLOW))
+    if source in ("bot", "bot_admin"):
+        account = await Account.create_for_bot(druks_db, AccountKind(source))
+    conversation = await Conversation.create(druks_db, account_id=account.id)
+    if source == "github":
+        conversation.source = ConversationSource.GITHUB
+    await druks_db.commit()
+    token = current_conversation_id.set(conversation.id if source != "page" else None)
+    if source == "workflow":
+        parent = current_workflow.set(SimpleNamespace(workflow_id="parent"))
+    try:
+        run_id = await RunTask.start(subject=None, account_id=account.id, task="Check", item=None)
+    finally:
+        if source == "workflow":
+            current_workflow.reset(parent)
+        current_conversation_id.reset(token)
+    assert await druks_db.get(Run, run_id)
+
+
+async def test_a_chat_key_needs_a_chat_and_only_druks_starts_a_run(
+    app, account, druks_db, monkeypatch
+):
+    monkeypatch.setattr(Workflow, "start", classmethod(_START_WORKFLOW))
+    conversation = await Conversation.create(druks_db, account_id=account.id, body="Review it")
+    _, token = await PersonalAccessToken.create(
+        druks_db, account_id=account.id, name="chat", scoped_to=conversation.scoped_to
     )
-    monkeypatch.setattr(
-        "druks.schedules.service.StreamableHttpTransport",
-        partial(StreamableHttpTransport, httpx_client_factory=partial(_get_http_client, app)),
+    await connect_service(
+        "github",
+        identity={"app_id": "1", "slug": "druks"},
+        secrets={"private_key": "test", "webhook_secret": "test"},
+    )
+    project = await Project.create(name="Acme")
+    await ProjectRepo.create(project_id=project.id, full_name="acme/api")
+    message = await conversation.get_unanswered_message(druks_db)
+    assert await message.mark_delivered(druks_db)
+    await druks_db.commit()
+    headers = {"Authorization": f"Bearer {token}"}
+    path = "/api/software_factory/reviews"
+    values = {"repo": "acme/api", "prNumber": 12}
+    async with asgi_client(app) as client:
+        missing = await client.post(path, headers=headers, json=values)
+        assert missing.status_code == 409
+        assert "from a chat" in missing.json()["message"]
+        headers[CONVERSATION_HEADER] = conversation.id
+        refused = await client.post(path, headers=headers, json=values)
+        assert refused.status_code == 409
+        assert refused.json()["code"] == "START_CONFIRMATION_REQUIRED"
+        assert not await get_client().exists(
+            chat.unconfirmed_starts_key(conversation.id, message.id)
+        )
+        started = await server.run_tool(
+            druks_db,
+            conversation,
+            "software_factory_review",
+            values,
+            allowed_tools=Toolkit.ALL,
+            key_name=CHAT_KEY_NAME,
+        )
+        repeated = await client.post(path, headers=headers, json=values)
+    assert repeated.status_code == 409
+    [run] = await druks_db.scalars(select(Run))
+    assert run.id == started
+
+
+async def test_the_chat_keeps_the_whole_start_and_rolls_back_its_work(
+    app, account, druks_db, monkeypatch, pat_token
+):
+    monkeypatch.setattr(Workflow, "start", classmethod(_START_WORKFLOW))
+    monkeypatch.setattr(Github, "get_app_client", AsyncMock())
+    await connect_service(
+        "github",
+        identity={"app_id": "1", "slug": "druks"},
+        secrets={"private_key": "test", "webhook_secret": "test"},
+    )
+    conversation = await Conversation.create(druks_db, account_id=account.id, body="Review both")
+    message = await conversation.get_unanswered_message(druks_db)
+    assert await message.mark_delivered(druks_db)
+    await druks_db.commit()
+    arguments = {"repo": "acme/web", "prNumber": 12, "note": "*Check* [this]"}
+    headers = {CONVERSATION_HEADER: conversation.id}
+    async with live(app), _client(app, pat_token, headers=headers) as client:
+        error = await _call_error(client, "software_factory_review", arguments)
+        assert not error["retryable"]
+        assert "asks the person" in error["message"]
+        await _call_error(client, "software_factory_review", arguments)
+        for number in range(9):
+            await _call_error(client, "chat_run_task", {"task": f"Check item {number}"})
+        full = await _call_error(client, "chat_run_task", {"task": "Check the last item"})
+        assert "after the person answers" in full["message"]
+    assert not await druks_db.scalar(select(ProjectRepo))
+    assert not await druks_db.scalar(select(Run))
+    reply = await finish_question(druks_db, conversation, message)
+    assert len(reply.unconfirmed_starts) == 10
+    assert reply.unconfirmed_starts[0] == {
+        "tool": "software_factory_review",
+        "arguments": arguments,
+    }
+    assert reply.unconfirmed_starts[1] == {
+        "tool": "chat_run_task",
+        "arguments": {"task": "Check item 0"},
+    }
+    # A new repository starts its profile first. The question still names the review.
+    assert reply.question["question"].startswith(
+        "One answer is for all 10 of these.\n\nStart **software_factory.review**?\n\n"
+    )
+    assert r"- Note: \*Check\* \[this\]" in reply.question["question"]
+    assert [choice["label"] for choice in reply.question["choices"]] == ["Start", "Not now"]
+
+
+async def finish_question(session, conversation, message):
+    bridge = SimpleNamespace(reply=AsyncMock(return_value=("Please check.", [])))
+    await chat.finish_turn(
+        session,
+        conversation,
+        message,
+        bridge,
+        {
+            "status": "replied",
+            "harness": "claude",
+            "archivePath": "",
+            "cost": 0,
+            "costBefore": 0,
+            "usage": {},
+        },
+    )
+    return await session.scalar(
+        select(Message).where(Message.reply_to == message.id, Message.role == MessageRole.ASSISTANT)
     )
 
 
@@ -1019,24 +1153,49 @@ async def test_the_schedule_tools_check_each_call_before_saving(app, account, dr
 
 
 async def test_a_schedule_calls_its_tool_as_its_owner_from_its_chat(
-    app, account, druks_db, monkeypatch
+    app, account, druks_db, monkeypatch, pat_token
 ):
-    _call_schedules_in_process(app, monkeypatch)
     monkeypatch.setattr(Workflow, "start", classmethod(_START_WORKFLOW))
+    apply = AsyncMock()
+    monkeypatch.setattr("druks.schedules.service.apply_schedule", apply)
+    monkeypatch.setattr("dbos.DBOS.list_schedules_async", AsyncMock(return_value=[]))
     conversation = await Conversation.create(druks_db, account_id=account.id, body="Nudge me")
-    schedule = await Schedule.create(
-        druks_db,
-        account=account,
-        conversation_id=conversation.id,
-        tool="chat_run_task",
-        arguments={"task": "Check the release"},
-        for_each=[{"item": "acme/api"}],
-        cron="0 9 * * *",
-        tool_names=["chat_run_task"],
-    )
+    message = await conversation.get_unanswered_message(druks_db)
+    assert await message.mark_delivered(druks_db)
     await druks_db.commit()
-
-    async with live(app):
+    daily = {
+        "tool": "chat_run_task",
+        "arguments": {"task": "Check the release"},
+        "for_each": [{"item": "acme/api"}],
+        "cron": "0 9 * * *",
+    }
+    headers = {CONVERSATION_HEADER: conversation.id}
+    async with live(app), _client(app, pat_token, headers=headers) as client:
+        await _call_error(client, "create_schedule", daily)
+        apply.assert_not_awaited()
+        assert not await druks_db.scalar(select(Schedule))
+        reply = await finish_question(druks_db, conversation, message)
+        text = reply.question["question"]
+        for part in (
+            "Start this schedule?",
+            "Check the release",
+            "acme/api",
+            "09:00",
+            daily["cron"],
+        ):
+            assert part in text
+        yes = await conversation.create_message(druks_db, "yes")
+        await chat.deliver_start(druks_db, conversation, yes)
+        apply.assert_awaited_once()
+        [schedule] = await druks_db.scalars(select(Schedule))
+        assert await yes.mark_delivered(druks_db)
+        await druks_db.commit()
+        await _call_error(
+            client, "change_schedule", {**daily, "schedule_id": schedule.id, "cron": "0 8 * * *"}
+        )
+        changed = await finish_question(druks_db, conversation, yes)
+        assert "Start the changed schedule?" in changed.question["question"]
+        apply.assert_awaited_once()
         await call_tool(schedule.id, schedule.for_each[0])
 
     [run] = await druks_db.scalars(select(Run))
@@ -1048,8 +1207,7 @@ async def test_a_schedule_calls_its_tool_as_its_owner_from_its_chat(
     )
 
 
-async def test_a_schedule_whose_tool_refuses_the_call_says_why(app, account, druks_db, monkeypatch):
-    _call_schedules_in_process(app, monkeypatch)
+async def test_a_schedule_whose_tool_refuses_the_call_says_why(app, account, druks_db):
     conversation = await Conversation.create(druks_db, account_id=account.id, body="Stop it")
     schedule = await Schedule.create(
         druks_db,
@@ -1067,8 +1225,7 @@ async def test_a_schedule_whose_tool_refuses_the_call_says_why(app, account, dru
             await call_tool(schedule.id)
 
 
-async def test_a_schedule_acts_only_in_the_chats_of_its_box(app, account, druks_db, monkeypatch):
-    _call_schedules_in_process(app, monkeypatch)
+async def test_a_schedule_acts_only_in_the_chats_of_its_box(app, account, druks_db):
     agent = await Agent.create(
         druks_db,
         owner=account,
@@ -1143,29 +1300,8 @@ async def test_a_schedule_whose_agent_no_longer_answers_its_owner_says_why(accou
         await call_tool(schedule.id)
 
 
-async def test_a_schedule_whose_call_cannot_reach_druks_says_why(account, druks_db, monkeypatch):
-    monkeypatch.setattr(
-        "druks.mcp.inbound.get_settings",
-        lambda: SimpleNamespace(urls=Urls(endpoint="http://127.0.0.1:1", webhook_host="")),
-    )
-    conversation = await Conversation.create(druks_db, account_id=account.id, body="Nudge me")
-    schedule = await Schedule.create(
-        druks_db,
-        account=account,
-        conversation_id=conversation.id,
-        tool="chat_list_reminders",
-        arguments={},
-        cron="0 9 * * *",
-        tool_names=["chat_list_reminders"],
-    )
-    await druks_db.commit()
-
-    with pytest.raises(ScheduleSkipped, match="Druks could not reach its own tools:"):
-        await call_tool(schedule.id)
-
-
 async def test_an_app_file_gives_its_action_tools_to_the_accounts_that_can_use_the_app(
-    manifests, druks_db, declared_services
+    manifests, druks_db, declared_services, monkeypatch
 ):
     # Each test takes an app name of its own, because Python keeps a class after the test.
     vendors = (Path(__file__).parent / "vendor-review.yaml").read_text()
@@ -1229,6 +1365,13 @@ async def test_an_app_file_gives_its_action_tools_to_the_accounts_that_can_use_t
         for name in ["vendor_tools_add_vendor", "vendor_tools_start_research_vendor"]
     } == {"How many plans to read."}
     assert "vendor_tools_add_vendor" not in hidden
+    monkeypatch.setattr("druks.api.server.app", api)
+    name = "vendor_tools.shortlist"
+    command = await server.get_chat_command(name, admin, Toolkit.ALL)
+    assert command[0] == "vendor_tools_start_shortlist"
+    assert not await server.get_chat_command(name, member, Toolkit.ALL)
+    assert not await server.get_chat_command(name, admin, ("vendor_tools_add_vendor",))
+    assert not await server.get_chat_command("vendor_tools.add_vendor", admin, Toolkit.ALL)
     assert tools["vendor_tools_list_vendor"].annotations.read_only_hint
     assert "vendor_tools_list_vendor" not in hidden
 
@@ -1339,3 +1482,53 @@ async def test_each_account_sees_the_start_tool_of_an_on_demand_workflow_file(ma
     assert [path for path in api.openapi()["paths"] if path.startswith("/api/workflows/")] == [
         "/api/workflows/osv-scan-dependencies/start",
     ]
+    assert "osv-sort-findings" not in api.state.chat_commands
+
+
+async def test_a_workflow_file_waits_for_the_person_unless_they_name_it(
+    manifests, druks_db, account, pat_token, monkeypatch
+):
+    set_endpoint("https://druks.example.com")
+    (manifests / "release-druks-app.yaml").write_text(
+        WORKFLOW_FILE.format(name="release-druks-app", on_demand="true").replace(
+            "ecosystem", "repo"
+        )
+    )
+    loader.load_installed_apps()
+    api = FastAPI()
+    api.add_exception_handler(AgentApiError, _agent_api_error_handler)
+    loader.load(api)
+    mcp = create_mcp_app(api)
+    api.router.routes.append(
+        Route("/mcp", mcp, methods=["POST", "DELETE"], include_in_schema=False)
+    )
+    monkeypatch.setattr("druks.api.server.app", api)
+    monkeypatch.setattr(Workflow, "start", classmethod(_START_WORKFLOW))
+    conversation = await Conversation.create(druks_db, account_id=account.id, body="Release it")
+    message = await conversation.get_unanswered_message(druks_db)
+    assert await message.mark_delivered(druks_db)
+    await druks_db.commit()
+    headers = {CONVERSATION_HEADER: conversation.id}
+    async with mcp.lifespan(api), _client(api, pat_token, headers=headers) as client:
+        refusal = await _call_error(client, "start_release_druks_app", {"repo": "acme/web"})
+        assert refusal["code"] == "START_CONFIRMATION_REQUIRED"
+        assert not await druks_db.scalar(select(Run))
+        question = await finish_question(druks_db, conversation, message)
+        assert question.question["question"] == (
+            "Start **Release druks app**?\n\n"
+            "Scans the dependencies of a repository.\n\n- Repo: acme/web"
+        )
+        command = await conversation.create_message(druks_db, "!release-druks-app acme/web")
+        await chat.deliver_pending(druks_db, conversation)
+    [run] = await druks_db.scalars(select(Run))
+    assert command.state == MessageState.REPLIED
+    note, reply = await druks_db.scalars(
+        select(Message)
+        .where(Message.reply_to == command.id)
+        .order_by(Message.created_at, Message.id)
+    )
+    assert note.is_internal and note.state == MessageState.DEFERRED
+    assert run.id in note.body
+    assert reply.body == (
+        f"Release druks app started. [Open the run](https://druks.example.com/runs/{run.id})"
+    )

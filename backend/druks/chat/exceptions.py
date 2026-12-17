@@ -1,6 +1,14 @@
 from typing import ClassVar
 
+from druks.api.exceptions import AgentApiError
 from druks.exceptions import DruksError
+
+
+class StartConfirmationRequired(AgentApiError):
+    """The person of the chat must confirm before a tool starts anything."""
+
+    status_code = 409
+    code = "START_CONFIRMATION_REQUIRED"
 
 
 class ChatError(DruksError):

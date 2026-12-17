@@ -9,12 +9,11 @@ from dbos import DBOS
 from druks.accounts.models import Account
 from druks.agents.models import Agent
 from druks.chat.channels.slack.channel import SlackChannel
-from druks.chat.constants import CONVERSATION_HEADER
 from druks.chat.enums import ConversationKind, ConversationSource, MessageRole
 from druks.chat.models import Conversation, Message
 from druks.durable.dbos_state import workflow_events, workflow_status
 from druks.durable.models import Run
-from druks.schedules.constants import SCHEDULE_HEADER, SCHEDULE_ITEM_HEADER, SKIPPED_CALLS_EVENT
+from druks.schedules.constants import SKIPPED_CALLS_EVENT
 from druks.schedules.models import Schedule
 from druks.services.exceptions import ServiceNotConnectedError
 from druks.teams.models import Team
@@ -130,7 +129,10 @@ async def test_each_item_of_a_schedule_shows_its_latest_result_and_pages_its_run
         )
     )
     await druks_db.flush()
-    outputs = AsyncMock(return_value={runs[5].id: {"answer": "## Ready\nMore"}})
+    old = {"answer": "## Ready\nMore"}
+    outputs = AsyncMock(
+        return_value={runs[5].id: {**old, "summary": "Merged one."}, runs[4].id: old}
+    )
     monkeypatch.setattr(Run, "list_outputs", outputs)
     monkeypatch.setattr(DBOS, "list_schedules_async", AsyncMock(return_value=[]))
     headers = {IDENTITY_HEADER: owner.username}
@@ -143,7 +145,9 @@ async def test_each_item_of_a_schedule_shows_its_latest_result_and_pages_its_run
             url, params={"index": 0, "before": first["nextCursor"]}, headers=headers
         ).json()
     ready, refused = shown["results"]
-    assert (ready["runId"], ready["text"]) == (runs[5].id, "Ready")
+    assert (ready["runId"], ready["text"]) == (runs[5].id, "Merged one.")
+    # A run from before the summary shows the first line of its answer.
+    assert first["runs"][1]["text"] == "Ready"
     assert (refused["state"], refused["text"]) == ("skipped", "Access denied.")
     assert not refused["runId"]
     assert [row["runId"] for row in first["runs"] + rest["runs"]] == [
@@ -299,55 +303,6 @@ async def test_schedule_switch_admits_its_owner_and_admin_but_not_the_agent_owne
             headers={IDENTITY_HEADER: admin.username},
         )
     assert (denied.status_code, paused.status_code, resumed.status_code) == (403, 200, 200)
-
-
-async def test_schedule_header_is_bound_to_its_account_and_conversation(
-    tmp_path: Path, druks_db, page_agent
-):
-    agent, owner = page_agent
-    conversation = await Conversation.create(
-        druks_db, account_id=owner.id, body="Ask", agent_id=agent.id
-    )
-    other = await Conversation.create(druks_db, account_id=owner.id, body="Other")
-    coworker = await Account.get_or_create(druks_db, "coworker@example.com")
-    coworkers_chat = await Conversation.create(druks_db, account_id=coworker.id, body="Own chat")
-    schedule = await Schedule.create(
-        druks_db,
-        account=owner,
-        conversation_id=conversation.id,
-        tool="chat_run_task",
-        arguments={"task": "Review"},
-        for_each=[{"item": "acme/api"}],
-        cron="0 9 * * *",
-        tool_names=["chat_run_task"],
-    )
-    await druks_db.flush()
-    headers = {IDENTITY_HEADER: owner.username, SCHEDULE_HEADER: schedule.id}
-    with header_client(tmp_path) as client:
-        refused = client.post(
-            "/api/chat/tasks",
-            json={"task": "Review"},
-            headers={**headers, CONVERSATION_HEADER: other.id},
-        )
-        unknown = client.post(
-            "/api/chat/tasks",
-            json={"task": "Review"},
-            headers={
-                **headers,
-                CONVERSATION_HEADER: conversation.id,
-                SCHEDULE_ITEM_HEADER: '{"item":"acme/web"}',
-            },
-        )
-        foreign = client.post(
-            "/api/chat/tasks",
-            json={"task": "Review"},
-            headers={
-                IDENTITY_HEADER: coworker.username,
-                SCHEDULE_HEADER: schedule.id,
-                CONVERSATION_HEADER: coworkers_chat.id,
-            },
-        )
-    assert (refused.status_code, foreign.status_code, unknown.status_code) == (403, 403, 403)
 
 
 @pytest.mark.parametrize("is_room", [False, True])
