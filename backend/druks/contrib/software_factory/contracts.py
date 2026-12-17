@@ -31,7 +31,9 @@ class ReviewWork(workflows.Gate):
         # changes, but its PR is not ready to merge.
         if build.journal.is_ready_for_review:
             await build.set_pr_draft(draft=False)
-        await build.request_assignee_review()
+        # A person who approved the head that waits is not asked again.
+        if not build.journal.has_approved_head:
+            await build.request_assignee_review()
 
 
 class VerificationCommandOutput(InstructionOutput):

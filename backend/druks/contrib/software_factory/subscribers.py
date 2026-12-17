@@ -165,6 +165,13 @@ async def finished_check_wakes_the_build(*, repo: str, branches: list, **_: obje
             await Build.answer(item, "check.completed")
 
 
+@subscribe("github.pr_synchronized")
+async def pr_push_wakes_the_build(*, repo: str, pr_number: int, **_: object) -> None:
+    """A build that waits for GitHub to update its branch reads the head again."""
+    if item := await WorkItem.get_for_pr(repo=repo, pr_number=pr_number):
+        await Build.answer(item, "pr.synchronized")
+
+
 @subscribe("github.pr_closed")
 async def pr_close_settles_the_item(
     *, repo: str, pr_number: int, merged: bool, resolved_at: datetime | None, **_: object

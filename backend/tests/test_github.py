@@ -145,13 +145,14 @@ async def test_squash_merge_pull_request_raises_other_failures() -> None:
     assert raised.value is error
 
 
-async def test_update_pull_request_branch_accepts_already_current_branch() -> None:
-    pulls = SimpleNamespace(
-        async_update_branch=AsyncMock(side_effect=_make_request_failed(422)),
-    )
+@pytest.mark.parametrize(
+    ("answer", "accepted"), [({}, True), ({"side_effect": _make_request_failed(422)}, False)]
+)
+async def test_update_pull_request_branch_says_whether_github_accepted(answer, accepted) -> None:
+    pulls = SimpleNamespace(async_update_branch=AsyncMock(**answer))
     client = _TestGitHubClient(SimpleNamespace(rest=SimpleNamespace(pulls=pulls)))
 
-    await client.update_pull_request_branch("ClawHaven/example", 7)
+    assert await client.update_pull_request_branch("ClawHaven/example", 7) is accepted
 
     pulls.async_update_branch.assert_awaited_once_with("ClawHaven", "example", 7)
 

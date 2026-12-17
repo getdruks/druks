@@ -382,14 +382,16 @@ class GitHubClient:
             return False
         return True
 
-    async def update_pull_request_branch(self, repo: str, pr_number: int) -> None:
+    async def update_pull_request_branch(self, repo: str, pr_number: int) -> bool:
+        """Whether GitHub accepted the update. It moves the head after it answers."""
         owner, name = repo.split("/", 1)
         try:
             await self._github.rest.pulls.async_update_branch(owner, name, pr_number)
         except RequestFailed as error:
             if error.response.status_code == 422:
-                return
+                return False
             raise
+        return True
 
     async def rebase_branch(self, repo: str, branch: str, onto: str, *, since: str) -> str:
         """Move the commits of ``branch`` from ``since``, the commit they sit on, onto the tip

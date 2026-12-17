@@ -58,6 +58,14 @@ class BuildJournal(Journal):
         return
 
     @property
+    def has_approved_head(self) -> bool:
+        """A person approved, and no CI report was recorded since."""
+        review = self.latest(ReviewWork)
+        return (
+            bool(review) and review.action == "approve" and not self.filter(CiReport, after=review)
+        )
+
+    @property
     def is_ready_for_review(self) -> bool:
         """The round's review of a head with green CI requested no changes."""
         ci_report = self.latest(CiReport)

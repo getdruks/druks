@@ -26,6 +26,16 @@ CI_POLL_SECONDS = 60
 BLOCKER_POLL_SECONDS = 60 * 60
 # A blocker that does not merge in two weeks fails the build that waits for it.
 BLOCKER_TTL_SECONDS = 14 * 24 * 60 * 60
+# GitHub moves the head of a branch whose update it accepted, within seconds. A head that
+# has not moved by then is read as not updated, so the build does not wait on it forever.
+BRANCH_UPDATE_TTL_SECONDS = 60
+# A person's words for GitHub's merge states that refuse a merge and that a person can fix.
+MERGE_STATE_REASONS = {
+    "behind": "it is behind its base branch",
+    "dirty": "it has conflicts with its base branch",
+    "blocked": "a branch rule blocks it, such as a required review or check",
+    "draft": "it is still a draft",
+}
 # A suite that passed or did not apply.
 CI_GREEN_CONCLUSIONS = frozenset({"success", "neutral", "skipped"})
 # A Linear issue in a state of these types is finished or dropped, so it blocks nothing.
