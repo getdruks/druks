@@ -90,7 +90,8 @@ async def create_schedule(
     schedule with change_schedule, and make no second schedule. Each call goes through the
     same checks as when you call the tool. Its runs report to this chat. With room, they
     report at the top of that room, where everyone in it reads them. The bot and the person
-    must both be members of the room. Local time is the timezone that each turn opens
+    must both be members of the room. A chat_run_task run with nothing to report posts
+    nothing. Local time is the timezone that each turn opens
     with. The answer's nextRunAt is local. Tell the person that time as it is. When Druks
     refuses the time, ask the person rather than guess."""
     if not conversation:

@@ -1311,10 +1311,17 @@ async def finish_turn(
 
 
 async def report_result(session: AsyncSession, run: Run, *, result) -> str | None:
-    """Report a run's result to the chat that started it, whether or not the run waited
-    for an answer. A run that returns nothing put its output where it belongs, such as a
-    pull request that it opened; the chat still hears that it ended, so the agent keeps
-    its promise to report back. Returns the conversation to deliver."""
+    """Report a run's result to the chat that started it, also when the run returned
+    nothing. Returns the conversation to deliver, if any."""
+    # Lazy import: the workflows of chat import this module.
+    from .workflows import RunTask  # noqa: PLC0415
+
+    # A person waits for a run that they started or retried. Nobody waits for a run that a
+    # schedule started, so its task can end without a message in the chat.
+    is_awaited = not run.schedule_id or run.retry_from
+    if run.kind == RunTask.kind and not is_awaited and not result["has_report"]:
+        logger.info("Druks does not report run %s: its task has nothing to report.", run.id)
+        return
     body = await get_result_message(run, result=result)
     return await report_run(session, run, body, outcome="finished")
 

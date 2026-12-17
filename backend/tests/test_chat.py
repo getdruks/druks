@@ -3949,6 +3949,43 @@ async def test_a_run_with_no_result_names_its_subject_by_type_and_id(druks_db, c
     assert (report.is_internal, named) == (True, True)
 
 
+async def test_only_a_scheduled_task_with_nothing_to_report_reports_nothing(druks_db, conversation):
+    task = await seed_run(druks_db, kind=RunTask.kind, account_id=conversation.account_id)
+    other = await seed_run(druks_db, kind="test", account_id=conversation.account_id)
+    task.conversation_id = other.conversation_id = conversation.id
+    silent = {
+        "task": "Open an issue if payments fail.",
+        "item": None,
+        "answer": "None failed.",
+        "has_report": False,
+    }
+
+    assert await service.report_result(druks_db, task, result=silent) == conversation.id
+    task.schedule_id = other.schedule_id = "schedule-1"
+    await druks_db.flush()
+    # The report loads its run, as the step that posts it does.
+    await druks_db.refresh(task)
+    await druks_db.refresh(other)
+    assert await service.report_result(druks_db, other, result=None) == conversation.id
+    assert not await service.report_result(druks_db, task, result=silent)
+    reported = await service.report_result(druks_db, task, result={**silent, "has_report": True})
+    assert reported == conversation.id
+    await druks_db.execute(
+        update(workflow_status)
+        .where(workflow_status.c.workflow_uuid == task.id)
+        .values(forked_from=other.id)
+    )
+    await druks_db.refresh(task)
+    # A person asked for the retry and waits for it.
+    assert await service.report_result(druks_db, task, result=silent) == conversation.id
+
+    *_, first, second, third, fourth = await list_messages(druks_db, conversation)
+    assert [
+        run.id in message.body
+        for run, message in ((task, first), (other, second), (task, third), (task, fourth))
+    ] == [True] * 4
+
+
 async def test_a_quota_wait_tells_the_person_when_the_run_continues_without_a_turn(
     druks_db, conversation, monkeypatch
 ):
@@ -4737,7 +4774,10 @@ async def test_a_task_run_does_the_task_as_the_chats_agent(druks_db, monkeypatch
     await druks_db.commit()
     run_task = AsyncMock(
         return_value=AnswerOutput(
-            answer="The blue kettle costs 40 euros.", summary="It costs 40 euros.", is_done=True
+            answer="The blue kettle costs 40 euros.",
+            summary="It costs 40 euros.",
+            is_done=True,
+            has_report=True,
         )
     )
     monkeypatch.setattr(Chat, "run_task", run_task)
@@ -4755,6 +4795,7 @@ async def test_a_task_run_does_the_task_as_the_chats_agent(druks_db, monkeypatch
         "item": "Contoso",
         "answer": "The blue kettle costs 40 euros.",
         "summary": "It costs 40 euros.",
+        "has_report": True,
     }
     kwargs = run_task.await_args.kwargs
     assert kwargs["item"] == "Contoso"
@@ -4770,7 +4811,10 @@ async def test_a_task_run_fails_with_the_agents_reason_when_it_could_not_do_the_
     await druks_db.commit()
     run_task = AsyncMock(
         return_value=AnswerOutput(
-            answer="The box has no GitHub sign-in.", summary="Nothing merged.", is_done=False
+            answer="The box has no GitHub sign-in.",
+            summary="Nothing merged.",
+            is_done=False,
+            has_report=True,
         )
     )
     monkeypatch.setattr(Chat, "run_task", run_task)
