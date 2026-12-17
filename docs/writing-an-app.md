@@ -2346,7 +2346,8 @@ already starts with the app name. An `Action` names the bare id.
 
 Tag a route with `agent` to create an MCP tool from it. Give the route an
 explicit `operation_id`. The tool takes the prefixed name. The docstring
-supplies the description.
+supplies the description. Startup refuses two tools that get one name, such as
+`start_x_start_y` in the app `shop` and `start_y` in the app `shop_start_x`.
 
 A `GET` route is read-only. If a write is non-destructive, declare
 `x-destructive: false`. If a write is idempotent, declare `x-idempotent: true`.

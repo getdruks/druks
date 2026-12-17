@@ -274,11 +274,11 @@ def get_tool_name(operation_id: str, tags: list[str], app_names: set[str]) -> st
 
 def _namespace_app_operations(spec: dict, app_names: set[str]) -> None:
     # Rename each app operation to its namespaced id. The provider reads the tool
-    # name of an agent operation from the spec. The namespace makes the operation
-    # ids of the merged document globally unique. This refuses a derived id that
-    # collides with the explicit id of another route. Without the derivation, the
-    # clash shows in the author's code. The framework owns the naming and must show
-    # the clash itself.
+    # name of an agent operation from the spec. This refuses a derived id that
+    # collides with the explicit id of another route. Two derived ids can still be
+    # one: _install_app_namespacing refuses that for tools. Without the derivation,
+    # the clash shows in the author's code. The framework owns the naming and must
+    # show the clash itself.
     existing_ids = {
         operation["operationId"]
         for operations in spec["paths"].values()
@@ -293,7 +293,9 @@ def _namespace_app_operations(spec: dict, app_names: set[str]) -> None:
                     raise InvalidAgentToolError(
                         path,
                         f"derived operation id {derived!r} collides with existing "
-                        "operation id of another route. Rename that route",
+                        "operation id of another route. Change the app name or the "
+                        "operation_id of one of the two. In an App file or a Workflow file, "
+                        "the operation_id comes from the name of the workflow or the record",
                     )
                 operation["operationId"] = derived
 
@@ -308,12 +310,25 @@ def _install_app_namespacing(api: FastAPI, app_names: set[str]) -> None:
     # namespaced() then has no guard of its own. The derivation is idempotent. A warm
     # cache keeps the prefixed ids as they are.
     # The identity gate holds a tools-limited token to these routes. It finds them
-    # by the endpoint that a request matched.
-    api.state.agent_tools = {
-        route.endpoint: get_tool_name(route.operation_id, list(route.tags), app_names)
-        for route in iter_route_contexts(api.routes)
-        if isinstance(route.original_route, APIRoute) and _TOOL_TAGS & set(route.tags)
-    }
+    # by the endpoint that a request matched. A key that names one tool would pass
+    # the gate of every route with that name, so boot refuses two of them.
+    api.state.agent_tools = {}
+    tool_routes: dict[str, str] = {}
+    for route in iter_route_contexts(api.routes):
+        if not isinstance(route.original_route, APIRoute) or not _TOOL_TAGS & set(route.tags):
+            continue
+        name = get_tool_name(route.operation_id, list(route.tags), app_names)
+        where = f"{'/'.join(sorted(route.methods or ()))} {route.path}"
+        if name in tool_routes:
+            raise InvalidAgentToolError(
+                where,
+                f"its tool name {name!r} is also the tool name of {tool_routes[name]}. "
+                "Change the app name or the operation_id of one of the two. In an App file "
+                "or a Workflow file, the operation_id comes from the name of the workflow "
+                "or the record",
+            )
+        tool_routes[name] = where
+        api.state.agent_tools[route.endpoint] = name
     # An agent's page lists a schedule only to an account that can use its tool's app.
     api.state.tool_apps = {
         get_tool_name(route.operation_id, list(route.tags), app_names): _get_app_name(
