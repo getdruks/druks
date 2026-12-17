@@ -32,6 +32,7 @@ from druks.accounts.enums import AccountKind, Role
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.agents.models import Agent
+from druks.browser.models import BrowserProfile
 from druks.chat import service, sockets
 from druks.chat.app import Chat
 from druks.chat.bots import service as bot_service
@@ -4344,6 +4345,17 @@ async def test_the_chat_prompt_tells_the_agent_to_refuse_an_app_the_member_canno
 
     assert refusal in prompts[outsider.username]
     assert refusal not in prompts[member.username]
+
+
+async def test_the_chat_prompt_names_the_sites_of_the_persons_browser_profiles(druks_db):
+    person = await Account.get_or_create(druks_db, "person@example.com")
+    await BrowserProfile.create(druks_db, account=person, site="atlas.example", is_read_only=True)
+    conversation = await Conversation.create(druks_db, account_id=person.id, body="Hi")
+    await druks_db.refresh(conversation, ["account"])
+
+    _, prompt, _ = await service.get_agent(druks_db, conversation)
+
+    assert "atlas.example" in prompt
 
 
 async def test_each_agent_turn_answers_by_the_agents_instructions_at_that_turn(
