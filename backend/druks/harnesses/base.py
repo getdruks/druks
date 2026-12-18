@@ -22,6 +22,7 @@ from .datastructures import (
     HarnessRunResult,
     Manifest,
 )
+from .models import ProviderCatalog
 from .providers import Provider, get_provider
 
 if TYPE_CHECKING:
@@ -90,6 +91,15 @@ class Harness(ABC):
         """Turn a finished run into the structured payload (and write the
         cost/output sidecars under ``artifact_dir / run_id``). Write any
         available cost sidecar before a run failure raises."""
+
+    @classmethod
+    async def get_default_model(cls, session: AsyncSession) -> str:
+        """``default_model`` when the catalog of the harness's provider lists it, else the
+        catalog's first model. A provider with no catalog keeps ``default_model``."""
+        catalog = await session.get(ProviderCatalog, cls.provider)
+        if not catalog or cls.default_model in {entry["id"] for entry in catalog.models}:
+            return cls.default_model
+        return catalog.models[0]["id"]
 
     @classmethod
     def can_continue(cls, session: Path, identity: dict) -> bool:

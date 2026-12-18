@@ -1,5 +1,6 @@
 import json
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import httpx
 import pytest
@@ -230,7 +231,13 @@ async def test_codex_fetch_sends_the_account_header(monkeypatch, druks_db):
 
     with pytest.raises(CatalogError, match="empty_list"):
         await OpenAiProvider.fetch_catalog(subscription)
-    assert calls[0]["url"] == "https://chatgpt.com/backend-api/codex/models?client_version=99.99.99"
+    toolchain = json.loads(
+        (Path(pbase.__file__).parents[1] / "sandbox/toolchain/package.json").read_text()
+    )
+    assert calls[0]["url"] == (
+        "https://chatgpt.com/backend-api/codex/models"
+        f"?client_version={toolchain['dependencies']['@openai/codex']}"
+    )
     assert calls[0]["headers"]["ChatGPT-Account-Id"] == "acc-7"
 
 

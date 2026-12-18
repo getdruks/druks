@@ -170,7 +170,8 @@ async def get_agent_execution(
         subscription_harness = get_provider_harness(subscription_provider)
         if subscription_harness.name == harness.value:
             return harness.value, model.value, "subscription"
-        return subscription_harness.name, subscription_harness.default_model, "subscription"
+        default_model = await subscription_harness.get_default_model(session)
+        return subscription_harness.name, default_model, "subscription"
     return harness.value, model.value, billing.value
 
 

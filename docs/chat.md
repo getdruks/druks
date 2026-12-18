@@ -107,6 +107,9 @@ an admin becomes the shared default:
 - A Claude plan or an Anthropic key sets the `claude` harness and its default model.
 - A ChatGPT plan or an OpenAI key sets the `codex` harness and its default model.
 
+The default model of a harness is its own default when the provider's model list has
+it. Else it is the first model of that list.
+
 The billing is the billing of the connect: subscription for a plan, and API key for a
 key. Druks changes the defaults only when the settings of every instruction and Bot
 still fit them, as a change in **Settings → Instructions** does. A member's connect

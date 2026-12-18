@@ -78,6 +78,7 @@ from druks.harnesses import providers
 from druks.harnesses.claude import ClaudeHarness
 from druks.harnesses.codex import CodexHarness
 from druks.harnesses.datastructures import CompletedConnect
+from druks.harnesses.models import ProviderCatalog
 from druks.harnesses.opencode import OpenCodeHarness
 from druks.harnesses.providers import AnthropicProvider, OpenAiProvider
 from druks.mcp.enums import Credential, Toolkit
@@ -4561,6 +4562,26 @@ async def test_a_subscription_keeps_the_model_of_chats_row_only_on_the_harness_o
         ("claude", "anthropic/claude-sonnet-4-6", "subscription", "low"),
         ("codex", "openai/gpt-5.5", "subscription", "low"),
     ]
+
+
+async def test_a_plan_on_another_harness_than_chats_row_runs_a_model_of_the_catalog(druks_db):
+    catalog = [{"id": "openai/gpt-6.1-sol", "label": "GPT-6.1-Sol"}]
+    await ProviderCatalog.create(druks_db, "openai", catalog, label="OpenAI")
+    subscription = await connect_provider(
+        OpenAiProvider,
+        {"tokens": {"access_token": make_jwt({"exp": 4_102_444_800}), "account_id": "a"}},
+        provider_email="teammate@example.com",
+    )
+
+    config = await service.get_config(
+        druks_db, Chat.bot.id, subscription.account_id, subscription_provider="openai"
+    )
+
+    assert (config.harness, config.model, config.billing) == (
+        "codex",
+        "openai/gpt-6.1-sol",
+        "subscription",
+    )
 
 
 async def get_start_request(session, conversation, host, monkeypatch):

@@ -1390,6 +1390,10 @@ Provider rows show the access state, and the weekly quota when Druks has it. Ope
 **Manage** also shows the 5-hour quota when Druks has it, and the timestamp of the
 model catalog. The weekly quota stays in the provider row.
 Anthropic and OpenAI fetch separate model lists.
+A ChatGPT plan gets the list for the Codex version in the lock of the
+[agent toolchain](writing-an-app.md#declare-the-sandbox-environment). ChatGPT
+refuses a model that is not in the list of the Codex version that runs it. So a
+sandbox base that carries an older Codex can refuse a model from that list.
 Added providers read their model list from Models.dev.
 
 **Usage** ends with Druks spend for today, in the installation timezone: a table
