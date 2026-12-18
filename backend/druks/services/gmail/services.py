@@ -1,7 +1,9 @@
-from typing import Any
+from dataclasses import replace
 
-from druks.services import Service, auth
+from druks.services.google import GoogleOauth
 from druks.settings import load_settings
+
+from .client import GmailClient
 
 # The verbs of a Python app on the app server (draft, send, archive) fit under
 # modify, and the app narrows the token of its sandbox to readonly. Both ride the
@@ -11,7 +13,7 @@ GMAIL_MODIFY_SCOPE = "https://www.googleapis.com/auth/gmail.modify"
 GMAIL_READONLY_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
 
 
-class Gmail(Service):
+class Gmail(GoogleOauth):
     description = (
         "This install's Google Cloud OAuth client — the name on the consent "
         "screen. In Google Cloud Console, enable the Gmail API, create an "
@@ -21,18 +23,9 @@ class Gmail(Service):
     required = False
     host = "gmail.googleapis.com"
 
-    class Authentication(auth.Authentication):
-        sign_in = auth.SignIn(
-            authorization_endpoint="https://accounts.google.com/o/oauth2/v2/auth",
-            token_endpoint="https://oauth2.googleapis.com/token",
-            # Google grants a refresh token only when the consent asks for offline
-            # access, and only re-issues one on an explicit re-consent.
-            extra_authorize_params={"access_type": "offline", "prompt": "consent"},
-            identity_endpoint="https://openidconnect.googleapis.com/v1/userinfo",
-            identity_scopes=("openid", "email"),
-            # The stable subject id keys a re-sign-in to its existing connection, so a
-            # mailbox keeps its row across a revoke and reconnect.
-            identity_key="sub",
+    class Authentication(GoogleOauth.Authentication):
+        sign_in = replace(
+            GoogleOauth.Authentication.sign_in,
             # Google has no scope that makes a draft and does not send: compose and
             # modify both send.
             access={
@@ -43,7 +36,7 @@ class Gmail(Service):
         )
 
     @classmethod
-    def connect_fields(cls) -> list[dict[str, Any]]:
+    def connect_fields(cls) -> list[dict]:
         fields = super().connect_fields()
         try:
             endpoint = load_settings().urls.endpoint.rstrip("/")
@@ -67,3 +60,8 @@ class Gmail(Service):
         for field in fields:
             field["help"] = helps.get(field["name"], field["help"])
         return fields
+
+    @classmethod
+    async def get_client(cls, connection) -> GmailClient:
+        """The Gmail calls of the sign-in ``connection``, with a token of the whole grant."""
+        return GmailClient(cls.host, await connection.get_access_token())
