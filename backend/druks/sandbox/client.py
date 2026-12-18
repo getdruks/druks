@@ -14,6 +14,7 @@ from drukbox_sdk.exceptions import (
     SandboxAPIError,
     SandboxCapacityError,
     SandboxNotFoundError,
+    SandboxProviderUnavailableError,
     SandboxProvisioningError,
     SandboxResponseError,
     SandboxUnavailableError,
@@ -141,9 +142,10 @@ class Client:
                             egress=egress,
                         )
                         break
-                    except SandboxCapacityError as error:
-                        # The provider is at its host limit. Wait for a slot. A restart
-                        # waits again, because the wait holds nothing.
+                    except (SandboxCapacityError, SandboxProviderUnavailableError) as error:
+                        # The provider is at its host limit, or unavailable for a moment.
+                        # Wait and ask again. A restart waits again, because the wait holds
+                        # nothing.
                         if datetime.now(UTC) >= deadline:
                             raise HarnessSandboxProvisioningError(
                                 f"sandbox host provisioning failed: {error}"

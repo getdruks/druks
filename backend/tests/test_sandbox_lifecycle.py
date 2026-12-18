@@ -13,6 +13,7 @@ from drukbox_sdk.exceptions import (
     SandboxCapacityError,
     SandboxConflictError,
     SandboxNotFoundError,
+    SandboxProviderUnavailableError,
     SandboxProvisioningError,
     SandboxUnavailableError,
     SandboxValidationError,
@@ -562,15 +563,19 @@ async def test_acquire_translates_transient_create_failures(
     assert error.__cause__ is sdk_error
 
 
-async def test_acquire_waits_for_a_slot_at_capacity(
+async def test_acquire_waits_while_the_provider_is_full_or_unavailable(
     monkeypatch: pytest.MonkeyPatch,
     patched_real_sandbox: list[_FakeSandbox],
     patched_sandbox_api: list[_FakeAPI],
 ):
-    """The client retries a create that the provider refuses at its host limit, after the
-    Retry-After. The run shows the wait as its phase."""
-    refusal = SandboxCapacityError("provider at host limit", retry_after=0)
-    api = _FakeAPI(create_record=_record(), create_refusals=[refusal, refusal])
+    """The client retries a create that the provider refuses at its host limit, or while it
+    is unavailable for a moment, after the Retry-After. The run shows the wait as its
+    phase."""
+    refusals = [
+        SandboxCapacityError("provider at host limit", retry_after=0),
+        SandboxProviderUnavailableError("exe.dev API failed with status 502", retry_after=0),
+    ]
+    api = _FakeAPI(create_record=_record(), create_refusals=refusals)
     patched_sandbox_api.append(api)
     phases: list[str] = []
 
