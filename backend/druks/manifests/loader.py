@@ -546,6 +546,7 @@ def declare_workflow(
             "kind": workflow.name,
             "manifest": workflow,
             "records": records,
+            "text_answers": spec.list_text_answers(workflow, instructions, step_files),
             "_run_input_model": python_types.create_model(
                 f"{workflow.name}_input", inputs, schemas.ManifestInput
             ),

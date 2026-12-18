@@ -6,11 +6,29 @@ import pytest
 from conftest import IDENTITY_HEADER, header_client, seed_call, seed_note_run
 from druks.accounts.models import Account
 from druks.agents.models import Agent
+from druks.apps import loader
 from druks.chat.enums import ConversationSource, MessageRole
 from druks.chat.models import Conversation
 from druks.harnesses.models import ProviderCatalog
+from druks.registry import get_workflow
 from druks.services.exceptions import ServiceNotConnectedError
 from druks.testing import seed_run
+
+TIP_FILE = """\
+apiVersion: druks/v1
+kind: Workflow
+name: daily-tip-note
+agent: python-tips
+runs:
+  onDemand: true
+instructions:
+  - name: write_tip
+    prompt: Write one tip.
+    outputs:
+      - {name: tip, type: text}
+steps:
+  - {name: write, instruction: write_tip}
+"""
 
 
 async def test_list_supplies_weekly_facts_without_private_conversation_data(
@@ -173,3 +191,42 @@ async def test_list_keeps_agents_when_slack_and_billing_are_unavailable(
     rows = {row["id"]: row for row in response.json()}
     assert not rows[agent.id]["channelName"]
     assert not rows[private.id]["billing"]
+
+
+async def test_a_workflow_that_works_as_the_agent_counts_each_run_once(manifests, druks_db):
+    (manifests / "daily-tip-note.yaml").write_text(TIP_FILE)
+    loader.load_installed_apps()
+    owner = await Account.get_or_create(druks_db, "owner@example.com")
+    agent = Agent(
+        name="Python tips",
+        slug="python-tips",
+        description="Writes a tip",
+        instructions="Write one tip.",
+        skills=[],
+        services=[],
+        harness="opencode",
+        model="infomaniak/moonshotai/Kimi-K2.6",
+        owner_id=owner.id,
+        is_private=False,
+    )
+    druks_db.add(agent)
+    await druks_db.flush()
+    chat = Conversation(account_id=owner.id, agent_id=agent.id, title="Tips")
+    druks_db.add(chat)
+    await druks_db.flush()
+    scheduled = await seed_run(druks_db, kind="daily-tip-note", account_id=owner.id)
+    (await seed_call(druks_db, scheduled, "write_tip")).cost_usd = 1.5
+    asked = await seed_run(druks_db, kind="daily-tip-note", account_id=owner.id)
+    asked.conversation_id = chat.id
+    (await seed_call(druks_db, asked, "write_tip")).cost_usd = 2.0
+    await druks_db.flush()
+
+    activity = await Agent.list_activity(
+        druks_db,
+        [agent],
+        workflows=[get_workflow("daily-tip-note")],
+        since=datetime.now(UTC) - timedelta(days=7),
+    )
+
+    assert activity[agent.id]["runs"] == 2
+    assert activity[agent.id]["cost_usd"] == pytest.approx(3.5)

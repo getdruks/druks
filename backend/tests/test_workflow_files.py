@@ -10,7 +10,8 @@ from druks.accounts.models import Account
 from druks.apps import App, loader
 from druks.manifests.routes import router
 from druks.manifests.workflow_map import get_workflow_map
-from druks.registry import app_registry, event_registry
+from druks.manifests.workflow_pages import list_texts
+from druks.registry import app_registry, event_registry, get_workflow
 from druks.services import Service, auth
 from druks.services.github.webhooks import PullRequestOpened
 from druks.settings import ensure_data_dirs, get_settings
@@ -378,6 +379,59 @@ async def test_the_page_gives_the_first_line_of_the_first_text_of_a_finished_run
         page = (await client.get("/api/workflows/osv-scan-deps")).json()
 
     assert page["results"] == {run.id: "Two old packages"}
+
+
+async def test_a_run_gives_the_text_answers_of_its_steps(manifests, monkeypatch):
+    (manifests / "osv-scan-deps.yaml").write_text(
+        SCAN.replace(
+            'run: "true"}',
+            'run: "true", outputs: [{name: summary, type: text}, {name: report, type: markdown}]}',
+        )
+    )
+    loader.load_installed_apps()
+    answer = {"summary": "Two old packages", "report": "# Two old packages"}
+    checkpoints = [
+        {"function_name": "osv-scan-deps.step.scan.read", "output": {"record": None}},
+        {"function_name": "osv-scan-deps.step.scan.write", "output": {"answer": answer}},
+    ]
+    monkeypatch.setattr(DBOS, "list_workflow_steps_async", AsyncMock(return_value=checkpoints))
+
+    assert await list_texts(get_workflow("osv-scan-deps"), "run-1") == answer
+
+
+async def test_a_run_gives_the_text_answer_of_a_step_file(manifests, monkeypatch):
+    (manifests / "say-hello-once.yaml").write_text(
+        HELLO + "outputs:\n  - {name: greeting, type: text}\n"
+    )
+    (manifests / "sweep.yaml").write_text(SWEEP)
+    loader.load_installed_apps()
+    checkpoints = [
+        {
+            "function_name": "nightly-sweep-repos.step.hello.write",
+            "output": {"answer": {"greeting": "hello"}},
+        },
+    ]
+    monkeypatch.setattr(DBOS, "list_workflow_steps_async", AsyncMock(return_value=checkpoints))
+
+    assert await list_texts(get_workflow("nightly-sweep-repos"), "run-1") == {"greeting": "hello"}
+
+
+async def test_a_run_gives_the_markdown_answer_of_an_agent_as_its_document_only(
+    manifests, monkeypatch
+):
+    (manifests / "say-hello-once.yaml").write_text(
+        HELLO.replace("run: echo hello", "prompt: Say hello.")
+        + "outputs:\n  - {name: greeting, type: text}\n  - {name: letter, type: markdown}\n"
+    )
+    (manifests / "sweep.yaml").write_text(SWEEP)
+    loader.load_installed_apps()
+    answer = {"greeting": "hello", "letter": "# Hello"}
+    checkpoints = [
+        {"function_name": "nightly-sweep-repos.step.hello.write", "output": {"answer": answer}},
+    ]
+    monkeypatch.setattr(DBOS, "list_workflow_steps_async", AsyncMock(return_value=checkpoints))
+
+    assert await list_texts(get_workflow("nightly-sweep-repos"), "run-1") == {"greeting": "hello"}
 
 
 async def test_the_page_says_at_which_step_a_run_is(manifests, druks_db, monkeypatch):

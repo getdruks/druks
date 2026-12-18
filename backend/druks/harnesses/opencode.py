@@ -77,9 +77,11 @@ class OpenCodeHarness(Harness):
     skills_folder = ".config/opencode/skills"
     session_filename = "export.json"
     # A call reads the type of OpenCode's error. A chat turn carries only the message of the
-    # provider's error: the adapter drops its HTTP status. OpenCode writes "Quota exceeded" for
-    # a used-up quota. A bare "429" is no marker: it also matches a count such as 14290 tokens.
+    # provider's error: the adapter drops its HTTP status. OpenCode writes "Authentication
+    # required" for a refused key and "Quota exceeded" for a used-up quota. A bare "429" is no
+    # marker: it also matches a count such as 14290 tokens.
     failure_markers = {
+        "authentication required": exceptions.HarnessAuthError,
         "quota": exceptions.HarnessUsageLimitError,
         "rate limit": exceptions.HarnessRateLimitError,
         "rate_limit": exceptions.HarnessRateLimitError,

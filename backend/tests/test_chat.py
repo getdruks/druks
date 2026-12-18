@@ -38,6 +38,7 @@ from druks.chat.app import Chat
 from druks.chat.bots import service as bot_service
 from druks.chat.bridge import Bridge
 from druks.chat.constants import (
+    AUTH_INTERRUPTED_MESSAGE,
     BRIDGE_VERSION,
     CHAT_KEY_NAME,
     CONVERSATION_HEADER,
@@ -833,6 +834,29 @@ async def test_a_non_operator_usage_limit_interrupt_gets_the_plain_message(
     )
 
     assert send_reply.await_args.args[2].body == INTERRUPTED_MESSAGE
+
+
+async def test_a_refused_key_tells_the_web_chat_and_links_providers(druks_db, monkeypatch):
+    monkeypatch.setattr(
+        service,
+        "get_settings",
+        lambda: SimpleNamespace(urls=SimpleNamespace(endpoint="https://druks.example/")),
+    )
+    operator = await Account.get_or_create(druks_db, "op@example.com")
+    conversation = await Conversation.create(druks_db, account_id=operator.id, body="hi")
+    send_reply, message = await _follow_interrupted(
+        druks_db,
+        conversation,
+        monkeypatch,
+        error="Authentication required: provider authentication required",
+        harness="opencode",
+    )
+
+    send_reply.assert_not_awaited()
+    reply = await druks_db.scalar(select(Message).where(Message.reply_to == message.id))
+    assert reply.body == (
+        f"{AUTH_INTERRUPTED_MESSAGE} Open https://druks.example/settings/providers"
+    )
 
 
 async def test_an_error_of_an_earlier_turn_does_not_name_the_limit(

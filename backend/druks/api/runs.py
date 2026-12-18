@@ -23,8 +23,9 @@ from druks.api.schemas import (
 )
 from druks.chat.models import Conversation
 from druks.durable.enums import RunState
-from druks.durable.models import Run
+from druks.durable.models import Artifact, Run
 from druks.durable.reads import get_run_response
+from druks.manifests.workflow_pages import list_texts
 from druks.notifications.exceptions import AnswerNotAllowedError, InvalidChoiceError
 from druks.notifications.services import validate_in_app_answer
 from druks.sandbox.models import IssuedSandboxSecret
@@ -44,9 +45,13 @@ async def get_run(
     run = await session.get(Run, run_id, options=[selectinload(Run.agent_calls)])
     if not run:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "run not found")
+    workflow = run.workflow
     return RunDetailResponse(
         subject=await run.get_subject(),
         run=await get_run_response(run),
+        documents=await Artifact.list_for_run(session, run.id),
+        # Only the workflow of a manifest file names the types of its steps' answers.
+        texts=await list_texts(workflow, run.id) if workflow and workflow.manifest else {},
     )
 
 

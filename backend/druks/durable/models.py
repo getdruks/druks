@@ -1214,6 +1214,19 @@ class Artifact(Base, Uuid7Pk):
             .limit(1)
         )
 
+    @classmethod
+    async def list_for_run(cls, session: AsyncSession, run_id: str) -> list["Artifact"]:
+        """The renderable outputs of the run's calls, oldest call first. Like
+        ``get_latest_for_run``, it reads the calls of every run in the fork chain."""
+        return list(
+            await session.scalars(
+                select(cls)
+                .join(AgentCall, AgentCall.id == cls.agent_call_id)
+                .where(AgentCall.run_id.in_(retry_chain(run_id)))
+                .order_by(AgentCall.created_at, AgentCall.id)
+            )
+        )
+
     async def read_content(self) -> str:
         """The content in the directory of the artifact's call. Raises
         ArtifactContentMissing when the file is gone or its name leads out of it."""

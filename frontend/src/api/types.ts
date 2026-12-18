@@ -286,6 +286,9 @@ export interface AgentChat {
 export interface RunDetail {
   subject: { type: string; id: string } | null
   run: RunSummary
+  documents: ArtifactDescriptor[]
+  // The text answers of the run's steps, by name. Only a run of a manifest file has them.
+  texts: Record<string, string>
 }
 
 // One row of the active board. It holds the subject summary and the lifecycle status.
@@ -312,6 +315,8 @@ export interface ArtifactFile {
 // ``name`` is its file in the call folder. The transcript files route downloads it as
 // it downloads the other files.
 export interface ArtifactDescriptor {
+  // api.artifact(id) reads its content.
+  id: string
   kind: string
   title: string
   name: string

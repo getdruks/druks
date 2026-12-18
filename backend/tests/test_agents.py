@@ -359,7 +359,7 @@ async def test_an_agent_takes_enabled_skills_and_a_harness_that_runs_it(tmp_path
     assert disabled_skill.status_code == 422
     assert public_on_api_key_harness.status_code == 201
     assert public_on_harness_without_chat.status_code == 422
-    assert private_on_api_key_harness.status_code == 422
+    assert private_on_api_key_harness.status_code == 201
     assert wrong_model.status_code == 422
 
 

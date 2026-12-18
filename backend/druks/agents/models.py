@@ -1,10 +1,10 @@
 import re
 from collections.abc import Sequence
 from datetime import datetime
-from typing import Self
+from typing import TYPE_CHECKING, Self
 
 import sqlalchemy
-from sqlalchemy import ForeignKey, func, select, text
+from sqlalchemy import ColumnElement, ForeignKey, Select, case, func, null, select, text, union_all
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
@@ -24,13 +24,16 @@ from druks.files.models import FileRecord
 from druks.harnesses.config import AgentConfig, build_config, check_config
 from druks.harnesses.exceptions import AgentConfigError, HarnessNotConnectedError
 from druks.harnesses.providers import provider_label
-from druks.harnesses.registry import get_harnesses
+from druks.harnesses.registry import get_harness, get_harnesses
 from druks.models import Model
 from druks.schedules.models import Schedule
 from druks.services.sign_ins import list_sign_ins
 from druks.settings import get_settings
 from druks.skills.models import Skill
 from druks.user_settings.models import InstallationSettings
+
+if TYPE_CHECKING:
+    from druks.workflows import Workflow
 
 
 class Agent(Model, Uuid7Pk, SoftDelete):
@@ -191,7 +194,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
                 f"The name {name!r} gives the slug {slug!r}, and another agent has that "
                 "slug. Give the agent another name."
             )
-        await cls.check_harness(session, harness, model, is_private)
+        await cls.check_harness(session, harness, model)
         agent = cls(
             name=name,
             slug=slug,
@@ -250,7 +253,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         other = await Agent.get_for_name(session, name)
         if other and other.id != self.id:
             raise ValidationError(f"An agent named {name!r} already exists.")
-        await self.check_harness(session, harness, model, is_private)
+        await self.check_harness(session, harness, model)
         await self.set_picture(session, editor=editor, picture=picture)
         self.owner_id = owner_id
         self.name = name
@@ -372,7 +375,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             owner = await session.get(Account, owner_id)
             raise PermissionDenied(PRIVATE_AGENT_MESSAGE.format(owner=owner.username))
         if not start_over:
-            await cls.check_harness(session, harness, model, is_private)
+            await cls.check_harness(session, harness, model)
             draft.skills = await cls.get_skills(session, skills)
             draft.services = await cls.get_services(session, editor.id, services)
         session.add(draft)
@@ -481,7 +484,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             await draft.delete()
 
     async def get_billing(self, session: AsyncSession) -> dict:
-        await self.check_harness(session, self.harness, self.model, self.is_private)
+        await self.check_harness(session, self.harness, self.model)
         config = await self.get_config(session)
         return {
             "method": config.billing,
@@ -526,16 +529,50 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             "runs": counts,
         }
 
+    @staticmethod
+    def _select_agent_workflow_runs(
+        agents: Sequence["Agent"],
+        workflows: Sequence["type[Workflow]"],
+        since: datetime,
+        *columns: ColumnElement,
+    ) -> Select:
+        """The id of the agent, then ``columns``, of each run since ``since`` of a workflow
+        whose file names one of ``agents``."""
+        agent_ids = {agent.slug: agent.id for agent in agents}
+        workflow_agents = {
+            workflow.kind: agent_ids[workflow.manifest.agent]
+            for workflow in workflows
+            # Only the workflow of a manifest file names an agent.
+            if workflow.manifest and workflow.manifest.agent in agent_ids
+        }
+        # PostgreSQL refuses a CASE with no WHEN.
+        agent_id = case(workflow_agents, value=Run.kind) if workflow_agents else null()
+        return (
+            select(agent_id, *columns)
+            .select_from(Run)
+            .outerjoin(Conversation, Conversation.id == Run.conversation_id)
+            .where(
+                Run.kind.in_(workflow_agents),
+                # A chat with an agent counts the runs that it starts for that agent.
+                Conversation.agent_id.is_(None),
+                Run.created_at >= since,
+            )
+        )
+
     @classmethod
     async def list_costs(
         cls,
         session: AsyncSession,
-        agent_ids: Sequence[str],
+        agents: Sequence["Agent"],
         *,
-        workflows: Sequence[str],
+        workflows: Sequence["type[Workflow]"],
         since: datetime,
     ) -> dict[str, float]:
-        """Each agent's chat and run cost since ``since``. Runs must match ``workflows``."""
+        """The chat and run cost of each of ``agents`` since ``since``, by the id of the agent.
+        A run counts when it is of one of ``workflows``. A run of a workflow whose file names
+        an agent costs that agent."""
+        agent_ids = [agent.id for agent in agents]
+        kinds = [workflow.kind for workflow in workflows]
         runs = (
             select(Conversation.agent_id, func.coalesce(func.sum(AgentCall.cost_usd), 0.0))
             .join(Run, Run.id == AgentCall.run_id)
@@ -543,7 +580,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             .where(
                 Conversation.agent_id.in_(agent_ids),
                 Conversation.is_active,
-                Run.kind.in_(workflows),
+                Run.kind.in_(kinds),
                 Run.created_at >= since,
             )
             .group_by(Conversation.agent_id)
@@ -558,8 +595,15 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             )
             .group_by(Conversation.agent_id)
         )
+        agent_workflow_runs = (
+            cls._select_agent_workflow_runs(
+                agents, workflows, since, func.coalesce(func.sum(AgentCall.cost_usd), 0.0)
+            )
+            .join(AgentCall, AgentCall.run_id == Run.id)
+            .group_by(Run.kind)
+        )
         costs = dict.fromkeys(agent_ids, 0.0)
-        for statement in (runs, turns):
+        for statement in (runs, turns, agent_workflow_runs):
             for agent_id, cost in await session.execute(statement):
                 costs[agent_id] += cost
         return costs
@@ -568,20 +612,23 @@ class Agent(Model, Uuid7Pk, SoftDelete):
     async def list_activity(
         cls,
         session: AsyncSession,
-        agent_ids: Sequence[str],
+        agents: Sequence["Agent"],
         *,
-        workflows: Sequence[str],
+        workflows: Sequence["type[Workflow]"],
         since: datetime,
     ) -> dict[str, dict]:
-        """Counts and the last ask since ``since``, without conversation content. A person asks
-        with a non-internal user message or a run of a usable workflow. ``runs`` counts each."""
+        """Counts and the last ask of each of ``agents`` since ``since``, by the id of the
+        agent, without conversation content. A person asks with a non-internal user message,
+        a run of one of ``workflows`` from the chat, or a run of one of ``workflows`` whose
+        file names the agent. ``runs`` counts each."""
+        agent_ids = [agent.id for agent in agents]
         runs = (
             select(Conversation.agent_id, Run.account_id, Run.created_at)
             .join(Conversation, Conversation.id == Run.conversation_id)
             .where(
                 Conversation.agent_id.in_(agent_ids),
                 Conversation.is_active,
-                Run.kind.in_(workflows),
+                Run.kind.in_([workflow.kind for workflow in workflows]),
                 Run.created_at >= since,
             )
         )
@@ -596,8 +643,11 @@ class Agent(Model, Uuid7Pk, SoftDelete):
                 Message.created_at >= since,
             )
         )
-        asks = messages.union_all(runs).subquery()
-        costs = await cls.list_costs(session, agent_ids, workflows=workflows, since=since)
+        agent_workflow_runs = cls._select_agent_workflow_runs(
+            agents, workflows, since, Run.account_id, Run.created_at
+        )
+        asks = union_all(messages, runs, agent_workflow_runs).subquery()
+        costs = await cls.list_costs(session, agents, workflows=workflows, since=since)
         activity = {
             agent_id: {"runs": 0, "people": 0, "last_ask_at": None, "cost_usd": costs[agent_id]}
             for agent_id in agent_ids
@@ -622,12 +672,16 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             return f"{get_settings().urls.webhook_base}/media/{self.picture.id}"
 
     async def get_config(self, session: AsyncSession) -> AgentConfig:
-        """A private agent runs on its owner's subscription. A public agent runs on the
-        install's API key or, without one, on the unattended account's subscription."""
-        if self.is_private:
+        """A private agent runs on its owner's subscription, or on the install's API key when
+        its harness takes no subscription. A public agent runs on the install's API key or,
+        without one, on the unattended account's subscription."""
+        harness = get_harness(self.harness)
+        if self.is_private and "subscription" in harness.billing_options:
             return await self._build_config(
                 session, account_id=self.owner_id, billing="subscription"
             )
+        if self.is_private:
+            return await self._build_config(session, account_id=self.owner_id, billing="api_key")
         try:
             return await self._build_config(session, account_id=None, billing="api_key")
         except HarnessNotConnectedError as error:
@@ -670,11 +724,8 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         )
 
     @staticmethod
-    async def check_harness(
-        session: AsyncSession, harness: str, model: str, is_private: bool
-    ) -> None:
-        """The harness must run the model, and Chat must run on it. A private agent also
-        needs a harness that takes a subscription."""
+    async def check_harness(session: AsyncSession, harness: str, model: str) -> None:
+        """The harness must run the model, and Chat must run on it."""
         harness_class = await check_config(session, harness, model, billing="api_key")
         if not harness_class.adapter_command:
             adapters = ", ".join(
@@ -684,11 +735,6 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             )
             raise ValidationError(
                 f"An agent answers in Chat, and Chat runs on {adapters}. Pick one of them."
-            )
-        if is_private and "subscription" not in harness_class.billing_options:
-            raise ValidationError(
-                f"A private agent runs on its owner's subscription, and {harness} runs on an "
-                "API key only. Pick another harness, or make the agent public."
             )
 
     @staticmethod

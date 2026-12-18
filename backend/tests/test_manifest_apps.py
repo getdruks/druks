@@ -8,9 +8,11 @@ from importlib.metadata import EntryPoint, entry_points
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from dbos import DBOS
 from druks import cli, ui
 from druks.accounts.context import current_account_id
 from druks.accounts.dependencies import current_account, current_session_account
@@ -943,10 +945,12 @@ async def test_an_account_on_no_team_can_use_the_workflow_of_a_workflow_file(man
 
 
 async def test_an_account_that_is_no_admin_reads_a_run_of_a_workflow_file(
-    manifests, druks_db, tmp_path
+    manifests, druks_db, tmp_path, monkeypatch
 ):
     (manifests / "osv-scan-dependencies.yaml").write_text(WORKFLOW_FILE)
     loader.load_installed_apps()
+    # The read of a run asks DBOS for the answers of its steps, and no DBOS runs here.
+    monkeypatch.setattr(DBOS, "list_workflow_steps_async", AsyncMock(return_value=[]))
     await Account.get_or_create(druks_db, "admin@example.com")
     run = await seed_run(druks_db, kind="osv-scan-dependencies")
     call = await seed_call(druks_db, run, "osv-scan-dependencies.triage")

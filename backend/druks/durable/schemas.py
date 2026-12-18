@@ -65,9 +65,11 @@ class ArtifactFile(Schema):
 class ArtifactDescriptor(Schema):
     # A call's renderable output (a plan's markdown), rendered by kind — distinct
     # from the raw files. ``name`` is its file in the call directory, downloadable
-    # from the transcript files route like any other.
+    # from the transcript files route like any other. GET /api/artifacts/{id} gives its
+    # content.
     model_config = ConfigDict(from_attributes=True)
 
+    id: str
     kind: str
     title: str
     name: str = Field(validation_alias="path")

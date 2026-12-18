@@ -2,6 +2,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock
 
+import httpx
+import pytest
 from conftest import connect_provider
 from druks.accounts.models import Account
 from druks.harnesses import directory
@@ -172,15 +174,19 @@ async def test_removing_the_key_leaves_every_subscription(tmp_path: Path, druks_
     assert await VaultSecret.reload(druks_db, mine_id)
 
 
-def _stub_catalogs(monkeypatch, catalogs: dict[str, list[dict]]) -> None:
+def _stub_directory(monkeypatch, catalogs: dict[str, list[dict]]) -> None:
     async def fetch_catalogs():
         return catalogs
 
+    async def check_key(provider_id, key, settings):
+        pass
+
     monkeypatch.setattr(directory, "fetch_catalogs", fetch_catalogs)
+    monkeypatch.setattr(directory, "check_key", check_key)
 
 
 async def test_a_key_for_a_directory_provider_adds_it(tmp_path: Path, druks_db, monkeypatch):
-    _stub_catalogs(monkeypatch, {"groq": [{"id": "groq/llama-4", "label": "Llama 4"}]})
+    _stub_directory(monkeypatch, {"groq": [{"id": "groq/llama-4", "label": "Llama 4"}]})
     with _build_client(tmp_path) as client:
         response = client.post("/api/providers/groq/key", json={"key": "gsk-secret"})
         assert response.status_code == 200
@@ -197,7 +203,7 @@ async def test_a_key_for_a_directory_provider_adds_it(tmp_path: Path, druks_db, 
 async def test_a_directory_key_holds_a_value_for_each_setting(
     tmp_path: Path, druks_db, monkeypatch
 ):
-    _stub_catalogs(monkeypatch, {"infomaniak": [{"id": "infomaniak/qwen3", "label": "Qwen3"}]})
+    _stub_directory(monkeypatch, {"infomaniak": [{"id": "infomaniak/qwen3", "label": "Qwen3"}]})
     url = "/api/providers/infomaniak/key"
     with _build_client(tmp_path) as client:
         assert client.post(url, json={"key": "sk"}).status_code == 422
@@ -211,6 +217,36 @@ async def test_a_directory_key_holds_a_value_for_each_setting(
         assert response.json()["settings"] == {"INFOMANIAK_PRODUCT_ID": "105"}
     [key] = await VaultSecret.list_keys(druks_db)
     assert key.identity["settings"] == {"INFOMANIAK_PRODUCT_ID": "105"}
+
+
+@pytest.mark.parametrize(("status", "saved"), [(401, False), (403, True), (404, True)])
+async def test_a_directory_key_is_refused_only_when_the_provider_refuses_it(
+    tmp_path: Path, druks_db, monkeypatch, status, saved
+):
+    async def fetch_catalogs():
+        return {"infomaniak": [{"id": "infomaniak/qwen3", "label": "Qwen3"}]}
+
+    requests = []
+
+    async def handle_async_request(self, request):
+        requests.append(request)
+        return httpx.Response(status, request=request)
+
+    monkeypatch.setattr(directory, "fetch_catalogs", fetch_catalogs)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle_async_request)
+    body = {"key": "wrong-key", "settings": {"INFOMANIAK_PRODUCT_ID": "105"}}
+    with _build_client(tmp_path) as client:
+        response = client.post("/api/providers/infomaniak/key", json=body)
+
+    [request] = requests
+    assert str(request.url) == "https://api.infomaniak.com/2/ai/105/openai/v1/models"
+    assert request.headers["authorization"] == "Bearer wrong-key"
+    assert (response.status_code == 200) is saved
+    if not saved:
+        assert response.json()["detail"] == (
+            "Infomaniak refused the key (unauthorized). Check the key, and paste it again."
+        )
+    assert bool(await VaultSecret.list_keys(druks_db)) is saved
 
 
 def test_directory_lists_the_providers_one_can_add(tmp_path: Path):

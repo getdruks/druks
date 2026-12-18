@@ -5,7 +5,7 @@ from pydantic import AliasPath, BaseModel, ConfigDict, Field
 
 from druks.chat.schemas import ReminderResponse
 from druks.durable.enums import RunState
-from druks.durable.schemas import RunResponse
+from druks.durable.schemas import ArtifactDescriptor, RunResponse
 from druks.schedules.schemas import ScheduleResponse, ToolField
 from druks.schemas import Schema
 
@@ -34,6 +34,10 @@ class RunDetailResponse(Schema):
     # The run's work item; None for a run about no work item.
     subject: dict[str, str] | None
     run: RunResponse
+    # The renderable outputs of the run's calls, oldest call first.
+    documents: list[ArtifactDescriptor]
+    # The text answers of the run's steps, by name. Only a run of a manifest file has them.
+    texts: dict[str, str]
 
 
 class IssuedSandboxSecretResponse(Schema):

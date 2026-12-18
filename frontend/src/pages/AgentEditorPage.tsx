@@ -31,7 +31,7 @@ const FIELD_LABELS: Record<keyof AgentDraft, string> = {
 const DRAFT_FIELDS = Object.keys(FIELD_LABELS) as (keyof AgentDraft)[]
 
 function billingText(billing: AgentBilling, isPrivate: boolean, viewerId: string, becomesPrivate: boolean) {
-  if (billing.method === 'api_key') return `Everyone can use it, so it runs on ${payerLabel(billing, viewerId)}.`
+  if (billing.method === 'api_key') return isPrivate ? `It runs on ${payerLabel(billing, viewerId)}.` : `Everyone can use it, so it runs on ${payerLabel(billing, viewerId)}.`
   if (isPrivate) {
     const owner = billing.account!.id === viewerId ? 'you' : billing.account!.username
     return becomesPrivate
@@ -195,6 +195,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
   const choices = checkedChoices.some((choice) => choice.enabled)
     ? checkedChoices.filter((choice) => !choice.isRefused || (choice.harness === draft.harness && choice.id === draft.model))
     : checkedChoices
+  const hiddenReasons = [...new Set(checkedChoices.filter((choice) => !choices.includes(choice)).map((choice) => `${choice.providerLabel} models on ${choice.harnessLabel}: ${choice.unavailableReason}`))]
   const skills = collections.flatMap((collection) => collection.skills).filter((skill) => skill.enabled)
   const changedFields = DRAFT_FIELDS.filter((field) => JSON.stringify(draft[field]) !== JSON.stringify(original[field]))
 
@@ -377,91 +378,6 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
             </div>
           </div>
         </section>
-        <section className="druks-panel agents-section" aria-labelledby="s-runs">
-          <div className="druks-section-header agents-section-head"><div><h2 id="s-runs">What it runs on</h2><p>Each model sits under the tool that runs it.</p></div></div>
-          <div className="druks-field-group agents-field">
-            <span className="druks-control-label">Model</span>
-            <ModelChooser
-              value={draft.model || null}
-              harness={draft.harness}
-              groupBy="harness"
-              choices={choices}
-              displayValue={draft.model || 'Choose a model'}
-              label="Model"
-              disabled={busy}
-              onOpenChange={setModelsOpen}
-              onPick={(model, harness) => { if (model && harness) change({ model, harness }) }}
-              onAddProvider={() => navigate('/settings/providers')}
-            />
-          </div>
-          {draft.model && (
-            <p className="agents-note" role="status">
-              <Info size={16} aria-hidden="true" />
-              <span>
-                {billingQuery.error?.message ?? (billingQuery.data ? billingText(billingQuery.data, draft.isPrivate, account.id, becomesPrivate) : 'Checking who pays…')}
-                {billingQuery.isError && <Button size="compact" onClick={() => void billingQuery.refetch()}>Try again</Button>}
-              </span>
-            </p>
-          )}
-        </section>
-        <section className="druks-panel agents-section" aria-labelledby="s-instructions">
-          <div className="druks-section-header agents-section-head"><div><h2 id="s-instructions">Instructions</h2><p>The agent reads these before every message.</p></div><Button size="compact" disabled={busy || Boolean(improvement) || !draft.instructions.trim()} onClick={() => void improveInstructions()}><Sparkles size={16} aria-hidden="true" />{assistance === 'instructions' ? 'Improving instructions…' : 'Improve with AI'}</Button></div>
-          <MarkdownEditor
-            id="agent-instructions"
-            field={{ name: 'instructions', label: 'Instructions', placeholder: 'Say the area the agent works in, how it works, and what it must never do.', rows: 17, isRequired: false }}
-            value={draft.instructions}
-            onChange={(_, instructions) => change({ instructions })}
-            describedBy="agent-instructions-help"
-            isInvalid={false}
-            disabled={busy || Boolean(improvement)}
-            toolbar
-          />
-          <div className="agents-md-foot" id="agent-instructions-help"><span>Type # for a heading or - for a list. Druks keeps it as Markdown.</span><span>{draft.instructions.length} characters</span></div>
-          {improvement && <InstructionDiff instructions={draft.instructions} improved={improvement.instructions} disabled={busy} onDiscard={() => setImprovement(null)} onAccept={() => { change({ instructions: improvement.instructions }); setImprovement(null) }} />}
-        </section>
-        <section className="druks-panel agents-section" aria-labelledby="s-skills">
-          <div className="druks-section-header agents-section-head"><div><h2 id="s-skills">Skills <span className="agents-count">· {draft.skills.length} of {skills.length}</span></h2><p>Know-how the agent loads when a task needs it.</p></div><Button size="compact" onClick={() => setSkillsOpen(true)} disabled={busy}><Plus size={16} aria-hidden="true" />Add skills</Button></div>
-          {draft.skills.length ? (
-            <ul className="agents-skill-list">
-              {draft.skills.map((name) => (
-                <li className="agents-skill" key={name}>
-                  <BookOpen size={16} aria-hidden="true" />
-                  <span className="agents-skill-text">
-                    <code>{name}</code>
-                    <span>{skills.find((skill) => skill.name === name)?.description ?? SKILL_NOT_ENABLED}</span>
-                  </span>
-                  <Button variant="quiet" size="compact" iconOnly aria-label={`Remove ${name}`} title="Remove" disabled={busy} onClick={() => change({ skills: draft.skills.filter((skill) => skill !== name) })}>
-                    <X size={16} aria-hidden="true" />
-                  </Button>
-                </li>
-              ))}
-            </ul>
-          ) : <p className="agents-skill-empty">{agent ? 'No skills yet. Add some.' : 'No skills yet. Add some, or let Druks pick them from your description.'}</p>}
-          <span className="druks-field-help">An admin adds more skills in Settings → Skills.</span>
-        </section>
-        <section className="druks-panel agents-section" aria-labelledby="s-services">
-          <div className="druks-section-header agents-section-head"><div><h2 id="s-services">Services <span className="agents-count">· {draft.services.length} of {services.length}</span></h2><p>The agent reaches these services, and no other, with the sign-in of the person it works for.</p></div><Button size="compact" onClick={() => setServicesOpen(true)} disabled={busy}><Plus size={16} aria-hidden="true" />Add services</Button></div>
-          {draft.services.length ? (
-            <ul className="agents-skill-list">
-              {draft.services.map((name) => {
-                const service = services.find((entry) => entry.name === name)
-                return (
-                  <li className="agents-skill" key={name}>
-                    <Plug size={16} aria-hidden="true" />
-                    <span className="agents-skill-text">
-                      <strong>{service?.title ?? name}</strong>
-                      <span>{service ? serviceSignIn(service) : 'Not available now. Remove it to save.'}</span>
-                    </span>
-                    <Button variant="quiet" size="compact" iconOnly aria-label={`Remove ${service?.title ?? name}`} title="Remove" disabled={busy} onClick={() => change({ services: draft.services.filter((entry) => entry !== name) })}>
-                      <X size={16} aria-hidden="true" />
-                    </Button>
-                  </li>
-                )
-              })}
-            </ul>
-          ) : <p className="agents-skill-empty">{agent ? 'No services yet. The agent reaches none.' : 'No services yet. Add some, or let Druks pick them from your description.'}</p>}
-          <span className="druks-field-help">Each person connects a service of their own in Settings → Connections → Services, or in Settings → MCP servers.</span>
-        </section>
         <section className="druks-panel agents-section" aria-labelledby="s-access">
           <div className="druks-section-header agents-section-head"><div><h2 id="s-access">Who can use it</h2><p>This also decides who pays for its runs.</p></div></div>
           <fieldset className="agents-choices" disabled={busy}>
@@ -470,7 +386,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
               <input type="radio" name="access" value="private" checked={draft.isPrivate} onChange={() => change({ isPrivate: true })} />
               <Lock aria-hidden="true" />
               <span className="druks-choice-card__title">Only {draft.ownerId === account.id ? 'you' : 'the owner'}</span>
-              <span className="druks-choice-card__text">{draft.ownerId === account.id ? 'Only you and the admins can see it. It runs on your own Claude or ChatGPT plan.' : "Only the owner and the admins can see it. It runs on the owner's Claude or ChatGPT plan."}</span>
+              <span className="druks-choice-card__text">{draft.ownerId === account.id ? 'Only you and the admins can see it. It runs on your own Claude or ChatGPT plan, or on the shared API key for a tool that takes no plan.' : "Only the owner and the admins can see it. It runs on the owner's Claude or ChatGPT plan, or on the shared API key for a tool that takes no plan."}</span>
             </label>
             <label className="druks-choice-card">
               <input type="radio" name="access" value="everyone" checked={!draft.isPrivate} onChange={() => change({ isPrivate: false })} />
@@ -530,6 +446,97 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
               <span className="druks-field-help">The owner and the admins can change this agent. Only an admin gives it to someone else.</span>
             </div>
           )}
+        </section>
+        <section className="druks-panel agents-section" aria-labelledby="s-runs">
+          <div className="druks-section-header agents-section-head"><div><h2 id="s-runs">What it runs on</h2><p>Each model sits under the tool that runs it.</p></div></div>
+          <div className="druks-field-group agents-field">
+            <span className="druks-control-label">Model</span>
+            <ModelChooser
+              value={draft.model || null}
+              harness={draft.harness}
+              groupBy="harness"
+              choices={choices}
+              displayValue={draft.model || 'Choose a model'}
+              label="Model"
+              disabled={busy}
+              onOpenChange={setModelsOpen}
+              onPick={(model, harness) => { if (model && harness) change({ model, harness }) }}
+              onAddProvider={() => navigate('/settings/providers')}
+            />
+          </div>
+          {draft.model && (
+            <p className="agents-note" role="status">
+              <Info size={16} aria-hidden="true" />
+              <span>
+                {billingQuery.error?.message ?? (billingQuery.data ? billingText(billingQuery.data, draft.isPrivate, account.id, becomesPrivate) : 'Checking who pays…')}
+                {billingQuery.isError && <Button size="compact" onClick={() => void billingQuery.refetch()}>Try again</Button>}
+              </span>
+            </p>
+          )}
+          {hiddenReasons.map((reason) => (
+            <p className="agents-note" role="status" key={reason}>
+              <Info size={16} aria-hidden="true" />
+              <span>{reason}</span>
+            </p>
+          ))}
+        </section>
+        <section className="druks-panel agents-section" aria-labelledby="s-instructions">
+          <div className="druks-section-header agents-section-head"><div><h2 id="s-instructions">Instructions</h2><p>The agent reads these before every message.</p></div><Button size="compact" disabled={busy || Boolean(improvement) || !draft.instructions.trim()} onClick={() => void improveInstructions()}><Sparkles size={16} aria-hidden="true" />{assistance === 'instructions' ? 'Improving instructions…' : 'Improve with AI'}</Button></div>
+          <MarkdownEditor
+            id="agent-instructions"
+            field={{ name: 'instructions', label: 'Instructions', placeholder: 'Say the area the agent works in, how it works, and what it must never do.', rows: 17, isRequired: false }}
+            value={draft.instructions}
+            onChange={(_, instructions) => change({ instructions })}
+            describedBy="agent-instructions-help"
+            isInvalid={false}
+            disabled={busy || Boolean(improvement)}
+            toolbar
+          />
+          <div className="agents-md-foot" id="agent-instructions-help"><span>Type # for a heading or - for a list. Druks keeps it as Markdown.</span><span>{draft.instructions.length} characters</span></div>
+          {improvement && <InstructionDiff instructions={draft.instructions} improved={improvement.instructions} disabled={busy} onDiscard={() => setImprovement(null)} onAccept={() => { change({ instructions: improvement.instructions }); setImprovement(null) }} />}
+        </section>
+        <section className="druks-panel agents-section" aria-labelledby="s-skills">
+          <div className="druks-section-header agents-section-head"><div><h2 id="s-skills">Skills <span className="agents-count">· {draft.skills.length} of {skills.length}</span></h2><p>Know-how the agent loads when a task needs it.</p></div><Button size="compact" onClick={() => setSkillsOpen(true)} disabled={busy}><Plus size={16} aria-hidden="true" />Add skills</Button></div>
+          {draft.skills.length ? (
+            <ul className="agents-skill-list">
+              {draft.skills.map((name) => (
+                <li className="agents-skill" key={name}>
+                  <BookOpen size={16} aria-hidden="true" />
+                  <span className="agents-skill-text">
+                    <code>{name}</code>
+                    <span>{skills.find((skill) => skill.name === name)?.description ?? SKILL_NOT_ENABLED}</span>
+                  </span>
+                  <Button variant="quiet" size="compact" iconOnly aria-label={`Remove ${name}`} title="Remove" disabled={busy} onClick={() => change({ skills: draft.skills.filter((skill) => skill !== name) })}>
+                    <X size={16} aria-hidden="true" />
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          ) : <p className="agents-skill-empty">{agent ? 'No skills yet. Add some.' : 'No skills yet. Add some, or let Druks pick them from your description.'}</p>}
+          <span className="druks-field-help">An admin adds more skills in Settings → Skills.</span>
+        </section>
+        <section className="druks-panel agents-section" aria-labelledby="s-services">
+          <div className="druks-section-header agents-section-head"><div><h2 id="s-services">Services <span className="agents-count">· {draft.services.length} of {services.length}</span></h2><p>The agent reaches these services, and no other, with the sign-in of the person it works for.</p></div><Button size="compact" onClick={() => setServicesOpen(true)} disabled={busy}><Plus size={16} aria-hidden="true" />Add services</Button></div>
+          {draft.services.length ? (
+            <ul className="agents-skill-list">
+              {draft.services.map((name) => {
+                const service = services.find((entry) => entry.name === name)
+                return (
+                  <li className="agents-skill" key={name}>
+                    <Plug size={16} aria-hidden="true" />
+                    <span className="agents-skill-text">
+                      <strong>{service?.title ?? name}</strong>
+                      <span>{service ? serviceSignIn(service) : 'Not available now. Remove it to save.'}</span>
+                    </span>
+                    <Button variant="quiet" size="compact" iconOnly aria-label={`Remove ${service?.title ?? name}`} title="Remove" disabled={busy} onClick={() => change({ services: draft.services.filter((entry) => entry !== name) })}>
+                      <X size={16} aria-hidden="true" />
+                    </Button>
+                  </li>
+                )
+              })}
+            </ul>
+          ) : <p className="agents-skill-empty">{agent ? 'No services yet. The agent reaches none.' : 'No services yet. Add some, or let Druks pick them from your description.'}</p>}
+          <span className="druks-field-help">Each person connects a service of their own in Settings → Connections → Services, or in Settings → MCP servers.</span>
         </section>
         {agent && <section className="druks-panel agents-danger" aria-labelledby="s-delete"><div><h2 id="s-delete">Delete this agent</h2><p>Its runs and schedules stop, and its conversations are deleted.</p></div><Button variant="danger" disabled={busy} onClick={() => setDeleting(true)}>Delete agent</Button></section>}
       </form>
@@ -658,7 +665,7 @@ function AccessWarning({ usage, billing, ownerId, account }: {
               )
             })}
             {usage.data.channelId && <li>In #{usage.data.channelName}, @Druks answers as plain Druks again.</li>}
-            <li>{billing.error?.message ?? (billing.data ? `It runs on ${payerLabel(billing.data, account.id)}, not the shared key.` : 'Checking who pays after this change…')}</li>
+            <li>{billing.error?.message ?? (billing.data ? `It runs on ${payerLabel(billing.data, account.id)}${billing.data.method === 'subscription' ? ', not the shared key' : ''}.` : 'Checking who pays after this change…')}</li>
           </ul>
         )}
       </div>

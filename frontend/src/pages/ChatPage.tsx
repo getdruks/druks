@@ -505,6 +505,9 @@ export function ConversationThread({ id, summary, onPin, pinPending = false, dra
           const isQueued = message.state === 'pending' && unansweredMessage?.id !== message.id
           const isWaiting = unansweredMessage?.id === message.id && rows.length === 0 && !state.error
           const stoppedTurn = message.state && stoppedTurns[message.state]
+          // In a web chat, Druks replies to an interrupted turn only to name its cause, such as a
+          // refused key. A chat on a channel always gets a reply, which the channel shows.
+          const stopReason = message.state === 'interrupted' && conversation?.source === 'web' ? replies.get(message.id)?.body : undefined
           const hasReplyBlock = rows.length > 0 || reply?.blocks.length || reply?.shownPage || isWaiting || stoppedTurn || reply?.question
           // An internal message is for the agent. The page draws only the agent's side of its turn.
           if (message.isInternal && !hasReplyBlock) return null
@@ -536,7 +539,7 @@ export function ConversationThread({ id, summary, onPin, pinPending = false, dra
                   {reply?.question && <ReplyQuestion key={reply.id} question={reply.question} answer={questionAnswer(messages, reply)} sending={sending || reply !== lastQuestion || Boolean(preview?.disabledReason) || Boolean(preview && unansweredMessage)} onAnswer={(body) => void send(body)} />}
                   {isWaiting && <p className="chat-waiting" role="status"><span className="chat-activity-dot" />{message.state === 'delivered' ? `${conversation?.agentName ?? 'Agent'} is replying…` : 'Connecting…'}</p>}
                   {stoppedTurn && <div className="chat-interrupted" role="status">
-                    <p>{stoppedTurn.detail}</p>
+                    {stopReason ? <Markdown source={stopReason} /> : <p>{stoppedTurn.detail}</p>}
                     <div className="chat-interrupted-actions">
                       <span>Druks never resends by itself.</span>
                       <button className="druks-button druks-button--compact" onClick={() => void send(message.body, message)} disabled={sending || Boolean(preview?.disabledReason) || Boolean(preview && unansweredMessage)}>Send again</button>

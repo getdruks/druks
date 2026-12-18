@@ -41,7 +41,12 @@ from druks.harnesses.config import (
     get_config,
     has_credential,
 )
-from druks.harnesses.exceptions import AgentConfigError, HarnessNotConnectedError, Retry
+from druks.harnesses.exceptions import (
+    AgentConfigError,
+    HarnessAuthError,
+    HarnessNotConnectedError,
+    Retry,
+)
 from druks.harnesses.registry import get_harness, get_harnesses
 from druks.locks import lock
 from druks.mcp.enums import AllowedTools, Toolkit
@@ -79,6 +84,7 @@ from .bots.base import Bot
 from .bots.constants import ADMIN_PROMPT, ADMIN_TOOLS, THREAD_PROMPT, THREAD_TOOLS
 from .bridge import Bridge
 from .constants import (
+    AUTH_INTERRUPTED_MESSAGE,
     BRIDGE_SETTLED_STATUSES,
     BROWSER_ALLOWED_MESSAGE,
     BROWSER_CARD_PAGE,
@@ -1037,32 +1043,38 @@ async def _interrupt_turn(
 ) -> None:
     """End the turn as interrupted and, on a live channel that runs turns, tell the person it
     stopped before it finished — otherwise they wait for a reply that never comes. A usage or
-    rate limit names itself and points an operator at Providers, like the disconnected-provider
-    reply; everyone else gets the plain line. The web chat shows its own Interrupted state."""
+    rate limit, and a refused key or sign-in, name themselves and point an operator at
+    Providers, like the disconnected-provider reply; everyone else gets the plain line. The
+    web chat shows its own Interrupted state, and the reply only when it names the cause."""
     messages = await conversation.end_turn(session, MessageState.INTERRUPTED)
     person_messages = [message for message in messages if not message.is_internal]
     reply = None
-    if person_messages and conversation.connection and not await conversation.is_held(session):
+    if person_messages and not await conversation.is_held(session):
         newest = max(person_messages, key=lambda message: (message.created_at, message.id))
-        # Only an operator can change a credential, so only they get the limit and its link.
+        # Only an operator can change a credential, so only they get the cause and its link.
         is_operator = conversation.account.kind == AccountKind.OPERATOR
         # A missing bridge state names no harness.
         harness_class = get_harness(harness)
         failure = harness_class and harness_class.classify_failure(error)
+        cause = None
         # A usage limit and a rate limit are the two QUOTA failures.
         if is_operator and failure and failure.retry == Retry.QUOTA:
-            body = USAGE_LIMIT_INTERRUPTED_MESSAGE
-            if endpoint := get_settings().urls.endpoint.rstrip("/"):
-                body += f" Open {endpoint}/settings/providers"
-        else:
-            body = INTERRUPTED_MESSAGE
-        reply = await conversation.create_message(
-            session, body=body, role=MessageRole.ASSISTANT, reply_to=newest
-        )
+            cause = USAGE_LIMIT_INTERRUPTED_MESSAGE
+        elif is_operator and failure is HarnessAuthError:
+            cause = AUTH_INTERRUPTED_MESSAGE
+        if cause and (endpoint := get_settings().urls.endpoint.rstrip("/")):
+            cause += f" Open {endpoint}/settings/providers"
+        if cause or conversation.connection:
+            reply = await conversation.create_message(
+                session,
+                body=cause or INTERRUPTED_MESSAGE,
+                role=MessageRole.ASSISTANT,
+                reply_to=newest,
+            )
     await session.commit()
     # Before the send: a refused send must not leave a stale stream.
     await reset_live_stream(conversation.id)
-    if reply:
+    if reply and conversation.connection:
         await conversation.channel.send_reply(session, conversation, reply)
 
 
