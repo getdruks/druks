@@ -1411,10 +1411,19 @@ With the `claude`, `codex`, and `opencode` harnesses, the call after the wait
 continues the session of the call that the provider refused, when that call left
 a session and the agent drives no browser. The agent keeps its conversation and
 the results of its tools, so it does not do that work again. The wait releases
-the agent's box, and the call runs on a new one: a file that the agent wrote and
-did not push is gone. With `codex`, the call continues the session only on the
-same account. On another account, or after a change between a subscription and
-an API key, the call starts a new session.
+the agent's box, and the call runs on a new one. Before the box goes, Druks saves
+the files that the agent wrote in its work folder, `~/work`, up to 100 MiB in
+all. When the call after the wait continues the session, Druks puts the files
+back in the new box before the call starts. A call that starts a new session
+gets no files. Druks does not save its checkouts, `~/work/repo` and
+`~/work/related`: a change there that the agent did not push is gone. When the
+files take more than 100 MiB, or Druks cannot save them or put them back, the
+call runs without them, and the Druks log says why. Druks keeps the saved files with the artifacts of the call on the
+Druks server, beside its session. They can hold a secret that the agent wrote to
+a file. A call inside a step does not wait for a usage limit, so it saves no
+file. With `codex`, the call
+continues the session only on the same account. On another account, or after a
+change between a subscription and an API key, the call starts a new session.
 
 The `claude` and `codex` CLIs run on their own vendor's subscription or key.
 `pi` runs on an Anthropic or OpenAI key only. `opencode` runs on an API key only,

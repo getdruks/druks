@@ -29,3 +29,7 @@ def get_runs_root(ssh_username: str) -> str:
 
 def get_related_root(ssh_username: str) -> str:
     return f"{get_work_root(ssh_username)}/related"
+
+
+def get_files_root(ssh_username: str) -> str:
+    return f"{get_work_root(ssh_username)}/.druks-files"

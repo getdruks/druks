@@ -12,7 +12,7 @@ from druks.files.exceptions import FileTooLargeError, FileUnavailableError
 from druks.files.models import FileRecord
 from druks.files.storage import get_file_storage
 from druks.models import Base
-from druks.sandbox.layout import get_work_root
+from druks.sandbox.layout import get_files_root
 
 if TYPE_CHECKING:
     from druks.sandbox.host import Host
@@ -128,8 +128,7 @@ class File:
 
     async def upload(self, host: "Host", agent_call_id: str) -> str:
         """Put the file in the call's own directory on the box. Return its path there."""
-        root = get_work_root(host.ssh_username)
-        remote = f"{root}/.druks-files/{agent_call_id}/{self.id}/{self.name}"
+        remote = f"{get_files_root(host.ssh_username)}/{agent_call_id}/{self.id}/{self.name}"
         await host.upload_file(local=get_file_storage().path(self.id), remote=remote)
         return remote
 
