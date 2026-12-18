@@ -93,7 +93,7 @@ async def test_the_client_sends_google_its_json_with_the_token_of_the_sign_in(
     ],
     ids=["message of google", "page with no json"],
 )
-async def test_a_refused_request_raises_the_message_of_google(
+async def test_a_refused_request_raises_the_status_and_the_message_of_google(
     monkeypatch, google_docs, status_code, answer, message
 ):
     sign_in, _ = _sign_in(
@@ -108,3 +108,4 @@ async def test_a_refused_request_raises_the_message_of_google(
         "Google answered POST https://docs.googleapis.com/v1/documents/doc-1:batchUpdate "
         f"with HTTP {status_code}: {message}"
     )
+    assert raised.value.status_code == status_code
